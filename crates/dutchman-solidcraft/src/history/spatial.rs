@@ -103,6 +103,8 @@ pub(crate) fn map(
 
     let mut builder = Builder::default();
     let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
+    // Curves and points written that no longer follow the model geometry they came from.
+    let (mut frozen_curves, mut frozen_points) = (0_usize, 0_usize);
     for entity in ctx
         .arena("spatial_sketch_entities")
         .iter()
@@ -120,6 +122,15 @@ pub(crate) fn map(
             }
         }
         if builder.wires.len() > before
+            && entity.get("frozen").and_then(Value::as_bool) == Some(true)
+        {
+            if geometry.get("kind").and_then(Value::as_str) == Some("point") {
+                frozen_points += 1;
+            } else {
+                frozen_curves += 1;
+            }
+        }
+        if builder.wires.len() > before
             && entity.get("construction").and_then(Value::as_bool) == Some(true)
         {
             builder.construction += 1;
@@ -134,6 +145,27 @@ pub(crate) fn map(
                 if *count == 1 { "curve" } else { "curves" }
             ),
         );
+    }
+    let frozen = frozen_curves + frozen_points;
+    if frozen > 0 {
+        let what = match (frozen_curves, frozen_points) {
+            (1, 0) => "curve",
+            (_, 0) => "curves",
+            (0, 1) => "point",
+            (0, _) => "points",
+            _ => "curves and points",
+        };
+        let after = if frozen == 1 {
+            "it; it does"
+        } else {
+            "them; they do"
+        };
+        let note = format!(
+            "{frozen} 3D sketch {what} made from model geometry kept where the source last \
+             solved {after} not follow model changes"
+        );
+        report.push(Severity::Info, subject.clone(), note.clone());
+        ctx.frozen_notes.insert(id, (subject.clone(), note));
     }
     if builder.splines > 0 {
         report.push(
@@ -185,6 +217,7 @@ pub(crate) fn map(
 
     let constraints = modern.then(|| constraints::map(sketch_id, &subject, &builder, ctx, report));
 
+    let mut out = sketch_feature(id, &name, &builder);
     ctx.spatial.insert(
         sketch_id.to_owned(),
         Mapped {
@@ -192,21 +225,6 @@ pub(crate) fn map(
             wires: builder.shapes,
         },
     );
-    let mut out = json!({
-        "id": id,
-        "name": name,
-        "type": "sketch",
-        "suppressed": false,
-        "plane": {"type": "origin", "name": "XY"},
-        "sketch": {
-            "points": [{"id": "origin", "pos": [0.0, 0.0], "fixed": true}],
-            "curves": [],
-            "constraints": [],
-            "counters": {"q": builder.points, "w": builder.lines},
-            "view": {"three_d": true},
-            "wires": builder.wires,
-        },
-    });
     if let Some(constraints) = constraints {
         if let Some(sketch) = out.get_mut("sketch").and_then(Value::as_object_mut) {
             if let Some(counters) = sketch
@@ -221,6 +239,72 @@ pub(crate) fn map(
         }
     }
     Ok(out)
+}
+
+/// The two ends of an open curve, each with the direction the curve runs there when it states
+/// it exactly (a line or an arc), or `None` for a closed one.
+pub(super) fn ends(geometry: &Value) -> Result<Option<[super::circular_section::End; 2]>, String> {
+    use super::circular_section::End;
+    let mut builder = Builder::default();
+    entity_geometry("path", geometry, &mut builder)?;
+    let [wire] = builder.wires.as_slice() else {
+        return Ok(None);
+    };
+    let points = wire
+        .get("pts")
+        .and_then(Value::as_array)
+        .ok_or("a path curve without points")?;
+    let at = |point: Option<&Value>| {
+        point.and_then(|point| serde_json::from_value::<V3>(point.clone()).ok())
+    };
+    let (Some(start), Some(end)) = (at(points.first()), at(points.last())) else {
+        return Err("its path has a curve without ends".to_owned());
+    };
+    let sub = |[a0, a1, a2]: V3, [b0, b1, b2]: V3| [a0 - b0, a1 - b1, a2 - b2];
+    let along = |p: V3| match geometry.get("kind").and_then(Value::as_str) {
+        Some("line") => Some(sub(end, start)),
+        Some("arc") => Circle::read(geometry)
+            .ok()
+            .map(|circle| cross(circle.normal, sub(p, circle.center))),
+        _ => None,
+    };
+    Ok(Some([start, end].map(|p| End {
+        at: p,
+        along: along(p),
+    })))
+}
+
+/// The SolidCraft 3D sketch feature holding the builder's wires.
+fn sketch_feature(id: u64, name: &str, builder: &Builder) -> Value {
+    json!({
+        "id": id,
+        "name": name,
+        "type": "sketch",
+        "suppressed": false,
+        "plane": {"type": "origin", "name": "XY"},
+        "sketch": {
+            "points": [{"id": "origin", "pos": [0.0, 0.0], "fixed": true}],
+            "curves": [],
+            "constraints": [],
+            "counters": {"q": builder.points, "w": builder.lines},
+            "view": {"three_d": true},
+            "wires": builder.wires,
+        },
+    })
+}
+
+/// A 3D sketch feature of `edges`, each in the geometry form of a spatial sketch entity, and
+/// the wires it holds in their order. Every edge must be written.
+pub(super) fn path_sketch(id: u64, edges: &[Value]) -> Result<(Value, Vec<String>), String> {
+    let mut builder = Builder::default();
+    for edge in edges {
+        entity_geometry("path", edge, &mut builder)?;
+    }
+    let wires = builder
+        .shapes
+        .remove("path")
+        .ok_or("its path has no curves")?;
+    Ok((sketch_feature(id, &format!("Path{id}"), &builder), wires))
 }
 
 /// The wires one entity's `geometry` becomes, or why none.
@@ -267,7 +351,7 @@ fn entity_geometry(entity: &str, geometry: &Value, builder: &mut Builder) -> Res
             }
         }
         "nurbs" => {
-            let (fit, pts) = nurbs(geometry.get("curve"))?;
+            let (fit, pts) = nurbs(geometry.get("curve"), None)?;
             builder.splines += usize::from(fit.len() > 2 || pts.len() > 2);
             builder.wire(entity, &fit, &pts, None);
         }
@@ -278,6 +362,12 @@ fn entity_geometry(entity: &str, geometry: &Value, builder: &mut Builder) -> Res
                 .and_then(Value::as_str)
                 .unwrap_or("unknown");
             return Err(format!("source geometry \"{native}\" has no neutral form"));
+        }
+        "not_carried" => {
+            let why = geometry.get("why").and_then(Value::as_str);
+            return Err(why
+                .unwrap_or("its geometry is not supported yet")
+                .to_owned());
         }
         other => {
             return Err(format!(
@@ -358,9 +448,19 @@ impl Circle {
     }
 }
 
-/// Fit points and a dense polyline of a NURBS curve given as CADIR JSON.
-fn nurbs(curve: Option<&Value>) -> Result<(Vec<V3>, Vec<V3>), String> {
-    let curve = curve.ok_or("a spline without its NURBS data")?;
+/// A NURBS curve's stored data, checked to fit together.
+struct Spline {
+    degree: usize,
+    knots: Vec<f64>,
+    points: Vec<V3>,
+    weights: Vec<f64>,
+    rational: bool,
+    /// The parameter domain.
+    lo: f64,
+    hi: f64,
+}
+
+fn read_spline(curve: &Value) -> Result<Spline, String> {
     let degree = curve
         .get("degree")
         .and_then(Value::as_u64)
@@ -413,6 +513,81 @@ fn nurbs(curve: Option<&Value>) -> Result<(Vec<V3>, Vec<V3>), String> {
     if !lo.is_finite() || !hi.is_finite() || hi <= lo {
         return Err("a spline with an empty parameter range".to_owned());
     }
+    Ok(Spline {
+        degree,
+        knots,
+        points,
+        weights,
+        rational,
+        lo,
+        hi,
+    })
+}
+
+/// The points of a NURBS curve from parameter `a` to `b`, `samples` or more spread over the
+/// polynomial pieces between them, and its point at `mid`. `None` when the curve cannot be
+/// evaluated there.
+pub(super) fn nurbs_between(
+    curve: &Value,
+    a: f64,
+    b: f64,
+    mid: f64,
+    samples: usize,
+) -> Option<(Vec<V3>, V3)> {
+    let spline = read_spline(curve).ok()?;
+    let slack = 1e-9 * (spline.hi - spline.lo);
+    if a < spline.lo - slack || b > spline.hi + slack {
+        return None;
+    }
+    let (a, b) = (a.max(spline.lo), b.min(spline.hi));
+    let eval = |t: f64| {
+        spline_point(
+            spline.degree,
+            &spline.knots,
+            &spline.points,
+            &spline.weights,
+            t,
+        )
+    };
+    let mut breaks = vec![a];
+    for &knot in &spline.knots {
+        if knot > a && knot < b && breaks.last().is_none_or(|last| knot - last > slack) {
+            breaks.push(knot);
+        }
+    }
+    breaks.push(b);
+    let pieces = breaks.len() - 1;
+    if pieces > samples {
+        return None;
+    }
+    let per_piece = (samples / pieces).max(1);
+    let mut path = Vec::new();
+    for pair in breaks.windows(2) {
+        let (&from, &to) = (pair.first()?, pair.get(1)?);
+        for step in 0..per_piece {
+            path.push(eval(from + (to - from) * step as f64 / per_piece as f64)?);
+        }
+    }
+    path.push(eval(b)?);
+    Some((path, eval(mid)?))
+}
+
+/// Fit points and a dense polyline of a NURBS curve given as CADIR JSON. `samples` sets the
+/// polyline's steps in each polynomial piece, for a caller that measures along it.
+pub(super) fn nurbs(
+    curve: Option<&Value>,
+    samples: Option<usize>,
+) -> Result<(Vec<V3>, Vec<V3>), String> {
+    let Spline {
+        degree,
+        knots,
+        points,
+        weights,
+        rational,
+        lo,
+        hi,
+    } = read_spline(curve.ok_or("a spline without its NURBS data")?)?;
+    let count = points.len();
     let eval = |t: f64| spline_point(degree, &knots, &points, &weights, t);
 
     // The distinct knot values inside the domain bound the polynomial pieces.
@@ -432,7 +607,7 @@ fn nurbs(curve: Option<&Value>) -> Result<(Vec<V3>, Vec<V3>), String> {
     let per_piece = if polyline {
         1
     } else {
-        (512 / breaks.len().saturating_sub(1).max(1)).clamp(4, 48)
+        samples.unwrap_or_else(|| (512 / breaks.len().saturating_sub(1).max(1)).clamp(4, 48))
     };
     let mut pts: Vec<V3> = Vec::new();
     for pair in breaks.windows(2) {

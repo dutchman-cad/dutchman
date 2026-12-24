@@ -103,8 +103,12 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 "unresolved" => {
                     json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"unread"}})
                 }
-                "generated" => json!({"kind":"generated","shape":{"kind":"circle","value":{
-                    "diameter":lit(json!(2.0 * section.pointer("/value/region/outer_radius")?.as_f64()?))}}}),
+                "generated" => match section.pointer("/value/region/outer_radius") {
+                    Some(radius) => json!({"kind":"generated","shape":{"kind":"circle","value":{
+                        "diameter":lit(json!(2.0 * radius.as_f64()?))}}}),
+                    // A design section shape, stated as it is.
+                    None => json!({"kind":"generated","shape":section.get("value")?}),
+                },
                 _ => return None,
             };
             if let Some(e) = v.get("path_extent") {
@@ -333,24 +337,30 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             );
         }
         "sheet_metal_edge_flange" => {
-            // Plain `edges` name the final body, so they are not picks at the input.
-            let at = if v.get("edges")?.get("kind")?.as_str()? == "edges" {
-                "current"
+            // An edge the reader did not read has no members.
+            let selection = if v.get("edges")?.get("kind")?.as_str()? == "unread" {
+                json!({"at":{"kind":"input"},"picks":{"kind":"unread"}})
             } else {
-                "input"
+                // Plain `edges` name the final body, so they are not picks at the input.
+                let at = if v.get("edges")?.get("kind")?.as_str()? == "edges" {
+                    "current"
+                } else {
+                    "input"
+                };
+                let edges = v.get("edges")?.get("value")?;
+                let edges = edges
+                    .as_array()
+                    .or_else(|| edges.get("edges")?.as_array())?;
+                // Each selected edge is a distinct named member. Repeating the same
+                // feature-result target makes a multi-edge flange an ambiguous member list.
+                let picks: Vec<_> = edges
+                    .iter()
+                    .enumerate()
+                    .map(|(index, id)| json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":"edge","value":id}]}))
+                    .collect();
+                json!({"at":{"kind":at},"picks":{"kind":"named","value":picks}})
             };
-            let edges = v.get("edges")?.get("value")?;
-            let edges = edges
-                .as_array()
-                .or_else(|| edges.get("edges")?.as_array())?;
-            // Each selected edge is a distinct named member. Repeating the same
-            // feature-result target makes a multi-edge flange an ambiguous member list.
-            let picks: Vec<_> = edges
-                .iter()
-                .enumerate()
-                .map(|(index, id)| json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":"edge","value":id}]}))
-                .collect();
-            let mut data = json!({"edges":{"at":{"kind":at},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
+            let mut data = json!({"edges":selection,"bend":{"radius_side":"inside"}});
             if let Some(at) = v.pointer("/edges/value/test_selection_at") {
                 data["edges"]["at"] = at.clone();
             }

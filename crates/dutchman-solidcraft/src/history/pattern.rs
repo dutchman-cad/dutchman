@@ -3,12 +3,20 @@
 //! A linear pattern (in one or two directions) maps to a rectangular one. A circular pattern
 //! uses the same total span and instance count: partial spans include both ends, while a
 //! full turn spaces the instances around the circle without repeating the original.
+//!
+//! SolidCraft has no layout for picked points, so a point pattern becomes one two-instance
+//! pattern per point. Each runs along a construction line of the points' own sketch, from the
+//! seed's reference to the point, as far as a driven dimension measures the line, so moving a
+//! point in the sketch moves its instance.
 
+use std::collections::BTreeSet;
 use std::f64::consts::TAU;
 
+use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
-use super::sketch::{cross, dot, number, unit, v3};
+use super::infer::Copies;
+use super::sketch::{cross, dot, number, unit, v3, Shape, V3};
 use super::{name, Context};
 
 /// How far from a full turn (radians) a circular pattern may be and still be one.
@@ -18,6 +26,139 @@ const FULL_TURN: f64 = 1e-9;
 const MAX_INSTANCES: u64 = 10_000;
 /// Bound feature/body seed lists, including blends expanded after replay.
 pub(super) const MAX_SEEDS: usize = 10_000;
+/// The most picked points a pattern may have: each one becomes a timeline feature.
+const MAX_POINTS: usize = 256;
+/// How far apart (mm) two places may be and still be one.
+const SAME_PLACE: f64 = 1e-6;
+
+/// A one-slot rectangular pattern makes no copies, regardless of compute mode.
+pub(super) fn adjust_is_identity(definition: &Value) -> bool {
+    definition.get("pattern").is_some_and(|pattern| {
+        pattern.get("kind").and_then(Value::as_str) == Some("linear")
+            && pattern.get("count").and_then(Value::as_u64) == Some(1)
+            && pattern
+                .get("second")
+                .filter(|v| !v.is_null())
+                .is_none_or(|second| second.get("count").and_then(Value::as_u64) == Some(1))
+    })
+}
+
+/// The report code and reason for a pattern that is not written as SolidCraft's pattern,
+/// because its copies are not proven to be what the design builds.
+pub(super) fn copies_unproven(definition: &Value) -> Option<(&'static str, String)> {
+    let (code, base) = match definition.get("compute").and_then(Value::as_str)? {
+        "adjust" => (
+            "history/adjust-pattern-imported",
+            "Adjust re-evaluates each instance and identical copies are not proven",
+        ),
+        "unstated" => (
+            "history/pattern-compute-unknown-imported",
+            "Fusion's compute option for this pattern isn't known and its copies are not proven",
+        ),
+        _ => return None,
+    };
+    let reason = definition.get("compute_reason").and_then(Value::as_str);
+    Some((
+        code,
+        reason.map_or_else(|| base.to_owned(), |reason| format!("{base} ({reason})")),
+    ))
+}
+
+/// Why the history stops at a pattern whose compute option isn't known, where its copies were
+/// compared or could have been. Always this sentence, so that stops can be counted by it.
+pub(super) const COPIES_UNKNOWN: &str =
+    "Fusion's compute option for this pattern isn't known, and nothing stored proves its copies";
+
+/// The same stop where nothing could prove the copies or stand in for them: no verification, no
+/// SolidCraft, or a target older than 0.69.
+pub(super) const COPIES_UNCHECKED: &str =
+    "Fusion's compute option for this pattern isn't known, and this conversion can't prove its \
+     copies or import their stored result (proving takes verification and SolidCraft; importing takes \
+     a stored result and SolidCraft 0.69 or newer)";
+
+/// A pattern whose compute option isn't known: SolidCraft's pattern where the caller compares
+/// its copies with the original, else the stored result, else a stop. A step that can't be
+/// written as a pattern either stops with that reason: no stored result stands in for it.
+pub(super) fn unstated(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &mut Vec<Value>,
+    report: &mut Report,
+) -> Result<Value, String> {
+    let (code, unknown) = copies_unproven(definition).ok_or(COPIES_UNKNOWN)?;
+    let compared = ctx.copies == Copies::Compared;
+    // Writing a pattern can add to the sketches before it, so keep what there was.
+    let (before, extra) = (preceding.clone(), ctx.extra.len());
+    let flags = (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required);
+    let id = feature.get("id").and_then(Value::as_str);
+    let stages = id.and_then(|id| ctx.pattern_features.get(id).cloned());
+    let mapped = map(feature, definition, ctx, preceding);
+    if !compared || mapped.is_err() {
+        *preceding = before;
+        ctx.extra.truncate(extra);
+        (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required) = flags;
+        // A later pattern of this one must not name the stages that were taken back.
+        if let Some(id) = id {
+            match stages {
+                Some(stages) => ctx.pattern_features.insert(id.to_owned(), stages),
+                None => ctx.pattern_features.remove(id),
+            };
+        }
+    }
+    let stopped = |why: &str, report: &mut Report| {
+        report.push_coded(
+            Severity::Info,
+            super::describe(feature),
+            "history/pattern-compute-unknown-stopped",
+            format!("{unknown}; {why}"),
+        );
+    };
+    let mapped = match mapped {
+        Ok(mapped) => mapped,
+        Err(why) => {
+            stopped(&why, report);
+            return Err(why);
+        }
+    };
+    if compared {
+        ctx.copies_unknown = feature.get("id").and_then(Value::as_str).map(str::to_owned);
+        report.push(
+            Severity::Info,
+            super::describe(feature),
+            "Fusion's compute option for this pattern isn't known; it stays an editable \
+             pattern only where its copies match what the original stores",
+        );
+        return Ok(mapped);
+    }
+    let imported = match ctx.copies {
+        Copies::Unconfirmed => Err("an earlier step is not confirmed by a stored state, so its stored result does not stand in".to_owned()),
+        Copies::Limit => Err("the limit on rebuilding this design to judge its patterns is reached, so no more of them are written or replaced".to_owned()),
+        _ => super::base::adjusted_pattern(feature, ctx),
+    };
+    match imported {
+        Ok(mapped) => {
+            report.push_coded(
+                Severity::Degraded,
+                super::describe(feature),
+                code,
+                format!("Stored result imported because {unknown}; later features continue on the retained bodies"),
+            );
+            Ok(mapped)
+        }
+        Err(why) => {
+            stopped(&why, report);
+            Err(if ctx.copies == Copies::Unchecked
+                || ctx.target_version < crate::SolidCraftVersion::V0_69_0
+            {
+                COPIES_UNCHECKED
+            } else {
+                COPIES_UNKNOWN
+            }
+            .to_owned())
+        }
+    }
+}
 
 /// Maps a pattern feature whose operation is `definition`.
 pub(crate) fn map(
@@ -57,6 +198,9 @@ pub(crate) fn map(
                     return Err("patterns of a coil of hollow section are not supported yet: SolidCraft builds it from two features, and copies of the second one would not cut the copies of the first".to_owned());
                 }
                 if let Some(group) = ctx.pattern_features.get(id) {
+                    if splits_a_new_body(group, preceding) {
+                        return Err("patterns of a two-sided extrude that makes a new body, or of a new body from several sketches, are not supported yet: the later sweeps would join the original body".to_owned());
+                    }
                     features.extend(group.iter().cloned());
                 } else {
                     features.push(name.clone());
@@ -159,8 +303,14 @@ pub(crate) fn map(
             "plane": plane,
         }));
     }
+    if let Some(pattern) =
+        pattern.filter(|p| p.get("kind").and_then(Value::as_str) == Some("points"))
+    {
+        return at_points(feature, pattern, &features, &bodies, ctx, preceding);
+    }
     let layout = mapped_layout(pattern, ctx)?;
-    if repeated_endpoint(pattern) {
+    // A wrongly numbered skip would leave out another copy: only the replay shows it.
+    if repeated_endpoint(pattern) || layout.get("skip").is_some() {
         ctx.pattern_replay_required = true;
     }
     let id = ctx.id();
@@ -179,6 +329,23 @@ pub(crate) fn map(
         }
     }
     Ok(out)
+}
+
+/// Whether `group` holds the sweeps of one source feature whose first makes a new body: the two
+/// halves of a split extrude, or one extrude or revolve for each of several sketches.
+fn splits_a_new_body(group: &[String], preceding: &[Value]) -> bool {
+    let row = |name: Option<&String>| {
+        preceding
+            .iter()
+            .find(|row| row.get("name").and_then(Value::as_str) == name.map(String::as_str))
+    };
+    let field = |row: Option<&Value>, key: &str, value: &str| {
+        row.and_then(|row| row.get(key)).and_then(Value::as_str) == Some(value)
+    };
+    field(row(group.first()), "operation", "new_body")
+        && ["extrude", "revolve"]
+            .iter()
+            .any(|kind| field(row(group.last()), "type", kind))
 }
 
 /// Each stage adds copies of the whole instance set produced so far. A pattern feature
@@ -263,6 +430,235 @@ fn chain(
     Ok(last)
 }
 
+/// One instance at each picked sketch point: the seed moved from its reference to the point,
+/// keeping its orientation. A point the seed's reference lies on is the seed itself.
+fn at_points(
+    feature: &Value,
+    pattern: &Value,
+    features: &[String],
+    bodies: &[String],
+    ctx: &mut Context,
+    preceding: &mut Vec<Value>,
+) -> Result<Value, String> {
+    if !crate::VersionGate::MeasuredDimension.supported(ctx.target_version) {
+        return Err(format!(
+            "patterns at picked points need SolidCraft 0.69 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    let reference = v3(pattern.get("reference"))
+        .ok_or("its reference point on the seed has no stated position; not supported yet")?;
+    let (sketch, locations) = super::hole::picked_locations(pattern, ctx)
+        .map_err(|reason| reason.replace("hole locations", "points"))?;
+    // The lookup leaves out a picked curve without a center; a pattern would lose an instance.
+    let picks = pattern
+        .pointer("/profile/value/entities")
+        .and_then(Value::as_array);
+    if picks.into_iter().flatten().any(|id| {
+        !id.as_str()
+            .and_then(|id| sketch.shapes.get(id))
+            .is_some_and(|shape| match shape {
+                Shape::Point(_) => true,
+                Shape::Curve(curve) => curve.center.is_some(),
+                Shape::Collapsed(_) | Shape::Center(_) => false,
+            })
+    }) {
+        return Err(
+            "one of its picked points is not a point of its sketch; not supported yet".to_owned(),
+        );
+    }
+    let from =
+        |to: V3| [0, 1, 2].map(|i| to.get(i).zip(reference.get(i)).map_or(0.0, |(a, b)| a - b));
+    let mut seed_point = None;
+    let mut places: Vec<(String, V3)> = Vec::new();
+    for (id, at) in locations {
+        let delta = from(sketch.world(at));
+        let near = |other: V3| {
+            let gap = [0, 1, 2].map(|i| delta.get(i).zip(other.get(i)).map_or(0.0, |(a, b)| a - b));
+            dot(gap, gap).sqrt() <= SAME_PLACE
+        };
+        if !delta.iter().all(|c| c.is_finite()) {
+            return Err("one of its picked points has no position; not supported yet".to_owned());
+        }
+        if near([0.0; 3]) {
+            seed_point.get_or_insert(id);
+        } else if !places.iter().any(|(_, other)| near(*other)) {
+            places.push((id, delta));
+        }
+        if places.len() > MAX_POINTS {
+            return Err(format!(
+                "patterns at more than {MAX_POINTS} picked points are not supported yet"
+            ));
+        }
+    }
+    if places.is_empty() {
+        return Err(
+            "it adds no instance: every picked point is where the seed already is".to_owned(),
+        );
+    }
+    let away = from(sketch.origin).map(|c| -c);
+    let sketch_id = sketch.feature;
+    let start = match seed_point {
+        Some(id) => Some(Start::Point(id)),
+        // Off the sketch plane there is no line of the sketch to follow.
+        None if dot(away, sketch.normal).abs() > SAME_PLACE => None,
+        None => Some(Start::At([
+            dot(away, sketch.x_dir),
+            dot(away, sketch.y_dir),
+        ])),
+    };
+    let base = name(feature).map_or_else(|| "Pattern".to_owned(), str::to_owned);
+    let layouts = match start {
+        Some(start) => follow_points(sketch_id, &start, &places, &base, ctx, preceding)?,
+        None => places
+            .iter()
+            .map(|(_, delta)| {
+                let dir =
+                    unit(*delta).ok_or("one of its picked points is too close to the seed")?;
+                Ok(json!({"type": "rectangular", "dir1": dir, "count1": "2",
+                    "spacing1": format!("{} mm", dot(*delta, *delta).sqrt())}))
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+    };
+    let mut mapped: Vec<Value> = Vec::with_capacity(layouts.len());
+    let mut names = Vec::with_capacity(layouts.len());
+    let last = layouts.len();
+    for (index, layout) in (1..).zip(layouts) {
+        let mut out = json!({"id": ctx.id(), "type": "pattern", "suppressed": false,
+            "name": if index == last { base.clone() } else { format!("{base} point {index}") },
+            "features": features, "pattern": layout});
+        let unique = ctx.unique_name(&out, preceding.iter().chain(mapped.iter()));
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("name".to_owned(), json!(unique));
+            if !bodies.is_empty() {
+                fields.insert("bodies".to_owned(), json!(bodies));
+            }
+        }
+        names.push(unique);
+        mapped.push(out);
+    }
+    let out = mapped.pop().ok_or("it adds no instance")?;
+    if let Some(id) = feature.get("id").and_then(Value::as_str) {
+        ctx.pattern_features.insert(id.to_owned(), names);
+    }
+    preceding.extend(mapped);
+    ctx.builds = true;
+    ctx.pattern_replay_required = true;
+    Ok(out)
+}
+
+/// Where the lines to the picked points start.
+enum Start {
+    /// At the sketch point of this id, which the seed's reference lies on.
+    Point(String),
+    /// At these coordinates of the sketch, where it has no point.
+    At([f64; 2]),
+}
+
+/// Adds a construction line from `start` to each of `places` to their sketch, each measured by
+/// a driven dimension, and returns the layout that follows each line.
+fn follow_points(
+    sketch_id: u64,
+    start: &Start,
+    places: &[(String, V3)],
+    base: &str,
+    ctx: &Context,
+    preceding: &mut [Value],
+) -> Result<Vec<Value>, String> {
+    let mut taken: std::collections::BTreeSet<String> = ctx.params.values().cloned().collect();
+    taken.extend(measured_names(preceding));
+    let sketch = preceding
+        .iter_mut()
+        .find(|row| row.get("id").and_then(Value::as_u64) == Some(sketch_id))
+        .and_then(|row| row.get_mut("sketch"))
+        .ok_or("its sketch is not an earlier mapped sketch")?;
+    let rows = |key: &str| {
+        sketch
+            .get(key)
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default()
+    };
+    let (mut points, mut curves, mut constraints) =
+        (rows("points"), rows("curves"), rows("constraints"));
+    let mut next = [("p", &points), ("l", &curves), ("k", &constraints)].map(|(prefix, rows)| {
+        let counted = sketch
+            .pointer(&format!("/counters/{prefix}"))
+            .and_then(Value::as_u64);
+        rows.iter()
+            .filter_map(|row| {
+                let id = row.get("id")?.as_str()?;
+                id.strip_prefix(prefix)?.parse::<u64>().ok()
+            })
+            .chain(counted)
+            .max()
+            .unwrap_or(0)
+    });
+    let mut fresh = |kind: usize, prefix: &str| {
+        let n = next.get_mut(kind).map_or(0, |n| {
+            *n = n.saturating_add(1);
+            *n
+        });
+        format!("{prefix}{n}")
+    };
+    let index = |points: &[Value], id: &str| {
+        points
+            .iter()
+            .position(|point| point.get("id").and_then(Value::as_str) == Some(id))
+            .ok_or("its sketch does not carry one of its picked points")
+    };
+    let a = match start {
+        Start::Point(id) => index(&points, id)?,
+        Start::At(at) => {
+            points.push(json!({"id": fresh(0, "p"), "pos": at, "fixed": true}));
+            points.len().saturating_sub(1)
+        }
+    };
+    let mut layouts = Vec::with_capacity(places.len());
+    for (id, delta) in places {
+        let b = index(&points, id)?;
+        let line = fresh(1, "l");
+        let reach = super::params::usable_name(&format!("{base}_reach"), &taken);
+        taken.insert(reach.clone());
+        constraints.push(
+            json!({"id": fresh(2, "k"), "type": "length", "l": curves.len(),
+            "value": dot(*delta, *delta).sqrt(), "driven": true, "driven_param": reach}),
+        );
+        curves.push(json!({"id": line, "type": "line", "a": a, "b": b, "construction": true}));
+        layouts.push(
+            json!({"type": "path", "path_sketch": sketch_id, "path": [line],
+            "count": "2", "spacing": reach}),
+        );
+    }
+    let fields = sketch
+        .as_object_mut()
+        .ok_or("its sketch is not an earlier mapped sketch")?;
+    if let Some(counters) = fields.get_mut("counters").and_then(Value::as_object_mut) {
+        for (prefix, n) in ["p", "l", "k"].into_iter().zip(next) {
+            if counters.contains_key(prefix) {
+                counters.insert(prefix.to_owned(), json!(n));
+            }
+        }
+    }
+    fields.insert("points".to_owned(), Value::Array(points));
+    fields.insert("curves".to_owned(), Value::Array(curves));
+    fields.insert("constraints".to_owned(), Value::Array(constraints));
+    Ok(layouts)
+}
+
+/// The names the driven dimensions of `features`' sketches publish their lengths under.
+pub(super) fn measured_names(features: &[Value]) -> Vec<String> {
+    features
+        .iter()
+        .filter_map(|feature| feature.pointer("/sketch/constraints"))
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|constraint| constraint.get("driven_param"))
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
 fn require_chain_version(ctx: &Context) -> Result<(), String> {
     if !crate::VersionGate::MirrorChain.supported(ctx.target_version) {
         return Err(format!(
@@ -280,7 +676,7 @@ fn repeated_endpoint(pattern: Option<&Value>) -> bool {
                 .get("angles")
                 .and_then(Value::as_array)
                 .and_then(|angles| number(angles.last()))
-                .is_some_and(|last| (last - TAU).abs() <= FULL_TURN)
+                .is_some_and(|last| (last.abs() - TAU).abs() <= FULL_TURN)
     })
 }
 
@@ -306,8 +702,55 @@ fn mapped_layout(pattern: Option<&Value>, ctx: &Context) -> Result<Value, String
             }
             composite_layout(pattern)
         }
-        _ => layout(Some(pattern)),
+        _ => {
+            let mapped = layout(Some(pattern))?;
+            if mapped.get("skip").is_some()
+                && !crate::VersionGate::PatternSkip.supported(ctx.target_version)
+            {
+                return Err(format!(
+                    "patterns that skip positions need SolidCraft 0.69 or newer (target {})",
+                    ctx.target_version.minor()
+                ));
+            }
+            Ok(mapped)
+        }
     }
+}
+
+/// The skipped positions as SolidCraft saves them: `[[0, i, j]]` for the copy that stands
+/// `i` steps along the first direction and `j` along the second, both counted from the
+/// original. SolidCraft drops a bare instance number from a saved design without a message.
+fn skipped(pattern: &Value, counts: &[u64]) -> Result<Option<Value>, String> {
+    let Some(omitted) = pattern
+        .get("omitted_instances")
+        .and_then(Value::as_array)
+        .filter(|omitted| !omitted.is_empty())
+    else {
+        return Ok(None);
+    };
+    let mut positions = BTreeSet::new();
+    for index in omitted {
+        let index = index
+            .as_array()
+            .filter(|index| index.len() == counts.len())
+            .and_then(|index| {
+                index
+                    .iter()
+                    .zip(counts)
+                    .map(|(at, count)| at.as_u64().filter(|at| at < count))
+                    .collect::<Option<Vec<_>>>()
+            })
+            .filter(|index| index.iter().any(|at| *at != 0))
+            .ok_or("a skipped position is not one of its copies")?;
+        let at = |run: usize| index.get(run).copied().unwrap_or(0);
+        positions.insert((at(0), at(1)));
+    }
+    Ok(Some(
+        positions
+            .into_iter()
+            .map(|(i, j)| json!([[0, i, j]]))
+            .collect(),
+    ))
 }
 
 /// Resolve only bodies whose earlier history actually assigned a SolidCraft name. A body
@@ -461,18 +904,6 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
             Err(format!("cadmpeg does not decode its {} pattern layout yet", form.replace('_', " ")))
         }
         Some("linear") => {
-            // SolidCraft's rectangular pattern fills its whole grid; building it would add
-            // the instances the source suppressed.
-            if let Some(omitted) = pattern
-                .get("omitted_instances")
-                .and_then(Value::as_array)
-                .filter(|omitted| !omitted.is_empty())
-            {
-                return Err(format!(
-                    "patterns that skip grid positions are not supported yet: SolidCraft's rectangular pattern fills the whole grid ({} skipped)",
-                    omitted.len()
-                ));
-            }
             let dir = v3(pattern.get("direction"))
                 .and_then(unit)
                 .ok_or("its direction is not resolved")?;
@@ -521,15 +952,43 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
             if count1.saturating_mul(count2) > MAX_INSTANCES {
                 return Err("patterns with more than 10000 instances are not supported yet".to_owned());
             }
+            let second = pattern.get("second").filter(|second| !second.is_null());
+            let counts: &[u64] = if second.is_some() {
+                &[count1, count2]
+            } else {
+                &[count1]
+            };
+            if let Some(skip) = skipped(pattern, counts)? {
+                if symmetric(pattern) || second.is_some_and(symmetric) {
+                    return Err("patterns that skip positions of a centered direction are not supported yet".to_owned());
+                }
+                if let Some(fields) = out.as_object_mut() {
+                    fields.insert("skip".to_owned(), skip);
+                }
+            }
             Ok(out)
         }
         Some("linear_offsets") => {
             let (count, spacing) = regular_locations(pattern.get("offsets"), "linear offsets")?;
             layout(Some(&json!({"kind": "linear", "direction": pattern.get("direction"),
-                "spacing": spacing, "count": count})))
+                "spacing": spacing, "count": count,
+                "omitted_instances": pattern.get("omitted_instances")})))
         }
         Some("circular_angles") => {
-            let (mut count, spacing) = regular_locations(pattern.get("angles"), "circular angles")?;
+            // Angles that run against the axis are the same places about the turned axis.
+            let mut axis_dir = pattern.get("axis_dir").cloned().unwrap_or(Value::Null);
+            let mut angles = pattern.get("angles").cloned().unwrap_or(Value::Null);
+            if number(angles.get(1)).is_some_and(|second| second < 0.0) {
+                if let Some(turned) = v3(Some(&axis_dir)) {
+                    axis_dir = json!({"x": -turned[0], "y": -turned[1], "z": -turned[2]});
+                }
+                for angle in angles.as_array_mut().into_iter().flatten() {
+                    if let Some(value) = number(Some(angle)) {
+                        *angle = json!(-value);
+                    }
+                }
+            }
+            let (mut count, spacing) = regular_locations(Some(&angles), "circular angles")?;
             let span = spacing * (count.saturating_sub(1) as f64);
             if count > 1 && (span - TAU).abs() <= FULL_TURN {
                 // The endpoint coincides with the seed. SolidCraft's full-turn layout
@@ -542,7 +1001,8 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
                 span
             };
             layout(Some(&json!({"kind": "circular", "axis_origin": pattern.get("axis_origin"),
-                "axis_dir": pattern.get("axis_dir"), "angle": angle, "count": count})))
+                "axis_dir": axis_dir, "angle": angle, "count": count,
+                "omitted_instances": pattern.get("omitted_instances")})))
         }
         Some("circular") => {
             let origin = v3(pattern.get("axis_origin")).ok_or("its axis is malformed")?;
@@ -563,13 +1023,18 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
             if !degrees.is_finite() {
                 return Err("its angle is malformed".to_owned());
             }
-            Ok(json!({
+            let count = instance_count(pattern.get("count"))?;
+            let mut out = json!({
                 "type": "circular",
                 "origin": origin,
                 "axis": axis,
-                "count": instance_count(pattern.get("count"))?.to_string(),
+                "count": count.to_string(),
                 "angle": format!("{degrees} deg"),
-            }))
+            });
+            if let (Some(skip), Some(fields)) = (skipped(pattern, &[count])?, out.as_object_mut()) {
+                fields.insert("skip".to_owned(), skip);
+            }
+            Ok(out)
         }
         Some("composite") => composite_layout(pattern),
         Some("scale") => Err("progressively scaled patterns are not supported yet: SolidCraft pattern commands have no scale option".to_owned()),
@@ -627,6 +1092,8 @@ fn composite_layout(pattern: &Value) -> Result<Value, String> {
                 && second.get("type").and_then(Value::as_str) == Some("rectangular")
                 && first.get("dir2").is_none()
                 && second.get("dir2").is_none()
+                && first.get("skip").is_none()
+                && second.get("skip").is_none()
             {
                 let count1 = first
                     .get("count1")
@@ -680,6 +1147,244 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_unknown_compute_option_keeps_the_pattern_only_for_a_caller_that_compares_it() {
+        let model = json!({});
+        let feature = json!({"id": "f3d:design:feature#2", "name": "Bolt circle"});
+        let definition = json!({"compute": "unstated",
+            "seeds": [{"kind": "feature", "value": "seed"}],
+            "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "count": 4, "spacing": 7.0}});
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names.insert("seed".into(), "Hole".into());
+        ctx.copies = Copies::Compared;
+        let mapped = unstated(
+            &feature,
+            &definition,
+            &mut ctx,
+            &mut Vec::new(),
+            &mut Report::default(),
+        );
+        assert!(mapped.is_ok(), "{mapped:?}");
+        assert_eq!(ctx.copies_unknown.as_deref(), Some("f3d:design:feature#2"));
+        // Nothing compares it, and no state is stored to import: the one sentence for that.
+        ctx.copies = Copies::Unchecked;
+        ctx.copies_unknown = None;
+        let refused = unstated(
+            &feature,
+            &definition,
+            &mut ctx,
+            &mut Vec::new(),
+            &mut Report::default(),
+        );
+        assert_eq!(refused.unwrap_err(), COPIES_UNCHECKED);
+        assert!(ctx.copies_unknown.is_none());
+    }
+
+    #[test]
+    fn a_stop_says_whether_the_copies_could_have_been_compared() {
+        let model = json!({});
+        let stop = |copies: Copies, definition: &Value| {
+            let mut ctx = Context::testing(&model);
+            ctx.copies = copies;
+            ctx.feature_names.insert("seed".into(), "Seed".into());
+            unstated(
+                &json!({"id": "pattern", "name": "Grid"}),
+                definition,
+                &mut ctx,
+                &mut Vec::new(),
+                &mut Report::default(),
+            )
+            .unwrap_err()
+        };
+        let grid = json!({"compute":"unstated", "seeds":[{"kind":"feature","value":"seed"}],
+            "pattern":{"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"count":2,
+                "spacing":7.0}});
+        assert_eq!(stop(Copies::Refuted, &grid), COPIES_UNKNOWN);
+        assert_eq!(stop(Copies::Unchecked, &grid), COPIES_UNCHECKED);
+        // A pattern that can't be written at all says why.
+        let mut unwritten = grid.clone();
+        unwritten["seeds"] = json!([{"kind":"occurrences"}]);
+        for copies in [Copies::Compared, Copies::Refuted, Copies::Unchecked] {
+            let why = stop(copies, &unwritten);
+            assert!(why.starts_with("patterns of occurrences"), "{why}");
+        }
+    }
+
+    /// A design of a seed and a pattern, `test:design:feature#2`, whose results are stored.
+    fn grid_with_a_stored_result() -> dutchman_core::Model {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Seed", native_operation()),
+                design_feature(2, "Grid", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let records = wire["geometry"].clone();
+        wire["design"]["evaluations"] = json!([1, 2].map(|n| json!({
+            "id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature",
+                "value": format!("test:design:feature#{n}")}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}
+        })));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        source
+    }
+
+    #[test]
+    fn a_later_pattern_does_not_name_the_stages_an_import_replaced() {
+        let source = grid_with_a_stored_result();
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology("test:design:feature#2").unwrap();
+        let model = json!({"feature_input_topologies": [input]});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.copies = Copies::Refuted;
+        ctx.named_bodies
+            .push(("synthetic:cube:body#0".into(), "Seed body".into()));
+        ctx.feature_names.insert("seed".into(), "Seed".into());
+        let row = json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "count": 2, "spacing": 7.0});
+        let mirror = json!({"kind": "mirror", "plane_origin": {"x": 20.0, "y": 0.0, "z": 0.0},
+            "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let mut preceding = Vec::new();
+        let imported = unstated(
+            &json!({"id": "test:design:feature#2", "name": "Grid"}),
+            &json!({"compute": "unstated", "seeds": [{"kind": "feature", "value": "seed"}],
+                "pattern": {"kind": "composite",
+                    "stages": [{"pattern": row}, {"pattern": mirror}]}}),
+            &mut ctx,
+            &mut preceding,
+            &mut Report::default(),
+        )
+        .unwrap();
+        assert_eq!(imported["type"], "import");
+        assert!(preceding.is_empty(), "{preceding:?}");
+        ctx.feature_names
+            .insert("test:design:feature#2".into(), "Grid".into());
+        let later = map(
+            &json!({"id": "later", "name": "Later"}),
+            &json!({"seeds": [{"kind": "feature", "value": "test:design:feature#2"}],
+                "pattern": row}),
+            &mut ctx,
+            &mut preceding,
+        )
+        .unwrap();
+        assert_eq!(later["features"], json!(["Grid"]));
+    }
+
+    #[test]
+    fn a_step_that_cannot_be_written_stops_although_its_result_is_stored() {
+        let source = grid_with_a_stored_result();
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology("test:design:feature#2").unwrap();
+        let model = json!({"feature_input_topologies": [input]});
+        let convert = |copies: Copies, seed: Value| {
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            ctx.copies = copies;
+            ctx.named_bodies
+                .push(("synthetic:cube:body#0".into(), "Seed body".into()));
+            ctx.feature_names.insert("seed".into(), "Seed".into());
+            unstated(
+                &json!({"id": "test:design:feature#2", "name": "Grid"}),
+                &json!({"compute": "unstated", "seeds": [seed], "pattern": {"kind": "linear",
+                    "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "count": 2, "spacing": 7.0}}),
+                &mut ctx,
+                &mut Vec::new(),
+                &mut Report::default(),
+            )
+        };
+        // The result is there to import, for a pattern that could be written.
+        let written = json!({"kind": "feature", "value": "seed"});
+        assert_eq!(convert(Copies::Refuted, written).unwrap()["type"], "import");
+        for copies in [
+            Copies::Compared,
+            Copies::Refuted,
+            Copies::Unconfirmed,
+            Copies::Limit,
+            Copies::Unchecked,
+        ] {
+            let why = convert(copies, json!({"kind": "occurrences"})).unwrap_err();
+            assert!(why.starts_with("patterns of occurrences"), "{why}");
+        }
+    }
+
+    #[test]
+    fn no_stored_result_stands_in_past_an_unconfirmed_step() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.copies = Copies::Unconfirmed;
+        ctx.feature_names.insert("seed".into(), "Seed".into());
+        let mut report = Report::default();
+        let stopped = unstated(
+            &json!({"id": "pattern", "name": "Grid"}),
+            &json!({"compute":"unstated", "seeds":[{"kind":"feature","value":"seed"}],
+                "pattern":{"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"count":2,
+                    "spacing":7.0}}),
+            &mut ctx,
+            &mut Vec::new(),
+            &mut report,
+        );
+        assert_eq!(stopped.unwrap_err(), COPIES_UNKNOWN);
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("an earlier step is not confirmed")));
+    }
+
+    #[test]
+    fn a_pattern_with_an_unknown_compute_option_says_so() {
+        let reason = "seed Pocket ends at the next face";
+        let (code, detail) =
+            copies_unproven(&json!({"compute": "unstated", "compute_reason": reason})).unwrap();
+        assert_eq!(code, "history/pattern-compute-unknown-imported");
+        assert!(detail.contains("compute option isn't known"), "{detail}");
+        assert!(detail.contains(reason), "{detail}");
+        assert!(copies_unproven(&json!({})).is_none());
+    }
+
+    #[test]
+    fn adjust_pattern_keeps_native_output_only_without_copies() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names.insert("seed".into(), "Seed".into());
+        let mut definition = json!({"compute":"adjust", "seeds":[{"kind":"feature","value":"seed"}],
+            "pattern":{"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"count":1,"spacing":7.0}});
+        assert!(adjust_is_identity(&definition));
+        let adjusted = map(
+            &json!({"name":"Grid"}),
+            &definition,
+            &mut ctx,
+            &mut Vec::new(),
+        )
+        .unwrap();
+        definition.as_object_mut().unwrap().remove("compute");
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names.insert("seed".into(), "Seed".into());
+        assert_eq!(
+            adjusted,
+            map(
+                &json!({"name":"Grid"}),
+                &definition,
+                &mut ctx,
+                &mut Vec::new()
+            )
+            .unwrap()
+        );
+        definition["pattern"]["count"] = json!(3);
+        assert!(!adjust_is_identity(&definition));
+        definition["pattern"]["count"] = json!(1);
+        definition["pattern"]["second"] = json!({"count":2});
+        assert!(!adjust_is_identity(&definition));
+    }
+
+    #[test]
     fn malformed_or_oversized_chains_do_not_emit_partial_features() {
         let mirror = json!({"pattern": {"kind": "mirror",
             "plane_origin": {"x": 20.0, "y": 0.0, "z": 0.0},
@@ -717,6 +1422,283 @@ mod tests {
         }
     }
 
+    /// A sketch turned about Y (its x axis is (0.8, 0, 0.6)) and 20 mm up, holding `points` and
+    /// a line `edge` between its first two, as the context knows it and as the history holds it.
+    fn picked_sketch(points: &[[f64; 2]]) -> (super::super::sketch::Mapped, Value) {
+        use super::super::sketch::{Curve, Mapped};
+        let ids = || (1..=points.len()).map(|n| format!("p{n}"));
+        let mut shapes: std::collections::BTreeMap<String, Shape> = (1..=points.len())
+            .map(|n| (format!("point{n}"), Shape::Point(n)))
+            .collect();
+        shapes.insert(
+            "edge".to_owned(),
+            Shape::Curve(Curve {
+                pieces: Vec::new(),
+                index: 0,
+                id: "l1".to_owned(),
+                kind: "line",
+                start: Some(1),
+                end: Some(2),
+                center: None,
+            }),
+        );
+        let origin = || std::iter::once(("origin".to_owned(), [0.0, 0.0]));
+        let mapped = Mapped {
+            feature: 7,
+            normal: [-0.6, 0.0, 0.8],
+            origin: [0.0, 0.0, 20.0],
+            x_dir: [0.8, 0.0, 0.6],
+            y_dir: [0.0, 1.0, 0.0],
+            points: origin().chain(ids().zip(points.iter().copied())).collect(),
+            point_displacement: 0.0,
+            shapes,
+        };
+        let rows: Vec<Value> = mapped
+            .points
+            .iter()
+            .map(|(id, at)| json!({"id": id, "pos": at, "fixed": id == "origin"}))
+            .collect();
+        let feature = json!({"id": 7, "name": "Places", "type": "sketch", "sketch": {
+            "points": rows, "constraints": [],
+            "curves": [{"id": "l1", "type": "line", "a": 1, "b": 2, "construction": false}]}});
+        (mapped, feature)
+    }
+
+    fn picking(entities: &[&str], reference: [f64; 3]) -> Value {
+        json!({"kind": "points", "profile_filter": "all",
+            "reference": {"x": reference[0], "y": reference[1], "z": reference[2]},
+            "profile": {"kind": "sketch_entities",
+                "value": {"sketch": "places", "entities": entities}}})
+    }
+
+    /// The features a pattern of `Block` laid out by `pattern` becomes, and its sketch after.
+    fn at_picked(points: &[[f64; 2]], pattern: &Value) -> Result<(Vec<Value>, Value), String> {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.next_id = 20;
+        ctx.feature_names
+            .insert("block".to_owned(), "Block".to_owned());
+        let (mapped, feature) = picked_sketch(points);
+        ctx.sketches.insert("places".to_owned(), mapped);
+        let mut preceding = vec![feature.clone()];
+        let made = map(
+            &json!({"id": "copies", "name": "Copies"}),
+            &json!({"seeds": [{"kind": "feature", "value": "block"}], "pattern": pattern}),
+            &mut ctx,
+            &mut preceding,
+        );
+        let last = match made {
+            Ok(last) => last,
+            Err(reason) => {
+                assert_eq!(preceding, vec![feature], "a refusal changes nothing");
+                return Err(reason);
+            }
+        };
+        let sketch = preceding.remove(0);
+        preceding.push(last);
+        Ok((preceding, sketch["sketch"].clone()))
+    }
+
+    const FOUR: [[f64; 2]; 4] = [[5.0, 5.0], [90.0, 0.0], [90.0, 70.0], [-20.0, 80.0]];
+    /// The first of `FOUR` in model space.
+    const FIRST: [f64; 3] = [4.0, 5.0, 23.0];
+
+    #[test]
+    fn two_points_follow_one_measured_line_of_their_sketch() {
+        let pattern = picking(&["point1", "point2"], FIRST);
+        let (made, sketch) = at_picked(&FOUR[..2], &pattern).unwrap();
+        assert_eq!(made.len(), 1, "the place on the seed is the seed");
+        assert_eq!(made[0]["name"], "Copies");
+        assert_eq!(made[0]["features"], json!(["Block"]));
+        assert_eq!(
+            made[0]["pattern"],
+            json!({"type": "path", "path_sketch": 7, "path": ["l2"], "count": "2",
+                "spacing": "Copies_reach"})
+        );
+        assert_eq!(
+            sketch["curves"][1],
+            json!({"id": "l2", "type": "line", "a": 1, "b": 2, "construction": true})
+        );
+        let measure = &sketch["constraints"][0];
+        assert_eq!(measure["driven_param"], "Copies_reach");
+        assert_eq!(
+            (&measure["driven"], &measure["l"]),
+            (&json!(true), &json!(1))
+        );
+        let length = measure["value"].as_f64().unwrap();
+        assert!((length - 85.0_f64.hypot(5.0)).abs() < 1e-9, "{length}");
+        assert_eq!(
+            sketch["points"].as_array().unwrap().len(),
+            3,
+            "no point is added"
+        );
+    }
+
+    #[test]
+    fn four_points_make_a_copy_each_apart_from_the_one_on_the_seed() {
+        let picks = ["point1", "point2", "point3", "point4"];
+        let (made, sketch) = at_picked(&FOUR, &picking(&picks, FIRST)).unwrap();
+        let names: Vec<_> = made.iter().map(|row| row["name"].clone()).collect();
+        assert_eq!(names, ["Copies point 1", "Copies point 2", "Copies"]);
+        let spacings: Vec<_> = made
+            .iter()
+            .map(|row| row["pattern"]["spacing"].clone())
+            .collect();
+        assert_eq!(
+            spacings,
+            ["Copies_reach", "Copies_reach_2", "Copies_reach_3"]
+        );
+        let ends: Vec<_> = sketch["curves"].as_array().unwrap()[1..]
+            .iter()
+            .map(|line| (line["a"].clone(), line["b"].clone()))
+            .collect();
+        assert_eq!(ends, [2, 3, 4].map(|end| (json!(1), json!(end))));
+    }
+
+    #[test]
+    fn a_reference_off_every_point_starts_the_lines_at_a_fixed_point() {
+        // (-15, 0) in the sketch.
+        let pattern = picking(&["point1", "point2"], [-12.0, 0.0, 11.0]);
+        let (made, sketch) = at_picked(&FOUR[..2], &pattern).unwrap();
+        assert_eq!(made.len(), 2, "the seed stays and every point gets a copy");
+        let start = &sketch["points"][3];
+        assert_eq!(
+            (&start["id"], &start["fixed"]),
+            (&json!("p3"), &json!(true))
+        );
+        assert!((start["pos"][0].as_f64().unwrap() + 15.0).abs() < 1e-9);
+        assert!(start["pos"][1].as_f64().unwrap().abs() < 1e-9);
+        assert!(sketch["curves"].as_array().unwrap()[1..]
+            .iter()
+            .all(|line| line["a"] == 3));
+    }
+
+    #[test]
+    fn a_reference_off_the_sketch_plane_keeps_fixed_offsets() {
+        let pattern = picking(&["point1"], [4.0, 5.0, 20.0]);
+        let (made, sketch) = at_picked(&FOUR[..1], &pattern).unwrap();
+        assert_eq!(
+            made[0]["pattern"],
+            json!({"type": "rectangular", "dir1": [0.0, 0.0, 1.0], "count1": "2",
+                "spacing1": "3 mm"})
+        );
+        assert_eq!(sketch["constraints"], json!([]));
+    }
+
+    #[test]
+    fn places_that_coincide_count_once() {
+        let points = [[5.0, 5.0], [90.0, 0.0], [90.0, 0.0]];
+        let pattern = picking(&["point1", "point2", "point3"], FIRST);
+        assert_eq!(at_picked(&points, &pattern).unwrap().0.len(), 1);
+    }
+
+    #[test]
+    fn point_patterns_that_cannot_be_placed_say_why() {
+        let mut unplaced = picking(&["point1", "point2"], FIRST);
+        unplaced["reference"] = Value::Null;
+        for (pattern, reason) in [
+            (unplaced, "no stated position"),
+            (
+                picking(&["point1", "edge"], FIRST),
+                "not a point of its sketch",
+            ),
+            (
+                picking(&["point1", "absent"], FIRST),
+                "are not in its sketch",
+            ),
+            (picking(&["point1"], FIRST), "adds no instance"),
+        ] {
+            let refused = at_picked(&FOUR, &pattern).unwrap_err();
+            assert!(refused.contains(reason), "{reason}: {refused}");
+            assert!(!refused.contains("hole"), "{refused}");
+        }
+        let many: Vec<[f64; 2]> = (0..300).map(|n| [f64::from(n), 0.0]).collect();
+        let ids: Vec<String> = (1..=many.len()).map(|n| format!("point{n}")).collect();
+        let picks: Vec<&str> = ids.iter().map(String::as_str).collect();
+        assert!(at_picked(&many, &picking(&picks, FIRST))
+            .unwrap_err()
+            .contains("more than 256 picked points"));
+
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_54_0;
+        ctx.feature_names
+            .insert("block".to_owned(), "Block".to_owned());
+        let refused = map(
+            &json!({"id": "copies"}),
+            &json!({"seeds": [{"kind": "feature", "value": "block"}],
+                "pattern": picking(&["point1"], FIRST)}),
+            &mut ctx,
+            &mut Vec::new(),
+        )
+        .unwrap_err();
+        assert!(
+            refused.contains("need SolidCraft 0.69 or newer"),
+            "{refused}"
+        );
+    }
+
+    #[test]
+    fn a_pattern_of_a_split_extrude_repeats_both_halves() {
+        let wire = Value::Null;
+        let definition = json!({"seeds": [{"kind": "feature", "value": "slot"}],
+            "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "spacing": 20.0, "count": 3, "omitted_instances": [], "symmetric": false}});
+        let halves = ["Slot (first side)".to_owned(), "Slot".to_owned()];
+        for (operations, accepted) in [(["cut", "cut"], true), (["new_body", "join"], false)] {
+            let mut ctx = Context::testing(&wire);
+            ctx.feature_names.insert("slot".into(), "Slot".into());
+            ctx.pattern_features.insert("slot".into(), halves.to_vec());
+            let mut preceding: Vec<Value> = halves
+                .iter()
+                .zip(operations)
+                .map(|(name, operation)| {
+                    json!({"type": "extrude", "name": name, "operation": operation})
+                })
+                .collect();
+            let feature = json!({"id": "copies", "name": "Copies"});
+            let mapped = map(&feature, &definition, &mut ctx, &mut preceding);
+            if accepted {
+                assert_eq!(mapped.unwrap()["features"], json!(halves));
+            } else {
+                let why = mapped.unwrap_err();
+                assert!(
+                    why.contains("two-sided extrude that makes a new body"),
+                    "{why}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_pattern_of_a_revolve_over_several_sketches_repeats_cuts_but_no_new_body() {
+        let wire = Value::Null;
+        let definition = json!({"seeds": [{"kind": "feature", "value": "ring"}],
+            "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "spacing": 20.0, "count": 3, "omitted_instances": [], "symmetric": false}});
+        let sweeps = ["Ring (sketch 1)".to_owned(), "Ring".to_owned()];
+        for (operations, accepted) in [(["cut", "cut"], true), (["new_body", "join"], false)] {
+            let mut ctx = Context::testing(&wire);
+            ctx.feature_names.insert("ring".into(), "Ring".into());
+            ctx.pattern_features.insert("ring".into(), sweeps.to_vec());
+            let mut preceding: Vec<Value> = sweeps
+                .iter()
+                .zip(operations)
+                .map(|(name, operation)| {
+                    json!({"type": "revolve", "name": name, "operation": operation})
+                })
+                .collect();
+            let feature = json!({"id": "copies", "name": "Copies"});
+            let mapped = map(&feature, &definition, &mut ctx, &mut preceding);
+            if accepted {
+                assert_eq!(mapped.unwrap()["features"], json!(sweeps));
+            } else {
+                let why = mapped.unwrap_err();
+                assert!(why.contains("a new body from several sketches"), "{why}");
+            }
+        }
+    }
+
     #[test]
     fn linear_patterns_become_rectangular() {
         let linear = json!({"kind": "linear", "direction": {"x": 2.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 3, "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 15.0, "count": 2, "symmetric": false}, "omitted_instances": [], "symmetric": false});
@@ -729,11 +1711,89 @@ mod tests {
         let mut skipping = linear.clone();
         skipping["omitted_instances"] = json!([[1, 1], [2, 0]]);
         assert_eq!(
-            layout(Some(&skipping)).unwrap_err(),
-            "patterns that skip grid positions are not supported yet: SolidCraft's rectangular pattern fills the whole grid (2 skipped)"
+            layout(Some(&skipping)).unwrap()["skip"],
+            json!([[[0, 1, 1]], [[0, 2, 0]]])
         );
+        // The original, a position outside the grid and a one-number position are refused.
+        for wrong in [json!([[0, 0]]), json!([[3, 0]]), json!([[1]])] {
+            skipping["omitted_instances"] = wrong;
+            assert_eq!(
+                layout(Some(&skipping)).unwrap_err(),
+                "a skipped position is not one of its copies"
+            );
+        }
+        skipping["omitted_instances"] = json!([[1, 0]]);
+        skipping["symmetric"] = json!(true);
+        assert!(layout(Some(&skipping))
+            .unwrap_err()
+            .contains("centered direction"));
+        skipping["symmetric"] = json!(false);
         skipping["omitted_instances"] = json!([]);
         assert_eq!(layout(Some(&skipping)), layout(Some(&linear)));
+    }
+
+    #[test]
+    fn circular_and_listed_layouts_keep_their_skipped_positions() {
+        let axis = |z: f64| json!({"x": 0.0, "y": 0.0, "z": z});
+        let angles = json!({"kind": "circular_angles", "axis_origin": axis(0.0),
+            "axis_dir": axis(1.0), "angles": [0.0, -0.5, -1.0, -1.5], "omitted_instances": [[2]]});
+        let mapped = layout(Some(&angles)).unwrap();
+        assert_eq!(mapped["axis"], json!([0.0, 0.0, -1.0]));
+        assert_eq!(mapped["count"], "4");
+        assert_eq!(mapped["skip"], json!([[[0, 2, 0]]]));
+        let listed = json!({"kind": "linear_offsets", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "offsets": [0.0, 4.0, 8.0], "omitted_instances": [[1]]});
+        assert_eq!(layout(Some(&listed)).unwrap()["skip"], json!([[[0, 1, 0]]]));
+    }
+
+    #[test]
+    fn a_skip_needs_a_target_that_saves_it_and_a_replay() {
+        let model = json!({});
+        let definition = json!({"seeds": [{"kind": "feature", "value": "seed"}],
+            "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "spacing": 7.0, "count": 3, "omitted_instances": [[1]]}});
+        for (target, accepted) in [
+            (crate::SolidCraftVersion::V0_69_0, true),
+            (crate::SolidCraftVersion::V0_54_1, false),
+        ] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target;
+            ctx.feature_names.insert("seed".into(), "Seed".into());
+            let mapped = map(
+                &json!({"name": "Grid"}),
+                &definition,
+                &mut ctx,
+                &mut Vec::new(),
+            );
+            if accepted {
+                assert_eq!(mapped.unwrap()["pattern"]["skip"], json!([[[0, 1, 0]]]));
+                assert!(ctx.pattern_replay_required);
+            } else {
+                assert!(mapped.unwrap_err().contains("need SolidCraft 0.69"));
+            }
+        }
+    }
+
+    /// A mirror whose seed is a pattern repeats the pattern's copies only, as SolidCraft's
+    /// own mirror of a pattern feature does, so the pattern is named and its seed is not.
+    #[test]
+    fn a_mirror_of_a_pattern_names_the_pattern_alone() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+        ctx.feature_names.insert("grid".into(), "Grid".into());
+        let definition = json!({"seeds": [{"kind": "feature", "value": "grid"}],
+            "pattern": {"kind": "mirror", "plane_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}});
+        let mut preceding = vec![json!({"type": "pattern", "name": "Grid", "features": ["Bore"]})];
+        let mapped = map(
+            &json!({"name": "Copy"}),
+            &definition,
+            &mut ctx,
+            &mut preceding,
+        )
+        .unwrap();
+        assert_eq!(mapped["features"], json!(["Grid"]));
     }
 
     #[test]
@@ -799,6 +1859,28 @@ mod tests {
         assert!(layout(Some(&json!({"kind": "linear", "spacing": 1.0, "count": 2, "omitted_instances": [], "symmetric": false}))).is_err());
     }
     #[test]
+    fn a_whole_turn_keeps_every_instance_and_a_first_to_last_turn_repeats_the_seed() {
+        let axis = json!({"x": 0.0, "y": 0.0, "z": 1.0});
+        let origin = json!({"x": 0.0, "y": 0.0, "z": 0.0});
+        // Six instances spread over the whole turn are 60 degrees apart.
+        let spread = json!({"kind": "circular", "axis_origin": origin, "axis_dir": axis,
+            "angle": TAU, "count": 6});
+        assert!(!repeated_endpoint(Some(&spread)));
+        let mapped = layout(Some(&spread)).unwrap();
+        assert_eq!(mapped["count"], "6");
+        assert_eq!(mapped["angle"], "360 deg");
+        // Six from the first to the last over a turn are 72 degrees apart, and the sixth is
+        // on the seed. A source that means the spread above must not state this.
+        let angles: Vec<f64> = (0..6_u32).map(|i| TAU / 5.0 * f64::from(i)).collect();
+        let ends = json!({"kind": "circular_angles", "axis_origin": origin, "axis_dir": axis,
+            "angles": angles});
+        assert!(repeated_endpoint(Some(&ends)));
+        let mapped = layout(Some(&ends)).unwrap();
+        assert_eq!(mapped["count"], "5");
+        assert_eq!(mapped["angle"], "360 deg");
+    }
+
+    #[test]
     fn patterns_cadmpeg_does_not_decode_say_so() {
         let model = json!({});
         let reason = |definition: Value| {
@@ -836,5 +1918,35 @@ mod tests {
             layout(Some(&json!({"kind": "unresolved", "form": "mirror"}))).unwrap_err(),
             "cadmpeg does not decode its mirror pattern layout yet"
         );
+    }
+}
+
+#[cfg(test)]
+mod multiple_sweep_tests {
+    use super::*;
+
+    #[test]
+    fn patterns_and_mirrors_expand_the_complete_source_feature() {
+        for pattern in [
+            json!({"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},"spacing":4.0,"count":3,"symmetric":false,"omitted_instances":[]}),
+            json!({"kind":"mirror","plane_origin":{"x":0.0,"y":0.0,"z":0.0},"plane_normal":{"x":1.0,"y":0.0,"z":0.0}}),
+        ] {
+            let wire = Value::Null;
+            let mut ctx = Context::testing(&wire);
+            ctx.feature_names.insert("source".into(), "Sweep".into());
+            ctx.pattern_features
+                .insert("source".into(), vec!["First sweep".into(), "Sweep".into()]);
+            let result = map(
+                &json!({"id":"copies","name":"Copies"}),
+                &json!({"seeds":[{"kind":"feature","value":"source"}],"pattern":pattern}),
+                &mut ctx,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(
+                result.get("features"),
+                Some(&json!(["First sweep", "Sweep"]))
+            );
+        }
     }
 }

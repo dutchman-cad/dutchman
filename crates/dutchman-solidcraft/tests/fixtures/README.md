@@ -66,11 +66,9 @@ the licence, FreeCAD build, recipe, and measured geometry. The root fixtures use
 | `freecad-1.1.4/S13c.FCStd` | S13, variant c, generated in FreeCAD 1.1.4: the same six-hole plate, with a construction origin point in the decoded sketch. | One solid, 11660.70799341 mm³; six holes. |
 | `P08b.FCStd` | P08, variant b: a round plate with a hole and a full-turn polar pattern with eight occurrences. | One solid, 13006.19358586 mm³; eight distinct holes. |
 
-At the current cadmpeg pin, P08b's neutral pattern uses -Y for the saved Z axis and includes
-0 and 360 degrees among its eight explicit locations. The raw fixture test exposes that
-mapping, and replay after correcting only the neutral axis must refuse the seven-hole
-result by volume. A separate neutral model with the recipe's axis and eight distinct
-locations verifies the expected volume. The native fixture itself is never modified.
+P08b's full-turn polar pattern converts to eight evenly spaced holes about the saved Z axis.
+The test also edits the neutral pattern to seven holes, which replay must refuse by volume.
+The native fixture itself is never modified.
 
 ## CC0 FreeCAD partial-history fixture
 
@@ -96,3 +94,10 @@ The verification evidence unit tests build all inputs in Rust: a synthetic 10 mm
 measurements and a generated box command script. Scale, face removal, shell opening and
 parameter mutations are made in memory. The source parameter model uses the public example
 cube already used by Dutchman's tests. No external design files are added.
+
+## Bored plate
+
+`bore_plate.FCStd` is a made-up 100 x 100 x 10 mm plate with a 3 mm bore 5 mm deep, made for
+these tests with a FreeCAD 26.3 script and dedicated to the public domain under CC0-1.0.
+`bore_plate_deep.FCStd` is the same file with the pocket's `Length` set to 7 mm in
+`Document.xml` and nothing recomputed, so its history and its stored shape disagree.

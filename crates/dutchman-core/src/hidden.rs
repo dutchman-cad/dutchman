@@ -83,13 +83,20 @@ pub(crate) fn fusion(model: Model, report: &mut Report) -> Model {
                 .map(|b| b.id.as_str())
                 .chain(model.ir.geometry.faces.iter().map(|f| f.id.as_str()))
                 .collect();
-            let kept: BTreeSet<_> = shown
+            let kept: BTreeSet<String> = shown
                 .ir
                 .geometry
                 .bodies
                 .iter()
-                .map(|b| b.id.as_str())
-                .chain(shown.ir.geometry.faces.iter().map(|f| f.id.as_str()))
+                .map(|b| b.id.as_str().to_owned())
+                .chain(
+                    shown
+                        .ir
+                        .geometry
+                        .faces
+                        .iter()
+                        .map(|f| f.id.as_str().to_owned()),
+                )
                 .collect();
             shown.ir.model.appearance_bindings.retain(|binding| {
                 use cadmpeg_ir::appearance::AppearanceTarget;
@@ -173,6 +180,8 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
             // The shown bodies are a subset of the file's: restate them.
             source_step: None,
             configuration_geometry: model.configuration_geometry.clone(),
+            preview: None,
+            linked_copies: model.linked_copies.clone(),
             merge_bodies: model.merge_bodies,
             openscad: model.openscad.clone(),
         },
@@ -191,7 +200,7 @@ struct Plan {
 /// `None` when `filtered` leaves the model as it is.
 fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     let bodies = &model.ir.geometry.bodies;
-    let mut document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
+    let mut document = crate::ir_wire::model_to_value(&model.ir).map_err(|err| err.to_string())?;
     // FreeCAD hides what a hidden container holds. Other formats say each body's and each
     // occurrence's own visibility, and the assembly writer keeps hidden occurrences hidden.
     let freecad = document.pointer("/native/fcstd").is_some();
@@ -573,7 +582,7 @@ mod tests {
             {"id": "synthetic:test:binding#face", "target": {"entity": {"kind":"face","value":face}}, "appearance": "synthetic:test:appearance#red", "channels": {}},
             {"id": "synthetic:test:binding#missing", "target": {"entity": {"kind":"face","value":"synthetic:test:face#missing"}}, "appearance": "synthetic:test:appearance#red", "channels": {}}
         ]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         let shown = fusion(model, &mut report);
         assert_eq!(shown.ir.geometry.bodies.len(), 1);
@@ -649,7 +658,7 @@ mod tests {
             rows.extend(copies);
         }
         Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..part
         }
     }
@@ -710,7 +719,7 @@ mod tests {
         m["product_definitions"] = json!([{"id": "test:model:component#box", "kind": "part", "bodies": [target], "bom_properties": {}}]);
         m["features"] = json!([{"id": "test:model:feature#cut", "ordinal": 0, "suppressed": false, "outputs": [target], "definition": {"kind": "operation", "value": {"kind": "combine", "value": {"op": "cut", "keep_tools": false, "operands": {"target": {"kind": "bodies", "value": [target]},
                     "tools": {"kind": "bodies", "value": [id("body", 0)]}}, "destination": "target_component"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         model
     }
 
@@ -736,7 +745,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(tool);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let mut report = Report::default();
         let kept = fusion(model, &mut report);
         assert_eq!(kept.ir.geometry.bodies.len(), 2);
@@ -760,7 +769,7 @@ mod tests {
             "prototype": {"kind": "local", "definition": "test:model:component#tool"},
             "parent": {"kind": "root"}, "transform": crate::placement::IDENTITY,
             "scale": [1, 1, 1], "visible": false}]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let definitions = model.ir.model.product_definitions.clone();
         let mut report = Report::default();
         let kept = fusion(model, &mut report);
@@ -890,7 +899,7 @@ mod tests {
         ];
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["native"]["fcstd"] = json!({"objects":[{"id":"test:visibility:object#container", "type_name":"App::Part", "name":"Container"}]});
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         assert!(
             shown(&model).unwrap().is_none(),
             "the shown insertion keeps its shared geometry"
@@ -988,10 +997,10 @@ mod tests {
         assert!(!hidden_bodies(&wire, &wire["model"]).contains(second.as_str().unwrap()));
         let _ = wire["model"]["occurrences"].as_array_mut().unwrap().pop();
         // Other formats state each occurrence's own visibility, so nothing is propagated.
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         assert!(shown(&model).unwrap().is_none());
         wire["native"]["fcstd"] = json!({"objects":[{"id":"test:visibility:object#container", "type_name":"App::Part", "name":"Container"}]});
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let (shown, count) = shown(&model).unwrap().unwrap();
         assert_eq!(count, 1);
         assert_eq!(shown.ir.geometry.bodies.len(), 1);
@@ -1030,7 +1039,7 @@ mod tests {
         m["curves"].as_array_mut().unwrap().extend(bases);
         m.insert("procedural_curves".to_owned(), json!(constructions));
         let model = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..model
         };
         let (shown, _) = shown(&model).unwrap().unwrap();
@@ -1119,7 +1128,7 @@ mod tests {
         let mut model = two_cubes(Some(false));
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["design"] = design;
-        model.ir = crate::ir_wire::from_value(wire).unwrap();
+        *model.ir = crate::ir_wire::from_value(wire).unwrap();
         let before = crate::design_history::states::input_topology(&model.ir, &feature_id(2))
             .expect("the state before the second feature");
         let (shown, _) = shown(&model).unwrap().unwrap();
@@ -1145,7 +1154,7 @@ mod tests {
             .map(|body| body["id"].clone())
             .collect();
         wire["model"]["product_definitions"] = json!([{"id": "fcstd:model:component#body", "kind": "part", "label": "Body", "bodies": ids, "bom_properties": {}}]);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         let (shown, _) = shown(&model).unwrap().unwrap();
         assert_eq!(shown.ir.geometry.bodies.len(), 1);
     }
@@ -1161,7 +1170,7 @@ mod tests {
         let mut model = two_cubes(Some(false));
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["geometry"]["bodies"][0]["visible"] = json!(false);
-        model.ir = crate::test_products::read(&wire);
+        *model.ir = crate::test_products::read(&wire);
         assert!(shown(&model).unwrap().is_none());
     }
 }

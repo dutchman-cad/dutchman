@@ -10,6 +10,30 @@ use serde_json::{json, Value};
 /// when SolidCraft gives no area and box to bound its meshes' error by.
 pub(crate) const VOLUME_RELATIVE: f64 = 1e-4;
 
+/// Two bodies that SolidCraft both measured from their exact surfaces: the relative difference
+/// in volume and in area at which a replay no longer matches the original.
+pub(crate) const EXACT_MEASURE_RELATIVE: f64 = 1e-5;
+
+/// For such a pair, the least its center of mass may move, in millimeters, and the share of the
+/// larger box diagonal.
+pub(crate) const EXACT_CENTROID: (f64, f64) = (1e-3, 1e-5);
+
+/// Surfaces of two exactly measured bodies: how far apart, in millimeters, two planes or
+/// cylinders may be, or two radii, and still be one surface.
+pub(crate) const SURFACE_POSITION_MM: f64 = POSITION_MIN_MM;
+
+/// How far apart two unit directions of such a surface may be.
+pub(crate) const SURFACE_DIRECTION: f64 = 1e-4;
+
+/// The least, in square millimeters, and the share of the larger area that the faces on one
+/// surface may differ by. SolidCraft gives the faces of an exactly measured body their exact
+/// areas.
+pub(crate) const SURFACE_AREA: (f64, f64) = (0.01, 1e-3);
+
+/// The share of the larger area the faces on one surface may differ by when a body is measured
+/// from a mesh. The surfaces themselves are still exact.
+pub(crate) const SURFACE_MESH_AREA_RELATIVE: f64 = 2e-2;
+
 /// SolidCraft measures a body from a mesh whose chords keep within this fraction of the body's
 /// box diagonal from its faces.
 pub(crate) const MESH_CHORD_RELATIVE: f64 = 5e-5;
@@ -40,6 +64,10 @@ pub(crate) const STORED_EXACT: (f64, f64) = (0.5, 0.01);
 /// A body the source stores with a box over sampled points: the same two numbers.
 pub(crate) const STORED_SAMPLED: (f64, f64) = (1.0, 0.02);
 
+/// The relative difference at which two replays no longer hold the same solid. Both are measured
+/// by the same SolidCraft, so only rounding separates two measurements of one solid.
+pub(crate) const SAME_SOLID_RELATIVE: f64 = 1e-6;
+
 /// Two measurements of one replay, before and after a step: the most a body's volume may differ,
 /// as a share of it, and its box, in millimeters, when the step changed nothing. SolidCraft
 /// measures both the same way, so its mesh's error is in both alike.
@@ -52,8 +80,33 @@ pub(crate) const STEP_CHANGE_RELATIVE: f64 = 1e-6;
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
 pub(crate) const NO_VOLUME_MM3: f64 = 1e-6;
 
+/// A flat-sided cavity, in millimeters across, that SolidCraft leaves out of a solid: too small
+/// to make or to see.
+pub(crate) const NO_CAVITY_MM: f64 = 1e-3;
+
+/// How far, in millimeters, edges must lie off their faces before the report mentions it:
+/// smaller gaps are ordinary modeling tolerance in the files converted.
+pub(crate) const EDGE_GAP_NOTE_MM: f64 = 0.01;
+
+/// How far, in millimeters, edges must lie off their faces before a body needs a look: a gap
+/// this large can be seen and measured on the part.
+pub(crate) const EDGE_GAP_PARTIAL_MM: f64 = 0.1;
+
+/// The share of a body's box diagonal such a gap must also pass, so the same distance on a
+/// large body, where it changes little, stays a note.
+pub(crate) const EDGE_GAP_PARTIAL_DIAGONAL: f64 = 2e-3;
+
 /// Fillet and chamfer input-edge proof: how far apart two positions may be, in millimeters.
 pub(crate) const EDGE_POSITION_MM: f64 = 1e-6;
+
+/// Fillet and chamfer input-edge proof: how far, in millimeters, a rebuilt edge's middle and
+/// length may be from those of a spline witness whose ends it has. A source stores the
+/// intersection of two curved faces as a spline that approximates it.
+pub(crate) const EDGE_SPLINE_FIT_MM: f64 = 1e-3;
+
+/// Fillet and chamfer input-edge proof: the most, in millimeters, that the source's own position
+/// tolerance may add for the ends it stores of an edge whose middle is proven.
+pub(crate) const EDGE_STORED_END_MM: f64 = 1e-5;
 
 /// Fillet and chamfer input-edge proof: how far from square or parallel two unit directions
 /// may be.
@@ -99,6 +152,19 @@ pub(crate) const CAP_AREA: (f64, f64) = (1.0, 0.03);
 /// Extrude end-cap proof: how far, in millimeters, a face's plane may be from the end plane.
 pub(crate) const CAP_PLANE_MM: f64 = 1e-4;
 
+/// Display mesh: the share of its own box diagonal by which a side of the mesh a source keeps
+/// for the screen may be longer than the written part's before geometry counts as missing, and
+/// at least [`POSITION_MIN_MM`]. The mesh lies on or inside the curves it follows, so a whole
+/// part is never clearly smaller; 1% leaves room for coarse screen meshes that step outside a
+/// hollow curve.
+pub(crate) const PREVIEW_SIZE_RELATIVE: f64 = 0.01;
+
+/// Display mesh: the share of its own area by which the mesh may exceed the written part's
+/// before geometry counts as missing. Chords make its area a little less than the exact one,
+/// so a whole part is never clearly below it; 2%, as for any curved face measured from a mesh
+/// ([`FACE_AREA_CURVED`]), covers SolidCraft measuring from a mesh of its own.
+pub(crate) const PREVIEW_AREA_RELATIVE: f64 = 0.02;
+
 /// The tolerances a history check uses, as report fields. Every number is a millimeter
 /// distance, a unitless share (a fraction of the size it applies to) or a radian angle, as
 /// its name says.
@@ -109,6 +175,15 @@ pub fn report() -> Value {
             "bodies": "the replayed and original design hold the same number of bodies",
             "volume_relative": VOLUME_RELATIVE,
             "area_relative": AREA_RELATIVE,
+            "exact_measure_relative": EXACT_MEASURE_RELATIVE,
+            "exact_centroid_min_mm": EXACT_CENTROID.0,
+            "exact_centroid_diagonal_relative": EXACT_CENTROID.1,
+            "surface_position_mm": SURFACE_POSITION_MM,
+            "surface_direction": SURFACE_DIRECTION,
+            "surface_area_min_mm2": SURFACE_AREA.0,
+            "surface_area_relative": SURFACE_AREA.1,
+            "surface_mesh_area_relative": SURFACE_MESH_AREA_RELATIVE,
+            "exact": "where SolidCraft measures both bodies from their exact surfaces, the exact numbers apply to volume, area, and center of mass, with no allowance for a measuring mesh",
             "position_min_mm": POSITION_MIN_MM,
             "position_diagonal_relative": POSITION_DIAGONAL_RELATIVE,
             "mesh_chord_relative": MESH_CHORD_RELATIVE,
@@ -121,7 +196,7 @@ pub fn report() -> Value {
             "parameter_scale_floor": 1.0,
             "centroid_min_mm": POSITION_MIN_MM,
             "centroid_diagonal_relative": POSITION_DIAGONAL_RELATIVE,
-            "counts": "raw kernel counts are informational; available merged analytic face counts must match; edge counts are informational; free-form or mesh totals are not compared; analytic surface-kind counts must match when available, or meet source minimums when the source has free-form faces",
+            "counts": "raw kernel counts are informational; available merged analytic face counts must match, except that the pieces of a face split by a live step may stay apart when the raw counts are equal; edge counts are informational; free-form or mesh totals are not compared; analytic surface-kind counts must match when available, or meet source minimums when the source has free-form faces",
             "manifold": "not checked: no explicit evaluator result",
         },
         "stored_bodies": {
@@ -138,9 +213,11 @@ pub fn report() -> Value {
             "step_centroid": "the position numbers of `replay`, plus what the allowed difference in volume can shift the center of mass and the error stated for the stored one",
             "step_face_count": "counting adjacent pieces of one surface once; another count alone is no difference but leaves the step unconfirmed; not compared for a body with a face that is not a plane, cylinder, cone, or sphere",
         },
-        "import": {"no_volume_mm3": NO_VOLUME_MM3},
+        "import": {"no_volume_mm3": NO_VOLUME_MM3, "no_cavity_mm": NO_CAVITY_MM},
         "edge_proof": {
             "position_mm": EDGE_POSITION_MM,
+            "stored_end_mm": EDGE_STORED_END_MM,
+            "spline_fit_mm": EDGE_SPLINE_FIT_MM,
             "direction": EDGE_DIRECTION,
             "blame_distance_mm": EDGE_BLAME_MM,
         },
@@ -158,6 +235,12 @@ pub fn report() -> Value {
             "area_min_mm2": CAP_AREA.0,
             "area_relative": CAP_AREA.1,
             "plane_mm": CAP_PLANE_MM,
+        },
+        "preview": {
+            "size_min_mm": POSITION_MIN_MM,
+            "size_diagonal_relative": PREVIEW_SIZE_RELATIVE,
+            "area_relative": PREVIEW_AREA_RELATIVE,
+            "corner_mm": dutchman_core::PREVIEW_CORNER_MM,
         },
     })
 }
@@ -177,15 +260,31 @@ mod tests {
         assert_eq!(POSITION_MIN_MM, 0.01);
         assert_eq!(POSITION_DIAGONAL_RELATIVE, 4.0 * 5e-5);
         assert_eq!(AREA_RELATIVE, 1e-3);
+        assert_eq!(EXACT_MEASURE_RELATIVE, 1e-5);
+        assert_eq!(EXACT_CENTROID, (1e-3, 1e-5));
+        assert_eq!((SURFACE_POSITION_MM, SURFACE_DIRECTION), (0.01, 1e-4));
+        assert_eq!(SURFACE_AREA, (0.01, 1e-3));
+        assert_eq!(SURFACE_MESH_AREA_RELATIVE, 2e-2);
         assert_eq!(STORED_EXACT, (0.5, 0.01));
         assert_eq!(STORED_SAMPLED, (1.0, 0.02));
         assert_eq!(STEP_IDLE, (1e-7, 1e-6));
         assert_eq!(STEP_CHANGE_RELATIVE, 1e-6);
         assert_eq!(NO_VOLUME_MM3, 1e-6);
+        assert_eq!(NO_CAVITY_MM, 1e-3);
+        assert_eq!(
+            (
+                EDGE_GAP_NOTE_MM,
+                EDGE_GAP_PARTIAL_MM,
+                EDGE_GAP_PARTIAL_DIAGONAL
+            ),
+            (0.01, 0.1, 2e-3)
+        );
         assert_eq!(
             (EDGE_POSITION_MM, EDGE_DIRECTION, EDGE_BLAME_MM),
             (1e-6, 1e-6, 0.01)
         );
+        assert_eq!(EDGE_STORED_END_MM, 1e-5);
+        assert_eq!(EDGE_SPLINE_FIT_MM, 1e-3);
         assert_eq!((FACE_POSITION_MM, FACE_DIRECTION), (1e-5, 1e-5));
         assert_eq!((FACE_AREA_STRAIGHT, FACE_AREA_CURVED), (1e-4, 0.02));
         assert_eq!((FACE_PLANE_MM, FACE_LINE_COVER), (1e-4, 1e-4));
@@ -230,6 +329,8 @@ mod tests {
         assert_eq!(report["edge_proof"]["position_mm"], 1e-6);
         assert_eq!(report["face_proof"]["area_relative_curved"], 0.02);
         assert_eq!(report["cap_proof"]["area_relative"], 0.03);
+        assert_eq!(report["preview"]["size_diagonal_relative"], 0.01);
+        assert_eq!(report["preview"]["area_relative"], 0.02);
     }
 
     fn outcome(mode: Mode, check: Check) -> Outcome {

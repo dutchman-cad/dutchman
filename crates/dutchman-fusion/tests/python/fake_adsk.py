@@ -1,0 +1,1558 @@
+"""A small stand-in for Fusion's `adsk` modules.
+
+Every class is closed: reading or writing a name it does not define raises, so a misspelled
+API name fails a test. Refusals raise RuntimeError, as Fusion does.
+"""
+import math
+import sys
+import types
+
+
+class Strict:
+    _fields = ()
+
+    def __init__(self, **values):
+        for name in self._all():
+            object.__setattr__(self, name, None)
+        for name, value in values.items():
+            setattr(self, name, value)
+
+    def _all(self):
+        return [f for cls in type(self).__mro__ for f in cls.__dict__.get('_fields', ())]
+
+    def __setattr__(self, name, value):
+        if name not in self._all() and not isinstance(getattr(type(self), name, None), property):
+            raise AttributeError('%s has no attribute %s' % (type(self).__name__, name))
+        object.__setattr__(self, name, value)
+
+
+class World:
+    """What the tests read back and steer."""
+
+    def __init__(self):
+        self.calls = []
+        self.refuse = set()  # call names that raise RuntimeError
+        self.reject = set()  # call names that return False
+        self.measures = {'volume': 0.02, 'area': 0.88, 'low': (-0.2, -0.2, 0.0),
+                         'high': (0.2, 0.2, 0.5), 'faces': 3}
+        self.messages = []
+        self.serial = 0
+        self.runtime = None  # the loaded core.py, used to read expressions
+        self.misread = {}  # expression -> the value Fusion computes instead
+        self.normal = None  # the outward normal of the picked face, when a test needs one
+        self.setback = 0.0
+        self.flip_xz = False  # an XZ plane whose second axis points the other way
+        self.rejected_expressions = set()
+        self.made_parameters = []  # user parameters, in order
+        self.empty_import = False  # an import that reports success and adds nothing
+        self.stuck = False  # nothing can be deleted
+
+    def compute(self, expression):
+        """What Fusion makes of an expression, in cm and radians."""
+        if expression in self.rejected_expressions:
+            raise RuntimeError('invalid expression')
+        if expression in self.misread:
+            return self.misread[expression]
+        core, design = self.runtime, Application.current.activeProduct
+
+        def lookup(name, depth):
+            for made, text, _ in design.userParameters.added:
+                if made == name:
+                    found = core['Evaluator'](text, lookup, depth=depth).value()
+                    return found.v, found.dims
+            raise RuntimeError('unknown parameter ' + name)
+
+        try:
+            found = core['Evaluator'](expression, lookup).value()
+        except core['Unsupported'] as error:
+            raise RuntimeError(str(error))
+        return found.v / 10.0 ** found.dims[0]
+
+    def log(self, name, *args):
+        self.calls.append((name,) + args)
+        if name in self.refuse:
+            raise RuntimeError(name + ' was refused')
+
+    def named(self, name):
+        return [c[1:] for c in self.calls if c[0] == name]
+
+    def token(self):
+        self.serial += 1
+        return 'token%d' % self.serial
+
+
+WORLD = World()
+
+
+class Point3D(Strict):
+    _fields = ('x', 'y', 'z')
+
+    def transformBy(self, transform):
+        self.x, self.y, self.z = transform((self.x, self.y, self.z))
+
+    @staticmethod
+    def create(x=0, y=0, z=0):
+        return Point3D(x=float(x), y=float(y), z=float(z))
+
+    def distanceTo(self, other):
+        return math.dist((self.x, self.y, self.z), (other.x, other.y, other.z))
+
+
+class Vector3D(Strict):
+    _fields = ('x', 'y', 'z')
+
+    @staticmethod
+    def create(x=0, y=0, z=0):
+        return Vector3D(x=float(x), y=float(y), z=float(z))
+
+
+class ValueInput(Strict):
+    _fields = ('text',)
+
+    @staticmethod
+    def createByString(text):
+        if not isinstance(text, str):
+            raise TypeError('createByString takes text')
+        return ValueInput(text=text)
+
+
+class ObjectCollection(Strict):
+    _fields = ('items',)
+
+    @staticmethod
+    def create():
+        return ObjectCollection(items=[])
+
+    def add(self, item):
+        self.items.append(item)
+        return True
+
+    def __iter__(self):
+        return iter(self.items)
+
+    @property
+    def count(self):
+        return len(self.items)
+
+    def item(self, index):
+        return self.items[index]
+
+
+class Parameter(Strict):
+    _fields = ('expression',)
+
+    def __setattr__(self, name, value):
+        if name == 'expression' and self.expression is not None \
+                and value in WORLD.rejected_expressions:
+            raise RuntimeError('invalid expression')
+        super().__setattr__(name, value)
+
+    @property
+    def value(self):
+        return WORLD.compute(self.expression)
+
+
+def model_parameter(expression):
+    design = Application.current.activeProduct
+    made = Parameter(expression=expression)
+    design.rootComponent.modelParameters.items.append(made)
+    return made
+
+
+class Deletable(Strict):
+    _fields = ('owner',)
+
+    def deleteMe(self):
+        WORLD.log('deleteMe', type(self).__name__)
+        if WORLD.stuck:
+            return False
+        if self.owner is not None:
+            self.owner(self)
+        return True
+
+
+class Dimension(Deletable):
+    _fields = ('parameter',)
+
+
+class Constraint(Deletable):
+    pass
+
+
+class SketchPoint(Strict):
+    _fields = ('geometry', 'isFixed', 'entityToken')
+
+    def move(self, delta):
+        WORLD.log('move')
+        self.geometry = Point3D.create(self.geometry.x + delta.x, self.geometry.y + delta.y, 0)
+
+
+def sketch_point(p):
+    return SketchPoint(geometry=Point3D.create(p.x, p.y, p.z), isFixed=False,
+                       entityToken=WORLD.token())
+
+
+class Line3D(Strict):
+    _fields = ('startPoint', 'endPoint', 'curveType')
+
+
+class Curve(Deletable):
+    _fields = ('startSketchPoint', 'endSketchPoint', 'centerSketchPoint', 'fitPoints',
+               'isConstruction', 'isFixed', 'isClosed', 'entityToken', 'radius', 'geometry',
+               'sketch')
+
+    @property
+    def worldGeometry(self):
+        if self.startSketchPoint is None or self.radius is not None or self.geometry:
+            return None
+        ends = [self.sketch.sketchToModelSpace(point.geometry)
+                for point in (self.startSketchPoint, self.endSketchPoint)]
+        return Line3D(startPoint=ends[0], endPoint=ends[1], curveType='line')
+
+
+class Evaluator(Strict):
+    _fields = ('points',)
+
+    def getParameterExtents(self):
+        return True, 0.0, 1.0
+
+    def getStrokes(self, low, high, tolerance):
+        return True, self.points
+
+
+class Strokes(Strict):
+    _fields = ('evaluator',)
+
+
+def strokes(curve):
+    if curve.radius is not None and curve.startSketchPoint is None:
+        c = curve.centerSketchPoint.geometry
+        points = [Point3D.create(c.x + curve.radius * math.cos(i * math.pi / 32),
+                                 c.y + curve.radius * math.sin(i * math.pi / 32))
+                  for i in range(65)]
+    elif curve.geometry is not None:
+        points = curve.geometry
+    else:
+        points = [curve.startSketchPoint.geometry, curve.endSketchPoint.geometry]
+    return Strokes(evaluator=Evaluator(points=points))
+
+
+class ProfileCurve(Strict):
+    _fields = ('sketchEntity', 'geometry')
+
+
+class ProfileLoop(Strict):
+    _fields = ('isOuter', 'profileCurves')
+
+
+class Profile(Strict):
+    _fields = ('profileLoops',)
+
+
+def loop_of(curves, outer):
+    return ProfileLoop(isOuter=outer, profileCurves=[
+        ProfileCurve(sketchEntity=c, geometry=strokes(c)) for c in curves])
+
+
+def find_loops(curves):
+    """Closed loops of solid curves: circles, and chains meeting end to end."""
+    loops, chain = [], []
+    open_curves = [c for c in curves if not c.isConstruction]
+    for curve in list(open_curves):
+        if curve.startSketchPoint is None:
+            loops.append([curve])
+            open_curves.remove(curve)
+
+    def ends(c):
+        return [(round(p.geometry.x, 7), round(p.geometry.y, 7))
+                for p in (c.startSketchPoint, c.endSketchPoint)]
+
+    while open_curves:
+        chain = [open_curves.pop(0)]
+        start, at = ends(chain[0])
+        while at != start:
+            for curve in open_curves:
+                a, b = ends(curve)
+                if at in (a, b):
+                    at = b if at == a else a
+                    chain.append(curve)
+                    open_curves.remove(curve)
+                    break
+            else:
+                break
+        if at == start:
+            loops.append(chain)
+    return loops
+
+
+def profiles_of(curves):
+    """Regions with their holes, one level of nesting at a time."""
+    loops = find_loops(curves)
+
+    def segments(loop):
+        found = []
+        for c in loop:
+            points = strokes(c).evaluator.points
+            found.extend(zip(points, points[1:]))
+        return found
+
+    def holds(outer, inner):
+        p = strokes(inner[0]).evaluator.points[0]
+        result = False
+        for a, b in segments(outer):
+            if (a.y > p.y) != (b.y > p.y) and p.x < a.x + (p.y - a.y) * (b.x - a.x) / (b.y - a.y):
+                result = not result
+        return result
+
+    parents = [[j for j, other in enumerate(loops) if j != i and holds(other, loop)]
+               for i, loop in enumerate(loops)]
+    result = []
+    for i, loop in enumerate(loops):
+        holes = [loops[j] for j in range(len(loops))
+                 if i in parents[j] and len(parents[j]) == len(parents[i]) + 1]
+        result.append(Profile(profileLoops=[loop_of(loop, True)]
+                              + [loop_of(h, False) for h in holes]))
+    return result
+
+
+class Items(Strict):
+    _fields = ('items',)
+
+    def __iter__(self):
+        return iter(self.items)
+
+    @property
+    def count(self):
+        return len(self.items)
+
+    def item(self, index):
+        return self.items[index]
+
+
+class Lines(Strict):
+    _fields = ('sketch',)
+
+    def addByTwoPoints(self, a, b):
+        WORLD.log('addByTwoPoints')
+        start = a if isinstance(a, SketchPoint) else sketch_point(a)
+        end = b if isinstance(b, SketchPoint) else sketch_point(b)
+        return self.sketch.curve(startSketchPoint=start, endSketchPoint=end)
+
+    def addTwoPointRectangle(self, a, b):
+        WORLD.log('addTwoPointRectangle')
+        corners = [(a.x, a.y), (b.x, a.y), (b.x, b.y), (a.x, b.y)]
+        lines = [self.sketch.curve(
+            startSketchPoint=sketch_point(Point3D.create(*corners[i])),
+            endSketchPoint=sketch_point(Point3D.create(*corners[(i + 1) % 4])))
+            for i in range(4)]
+        return Items(items=lines)
+
+
+class Circles(Strict):
+    _fields = ('sketch',)
+
+    def addByCenterRadius(self, center, radius):
+        WORLD.log('addByCenterRadius', radius)
+        return self.sketch.curve(centerSketchPoint=sketch_point(center), radius=radius)
+
+
+class Arcs(Strict):
+    _fields = ('sketch',)
+
+    def addByThreePoints(self, a, middle, b):
+        WORLD.log('addByThreePoints')
+        start = a if isinstance(a, SketchPoint) else sketch_point(a)
+        end = b if isinstance(b, SketchPoint) else sketch_point(b)
+        return self.sketch.curve(startSketchPoint=start, endSketchPoint=end,
+                                 centerSketchPoint=sketch_point(Point3D.create()),
+                                 geometry=[start.geometry, middle, end.geometry])
+
+
+class Ellipses(Strict):
+    _fields = ('sketch',)
+
+    def add(self, center, major, other):
+        WORLD.log('sketchEllipses.add')
+        return self.sketch.curve(centerSketchPoint=sketch_point(center), radius=1.0)
+
+
+class Conics(Strict):
+    _fields = ('sketch',)
+
+    def add(self, a, b, apex, rho):
+        WORLD.log('sketchConicCurves.add')
+        return self.sketch.curve(startSketchPoint=sketch_point(a), endSketchPoint=sketch_point(b))
+
+
+class Splines(Strict):
+    _fields = ('sketch',)
+
+    def add(self, points):
+        WORLD.log('sketchFittedSplines.add')
+        fit = [sketch_point(p) for p in points]
+        return self.sketch.curve(startSketchPoint=fit[0], endSketchPoint=fit[-1],
+                                 fitPoints=Items(items=fit))
+
+    def addByNurbsCurve(self, geometry):
+        WORLD.log('addByNurbsCurve')
+        return self.sketch.curve(startSketchPoint=sketch_point(geometry.points[0]),
+                                 endSketchPoint=sketch_point(geometry.points[-1]))
+
+
+class NurbsCurve3D(Strict):
+    _fields = ('points',)
+
+    @staticmethod
+    def createNonRational(points, degree, knots, periodic):
+        assert len(knots) == len(points) + degree + 1
+        return NurbsCurve3D(points=points)
+
+    @staticmethod
+    def createRational(points, degree, knots, weights, periodic):
+        assert len(knots) == len(points) + degree + 1 and len(weights) == len(points)
+        return NurbsCurve3D(points=points)
+
+
+class SketchCurves(Strict):
+    _fields = ('sketchLines', 'sketchCircles', 'sketchArcs', 'sketchEllipses',
+               'sketchConicCurves', 'sketchFittedSplines', 'sketchFixedSplines')
+
+
+class SketchPoints(Strict):
+    _fields = ()
+
+    def add(self, p):
+        WORLD.log('sketchPoints.add')
+        return sketch_point(p)
+
+
+class GeometricConstraints(Strict):
+    _fields = ()
+
+    def _add(self, name, *args):
+        WORLD.log(name, *args)
+        return Constraint()
+
+    def addCoincident(self, a, b):
+        return self._add('addCoincident', a, b)
+
+    def addHorizontal(self, a):
+        return self._add('addHorizontal', a)
+
+    def addVertical(self, a):
+        return self._add('addVertical', a)
+
+    def addHorizontalPoints(self, a, b):
+        return self._add('addHorizontalPoints')
+
+    def addVerticalPoints(self, a, b):
+        return self._add('addVerticalPoints')
+
+    def addParallel(self, a, b):
+        return self._add('addParallel')
+
+    def addPerpendicular(self, a, b):
+        return self._add('addPerpendicular')
+
+    def addTangent(self, a, b):
+        return self._add('addTangent')
+
+    def addSmooth(self, a, b):
+        return self._add('addSmooth')
+
+    def addEqual(self, a, b):
+        return self._add('addEqual')
+
+    def addConcentric(self, a, b):
+        return self._add('addConcentric')
+
+    def addCollinear(self, a, b):
+        return self._add('addCollinear')
+
+    def addMidPoint(self, a, b):
+        return self._add('addMidPoint')
+
+    def addSymmetry(self, a, b, line):
+        return self._add('addSymmetry')
+
+
+class Dimensions(Strict):
+    _fields = ()
+
+    def _add(self, name, *args):
+        WORLD.log(name, *args)
+        return Dimension(parameter=model_parameter('1 mm') if args[-1] else None)
+
+    def addDistanceDimension(self, a, b, orientation, text, driving=True):
+        return self._add('addDistanceDimension', orientation, driving)
+
+    def addRadialDimension(self, curve, text, driving=True):
+        made = self._add('addRadialDimension', driving)
+        WORLD.calls.append(('dimension', made))
+        return made
+
+    def addDiameterDimension(self, curve, text, driving=True):
+        made = self._add('addDiameterDimension', driving)
+        WORLD.calls.append(('dimension', made))
+        return made
+
+    def addOffsetDimension(self, line, point, text, driving=True):
+        return self._add('addOffsetDimension', driving)
+
+    def addAngularDimension(self, a, b, text, driving=True):
+        return self._add('addAngularDimension', driving)
+
+
+class Plane(Strict):
+    """A construction plane: the origin and axes a sketch on it gets, in cm."""
+    _fields = ('geometry', 'origin', 'x', 'y', 'name', 'healthState', 'owner')
+
+    def deleteMe(self):
+        self.owner(self)
+        return True
+
+
+class PlaneGeometry(Strict):
+    _fields = ('normal',)
+
+
+class Sketch(Deletable):
+    _fields = ('xDirection', 'yDirection', 'origin', 'name', 'isComputeDeferred', 'curves',
+               'sketchCurves', 'sketchPoints', 'geometricConstraints', 'sketchDimensions',
+               'originPoint', 'healthState')
+
+    def curve(self, **values):
+        values.setdefault('isConstruction', False)
+        made = Curve(entityToken=WORLD.token(), isFixed=False, sketch=self, **values)
+        self.curves.append(made)
+        return made
+
+    def modelToSketchSpace(self, p):
+        d = (p.x - self.origin[0], p.y - self.origin[1], p.z - self.origin[2])
+        x, y = self.xDirection, self.yDirection
+        n = (x.y * y.z - x.z * y.y, x.z * y.x - x.x * y.z, x.x * y.y - x.y * y.x)
+        return Point3D.create(d[0] * x.x + d[1] * x.y + d[2] * x.z,
+                              d[0] * y.x + d[1] * y.y + d[2] * y.z,
+                              d[0] * n[0] + d[1] * n[1] + d[2] * n[2])
+
+    def sketchToModelSpace(self, p):
+        x, y = self.xDirection, self.yDirection
+        return Point3D.create(self.origin[0] + p.x * x.x + p.y * y.x,
+                              self.origin[1] + p.x * x.y + p.y * y.y,
+                              self.origin[2] + p.x * x.z + p.y * y.z)
+
+    @property
+    def profiles(self):
+        return Items(items=profiles_of(self.curves))
+
+
+class Timeline(Strict):
+    _fields = ('entries',)
+
+    @property
+    def count(self):
+        return len(self.entries)
+
+    def item(self, index):
+        return TimelineObject(entity=self.entries[index])
+
+    def add(self, entity):
+        entity.owner = self.entries.remove
+        self.entries.append(entity)
+        return entity
+
+
+class TimelineObject(Strict):
+    _fields = ('entity',)
+
+
+class Sketches(Strict):
+    _fields = ('design',)
+
+    def add(self, plane):
+        WORLD.log('sketches.add', plane)
+        x, y = Vector3D.create(*plane.x), Vector3D.create(*plane.y)
+        sketch = Sketch(xDirection=x, yDirection=y, origin=plane.origin, curves=[],
+                        isComputeDeferred=False, healthState=0)
+        sketch.sketchCurves = SketchCurves(
+            sketchLines=Lines(sketch=sketch), sketchCircles=Circles(sketch=sketch),
+            sketchArcs=Arcs(sketch=sketch), sketchEllipses=Ellipses(sketch=sketch),
+            sketchConicCurves=Conics(sketch=sketch), sketchFittedSplines=Splines(sketch=sketch),
+            sketchFixedSplines=Splines(sketch=sketch))
+        sketch.sketchPoints = SketchPoints()
+        sketch.geometricConstraints = GeometricConstraints()
+        sketch.sketchDimensions = Dimensions()
+        sketch.originPoint = sketch_point(sketch.modelToSketchSpace(Point3D.create()))
+        return self.design.timeline.add(sketch)
+
+
+class PlaneInput(Strict):
+    _fields = ('made',)
+
+    def setByOffset(self, base, value):
+        WORLD.log('setByOffset', value.text)
+        number = evaluate(value.text)
+        n = base.geometry.normal
+        origin = tuple(o + number * d for o, d in zip(base.origin, (n.x, n.y, n.z)))
+        self.made = (origin, base.x, base.y, n)
+        return 'setByOffset' not in WORLD.reject
+
+    def setByThreePoints(self, a, b, c):
+        WORLD.log('setByThreePoints')
+        self.made = ((0, 0, 0), (1, 0, 0), (0, 1, 0), Vector3D.create(0, 0, 1))
+        return True
+
+
+def evaluate(text):
+    """Offsets in the tests are numbers with a unit, possibly negated."""
+    sign = 1
+    if text.startswith('-(') and text.endswith(')'):
+        sign, text = -1, text[2:-1]
+    number, _, unit = text.partition(' ')
+    try:
+        return sign * float(number) * {'mm': 0.1, 'cm': 1.0, '': 0.1}[unit]
+    except (KeyError, ValueError):
+        return 0.0
+
+
+def plane(origin, x, y, normal):
+    return Plane(origin=origin, x=x, y=y, healthState=0,
+                 geometry=PlaneGeometry(normal=Vector3D.create(*normal)))
+
+
+class ConstructionPlanes(Strict):
+    _fields = ('design',)
+
+    def createInput(self):
+        return PlaneInput()
+
+    def add(self, spec):
+        origin, x, y, n = spec.made
+        return self.design.timeline.add(plane(origin, x, y, (n.x, n.y, n.z)))
+
+
+class AxisGeometry(Strict):
+    _fields = ('direction', 'origin')
+
+
+class Axis(Deletable):
+    _fields = ('name', 'healthState', 'geometry')
+
+
+def axis(direction):
+    return Axis(healthState=0, geometry=AxisGeometry(direction=Vector3D.create(*direction),
+                                                     origin=Point3D.create()))
+
+
+class AxisInput(Strict):
+    _fields = ()
+
+    def setByTwoPoints(self, a, b):
+        WORLD.log('setByTwoPoints')
+        return True
+
+    def setByEdge(self, edge):
+        WORLD.log('setByEdge')
+        return True
+
+    def setByCircularFace(self, face):
+        WORLD.log('setByCircularFace')
+        return True
+
+    def setByTwoPlanes(self, a, b):
+        WORLD.log('setByTwoPlanes')
+        return True
+
+
+class ConstructionAxes(Strict):
+    _fields = ('design',)
+
+    def createInput(self):
+        return AxisInput()
+
+    def add(self, spec):
+        return self.design.timeline.add(axis((0, 0, 1)))
+
+
+class PhysicalProperties(Strict):
+    _fields = ('volume', 'area', 'centerOfMass')
+
+
+class BoundingBox(Strict):
+    _fields = ('minPoint', 'maxPoint')
+
+
+class Body(Strict):
+    """A solid. It reports the world's volume, area, box, and face count."""
+    _fields = ('name', 'entityToken', 'isValid', 'isSolid', 'isLightBulbOn', 'com', 'outside')
+
+    def _measure(self, name):
+        value = WORLD.measures[name]
+        return value(self) if callable(value) else value
+
+    def getPhysicalProperties(self, accuracy):
+        return PhysicalProperties(volume=self._measure('volume'), area=self._measure('area'),
+                                  centerOfMass=Point3D.create(*self.com))
+
+    @property
+    def preciseBoundingBox(self):
+        return BoundingBox(minPoint=Point3D.create(*self._measure('low')),
+                           maxPoint=Point3D.create(*self._measure('high')))
+
+    @property
+    def boundingBox(self):
+        return self.preciseBoundingBox
+
+    # The first solid body answers every pick with one face and one edge.
+    def _picked(self):
+        bodies = Application.current.activeProduct.rootComponent.bRepBodies
+        return bool(bodies) and bodies[0] is self
+
+    @property
+    def faces(self):
+        # The picked face, then plain fillers up to the measured face count.
+        count = self._measure('faces')
+        picked = [face_of(self, (0, 0, 1))] if self._picked() else []
+        return Faces(picked + [far_face(self, i) for i in range(count - len(picked))])
+
+    @property
+    def edges(self):
+        return [edge_of(self)] if self._picked() else []
+
+    def pointContainment(self, point):
+        return 'outside' if self.outside else 'inside'
+
+
+class Faces(list):
+    @property
+    def count(self):
+        return len(self)
+
+
+def body(com=(0.0, 0.0, 0.0)):
+    return Body(entityToken=WORLD.token(), isValid=True, isSolid=True, isLightBulbOn=True,
+                com=com, outside=False)
+
+
+class FarEvaluator(Strict):
+    """A face no picked point is on."""
+    _fields = ()
+
+    def getParameterAtPoint(self, point):
+        return False, None
+
+    def getNormalAtPoint(self, point):
+        return False, None
+
+
+def far_face(owner, number):
+    return Face(evaluator=FarEvaluator(),
+                entityToken='%s other face %d' % (owner.entityToken, number), edges=[])
+
+
+class SurfaceEvaluator(Strict):
+    _fields = ('normal', 'at')
+
+    def getParameterAtPoint(self, point):
+        self.at = point
+        return True, 'uv'
+
+    def isParameterOnFace(self, uv):
+        return True
+
+    def getPointAtParameter(self, uv):
+        return True, self.at
+
+    def getNormalAtPoint(self, point):
+        return True, Vector3D.create(*(WORLD.normal or self.normal))
+
+
+class Cylinder(Strict):
+    _fields = ('surfaceType', 'origin', 'axis')
+
+
+class Face(Strict):
+    _fields = ('evaluator', 'entityToken', 'geometry', 'pointOnFace', 'edges')
+
+
+def face_of(owner, normal):
+    return Face(evaluator=SurfaceEvaluator(normal=normal),
+                entityToken='%s face %s' % (owner.entityToken, normal),
+                geometry=Cylinder(surfaceType='cylinder', origin=Point3D.create(),
+                                  axis=Vector3D.create(0, 0, 1)),
+                pointOnFace=Point3D.create(), edges=[])
+
+
+class EdgeEvaluator(Strict):
+    _fields = ('at',)
+
+    def getParameterAtPoint(self, point):
+        self.at = point
+        return True, 0.5
+
+    def getParameterExtents(self):
+        return True, 0.0, 1.0
+
+    def getPointAtParameter(self, parameter):
+        return True, self.at
+
+
+class Vertex(Strict):
+    _fields = ('geometry',)
+
+
+class Edge(Strict):
+    _fields = ('evaluator', 'entityToken', 'startVertex', 'endVertex', 'faces',
+               'tangentiallyConnectedEdges', 'geometry')
+
+
+def edge_of(owner):
+    token = owner.entityToken + ' edge'
+    edge = Edge(evaluator=EdgeEvaluator(), entityToken=token,
+                startVertex=Vertex(geometry=Point3D.create(0, 0, 0)),
+                endVertex=Vertex(geometry=Point3D.create(0, 0, 1)),
+                faces=[face_of(owner, (0, 0, 1)), face_of(owner, (1, 0, 0))],
+                geometry=Line3D(curveType='line'))
+    edge.tangentiallyConnectedEdges = [edge]
+    return edge
+
+
+class Element(Strict):
+    _fields = ('transform', 'isSuppressed')
+
+
+class Feature(Deletable):
+    _fields = ('name', 'healthState', 'bodies', 'patternElements', 'faces')
+
+
+class Input(Strict):
+    """A feature's settings. Every expression it is given becomes a model parameter."""
+    _fields = ('kind', 'values')
+
+    def __setattr__(self, name, value):
+        super().__setattr__(name, value)
+        if isinstance(value, ValueInput):
+            self.values.append(value.text)
+
+    def take(self, *values):
+        for value in values:
+            if isinstance(value, ValueInput):
+                self.values.append(value.text)
+            elif type(value).__name__ == 'Extent':
+                self.take(*value.value)
+
+
+class ExtrudeInput(Input):
+    _fields = ('profile', 'operation', 'startExtent', 'participantBodies', 'extent', 'thin')
+
+    def _set(self, name, *args):
+        WORLD.log(name, *args)
+        self.take(*args)
+        self.extent = (name,) + tuple(a.text if isinstance(a, ValueInput) else a for a in args)
+        return name not in WORLD.reject
+
+    def setOneSideExtent(self, extent, direction, taper):
+        return self._set('setOneSideExtent', extent, direction, taper)
+
+    def setTwoSidesExtent(self, one, two, taper1, taper2):
+        return self._set('setTwoSidesExtent', one, two, taper1, taper2)
+
+    def setSymmetricExtent(self, distance, full, taper):
+        self.take(distance, taper)
+        WORLD.log('setSymmetricExtent', distance.text, full, taper.text)
+        self.extent = ('setSymmetricExtent', distance.text, full, taper.text)
+        return 'setSymmetricExtent' not in WORLD.reject
+
+    def setThinExtrude(self, location, thickness):
+        self.take(thickness)
+        WORLD.log('setThinExtrude', location, thickness.text)
+        return True
+
+
+class RevolveInput(Input):
+    _fields = ('profile', 'axis', 'operation', 'participantBodies', 'extent')
+
+    def _set(self, name, *args):
+        self.take(*args)
+        texts = tuple(a.text if isinstance(a, ValueInput) else a for a in args)
+        WORLD.log(name, *texts)
+        self.extent = (name,) + texts
+        return name not in WORLD.reject
+
+    def setAngleExtent(self, symmetric, angle):
+        return self._set('setAngleExtent', symmetric, angle)
+
+    def setTwoSideAngleExtent(self, one, two):
+        return self._set('setTwoSideAngleExtent', one, two)
+
+
+class CombineInput(Input):
+    _fields = ('target', 'tools', 'operation', 'isKeepToolBodies')
+
+
+class EdgeSet(Strict):
+    _fields = ('continuity',)
+
+
+class EdgeSets(Strict):
+    _fields = ('input',)
+
+    def _add(self, name, *args):
+        WORLD.log(name)
+        self.input.take(*args)
+        return EdgeSet()
+
+    def addConstantRadiusEdgeSet(self, edges, radius, chain):
+        return self._add('addConstantRadiusEdgeSet', radius)
+
+    def addChordLengthEdgeSet(self, edges, length, chain):
+        return self._add('addChordLengthEdgeSet', length)
+
+    def addVariableRadiusEdgeSet(self, edges, start, end, chain):
+        return self._add('addVariableRadiusEdgeSet', start, end)
+
+    def addEqualDistanceChamferEdgeSet(self, edges, distance, chain):
+        return self._add('addEqualDistanceChamferEdgeSet', distance)
+
+    def addTwoDistancesChamferEdgeSet(self, edges, one, two, flip, chain):
+        WORLD.setback = WORLD.compute(one.text)
+        return self._add('addTwoDistancesChamferEdgeSet', one, two)
+
+    def addDistanceAndAngleChamferEdgeSet(self, edges, distance, angle, flip, chain):
+        WORLD.setback = WORLD.compute(distance.text)
+        return self._add('addDistanceAndAngleChamferEdgeSet', distance, angle)
+
+
+class FilletInput(Input):
+    _fields = ('edgeSetInputs',)
+
+
+class ChamferInput(Input):
+    _fields = ('chamferEdgeSets', 'cornerType')
+
+
+class ShellInput(Input):
+    _fields = ('entities', 'insideThickness', 'outsideThickness')
+
+
+class DraftInput(Input):
+    _fields = ('faces', 'plane', 'isDirectionFlipped')
+
+    def setSingleAngle(self, symmetric, angle):
+        self.take(angle)
+        return True
+
+
+class HoleInput(Input):
+    _fields = ('tipAngle', 'isDefaultDirection', 'participantBodies')
+
+    def setPositionBySketchPoints(self, points):
+        WORLD.log('setPositionBySketchPoints')
+        return True
+
+    def setPositionByPoint(self, face, point):
+        WORLD.log('setPositionByPoint')
+        return True
+
+    def setOneSideToExtent(self, face, chain):
+        WORLD.log('setOneSideToExtent')
+        return True
+
+    def setDistanceExtent(self, depth):
+        self.take(depth)
+        return True
+
+    def setAllExtent(self, direction):
+        WORLD.log('setAllExtent')
+        return True
+
+
+class RectangularInput(Input):
+    _fields = ('entities', 'axis', 'quantity', 'distance', 'spacing', 'directionTwoEntity',
+               'quantityTwo', 'distanceTwo', 'isSymmetricInDirectionOne',
+               'isSymmetricInDirectionTwo')
+
+
+class CircularInput(Input):
+    _fields = ('entities', 'axis', 'quantity', 'totalAngle', 'isSymmetric')
+
+
+class PathInput(Input):
+    _fields = ('entities', 'path', 'quantity', 'distance', 'spacing', 'isFlipDirection',
+               'isOrientationAlongPath')
+
+
+class MirrorInput(Input):
+    _fields = ('entities', 'plane', 'isCombine')
+
+
+class MoveInput(Input):
+    _fields = ('entities', 'how')
+
+    def defineAsRotate(self, entity, angle):
+        self.take(angle)
+        self.how = ('rotate', entity, angle.text)
+        return True
+
+    def defineAsTranslateXYZ(self, x, y, z, design_space):
+        self.take(x, y, z)
+        self.how = ('translate', x.text, y.text, z.text)
+        return True
+
+
+class OffsetInput(Input):
+    _fields = ('faces', 'distance')
+
+
+class SplitInput(Input):
+    _fields = ('target', 'tool')
+
+
+class Rails(Strict):
+    _fields = ()
+
+    def addRail(self, path):
+        WORLD.log('addRail')
+
+    def addCenterLine(self, path):
+        WORLD.log('addCenterLine')
+
+
+class Sections(Strict):
+    _fields = ()
+
+    def add(self, entity):
+        WORLD.log('loftSections.add')
+
+
+class LoftInput(Input):
+    _fields = ('operation', 'loftSections', 'centerLineOrRails', 'isSolid', 'participantBodies')
+
+
+class SweepInput(Input):
+    _fields = ('profile', 'path', 'operation', 'orientation', 'twistAngle', 'guideRail',
+               'participantBodies')
+
+
+class ThreadInfoValue(Strict):
+    _fields = ('isRightHanded',)
+
+
+class ThreadInput(Input):
+    _fields = ('faces', 'info', 'isModeled', 'isRightHanded', 'isFullLength', 'threadLength',
+               'threadOffset')
+
+
+def moved_by(vector):
+    return lambda p: (p[0] + vector[0], p[1] + vector[1], p[2] + vector[2])
+
+
+def turned(origin, direction, angle):
+    n = math.sqrt(sum(c * c for c in direction))
+    a = [c / n for c in direction]
+
+    def turn(p):
+        v = [p[i] - origin[i] for i in range(3)]
+        cross = (a[1] * v[2] - a[2] * v[1], a[2] * v[0] - a[0] * v[2], a[0] * v[1] - a[1] * v[0])
+        along = sum(a[i] * v[i] for i in range(3)) * (1 - math.cos(angle))
+        return tuple(origin[i] + v[i] * math.cos(angle) + cross[i] * math.sin(angle)
+                     + a[i] * along for i in range(3))
+    return turn
+
+
+def axis_of(entity):
+    """The origin (cm) and direction of an axis entity."""
+    if isinstance(entity, Axis):
+        o, d = entity.geometry.origin, entity.geometry.direction
+        return (o.x, o.y, o.z), (d.x, d.y, d.z)
+    line = entity.worldGeometry
+    a, b = line.startPoint, line.endPoint
+    length = a.distanceTo(b)
+    return (a.x, a.y, a.z), ((b.x - a.x) / length, (b.y - a.y) / length, (b.z - a.z) / length)
+
+
+class Features(Strict):
+    _fields = ('design', 'kind')
+
+    def _made(self, spec_class, **values):
+        WORLD.log(self.kind + '.createInput')
+        return spec_class(kind=self.kind, values=[], **values)
+
+    def _feature(self, bodies=()):
+        """A new timeline feature that owns `bodies`; deleting it removes them."""
+        root = self.design.rootComponent
+        made = Feature(healthState=0, bodies=list(bodies))
+        root.bRepBodies.extend(made.bodies)
+        self.design.timeline.add(made)
+
+        def undo(entity, remove=self.design.timeline.entries.remove):
+            remove(entity)
+            for one in entity.bodies:
+                if one in root.bRepBodies:
+                    root.bRepBodies.remove(one)
+        made.owner = undo
+        return made
+
+    def add(self, spec):
+        WORLD.log(self.kind + '.add', spec)
+        root = self.design.rootComponent
+        if isinstance(spec, Input):
+            for text in spec.values:
+                model_parameter(text)
+        new = []
+        if self.kind in ('extrude', 'revolve', 'loft', 'sweep'):
+            if spec.operation == 'new' or not root.bRepBodies:
+                new = [body()]
+        return self._feature(new)
+
+
+class ExtrudeFeatures(Features):
+    def createInput(self, profile, operation):
+        return self._made(ExtrudeInput, profile=profile, operation=operation)
+
+
+class RevolveFeatures(Features):
+    def createInput(self, profile, axis, operation):
+        return self._made(RevolveInput, profile=profile, axis=axis, operation=operation)
+
+
+class CombineFeatures(Features):
+    def createInput(self, target, tools):
+        return self._made(CombineInput, target=target, tools=tools)
+
+
+class FilletFeatures(Features):
+    def createInput(self):
+        spec = self._made(FilletInput)
+        spec.edgeSetInputs = EdgeSets(input=spec)
+        return spec
+
+
+class ChamferFeatures(Features):
+    def createInput2(self):
+        spec = self._made(ChamferInput)
+        spec.chamferEdgeSets = EdgeSets(input=spec)
+        return spec
+
+
+class ShellFeatures(Features):
+    def createInput(self, entities, chain):
+        return self._made(ShellInput, entities=entities)
+
+
+class DraftFeatures(Features):
+    def createInput(self, faces, plane, chain):
+        return self._made(DraftInput, faces=faces, plane=plane)
+
+    def add(self, spec):
+        made = super().add(spec)
+        lean = WORLD.compute(spec.values[0])
+        pull = spec.plane.geometry.normal
+        sign = (1 if lean > 0 else -1) * (-1 if spec.isDirectionFlipped else 1)
+        made.faces = [face_of(self.design.rootComponent.bRepBodies[0],
+                              (sign * pull.x, sign * pull.y, sign * pull.z))]
+        return made
+
+
+class HoleFeatures(Features):
+    def createSimpleInput(self, diameter):
+        spec = self._made(HoleInput)
+        spec.take(diameter)
+        return spec
+
+    def createCounterboreInput(self, diameter, bore, depth):
+        spec = self._made(HoleInput)
+        spec.take(diameter, bore, depth)
+        return spec
+
+    def createCountersinkInput(self, diameter, sink, angle):
+        spec = self._made(HoleInput)
+        spec.take(diameter, sink, angle)
+        return spec
+
+
+class PatternFeatures(Features):
+    def add(self, spec):
+        made = super().add(spec)
+        transforms = self.transforms(spec)
+        made.patternElements = [Element(transform=t, isSuppressed=False) for t in transforms]
+        seeds = [e for e in spec.entities.items if isinstance(e, Body)]
+        copies = [body(t(seed.com)) for seed in seeds for t in transforms[1:]]
+        self.design.rootComponent.bRepBodies.extend(copies)
+        made.bodies.extend(copies)
+        return made
+
+
+class RectangularFeatures(PatternFeatures):
+    def createInput(self, entities, axis, quantity, distance, spacing):
+        spec = self._made(RectangularInput, entities=entities, axis=axis, spacing=spacing)
+        spec.quantity, spec.distance = quantity, distance
+        return spec
+
+    def transforms(self, spec):
+        def steps(entity, quantity, distance, symmetric):
+            if quantity is None or entity is None:
+                return [(0, 0, 0)]
+            count = int(round(WORLD.compute(quantity.text)))
+            direction = axis_of(entity)[1]
+            step = WORLD.compute(distance.text)
+            places = range(count)
+            if symmetric:
+                places = sorted(range(-(count // 2), count // 2 + 1), key=abs)
+            return [tuple(c * step * i for c in direction) for i in places]
+
+        one = steps(spec.axis, spec.quantity, spec.distance,
+                    getattr(spec, 'isSymmetricInDirectionOne', False))
+        two = steps(getattr(spec, 'directionTwoEntity', None), getattr(spec, 'quantityTwo', None),
+                    getattr(spec, 'distanceTwo', None),
+                    getattr(spec, 'isSymmetricInDirectionTwo', False))
+        return [moved_by([a[i] + b[i] for i in range(3)]) for a in one for b in two]
+
+
+class CircularFeatures(PatternFeatures):
+    def createInput(self, entities, axis):
+        return self._made(CircularInput, entities=entities, axis=axis)
+
+    def transforms(self, spec):
+        origin, direction = axis_of(spec.axis)
+        count = int(round(WORLD.compute(spec.quantity.text)))
+        total = WORLD.compute(spec.totalAngle.text)
+        full = abs(abs(total) - 2 * math.pi) < 1e-9
+        step = total / count if full else total / max(count - 1, 1)
+        return [turned(origin, direction, step * i) for i in range(count)]
+
+
+class PathFeatures(PatternFeatures):
+    def createInput(self, entities, path, quantity, distance, spacing):
+        spec = self._made(PathInput, entities=entities, path=path, spacing=spacing)
+        spec.quantity, spec.distance = quantity, distance
+        return spec
+
+    def transforms(self, spec):
+        curve = spec.path[1].items[0]
+        if curve.radius is not None or curve.geometry:
+            return [moved_by((0, 0, 0))]  # only straight paths are modeled here
+        direction = axis_of(curve)[1]
+        count = int(round(WORLD.compute(spec.quantity.text)))
+        step = WORLD.compute(spec.distance.text)
+        if spec.spacing == 'extent':
+            step /= max(count - 1, 1)
+        if getattr(spec, 'isFlipDirection', False):
+            step = -step
+        return [moved_by([c * step * i for c in direction]) for i in range(count)]
+
+
+class MirrorFeatures(Features):
+    def createInput(self, entities, plane):
+        return self._made(MirrorInput, entities=entities, plane=plane)
+
+    def add(self, spec):
+        made = super().add(spec)
+        normal, o = spec.plane.geometry.normal, spec.plane.origin
+        n = (normal.x, normal.y, normal.z)
+        for seed in [e for e in spec.entities.items if isinstance(e, Body)]:
+            if getattr(spec, 'isCombine', False):
+                continue
+            height = sum((seed.com[i] - o[i]) * n[i] for i in range(3))
+            copy = body(tuple(seed.com[i] - 2 * height * n[i] for i in range(3)))
+            self.design.rootComponent.bRepBodies.append(copy)
+            made.bodies.append(copy)
+        return made
+
+
+class MoveFeatures(Features):
+    def createInput2(self, entities):
+        return self._made(MoveInput, entities=entities)
+
+    def add(self, spec):
+        made = super().add(spec)
+        if spec.how[0] == 'translate':
+            move = moved_by([WORLD.compute(text) for text in spec.how[1:]])
+        else:
+            move = turned(*axis_of(spec.how[1]), WORLD.compute(spec.how[2]))
+        for one in spec.entities.items:
+            one.com = move(one.com)
+        return made
+
+
+class CopyFeatures(Features):
+    def add(self, entities):
+        WORLD.log(self.kind + '.add')
+        return self._feature([body(one.com) for one in entities.items])
+
+
+class OffsetFeatures(Features):
+    def createInput(self, faces, distance):
+        spec = self._made(OffsetInput, faces=faces)
+        spec.distance = distance
+        return spec
+
+
+class DeleteFeatures(Features):
+    def add(self, faces):
+        WORLD.log(self.kind + '.add')
+        return self._feature()
+
+
+class RemoveFeatures(Features):
+    def add(self, one):
+        WORLD.log(self.kind + '.add')
+        self.design.rootComponent.bRepBodies.remove(one)
+        one.isValid = False
+        return self._feature()
+
+
+class SplitBodyFeatures(Features):
+    def createInput(self, target, tool, extend):
+        return self._made(SplitInput, target=target, tool=tool)
+
+    def add(self, spec):
+        WORLD.log(self.kind + '.add')
+        geometry = getattr(spec.tool, 'geometry', None)
+        normal = getattr(geometry, 'normal', None)
+        n = (0.0, 0.0, 1.0) if normal is None else (normal.x, normal.y, normal.z)
+        spec.target.com = tuple(c * 0.1 for c in n)
+        other = body(tuple(-c * 0.1 for c in n))
+        other.outside = True
+        return self._feature([other])
+
+
+class SplitFaceFeatures(Features):
+    def createInput(self, faces, tool, extend):
+        return self._made(SplitInput, target=faces, tool=tool)
+
+
+class LoftFeatures(Features):
+    def createInput(self, operation):
+        return self._made(LoftInput, operation=operation, loftSections=Sections(),
+                          centerLineOrRails=Rails())
+
+
+class SweepFeatures(Features):
+    def createInput(self, profile, path, operation):
+        return self._made(SweepInput, profile=profile, path=path, operation=operation)
+
+
+class ThreadFeatures(Features):
+    def createThreadInfo(self, internal, profile, designation, thread_class):
+        return ThreadInfoValue()
+
+    def createInput(self, faces, info):
+        return self._made(ThreadInput, faces=faces, info=info)
+
+
+FEATURES = {
+    'extrudeFeatures': ('extrude', ExtrudeFeatures),
+    'revolveFeatures': ('revolve', RevolveFeatures),
+    'combineFeatures': ('combine', CombineFeatures),
+    'filletFeatures': ('fillet', FilletFeatures),
+    'chamferFeatures': ('chamfer', ChamferFeatures),
+    'shellFeatures': ('shell', ShellFeatures),
+    'draftFeatures': ('draft', DraftFeatures),
+    'holeFeatures': ('hole', HoleFeatures),
+    'rectangularPatternFeatures': ('rectangular', RectangularFeatures),
+    'circularPatternFeatures': ('circular', CircularFeatures),
+    'pathPatternFeatures': ('path', PathFeatures),
+    'mirrorFeatures': ('mirror', MirrorFeatures),
+    'moveFeatures': ('move', MoveFeatures),
+    'copyPasteBodies': ('copy', CopyFeatures),
+    'offsetFacesFeatures': ('offset', OffsetFeatures),
+    'deleteFaceFeatures': ('delete_face', DeleteFeatures),
+    'removeFeatures': ('remove', RemoveFeatures),
+    'splitBodyFeatures': ('split', SplitBodyFeatures),
+    'splitFaceFeatures': ('split_face', SplitFaceFeatures),
+    'loftFeatures': ('loft', LoftFeatures),
+    'sweepFeatures': ('sweep', SweepFeatures),
+    'threadFeatures': ('thread', ThreadFeatures),
+}
+
+
+class FeatureCollections(Strict):
+    _fields = tuple(FEATURES)
+
+    def createPath(self, curves, chain):
+        return ('path', curves)
+
+
+class Component(Strict):
+    _fields = ('sketches', 'features', 'constructionPlanes', 'constructionAxes', 'bRepBodies',
+               'allOccurrences', 'xYConstructionPlane', 'xZConstructionPlane',
+               'yZConstructionPlane', 'xConstructionAxis', 'yConstructionAxis',
+               'zConstructionAxis', 'modelParameters')
+
+    def createOpenProfile(self, curves, chain):
+        WORLD.log('createOpenProfile', chain)
+        return ('open', curves)
+
+
+class UserParameters(Strict):
+    _fields = ('added',)
+
+    def add(self, name, value, units, comment):
+        WORLD.log('userParameters.add', name, value.text, units)
+        self.added.append((name, value.text, units))
+        WORLD.made_parameters.append(Parameter(expression=value.text))
+        return WORLD.made_parameters[-1]
+
+
+class UnitsManager(Strict):
+    _fields = ('distanceDisplayUnits',)
+
+    def evaluateExpression(self, expression, units):
+        return WORLD.compute(expression)
+
+
+class Design(Strict):
+    _fields = ('designType', 'unitsManager', 'rootComponent', 'timeline', 'userParameters')
+
+    @staticmethod
+    def cast(value):
+        return value
+
+    def findEntityByToken(self, token):
+        owner = token.split(' face ')[0]
+        for one in self.rootComponent.bRepBodies:
+            if one.entityToken == owner:
+                return [face_of(one, (0, 0, 1))]
+        return []
+
+
+def make_design():
+    design = Design(unitsManager=UnitsManager(), timeline=Timeline(entries=[]),
+                    userParameters=UserParameters(added=[]))
+    root = Component(bRepBodies=[], allOccurrences=[],
+                     modelParameters=Items(items=[]))
+    root.xYConstructionPlane = plane((0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1))
+    # Fusion's XZ sketches run x along +X and y along -Z, with the plane's normal +Y.
+    up = 1 if WORLD.flip_xz else -1
+    root.xZConstructionPlane = plane((0, 0, 0), (1, 0, 0), (0, 0, up), (0, -up, 0))
+    root.yZConstructionPlane = plane((0, 0, 0), (0, 1, 0), (0, 0, 1), (1, 0, 0))
+    root.xConstructionAxis, root.yConstructionAxis, root.zConstructionAxis = (
+        axis((1, 0, 0)), axis((0, 1, 0)), axis((0, 0, 1)))
+    root.sketches = Sketches(design=design)
+    root.features = FeatureCollections(
+        **{name: made(design=design, kind=kind) for name, (kind, made) in FEATURES.items()})
+    root.constructionPlanes = ConstructionPlanes(design=design)
+    root.constructionAxes = ConstructionAxes(design=design)
+    design.rootComponent = root
+    return design
+
+
+class Documents(Strict):
+    _fields = ('application',)
+
+    def add(self, kind):
+        self.application.activeProduct = make_design()
+
+
+class UserInterface(Strict):
+    _fields = ()
+
+    def messageBox(self, text):
+        WORLD.messages.append(text)
+
+
+class ImportManager(Strict):
+    _fields = ('application',)
+
+    def createSTEPImportOptions(self, path):
+        return path
+
+    def importToTarget(self, path, target):
+        with open(path, encoding='utf-8') as stream:
+            WORLD.log('importToTarget', stream.read())
+        if WORLD.empty_import:
+            return True
+        design = self.application.activeProduct
+        new = body()
+        target.bRepBodies.append(new)
+        made = design.timeline.add(Feature(healthState=0, bodies=[new]))
+
+        def undo(entity, remove=design.timeline.entries.remove):
+            remove(entity)
+            target.bRepBodies.remove(new)
+        made.owner = undo
+        return True
+
+
+class Distance(Strict):
+    _fields = ('value',)
+
+
+class MeasureManager(Strict):
+    _fields = ()
+
+    def measureMinimumDistance(self, one, two):
+        return Distance(value=WORLD.setback)
+
+
+class Application(Strict):
+    _fields = ('documents', 'userInterface', 'importManager', 'activeProduct',
+               'measureManager')
+    current = None
+
+    @staticmethod
+    def get():
+        return Application.current
+
+
+def constants(**values):
+    return types.SimpleNamespace(**values)
+
+
+def install():
+    """Put fresh fake modules in `sys.modules`; returns the world the tests read."""
+    WORLD.__init__()
+    application = Application()
+    application.documents = Documents(application=application)
+    application.userInterface = UserInterface()
+    application.measureManager = MeasureManager()
+    application.importManager = ImportManager(application=application)
+    Application.current = application
+
+    core = types.ModuleType('adsk.core')
+    for cls in (Application, Point3D, Vector3D, ValueInput, ObjectCollection, NurbsCurve3D):
+        setattr(core, cls.__name__, cls)
+    core.DocumentTypes = constants(FusionDesignDocumentType='design')
+
+    class Extent(Strict):
+        _fields = ('kind', 'value', 'offset')
+
+    def made(kind):
+        return constants(create=lambda *args: Extent(kind=kind, value=args))
+
+    fusion = types.ModuleType('adsk.fusion')
+    fusion.Design = Design
+    fusion.DesignTypes = constants(ParametricDesignType='parametric',
+                                   DirectDesignType='direct')
+    fusion.PointContainment = constants(PointInsidePointContainment='inside',
+                                        PointOutsidePointContainment='outside')
+    fusion.PatternDistanceType = constants(SpacingPatternDistanceType='spacing',
+                                           ExtentPatternDistanceType='extent')
+    fusion.SweepOrientationTypes = constants(ParallelOrientationType='parallel')
+    fusion.SurfaceContinuityTypes = constants(CurvatureSurfaceContinuityType='curvature')
+    fusion.ChamferCornerTypes = constants(MiterChamferCornerType='miter')
+    core.SurfaceTypes = constants(CylinderSurfaceType='cylinder')
+    core.Curve3DTypes = constants(Line3DCurveType='line')
+    fusion.DistanceUnits = constants(MillimeterDistanceUnits='mm')
+    fusion.CalculationAccuracy = constants(VeryHighCalculationAccuracy='very high')
+    fusion.FeatureHealthStates = constants(HealthyFeatureHealthState=0)
+    fusion.FeatureOperations = constants(
+        NewBodyFeatureOperation='new', JoinFeatureOperation='join',
+        CutFeatureOperation='cut', IntersectFeatureOperation='intersect')
+    fusion.DimensionOrientations = constants(
+        HorizontalDimensionOrientation='horizontal', VerticalDimensionOrientation='vertical',
+        AlignedDimensionOrientation='aligned')
+    fusion.ExtentDirections = constants(
+        PositiveExtentDirection='positive', NegativeExtentDirection='negative')
+    fusion.ThinExtrudeWallLocation = constants(Center='center')
+    fusion.DistanceExtentDefinition = made('distance')
+    fusion.ThroughAllExtentDefinition = made('through_all')
+    fusion.ToEntityExtentDefinition = made('to')
+    fusion.OffsetStartDefinition = made('offset_start')
+    fusion.FromEntityStartDefinition = made('from_start')
+
+    adsk = types.ModuleType('adsk')
+    adsk.core, adsk.fusion = core, fusion
+    sys.modules.update({'adsk': adsk, 'adsk.core': core, 'adsk.fusion': fusion})
+    return WORLD

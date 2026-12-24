@@ -4,6 +4,7 @@
 //! of its section and a revolve of that sketch about the primitive's axis.
 use super::json::{kind, payload, vector, xyz};
 use super::parameters::Binder;
+use super::{boolean_scope, Plan};
 use serde_json::{json, Value};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
@@ -94,7 +95,7 @@ fn bounds(label: &str, body: &Value, binder: &Binder<'_>) -> Result<Option<Bound
                     .get(index)
                     .filter(|angle| !angle.is_null())
                     .ok_or_else(|| "its latitudes are not resolved".to_owned())
-                    .and_then(|angle| binder.number(angle))
+                    .and_then(|angle| binder.angle(angle))
             };
             let (low, high) = (angle(0)?, angle(1)?);
             if high - low <= ANGLE {
@@ -130,7 +131,7 @@ fn bounds(label: &str, body: &Value, binder: &Binder<'_>) -> Result<Option<Bound
     };
     let longitude = match body.get("longitude") {
         None => TAU,
-        Some(stated) => binder.number(stated)?,
+        Some(stated) => binder.angle(stated)?,
     };
     if longitude <= ANGLE || longitude > TAU + ANGLE {
         return Err(format!(
@@ -214,11 +215,11 @@ pub(super) fn piece(
         .into_iter()
         .flatten()
     {
-        binder.number(angle)?;
+        binder.angle(angle)?;
     }
     let bound = binder.take();
     if let Some(angle) = body.get("longitude") {
-        binder.number(angle)?;
+        binder.angle(angle)?;
     }
     let mut entities = Vec::new();
     let mut boundary = Vec::new();
@@ -321,7 +322,36 @@ fn torus_section(
     ])
 }
 
-pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
+/// The sweep of a cylinder or cone, in radians. cadmpeg states an angle only to bound a partial
+/// one, so an absent angle is a full turn. On a feature marked `unstated`, an absent operand is
+/// one the reader could not read, so it proves nothing about the sweep.
+fn sweep(body: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<f64, String> {
+    match body.get("angle") {
+        Some(angle) => binder
+            .angle(angle)
+            .map_err(|reason| format!("its sweep angle is not readable: {reason}")),
+        None if partly_read(plan.design, feature) => Err(
+            "its sweep angle is not known: the reader could not read every value of this feature"
+                .into(),
+        ),
+        None => Ok(std::f64::consts::TAU),
+    }
+}
+
+/// Whether the reader marked `feature` as one with operands it could not read.
+fn partly_read(design: &Value, feature: &str) -> bool {
+    super::json::rows(design, "features")
+        .find(|row| super::json::text(row, "id") == Some(feature))
+        .is_some_and(|row| row.get("unstated").is_some())
+}
+
+/// Projects the primitive `value`, the operation of `feature`.
+pub(super) fn project(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+    binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
     super::ops::refuse_stated(value, KEYS, &[])?;
     let Frame { origin, x, y, z } = frame(value)?;
     let placement: Vec<_> = (0..3)
@@ -336,8 +366,12 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
             .and_then(|v| binder.number(v))
     };
     let radial = |v: &Value| radial(v, binder);
-    let op = super::ops::required_op(value.get("output").ok_or("its result is malformed")?)?;
-    let row = match label {
+    let output = value.get("output").ok_or("its result is malformed")?;
+    let (op, targets) = match boolean_scope::named(output, feature, plan)? {
+        Some(scope) => scope,
+        None => (super::ops::required_op(output)?, None),
+    };
+    let mut row = match label {
         "sphere" | "torus" => {
             if bounds(label, body, binder)?.is_some() {
                 return Err(format!("a partial {label} is not mapped yet"));
@@ -365,8 +399,8 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
             json!({"kind":"block","value":{"dimensions":size,"placement":placement,"op":op}})
         }
         "cylinder" | "cone" => {
-            let mut solid =
-                json!({"kind":label,"height":number("height")?,"angle":number("angle")?});
+            let angle = sweep(body, feature, plan, binder)?;
+            let mut solid = json!({"kind":label,"height":number("height")?,"angle":angle});
             if let Some(fields) = solid.as_object_mut() {
                 if label == "cylinder" {
                     fields.insert(
@@ -394,6 +428,9 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
         }
         _ => return Err(format!("{label} primitives are not mapped yet")),
     };
+    if let Some(fields) = row.get_mut("value") {
+        boolean_scope::insert(fields, targets);
+    }
     Ok((row, Vec::new()))
 }
 #[cfg(test)]

@@ -33,14 +33,14 @@ fn body_box(slices: &slicing::Index<'_>, bodies: &[&str]) -> Result<Option<BodyB
         let Some(entry) = slices.rows.get(&id) else {
             continue;
         };
-        let value = entry.row.value()?;
+        let value = entry.row;
         if entry.arena == "vertices" {
             if let Some(point) = value
                 .get("point")
                 .and_then(Value::as_str)
                 .and_then(|id| slices.rows.get(id))
             {
-                let point = point.row.value()?;
+                let point = point.row;
                 if let Some(position) = point.get("position").and_then(xyz) {
                     for ((lo, hi), p) in low.iter_mut().zip(&mut high).zip(position) {
                         *lo = lo.min(p);
@@ -53,7 +53,7 @@ fn body_box(slices: &slicing::Index<'_>, bodies: &[&str]) -> Result<Option<BodyB
         }
         queue.extend(slices.children.get(&id).into_iter().flatten().cloned());
         let mut refs = Vec::new();
-        strings(&value, &mut refs);
+        strings(value, &mut refs);
         queue.extend(
             refs.into_iter()
                 .filter(|id| {
@@ -182,7 +182,7 @@ fn points<'a>(
     let mut all = Vec::new();
     for (id, entry) in &slices.rows {
         if entry.arena == "sketch_entities" {
-            let row = entry.row.value().ok()?;
+            let row = entry.row;
             if row.get("sketch") == sketch.get("id") {
                 all.push(id.clone());
             }
@@ -200,7 +200,7 @@ fn points<'a>(
     let v = [ny * uz - nz * uy, nz * ux - nx * uz, nx * uy - ny * ux];
     let mut points = Vec::new();
     for id in selected {
-        let entity = slices.rows.get(&id)?.row.value().ok()?;
+        let entity = slices.rows.get(&id)?.row;
         let geometry = entity.get("geometry")?;
         let mut local = Vec::new();
         for key in ["start", "end", "center", "position"] {
@@ -263,6 +263,141 @@ fn world<'a>(occurrences: &'a [Value], mut row: &'a Value) -> Option<Placement3x
     None
 }
 
+/// The box of a part's bodies, with how far a point on them may lie outside it.
+struct Room {
+    low: [f64; 3],
+    high: [f64; 3],
+    tolerance: f64,
+}
+
+impl Room {
+    fn of(slices: &slicing::Index<'_>, bodies: &[&str]) -> Result<Option<Self>, String> {
+        let Some((low, high)) = body_box(slices, bodies)? else {
+            return Ok(None);
+        };
+        let tolerance = low
+            .iter()
+            .zip(high)
+            .map(|(lo, hi)| hi - lo)
+            .fold(1.0_f64, f64::max)
+            * 1e-6;
+        Ok(tolerance.is_finite().then_some(Self {
+            low,
+            high,
+            tolerance,
+        }))
+    }
+
+    /// Whether `movement` puts every one of `points` on the part.
+    fn holds(&self, points: &[[f64; 3]], movement: &Placement3x4) -> bool {
+        points.iter().all(|point| {
+            moved(*point, movement)
+                .into_iter()
+                .zip(self.low)
+                .zip(self.high)
+                .all(|((p, lo), hi)| {
+                    p.is_finite() && p >= lo - self.tolerance && p <= hi + self.tolerance
+                })
+        })
+    }
+
+    /// Whether the part, seen along the normal of the sketch with `axes`, may lie over
+    /// `points` when `movement` places them: then an extrude of them can reach the part, however
+    /// far off the sketch's plane lies.
+    fn faces(&self, points: &[[f64; 3]], axes: &[[f64; 3]; 2], movement: &Placement3x4) -> bool {
+        let ([x0, y0, z0], [x1, y1, z1]) = (self.low, self.high);
+        let corners = [x0, x1].into_iter().flat_map(|x| {
+            [y0, y1]
+                .into_iter()
+                .flat_map(move |y| [[x, y, z0], [x, y, z1]])
+        });
+        let corners: Vec<[f64; 3]> = corners.collect();
+        let placed: Vec<[f64; 3]> = points.iter().map(|point| moved(*point, movement)).collect();
+        let [ox, oy, oz] = moved([0.0; 3], movement);
+        axes.iter().all(|axis| {
+            let [x, y, z] = moved(*axis, movement);
+            let way = [x - ox, y - oy, z - oz];
+            let span = |points: &[[f64; 3]]| {
+                points
+                    .iter()
+                    .map(|point| super::primitive_frame::dot(*point, way))
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), at| {
+                        (low.min(at), high.max(at))
+                    })
+            };
+            let ((low, high), (from, to)) = (span(&corners), span(&placed));
+            from <= high + self.tolerance && low <= to + self.tolerance
+        })
+    }
+}
+
+/// The two axes of a sketch's plane, in the coordinates it is drawn in.
+fn axes(sketch: &Value) -> Option<[[f64; 3]; 2]> {
+    let frame = sketch.pointer("/placement/frame")?;
+    let u = xyz(frame.get("u_axis")?)?;
+    let normal = xyz(frame.get("normal")?)?;
+    Some([u, super::primitive_frame::cross(normal, u)])
+}
+
+/// Whether the definition of `feature` names `sketch`.
+fn uses(feature: &Value, sketch: Option<&Value>) -> bool {
+    let mut refs = Vec::new();
+    strings(feature.get("definition").unwrap_or(&Value::Null), &mut refs);
+    sketch
+        .and_then(|sketch| sketch.get("id")?.as_str())
+        .is_some_and(|id| refs.contains(&id))
+}
+
+/// Whether a step adds material, which starts at its profile: a part that shows none of it there
+/// was not made from the profile at that place. A cut proves no such thing, as one that takes the
+/// end off a part has its profile beside what is left.
+fn adds_material(feature: &Value) -> bool {
+    matches!(
+        feature
+            .pointer("/definition/value/value/op")
+            .and_then(Value::as_str),
+        Some("join" | "new_body")
+    )
+}
+
+/// How a sketch of the design's root moves into a component that stands in one place. `now` is
+/// the movement for the place the design ends with. No stored state shows where the part was when
+/// the sketch was used; one that does decides before this. A joint can have moved the component there
+/// only after the sketch was used, as a new component starts at the root's own origin: then
+/// `now` puts the used profile beside the part, where the material made from it is missing, and
+/// the sketch as drawn puts all of it on the part. Only that pair of facts keeps the sketch as
+/// drawn; everything else keeps `now`. A profile that only reaches over an edge of the part keeps
+/// `now`, and so does one that is off the part only along its own normal, as a sketch on a plane
+/// above the part is.
+pub(super) fn before_it_moved<'a>(
+    slices: &slicing::Index<'_>,
+    bodies: &[&str],
+    now: Placement3x4,
+    sketch: Option<&Value>,
+    features: impl Iterator<Item = &'a Value>,
+) -> Result<Placement3x4, String> {
+    let features: Vec<&Value> = features.collect();
+    let Some(axes) = sketch.and_then(axes) else {
+        return Ok(now);
+    };
+    if !features
+        .iter()
+        .filter(|feature| uses(feature, sketch))
+        .all(|feature| adds_material(feature))
+    {
+        return Ok(now);
+    }
+    let Some(points) = sketch.and_then(|sketch| points(slices, sketch, features.into_iter()))
+    else {
+        return Ok(now);
+    };
+    let Some(room) = Room::of(slices, bodies)? else {
+        return Ok(now);
+    };
+    let drawn = !room.faces(&points, &axes, &now) && room.holds(&points, &IDENTITY);
+    Ok(if drawn { IDENTITY } else { now })
+}
+
 pub(super) fn choose<'a>(
     slices: &slicing::Index<'_>,
     bodies: &[&str],
@@ -278,18 +413,9 @@ pub(super) fn choose<'a>(
     let Some(points) = sketch.and_then(|sketch| points(slices, sketch, features)) else {
         return Ok(None);
     };
-    let Some((low, high)) = body_box(slices, bodies)? else {
+    let Some(room) = Room::of(slices, bodies)? else {
         return Ok(None);
     };
-    let tolerance = low
-        .iter()
-        .zip(high)
-        .map(|(lo, hi)| hi - lo)
-        .fold(1.0_f64, f64::max)
-        * 1e-6;
-    if !tolerance.is_finite() {
-        return Ok(None);
-    }
     let candidates: Vec<_> = occurrences
         .iter()
         .filter(|row| scope(row) == Some("local") && definition_key(row) == Some(definition))
@@ -303,13 +429,7 @@ pub(super) fn choose<'a>(
             return Ok(None);
         };
         let movement = compose(&inverse(&here), there);
-        if points.iter().all(|point| {
-            moved(*point, &movement)
-                .into_iter()
-                .zip(low)
-                .zip(high)
-                .all(|((p, lo), hi)| p.is_finite() && p >= lo - tolerance && p <= hi + tolerance)
-        }) {
+        if room.holds(&points, &movement) {
             if chosen.is_some() {
                 return Ok(None);
             }
@@ -318,4 +438,28 @@ pub(super) fn choose<'a>(
         }
     }
     Ok(chosen)
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn only_a_step_that_adds_material_shows_where_its_profile_was() {
+        for (op, expected) in [
+            ("join", true),
+            ("new_body", true),
+            ("cut", false),
+            ("intersect", false),
+        ] {
+            let feature =
+                json!({"definition": {"value": {"kind": "extrude", "value": {"op": op}}}});
+            assert_eq!(adds_material(&feature), expected, "{op}");
+        }
+        assert!(!adds_material(
+            &json!({"definition": {"value": {"kind": "extrude"}}})
+        ));
+    }
 }

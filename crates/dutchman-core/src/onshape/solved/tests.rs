@@ -259,12 +259,65 @@ fn a_bundle_converts_with_the_sizes_of_its_solved_sketch() {
     // Without its solved row the first line keeps the listed size, and the report names it.
     let id = rows.remove(0)["sketchEntityId"].clone();
     let (partial, report) = curves(&with_member(&bundle, SKETCHES, &solution(&rows)));
-    let line = partial
-        .iter()
-        .find(|curve| curve["kind"] == "line")
-        .unwrap();
-    assert!((line["end"]["u"].as_f64().unwrap() - 20.0).abs() < 1e-9);
+    // The other lines grew, so the listed one no longer meets them: the sketch is stopped.
+    assert!(partial.iter().all(|curve| curve["kind"] != "line"));
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("the solved sketch differs from the drawn one")));
     let named = unread(&report);
     assert_eq!(named.len(), 1);
     assert!(named[0].contains(&format!("for {}.", id.as_str().unwrap())));
+}
+
+fn stops(entities: &[Value], solved: &[Value]) -> Option<String> {
+    let mut history = json!({"features":[{"btType":"BTMSketch-151","featureId":"sketch",
+        "entities":entities}]});
+    let response = json!({"sketches":[{"featureId":"sketch","entities":solved}]});
+    apply(&mut history, &response, &mut Report::default()).remove("sketch")
+}
+
+#[test]
+fn an_arc_whose_solved_sweep_contradicts_its_solved_ends_stops_its_sketch() {
+    let listed = json!({"btType":"BTCurveGeometryCircle-115","clockwise":false,
+        "radius":0.0025,"xCenter":0.001,"yCenter":0.002,"xDir":1.0,"yDir":0.0});
+    let solved = json!({"center2d":{"x":0.001,"y":0.002},"radius":0.005,"clockWise":false});
+    for (sweep, stopped) in [(PI / 2.0, false), (1.0, true)] {
+        let reason = stops(
+            &[listed_segment(0.0, PI / 2.0, &listed)],
+            &[
+                point("curve.start", 0.006, 0.002),
+                point("curve.end", 0.001, 0.007),
+                segment("skArc", 0.0, sweep, &solved),
+            ],
+        );
+        assert_eq!(reason.is_some(), stopped, "{reason:?}");
+        assert!(reason.is_none_or(|reason| reason.contains("sweep")));
+    }
+}
+
+#[test]
+fn a_moved_sketch_that_cannot_be_read_whole_is_stopped_not_mixed() {
+    let oval = json!({"btType":"BTMSketchCurve-4","entityId":"oval",
+        "geometry":{"btType":"BTCurveGeometryEllipse-1189","radius":0.01,
+        "minorRadius":0.005,"xDir":1.0,"yDir":0.0,"xCenter":0.0,"yCenter":0.0}});
+    // Beside a circle that did not move, the listed oval stays.
+    let mut same = solved_circle(0.012);
+    same["geometry"]["center2d"] = json!({"x":0.0,"y":0.004});
+    assert_eq!(stops(&[oval.clone(), circle(0.012)], &[same]), None);
+    let reason = stops(&[oval, circle(0.012)], &[solved_circle(0.002)]);
+    assert!(reason.is_some_and(|reason| reason.contains("oval")));
+}
+
+#[test]
+fn a_sketch_or_entity_solved_twice_is_stopped() {
+    let twice = [solved_circle(0.002), solved_circle(0.002)];
+    let reason = stops(&[circle(0.012)], &twice);
+    assert!(reason.is_some_and(|reason| reason.contains("more than once")));
+
+    let row = json!({"featureId":"sketch","entities":[solved_circle(0.002)]});
+    let mut history = json!({"features":[{"btType":"BTMSketch-151","featureId":"sketch",
+        "entities":[circle(0.012)]}]});
+    let response = json!({"sketches":[row, row]});
+    let stopped = apply(&mut history, &response, &mut Report::default());
+    assert!(stopped["sketch"].contains("more than once"));
 }

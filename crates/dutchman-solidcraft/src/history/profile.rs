@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{json, Value};
 
+use super::crossing::{Rim, Unsettled};
 use super::sketch::{Curve, Mapped, Shape, P2};
 use super::Context;
 
@@ -103,12 +104,44 @@ pub(super) fn resolve_sketch_features(model: &mut Value, target: crate::SolidCra
 
 /// Points and infinite reference axes cannot bound a profile, even when a sketch has a
 /// resolved frame. Unknown curve kinds still reach the sketch mapper's existing refusal.
-fn profile_curve(entity: &Value) -> bool {
+pub(super) fn profile_curve(entity: &Value) -> bool {
     entity.get("construction").and_then(Value::as_bool) != Some(true)
         && entity
             .pointer("/geometry/kind")
             .and_then(Value::as_str)
             .is_some_and(|kind| !matches!(kind, "point" | "reference_line"))
+}
+
+/// Whether the curves are texts and nothing else.
+fn only_text(entities: &[&Value]) -> bool {
+    !entities.is_empty()
+        && entities
+            .iter()
+            .all(|entity| entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("text"))
+}
+
+/// Proves that no region of the sketch has a hole: its profile loops hold every solid curve,
+/// and none of them lies inside, touches or crosses another.
+pub(super) fn without_inner_loops(ctx: &Context, sketch: &str) -> bool {
+    let Some(row) = ctx.row("sketches", sketch) else {
+        return false;
+    };
+    let entities = sketch_entities(ctx, sketch);
+    let listed: BTreeSet<&str> = super::crossing::loops(row)
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member.get("entity").and_then(Value::as_str))
+        .collect();
+    entities
+        .iter()
+        .filter(|entity| profile_curve(entity))
+        .all(|entity| {
+            entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| listed.contains(id))
+        })
+        && super::crossing::apart(row, &entities)
 }
 
 /// Prove that all stated solid curves form exactly one simple line region.
@@ -120,8 +153,45 @@ fn only_line_region(entities: &[&Value]) -> bool {
     })
 }
 
+const UNSETTLED_PARTS: &str = "it picks a part of a sketch without saying which region, and the sketch does not hold exactly one closed region";
+
+fn is_text(entity: &Value) -> bool {
+    entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("text")
+}
+
+/// Whether a profile reference picks part of a sketch that also holds a text. SolidCraft sets
+/// the letters as curves of the sketch, so they could divide or join the picked regions.
+fn beside_text(reference: Option<&Value>, sketch: &str, ctx: &Context) -> bool {
+    reference
+        .map(planar)
+        .and_then(|reference| reference.get("kind"))
+        .and_then(Value::as_str)
+        != Some("sketch")
+        && holds_text(ctx, sketch)
+}
+
+pub(super) fn holds_text(ctx: &Context, sketch: &str) -> bool {
+    sketch_entities(ctx, sketch).into_iter().any(is_text)
+}
+
 /// The sketch a profile reference uses, and the SolidCraft profile selection for it.
 pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String, Value), String> {
+    let (sketch, selection) = profile_beside_text(profile, ctx)?;
+    if beside_text(profile, &sketch, ctx) {
+        return Err(
+            "its profile is picked in a sketch that also holds a text; only an extrude supports \
+             that yet"
+                .to_owned(),
+        );
+    }
+    Ok((sketch, selection))
+}
+
+/// [`profile`] for a step that then uses the sketch [`without_text`] gives it.
+pub(super) fn profile_beside_text(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Result<(String, Value), String> {
     let profile = planar(profile.ok_or("it has no profile")?);
     let kind = profile
         .get("kind")
@@ -156,12 +226,34 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
         );
     }
     if kind == "sketch" {
-        let sketch = value.as_str().ok_or("its profile sketch is malformed")?;
+        let sketch = value
+            .as_str()
+            .ok_or("reading this profile sketch reference is not supported yet")?;
         if !sketch_entities(ctx, sketch).into_iter().any(profile_curve) {
             return Err(
                 "its profile sketch has no resolved non-construction curves; the source must state its profile geometry before this feature can be mapped"
                     .to_owned(),
             );
+        }
+        let entities = sketch_entities(ctx, sketch);
+        if entities.iter().any(|entity| is_text(entity))
+            && entities
+                .iter()
+                .any(|entity| profile_curve(entity) && !is_text(entity))
+        {
+            // Missing letters could change the body by less than the check allows.
+            return Err(
+                "its profile takes the letters of a sketch text together with other curves; this \
+                 is not supported yet"
+                    .to_owned(),
+            );
+        }
+        let source = ctx.row("sketches", sketch);
+        if let Some(source) =
+            source.filter(|row| row.get("letter_loops").and_then(Value::as_bool) == Some(true))
+        {
+            return letter_regions(ctx, sketch, source, &entities)
+                .map(|selection| (sketch.to_owned(), selection));
         }
         // Every loop of the sketch, as the extrude takes them: loops inside loops are holes.
         if let Some(mapped) = ctx.sketches.get(sketch) {
@@ -196,6 +288,9 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                 .collect();
             if let Some(selection) = wanted.and_then(|wanted| nested(ctx, sketch, &wanted, mapped))
             {
+                return Ok((sketch.to_owned(), selection));
+            }
+            if let Some(selection) = overlapped(indices, ctx, sketch, mapped)? {
                 return Ok((sketch.to_owned(), selection));
             }
             // The one loop of a one-loop sketch whose other curves bound no profile: they
@@ -270,7 +365,21 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
         "sketch_entities" => entities(value.get("entities"), mapped)?,
         // Native picks carry no neutral point or index. Infer only a single material
         // region, including a surrounding loop with holes under even-odd nesting.
+        // The design reader found neither the sketch nor a stored body to settle the pick, so
+        // no reading of the sketch alone is taken: only one that infer::map measures.
+        "sketch_selection"
+            if value.get("needs_body_check").and_then(Value::as_bool) == Some(true) =>
+        {
+            return Err(UNSETTLED_PARTS.to_owned());
+        }
         "sketch_selection" => {
+            if holds_text(ctx, sketch) {
+                return Err(
+                    "a profile cadmpeg does not resolve, in a sketch that also holds a text, is \
+                     not mapped yet: it could be the letters"
+                        .to_owned(),
+                );
+            }
             let count = profile_count(ctx, sketch);
             let source = ctx
                 .row("sketches", sketch)
@@ -434,6 +543,99 @@ pub(super) fn whole_region_sketch(
     Some(id)
 }
 
+/// The sketch a step takes its picked regions from when the source sketch also holds a text: a
+/// copy without the text, so the letters can neither divide a region nor be taken with it.
+/// `copy` is the sketch [`whole_region_sketch`] made for the step, if any. `None` when the
+/// step picks nothing beside a text and keeps the sketch it has.
+pub(super) fn without_text(
+    feature: &Value,
+    reference: Option<&Value>,
+    sketch: &str,
+    copy: Option<u64>,
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Option<u64>, String> {
+    fn strip(row: &mut Value) {
+        if let Some(fields) = row.pointer_mut("/sketch").and_then(Value::as_object_mut) {
+            fields.remove("links");
+            fields.remove("counters");
+        }
+    }
+    if !beside_text(reference, sketch, ctx) {
+        return Ok(None);
+    }
+    const MISSING: &str = "the sketch its profile is picked in is not an earlier mapped sketch";
+    let has_id = |row: &Value, id: u64| row.get("id").and_then(Value::as_u64) == Some(id);
+    if let Some(id) = copy {
+        strip(
+            ctx.extra
+                .iter_mut()
+                .find(|row| has_id(row, id))
+                .ok_or(MISSING)?,
+        );
+        return Ok(Some(id));
+    }
+    let source = ctx.sketches.get(sketch).ok_or(MISSING)?.feature;
+    let mut own = preceding
+        .iter()
+        .find(|row| has_id(row, source))
+        .cloned()
+        .ok_or(MISSING)?;
+    strip(&mut own);
+    // The second side of a two-sided extrude takes the copy made for the first.
+    let made = ctx
+        .extra
+        .iter()
+        .find(|row| row.get("sketch") == own.get("sketch"))
+        .and_then(|row| row.get("id"))
+        .and_then(Value::as_u64);
+    if made.is_some() {
+        return Ok(made);
+    }
+    let id = ctx.id();
+    let fields = own.as_object_mut().ok_or(MISSING)?;
+    fields.insert("id".to_owned(), json!(id));
+    fields.insert(
+        "name".to_owned(),
+        json!(format!(
+            "{} profile",
+            super::name(feature).unwrap_or("Extrude")
+        )),
+    );
+    ctx.extra.push(own);
+    Ok(Some(id))
+}
+
+/// Every region of the letters a source draws as curves: each outline with the holes in it.
+/// Taking every region of the sketch instead would fill the holes, so an arrangement that is
+/// not proved is refused.
+fn letter_regions(
+    ctx: &Context,
+    sketch: &str,
+    source: &Value,
+    entities: &[&Value],
+) -> Result<Value, String> {
+    let mapped = ctx
+        .sketches
+        .get(sketch)
+        .ok_or("its sketch is not an earlier mapped sketch")?;
+    let every: Vec<usize> = (0..profile_count(ctx, sketch)).collect();
+    let regions = super::crossing::arrangement(source, entities, &every).ok_or(
+        "which of the drawn letters' loops are holes is not proved, so it is not supported yet",
+    )?;
+    let ring = |index: usize| {
+        source_loop(ctx, sketch, &json!(index), mapped).map(|ring| canonical_loop(ring, mapped))
+    };
+    let profiles = regions
+        .into_iter()
+        .map(|(outer, holes)| {
+            let holes = holes.into_iter().map(ring).collect::<Result<Vec<_>, _>>()?;
+            Ok(json!({"outer": ring(outer)?, "holes": holes}))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    sorted_whole(json!({"type": "whole_boundaries", "profiles": profiles}))
+}
+
 /// The area (mm squared) of the sketch region a profile reference selects, from the source's
 /// own loops, or `None` when the reference is not a whole sketch or a list of its profiles, or
 /// the loops cannot be followed.
@@ -459,6 +661,28 @@ pub(super) fn swept_area(profile: Option<&Value>, ctx: &Context) -> Option<f64> 
     let row = ctx.row("sketches", sketch)?;
     let entities = sketch_entities(ctx, sketch);
     super::crossing::selected_area(row, &entities, &wanted)
+}
+
+/// A selection of whole profiles, each the entities of its outer loop and of its holes in
+/// `mapped`'s sketch: a loop inside another is a hole of it, and the region inside the hole is not taken.
+pub(super) fn whole_faces(
+    profiles: Vec<(Vec<String>, Vec<Vec<String>>)>,
+    mapped: &Mapped,
+) -> Result<Value, String> {
+    let mut whole = Vec::with_capacity(profiles.len());
+    for (outer, holes) in profiles {
+        let mut rings = mapped.boundaries(std::iter::once(outer).chain(holes).collect())?;
+        if rings.is_empty() {
+            return Err("it selects no profile".to_owned());
+        }
+        let outer = rings.remove(0);
+        let holes: Vec<_> = rings
+            .into_iter()
+            .map(|hole| canonical_loop(hole, mapped))
+            .collect();
+        whole.push(json!({"outer": canonical_loop(outer, mapped), "holes": holes}));
+    }
+    sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
 }
 
 /// Selected boundary samples in the source sketch's resolved model-space frame.
@@ -493,6 +717,150 @@ pub(super) fn sweep_samples(
     let entities = sketch_entities(ctx, sketch);
     let points = super::crossing::selected_samples(row, &entities, &wanted)?;
     super::sketch::source_points(row, &points)
+}
+
+/// Preserve established next-face proofs, including their original overbounds.
+pub(super) fn through_next_enclosure(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Result<Vec<super::sketch::V3>, String> {
+    if let Some(points) = sweep_enclosure(profile, ctx) {
+        return Ok(points);
+    }
+    sweep_enclosure_extended(profile, ctx)
+}
+
+fn sweep_enclosure_extended(
+    profile: Option<&Value>,
+    ctx: &Context,
+) -> Result<Vec<super::sketch::V3>, String> {
+    let missing = || {
+        "through-next extrude needs a resolved finite profile enclosure; this profile is not supported yet".to_owned()
+    };
+    let profile = profile.ok_or_else(missing)?;
+    let value = profile.get("value").ok_or_else(missing)?;
+    let sketch = match profile.get("kind").and_then(Value::as_str) {
+        Some("sketch") => value.as_str(),
+        Some("sketch_profiles" | "sketch_regions") => value.get("sketch").and_then(Value::as_str),
+        _ => None,
+    }
+    .ok_or_else(missing)?;
+    let row = ctx.row("sketches", sketch).ok_or_else(missing)?;
+    let entities = sketch_entities(ctx, sketch);
+    if entities.is_empty() || entities.len() > 10_000 {
+        return Err(missing());
+    }
+    let (mut x, mut y, mut xx, mut yy) = (
+        f64::INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::NEG_INFINITY,
+    );
+    for entity in entities {
+        let g = entity.get("geometry").ok_or_else(missing)?;
+        let kind = g.get("kind").and_then(Value::as_str).unwrap_or("unknown");
+        let points = curve_enclosure(g).ok_or_else(|| format!("through-next extrude is not supported yet without a proven finite enclosure for {kind} sketch curves; supply resolved bounded geometry"))?;
+        for [u, v] in points {
+            if !u.is_finite() || !v.is_finite() {
+                return Err(format!("through-next extrude is not supported yet without a finite enclosure for {kind} sketch curves"));
+            }
+            x = x.min(u);
+            y = y.min(v);
+            xx = xx.max(u);
+            yy = yy.max(v);
+        }
+    }
+    super::sketch::source_points(row, &[[x, y], [xx, y], [xx, yy], [x, yy]]).ok_or_else(missing)
+}
+
+/// Analytic extrema or the convex hull of positive-weight spline control points.
+fn curve_enclosure(g: &Value) -> Option<Vec<P2>> {
+    use std::f64::consts::{FRAC_PI_2, TAU};
+    let number = |field| super::sketch::number(g.get(field));
+    match g.get("kind")?.as_str()? {
+        "line" => Some(vec![
+            super::sketch::p2(g.get("start"))?,
+            super::sketch::p2(g.get("end"))?,
+        ]),
+        kind @ ("circle" | "arc" | "ellipse") => {
+            let [u, v] = super::sketch::p2(g.get("center"))?;
+            if kind == "ellipse" {
+                let a = number("major_radius")?;
+                let b = number("minor_radius")?;
+                let angle = number("major_angle")?;
+                if a <= 0.0 || b <= 0.0 {
+                    return None;
+                }
+                let x = (a * angle.cos()).hypot(b * angle.sin());
+                let y = (a * angle.sin()).hypot(b * angle.cos());
+                return Some(vec![[u - x, v - y], [u + x, v + y]]);
+            }
+            let r = number("radius")?;
+            if r <= 0.0 {
+                return None;
+            }
+            if kind == "circle" {
+                return Some(vec![[u - r, v - r], [u + r, v + r]]);
+            }
+            let start = number("start_angle")?;
+            let end = number("end_angle")?;
+            let lo = start.min(end);
+            let hi = start.max(end);
+            if start.abs() > TAU || end.abs() > TAU || hi - lo <= 0.0 || hi - lo >= TAU {
+                return None;
+            }
+            let at = |t: f64| [u + r * t.cos(), v + r * t.sin()];
+            let mut points = vec![at(start), at(end)];
+            for i in 0..4 {
+                let angle = f64::from(i) * FRAC_PI_2;
+                if (angle - lo).rem_euclid(TAU) <= hi - lo {
+                    points.push(at(angle));
+                }
+            }
+            Some(points)
+        }
+        "nurbs" => {
+            let curve = g.get("curve")?;
+            let poles = curve.get("poles")?;
+            let rational = match poles.get("kind")?.as_str()? {
+                "rational" => true,
+                "polynomial" | "non_rational" => false,
+                _ => return None,
+            };
+            let points = poles.get("points")?.as_array()?;
+            let degree = usize::try_from(curve.get("degree")?.as_u64()?).ok()?;
+            if degree == 0 || degree > 9 || points.len() <= degree || points.len() > 500 {
+                return None;
+            }
+            let knots = curve.get("knots")?.as_array()?;
+            if knots.len() != points.len().checked_add(degree)?.checked_add(1)? {
+                return None;
+            }
+            let knots = knots
+                .iter()
+                .map(|k| super::sketch::number(Some(k)))
+                .collect::<Option<Vec<_>>>()?;
+            if knots.windows(2).any(|w| w.first() > w.get(1))
+                || knots.get(degree)? >= knots.get(points.len())?
+            {
+                return None;
+            }
+            points
+                .iter()
+                .map(|p| {
+                    if rational {
+                        if super::sketch::number(p.get("weight"))? <= 0.0 {
+                            return None;
+                        }
+                        super::sketch::p2(p.get("point"))
+                    } else {
+                        super::sketch::p2(Some(p))
+                    }
+                })
+                .collect()
+        }
+        _ => None,
+    }
 }
 
 /// An enclosure of every primitive curve in the source sketch. Whole carriers
@@ -553,8 +921,13 @@ pub(super) fn sweep_enclosure(
                 include([u - radius, v - radius])?;
                 include([u + radius, v + radius])?;
             }
+            // A point bounds no region.
+            "point" => {}
             _ => return None,
         }
+    }
+    if !low_u.is_finite() {
+        return None;
     }
     let points = [
         [low_u, low_v],
@@ -588,6 +961,170 @@ fn nested(ctx: &Context, sketch: &str, wanted: &[usize], mapped: &Mapped) -> Opt
     // `crossing::nesting` takes at most `MAX_LINES` (128) loops, none repeated, so this pick is
     // always within what SolidCraft loads.
     sorted_whole(json!({"type": "whole_boundaries", "profiles": whole})).ok()
+}
+
+/// Restrict the enclosure to the selected whole loops, including every hole.
+/// Shared boundaries between two selected regions disappear from their union.
+pub(super) fn outside_loops(
+    source: &Value,
+    entities: &[Value],
+    mapped: &Mapped,
+    selection: &Value,
+) -> Result<Value, String> {
+    let refused = "an outside cut profile needs resolved whole loops; not supported yet";
+    let loops = super::crossing::loops(source);
+    if loops.len() > MAX_WHOLE_PROFILES {
+        return Err(refused.to_owned());
+    }
+    let refs: Vec<&Value> = entities.iter().collect();
+    let regions = match selection.get("type").and_then(Value::as_str) {
+        Some("points") => {
+            // The points are picked in the written sketch, and the loops are the source's.
+            let stored = mapped_to_sketch(source, mapped);
+            let points = selection
+                .get("points")
+                .and_then(Value::as_array)
+                .filter(|points| points.len() <= MAX_WHOLE_PROFILES)
+                .and_then(|points| {
+                    points
+                        .iter()
+                        .map(|point| {
+                            let values = point.as_array()?;
+                            Some(stored([
+                                values.first()?.as_f64()?,
+                                values.get(1)?.as_f64()?,
+                            ]))
+                        })
+                        .collect::<Option<Vec<_>>>()
+                })
+                .ok_or(refused)?;
+            super::crossing::point_regions(source, &refs, &points).ok_or(
+                "an outside cut point needs exactly one region with resolved separated loops; not supported yet",
+            )?
+        }
+        Some("whole_boundaries") => {
+            let profiles = selection
+                .get("profiles")
+                .and_then(Value::as_array)
+                .filter(|rows| !rows.is_empty() && rows.len() <= MAX_WHOLE_PROFILES)
+                .ok_or(refused)?;
+            let named = loops
+                .iter()
+                .map(|members| {
+                    let ids = members
+                        .iter()
+                        .map(|member| curve_ids(member.get("entity"), mapped, false))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut ids: Vec<String> = ids.into_iter().flatten().collect();
+                    ids.sort();
+                    Ok(ids)
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            let mut regions = Vec::new();
+            for profile in profiles {
+                let holes = profile
+                    .get("holes")
+                    .and_then(Value::as_array)
+                    .filter(|holes| holes.len() <= MAX_WHOLE_PROFILES)
+                    .ok_or(refused)?;
+                let mut region = Vec::new();
+                for boundary in std::iter::once(profile.get("outer").ok_or(refused)?).chain(holes) {
+                    let ids = boundary
+                        .as_array()
+                        .ok_or(refused)?
+                        .iter()
+                        .map(|id| id.as_str().map(str::to_owned).ok_or(refused.to_owned()))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut ids = ids;
+                    ids.sort();
+                    let matches: Vec<_> = named
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, ring)| **ring == ids)
+                        .map(|(i, _)| i)
+                        .collect();
+                    let [index] = matches.as_slice() else {
+                        return Err(refused.to_owned());
+                    };
+                    region.push(*index);
+                }
+                if !regions.contains(&region) {
+                    regions.push(region);
+                }
+            }
+            regions
+        }
+        _ => return Err(refused.to_owned()),
+    };
+    let mut boundary = BTreeSet::new();
+    for region in regions {
+        for index in region {
+            if !boundary.insert(index) {
+                boundary.remove(&index);
+            }
+        }
+    }
+    if boundary.is_empty() {
+        return Err(refused.to_owned());
+    }
+    let selected = boundary
+        .into_iter()
+        .map(|index| loops.get(index).map(|members| members.to_vec()))
+        .collect::<Option<Vec<_>>>()
+        .ok_or(refused)?;
+    Ok(json!({"profiles":selected}))
+}
+
+/// The loops an outside cut keeps, as plain curves in the sketch's own coordinates. `entities`
+/// are the profile's rows and `source` the sketch row whose loops they form. `None` when a
+/// kept loop holds a curve other than a line, an arc, or a circle.
+pub(super) fn outside_curves(
+    source: &Value,
+    entities: &[Value],
+) -> Option<Vec<super::first_face::Curve>> {
+    use super::first_face::Curve;
+    use super::sketch::{number, p2};
+
+    let geometry: BTreeMap<&str, &Value> = entities
+        .iter()
+        .filter_map(|entity| Some((entity.get("id")?.as_str()?, entity.get("geometry")?)))
+        .collect();
+    let mut curves = Vec::new();
+    for members in super::crossing::loops(source) {
+        let ids = members
+            .iter()
+            .map(|member| member.get("entity").and_then(Value::as_str))
+            .collect::<Option<Vec<_>>>()?;
+        if ids.is_empty() || !ids.iter().all(|id| geometry.contains_key(id)) {
+            continue;
+        }
+        for id in ids {
+            let shape = geometry.get(id)?;
+            curves.push(match shape.get("kind")?.as_str()? {
+                "line" => Curve::Line {
+                    start: p2(shape.get("start"))?,
+                    end: p2(shape.get("end"))?,
+                },
+                "arc" => {
+                    let from = number(shape.get("start_angle"))?;
+                    Curve::Arc {
+                        center: p2(shape.get("center"))?,
+                        radius: number(shape.get("radius"))?,
+                        from,
+                        turn: number(shape.get("end_angle"))? - from,
+                    }
+                }
+                "circle" => Curve::Arc {
+                    center: p2(shape.get("center"))?,
+                    radius: number(shape.get("radius"))?,
+                    from: 0.0,
+                    turn: std::f64::consts::TAU,
+                },
+                _ => return None,
+            });
+        }
+    }
+    (!curves.is_empty()).then_some(curves)
 }
 
 /// What an outside cut takes from its region sketch: the enclosing rectangle and the profile's
@@ -632,6 +1169,15 @@ pub(super) fn outside_selection(
     let refs: Vec<&Value> = entities.iter().collect();
     let wanted: Vec<usize> = (0..table.len()).collect();
     let nesting = super::crossing::nesting(&row, &refs, &wanted)?;
+    whole_boundaries(&table, nesting, mapped)
+}
+
+/// A whole-boundary selection of `nesting`'s loops, each an index into the profile `table`.
+fn whole_boundaries(
+    table: &[Vec<Value>],
+    nesting: Vec<(usize, Vec<usize>)>,
+    mapped: &Mapped,
+) -> Option<Value> {
     let ring = |index: usize| -> Option<Vec<String>> {
         let ids = table
             .get(index)?
@@ -653,6 +1199,111 @@ pub(super) fn outside_selection(
         whole.push(json!({"outer": ring(outer)?, "holes": holes}));
     }
     sorted_whole(json!({"type": "whole_boundaries", "profiles": whole})).ok()
+}
+
+/// An extrude or revolve that takes every region of `sketch` fills the loops inside loops.
+/// Where the sketch's curves show which loops are holes, `selection` states them; where the
+/// sketch can hold a hole that they don't settle, the step needs the source's bodies to prove it,
+/// as it does where picked loops share area that the selection doesn't settle.
+pub(super) fn keep_holes(
+    reference: Option<&Value>,
+    sketch: &str,
+    selection: &mut Value,
+    ctx: &mut Context,
+) {
+    match doubt(reference, selection, ctx) {
+        Some(Doubt::Holes) => {
+            ctx.holes_unknown = true;
+            return;
+        }
+        Some(Doubt::Overlap) => {
+            ctx.overlap_unknown = true;
+            return;
+        }
+        None => {}
+    }
+    let kind = reference
+        .and_then(|reference| reference.get("kind"))
+        .and_then(Value::as_str);
+    // A whole sketch's stated loops can leave out a hole its curves hold.
+    let listed = match selection.get("type").and_then(Value::as_str) {
+        Some("all") => false,
+        Some("whole_boundaries") if kind == Some("sketch") => true,
+        _ => return,
+    };
+    if !matches!(
+        kind,
+        Some("sketch" | "sketch_profiles" | "sketch_selection")
+    ) {
+        return;
+    }
+    let (Some(row), Some(mapped)) = (ctx.row("sketches", sketch), ctx.sketches.get(sketch)) else {
+        return;
+    };
+    let (entities, demoted) = demoted_curves(row, ctx, sketch);
+    let solid: Vec<&Value> = entities
+        .into_iter()
+        .filter(|entity| profile_curve(entity))
+        .filter(|entity| {
+            !entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| demoted.crossing.contains(id) || demoted.stray.contains(id))
+        })
+        .collect();
+    // SolidCraft takes each counter of a letter as a hole of it.
+    if only_text(&solid) {
+        return;
+    }
+    if listed {
+        // Stated loops that name every curve are the source's own reading.
+        let named: BTreeSet<&str> = super::crossing::loops(row)
+            .into_iter()
+            .flatten()
+            .filter_map(|member| member.get("entity").and_then(Value::as_str))
+            .collect();
+        if solid.iter().all(|entity| {
+            entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| named.contains(id))
+        }) {
+            return;
+        }
+    }
+    let shown = match super::crossing::holes(&solid) {
+        super::crossing::Holes::Solid => return,
+        // A list of the sketch's loops keeps the source's own reading; only a reference to the
+        // whole sketch is written with the holes its curves show.
+        super::crossing::Holes::Nested { table, nesting } if kind == Some("sketch") => {
+            whole_boundaries(&table, nesting, mapped)
+        }
+        _ => None,
+    };
+    match shown {
+        Some(whole) => {
+            if !listed || holds_more(&whole, selection) {
+                *selection = whole;
+            }
+        }
+        None => ctx.holes_unknown = true,
+    }
+}
+
+/// Whether the whole-boundary selection `a` has more material loops or more holes than `b`.
+fn holds_more(a: &Value, b: &Value) -> bool {
+    let size = |selection: &Value| {
+        let profiles = selection.get("profiles").and_then(Value::as_array);
+        let holes: usize = profiles
+            .into_iter()
+            .flatten()
+            .filter_map(|profile| profile.get("holes").and_then(Value::as_array))
+            .map(Vec::len)
+            .sum();
+        (profiles.map_or(0, Vec::len), holes)
+    };
+    let (a, b) = (size(a), size(b));
+    a.0 > b.0 || a.1 > b.1
 }
 
 /// SolidCraft refuses to load a whole-boundary pick of more than this many profiles, or a
@@ -1036,7 +1687,7 @@ fn source_loop(
         .map(|chains| chains.into_iter().flatten().collect())
 }
 
-fn source_members<'a>(
+pub(super) fn source_members<'a>(
     ctx: &'a Context,
     sketch: &str,
     index: &Value,
@@ -1061,9 +1712,9 @@ fn curve_ids(
     mapped: &Mapped,
     reversed: bool,
 ) -> Result<Vec<String>, String> {
-    entity
-        .and_then(Value::as_str)
-        .and_then(|entity| mapped.curve(entity))
+    let entity = entity.and_then(Value::as_str).unwrap_or_default();
+    mapped
+        .curve(entity)
         .map(|curve| {
             let mut ids = curve.ids();
             if reversed {
@@ -1071,7 +1722,7 @@ fn curve_ids(
             }
             ids
         })
-        .ok_or_else(|| "its profile uses a curve the sketch does not carry".to_owned())
+        .ok_or_else(|| mapped.not_carried(entity).to_owned())
 }
 
 /// Opt-in categorical diagnostics; never emit source identifiers or coordinates.
@@ -1193,6 +1844,11 @@ fn regions(
             return Ok(json!({"type": "all"}));
         }
     }
+    if let Some(indices) = whole_outers(regions) {
+        if let Some(selection) = overlapped(&indices, ctx, sketch, mapped)? {
+            return Ok(selection);
+        }
+    }
     let expanded = expand_enclosing_loops(regions, ctx, sketch);
     let regions = expanded.as_deref().unwrap_or(regions);
     let mut whole = Vec::with_capacity(regions.len());
@@ -1277,9 +1933,13 @@ fn regions(
             .iter()
             .any(|region| region.get("kind").and_then(Value::as_str) == Some("trimmed"))
         {
-            let points = region_points(regions, ctx, sketch, mapped).ok_or(
-                "its trimmed profile boundary does not close unambiguously or has no unambiguous interior point",
-            )?;
+            let points = region_points(regions, ctx, sketch, mapped).ok_or_else(|| {
+                format!(
+                    "its trimmed profile boundary does not close unambiguously or has no \
+                     unambiguous interior point: {}",
+                    unsettled_case(regions, ctx, sketch).text()
+                )
+            })?;
             return Ok(json!({"type": "points", "points": points}));
         }
         curves(outers)
@@ -1294,6 +1954,213 @@ fn regions(
         }
         sorted_whole(json!({"type": "whole_boundaries", "profiles": whole}))
     }
+}
+
+/// The loops of a selection of whole regions, when none of them states a hole.
+fn whole_outers(regions: &[Value]) -> Option<Vec<Value>> {
+    regions
+        .iter()
+        .map(|region| {
+            (region.get("kind").and_then(Value::as_str) == Some("loops")
+                && region
+                    .get("holes")
+                    .and_then(Value::as_array)
+                    .is_none_or(Vec::is_empty))
+            .then(|| region.get("outer").cloned())?
+        })
+        .collect()
+}
+
+/// A picked source loop as a polygon.
+struct Picked {
+    ring: Vec<P2>,
+    /// How far the loop's exact curves can lie from the polygon.
+    error: f64,
+    /// Whether it has only straight sides, so that its area can be split where lines cross it.
+    straight: bool,
+}
+
+impl Picked {
+    /// Whether the two loops share area while neither holds the other.
+    fn overlaps(&self, other: &Self) -> bool {
+        super::crossing::areas_overlap(&self.ring, &other.ring, self.error + other.error)
+    }
+
+    /// How many separate places `inner` touches this loop from inside; `None` when it is not
+    /// inside.
+    fn touched_by(&self, inner: &Self) -> Option<usize> {
+        super::crossing::contacts(&inner.ring, &self.ring, self.error + inner.error)
+    }
+
+    /// Whether one of the loops lies inside the other and divides what is left of it.
+    fn divides(&self, other: &Self) -> bool {
+        let several = |places: Option<usize>| places.is_some_and(|places| places > 1);
+        several(self.touched_by(other)) || several(other.touched_by(self))
+    }
+}
+
+/// The picked source loops `indices`, `None` for one that can't be followed.
+fn picked_loops(indices: &[Value], ctx: &Context, sketch: &str) -> Vec<Option<Picked>> {
+    let entities = sketch_entities(ctx, sketch);
+    indices
+        .iter()
+        .map(|index| {
+            let members = source_members(ctx, sketch, index).ok()?;
+            let straight = members.iter().all(|member| {
+                entities.iter().any(|entity| {
+                    entity.get("id") == member.get("entity")
+                        && entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("line")
+                })
+            });
+            let (ring, error) = if straight {
+                (super::crossing::loop_ring(members, &entities)?, 0.0)
+            } else {
+                super::crossing::outline(members, &entities)?
+            };
+            Some(Picked {
+                ring,
+                error,
+                straight,
+            })
+        })
+        .collect()
+}
+
+/// Whether `test` holds for two of the `loops`.
+fn any_pair(loops: &[Option<Picked>], test: impl Fn(&Picked, &Picked) -> bool) -> bool {
+    loops.iter().enumerate().any(|(i, a)| {
+        loops
+            .iter()
+            .skip(i + 1)
+            .any(|b| matches!((a, b), (Some(a), Some(b)) if test(a, b)))
+    })
+}
+
+/// What a selection of whole loops leaves open. The step is right only if a stored body of the
+/// source proves it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Doubt {
+    /// A picked loop lies inside another one: a hole of it, or material.
+    Holes,
+    /// Picked loops share area, and not every region they divide each other into is taken.
+    Overlap,
+}
+
+/// Why a step that takes overlapping loops needs a proof.
+pub(super) const OVERLAPPING: &str = "its selected profile loops overlap each other, and it isn't \
+     known that every area they cover together is taken";
+
+/// The sketch and the loops a selection of whole loops picks, and whether it says of each that
+/// it has no hole: a region does, a list of loops doesn't.
+fn whole_loops(reference: Option<&Value>) -> Option<(&str, Vec<Value>, bool)> {
+    let reference = planar(reference?);
+    let value = reference.get("value")?;
+    let list = |key: &str| value.get(key).and_then(Value::as_array);
+    let (indices, says_holes) = match reference.get("kind")?.as_str()? {
+        "sketch_profiles" => (list("profiles")?.clone(), false),
+        "sketch_regions" => (whole_outers(list("regions")?)?, true),
+        _ => return None,
+    };
+    Some((value.get("sketch")?.as_str()?, indices, says_holes))
+}
+
+/// Whether two picked whole loops share area so that their regions are not the loops themselves.
+pub(super) fn picks_overlap(reference: Option<&Value>, ctx: &Context) -> bool {
+    whole_loops(reference).is_some_and(|(sketch, indices, _)| {
+        any_pair(&picked_loops(&indices, ctx, sketch), |a, b| {
+            a.overlaps(b) || a.divides(b)
+        })
+    })
+}
+
+/// What the `selection` made of `reference` leaves open.
+fn doubt(reference: Option<&Value>, selection: &Value, ctx: &Context) -> Option<Doubt> {
+    // Every region of the sketch: none that the loops cover is missing.
+    if selection.get("type").and_then(Value::as_str) == Some("all") {
+        return None;
+    }
+    let (sketch, indices, says_holes) = whole_loops(reference)?;
+    if indices.len() < 2 {
+        return None;
+    }
+    let mapped = ctx.sketches.get(sketch)?;
+    let loops = picked_loops(&indices, ctx, sketch);
+    // Straight-sided loops are split into all their regions, or none are.
+    let split = matches!(overlapped(&indices, ctx, sketch, mapped), Ok(Some(_)));
+    if any_pair(&loops, |a, b| {
+        !(split && a.straight && b.straight) && (a.overlaps(b) || a.divides(b))
+    }) {
+        return Some(Doubt::Overlap);
+    }
+    // Loops that touch or cross no other one were already read as outlines and holes.
+    let inside = |a: &Picked, b: &Picked| a.touched_by(b) == Some(0) || b.touched_by(a) == Some(0);
+    (split && !says_holes && any_pair(&loops, inside)).then_some(Doubt::Holes)
+}
+
+/// Refuses a selection that only a stored body could prove, for a step that is not kept or
+/// left out by such a proof.
+pub(super) fn settled(
+    reference: Option<&Value>,
+    selection: &Value,
+    ctx: &Context,
+) -> Result<(), String> {
+    match doubt(reference, selection, ctx) {
+        None => Ok(()),
+        Some(Doubt::Holes) => Err(
+            "one of its selected profile loops lies inside another, and its sketch doesn't say \
+             whether it is a hole; this is not supported yet"
+                .to_owned(),
+        ),
+        Some(Doubt::Overlap) => Err(format!("{OVERLAPPING}; this is not supported yet")),
+    }
+}
+
+/// Selected whole loops whose areas partly overlap cover their union. Neither the loops
+/// themselves nor one point for each states it (the shared area is a region of its own), so
+/// every region of every loop is taken once; SolidCraft makes those that share edges one
+/// body. The same goes for a loop that lies across another from side to side. `None` when no
+/// two selected straight-sided loops lie so.
+fn overlapped(
+    indices: &[Value],
+    ctx: &Context,
+    sketch: &str,
+    mapped: &Mapped,
+) -> Result<Option<Value>, String> {
+    let loops = picked_loops(indices, ctx, sketch);
+    let straight = |a: &Picked, b: &Picked| a.straight && b.straight;
+    let overlap = any_pair(&loops, |a, b| straight(a, b) && a.overlaps(b));
+    if !overlap && !any_pair(&loops, |a, b| straight(a, b) && a.divides(b)) {
+        return Ok(None);
+    }
+    let mut taken = BTreeSet::new();
+    let mut atoms = Vec::new();
+    for (index, picked) in indices.iter().zip(&loops) {
+        let regions = if picked.as_ref().is_some_and(|picked| picked.straight) {
+            split_loop(ctx, sketch, index, mapped).ok()
+        } else {
+            source_loop(ctx, sketch, index, mapped)
+                .ok()
+                .filter(|ring| !needs_split(ctx, sketch, index, ring))
+                .map(|ring| vec![ring])
+        };
+        let Some(regions) = regions else {
+            // Without a crossing, [`doubt`] asks for a proof instead.
+            if !overlap {
+                return Ok(None);
+            }
+            return Err(
+                "its selected profile loops overlap each other, and the area they cover together \
+                 cannot be picked yet"
+                    .to_owned(),
+            );
+        };
+        for region in regions {
+            if taken.insert(region.iter().cloned().collect::<BTreeSet<String>>()) {
+                atoms.push(region);
+            }
+        }
+    }
+    curves(atoms).map(Some)
 }
 
 /// A selection of whole-loop regions where a hole-less region encloses another loop the
@@ -1385,12 +2252,12 @@ fn expand_enclosing_loops(regions: &[Value], ctx: &Context, sketch: &str) -> Opt
     )
 }
 
-/// Whether a loop of these whole-loop regions (outer or hole) runs along part of a line of the
-/// sketch that is written solid.
-fn shares_an_edge(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
-    let Some(row) = ctx.row("sketches", sketch) else {
-        return false;
-    };
+/// The curves of a sketch, and which of them are written as construction.
+fn demoted_curves<'a>(
+    row: &Value,
+    ctx: &'a Context,
+    sketch: &str,
+) -> (Vec<&'a Value>, super::crossing::Demoted) {
     let entities = sketch_entities(ctx, sketch);
     let demoted = super::crossing::demoted(
         row,
@@ -1398,6 +2265,16 @@ fn shares_an_edge(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
         ctx.arena("features"),
         crate::VersionGate::PinchedRegion.supported(ctx.target_version),
     );
+    (entities, demoted)
+}
+
+/// Whether a loop of these whole-loop regions (outer or hole) runs along part of a line of the
+/// sketch that is written solid.
+fn shares_an_edge(regions: &[Value], ctx: &Context, sketch: &str) -> bool {
+    let Some(row) = ctx.row("sketches", sketch) else {
+        return false;
+    };
+    let (entities, demoted) = demoted_curves(row, ctx, sketch);
     let demoted: BTreeSet<String> = demoted.crossing.into_iter().chain(demoted.stray).collect();
     regions.iter().any(|region| {
         let holes = region
@@ -1490,13 +2367,21 @@ fn region_points(
     sketch: &str,
     mapped: &Mapped,
 ) -> Option<Vec<P2>> {
-    let original = region_points_at(regions, ctx, sketch, mapped, false);
+    let original = region_points_at(regions, ctx, sketch, mapped, false, false);
     if let Some(points) = &original {
         if let Some(points) = points.iter().copied().collect::<Option<Vec<_>>>() {
             return Some(points);
         }
     }
-    let refined = region_points_at(regions, ctx, sketch, mapped, true)?;
+    // Only a boundary no plain polygon closes is read by how its pieces meet, so every region
+    // that had a point keeps it.
+    let branched = crate::VersionGate::BranchedRegion.supported(ctx.target_version);
+    let refined = [(true, false), (true, true), (false, true)]
+        .into_iter()
+        .filter(|(_, settle)| branched || !settle)
+        .find_map(|(refined, settle)| {
+            region_points_at(regions, ctx, sketch, mapped, refined, settle)
+        })?;
     refined
         .into_iter()
         .enumerate()
@@ -1509,42 +2394,85 @@ fn region_points(
         .collect()
 }
 
+/// The outer boundary of a trimmed region and then its holes, each with what may touch it.
+fn trimmed_rims(region: &Value, gate: bool) -> Option<Vec<(&[Value], Rim)>> {
+    let rim = |rim: Rim| if gate { rim } else { Rim::Plain };
+    let outer = region.get("outer_boundary")?.as_array()?;
+    std::iter::once(Some((outer.as_slice(), rim(Rim::Outer))))
+        .chain(
+            region
+                .get("hole_boundaries")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|hole| Some((hole.as_array()?.as_slice(), rim(Rim::Hole)))),
+        )
+        .collect()
+}
+
+/// Which case keeps these regions from being named by points, for the refusal.
+fn unsettled_case(regions: &[Value], ctx: &Context, sketch: &str) -> Unsettled {
+    let entities = sketch_entities(ctx, sketch);
+    let read = |rims: &[(&[Value], Rim)], refined: bool, settle: bool| {
+        let (uses, rims): (Vec<&[Value]>, Vec<Rim>) = rims.iter().copied().unzip();
+        super::crossing::sampled_trimmed_rings(&uses, &entities, refined, &rims, settle)
+    };
+    let newer = !crate::VersionGate::BranchedRegion.supported(ctx.target_version);
+    let mut all = Vec::new();
+    for region in regions
+        .iter()
+        .filter(|region| region.get("kind").and_then(Value::as_str) == Some("trimmed"))
+    {
+        // The case is the boundary's own, whatever the target release can select.
+        let Some(rims) = trimmed_rims(region, true) else {
+            return Unsettled::Unread;
+        };
+        for (uses, rim) in &rims {
+            if let Some(case) = super::crossing::unsettled(uses, &entities, *rim) {
+                return case;
+            }
+        }
+        if newer {
+            let closes = read(&rims, false, false).or_else(|| read(&rims, true, false));
+            let Some((rings, _)) = closes else {
+                return Unsettled::OldTarget;
+            };
+            if let Some((outer, holes)) = rings.split_first() {
+                if holes
+                    .iter()
+                    .any(|hole| super::crossing::rings_cross(outer, hole))
+                {
+                    return Unsettled::OldTarget;
+                }
+            }
+        }
+        all.extend(rims);
+    }
+    if read(&all, false, true).is_none() {
+        return Unsettled::Charts;
+    }
+    Unsettled::NoPoint
+}
+
+/// `settle` also reads a boundary whose plain polygon doesn't close by how its pieces meet.
 fn region_points_at(
     regions: &[Value],
     ctx: &Context,
     sketch: &str,
     mapped: &Mapped,
     refined: bool,
+    settle: bool,
 ) -> Option<Vec<Option<P2>>> {
     let entities = sketch_entities(ctx, sketch);
-    fn boundary(region: &Value) -> Option<&[Value]> {
-        region
-            .get("outer_boundary")
-            .and_then(Value::as_array)
-            .map(Vec::as_slice)
-    }
-    let boundaries = regions
+    let gate = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
+    let (boundaries, rims): (Vec<&[Value]>, Vec<Rim>) = regions
         .iter()
         .filter(|region| region.get("kind").and_then(Value::as_str) == Some("trimmed"))
-        .map(|region| {
-            let holes = region
-                .get("hole_boundaries")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .map(|hole| hole.as_array().map(Vec::as_slice));
-            std::iter::once(boundary(region))
-                .chain(holes)
-                .collect::<Option<Vec<_>>>()
-        })
-        .collect::<Option<Vec<_>>>()?;
-    // Only a region's outer boundary may be pinched where a hole touches it from inside.
-    let gate = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
-    let pinched: Vec<bool> = boundaries
-        .iter()
-        .flat_map(|rings| (0..rings.len()).map(|index| gate && index == 0))
-        .collect();
-    let boundaries: Vec<&[Value]> = boundaries.into_iter().flatten().collect();
+        .map(|region| trimmed_rims(region, gate))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .flatten()
+        .unzip();
     let mut used: BTreeSet<&str> = boundaries
         .iter()
         .flat_map(|uses| uses.iter())
@@ -1579,10 +2507,12 @@ fn region_points_at(
     let (resolved, mut error) = if boundaries.is_empty() {
         (Vec::new(), 0.0)
     } else {
-        super::crossing::sampled_trimmed_rings(&boundaries, &entities, refined, &pinched)?
+        super::crossing::sampled_trimmed_rings(&boundaries, &entities, refined, &rims, settle)?
     };
     if !refined {
-        error = super::crossing::boundary_error(&used_entities)?;
+        // Ends joined at the point between them moved by what the reading itself measured.
+        let read = if settle { error } else { 0.0 };
+        error = super::crossing::boundary_error(&used_entities)? + read;
     }
     let mut resolved = resolved.into_iter();
     let mut rings = Vec::with_capacity(regions.len());
@@ -1630,13 +2560,13 @@ fn region_points_at(
             _ => return None,
         }
     }
-    // These sampled rings contain only lines, circles and arcs. A line moves by at
-    // most the largest defining-point displacement; a circle by its center's.
+    // A line moves by at most the largest defining-point displacement, a circle by its
+    // center's, and a spline by its poles'.
     // An arc's center moves by d and its radius by at most 2d (both its center
     // and endpoint can move). Thus 3d bounds the emitted boundary displacement,
     // including endpoint-reference merges farther apart than the position tolerance.
     // Add this to sampling/closure error, rather than taking their maximum.
-    if refined {
+    if refined || settle {
         let displacement = mapped.point_displacement * 3.0;
         if !displacement.is_finite() || displacement < 0.0 {
             return None;
@@ -1666,7 +2596,7 @@ fn region_points_at(
                 .filter(|other| super::crossing::ring_area(other) < area)
                 .map(Vec::as_slice),
         );
-        let point = if refined {
+        let point = if refined || settle {
             super::crossing::narrow_interior_point(ring, &others, error)
         } else {
             super::crossing::interior_point(ring, &others, error)
@@ -1709,9 +2639,8 @@ pub(super) fn trimmed_bounds(
     (low.is_finite() && high.is_finite()).then_some((low, high))
 }
 
-/// Sketch coordinates as the source stores them, in the written sketch's coordinates: the same,
-/// unless the written sketch's plane was turned or moved. Without a stored frame, the same.
-fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2) -> P2 + 'a> {
+/// The origin and the two axes a source sketch's coordinates are stored in.
+fn stored_frame(sketch: &Value) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
     let frame = sketch.pointer("/placement/frame");
     let v3 = |name: &str| {
         let row = frame?.get(name)?;
@@ -1722,7 +2651,7 @@ fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2
         ])
     };
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let source = match (v3("origin"), v3("normal"), v3("u_axis")) {
+    match (v3("origin"), v3("normal"), v3("u_axis")) {
         (Some(origin), Some(n), Some(u)) => {
             let length = dot(u, u).sqrt();
             let u = [u[0] / length, u[1] / length, u[2] / length];
@@ -1736,7 +2665,33 @@ fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2
             Some((origin, u, v))
         }
         _ => None,
-    };
+    }
+}
+
+/// Written sketch coordinates as the source stores them: [`sketch_to_mapped`] turned back.
+fn mapped_to_sketch<'a>(sketch: &Value, mapped: &'a Mapped) -> impl Fn(P2) -> P2 + 'a {
+    let source = stored_frame(sketch);
+    move |point: P2| {
+        let Some((origin, u, v)) = source else {
+            return point;
+        };
+        let world = mapped.world(point);
+        let from = [
+            world[0] - origin[0],
+            world[1] - origin[1],
+            world[2] - origin[2],
+        ];
+        [
+            from[0] * u[0] + from[1] * u[1] + from[2] * u[2],
+            from[0] * v[0] + from[1] * v[1] + from[2] * v[2],
+        ]
+    }
+}
+
+/// Sketch coordinates as the source stores them, in the written sketch's coordinates: the same,
+/// unless the written sketch's plane was turned or moved. Without a stored frame, the same.
+fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2) -> P2 + 'a> {
+    let source = stored_frame(sketch);
     Some(move |point: P2| {
         let Some((origin, u, v)) = source else {
             return point;
@@ -1785,7 +2740,7 @@ pub(super) fn open_chains(
     let sketch = value
         .get("sketch")
         .and_then(Value::as_str)
-        .ok_or("its profile sketch is malformed")?;
+        .ok_or("reading this profile sketch reference is not supported yet")?;
     let mapped = ctx
         .sketches
         .get(sketch)
@@ -1825,9 +2780,7 @@ fn groups(entities: Option<&Value>, mapped: &Mapped) -> Result<Vec<Chain>, Strin
         let id = entity
             .as_str()
             .ok_or("its profile entities are malformed")?;
-        let curve = mapped
-            .curve(id)
-            .ok_or("its profile uses a curve the sketch does not carry")?;
+        let curve = mapped.curve(id).ok_or_else(|| mapped.not_carried(id))?;
         let points: Vec<usize> = [curve.start, curve.end].into_iter().flatten().collect();
         // The curve joins the first group it touches; any other group it touches joins that
         // one too. Curves keep their selection order.
@@ -1877,6 +2830,60 @@ mod tests {
             end: Some(b),
             center: None,
         })
+    }
+
+    #[test]
+    fn outside_points_resolve_loops_and_refuse_boundary_or_missing_regions() {
+        let mut entities = Vec::new();
+        let mut loops = Vec::new();
+        for (i, [x, y, w, h]) in [
+            [1.0, 1.0, 4.0, 6.0],
+            [2.0, 2.0, 1.0, 2.0],
+            [7.0, 2.0, 2.0, 3.0],
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+            let mut members = Vec::new();
+            for j in 0..4 {
+                let id = format!("edge-{}", i * 4 + j);
+                members.push(json!({"entity":id,"reversed":false}));
+                let [u, v] = corners[j];
+                let [a, b] = corners[(j + 1) % 4];
+                entities.push(json!({"id":id,"geometry":{"kind":"line","start":{"u":u,"v":v},"end":{"u":a,"v":b}}}));
+            }
+            loops.push(members);
+        }
+        let source = json!({"profiles":loops});
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let (_, mapped) = super::super::sketch::synthesized(1, "Test", frame, &entities).unwrap();
+        let selected = outside_loops(
+            &source,
+            &entities,
+            &mapped,
+            &json!({"type":"points","points":[[1.5,1.5],[8.0,3.0]]}),
+        )
+        .unwrap();
+        assert_eq!(selected["profiles"].as_array().unwrap().len(), 3);
+        let inside_hole = outside_loops(
+            &source,
+            &entities,
+            &mapped,
+            &json!({"type":"points","points":[[2.5,3.0]]}),
+        )
+        .unwrap();
+        assert_eq!(inside_hole["profiles"].as_array().unwrap().len(), 1);
+        for point in [[1.0, 1.0], [20.0, 20.0]] {
+            assert!(outside_loops(
+                &source,
+                &entities,
+                &mapped,
+                &json!({"type":"points","points":[point]})
+            )
+            .unwrap_err()
+            .contains("exactly one region"));
+        }
     }
 
     #[test]
@@ -2247,6 +3254,415 @@ mod tests {
             .contains("does not close unambiguously"));
     }
 
+    /// A sketch of these lines and circles, every one solid, on the ground plane.
+    fn drawing(curves: &[(&str, Value)]) -> (Value, Mapped) {
+        let entities: Vec<Value> = curves
+            .iter()
+            .map(|(id, geometry)| {
+                json!({"id": id, "sketch": "s", "geometry": geometry, "endpoint_refs": [],
+                    "construction": false})
+            })
+            .collect();
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let (_, mapped) = super::super::sketch::synthesized(1, "Test", frame, &entities).unwrap();
+        let model = json!({
+            "sketches": [{"id": "s", "profiles": [], "placement": {"kind": "resolved", "frame": {
+                "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}],
+            "sketch_entities": entities,
+        });
+        (model, mapped)
+    }
+
+    fn straight(a: P2, b: P2) -> Value {
+        json!({"kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}})
+    }
+
+    fn round(center: P2, radius: f64) -> Value {
+        json!({"kind": "circle", "center": {"u": center[0], "v": center[1]}, "radius": radius})
+    }
+
+    /// The closed outline through `corners`, with sides named `name` and their number.
+    fn outline(name: &str, corners: &[P2]) -> Vec<(String, Value)> {
+        corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(i, (a, b))| (format!("{name}{i}"), straight(*a, *b)))
+            .collect()
+    }
+
+    /// The four corners of the rectangle from `low` to `high`.
+    fn rectangle(low: P2, high: P2) -> [P2; 4] {
+        [low, [high[0], low[1]], high, [low[0], high[1]]]
+    }
+
+    /// How the picked whole loops of a sketch are written, as a list of loops or as regions:
+    /// the selection, whether a hole or shared area then needs a proof, and the refusal of a
+    /// step that has none.
+    fn whole_picks(
+        curves: &[(String, Value)],
+        loops: &[&[&str]],
+        regions: bool,
+    ) -> (Value, (bool, bool), Result<(), String>) {
+        let curves: Vec<(&str, Value)> = curves
+            .iter()
+            .map(|(id, geometry)| (id.as_str(), geometry.clone()))
+            .collect();
+        let (mut model, mapped) = drawing(&curves);
+        model["sketches"][0]["profiles"] = loops
+            .iter()
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| {
+                        let (id, reversed) = match id.strip_prefix('-') {
+                            Some(id) => (id, true),
+                            None => (*id, false),
+                        };
+                        json!({"entity": id, "reversed": reversed})
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>()
+            .into();
+        let reference = if regions {
+            let picked: Vec<Value> = (0..loops.len())
+                .map(|index| json!({"kind": "loops", "outer": index, "holes": []}))
+                .collect();
+            json!({"kind": "sketch_regions", "value": {"sketch": "s", "regions": picked}})
+        } else {
+            let picked: Vec<usize> = (0..loops.len()).collect();
+            json!({"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": picked}})
+        };
+        let mut ctx = Context::testing(&model);
+        ctx.sketches.insert("s".to_owned(), mapped);
+        let (_, mut selection) = super::profile(Some(&reference), &ctx).unwrap();
+        let refusal = settled(Some(&reference), &selection, &ctx);
+        keep_holes(Some(&reference), "s", &mut selection, &mut ctx);
+        (selection, (ctx.holes_unknown, ctx.overlap_unknown), refusal)
+    }
+
+    #[test]
+    fn overlapping_round_picks_need_a_proof() {
+        for (other, needed) in [
+            // Crossing, beside it, and touching it from outside.
+            (round([6.0, 0.0], 4.0), true),
+            (round([20.0, 0.0], 4.0), false),
+            (round([9.0, 0.0], 4.0), false),
+        ] {
+            let curves = [
+                ("a".to_owned(), round([0.0, 0.0], 5.0)),
+                ("b".to_owned(), other),
+            ];
+            for regions in [false, true] {
+                let (_, unknown, refusal) = whole_picks(&curves, &[&["a"], &["b"]], regions);
+                assert_eq!(unknown, (false, needed), "{curves:?}");
+                assert_eq!(refusal.is_err(), needed, "{refusal:?}");
+            }
+        }
+        // One of them with straight sides.
+        let mut curves = outline("a", &rectangle([0.0, 0.0], [10.0, 6.0]));
+        curves.push(("b".to_owned(), round([10.0, 3.0], 2.0)));
+        for regions in [false, true] {
+            let (_, unknown, refusal) =
+                whole_picks(&curves, &[&["a0", "a1", "a2", "a3"], &["b"]], regions);
+            assert_eq!(unknown, (false, true));
+            assert!(refusal.unwrap_err().starts_with(OVERLAPPING));
+        }
+    }
+
+    #[test]
+    fn a_pick_across_another_takes_both_strips_beside_it() {
+        // The long sides are drawn in three parts, and the middle ones are the inner loop's too.
+        let mut curves = outline(
+            "a",
+            &[
+                [0.0, 0.0],
+                [3.0, 0.0],
+                [6.0, 0.0],
+                [10.0, 0.0],
+                [10.0, 4.0],
+                [6.0, 4.0],
+                [3.0, 4.0],
+                [0.0, 4.0],
+            ],
+        );
+        curves.push(("right".to_owned(), straight([6.0, 0.0], [6.0, 4.0])));
+        curves.push(("left".to_owned(), straight([3.0, 4.0], [3.0, 0.0])));
+        let outer: &[&str] = &["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"];
+        for regions in [false, true] {
+            let (selection, unknown, refusal) =
+                whole_picks(&curves, &[outer, &["a1", "right", "a5", "left"]], regions);
+            assert_eq!(selection["type"], "curves", "{selection}");
+            assert_eq!(selection["loops"].as_array().unwrap().len(), 3);
+            assert_eq!(unknown, (false, false));
+            assert!(refusal.is_ok());
+        }
+        // Long sides drawn whole can't be split yet, so the strips are not known to be taken.
+        let mut curves = outline("a", &rectangle([0.0, 0.0], [10.0, 4.0]));
+        curves.extend(outline("b", &rectangle([3.0, 0.0], [6.0, 4.0])));
+        for regions in [false, true] {
+            let (_, unknown, refusal) = whole_picks(
+                &curves,
+                &[&["a0", "a1", "a2", "a3"], &["b0", "b1", "b2", "b3"]],
+                regions,
+            );
+            assert_eq!(unknown, (false, true));
+            assert!(refusal.is_err());
+        }
+    }
+
+    #[test]
+    fn a_listed_loop_inside_two_crossing_ones_needs_a_proof() {
+        let mut curves = outline("a", &rectangle([0.0, 0.0], [8.0, 6.0]));
+        curves.extend(outline("b", &rectangle([6.0, 3.0], [14.0, 9.0])));
+        let crossing: [&[&str]; 2] = [&["a0", "a1", "a2", "a3"], &["b0", "b1", "b2", "b3"]];
+        let (_, unknown, refusal) = whole_picks(&curves, &crossing, false);
+        assert_eq!(unknown, (false, false));
+        assert!(refusal.is_ok());
+        curves.extend(outline("c", &rectangle([1.0, 1.0], [3.0, 2.0])));
+        let loops: [&[&str]; 3] = [crossing[0], crossing[1], &["c0", "c1", "c2", "c3"]];
+        let (_, unknown, refusal) = whole_picks(&curves, &loops, false);
+        assert_eq!(unknown, (true, false));
+        assert!(refusal.unwrap_err().contains("whether it is a hole"));
+        // Regions say that they have no hole, so the inner one is material.
+        let (_, unknown, refusal) = whole_picks(&curves, &loops, true);
+        assert_eq!(unknown, (false, false));
+        assert!(refusal.is_ok());
+    }
+
+    #[test]
+    fn a_step_with_overlapping_picks_is_kept_only_where_it_is_proven() {
+        let history = crate::history::History {
+            features: vec![json!({"id": 3, "name": "Boss", "type": "extrude"})],
+            sources: [(3, 1)].into(),
+            overlap_unknown: [3].into(),
+            ..Default::default()
+        };
+        let (row, why) = history.first_unproven_holes(&Default::default()).unwrap();
+        assert_eq!(row, 1);
+        assert!(why.contains(OVERLAPPING), "{why}");
+        assert!(history.first_unproven_holes(&[1].into()).is_none());
+    }
+
+    fn along_line(id: &str) -> Value {
+        json!({"entity": id, "parameter_range": [0.0, 1.0], "reversed": false})
+    }
+
+    fn back_along(id: &str) -> Value {
+        json!({"entity": id, "parameter_range": [0.0, 1.0], "reversed": true})
+    }
+
+    fn turn(id: &str, from: f64, to: f64) -> Value {
+        json!({"entity": id, "parameter_range": [from, to], "reversed": false})
+    }
+
+    /// What one trimmed region of this sketch is named by: its point, or the refusal.
+    fn picked_for(
+        curves: &[(&str, Value)],
+        outer: &[Value],
+        holes: &[Vec<Value>],
+        target: &str,
+    ) -> Result<P2, String> {
+        let (model, mapped) = drawing(curves);
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = target.parse().unwrap();
+        ctx.sketches.insert("s".to_owned(), mapped);
+        let (_, selection) = super::profile(
+            Some(
+                &json!({"kind": "sketch_regions", "value": {"sketch": "s", "regions": [
+                {"kind": "trimmed", "outer_boundary": outer, "hole_boundaries": holes}]}}),
+            ),
+            &ctx,
+        )?;
+        let points = selection["points"].as_array().unwrap();
+        assert_eq!(points.len(), 1, "{selection}");
+        Ok([
+            points[0][0].as_f64().unwrap(),
+            points[0][1].as_f64().unwrap(),
+        ])
+    }
+
+    fn picked(
+        curves: &[(&str, Value)],
+        outer: &[Value],
+        holes: &[Vec<Value>],
+    ) -> Result<P2, String> {
+        picked_for(curves, outer, holes, "0.69.0")
+    }
+
+    const PI: f64 = std::f64::consts::PI;
+
+    /// A 20 mm square whose left and right sides are divided halfway up.
+    fn divided_square() -> Vec<(&'static str, Value)> {
+        vec![
+            ("bottom", straight([0.0, 0.0], [20.0, 0.0])),
+            ("right low", straight([20.0, 0.0], [20.0, 10.0])),
+            ("right high", straight([20.0, 10.0], [20.0, 20.0])),
+            ("top", straight([20.0, 20.0], [0.0, 20.0])),
+            ("left high", straight([0.0, 20.0], [0.0, 10.0])),
+            ("left low", straight([0.0, 10.0], [0.0, 0.0])),
+        ]
+    }
+
+    #[test]
+    fn pieces_that_overshoot_their_corner_within_tolerance_close_there() {
+        let square = |over: f64| {
+            vec![
+                ("bottom", straight([0.0, 0.0], [10.0 + over, 0.0])),
+                ("right", straight([10.0, -over], [10.0, 10.0])),
+                ("top", straight([10.0, 10.0], [0.0, 10.0])),
+                ("left", straight([0.0, 10.0], [0.0, 0.0])),
+            ]
+        };
+        let around = ["bottom", "right", "top", "left"].map(along_line);
+        let [x, y] = picked(&square(0.0005), &around, &[]).unwrap();
+        assert!(x > 0.0 && x < 10.0 && y > 0.0 && y < 10.0, "{x} {y}");
+        let why = picked(&square(0.005), &around, &[]).unwrap_err();
+        assert!(why.contains("doesn't start where the one before"), "{why}");
+    }
+
+    #[test]
+    fn two_holes_that_each_touch_the_outer_boundary_once_leave_one_region() {
+        let mut curves = divided_square();
+        curves.push(("east", round([16.0, 10.0], 4.0)));
+        curves.push(("west", round([4.0, 10.0], 4.0)));
+        let around = [
+            along_line("bottom"),
+            along_line("right low"),
+            turn("east", 0.0, 2.0 * PI),
+            along_line("right high"),
+            along_line("top"),
+            along_line("left high"),
+            turn("west", PI, 3.0 * PI),
+            along_line("left low"),
+        ];
+        let [x, y] = picked(&curves, &around, &[]).unwrap();
+        assert!(x > 0.0 && x < 20.0 && y > 0.0 && y < 20.0, "{x} {y}");
+        assert!((x - 16.0).hypot(y - 10.0) > 4.0, "{x} {y}");
+        assert!((x - 4.0).hypot(y - 10.0) > 4.0, "{x} {y}");
+        for older in ["0.53.0", "0.59.0"] {
+            let why = picked_for(&curves, &around, &[], older).unwrap_err();
+            assert!(why.contains("choose SolidCraft 0.60 or newer"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_curve_with_the_region_on_both_sides_leaves_its_region_whole() {
+        // A line that ends inside the square: the boundary runs along it and back.
+        let mut curves = divided_square();
+        curves.push(("cut", straight([20.0, 10.0], [8.0, 10.0])));
+        let around = |cut: [Value; 2]| {
+            let [there, back] = cut;
+            vec![
+                along_line("bottom"),
+                along_line("right low"),
+                there,
+                back,
+                along_line("right high"),
+                along_line("top"),
+                along_line("left high"),
+                along_line("left low"),
+            ]
+        };
+        let both = around([along_line("cut"), back_along("cut")]);
+        let [x, y] = picked(&curves, &both, &[]).unwrap();
+        assert!(x > 0.0 && x < 20.0 && y > 0.0 && y < 20.0, "{x} {y}");
+        assert!((y - 10.0).abs() > 1e-3 || x < 8.0, "on the cut: {x} {y}");
+
+        // The same line outside the square borders nothing of it.
+        curves.pop();
+        curves.push(("cut", straight([20.0, 10.0], [32.0, 10.0])));
+        let why = picked(&curves, &both, &[]).unwrap_err();
+        assert!(why.contains("region on both sides"), "{why}");
+    }
+
+    #[test]
+    fn a_line_that_joins_a_hole_to_the_outer_boundary_keeps_the_hole_out() {
+        let mut curves = divided_square();
+        curves.push(("bridge", straight([20.0, 10.0], [14.0, 10.0])));
+        curves.push(("hole", round([10.0, 10.0], 4.0)));
+        let around = [
+            along_line("bottom"),
+            along_line("right low"),
+            along_line("bridge"),
+            turn("hole", 0.0, 2.0 * PI),
+            back_along("bridge"),
+            along_line("right high"),
+            along_line("top"),
+            along_line("left high"),
+            along_line("left low"),
+        ];
+        let [x, y] = picked(&curves, &around, &[]).unwrap();
+        assert!(x > 0.0 && x < 20.0 && y > 0.0 && y < 20.0, "{x} {y}");
+        assert!((x - 10.0).hypot(y - 10.0) > 4.0, "{x} {y}");
+    }
+
+    #[test]
+    fn two_holes_that_touch_each_other_are_one_hole_boundary() {
+        let mut curves = divided_square();
+        curves.push(("near", round([7.0, 10.0], 3.0)));
+        curves.push(("far", round([13.0, 10.0], 3.0)));
+        let around = [
+            "bottom",
+            "right low",
+            "right high",
+            "top",
+            "left high",
+            "left low",
+        ]
+        .map(along_line);
+        let holes = [vec![turn("near", 0.0, 2.0 * PI), turn("far", PI, 3.0 * PI)]];
+        let [x, y] = picked(&curves, &around, &holes).unwrap();
+        assert!(x > 0.0 && x < 20.0 && y > 0.0 && y < 20.0, "{x} {y}");
+        assert!((x - 7.0).hypot(y - 10.0) > 3.0, "{x} {y}");
+        assert!((x - 13.0).hypot(y - 10.0) > 3.0, "{x} {y}");
+        // As an outer boundary the same two circles go around two separate areas.
+        let why = picked(&curves, &holes[0], &[]).unwrap_err();
+        assert!(why.contains("separate areas"), "{why}");
+    }
+
+    #[test]
+    fn a_hole_that_divides_its_region_stays_refused() {
+        // The circle touches both long sides: what is left is two areas, and nothing says which.
+        let curves = [
+            ("bottom", straight([0.0, 0.0], [20.0, 0.0])),
+            ("right low", straight([20.0, 0.0], [20.0, 20.0])),
+            ("right high", straight([20.0, 20.0], [20.0, 40.0])),
+            ("top", straight([20.0, 40.0], [0.0, 40.0])),
+            ("left high", straight([0.0, 40.0], [0.0, 20.0])),
+            ("left low", straight([0.0, 20.0], [0.0, 0.0])),
+            ("circle", round([10.0, 20.0], 10.0)),
+        ];
+        let around = [
+            along_line("bottom"),
+            along_line("right low"),
+            turn("circle", 0.0, PI),
+            turn("circle", PI, 2.0 * PI),
+            along_line("right high"),
+            along_line("top"),
+            along_line("left high"),
+            along_line("left low"),
+        ];
+        let why = picked(&curves, &around, &[]).unwrap_err();
+        assert!(why.contains("touch in more than one point"), "{why}");
+    }
+
+    #[test]
+    fn pieces_of_two_curves_that_run_along_each_other_stay_refused() {
+        // The right side goes past the corner, and another line comes back over it.
+        let curves = [
+            ("bottom", straight([0.0, 0.0], [10.0, 0.0])),
+            ("right", straight([10.0, 0.0], [10.0, 14.0])),
+            ("over", straight([10.0, 14.0], [10.0, 10.0])),
+            ("top", straight([10.0, 10.0], [0.0, 10.0])),
+            ("left", straight([0.0, 10.0], [0.0, 0.0])),
+        ];
+        let around = ["bottom", "right", "over", "top", "left"].map(along_line);
+        let why = picked(&curves, &around, &[]).unwrap_err();
+        assert!(why.contains("run along each other"), "{why}");
+    }
+
     #[test]
     fn selected_entities_group_into_connected_loops() {
         let model = model();
@@ -2401,6 +3817,16 @@ mod tests {
             "a profile cadmpeg does not resolve, in a sketch whose curves divide its one \
              profile into several regions, is not mapped yet"
         );
+    }
+
+    #[test]
+    fn a_pick_that_needs_a_body_check_is_never_read_from_the_sketch_alone() {
+        let one = json!({"sketches": [{"id": "s", "profiles": [
+            [{"entity": "e0", "reversed": false}, {"entity": "e1", "reversed": false}, {"entity": "e2", "reversed": false}],
+        ]}]});
+        let pick = json!({"kind": "sketch_selection",
+            "value": {"sketch": "s", "selections": ["unnamed"], "needs_body_check": true}});
+        assert_eq!(select(&one, pick).unwrap_err(), super::UNSETTLED_PARTS);
     }
 
     #[test]
@@ -2610,6 +4036,131 @@ mod tests {
         (model, mapped)
     }
 
+    fn letters(id: &str) -> Value {
+        json!({"id": id, "sketch": "s", "construction": false, "geometry": {"kind": "text",
+            "text": "Ab", "font_family": "Any", "height": 2.0,
+            "placement": {"anchor": {"u": 1.0, "v": 1.0}, "rotation": 0.0}}})
+    }
+
+    #[test]
+    fn a_sketch_of_only_text_is_taken_whole_and_text_with_other_curves_is_not() {
+        let whole = json!({"kind": "sketch", "value": "s"});
+        let only = json!({"sketches": [{"id": "s", "profiles": []}],
+            "sketch_entities": [letters("t")]});
+        assert_eq!(
+            select(&only, whole.clone()).unwrap(),
+            json!({"type": "all"})
+        );
+        let (mut mixed, mapped) = rings();
+        mixed["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(letters("t"));
+        let mut ctx = Context::testing(&mixed);
+        ctx.sketches.insert("s".to_owned(), mapped);
+        assert!(super::profile(Some(&whole), &ctx)
+            .unwrap_err()
+            .contains("together with other curves"));
+        // A native pick could be the letters.
+        let native = json!({"kind": "sketch_selection",
+            "value": {"sketch": "s", "selections": ["native#1"]}});
+        assert!(super::profile_beside_text(Some(&native), &ctx)
+            .unwrap_err()
+            .contains("could be the letters"));
+    }
+
+    #[test]
+    fn a_region_picked_beside_text_uses_a_copy_of_the_sketch_without_it() {
+        let (mut model, mapped) = rings();
+        let pick = json!({"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": [1, 0]}});
+        let own = |id: u64, links: bool| {
+            let mut row = json!({"id": id, "type": "sketch", "name": "Label",
+                "sketch": {"points": [], "curves": [{"id": "c1"}], "constraints": []}});
+            if links {
+                row["sketch"]["links"] = json!([{"id": "j1", "kind": "text"}]);
+                row["sketch"]["counters"] = json!({"j": 1});
+            }
+            row
+        };
+        let feature = json!({"name": "Boss"});
+        // Without a text the step keeps its sketch.
+        let mut ctx = Context::testing(&model);
+        ctx.sketches.insert("s".to_owned(), mapped.clone());
+        let id = mapped.feature;
+        let before = super::profile(Some(&pick), &ctx).unwrap();
+        let none = super::without_text(
+            &feature,
+            Some(&pick),
+            "s",
+            None,
+            &mut ctx,
+            &[own(id, false)],
+        );
+        assert_eq!(none.unwrap(), None);
+        assert!(ctx.extra.is_empty());
+
+        model["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(letters("t"));
+        let mut ctx = Context::testing(&model);
+        ctx.next_id = id + 1;
+        ctx.sketches.insert("s".to_owned(), mapped);
+        assert!(super::profile(Some(&pick), &ctx)
+            .unwrap_err()
+            .contains("only an extrude"));
+        // The same regions are picked as without the text.
+        assert_eq!(
+            super::profile_beside_text(Some(&pick), &ctx).unwrap(),
+            before
+        );
+        let preceding = [own(id, true)];
+        let copy = super::without_text(&feature, Some(&pick), "s", None, &mut ctx, &preceding)
+            .unwrap()
+            .unwrap();
+        assert_ne!(copy, id);
+        assert_eq!(ctx.extra.len(), 1);
+        assert_eq!(ctx.extra[0]["id"], copy);
+        assert_eq!(ctx.extra[0]["sketch"], own(id, false)["sketch"]);
+        // The second side of a two-sided extrude shares it, and a copy made for another
+        // reason loses the text too.
+        let again = super::without_text(&feature, Some(&pick), "s", None, &mut ctx, &preceding);
+        assert_eq!(again.unwrap(), Some(copy));
+        assert_eq!(ctx.extra.len(), 1);
+        ctx.extra.push(own(77, true));
+        let kept = super::without_text(&feature, Some(&pick), "s", Some(77), &mut ctx, &preceding);
+        assert_eq!(kept.unwrap(), Some(77));
+        assert!(ctx.extra[1]["sketch"].get("links").is_none());
+        // A whole-sketch pick is the letters themselves.
+        let whole = json!({"kind": "sketch", "value": "s"});
+        let kept = super::without_text(&feature, Some(&whole), "s", None, &mut ctx, &preceding);
+        assert_eq!(kept.unwrap(), None);
+    }
+
+    #[test]
+    fn drawn_letters_keep_their_holes_and_an_unproved_nesting_is_refused() {
+        let (mut model, mapped) = rings();
+        let whole = json!({"kind": "sketch", "value": "s"});
+        let pick = |model: &Value| {
+            let mut ctx = Context::testing(model);
+            ctx.sketches.insert("s".to_owned(), mapped.clone());
+            super::profile(Some(&whole), &ctx).map(|(_, selection)| selection)
+        };
+        model["sketches"][0]["letter_loops"] = json!(true);
+        assert_eq!(
+            pick(&model).unwrap(),
+            json!({"type": "whole_boundaries", "profiles": [
+                {"outer": ["c2"], "holes": [["c1"]]}
+            ]})
+        );
+        // Two loops in one place have no nesting, and `all` would guess one.
+        let first = model["sketch_entities"][0]["geometry"].clone();
+        for entity in model["sketch_entities"].as_array_mut().unwrap() {
+            entity["geometry"] = first.clone();
+        }
+        assert!(pick(&model).unwrap_err().contains("is not proved"));
+    }
+
     #[test]
     fn concentric_loops_taken_together_are_a_ring() {
         let (model, mapped) = rings();
@@ -2633,5 +4184,94 @@ mod tests {
             super::profile(Some(&inner), &ctx).unwrap().1,
             json!({"type": "curves", "loops": [["c1"]]})
         );
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod through_next_bounds_tests {
+    use super::*;
+    fn arc() -> Value {
+        json!({"kind":"arc","center":{"u":0.0,"v":0.0},"radius":2.0,"start_angle":0.0,"end_angle":std::f64::consts::PI})
+    }
+    fn spline() -> Value {
+        json!({"kind":"nurbs","curve":{"degree":2,"periodic":false,"knots":[0,0,0,1,1,1],"poles":{"kind":"polynomial","points":[{"u":0,"v":0},{"u":1,"v":3},{"u":2,"v":0}]}}})
+    }
+    #[test]
+    fn through_next_arc_extrema_include_the_bulge() {
+        let points = curve_enclosure(&arc()).unwrap();
+        assert!(
+            points.contains(&[0.0, 2.0])
+                || points.iter().any(|p| p[0].abs() < 1e-12 && p[1] == 2.0)
+        );
+        assert!(points.iter().all(|p| p[1] >= -1e-12));
+        // A face boundary at v=1 crosses the bulge, although neither endpoint reaches it.
+        assert!(points[0][1] < 1.0 && points[1][1] < 1.0);
+        assert!(points.iter().any(|p| p[1] > 1.0));
+    }
+    #[test]
+    fn through_next_ellipse_uses_rotated_extrema() {
+        let g = json!({"kind":"ellipse","center":{"u":0,"v":0},"major_radius":4,"minor_radius":2,"major_angle":std::f64::consts::FRAC_PI_2});
+        let points = curve_enclosure(&g).unwrap();
+        assert!((points[1][0] - 2.0).abs() < 1e-12);
+        assert!((points[1][1] - 4.0).abs() < 1e-12);
+    }
+    #[test]
+    fn through_next_spline_uses_control_polygon() {
+        assert_eq!(
+            curve_enclosure(&spline()).unwrap(),
+            vec![[0.0, 0.0], [1.0, 3.0], [2.0, 0.0]]
+        );
+    }
+    #[test]
+    fn through_next_rational_spline_requires_positive_weights() {
+        let mut g = spline();
+        g["curve"]["poles"] = json!({"kind":"rational","points":[{"point":{"u":0,"v":0},"weight":1},{"point":{"u":1,"v":3},"weight":0.5},{"point":{"u":2,"v":0},"weight":1}]});
+        assert!(curve_enclosure(&g).is_some());
+        for weight in [0.0, -1.0] {
+            g["curve"]["poles"]["points"][1]["weight"] = json!(weight);
+            assert!(curve_enclosure(&g).is_none());
+        }
+    }
+    fn enclosure(geometries: Vec<Value>) -> Result<Vec<super::super::sketch::V3>, String> {
+        let entities: Vec<_> = geometries
+            .into_iter()
+            .map(|g| json!({"sketch":"s","geometry":g}))
+            .collect();
+        let model = json!({"sketches":[{"id":"s","placement":{"kind":"resolved","frame":{"origin":{"x":0,"y":0,"z":0},"normal":{"x":0,"y":0,"z":1},"u_axis":{"x":1,"y":0,"z":0}}}}],"sketch_entities":entities});
+        through_next_enclosure(
+            Some(&json!({"kind":"sketch","value":"s"})),
+            &Context::testing(&model),
+        )
+    }
+    #[test]
+    fn through_next_projected_curve_names_its_refusal() {
+        assert!(enclosure(vec![json!({"kind":"projected"})])
+            .unwrap_err()
+            .contains("projected"));
+    }
+    #[test]
+    fn only_a_sketch_of_texts_is_text_alone() {
+        let letters = json!({"geometry":{"kind":"text"}});
+        let line = json!({"geometry":{"kind":"line"}});
+        assert!(super::only_text(&[&letters]));
+        assert!(!super::only_text(&[&letters, &line]));
+        assert!(!super::only_text(&[]));
+    }
+    #[test]
+    fn through_next_text_names_its_refusal() {
+        assert!(enclosure(vec![json!({"kind":"text"})])
+            .unwrap_err()
+            .contains("text"));
+    }
+    #[test]
+    fn through_next_mixed_curves_enclose_all_extremes() {
+        let points=enclosure(vec![arc(),spline(),json!({"kind":"ellipse","center":{"u":0,"v":0},"major_radius":4,"minor_radius":2,"major_angle":0})]).unwrap();
+        assert!(points.iter().any(|p| p[0] == 4.0 && p[1] == 3.0));
+    }
+    #[test]
+    fn through_next_existing_arc_keeps_original_enclosure() {
+        let points = enclosure(vec![arc()]).unwrap();
+        assert!(points.iter().any(|p| p[1] == -2.0));
     }
 }

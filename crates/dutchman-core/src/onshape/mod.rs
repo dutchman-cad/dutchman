@@ -2,7 +2,7 @@
 //! to the native-codec rule: STEP decoding remains in cadmpeg, all writer policy is shared.
 
 mod archive;
-mod assembly;
+pub(crate) mod assembly;
 mod derived;
 mod expression;
 mod extent;
@@ -10,6 +10,7 @@ mod features;
 mod intersection;
 mod query;
 mod regions;
+pub(crate) mod shared;
 mod sketch;
 mod solved;
 mod topology;
@@ -19,11 +20,23 @@ use serde_json::{json, Value};
 #[cfg(test)]
 use crate::Format;
 use crate::{Error, Model, Progress, Report, Severity};
-pub(crate) use archive::failure as bundle_failure;
 use archive::Bundle;
+pub(crate) use archive::{failure as bundle_failure, is_assembly};
 
 type Mapping<T> = Result<T, String>;
 const ROWS: usize = 10_000;
+
+/// The millimeters of an Onshape length expression of plain numbers and units, such as `4.0 mm`
+/// or `0.5 mm * 2`. One that names a variable has no value here.
+pub(crate) fn plain_length(expression: &str) -> Mapping<f64> {
+    expression::evaluate(
+        expression,
+        expression::Dimension::Length,
+        &History::default(),
+        &std::collections::BTreeSet::new(),
+    )
+    .map(|found| found.value)
+}
 
 fn text<'a>(row: &'a Value, key: &str) -> Mapping<&'a str> {
     row.get(key)
@@ -451,6 +464,21 @@ fn admit_history(
     Ok(())
 }
 
+/// The first option stated by a feature that cadmpeg's history would leave out of its step.
+pub(crate) fn option_dropped_by_codec(
+    ctx: &cadmpeg_core::decode::DecodeContext<'_>,
+    bytes: &[u8],
+) -> Result<Option<&'static str>, Error> {
+    let bundle = Bundle::open(ctx, bytes)?;
+    let dropped = bundle
+        .feature_lists()
+        .filter_map(|response| rows(response, "features").ok())
+        .flatten()
+        .filter(|feature| suppression(feature) != Ok(true))
+        .find_map(features::dropped_by_codec);
+    Ok(dropped)
+}
+
 pub(super) fn read(
     ctx: &cadmpeg_core::decode::DecodeContext<'_>,
     path: &std::path::Path,
@@ -589,7 +617,7 @@ fn read_studio(
     let inputs = topology::Inputs::new(bundle, &prefix, mid, features).map_err(Error::Decode)?;
     let step_path = format!("{prefix}/export.step");
     let empty = || Model {
-        ir: cadmpeg_ir::CadIr::empty(),
+        ir: cadmpeg_ir::CadIr::empty().into(),
         fidelity: None,
         name: path
             .file_stem()
@@ -600,6 +628,8 @@ fn read_studio(
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     };

@@ -1,7 +1,7 @@
 //! Deadline-limited checking of an immutable, already constructed archive.
 use std::time::Duration;
 
-use dutchman_core::{Check, Report, Severity, StepKind};
+use dutchman_core::{Check, CheckLimit, FailedStep, Report, Severity, StepKind, UncheckedSteps};
 use serde_json::{json, Value};
 
 use crate::{SolidCraftWriter, Verification};
@@ -10,6 +10,8 @@ use crate::{SolidCraftWriter, Verification};
 // later launch reaches a limit. This is the existing rollback batch bound.
 const BATCH: usize = crate::verify::checkpoints::LIMIT;
 const MAX_FEATURES: usize = 100_000;
+/// The most failed steps that get a loss of their own; the count names them all.
+const NAMED_LOSSES: usize = 100;
 
 impl SolidCraftWriter {
     pub(crate) fn verify_written(
@@ -54,6 +56,16 @@ impl SolidCraftWriter {
                 "output_ids":feature.output.ids,"status":"not_checked"})
             })
             .collect();
+        // Sketches and datums build no body, so rolling back to each of them measures nothing of
+        // its own. Opening the design replays them all and names one that fails, and a rollback
+        // launch would compute the stored body once more only to say the same.
+        let builds = report.outcome().is_some_and(|outcome| {
+            outcome.features.iter().any(|feature| {
+                !feature.output.ids.is_empty()
+                    && !matches!(feature.kind.as_str(), "sketch" | "spatial_sketch")
+                    && !feature.kind.starts_with("datum")
+            })
+        });
         let allowance = self.opening_timeout.unwrap_or(self.timeout);
         let started = dutchman_core::time::Instant::now();
         let _checking = progress.map(|p| {
@@ -65,12 +77,29 @@ impl SolidCraftWriter {
             )
         });
         let mut step = "saved design".to_owned();
+        let mut failed: Vec<FailedStep> = Vec::new();
         let result = (|| -> Result<(), String> {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
             }
-            let cli = available.map_err(|why| limit_reason(why.to_string()))?;
-            if cli.supports_measured_rollbacks() && !features.is_empty() {
+            let cli = available.map_err(|why| limit_reason(why.to_string(), started.elapsed()))?;
+            let rolls = builds && cli.supports_measured_rollbacks();
+            // The whole design first: only this shows whether every step rebuilds, so the time
+            // must not be spent on the single steps before it.
+            step = "saved design opening".to_owned();
+            if let Some(why) = verifier.memory_refusal() {
+                return Err(format!("memory limit: {why}"));
+            }
+            let result = cli
+                .measure(
+                    bytes,
+                    remaining(allowance, started)?,
+                    "saved design opening",
+                )
+                .map_err(|why| limit_reason(why, started.elapsed()))?;
+            failed = failed_steps(&result);
+            accepted(&result)?;
+            if rolls {
                 for chunk in features.chunks_mut(BATCH) {
                     step = format!(
                         "checkpoint batch starting at {}",
@@ -98,17 +127,29 @@ impl SolidCraftWriter {
                     }
                     let results = cli
                         .run(bytes, &script, remaining, "saved design checkpoints")
-                        .map_err(limit_reason)?;
+                        .map_err(|why| limit_reason(why, started.elapsed()))?;
                     if results.len() != script.len() {
                         return Err("the evaluator did not return every checkpoint".to_owned());
                     }
                     for (feature, pair) in chunk.iter_mut().zip(results.as_chunks::<2>().0) {
                         for value in pair {
+                            for one in failed_steps(value) {
+                                if !failed.contains(&one) {
+                                    failed.push(one);
+                                }
+                            }
                             accepted(value)?;
                         }
                         if let Some(fields) = feature.as_object_mut() {
                             fields.insert("status".to_owned(), json!("checked"));
                         }
+                    }
+                }
+            } else {
+                // Hosts without measured rollbacks can confirm the complete replay only.
+                for feature in &mut features {
+                    if let Some(fields) = feature.as_object_mut() {
+                        fields.insert("status".to_owned(), json!("checked"));
                     }
                 }
             }
@@ -117,26 +158,17 @@ impl SolidCraftWriter {
                     "feature work limit reached after {MAX_FEATURES} source features"
                 ));
             }
-            step = "saved design opening".to_owned();
-            if let Some(why) = verifier.memory_refusal() {
-                return Err(format!("memory limit: {why}"));
-            }
-            let result = cli
-                .measure(
-                    bytes,
-                    remaining(allowance, started)?,
-                    "saved design opening",
-                )
-                .map_err(limit_reason)?;
-            accepted(&result)?;
-            // Hosts without measured rollbacks can confirm the complete replay only.
-            for feature in &mut features {
-                if let Some(fields) = feature.as_object_mut() {
-                    fields.insert("status".to_owned(), json!("checked"));
-                }
-            }
             Ok(())
         })();
+        let limit = result.as_ref().err().map(|why| {
+            if why.starts_with("time limit") {
+                CheckLimit::Time
+            } else if why.starts_with("memory limit") {
+                CheckLimit::Memory
+            } else {
+                CheckLimit::Other
+            }
+        });
         let incomplete = result.err().map(|why| format!("Incomplete verification at {step}: {why}; the design was written as built; remaining features were not checked"));
         if let Some(why) = &incomplete {
             report.push_coded(
@@ -145,19 +177,39 @@ impl SolidCraftWriter {
                 "verification/incomplete",
                 why,
             );
-            if let Some(outcome) = report.outcome_mut() {
-                outcome.check = match &outcome.check {
-                    Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
-                    Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
-                    Check::Differs(previous) => Check::Differs(format!("{previous}; {why}")),
-                    _ => Check::Unverified(why.clone()),
-                };
-            }
+            report.revise_check(|check| match check {
+                Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
+                Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
+                Check::Differs(previous) => Check::Differs(format!("{previous}; {why}")),
+                _ => Check::Unverified(why.clone()),
+            });
+        }
+        for one in failed.iter().take(NAMED_LOSSES) {
+            report.push_coded(
+                Severity::Degraded,
+                &one.name,
+                "verification/step-failed",
+                format!(
+                    "this step doesn't rebuild in the finished design: {}",
+                    one.reason
+                ),
+            );
+        }
+        if !failed.is_empty() {
+            report.record_failed_steps(failed);
         }
         let checked = features
             .iter()
             .filter(|feature| feature.get("status").and_then(Value::as_str) == Some("checked"))
             .count();
+        // A step that doesn't rebuild says more than how far the check came.
+        report.record_unchecked_steps(limit.filter(|_| report.failed_steps().is_empty()).map(
+            |limit| UncheckedSteps {
+                count: total_features.saturating_sub(checked),
+                total: total_features,
+                limit,
+            },
+        ));
         report.record_verification_checks(
             json!({"subject":"saved design", "kind":"saved_design_replay",
             "status":if incomplete.is_some() {"incomplete"} else {"complete"},
@@ -173,21 +225,44 @@ fn remaining(
     allowance
         .checked_sub(started.elapsed())
         .filter(|time| !time.is_zero())
-        .ok_or_else(|| "time limit reached".to_owned())
+        .ok_or_else(|| limit_reason(crate::evaluator::ran_out(allowance), started.elapsed()))
 }
 
-fn limit_reason(why: String) -> String {
-    let lower = why.to_ascii_lowercase();
-    if lower.contains("memory") {
+/// `why`, with the limit that stopped the check `elapsed` after it started.
+fn limit_reason(why: String, elapsed: Duration) -> String {
+    if why.to_ascii_lowercase().contains("memory") {
         format!("memory limit: {why}")
-    } else if lower.contains("timed out")
-        || lower.contains("timeout")
-        || lower.contains("time limit")
-    {
-        format!("time limit: {why}")
+    } else if crate::evaluator::out_of_time(&why) {
+        format!(
+            "time limit: {}",
+            crate::evaluator::whole_check(why, elapsed)
+        )
     } else {
         why
     }
+}
+
+/// The active steps of an evaluation that SolidCraft says it can't rebuild.
+fn failed_steps(value: &Value) -> Vec<FailedStep> {
+    value
+        .get("timeline")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            !["rolled_back", "suppressed"]
+                .iter()
+                .any(|key| row.get(*key).and_then(Value::as_bool) == Some(true))
+        })
+        .filter_map(|row| {
+            let reason = row.get("error").and_then(Value::as_str)?.trim();
+            let name = row.get("name").and_then(Value::as_str);
+            (!reason.is_empty()).then(|| FailedStep {
+                name: name.unwrap_or("unnamed").to_owned(),
+                reason: reason.to_owned(),
+            })
+        })
+        .collect()
 }
 
 fn accepted(value: &Value) -> Result<(), String> {

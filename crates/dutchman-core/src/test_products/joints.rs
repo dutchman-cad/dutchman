@@ -33,6 +33,15 @@ fn design_connector(connector: &Value) -> Value {
                     .map(|id| json!({"occurrence": {"kind":"occurrence", "value":id}})),
             );
         }
+        if let Some(keys) = connector
+            .pointer("/operand/native_keys")
+            .and_then(Value::as_array)
+        {
+            steps.extend(keys.iter().map(|key| {
+                json!({"occurrence": {"kind": "native", "value": {"codec": "f3d",
+                    "value": {"kind": "text", "value": key}}}})
+            }));
+        }
         steps
     };
     json!({"kind": "frame", "after": [], "resolved_in": {},

@@ -204,9 +204,16 @@ pub(super) fn binding(
         .get("id")
         .and_then(Value::as_str)
         .ok_or(UNRESOLVED)?;
-    let topology =
-        dutchman_core::design_history::resolve_blend_input(&ctx.source.ok_or(UNRESOLVED)?.ir, id)
-            .map_err(|why| format!("{UNRESOLVED}: {why}"))?;
+    let topology = match ctx.states() {
+        Some(states) => states
+            .blend_input(id)
+            .ok_or_else(|| "the blend input evaluation is not available yet".to_owned()),
+        None => dutchman_core::design_history::resolve_blend_input(
+            &ctx.source.ok_or(UNRESOLVED)?.ir,
+            id,
+        ),
+    }
+    .map_err(|why| format!("{UNRESOLVED}: {why}"))?;
     let set = source_set(feature, group, ctx);
     let first = set.as_ref().map(first_faces).transpose()?.flatten();
     let ids = group
@@ -249,7 +256,10 @@ pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
     let Some(groups) = groups else {
         return Vec::new();
     };
-    let topology = feature.get("id").and_then(Value::as_str).and_then(|id| {
+    let id = feature.get("id").and_then(Value::as_str);
+    let input = id.zip(ctx.states());
+    // Without a state index the input is read directly, as `binding` does.
+    let topology = id.filter(|_| input.is_none()).and_then(|id| {
         dutchman_core::design_history::resolve_blend_input(&ctx.source?.ir, id).ok()
     });
     groups
@@ -291,19 +301,22 @@ pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
                 Some("distance_angle") => "distance_angle",
                 _ => "unknown",
             };
-            let resolved = topology.as_ref().is_some_and(|topology| {
-                group
-                    .pointer("/edges/value/edges")
-                    .and_then(Value::as_array)
-                    .filter(|ids| !ids.is_empty() && ids.len() <= LIMIT)
-                    .is_some_and(|ids| {
-                        ids.iter().all(|id| {
-                            id.as_str()
-                                .and_then(|id| row(topology, "edges", id))
-                                .is_some()
-                        })
-                    })
-            });
+            let resolved = group
+                .pointer("/edges/value/edges")
+                .and_then(Value::as_array)
+                .filter(|ids| !ids.is_empty() && ids.len() <= LIMIT)
+                .and_then(|ids| {
+                    ids.iter()
+                        .map(Value::as_str)
+                        .collect::<Option<std::collections::BTreeSet<_>>>()
+                })
+                .is_some_and(|edges| match (input, topology.as_ref()) {
+                    (Some((id, states)), _) => states.blend_input_holds_edges(id, &edges),
+                    (None, Some(topology)) => {
+                        edges.iter().all(|id| row(topology, "edges", id).is_some())
+                    }
+                    (None, None) => false,
+                });
             [
                 kind.to_owned(),
                 section.to_owned(),
@@ -458,6 +471,8 @@ mod tests {
             length: 10.,
             straight: true,
             circle: None,
+            slack: 0.0,
+            curve: None,
         };
         let design = json!({"features":[{"id":"test:design:blend#1","definition":{"operation":{"value":{
             "sets":[{"kind":"face","value":{"first":["test:design:front#1"],"second":["test:design:top#1"],
@@ -513,7 +528,7 @@ mod tests {
         typed["evaluations"][0]["content"]["delta"]["records"] = records;
         ir.design = serde_json::from_value(typed).unwrap();
         let source = dutchman_core::Model {
-            ir,
+            ir: ir.into(),
             fidelity: None,
             name: "Synthetic blend".into(),
             source_file: None,
@@ -522,6 +537,8 @@ mod tests {
             merge_bodies: false,
             openscad: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
         };
         let model = json!({});
         let mut ctx = Context::testing(&model);

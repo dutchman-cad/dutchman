@@ -140,7 +140,7 @@ CAD extension selects conversion.
 | `--no-memory-check` | Bypass the memory refusal, Standard's history budget, and automatic history-check skipping. |
 | `--yes` | Never prompt to switch presets; refuse an over-budget conversion with exit 2. |
 | `--solidcraft PATH` | The `solidcraft-cli` that checks a converted history. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH` or beside `dutchman`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`, else the install folder recorded in the registry; on Linux, a Flatpak install of SolidCraft as the last resort). The same search runs in the desktop app; see [How Dutchman finds SolidCraft](desktop.md#how-dutchman-finds-solidcraft). When none is found, the report's `solidcraft.search` lists the places tried. |
-| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.60). |
+| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.69). |
 | `--no-verify` | Write the history without checking it in SolidCraft. Cannot be combined with `--solidcraft`. |
 | `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; a feature SolidCraft refused is kept as its last step, with a `note`; the JSON report names it as `replay_script`. |
 | `--verify-timeout SECONDS` | How long each SolidCraft check may run before the history is written unverified. Default 120. |
@@ -236,8 +236,8 @@ dutchman: Degraded: f3d/sketch.dimension-native: 1 sketch dimension retains nati
 The first line counts the bodies and faces read. The second says whether the design would keep
 its feature history or be written as geometry, and why, or, as here, that converting it would
 fail and why. Then comes each feature of the history
-with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reason for a
-blocked one), and the loss report. `inspect --json` prints the same as a
+with its status (`mapped`, `not_needed`, `left_out`, `blocked`, or `frozen`, with the reason
+for a blocked or frozen one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
 
 If the format is recognized but cannot be read yet, plain-text `inspect` says
@@ -649,7 +649,9 @@ dutchman convert-all project/ --out-dir converted/ --threads 1
 ```
 
 `--jobs` limits simultaneous files in a batch; `--threads` limits part workers within
-each file. Account for both when tuning memory use. Native decoding remains serial.
+each file. Account for both when tuning memory use. Native decoding remains serial:
+one design is read at a time. The CAD reader itself uses at most four threads, because more take much
+memory and save little time. Set `CADMPEG_THREADS` to a number to choose another limit.
 Other writers use the shared slicing stage only. The JSON report's `threads` field records the
 requested limit and the number of workers used. `--no-memory-check` does not disable
 the part-worker cap.
@@ -660,7 +662,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.60). The current window is 0.58–0.69.
+default minor (currently 0.69). The current window is 0.61–0.70.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -687,8 +689,8 @@ than falling back to the writer's older pinned `WINDOW_OLDEST` value.
 SolidCraft conversion reports include the selected target and the discovered CLI version,
 even with verification off. Text output includes `Target SolidCraft 0.53 (found 0.53.2)`,
 or `(none found)` when no version can be read. `--solidcraft-version` overrides the target;
-otherwise the found supported version is used, capped at the default (0.60), falling
-back to 0.60. Successful conversions print the same installed-version notice beside the
+otherwise the found supported version is used, capped at the default (0.69), falling
+back to 0.69. Successful conversions print the same installed-version notice beside the
 target line, with the SolidCraft download URL for too-old releases. The CLI never checks
 for Dutchman updates over the network. Failed or refused files print neither line.
 No installed release means no notice. Other output
@@ -705,6 +707,35 @@ caches are ignored, and timeouts are remembered only for the current process.
 With an explicit target (`--solidcraft-version` or the desktop target selector) and
 verification off, Dutchman does not run the version command. Reports reuse a matching
 cached version, or leave `solidcraft.found` null when it has not been checked.
+
+## Hand a design to a module: module export and module write
+
+For people who write [modules that write](modules.md#modules-that-write) another program's files.
+
+```sh
+dutchman module export part.FCStd --out handover
+dutchman module write part.FCStd --with workpiece
+dutchman module write part.FCStd --with ./target/debug/dutchman-workpiece --out part.wpc --force --json
+```
+
+`module export FILE --out DIR` writes the folder a module receives: `manifest.json`,
+`history.json`, and `shape.step` (see [The history a module gets](module-history.md)). The folder
+must be empty or not exist yet. Assemblies and OpenSCAD scripts are not supported yet.
+
+`module write FILE --with NAME_OR_PATH` exports the design into a temporary folder, runs the module,
+and puts the file it wrote beside the input, named like the input with the module's extension. It
+prints where the file is, how many steps the module mapped, froze, or dropped and how many it did
+not report, and each step that was not mapped with the module's reason (the first 20, then "and N
+more").
+
+| Option | Meaning |
+|---|---|
+| `--with NAME_OR_PATH` | The module: its name, looked up in your modules folder, beside Dutchman, and on `PATH`; or the path to its program (anything with a `/` or `\` in it). Required. |
+| `--out FILE` | The file to write. Needed when the module writes more than one kind of file, and its extension must be one the module writes. |
+| `--force` | Replace the file when it is already there. Without it, nothing that exists is replaced. |
+| `--json` | Print one `dutchman.module-write/1` object instead of text, also when it fails. See [the JSON reference](json.md#modules-that-write-dutchmanmodule-write1). |
+
+When anything fails, the output file is as it was and nothing is left behind.
 
 ## Other Dutchman CAD tools
 
@@ -760,6 +791,33 @@ to share them. See [the report contract](json.md#whole-folder-summaries).
 On macOS, the replaced file goes to the Trash without asking for Finder access.
 If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
 the new file as `name.replaced-<time>.sc`.
+
+## Community modules: list, install, remove
+
+```sh
+dutchman module list [--json]
+dutchman module install NAME [--yes] [--force]
+dutchman module remove NAME [--force]
+```
+
+`list` shows the [list of community modules](modules.md#community-modules): each module's
+version, author, standing, the extensions it reads and writes, whether you have it, and whether an
+update is listed; then the modules you have that are not on the list, and a warning for each one
+that was withdrawn. `--json` prints `dutchman.modules/1` (see [Machine-readable reports](json.md#community-modules-dutchmanmodules1)).
+Without a connection it shows the copy saved last time and says how old it is.
+
+`install` prints who made the module, its repository, license, standing, and version, and warns
+that a module is a full program made by someone else that can do anything you can do on this
+computer, that we do not maintain it, and that we have not done a security review. It asks before
+it goes on (the default is no). Without a terminal it needs `--yes`, which still prints the
+warning. It checks the download's size and SHA-256 before it opens anything, runs the program once
+to ask `info`, and replaces the old file only when everything matches. A program of the same name
+that we did not install is not replaced without `--force`. `remove` removes only a program we
+installed and that has not changed since; `--force` removes another one. Neither command touches
+the Electronics module, follows a link, or leaves your per-user modules folder.
+
+A command that fails exits with status 1 and says why and what to do. `DUTCHMAN_NO_DOWNLOADS=1`
+turns the downloads off.
 
 ## Dutchman's own folders
 
@@ -833,6 +891,12 @@ are described above. Run `dutchman help COMMAND` or add `--help` for usage.
 | `dutchman addin` | Install the export add-ins that run inside Fusion and Inventor. |
 | `dutchman addin status` | Show whether each export add-in is installed. |
 | `dutchman addin install` | Download, check, and install an export add-in's newest release. |
+| `dutchman module` | Work with modules: separate programs that add a file format. |
+| `dutchman module export` | Write the folder a module gets for a design. |
+| `dutchman module write` | Write a design as another program's file, with a module. |
+| `dutchman module list` | Show the community modules and which you have. |
+| `dutchman module install` | Download, check, and install a community module. |
+| `dutchman module remove` | Remove a module that `module install` installed. |
 | `dutchman pilot` | Run Pilot; see its own help for options. |
 | `dutchman convert` | Convert one design or project. |
 | `dutchman convert-all` | Convert several files or projects. |

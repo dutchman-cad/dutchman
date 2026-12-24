@@ -1,7 +1,9 @@
 //! Synthetic wire records with an independently retained legacy baseline.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 use super::*;
+
 use crate::ir_read::Fallback;
+
 use serde_json::json;
 
 fn parameter(id: &str, position: u32, owner: Option<&str>) -> Value {
@@ -17,6 +19,7 @@ fn parameter(id: &str, position: u32, owner: Option<&str>) -> Value {
     }
     row
 }
+
 fn document(rows: Vec<Value>) -> ReadView {
     ReadView::from_test_document(json!({"model":{},"design":{
         "scopes":[{"definition":"part","roots":["root"]}],
@@ -25,6 +28,7 @@ fn document(rows: Vec<Value>) -> ReadView {
         "features":[{"id":"a","name":"Edit"},{"id":"b","name":"Edit"}],
         "parameters":rows}}))
 }
+
 #[test]
 fn unnamed_positional_sketch_parameters_keep_a_constraint_label() {
     let mut row = parameter("p", 3, Some("a"));
@@ -71,6 +75,7 @@ fn driven_and_unset_keep_caches_without_inventing_expressions() {
         assert_eq!(result.rows[0].entry.value.is_some(), definition == "driven");
     }
 }
+
 #[test]
 fn duplicate_identity_and_position_are_refused() {
     for bad in [parameter("p", 1, None), parameter("q", 0, None)] {
@@ -78,6 +83,7 @@ fn duplicate_identity_and_position_are_refused() {
         assert_eq!(result.source, Source::Declined);
     }
 }
+
 #[test]
 fn an_assigned_definition_is_declined_and_neutral_text_is_read() {
     let mut row = parameter("p", 0, None);
@@ -113,6 +119,7 @@ fn the_design_reads_as_the_parameters_listing() {
         }]
     );
 }
+
 fn document_with_parameter() -> Value {
     json!({"scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{"id":"root","members":[
@@ -576,6 +583,7 @@ fn integer_occurrences_bind_as_numbers_but_boolean_flags_do_not() {
 
 // Keep the transactional reader's first refusal visible in the round-trip gate.
 #[test]
+#[cfg(feature = "freecad")]
 fn round_trip_parameter_diagnostics() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-solidcraft/tests/fixtures/P09a.FCStd");
@@ -595,6 +603,350 @@ fn round_trip_parameter_diagnostics() {
             "{:?}",
             result.fallback
         );
+    }
+}
+
+#[test]
+fn fusion_member_stream_keys_resolve_without_crossing_members() {
+    let stream = "FusionAssetName[Active]/Design1/BulkStream.dat";
+    let members = [
+        ("11111111-1111-4111-8111-111111111111.f3d", 4.0),
+        ("22222222-2222-4222-8222-222222222222.f3d", 8.0),
+    ];
+    let id = |member: &str, embedded: bool, encoded: bool, record: u32| {
+        let namespace = if embedded {
+            "model".to_owned()
+        } else {
+            format!("{member}@model")
+        };
+        let colon = if encoded { "%3A" } else { ":" };
+        let stream = if embedded {
+            format!("f3d{colon}{member}@{stream}")
+        } else {
+            format!("f3d{colon}{stream}")
+        };
+        format!(
+            "f3d:{namespace}:parameter#{}:{stream}{record}",
+            stream.len()
+        )
+    };
+    for table_embedded in [false, true] {
+        let rows: Vec<_> = members
+            .iter()
+            .map(|(member, value)| {
+                let mut row = parameter(&id(member, table_embedded, false, 242), 0, None);
+                row["value"]["value"] = json!(value);
+                row
+            })
+            .collect();
+        let design = json!({"parameters": rows});
+        for (member, value) in members {
+            let reference = id(member, !table_embedded, true, 242);
+            let dimension = json!({"kind":"parameter", "value":reference});
+            assert_eq!(bound(&design, &dimension).unwrap().unwrap().value, value);
+            let missing = id(member, !table_embedded, true, 336);
+            assert_eq!(
+                bound(&design, &json!({"kind":"parameter","value":missing})),
+                Err(format!("dimension parameter {missing} is missing"))
+            );
+        }
+        let missing = id("absent.f3d", false, true, 242);
+        assert_eq!(
+            bound(&design, &json!({"kind":"parameter","value":missing})),
+            Err(format!("dimension parameter {missing} is missing"))
+        );
+    }
+}
+
+#[test]
+fn fusion_member_dimensions_bind_unprefixed_stream_table_keys() {
+    let members = [
+        ("11111111-1111-4111-8111-111111111111.f3d", 4.0),
+        ("22222222-2222-4222-8222-222222222222.f3d", 8.0),
+    ];
+    for asset in ["FusionAssetName", "FusionAssetName_2"] {
+        let stream = format!("{asset}[Active]/Design1/BulkStream.dat");
+        let table_id = |member: &str, record| {
+            format!(
+                "f3d:{member}@model:parameter#{}:{stream}{record}",
+                stream.len()
+            )
+        };
+        let reference = |member: &str, record| {
+            let encoded = format!("f3d%3A{stream}");
+            format!(
+                "f3d:{member}@model:parameter#{}:{encoded}{record}",
+                encoded.len()
+            )
+        };
+        let rows: Vec<_> = members
+            .iter()
+            .map(|(member, value)| {
+                let mut row = parameter(&table_id(member, 17), 0, None);
+                row["value"]["value"] = json!(value);
+                row
+            })
+            .collect();
+        let design = json!({"parameters":rows});
+        for (member, value) in members {
+            let key = reference(member, 17);
+            assert_eq!(
+                bound(&design, &json!({"kind":"parameter","value":key}))
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                value
+            );
+            let missing = reference(member, 18);
+            assert_eq!(
+                bound(&design, &json!({"kind":"parameter","value":missing})),
+                Err(format!("dimension parameter {missing} is missing"))
+            );
+        }
+        let missing = reference("absent.f3d", 17);
+        assert_eq!(
+            bound(&design, &json!({"kind":"parameter","value":missing})),
+            Err(format!("dimension parameter {missing} is missing"))
+        );
+    }
+}
+
+#[test]
+fn a_native_record_offset_is_not_read_as_a_parameter_record_number() {
+    let id = |record: u32| format!("f3d:model:parameter#16:f3d%3ADesign.dat{record}");
+    let mut row = scoped(&id(12), "root", Some(5.0));
+    // A native record is keyed by its byte offset, not by its record number.
+    row["native_ref"] = json!("f3d:Design.dat:design-parameter#707");
+    let wanted = id(707);
+    assert_eq!(
+        bound(
+            &json!({"parameters": [row]}),
+            &json!({"kind":"parameter","value":wanted})
+        ),
+        Err(format!("dimension parameter {wanted} is missing"))
+    );
+}
+
+#[test]
+fn a_stream_identity_may_omit_the_member_but_never_names_another() {
+    let alone = "f3d:model:parameter#16:f3d%3ADesign.dat707";
+    let left = "f3d:left@model:parameter#16:f3d%3ADesign.dat707";
+    let right = "f3d:right@model:parameter#16:f3d%3ADesign.dat707";
+    let value = |rows: &[&str], wanted: &str| {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|id| scoped(id, "root", Some(5.0)))
+            .collect();
+        bound(
+            &json!({"parameters": rows}),
+            &json!({"kind":"parameter","value":wanted}),
+        )
+        .map(|found| found.map(|found| found.value))
+    };
+    assert_eq!(value(&[left], alone), Ok(Some(5.0)));
+    assert_eq!(value(&[alone], left), Ok(Some(5.0)));
+    assert_eq!(
+        value(&[left, right], alone),
+        Err(format!("dimension parameter {alone} is ambiguous"))
+    );
+    assert_eq!(
+        value(&[right], left),
+        Err(format!("dimension parameter {left} is missing"))
+    );
+}
+
+#[test]
+fn a_name_qualified_by_its_owner_binds_that_owners_parameter() {
+    let owned = |id: &str, kind: &str, owner: &str, value: f64| {
+        let mut row = scoped(id, "part", Some(value));
+        row["owner"] = json!({"kind": kind, "value": owner});
+        row
+    };
+    let design = json!({
+        "features": [{"id":"a","name":"Pad"}],
+        "containers": [{"kind":"ordered","value":{"id":"b","name":"Group"}}],
+        "parameters": [owned("p1", "feature", "a", 2.0), owned("p2", "container", "b", 3.0)]});
+    for (name, value) in [("Pad:Depth", 2.0), ("Group:Depth", 3.0), ("b:Depth", 3.0)] {
+        let found = bound(&design, &json!({"kind":"parameter","value":name}));
+        assert_eq!(found.unwrap().unwrap().value, value, "{name}");
+    }
+}
+
+#[test]
+fn canonical_stream_lookup_keeps_exact_priority_and_refuses_conflicting_members() {
+    let key = "f3d:left@model:parameter#12:f3d%3AStream7";
+    let other = "f3d:right@model:parameter#6:Stream7";
+    let exact = scoped(key, "root", Some(2.0));
+    let alias = scoped("f3d:left@model:parameter#6:Stream7", "root", Some(4.0));
+    let dimension = json!({"kind":"parameter","value":key});
+    assert_eq!(
+        bound(&json!({"parameters":[exact,alias]}), &dimension)
+            .unwrap()
+            .unwrap()
+            .value,
+        2.0
+    );
+    assert!(bound(
+        &json!({"parameters":[scoped(other,"root",Some(8.0))]}),
+        &dimension
+    )
+    .unwrap_err()
+    .ends_with("is missing"));
+    assert!(fusion_parameter_key("f3d:left@model:parameter#18:f3d%3Aright@Stream7").is_none());
+}
+
+/// A typed reference needs an identity that cadmpeg accepts.
+fn full_id(key: &str) -> String {
+    format!("test:design:parameter#{key}")
+}
+
+fn neutral_parameter(id: &str, expression: &str, refs: Value) -> Value {
+    let mut row = parameter(id, 0, None);
+    row["name"] = json!(id);
+    row.as_object_mut().unwrap().remove("position");
+    row.as_object_mut().unwrap().remove("value");
+    row["definition"] = json!({"kind":"expression","value":{"kind":"neutral",
+        "value":{"text":expression,"refs":refs,"measures":[]}}});
+    row
+}
+
+#[test]
+fn evaluates_neutral_length_and_angle_units() {
+    for (unit, expected, angle) in [
+        ("nm", 1e-6, false),
+        ("um", 1e-3, false),
+        ("mm", 1.0, false),
+        ("cm", 10.0, false),
+        ("m", 1000.0, false),
+        ("km", 1e6, false),
+        ("in", 25.4, false),
+        ("ft", 304.8, false),
+        ("yd", 914.4, false),
+        ("mi", 1609344.0, false),
+        ("rad", 1.0, true),
+        ("deg", std::f64::consts::PI / 180.0, true),
+        ("grad", std::f64::consts::PI / 200.0, true),
+        ("arcmin", std::f64::consts::PI / 10800.0, true),
+        ("arcsec", std::f64::consts::PI / 648000.0, true),
+        ("rev", std::f64::consts::TAU, true),
+    ] {
+        let mut row = neutral_parameter("p", &format!("1[{unit}]"), json!([]));
+        if angle {
+            row["kind"]["value"] = json!({"length":0,"mass":0,"angle":1,"time":0});
+            row["unit"] = json!([{"symbol":"rad","power":1}]);
+        }
+        let design = json!({"parameters":[row]});
+        let binder = Binder::new(&design);
+        let dimension = json!({"kind":"parameter","value":"p"});
+        let value = if angle {
+            binder.angle(&dimension)
+        } else {
+            binder.number(&dimension)
+        }
+        .unwrap();
+        assert!((value - expected).abs() < 1e-10, "{unit}");
+        assert_eq!(binder.evaluated(), vec!["p"]);
+        assert!(design["parameters"][0].get("value").is_none());
+    }
+}
+
+#[test]
+fn evaluates_variable_chain_and_integer_count() {
+    let reference = |id| json!([{"target":{"kind":"parameter","value":full_id(id)}}]);
+    let mut count = neutral_parameter(&full_id("count"), "2 + 3", json!([]));
+    count["kind"] = json!({"kind":"integer"});
+    count.as_object_mut().unwrap().remove("unit");
+    let design = json!({"parameters":[
+        neutral_parameter(&full_id("a"), "20[mm]", json!([])),
+        neutral_parameter(&full_id("b"), "$0 / 2", reference("a")),
+        neutral_parameter(&full_id("c"), "$0 / 2", reference("b")), count
+    ]});
+    let binder = Binder::new(&design);
+    for (id, expected) in [("b", 10.0), ("c", 5.0)] {
+        assert_eq!(
+            binder
+                .number(&json!({"kind":"parameter","value":full_id(id)}))
+                .unwrap(),
+            expected
+        );
+    }
+    let count = json!({"kind":"parameter","value":full_id("count")});
+    assert_eq!(binder.plain(&count).unwrap(), 5.0);
+}
+
+#[test]
+fn refuses_unresolved_expressions_without_replacing_stored_values() {
+    let mut source = parameter(&full_id("source"), 0, None);
+    source.as_object_mut().unwrap().remove("value");
+    let mut driven = neutral_parameter(&full_id("driven"), "1[mm]", json!([]));
+    driven["definition"] = json!({"kind":"driven"});
+    let reference = |id| json!([{"target":{"kind":"parameter","value":full_id(id)}}]);
+    let design = json!({"parameters":[source, driven,
+        neutral_parameter(&full_id("missing"), "$0", reference("absent")),
+        neutral_parameter(&full_id("cycle"), "$0", reference("cycle")),
+        neutral_parameter(&full_id("domain"), "1[mm] / 0", json!([])),
+        neutral_parameter(&full_id("overflow"), "1e300[mm] * 1e300", json!([])),
+        neutral_parameter(&full_id("kind"), "1[rad]", json!([])),
+        parameter(&full_id("stored"), 0, None)]});
+    let binder = Binder::new(&design);
+    for id in [
+        "source", "driven", "missing", "cycle", "domain", "overflow", "kind",
+    ] {
+        assert!(
+            binder
+                .number(&json!({"kind":"parameter","value":full_id(id)}))
+                .is_err(),
+            "{id}"
+        );
+    }
+    assert_eq!(
+        binder
+            .number(&json!({"kind":"parameter","value":full_id("stored")}))
+            .unwrap(),
+        7.0
+    );
+}
+
+#[test]
+fn evaluated_reassignment_uses_the_bound_assignment_identity() {
+    // The decoder binds each use to an assignment identity, rather than a spelling.
+    let old = neutral_parameter(&full_id("old"), "4[mm]", json!([]));
+    let mut latest = neutral_parameter(&full_id("latest"), "12[mm]", json!([]));
+    latest["name"] = json!("width");
+    let depth = neutral_parameter(
+        &full_id("depth"),
+        "$0 / 2",
+        json!([{"target":{"kind":"parameter","value":full_id("latest")}}]),
+    );
+    let design = json!({"parameters":[old, latest, depth]});
+    assert_eq!(
+        Binder::new(&design)
+            .number(&json!({"kind":"parameter","value":full_id("depth")}))
+            .unwrap(),
+        6.0
+    );
+}
+
+#[test]
+fn measures_and_suppressed_variables_keep_the_named_refusal() {
+    let mut measure = neutral_parameter(&full_id("measure"), "1[mm]", json!([]));
+    measure["definition"]["value"]["value"]["measures"] = json!([{}]);
+    let mut variable = neutral_parameter(&full_id("variable"), "2[mm]", json!([]));
+    variable["owner"] = json!({"kind":"feature","value":"suppressed"});
+    let depth = neutral_parameter(
+        &full_id("depth"),
+        "$0",
+        json!([{"target":{"kind":"parameter","value":full_id("variable")}}]),
+    );
+    let design = json!({"parameters":[measure, variable, depth],
+        "features":[{"id":"suppressed","suppressed":{"kind":"literal","value":true}}]});
+    let binder = Binder::new(&design);
+    for name in ["measure", "depth"] {
+        let reason = binder
+            .number(&json!({"kind":"parameter","value":full_id(name)}))
+            .unwrap_err();
+        assert!(reason.contains(name), "{reason}");
+        assert!(reason.contains("no resolved value"), "{reason}");
     }
 }
 
@@ -641,4 +993,149 @@ fn a_length_without_a_unit_or_a_value_is_marked() {
     assert!(!missing("2 in", None));
     assert!(!missing("size / 2", None));
     assert!(!missing("2", Some(50.8)));
+}
+
+#[test]
+fn an_onshape_expression_beside_a_placeholder_zero_is_worked_out() {
+    let id = "onshape:model:parameter#depth";
+    let design = |expression: &str| {
+        let mut row = neutral_parameter(id, expression, json!([]));
+        row["value"] = parameter(id, 0, None)["value"].clone();
+        row["value"]["value"] = json!(0.0);
+        json!({"parameters":[row]})
+    };
+    for (expression, expected) in [("12[mm] / 2", 6.0), ("0[mm]", 0.0)] {
+        let design = design(expression);
+        let binder = Binder::new(&design);
+        for (kind, sign) in [("parameter", 1.0), ("negated", -1.0)] {
+            let value = binder.number(&json!({"kind":kind,"value":id})).unwrap();
+            assert!((value - sign * expected).abs() < 1e-12, "{expression}");
+        }
+        assert_eq!(binder.evaluated(), vec![id]);
+    }
+}
+
+/// A value worked out from an expression must have the unit its field takes. Without this a
+/// length would be written as an angle, or an angle as a depth.
+#[test]
+fn a_worked_out_value_fits_only_a_field_of_its_unit() {
+    let row = neutral_parameter("p", "6[mm] * 2", json!([]));
+    let design = json!({"parameters":[row]});
+    let binder = Binder::new(&design);
+    let dimension = json!({"kind":"parameter","value":"p"});
+    assert_eq!(binder.number(&dimension).unwrap(), 12.0);
+    assert_eq!(binder.any(&dimension).unwrap(), 12.0);
+    for (result, what) in [
+        (binder.angle(&dimension), "does not give an angle"),
+        (binder.plain(&dimension), "does not give a plain number"),
+    ] {
+        let reason = result.unwrap_err();
+        assert!(reason.contains(what), "{reason}");
+    }
+}
+
+#[test]
+fn a_creo_parameter_of_no_readable_kind_is_left_out_alone() {
+    let mut unread = parameter("creo:unread", 0, None);
+    unread.as_object_mut().unwrap().remove("kind");
+    unread.as_object_mut().unwrap().remove("unit");
+    let mut mass = parameter("creo:mass", 1, None);
+    mass["kind"]["value"] = json!({"length":0,"mass":1,"angle":0,"time":0});
+    mass.as_object_mut().unwrap().remove("unit");
+    let kept = parameter("creo:kept", 2, None);
+    let result = read(&document(vec![unread.clone(), mass, kept]), "part");
+    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0].id, "creo:kept");
+
+    // Another source's parameters are still stated all or none.
+    unread["id"] = json!("p");
+    let result = read(&document(vec![unread, parameter("q", 1, None)]), "part");
+    assert_eq!(result.source, Source::Declined);
+}
+
+#[test]
+fn creo_relation_parameters_are_kept_without_sketches() {
+    let rows = vec![
+        parameter("creo:relsym:parameter#0", 0, None),
+        parameter("creo:relsym:dimension#4", 1, None),
+    ];
+    let result = read(&document(rows), "part");
+    assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+    let retained: Vec<bool> = result
+        .rows
+        .iter()
+        .map(|row| row.retain_without_sketches)
+        .collect();
+    assert_eq!(retained, [true, false]);
+}
+
+#[test]
+fn a_member_missing_beside_another_member_is_not_bound_to_an_unqualified_row() {
+    let missing = |rows: &[&str], wanted: &str| {
+        let rows: Vec<_> = rows
+            .iter()
+            .map(|id| scoped(id, "root", Some(5.0)))
+            .collect();
+        bound(
+            &json!({"parameters": rows}),
+            &json!({"kind":"parameter","value":wanted}),
+        )
+        .unwrap_err()
+    };
+    let alone = "f3d:model:parameter#16:f3d%3ADesign.dat707";
+    let right = "f3d:right@model:parameter#16:f3d%3ADesign.dat707";
+    let left = "f3d:left@model:parameter#16:f3d%3ADesign.dat707";
+    assert_eq!(
+        missing(&[alone, right], left),
+        format!("dimension parameter {left} is ambiguous")
+    );
+    // Identities without a stream key keep their members apart too.
+    let left = "f3d:left@model:parameter#9";
+    assert_eq!(
+        missing(&["f3d:right@model:parameter#9"], left),
+        format!("dimension parameter {left} is missing")
+    );
+    // An identity that contradicts itself names neither of its members.
+    let torn = "f3d:left@model:parameter#18:f3d%3Aright@Stream7";
+    assert_eq!(
+        missing(&["f3d:model:parameter#18:f3d%3Aright@Stream7"], torn),
+        format!("dimension parameter {torn} is missing")
+    );
+}
+
+#[test]
+fn a_member_may_be_omitted_across_stream_encodings() {
+    let encoded = "f3d:model:parameter#16:f3d%3ADesign.dat707";
+    let plain = "f3d:left@model:parameter#10:Design.dat707";
+    for (row, wanted) in [(plain, encoded), (encoded, plain)] {
+        let design = json!({"parameters": [scoped(row, "root", Some(5.0))]});
+        let found = bound(&design, &json!({"kind":"parameter","value":wanted}));
+        assert_eq!(found.unwrap().unwrap().value, 5.0, "{wanted}");
+    }
+}
+
+#[test]
+fn a_name_two_owners_share_is_refused() {
+    let owned = |id: &str, owner: Value| {
+        let mut row = scoped(id, "part", Some(2.0));
+        row["owner"] = owner;
+        row
+    };
+    let feature = |id: &str| json!({"kind":"feature","value":id});
+    let mut design = json!({
+        "features": [{"id":"a","name":"Pad"}, {"id":"b","name":"Pad"}],
+        "parameters": [owned("p1", feature("a")), owned("p2", feature("b"))]});
+    let pick = json!({"kind":"parameter","value":"Pad:Depth"});
+    assert_eq!(
+        bound(&design, &pick),
+        Err("dimension parameter Pad:Depth is ambiguous".into())
+    );
+    // An owner without a readable id never matches a feature without one.
+    design["features"] = json!([{"name":"Pad"}]);
+    design["parameters"] = json!([owned("p1", json!({"kind":"feature","value":1}))]);
+    assert_eq!(
+        bound(&design, &pick),
+        Err("dimension parameter Pad:Depth is missing".into())
+    );
 }

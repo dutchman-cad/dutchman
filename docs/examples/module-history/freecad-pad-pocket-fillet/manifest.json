@@ -1,0 +1,18 @@
+{
+  "dutchman": "0.6.2",
+  "history": "history.json",
+  "name": "design_history",
+  "schema": "dutchman.handover/1",
+  "shape": "shape.step",
+  "source": {
+    "format": "freecad_document"
+  },
+  "steps": {
+    "total": 5,
+    "unread": 0
+  },
+  "units": {
+    "angle": "rad",
+    "length": "mm"
+  }
+}

@@ -1,0 +1,411 @@
+//! What Dutchman hands to a module that writes another program's files: a folder with a
+//! manifest, the feature history, and the final shape. The contract is docs/module-history.md.
+
+use std::path::{Path, PathBuf};
+
+use crate::module_list::{self, InstallArgs, ListArgs, RemoveArgs};
+use dutchman_core::design_history::handover;
+use dutchman_core::module_host::{self, Outcome, Written};
+use dutchman_core::{Error, Format, Report, Severity};
+use serde_json::{json, Value};
+
+/// The schema name of the folder's manifest.
+pub const HANDOVER: &str = "dutchman.handover/1";
+
+/// The file names in the folder.
+const MANIFEST: &str = "manifest.json";
+const HISTORY: &str = "history.json";
+const SHAPE: &str = "shape.step";
+
+/// `dutchman module`.
+#[derive(clap::Args)]
+pub struct Command {
+    #[command(subcommand)]
+    action: Action,
+}
+
+#[derive(clap::Subcommand)]
+enum Action {
+    /// Write the folder a module gets for a design: its feature history and its exact shape.
+    ///
+    /// For people who write a module: try it on a file and read what comes out.
+    #[command(verbatim_doc_comment)]
+    Export {
+        /// The design file to read.
+        #[arg(verbatim_doc_comment)]
+        input: PathBuf,
+        /// The folder to write. It must be empty or not exist yet.
+        #[arg(long, value_name = "DIR")]
+        #[arg(verbatim_doc_comment)]
+        out: PathBuf,
+    },
+    /// Write a design as a file of another program, with a module that writes that program's files.
+    ///
+    /// The module gets what `module export` writes. It says what became of each step.
+    #[command(verbatim_doc_comment)]
+    Write {
+        /// The design file to read.
+        #[arg(verbatim_doc_comment)]
+        input: PathBuf,
+        /// The module: its name, such as workpiece, or the path to its program.
+        #[arg(long, value_name = "NAME_OR_PATH")]
+        #[arg(verbatim_doc_comment)]
+        with: String,
+        /// The file to write. By default it is beside the input, with the module's extension.
+        #[arg(long, value_name = "FILE")]
+        #[arg(verbatim_doc_comment)]
+        out: Option<PathBuf>,
+        /// Replace the file when it is already there.
+        #[arg(long)]
+        #[arg(verbatim_doc_comment)]
+        force: bool,
+        /// Print one JSON object (dutchman.module-write/1) instead of text.
+        #[arg(long)]
+        #[arg(verbatim_doc_comment)]
+        json: bool,
+    },
+    /// Show the community modules: programs other people made, and which of them you have.
+    #[command(verbatim_doc_comment)]
+    List(ListArgs),
+    /// Download a community module, check it, and install it.
+    #[command(verbatim_doc_comment)]
+    Install(InstallArgs),
+    /// Remove a module that `dutchman module install` installed.
+    #[command(verbatim_doc_comment)]
+    Remove(RemoveArgs),
+}
+
+/// Why a command failed: what to say, and the JSON to print instead when `--json` was asked for.
+pub struct Failure {
+    pub message: String,
+    pub json: Option<String>,
+}
+
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            json: None,
+        }
+    }
+}
+
+/// The schema name of `module write --json`.
+pub const WRITE_SCHEMA: &str = "dutchman.module-write/1";
+/// The most unmapped steps and notes listed in the text summary.
+const LISTED: usize = 20;
+
+/// Runs the command and returns what to print.
+pub fn run(command: &Command) -> Result<String, Failure> {
+    match &command.action {
+        Action::List(args) => module_list::run_list(args).map_err(Failure::from),
+        Action::Install(args) => module_list::run_install(args).map_err(Failure::from),
+        Action::Remove(args) => module_list::run_remove(args).map_err(Failure::from),
+        Action::Export { input, out } => {
+            let manifest = export(input, out)?;
+            let count = |state: &str| manifest.pointer(state).and_then(Value::as_u64).unwrap_or(0);
+            Ok(format!(
+                "Wrote {}: {} steps, {} of them not readable yet.",
+                out.display(),
+                count("/steps/total"),
+                count("/steps/unread"),
+            ))
+        }
+        Action::Write {
+            input,
+            with,
+            out,
+            force,
+            json,
+        } => {
+            let mut chosen = Chosen::default();
+            match write_with(input, with, out.as_deref(), *force, &mut chosen) {
+                Ok(written) => Ok(if *json {
+                    write_report(input, &chosen, &written).to_string()
+                } else {
+                    write_text(&chosen, &written)
+                }),
+                Err(message) => Err(Failure {
+                    json: json.then(|| write_failure(input, &chosen, &message).to_string()),
+                    message,
+                }),
+            }
+        }
+    }
+}
+
+/// What a `module write` has settled on so far, for the report.
+#[derive(Default)]
+struct Chosen {
+    module: Option<module_host::ModuleInfo>,
+    output: Option<PathBuf>,
+}
+
+/// Finds the module, exports the design for it, and has it write the file.
+fn write_with(
+    input: &Path,
+    with: &str,
+    out: Option<&Path>,
+    force: bool,
+    chosen: &mut Chosen,
+) -> Result<Written, String> {
+    let program = module_host::find(with)?;
+    let name = module_host::program_name(&program)?;
+    let info = module_host::info(&program, &name)?;
+    chosen.module = Some(info.clone());
+    let output = match out {
+        Some(out) => out.to_path_buf(),
+        None => match info.writes.as_slice() {
+            [only] => input.with_extension(only),
+            [] => return Err(format!("the {name} module does not write files")),
+            several => {
+                let list: Vec<String> = several.iter().map(|ext| format!(".{ext}")).collect();
+                return Err(format!(
+                    "the {name} module writes {}. Choose which with --out FILE.",
+                    list.join(" and ")
+                ));
+            }
+        },
+    };
+    chosen.output = Some(output.clone());
+    // Everything that can be refused cheaply is refused before the design is read.
+    module_host::check_output(&info, &output)?;
+    if dutchman_core::safe_output::same_file(input, &output) {
+        return Err(
+            "the output would replace the design itself. Choose another name with --out."
+                .to_owned(),
+        );
+    }
+    if !force && dutchman_core::safe_output::present(&output) {
+        return Err(format!(
+            "{} already exists. Use --force to replace it, or --out to choose another name.",
+            output.display()
+        ));
+    }
+    let scratch = tempfile::Builder::new()
+        .prefix("dutchman-handover-")
+        .tempdir()
+        .map_err(|err| format!("could not make a temporary folder: {err}"))?;
+    let folder = scratch.path().join("handover");
+    export(input, &folder)?;
+    module_host::write(
+        &program,
+        &info,
+        &folder,
+        &output,
+        force,
+        &module_host::WriteLimits::default(),
+    )
+}
+
+/// How many steps ended each way: mapped, frozen, dropped, not reported.
+fn counts(written: &Written) -> [usize; 4] {
+    let count = |wanted: Outcome| written.steps.iter().filter(|s| s.outcome == wanted).count();
+    [
+        count(Outcome::Mapped),
+        count(Outcome::Frozen),
+        count(Outcome::Dropped),
+        count(Outcome::NotReported),
+    ]
+}
+
+fn severity_word(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Info => "Info",
+        Severity::Degraded => "Degraded",
+        Severity::Dropped => "Dropped",
+    }
+}
+
+/// The short summary a person reads.
+fn write_text(chosen: &Chosen, written: &Written) -> String {
+    let name = chosen.module.as_ref().map_or("module", |m| m.name.as_str());
+    let output = chosen.output.as_deref().unwrap_or(Path::new(""));
+    let [mapped, frozen, dropped, unreported] = counts(written);
+    let mut text = format!(
+        "Wrote {} with the {name} module.\n{} steps: {mapped} mapped, {frozen} frozen, {dropped} dropped, {unreported} not reported.\nHistory: {}.",
+        output.display(),
+        written.steps.len(),
+        match written.history {
+            module_host::Kept::All => "all of it is in the file",
+            module_host::Kept::Partly => "part of it is in the file",
+            module_host::Kept::Nothing => "none of it is in the file",
+        },
+    );
+    let unmapped: Vec<_> = written
+        .steps
+        .iter()
+        .filter(|step| step.outcome != Outcome::Mapped)
+        .collect();
+    if !unmapped.is_empty() {
+        text.push_str("\nSteps that are not mapped:");
+    }
+    for step in unmapped.iter().take(LISTED) {
+        let label = step
+            .name
+            .as_deref()
+            .filter(|n| !n.is_empty())
+            .unwrap_or(&step.id);
+        let how = match step.outcome {
+            Outcome::Frozen => "frozen (kept as imported geometry)",
+            Outcome::Dropped => "dropped",
+            _ => "not reported",
+        };
+        text.push_str(&format!("\n  {label}: {how}"));
+        if let Some(reason) = &step.reason {
+            text.push_str(&format!(". {reason}"));
+        }
+    }
+    if unmapped.len() > LISTED {
+        text.push_str(&format!("\n  and {} more", unmapped.len() - LISTED));
+    }
+    if !written.notes.is_empty() {
+        text.push_str("\nNotes:");
+    }
+    for note in written.notes.iter().take(LISTED) {
+        text.push_str(&format!(
+            "\n  {}: {}",
+            severity_word(note.severity),
+            note.message
+        ));
+    }
+    if written.notes.len() > LISTED {
+        text.push_str(&format!("\n  and {} more", written.notes.len() - LISTED));
+    }
+    text
+}
+
+/// The `dutchman.module-write/1` object for a file that was written.
+fn write_report(input: &Path, chosen: &Chosen, written: &Written) -> Value {
+    let [mapped, frozen, dropped, not_reported] = counts(written);
+    let steps: Vec<Value> = written
+        .steps
+        .iter()
+        .map(|step| {
+            let mut row =
+                json!({"id": step.id, "name": step.name, "outcome": step.outcome.as_str()});
+            if let (Some(reason), Some(fields)) = (&step.reason, row.as_object_mut()) {
+                fields.insert("reason".to_owned(), json!(reason));
+            }
+            row
+        })
+        .collect();
+    let notes: Vec<Value> = written
+        .notes
+        .iter()
+        .map(|note| json!({"severity": severity_word(note.severity), "message": note.message}))
+        .collect();
+    let mut report = write_header(input, chosen, true);
+    if let Some(fields) = report.as_object_mut() {
+        fields.insert("history".to_owned(), json!(written.history.as_str()));
+        fields.insert(
+            "counts".to_owned(),
+            json!({"mapped": mapped, "frozen": frozen, "dropped": dropped, "not_reported": not_reported}),
+        );
+        fields.insert("steps".to_owned(), json!(steps));
+        fields.insert("notes".to_owned(), json!(notes));
+    }
+    report
+}
+
+/// The `dutchman.module-write/1` object for a failure.
+fn write_failure(input: &Path, chosen: &Chosen, message: &str) -> Value {
+    let mut report = write_header(input, chosen, false);
+    if let Some(fields) = report.as_object_mut() {
+        fields.insert("message".to_owned(), json!(message));
+    }
+    report
+}
+
+/// The fields every `dutchman.module-write/1` object has, as far as they are known.
+fn write_header(input: &Path, chosen: &Chosen, ok: bool) -> Value {
+    json!({
+        "schema": WRITE_SCHEMA,
+        "ok": ok,
+        "module": chosen.module.as_ref().map(|m| json!({"name": m.name, "version": m.version.to_string()})),
+        "input": input.display().to_string(),
+        "output": chosen.output.as_ref().map(|path| path.display().to_string()),
+    })
+}
+
+/// Reads `input` and writes the folder a module gets for it. Returns the manifest.
+pub fn export(input: &Path, out: &Path) -> Result<Value, String> {
+    let format = Format::from_path(input).ok_or_else(|| {
+        Error::UnknownFormat {
+            path: input.to_path_buf(),
+        }
+        .to_string()
+    })?;
+    prepare(out)?;
+    let mut report = Report::default();
+    let model = dutchman_core::read(format, input, &mut report).map_err(|err| err.to_string())?;
+    if model.assembly.is_some() {
+        return Err(
+            "this is an assembly, and handing assemblies to a module is not supported yet. Use one of its part files."
+                .to_owned(),
+        );
+    }
+    if model.openscad.is_some() {
+        return Err("handing an OpenSCAD script to a module is not supported yet.".to_owned());
+    }
+    let history = handover::history(&model.ir, format.id(), &model.name, &report);
+    let steps = history.get("steps").and_then(Value::as_array);
+    let unread = steps
+        .into_iter()
+        .flatten()
+        .filter(|step| step.pointer("/operation/kind").and_then(Value::as_str) == Some("unread"));
+    let mut manifest = json!({
+        "schema": HANDOVER,
+        "dutchman": env!("CARGO_PKG_VERSION"),
+        "name": model.name,
+        "source": {"format": format.id()},
+        "units": {"length": "mm", "angle": "rad"},
+        "history": HISTORY,
+        "steps": {"total": steps.map_or(0, Vec::len), "unread": unread.count()},
+    });
+    // The shape is the module's check and its fallback, but a file of sketches has none.
+    match dutchman_solidcraft::restate_step(&model, &mut report) {
+        Ok(step) => {
+            write(&out.join(SHAPE), step.as_bytes())?;
+            set(&mut manifest, "shape", json!(SHAPE));
+        }
+        Err(err) => {
+            set(&mut manifest, "shape", Value::Null);
+            set(&mut manifest, "shape_missing", json!(err.to_string()));
+        }
+    }
+    write_json(&out.join(HISTORY), &history)?;
+    // Last, so a folder with a manifest is a complete one.
+    write_json(&out.join(MANIFEST), &manifest)?;
+    Ok(manifest)
+}
+
+fn set(manifest: &mut Value, key: &str, value: Value) {
+    if let Some(fields) = manifest.as_object_mut() {
+        fields.insert(key.to_owned(), value);
+    }
+}
+
+/// Makes the folder, and refuses one that already holds something.
+fn prepare(out: &Path) -> Result<(), String> {
+    let failed = |err: std::io::Error| format!("{}: {err}", out.display());
+    std::fs::create_dir_all(out).map_err(failed)?;
+    if std::fs::read_dir(out).map_err(failed)?.next().is_some() {
+        return Err(format!(
+            "{}: the folder is not empty and was left untouched. Choose another one.",
+            out.display()
+        ));
+    }
+    Ok(())
+}
+
+fn write_json(path: &Path, value: &Value) -> Result<(), String> {
+    let mut text = serde_json::to_string_pretty(value).map_err(|err| err.to_string())?;
+    text.push('\n');
+    write(path, text.as_bytes())
+}
+
+fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    dutchman_core::safe_output::write(path, bytes, false)
+        .map_err(|err| format!("{}: {err}", path.display()))
+}
