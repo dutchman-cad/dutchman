@@ -76,8 +76,9 @@ pub(crate) const EDGE_GAP_PARTIAL_DIAGONAL: f64 = 2e-3;
 pub(crate) const EDGE_POSITION_MM: f64 = 1e-6;
 
 /// Fillet and chamfer input-edge proof: how far, in millimeters, a rebuilt edge's middle and
-/// length may be from those of a spline witness whose ends it has. A source stores the
-/// intersection of two curved faces as a spline that approximates it.
+/// length may be from those of a spline witness whose ends it has, and how far points along a
+/// closed spline and its rebuilt edge may be from each other. A source stores the intersection of
+/// two curved faces as a spline that approximates it.
 pub(crate) const EDGE_SPLINE_FIT_MM: f64 = 1e-3;
 
 /// Fillet and chamfer input-edge proof: the most, in millimeters, that the source's own position

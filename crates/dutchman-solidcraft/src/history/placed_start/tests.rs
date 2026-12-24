@@ -67,6 +67,7 @@ fn rim(z: f64) -> ReplayedEdge {
         name: String::new(),
         index: None,
         circle: None,
+        trace: Vec::new(),
     }
 }
 

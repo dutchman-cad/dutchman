@@ -44,8 +44,8 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
     /// Open the archive and execute ordered engine commands, returning one raw result
     /// per command, including failures. The writer requests timeline.roll_to,
     /// document.inspect, model.edges and model.faces, plus inspect.measure for closed
-    /// circular edge carriers. State persists within this call
-    /// only; each call starts from the supplied archive.
+    /// circular edge carriers and inspect.curvature_comb for closed spline edges. State persists
+    /// within this call only; each call starts from the supplied archive.
     fn run(
         &self,
         design: &[u8],
@@ -245,6 +245,82 @@ mod tests {
             assert_eq!(step.bodies[0].1[0].length, 10.0);
             assert!(step.bodies[0].1[0].circle.is_none());
             assert_eq!(step.faces[0][0].area, 100.0);
+        }
+    }
+
+    #[test]
+    fn edge_points_attach_only_to_the_wanted_edges_of_a_complete_reply() {
+        /// Answers a comb with `feet` teeth along the cube's edge.
+        #[derive(Debug)]
+        struct CombHost(usize);
+        impl SolidCraftEvaluator for CombHost {
+            fn evaluate(
+                &self,
+                design: &[u8],
+                timeout: Duration,
+                label: &str,
+            ) -> Result<Value, String> {
+                Host.evaluate(design, timeout, label)
+            }
+            fn run(
+                &self,
+                design: &[u8],
+                commands: &[Value],
+                timeout: Duration,
+                label: &str,
+            ) -> Result<Vec<Value>, String> {
+                commands
+                    .iter()
+                    .map(|command| {
+                        if command["command"] == "inspect.curvature_comb" {
+                            assert_eq!(command["params"]["edges"], json!([[0.0, 0.0, 5.0]]));
+                            assert_eq!(command["params"]["density"], 257);
+                            let last = (self.0 - 1) as f64;
+                            let teeth: Vec<Value> = (0..self.0)
+                                .map(|i| 10.0 * i as f64 / last)
+                                .map(|z| json!([[0.0, 0.0, z], [1.0, 0.0, z]]))
+                                .collect();
+                            return Ok(json!({"combs": [{"curve": "edge@0,0,5", "teeth": teeth}],
+                                "scale": 1.0}));
+                        }
+                        Host.run(design, std::slice::from_ref(command), timeout, label)?
+                            .into_iter()
+                            .next()
+                            .ok_or_else(|| "missing reply".to_owned())
+                    })
+                    .collect()
+            }
+        }
+        let traced = |host: &dyn SolidCraftEvaluator, wanted: bool| {
+            let after = [2, 4];
+            let mut steps =
+                crate::verify::replay_edges(host, DEFAULT_TIMEOUT, b"design", &after, false, false)
+                    .unwrap();
+            crate::verify::trace_edges(
+                host,
+                DEFAULT_TIMEOUT,
+                b"design",
+                &after,
+                &mut steps,
+                |edge| wanted && edge.length == 10.0,
+            );
+            steps
+                .into_iter()
+                .map(|step| step.unwrap().bodies[0].1[0].trace.clone())
+                .collect::<Vec<_>>()
+        };
+        for trace in traced(&CombHost(257), true) {
+            assert_eq!(trace.len(), 257);
+            assert_eq!(trace[0], [0.0; 3]);
+            assert_eq!(trace[256], [0.0, 0.0, 10.0]);
+        }
+        // Not asked for, answered short, or not answered at all.
+        for left_out in [
+            traced(&CombHost(257), false),
+            traced(&CombHost(40), true),
+            traced(&Host, true),
+        ] {
+            assert!(left_out.iter().all(Vec::is_empty));
         }
     }
 

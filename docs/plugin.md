@@ -377,7 +377,8 @@ The plugin checks its history in SolidCraft itself, through the host's `evaluate
 `crates/dutchman-plugin/src/evaluator.rs` implements #580's `SolidCraftEvaluator` over it:
 for each check `adapter.rs` stages the design (`evaluate.stage`, 1 MiB at a time), runs the
 writer's commands one at a time (`evaluate.run`: `inspect.measure`, `document.inspect`,
-`timeline.roll_to`, `model.edges`, `model.faces`), and discards it (`evaluate.reset`). The
+`timeline.roll_to`, `model.edges`, `model.faces`, and for a closed spline edge
+`inspect.curvature_comb`), and discards it (`evaluate.reset`). The
 host opens each staged design in a private session apart from every open design and every
 file, and enforces the import's deadline and cancellation; the plugin needs no clock, file
 or network permission for it.

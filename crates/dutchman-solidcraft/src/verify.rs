@@ -877,7 +877,7 @@ pub enum VersionGate {
     /// target, inside the support window.
     PatternSkip,
     /// Fillet and chamfer picks by a spline witness whose edge stands off it by the source's
-    /// approximation.
+    /// approximation, and picks of closed splines, whose seam SolidCraft may put elsewhere.
     ApproximateSplineWitness,
     /// Driven sketch dimensions that publish their measured length under a name
     /// (`driven_param`), which point patterns follow. New work, so it starts at the default target, inside the support
@@ -3815,6 +3815,8 @@ pub(crate) struct ReplayedEdge {
     pub index: Option<usize>,
     /// Circular carrier confirmed by an additional edge measurement, when requested.
     pub circle: Option<ReplayedCircle>,
+    /// Points along its curve from one end to the other, when requested ([`trace_edges`]).
+    pub trace: Vec<[f64; 3]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -4012,6 +4014,79 @@ fn measure_circles(
     }
 }
 
+/// How many points along a rebuilt edge [`trace_edges`] asks for.
+const TRACE_POINTS: usize = 257;
+
+/// Fills in the points along each edge of `steps` that `wanted` picks. `inspect.curvature_comb`
+/// starts its teeth on the edge's own curve, evenly spaced along its parameter, so their feet
+/// are points of the rebuilt edge itself and not of its display polyline. An evaluator that
+/// cannot answer leaves the points out, and the proof that needs them refuses.
+pub(crate) fn trace_edges(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    after: &[u64],
+    steps: &mut [Result<Replay, String>],
+    wanted: impl Fn(&ReplayedEdge) -> bool,
+) {
+    let mut script = Vec::new();
+    let mut locations = Vec::new();
+    for (s, (id, step)) in after.iter().zip(steps.iter()).enumerate() {
+        let Ok(replay) = step else { continue };
+        let [roll, _] = crate::replay::roll_commands(*id);
+        script.push(roll);
+        for (b, (_, edges)) in replay.bodies.iter().enumerate() {
+            for (e, edge) in edges.iter().enumerate().filter(|(_, edge)| wanted(edge)) {
+                locations.push((s, b, e, script.len()));
+                script.push(
+                    serde_json::json!({"command": "inspect.curvature_comb", "params": {
+                        "edges": [edge.mid], "density": TRACE_POINTS}}),
+                );
+            }
+        }
+    }
+    if locations.is_empty() {
+        return;
+    }
+    let Ok(results) = cli.run(design, &script, timeout, "edge points") else {
+        return;
+    };
+    for (s, b, e, at) in locations {
+        let trace = results.get(at).and_then(replayed_trace);
+        if let (Some(trace), Some(edge)) = (
+            trace,
+            steps
+                .get_mut(s)
+                .and_then(|step| step.as_mut().ok())
+                .and_then(|step| step.bodies.get_mut(b))
+                .and_then(|(_, edges)| edges.get_mut(e)),
+        ) {
+            edge.trace = trace;
+        }
+    }
+}
+
+/// The feet of the teeth of the one comb a result holds.
+fn replayed_trace(result: &Value) -> Option<Vec<[f64; 3]>> {
+    let [comb] = result.get("combs")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let teeth = comb.get("teeth")?.as_array()?;
+    if teeth.len() != TRACE_POINTS {
+        return None;
+    }
+    teeth
+        .iter()
+        .map(|tooth| {
+            let [x, y, z] = tooth.get(0)?.as_array()?.as_slice() else {
+                return None;
+            };
+            let number = |value: &Value| value.as_f64().filter(|value| value.is_finite());
+            Some([number(x)?, number(y)?, number(z)?])
+        })
+        .collect()
+}
+
 fn replayed_circle(row: &Value) -> Option<ReplayedCircle> {
     let [item] = row.get("items")?.as_array()?.as_slice() else {
         return None;
@@ -4165,6 +4240,7 @@ fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
             .and_then(Value::as_u64)
             .and_then(|index| usize::try_from(index).ok()),
         circle: None,
+        trace: Vec::new(),
     })
 }
 

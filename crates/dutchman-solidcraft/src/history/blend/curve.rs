@@ -5,6 +5,7 @@
 
 use serde_json::Value;
 
+use super::closed::Rim;
 use super::{
     add, arc_length, circle_through, cross, dot, on_segment_tolerant, parallel, scale, sub, unit,
 };
@@ -39,6 +40,8 @@ pub(super) struct Curve {
     length: f64,
     /// Points along it from one end to the other.
     path: Vec<V3>,
+    /// Set where it is closed.
+    rim: Option<Rim>,
 }
 
 /// The curve of an input edge `sample` that is an ellipse or a spline, other than one that
@@ -74,17 +77,30 @@ pub(super) fn read(
         return Ok(None);
     }
     let (half, length) = halfway(&points.path).ok_or(UNEVALUATED)?;
+    let rim = near(ends.0, ends.1)
+        .then(|| Rim::new(&points.path))
+        .flatten();
     let mut path: Vec<V3> = points.path.iter().copied().step_by(KEPT).collect();
     if path.last() != Some(&last) {
         path.push(last);
     }
-    Ok(Some(Curve { half, length, path }))
+    Ok(Some(Curve {
+        half,
+        length,
+        path,
+        rim,
+    }))
 }
 
 impl Curve {
     /// Its length, along the points it was evaluated at before they were thinned.
     pub(super) fn length(&self) -> f64 {
         self.length
+    }
+
+    /// The curve as one that ends where it starts, when it does.
+    pub(super) fn rim(&self) -> Option<&Rim> {
+        self.rim.as_ref()
     }
 
     /// How far `point` is from the curve.
@@ -300,6 +316,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         }
     }
 
@@ -341,6 +358,7 @@ mod tests {
                 name: String::new(),
                 index: None,
                 circle: None,
+                trace: Vec::new(),
             };
             let crossed = vec![
                 ("Part".to_owned(), vec![edge]),

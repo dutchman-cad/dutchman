@@ -93,6 +93,7 @@ impl<H: IsolatedHost> HostEvaluator<H> {
                         | "timeline.roll_to"
                         | "model.edges"
                         | "model.faces"
+                        | "inspect.curvature_comb"
                 ) {
                     return Err(format!("Evaluation command {command} is not supported yet"));
                 }

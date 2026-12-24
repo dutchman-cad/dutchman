@@ -4602,6 +4602,7 @@ mod tests {
                     length: edge.length(),
                     index: None,
                     circle: None,
+                    trace: Vec::new(),
                 }
             })
             .collect();
@@ -4790,6 +4791,7 @@ mod tests {
                     name: "wall".to_owned(),
                     index: None,
                     circle: None,
+                    trace: Vec::new(),
                 }
             })
             .collect();
@@ -5420,6 +5422,7 @@ mod tests {
                     name: "wall".to_owned(),
                     index: None,
                     circle: None,
+                    trace: Vec::new(),
                 }
             })
             .collect();
@@ -5478,6 +5481,7 @@ mod tests {
             name: "cap".to_owned(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let cap = ReplayedFace {
             name: "cap".to_owned(),
@@ -5606,6 +5610,7 @@ mod tests {
             name: "f".to_owned(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         }
     }
 
@@ -6085,6 +6090,7 @@ mod tests {
             name: name.to_owned(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let end = |name: &str, z: f64, side: f64| ReplayedFace {
             name: name.to_owned(),
@@ -6260,6 +6266,7 @@ mod tests {
             name: name.to_owned(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         replay.bodies[0].1 = vec![half("wall|low~1", 1.0, -1.0), half("wall|low~2", -1.0, 1.0)];
         replay.faces[0].truncate(1);
@@ -6497,6 +6504,7 @@ mod inferred_hole_tests {
                 name: "entry|side".into(),
                 index: None,
                 circle: None,
+                trace: Vec::new(),
             })
             .collect();
         Replay {
@@ -6537,6 +6545,7 @@ mod inferred_hole_tests {
             name: "entry|wall".into(),
             index: None,
             circle: Some(circle),
+            trace: Vec::new(),
         };
         let mut r = Replay {
             bodies: vec![("round".into(), vec![edge])],
@@ -6579,6 +6588,7 @@ mod inferred_hole_tests {
                     length: TAU * 5.0,
                     whole: true,
                 }),
+                trace: Vec::new(),
             })
             .collect();
         let wall = ReplayedFace {

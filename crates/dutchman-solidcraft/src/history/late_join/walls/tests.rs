@@ -15,6 +15,7 @@ fn flat(name: &str, normal: [f64; 3], at: [[f64; 3]; 4]) -> (ReplayedFace, Vec<R
                 name: name.to_owned(),
                 index: None,
                 circle: None,
+                trace: Vec::new(),
             }
         })
         .collect();

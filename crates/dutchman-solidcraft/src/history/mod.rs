@@ -8259,6 +8259,7 @@ mod tests {
                                             length: std::f64::consts::TAU * 5.0,
                                             whole: true,
                                         }),
+                                        trace: Vec::new(),
                                     }],
                                 )],
                                 faces: vec![vec![crate::verify::ReplayedFace {
@@ -10772,6 +10773,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         // A is cut as the source has it unflipped, B only flipped.
         let mut replays = 0;
@@ -10895,6 +10897,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         Ok(after
             .iter()
@@ -11078,6 +11081,7 @@ mod tests {
                 name: String::new(),
                 index: None,
                 circle: None,
+                trace: Vec::new(),
             });
             let edges = if flipped { edges.to_vec() } else { Vec::new() };
             Ok(vec![Ok(crate::verify::Replay {
@@ -11188,6 +11192,7 @@ mod end_face_chain_tests {
             name: name.to_owned(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let end = |name: &str, z: f64, side: f64| ReplayedFace {
             name: name.to_owned(),

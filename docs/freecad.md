@@ -164,7 +164,7 @@ pieces cover that circle exactly once on one body. The proof compares plane, rad
 angular coverage rather than seam endpoints, then picks each rebuilt piece. An additional
 SolidCraft edge measurement must confirm its circular carrier and plane, with an analytic
 length; the seam and opposite midpoint cannot determine that plane alone. Closed splines
-that do not satisfy this circular proof remain unsupported. Older targets retain the
+are instead followed all the way around the rebuilt rim, on SolidCraft 0.69 or newer. Older targets retain the
 original geometry with the reason that closed input circles need SolidCraft 0.44 patch 1
 or newer. This requires a SolidCraft CLI to replay the history; `--no-verify` cannot
 prove blend edges. Final-body edge numbers are never substituted for base-feature edges.

@@ -866,7 +866,8 @@ full-turn parameter range. Its input topology must hold a single body that is on
 body; only that body supplies replay candidates, even when another body has a coincident rim.
 A missing carrier or owner, and ellipses, remain refused. The rebuilt rim may be split into an edge path or have a different seam. SolidCraft must also confirm the circular carrier's center, axis, radius,
 and analytic length through `inspect.measure`; seam samples alone cannot establish its plane.
-Gaps, overlaps, ambiguous bodies, and other closed curves remain blockers.
+Gaps, overlaps, and ambiguous bodies remain blockers. A closed spline rim maps on SolidCraft 0.69 or
+newer, where SolidCraft reports points along it; other closed curves remain blockers.
 A missing source carrier reports `its closed input edge has no resolved historical curve carrier, which is not supported yet`.
 This means the source geometry needed for selection is unavailable; it does not establish
 that the curve is noncircular. The editable prefix and original final shape are retained.

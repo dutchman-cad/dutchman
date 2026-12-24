@@ -5172,6 +5172,7 @@ mod open_cut_tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let bounds = &history.features[1][OUTSIDE_BOUNDS];
         let stops =

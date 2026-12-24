@@ -163,6 +163,9 @@ Closed-circle blends also request `inspect.measure` with an edge item (body, rep
 and midpoint). Its item must include `round`, `center`, `axis`, `radius`, `length_mm`, and
 `circumference` or `arc_length`. A failed carrier query leaves ordinary edge/face proofs
 available. Closed circles and curved body-edge sweep paths require successful carrier measurements.
+Closed splines also request `inspect.curvature_comb` with the rebuilt edge's midpoint (`edges`) and
+a `density` of 257, and read the foot of each tooth in `combs`; without that reply such a blend is
+refused and the other proofs stay available.
 Measured inference also runs `timeline.suppress`, `inspect.compare`, and `sketch.inspect`; a
 host without complete finite body measurements, surface comparison results, and both face counts
 refuses new final-shape inferences. `sketch.inspect` reports region centroids without proven
@@ -482,8 +485,10 @@ plane and radius, with mesh length between the sample chords and the circular ar
 length; it cannot certify a circle from its two seam samples alone. Sorted
 angular intervals must cover exactly one turn without gaps or overlaps on exactly one body.
 An overlapping candidate without carrier metadata on the selected body also blocks the proof.
-Picks use the proven pieces' midpoints, independently of the source seam. Other closed
-curves retain a named refusal; older targets keep the original geometry. Equal two-distance chamfers also map; distance-and-angle chamfers map at
+Picks use the proven pieces' midpoints, independently of the source seam. A closed input spline
+maps on SolidCraft 0.69 and newer when points along the rebuilt rim lie on it, points along it
+lie on the rim, and the lengths agree ([details](history.md)).
+Other closed curves retain a named refusal; older targets keep the original geometry. Equal two-distance chamfers also map; distance-and-angle chamfers map at
 45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46.1 or
 newer, a plane square to its axis and a coaxial cylinder of its radius; at a straight edge of a
 chamfer that also runs along a curve, or of one beside a curve,

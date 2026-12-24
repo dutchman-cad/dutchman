@@ -589,7 +589,8 @@ plane and radius, with mesh length between the sample chords and the circular ar
 length; it cannot certify a circle from its two seam samples alone. Sorted
 angular intervals must cover exactly one turn without gaps or overlaps on exactly one body.
 An overlapping candidate without carrier metadata on the selected body also blocks the proof.
-Picks use the proven pieces' midpoints, independently of the source seam. Other closed
+Picks use the proven pieces' midpoints, independently of the source seam. A closed input spline
+is found as a closed spline witness is, described below, on SolidCraft 0.69 and newer. Other closed
 curves retain a named refusal; older targets keep the original geometry. A refusal says which part of the
 proof failed: no rebuilt edge through the midpoint (with how far the nearest rebuilt edge is, which
 tells a rebuilt body that differs from the source from a rounding gap), more than one, or one with
@@ -2137,7 +2138,15 @@ the rebuilt body. A spline witness takes a rebuilt edge only when the edge has
 the spline's two ends, its halfway point and its length. On SolidCraft 0.69 and newer the
 halfway point and the length may differ by 0.001 mm, because a source stores the edge where
 two curved faces meet as a spline near it; the ends may not, and two edges that fit are
-refused. A closed spline witness is not supported yet. A straight witness that the rebuilt body holds in several
+refused. A closed spline witness, such as the rim where a round hole meets a curved wall, has no
+two different ends, and SolidCraft may start its edge elsewhere, so its seam and direction are not
+compared. On SolidCraft 0.69 and newer SolidCraft reports 257 points along the rebuilt edge
+(`inspect.curvature_comb`). Each of them must lie on the spline, 64 points spread evenly over the
+spline must each lie on the rebuilt edge, and the lengths must agree, all within the same 0.001 mm.
+A rim the rebuilt body holds in several edges takes all of them only when they cover the spline
+exactly once on one body. A second rim that fits, a gap, an overlap, and an edge SolidCraft gives
+no points for are refused, as is a closed spline whose source states two different ends or none.
+Older targets keep the original geometry. A straight witness that the rebuilt body holds in several
 edges takes all of them only when they cover it exactly on one body, with no gap,
 overlap or run past its ends.
 

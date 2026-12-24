@@ -4618,13 +4618,18 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
                 edge
             }
             [curve] if kind(curve) == Some("line") => json!({"curve":curve}),
-            // A spline bounds its own edge only where the source states its two ends, which
-            // a closed spline does not.
+            // A spline bounds its own edge only where the source states its two ends. Two that
+            // coincide say that the edge is the whole of a closed spline, so they are kept.
             [curve] if kind(curve) == Some("nurbs") && arc_ends(pick).is_some() => {
-                json!({"curve":curve})
+                let mut edge = json!({"curve":curve});
+                let closed = arc_ends(pick).filter(coincide);
+                if let (Some(row), Some(ends)) = (edge.as_object_mut(), closed) {
+                    row.insert("ends".to_owned(), ends);
+                }
+                edge
             }
             _ => return Some(Err(
-                "its edge witness is not a single line, circle, or open spline carrier, which is not supported yet"
+                "its edge witness is not a single line, circle, or spline with its two ends stated, which is not supported yet"
                     .to_owned(),
             )),
         };
@@ -4661,6 +4666,17 @@ fn arc_ends(pick: &Value) -> Option<Value> {
         .chain(vector(end)?)
         .all(f64::is_finite)
         .then(|| ends.clone())
+}
+
+/// Whether the two ends a witness states are one point.
+fn coincide(ends: &Value) -> bool {
+    let end = |index: usize| ends.get(index).and_then(vector);
+    end(0).zip(end(1)).is_some_and(|(start, end)| {
+        start
+            .iter()
+            .zip(end)
+            .all(|(start, end)| (start - end).abs() <= 1e-6)
+    })
 }
 
 // An empty curve list can still state a bounded straight edge, but only when
@@ -5229,6 +5245,29 @@ mod blend_tests {
         let open = edges(json!({"curves":[curve],"endpoints":ends})).unwrap();
         assert_eq!(open["value"]["edges"][0], json!({"curve":curve}));
         assert!(edges(json!({"curves":[curve]})).is_err());
+    }
+
+    #[test]
+    fn a_closed_spline_pick_keeps_its_coinciding_ends() {
+        let point = |x: f64, y: f64| json!({"x":x,"y":y,"z":0.0});
+        let curve = json!({"kind":"nurbs","degree":1,"knots":[0.0,0.0,1.0,2.0,3.0,3.0],
+            "poles":{"kind":"polynomial","points":[point(0.0, 0.0), point(4.0, 0.0),
+                point(0.0, 3.0), point(0.0, 0.0)]},"periodic":false});
+        let edge = |ends: Value| {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native","value":{}},
+                    "witness":{"curves":[curve],"endpoints":ends}}]}});
+            carrier_edges(&selection).unwrap()
+        };
+        let ends = json!([point(4.0, 0.0), point(4.0, 0.0)]);
+        assert_eq!(
+            edge(ends.clone()).unwrap()["value"]["edges"][0],
+            json!({"curve":curve,"ends":ends})
+        );
+        // Two different ends state a part of the curve, which the writer refuses.
+        let part = edge(json!([point(0.0, 0.0), point(4.0, 0.0)])).unwrap();
+        assert_eq!(part["value"]["edges"][0], json!({"curve":curve}));
+        assert!(edge(json!([])).is_err());
     }
 
     #[test]

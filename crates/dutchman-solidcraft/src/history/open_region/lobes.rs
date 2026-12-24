@@ -285,6 +285,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         }
     }
 

@@ -1157,7 +1157,12 @@ impl SolidCraftWriter {
                     evaluator: cli.as_ref(),
                     work: &work,
                 };
-                verify::replay_edges(&counted, remaining, &design, after, faces, circles)
+                let mut steps =
+                    verify::replay_edges(&counted, remaining, &design, after, faces, circles)?;
+                verify::trace_edges(&counted, remaining, &design, after, &mut steps, |edge| {
+                    history.blends.iter().any(|pending| pending.follows(edge))
+                });
+                Ok(steps)
             },
             |history, budget| {
                 self.bounded_profile_check(model, history, step, None, true, budget, progress)

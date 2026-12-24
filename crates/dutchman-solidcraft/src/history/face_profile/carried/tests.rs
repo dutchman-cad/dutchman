@@ -40,6 +40,7 @@ fn block(tag: &str, low: V3, high: V3) -> (Vec<ReplayedEdge>, Vec<ReplayedFace>)
                 name: format!("{}|{}", name(u, i), name(v, j)),
                 index: None,
                 circle: None,
+                trace: Vec::new(),
             });
         }
     }
@@ -96,6 +97,7 @@ fn drilled() -> Replay {
             length: TAU * 2.0,
             whole: true,
         }),
+        trace: Vec::new(),
     };
     out.bodies[0]
         .1
@@ -471,6 +473,7 @@ fn a_hole_is_part_of_the_outline_that_chooses_a_face() {
             length: TAU * 2.0,
             whole: true,
         }),
+        trace: Vec::new(),
     });
     for face in &mut before.faces[0] {
         if face.name == "az1" {
@@ -719,6 +722,7 @@ fn an_arc_of_the_boundary_keeps_its_turn_whichever_way_its_axis_points() {
             name: "cap|flat".to_owned(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let arc = ReplayedEdge {
             start: [4.0, 0.0, 0.0],
@@ -734,6 +738,7 @@ fn an_arc_of_the_boundary_keeps_its_turn_whichever_way_its_axis_points() {
                 length: TAU * 2.0,
                 whole: false,
             }),
+            trace: Vec::new(),
         };
         let (boundary, _) = whole_boundary(&face, &[chord, arc]).unwrap();
         let Some(Edge::Arc { axis, .. }) = boundary.edges.last() else {

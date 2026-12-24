@@ -308,6 +308,7 @@ fn drilled(history: &History, after: &[u64], picks: Picks, low: f64, high: f64) 
         name: String::new(),
         index: None,
         circle: None,
+        trace: Vec::new(),
     };
     Ok(after
         .iter()

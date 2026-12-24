@@ -11,9 +11,9 @@
 //!   its tangent along that segment) or a circular arc (its tangent square to the radius of
 //!   the circle through its ends and midpoint, in that circle's plane). An open ellipse or
 //!   spline edge is picked where one rebuilt edge has its ends and a midpoint on its curve
-//!   ([`curve`]). Other curves and closed curves other than circles are refused. A closed
-//!   circle requires the exact carrier its input edge stores in the input topology, with a
-//!   full-turn parameter range.
+//!   ([`curve`]). A closed spline is followed along the rebuilt edge instead ([`closed`]).
+//!   Other curves and other closed curves are refused. A closed circle requires the exact
+//!   carrier its input edge stores in the input topology, with a full-turn parameter range.
 //! - Closed circles additionally require inspect.measure to confirm each rebuilt circular
 //!   carrier's center, axis, radius and analytic length. A circle must have one complete,
 //!   non-overlapping covering by rebuilt circular pieces
@@ -59,6 +59,7 @@
 //! An open curved edge is accepted only
 //! where it runs on tangentially to a straight one, which settles the order for it.
 
+mod closed;
 mod curve;
 mod order;
 mod pick_order;
@@ -205,6 +206,20 @@ impl Pending {
                 .face
                 .as_ref()
                 .is_some_and(|face| face.carried.is_some())
+    }
+
+    /// Whether proving it needs points along the rebuilt `edge`, because that edge may be a
+    /// closed spline it picks, or a part of one.
+    pub(crate) fn follows(&self, edge: &ReplayedEdge) -> bool {
+        let stated = self.carriers.iter().filter_map(|carrier| match carrier {
+            Carrier::Closed(rim) => Some(rim),
+            _ => None,
+        });
+        let stored = self
+            .edges
+            .iter()
+            .filter_map(|input| input.curve.as_ref()?.rim());
+        stated.chain(stored).any(|rim| rim.may_be(edge))
     }
 
     /// How many of its edge picks the source gives no geometry for, and how many it lists.
@@ -1721,18 +1736,37 @@ fn stored_inputs(
             if sample.pointer("/carrier/curve").is_none() {
                 return Err("its closed input edge has no resolved historical curve carrier, which is not supported yet".to_owned());
             }
-            let circle = Circle::stored(sample, ends.0, point, tangent).ok_or(
-                "blends on closed input curves other than proven circles are not supported yet",
-            )?;
-            Input {
-                point,
-                ends,
-                tangent,
-                length: std::f64::consts::TAU * circle.radius,
-                straight: false,
-                circle: Some((circle, owner.clone())),
-                slack,
-                curve: None,
+            if sample.pointer("/carrier/curve/kind").and_then(Value::as_str) == Some("nurbs") {
+                if !crate::VersionGate::ApproximateSplineWitness.supported(ctx.target_version) {
+                    return Err(CLOSED_SPLINE.to_owned());
+                }
+                let curve = curve::read(sample, point, ends, tangent)?
+                    .filter(|curve| curve.rim().is_some())
+                    .ok_or(curve::UNEVALUATED)?;
+                Input {
+                    point,
+                    ends,
+                    tangent,
+                    length: curve.length(),
+                    straight: false,
+                    circle: None,
+                    slack,
+                    curve: Some(curve),
+                }
+            } else {
+                let circle = Circle::stored(sample, ends.0, point, tangent).ok_or(
+                    "blends on closed input curves other than proven circles are not supported yet",
+                )?;
+                Input {
+                    point,
+                    ends,
+                    tangent,
+                    length: std::f64::consts::TAU * circle.radius,
+                    straight: false,
+                    circle: Some((circle, owner.clone())),
+                    slack,
+                    curve: None,
+                }
             }
         } else if let Some(curve) = curve::read(sample, point, ends, tangent)? {
             Input {
@@ -2086,6 +2120,8 @@ fn select_midpoint(
 }
 
 const CARRIER: &str = "its edge witness carrier is incomplete";
+const CLOSED_SPLINE: &str = "blends on closed spline edges need SolidCraft 0.69 or newer; choose a newer target to keep this feature editable";
+const CLOSED_ENDS: &str = "its edge witness is a closed spline with two different ends, so it states only a part of that spline, which is not supported yet";
 
 /// Samples of each polynomial piece of a spline witness. The chords then stand within the edge
 /// position tolerance of the curve for the edges a part holds.
@@ -2131,6 +2167,8 @@ pub(super) enum Carrier {
         /// [`crate::tolerances::EDGE_SPLINE_FIT_MM`]. Its ends may not.
         approximate: bool,
     },
+    /// A whole closed spline.
+    Closed(closed::Rim),
     /// The source names the edge and gives no geometry for it, so no rebuilt edge is chosen.
     Unread,
 }
@@ -2203,14 +2241,17 @@ impl Carrier {
                         fits || near(edge.mid, middle) && same_length(edge.length, total)
                     })
             }
-            Self::Unread => false,
+            // One edge's reported ends, middle and length do not prove a closed curve, and
+            // several edges may make it up: `Rim::prove` looks at them all.
+            Self::Closed(_) | Self::Unread => false,
         }
     }
 
-    /// The whole edge an open spline witness states. Its two ends, the point halfway along it
+    /// The whole edge a spline witness states. An open one's two ends, the point halfway along it
     /// and its length must all be a rebuilt edge's, so a part of the spline proves nothing.
     /// A source stores the intersection of two curved faces as a spline near it, so
-    /// `approximate` lets the middle and the length differ by that much.
+    /// `approximate` lets the middle and the length differ by that much. A closed one has no
+    /// ends to compare and needs that allowance ([`closed`]).
     fn spline(curve: &Value, approximate: bool) -> Result<Self, String> {
         let (_, points) = spatial::nurbs(Some(curve), Some(SPLINE_SAMPLES)).map_err(|_| CARRIER)?;
         match (points.first(), points.last()) {
@@ -2218,7 +2259,10 @@ impl Carrier {
                 points,
                 approximate,
             }),
-            _ => Err(CARRIER.to_owned()),
+            _ if !approximate => Err(CLOSED_SPLINE.to_owned()),
+            _ => closed::Rim::new(&points)
+                .map(Self::Closed)
+                .ok_or_else(|| CARRIER.to_owned()),
         }
     }
 
@@ -2291,7 +2335,19 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
             if curve.get("kind").and_then(Value::as_str) == Some("nurbs") {
                 let approximate =
                     crate::VersionGate::ApproximateSplineWitness.supported(ctx.target_version);
-                return Carrier::spline(curve, approximate);
+                let carrier = Carrier::spline(curve, approximate)?;
+                // Whichever point of the closed curve its edge starts at, it ends there too.
+                if let Carrier::Closed(rim) = &carrier {
+                    let start = v3(row.pointer("/ends/0")).ok_or(CLOSED_ENDS)?;
+                    let end = v3(row.pointer("/ends/1")).ok_or(CLOSED_ENDS)?;
+                    if !near(start, end) {
+                        return Err(CLOSED_ENDS.to_owned());
+                    }
+                    if !rim.holds(start) {
+                        return Err(CARRIER.to_owned());
+                    }
+                }
+                return Ok(carrier);
             }
             let mut carrier = Carrier::read(curve)?;
             if let (Carrier::Circle { ends, .. }, Some(stated)) = (&mut carrier, row.get("ends")) {
@@ -2340,9 +2396,10 @@ fn split_segment(
 }
 
 /// Each witness carrier must hold exactly one edge of the rebuilt input body, except a segment
-/// that the body holds in several pieces ([`split_segment`]). Where an arc's
-/// circle holds several, its ends must pick one of them. An unread pick chooses nothing here:
-/// [`super::prove_blends`] keeps such a blend only when the whole rebuilt part matches.
+/// or a closed spline that the body holds in several pieces ([`split_segment`], [`closed`]).
+/// Where an arc's circle holds several, its ends must pick one of them. An unread pick chooses
+/// nothing here: [`super::prove_blends`] keeps such a blend only when the whole rebuilt part
+/// matches.
 fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<Selection>, String> {
     let mut chosen = BTreeSet::new();
     let mut selections = Vec::new();
@@ -2350,6 +2407,10 @@ fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<S
         if matches!(carrier, Carrier::Unread) {
             continue;
         }
+        let rim = match carrier {
+            Carrier::Closed(rim) => rim.prove(bodies).map_err(closed::Miss::witness)?,
+            _ => Vec::new(),
+        };
         let mut on: Vec<_> = bodies
             .iter()
             .enumerate()
@@ -2383,6 +2444,7 @@ fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<S
                     "more than one rebuilt edge lies on its edge witness carrier".to_owned(),
                 )
             }
+            (None, _) if !rim.is_empty() => rim,
             (None, _) => split_segment(carrier, bodies)?,
         };
         for (b, e) in found {
@@ -2620,6 +2682,38 @@ pub(crate) fn prove(
     for input in &pending.edges {
         if chosen.len() >= LIMIT {
             return Err("its rebuilt edge path exceeds the blend limit".to_owned());
+        }
+        if let Some(rim) = input.curve.as_ref().and_then(curve::Curve::rim) {
+            for (b, e) in rim.prove(bodies).map_err(closed::Miss::input)? {
+                let edges = &bodies.get(b).ok_or(INPUT)?.1;
+                let edge = edges.get(e).ok_or(INPUT)?;
+                if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
+                    return Err(
+                        "its rebuilt edge path exceeds the blend limit or repeats an edge"
+                            .to_owned(),
+                    );
+                }
+                if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
+                    return Err(unsquare(pending, input, edge, edges));
+                }
+                let hits = bodies
+                    .iter()
+                    .flat_map(|(_, edges)| edges)
+                    .filter(|other| {
+                        if straight(other) {
+                            on_segment(edge.mid, (other.start, other.end))
+                        } else {
+                            near(edge.mid, other.mid)
+                        }
+                    })
+                    .count();
+                if hits != 1 {
+                    return Err(INPUT_MANY.to_owned());
+                }
+                chosen.push((b, e));
+                picks.push(edge.mid);
+            }
+            continue;
         }
         if near(input.ends.0, input.ends.1) {
             let (circle, body) = input.circle.as_ref().ok_or(INPUT_SOURCE)?;
@@ -3054,6 +3148,7 @@ fn open_arc_chain(
             length: input.length,
             whole: false,
         }),
+        trace: Vec::new(),
     };
     let Some((start, end)) = circle.interval(&source) else {
         return Ok(None);
@@ -4479,7 +4574,7 @@ mod tests {
     use super::{generated, historical, recover_sample, Context};
     use crate::history::sketch::Mapped;
 
-    fn proof(edges: Vec<super::Input>) -> super::Pending {
+    pub(super) fn proof(edges: Vec<super::Input>) -> super::Pending {
         super::Pending {
             feature: 0,
             outcome: 0,
@@ -4522,6 +4617,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         }
     }
 
@@ -4568,6 +4664,7 @@ mod tests {
                         length: 10.0 * std::f64::consts::PI,
                         whole: true,
                     }),
+                    trace: Vec::new(),
                 }
             })
             .collect()
@@ -4611,6 +4708,7 @@ mod tests {
                 length: 5.0 * (z - a),
                 whole: false,
             }),
+            trace: Vec::new(),
         };
         let pending = proof(vec![input]);
         let edges = vec![piece(0.0, 0.8), piece(0.8, 2.0)];
@@ -5153,6 +5251,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let short = crate::verify::ReplayedEdge {
             start: [55.0, 2.0, 18.0],
@@ -5162,6 +5261,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let between = super::Input {
             point: [54.5, 3.75, 18.0],
@@ -5559,6 +5659,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let pending = proof(vec![input]);
         for fits in [polyline, length] {
@@ -6262,6 +6363,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let prove = |edges| super::prove_carriers(&carriers, &vec![("Body".to_owned(), edges)]);
         assert!(prove(vec![edge.clone()]).is_ok());
@@ -6310,6 +6412,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         assert!(carrier.holds(&edge));
         // The same ends on another curve, and a part of the spline.
@@ -6338,6 +6441,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let model = blend_edges();
         let mut ctx = Context::testing(&model);
@@ -6383,6 +6487,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let prove = |edges| super::prove(&pending, &vec![("Body".to_owned(), edges)], &[]);
         let one = prove(vec![edge(0.0, 10.0, 5.0), edge(0.0, 10.0, 0.0)]).unwrap();
@@ -6413,6 +6518,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let point = |p: [f64; 3]| json!({"x": p[0], "y": p[1], "z": p[2]});
         let prove = |ends: Option<[[f64; 3]; 2]>, edges: Vec<crate::verify::ReplayedEdge>| {
@@ -6840,6 +6946,7 @@ mod tests {
             length: super::distance(start, end),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let picked = edge("a|b", [0.0; 3], [10.0, 0.0, 0.0]);
         let edges = vec![
@@ -7423,6 +7530,7 @@ mod tests {
             name: String::new(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         }
     }
 
@@ -7922,6 +8030,7 @@ mod tests {
                 length: TAU * radius,
                 whole: true,
             }),
+            trace: Vec::new(),
         }
     }
 
@@ -8578,6 +8687,7 @@ mod tests {
             name: "F1:-y|F1:+x".to_owned(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let h = std::f64::consts::FRAC_1_SQRT_2 * 2.0;
         let down = crate::verify::ReplayedEdge {
@@ -8588,6 +8698,7 @@ mod tests {
             name: "F9:a|F9:b".to_owned(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let around = vec![edge.clone(), arc_edge(), side, down];
         assert!(super::chain_square(&edge, &around, &faces));
@@ -8600,6 +8711,7 @@ mod tests {
             name: "F1:+z|F1:-x".to_owned(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let chained = vec![edge.clone(), arc_edge(), left];
         assert!(!super::chain_square(&edge, &chained, &faces));
@@ -8623,6 +8735,7 @@ mod tests {
             name: "F9:c|F9:d".to_owned(),
             index: None,
             circle: None,
+            trace: Vec::new(),
         };
         let near_tangent = vec![edge.clone(), arc_edge(), leaning];
         assert!(!super::chain_square(&edge, &near_tangent, &faces));
