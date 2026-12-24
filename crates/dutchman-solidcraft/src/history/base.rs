@@ -1020,12 +1020,17 @@ fn nested_model(
         .states()
         .and_then(|states| states.topology(nest))
         .ok_or("its stored state does not resolve")?;
+    Ok(shown_records(model, records, name))
+}
+
+/// [`records_model`] of an inner step. A reader marks its shape hidden; imported to be built on,
+/// it is shown.
+fn shown_records(model: &Model, records: cadmpeg_ir::document::Topology, name: &str) -> Model {
     let mut part = records_model(model, records, name);
-    // A reader marks the shape of an inner step hidden. Imported to be built on, it is shown.
     for body in &mut part.ir.geometry.bodies {
         body.visible = None;
     }
-    Ok(part)
+    part
 }
 
 /// A model holding only `records`, with `model`'s source and tolerances.
@@ -1135,10 +1140,20 @@ fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Resul
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = nested_model(model, nest, name, ctx)?;
-    let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.to_owned())
+    body_step(label, name, &part, &nest.id, &mut Report::default())
+}
+
+/// The STEP text of the body `id` of `part`, as `label` feature `name` imports it.
+fn body_step(
+    label: &str,
+    name: &str,
+    part: &Model,
+    id: &str,
+    losses: &mut Report,
+) -> Result<String, String> {
+    let part = dutchman_core::with_bodies(part, &[id], name.to_owned())
         .map_err(|why| format!("{label} \"{name}\": {why}"))?;
-    let text = step::restate(&part, &mut Report::default())
-        .map_err(|err| format!("{label} \"{name}\": {err}"))?;
+    let text = step::restate(&part, losses).map_err(|err| format!("{label} \"{name}\": {err}"))?;
     if super::faces::shape_count(&text) != 1 {
         return Err(format!(
             "{label} \"{name}\": its history body does not restate as exactly one solid or sheet"
@@ -1684,7 +1699,8 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     Ok(mapped)
 }
 
-/// Replace an exactly resolved input inventory with the retained Adjust result.
+/// Replaces the bodies an Adjust pattern changes with its stored result. The bodies it leaves as
+/// they are stay the ones the history built.
 pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
     if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
         return Err("Adjust pattern result imports need SolidCraft 0.69 or newer; keep the original geometry for this target".into());
@@ -1694,40 +1710,47 @@ pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Val
         .get("id")
         .and_then(Value::as_str)
         .ok_or("its feature identity is missing")?;
-    let states = ctx.states().ok_or("its stored states are missing")?;
-    let input = states
-        .input_topology(feature_id)
-        .ok_or("its stored input is missing")?;
-    let results = states
-        .result_bodies(feature_id)
-        .ok_or("its complete stored pattern result is missing")?;
-    let selection = json!({"kind":"historical", "value":{"state":input.get("id"), "bodies":input.get("bodies")}});
-    let names = super::modify::body_names(feature, &selection, ctx)?;
-    // Restate everything before changing the mapping context.
-    let mut imports = Vec::new();
-    for nest in &results {
-        imports.push(nest_step(
-            "adjusting pattern",
-            name(feature).unwrap_or("Pattern"),
-            nest,
-            ctx,
-        )?);
+    let change = ctx
+        .states()
+        .ok_or("its stored states are missing")?
+        .rewritten(feature_id)?;
+    if change.results.is_empty() {
+        return Err("its stored states show no body that it changes or adds".to_owned());
     }
-    let remove_id = ctx.id();
-    ctx.extra.push(
-        json!({"id":remove_id,"name":format!("{} input", name(feature).unwrap_or("Pattern")),
-        "type":"remove","suppressed":false,"bodies":names}),
-    );
+    let names = if change.replaced.is_empty() {
+        Vec::new()
+    } else {
+        super::modify::names_among(feature, &change.held, &change.replaced, ctx)?
+    };
+    // Restate everything before changing the mapping context.
+    let title = name(feature).unwrap_or("Pattern");
+    let model = ctx.source.ok_or("its source geometry is not available")?;
+    let part = shown_records(model, change.records, title);
+    let mut imports = Vec::with_capacity(change.results.len());
+    for (id, _) in &change.results {
+        let mut losses = Report::default();
+        let text = body_step("adjusting pattern", title, &part, id, &mut losses)?;
+        if step::opened_or_left_out(&text, &losses) {
+            return Err(format!("adjusting pattern \"{title}\": its stored result does not write as STEP whole; importing it is not supported yet"));
+        }
+        imports.push(text);
+    }
+    if !names.is_empty() {
+        let id = ctx.id();
+        ctx.extra
+            .push(json!({"id": id, "name": format!("{title} input"),
+            "type": "remove", "suppressed": false, "bodies": names}));
+    }
     ctx.named_bodies.retain(|(_, name)| !names.contains(name));
     ctx.generated_bodies
         .retain(|(_, name)| !names.contains(name));
-    let mut mapped = Vec::new();
-    for (nest, text) in results.iter().zip(imports) {
+    let mut mapped = Vec::with_capacity(imports.len());
+    for ((body, stated), text) in change.results.iter().zip(imports) {
         let id = ctx.id();
-        let body = unique_name(nest.name.as_deref(), ctx);
-        ctx.named_bodies.push((nest.id.clone(), body.clone()));
-        mapped.push(json!({"id":id,"name":name(feature).unwrap_or("Pattern"),"type":"import",
-            "suppressed":false,"file":format!("Pattern{id}.step"),"step":"",STEP:text,"body_names":[body]}));
+        let known = unique_name(stated.as_deref(), ctx);
+        ctx.named_bodies.push((body.clone(), known.clone()));
+        mapped.push(json!({"id":id,"name":title,"type":"import",
+            "suppressed":false,"file":format!("Pattern{id}.step"),"step":"",STEP:text,"body_names":[known]}));
     }
     let last = mapped.pop().ok_or("its stored pattern result is empty")?;
     ctx.extra.extend(mapped);
@@ -1953,7 +1976,7 @@ mod tests {
     }
 
     #[test]
-    fn adjust_pattern_import_replaces_the_input_before_continuing() {
+    fn adjust_pattern_import_replaces_only_the_bodies_it_changes() {
         use crate::testing::{cube, design_feature, designed, native_operation};
         let mut source = designed(
             cube(),
@@ -1966,31 +1989,63 @@ mod tests {
         );
         let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
         let scope = wire["design"]["scopes"][0]["definition"].clone();
-        let records = wire["geometry"].clone();
-        wire["design"]["evaluations"] = json!([1,2].map(|n| json!({
-            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
-            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
-            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
-        })));
-        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
-        let input = states.input_topology("test:design:feature#2").unwrap();
-        let model = json!({"feature_input_topologies":[input]});
-        let mut ctx = Context::testing(&model);
-        ctx.set_source(&source);
-        ctx.named_bodies
-            .push(("synthetic:cube:body#0".into(), "Seed body".into()));
-        let mapped = adjusted_pattern(
-            &json!({"id":"test:design:feature#2","name":"Grid"}),
-            &mut ctx,
+        // A second body, which the pattern leaves as it is.
+        let mut before = wire["geometry"].clone();
+        let other: Value = serde_json::from_str(
+            &before
+                .to_string()
+                .replace("synthetic:cube:", "synthetic:other:"),
         )
         .unwrap();
+        for (arena, rows) in other.as_object().unwrap() {
+            let rows = rows.as_array().unwrap().iter().cloned();
+            before[arena].as_array_mut().unwrap().extend(rows);
+        }
+        let mut after = before.clone();
+        after["bodies"][0]["name"] = json!("Grid body");
+        let state = |n: u32, records: &Value| {
+            json!({
+                "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+                "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+            })
+        };
+        let changed = json!([state(1, &before), state(2, &after)]);
+        let same = json!([state(1, &before), state(2, &before)]);
+        let model = json!({});
+        let grid = json!({"id":"test:design:feature#2","name":"Grid"});
+        let names = [
+            ("synthetic:cube:body#0".to_owned(), "Seed body".to_owned()),
+            ("synthetic:other:body#0".to_owned(), "Lid".to_owned()),
+        ];
+        wire["design"]["evaluations"] = same;
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        {
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            ctx.named_bodies.extend(names.clone());
+            let unchanged = adjusted_pattern(&grid, &mut ctx).unwrap_err();
+            assert_eq!(
+                unchanged,
+                "its stored states show no body that it changes or adds"
+            );
+            assert_eq!(ctx.named_bodies, names);
+        }
+
+        wire["design"]["evaluations"] = changed;
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.named_bodies.extend(names);
+        let mapped = adjusted_pattern(&grid, &mut ctx).unwrap();
         assert_eq!(ctx.extra.len(), 1);
         assert_eq!(ctx.extra[0]["type"], "remove");
         assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
         assert_eq!(mapped["type"], "import");
+        assert_eq!(mapped["body_names"], json!(["Grid body"]));
         assert!(mapped["_step"].as_str().unwrap().contains("ISO-10303-21"));
-        assert_eq!(ctx.named_bodies.len(), 1);
+        let live: Vec<&str> = ctx.named_bodies.iter().map(|(_, name)| &**name).collect();
+        assert_eq!(live, ["Lid", "Grid body"]);
     }
 
     #[test]

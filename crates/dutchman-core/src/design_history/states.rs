@@ -186,6 +186,19 @@ pub(super) struct Touched {
     pub(super) made: Vec<String>,
 }
 
+/// The bodies a step replaces, see [`StateIndex::rewritten`].
+#[derive(Debug)]
+pub struct Rewritten {
+    /// The bodies before the step.
+    pub held: Vec<String>,
+    /// Those of them the step changes or takes away.
+    pub replaced: Vec<String>,
+    /// The changed bodies and the new ones, as the step leaves them, each with its name.
+    pub results: Vec<(String, Option<String>)>,
+    /// Everything the state after the step holds.
+    pub records: Topology,
+}
+
 /// Where a feature stands: its scope, the position before it and the position after it.
 struct Place<'a> {
     scope: &'a DesignScope,
@@ -1760,29 +1773,45 @@ impl<'a> StateIndex<'a> {
         }
     }
 
-    /// Complete retained output inventory, without substituting final geometry.
-    pub fn result_bodies(&self, feature: &str) -> Option<Vec<StateBody>> {
-        let place = self.outputs.places.get(feature)?;
-        if self.omits_at(place.scope, &place.after) {
-            return None;
+    /// The bodies `feature` changes and what it leaves in their place, from the states on each
+    /// side of it. After the last step of a design that is the finished geometry. Saved wires are
+    /// no bodies of the model and are left out.
+    pub fn rewritten(&self, feature: &str) -> Result<Rewritten, String> {
+        let missing = "its input or output state is missing";
+        let place = self.outputs.places.get(feature).ok_or(missing)?;
+        if self.rests_on_assumed(feature) {
+            return Err("a body in the stored states around it is only assumed there".into());
         }
-        let (evaluation, held, records) = bodies(self, place.scope, &place.after)?;
-        if held.is_empty()
-            || held.len() > 10_000
-            || held.keys().any(|id| records.faces(id).is_empty())
-        {
-            return None;
-        }
-        Some(
-            held.into_iter()
-                .map(|(id, name)| StateBody {
-                    state_of: Some(id.clone()),
-                    id,
-                    name,
-                    evaluation: evaluation.clone(),
-                })
+        let touched = self.touched_bodies(feature)?;
+        let records = self.step_state(place, true)?.records().clone();
+        let wires_before = hole_change::wires(self.step_state(place, false)?.records());
+        let wires_after = hole_change::wires(&records);
+        let mut held = touched.held;
+        held.retain(|id| !wires_before.contains(id));
+        let left: BTreeSet<String> = touched
+            .changed
+            .iter()
+            .cloned()
+            .chain(touched.made)
+            .filter(|id| !wires_after.contains(id))
+            .collect();
+        let results = records
+            .bodies
+            .iter()
+            .filter(|body| left.contains(body.id.as_str()))
+            .map(|body| (body.id.as_str().to_owned(), body.name.clone()))
+            .collect();
+        Ok(Rewritten {
+            replaced: touched
+                .changed
+                .into_iter()
+                .chain(touched.gone)
+                .filter(|id| !wires_before.contains(id))
                 .collect(),
-        )
+            held,
+            results,
+            records,
+        })
     }
 
     /// The bodies that exist right after `feature` and not right before it, final or not.

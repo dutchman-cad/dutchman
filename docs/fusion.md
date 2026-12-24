@@ -1836,9 +1836,11 @@ after another body-changing feature cannot prove the extrusion result; missing o
 checkpoints keep the original geometry with a named reason.
 
 Fusion feature patterns using Adjust compute retain their stored result when identical
-copies cannot be proven. The import replaces the resolved input bodies at that point in
-the timeline, and later history continues on the retained bodies. This requires SolidCraft
-0.69 or newer and complete stored input and output states. A rectangular pattern with
+copies cannot be proven. The import replaces only the bodies that the stored states show the
+pattern change, at that point in the timeline; the other bodies stay as the history built them,
+and later history continues on both. This requires SolidCraft 0.69 or newer, a complete stored
+state before the pattern, and one after it. When the pattern is the design's last step, the
+finished bodies are that second state. A rectangular pattern with
 only its original slot keeps the native pattern because it makes no adjusted copies.
 Patterns using identical compute keep their existing output.
 

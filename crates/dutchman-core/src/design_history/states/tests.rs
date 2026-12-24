@@ -1212,18 +1212,72 @@ fn displaced_start_checkpoint_crosses_only_bodyless_steps() {
 }
 
 #[test]
-fn pattern_result_inventory_uses_its_exact_state_even_for_existing_bodies() {
-    let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, earlier)]);
-    let index = super::StateIndex::new(&ir);
-    let result = index.result_bodies(&feature_id(2)).unwrap();
-    assert_eq!(result.len(), 1);
-    assert_eq!(result[0].evaluation, "test:design:evaluation#2");
-    assert_eq!(result[0].id, "synthetic:earlier:body#0");
-    assert!(index.made_by(&feature_id(2)).is_empty());
-    let missing = history(|earlier, _| vec![state(1, 1, earlier)]);
-    assert!(super::StateIndex::new(&missing)
-        .result_bodies(&feature_id(2))
-        .is_none());
+fn a_rewrite_lists_the_changed_bodies_and_leaves_the_others_and_the_wires_out() {
+    let named = |records: &Value, name: &str| -> Value {
+        let text = serde_json::to_string(records).unwrap();
+        serde_json::from_str(&text.replace("synthetic:earlier:", name)).unwrap()
+    };
+    let add = |records: &mut Value, more: &Value| {
+        for (arena, rows) in more.as_object().unwrap() {
+            let rows = rows.as_array().unwrap().iter().cloned();
+            records[arena].as_array_mut().unwrap().extend(rows);
+        }
+    };
+    let wired = |mut records: Value| {
+        let wire = json!({"id": "synthetic:saved:body#0", "kind": "wire"});
+        records["bodies"].as_array_mut().unwrap().push(wire);
+        records
+    };
+    let ir = history(|earlier, _| {
+        let other = named(earlier, "synthetic:other:");
+        let mut before = earlier.clone();
+        add(&mut before, &other);
+        let mut after = before.clone();
+        after["bodies"][0]["name"] = json!("Grid");
+        add(&mut after, &named(earlier, "synthetic:made:"));
+        vec![state(1, 1, &wired(before)), state(2, 2, &wired(after))]
+    });
+    let rewritten = super::StateIndex::new(&ir)
+        .rewritten(&feature_id(2))
+        .unwrap();
+    let (earlier, other) = ("synthetic:earlier:body#0", "synthetic:other:body#0");
+    assert_eq!(rewritten.held, [earlier, other]);
+    assert_eq!(rewritten.replaced, [earlier]);
+    let made = "synthetic:made:body#0";
+    assert_eq!(
+        rewritten.results,
+        [
+            (earlier.to_owned(), Some("Grid".to_owned())),
+            (made.to_owned(), None)
+        ]
+    );
+}
+
+#[test]
+fn a_rewrite_by_the_last_step_leaves_the_finished_design() {
+    let ir = history(|_, _| Vec::new());
+    let geometry = crate::ir_wire::to_value(&ir).unwrap()["geometry"].clone();
+    let ir = history(|_, _| {
+        let mut before = geometry.clone();
+        before["bodies"][0]["name"] = json!("Seed");
+        vec![state(1, 1, &before)]
+    });
+    // Nothing says that the finished design is what the last step left.
+    assert!(super::StateIndex::new(&ir)
+        .rewritten(&feature_id(2))
+        .is_err());
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let cube = "synthetic:cube:body#0";
+    wire["design"]["scopes"][0]["current"] = json!([{"status": "current",
+        "at": {"kind": "after", "value": {"kind": "feature", "value": feature_id(2)}},
+        "bodies": [cube], "poses": []}]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let rewritten = super::StateIndex::new(&ir)
+        .rewritten(&feature_id(2))
+        .unwrap();
+    assert_eq!(rewritten.replaced, [cube]);
+    assert_eq!(rewritten.results.len(), 1);
+    assert_eq!(rewritten.results[0].0, cube);
 }
 
 #[test]

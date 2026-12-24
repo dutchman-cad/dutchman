@@ -231,8 +231,6 @@ fn input_state_body_with<'a>(
     selection: &Value,
     ctx: &Context<'a>,
 ) -> Result<Vec<(Option<String>, String)>, String> {
-    const UNSUPPORTED: &str = "a body from an earlier history state is not supported yet \
-        when that state holds several bodies";
     let state = selection
         .pointer("/value/state")
         .and_then(Value::as_str)
@@ -247,6 +245,32 @@ fn input_state_body_with<'a>(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    held_body_names(creators, source, held_bodies, selection, ctx)
+}
+
+/// The names of `selected`, some of the bodies `held` right before `source`.
+pub(super) fn names_among(
+    source: &Value,
+    held: &[String],
+    selected: &[String],
+    ctx: &Context,
+) -> Result<Vec<String>, String> {
+    let held: Vec<Value> = held.iter().map(|id| json!(id)).collect();
+    let selection = json!({"kind": "historical", "value": {"bodies": selected}});
+    let named = held_body_names(&FirstCreators::new(), source, &held, &selection, ctx)?;
+    Ok(named.into_iter().map(|(_, name)| name).collect())
+}
+
+/// The bodies of a selection in an input state that holds `held_bodies`.
+fn held_body_names<'a>(
+    creators: &FirstCreators<'a>,
+    source: &Value,
+    held_bodies: &[Value],
+    selection: &Value,
+    ctx: &Context<'a>,
+) -> Result<Vec<(Option<String>, String)>, String> {
+    const UNSUPPORTED: &str = "a body from an earlier history state is not supported yet \
+        when that state holds several bodies";
     // Exact live identities need no inferred correspondence between stored slots.
     if let Some(selected) = selection.pointer("/value/bodies").and_then(Value::as_array) {
         let direct = json!({"kind":"bodies","value":selected});
