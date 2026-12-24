@@ -556,24 +556,31 @@ pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
     report.record_missing_geometry(found);
 }
 
-/// Says once how many bodies of the finished design are open surfaces. A surface model is one too,
-/// so this is a note and leaves the exit code alone.
-pub(crate) fn note_open_surfaces(opened: &Opened, report: &mut Report) {
-    let detail = match opened.open_surfaces {
+/// Says how many bodies of the written design are open surfaces. What was said of a design opened
+/// earlier no longer holds and goes, also when SolidCraft didn't open this one (`None`). A surface
+/// model has open surfaces too, so this is a note and leaves the exit code alone.
+pub(crate) fn note_open_surfaces(opened: Option<&Opened>, report: &mut Report) {
+    let earlier: Vec<String> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(OPEN_SURFACE))
+        .map(|loss| loss.detail.clone())
+        .collect();
+    for detail in earlier {
+        report.withdraw(GEOMETRY, &detail);
+    }
+    let detail = match opened.map_or(0, |opened| opened.open_surfaces) {
         0 => return,
         1 => "1 body is an open surface, not a solid.".to_owned(),
         n => format!("{n} bodies are open surfaces, not solids."),
     };
-    let known = |loss: &dutchman_core::Loss| loss.code.as_deref() == Some(OPEN_SURFACE);
-    if !report.losses().iter().any(known) {
-        report.push_coded_at(
-            Stage::SolidCraft,
-            Severity::Info,
-            GEOMETRY,
-            OPEN_SURFACE,
-            detail,
-        );
-    }
+    report.push_coded_at(
+        Stage::SolidCraft,
+        Severity::Info,
+        GEOMETRY,
+        OPEN_SURFACE,
+        detail,
+    );
 }
 
 /// [`opened`] for a part that a record can't tell from another part of the assembly. That it is
@@ -1791,19 +1798,19 @@ mod tests {
     }
 
     #[test]
-    fn open_surfaces_are_noted_once_and_leave_the_design_whole() {
+    fn the_last_opened_design_says_how_many_surfaces_are_open() {
+        let surface_open = |open_surfaces| Opened {
+            open_surfaces,
+            ..surface(Some(6))
+        };
+        let mut report = Report::default();
         for (count, said) in [
             (0, None),
-            (1, Some("1 body is an open surface, not a solid.")),
             (2, Some("2 bodies are open surfaces, not solids.")),
+            (1, Some("1 body is an open surface, not a solid.")),
+            (0, None),
         ] {
-            let mut report = Report::default();
-            let found = Opened {
-                open_surfaces: count,
-                ..surface(Some(6))
-            };
-            note_open_surfaces(&found, &mut report);
-            note_open_surfaces(&found, &mut report);
+            note_open_surfaces(Some(&surface_open(count)), &mut report);
             let notes: Vec<_> = report
                 .losses()
                 .iter()
@@ -1813,6 +1820,9 @@ mod tests {
             assert_eq!(notes, expected);
             assert_eq!(report.incomplete_message(), None);
         }
+        note_open_surfaces(Some(&surface_open(1)), &mut report);
+        note_open_surfaces(None, &mut report);
+        assert!(report.losses().is_empty());
     }
 
     #[test]

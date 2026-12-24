@@ -5589,12 +5589,10 @@ impl SolidCraftWriter {
             }
         }
         match &opened {
-            Some(opened) => {
-                missing::opened(model, opened, report);
-                missing::note_open_surfaces(opened, report);
-            }
+            Some(opened) => missing::opened(model, opened, report),
             None => missing::unchecked(model, report),
         }
+        missing::note_open_surfaces(opened.as_ref(), report);
         (filled.and_then(|filled| filled.bytes), opened)
     }
 
@@ -5614,9 +5612,10 @@ impl SolidCraftWriter {
             evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
         {
             missing::opened(model, &opened, report);
-            missing::note_open_surfaces(&opened, report);
+            missing::note_open_surfaces(Some(&opened), report);
             self.compare_shape(model, Some(&opened), report);
         } else {
+            missing::note_open_surfaces(None, report);
             self.compare_shape(model, None, report);
         }
     }
@@ -5654,6 +5653,7 @@ impl SolidCraftWriter {
         report: &mut Report,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
     ) {
+        missing::note_open_surfaces(opened, report);
         let repeats = repeats::find(assembly);
         let mut parts = Vec::new();
         repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
@@ -5685,7 +5685,6 @@ impl SolidCraftWriter {
                 count.copied().unwrap_or_default()
             })
             .collect();
-        missing::note_open_surfaces(opened, report);
         let doubt = missing::parts_in_doubt(&parts, placed_sheets(assembly, 0), opened, report);
         let settled = if doubt {
             vec![false; parts.len()]
@@ -6303,12 +6302,10 @@ impl SolidCraftWriter {
                             .as_ref()
                             .and_then(|cli| verify::opened(cli.as_ref(), self.timeout, &written));
                         match &opened {
-                            Some(opened) => {
-                                missing::opened(model, opened, report);
-                                missing::note_open_surfaces(opened, report);
-                            }
+                            Some(opened) => missing::opened(model, opened, report),
                             None => missing::unchecked(model, report),
                         }
+                        missing::note_open_surfaces(opened.as_ref(), report);
                         opened
                     } else {
                         // The hidden history's bodies would hide what the original lacks.
