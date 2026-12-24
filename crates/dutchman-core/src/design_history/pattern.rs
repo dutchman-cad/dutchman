@@ -1101,7 +1101,7 @@ fn full_turn(run: &Value, binder: &Binder<'_>) -> bool {
     kind(spacing) == Some("span")
         && payload(spacing)
             .get("span")
-            .and_then(|span| binder.number(span).ok())
+            .and_then(|span| binder.angle(span).ok())
             .is_some_and(|span| (span.abs() - TAU).abs() <= 1e-9)
 }
 
@@ -1760,6 +1760,36 @@ mod tests {
             let layout = json!({"kind": "linear", "value": {"first": first}});
             assert!(project(layout).unwrap_err().contains(reason));
         }
+    }
+
+    #[test]
+    fn a_whole_turn_stated_only_as_an_expression_spreads_its_instances_over_it() {
+        use super::super::parameters::Binder;
+        // The parameter stores no value, so its expression is worked out.
+        let design = json!({
+            "scopes": [{"definition": "part", "roots": ["root"]}],
+            "containers": [{"kind": "ordered", "value":
+                {"id": "root", "kind": "timeline", "members": []}}],
+            "parameters": [{"id": "turn", "name": "turn", "scope": "part",
+                "kind": {"kind": "quantity",
+                    "value": {"length": 0, "mass": 0, "angle": 1, "time": 0}},
+                "unit": [{"symbol": "rad", "power": 1}],
+                "definition": {"kind": "expression", "value": {"kind": "neutral",
+                    "value": {"text": "360[deg]", "refs": [], "measures": []}}}}]});
+        let plan = super::Plan::new(&design).unwrap();
+        let binder = Binder::new(&design);
+        let axis =
+            construction(json!({"origin": xyz([0.0; 3]), "direction": xyz([0.0, 0.0, 1.0])}));
+        let span = json!({"kind": "span", "value": {"count": whole(6.0),
+            "span": {"kind": "parameter", "value": "turn"}}});
+        let layout = json!({"kind": "circular", "value": {"axis": axis, "angular": run(span)}});
+        let sketches = super::Sketches::new(&design);
+        let row = super::layout(&layout, Vec::new(), "pattern", &plan, &sketches, &binder).unwrap();
+        // Six at 60 degrees, not five at 72.
+        assert_eq!(row["kind"], "circular");
+        assert_eq!(row["count"], 6);
+        assert_eq!(row["angle"], std::f64::consts::TAU);
+        assert_eq!(binder.take(), ["turn"]);
     }
 
     #[test]
