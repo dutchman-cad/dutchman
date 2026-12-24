@@ -1679,7 +1679,7 @@ impl SolidCraftWriter {
         step: &str,
         progress: Option<&dutchman_core::Progress<'_>>,
         source_losses: &[dutchman_core::Loss],
-    ) -> Option<(history::Mapping, Report)> {
+    ) -> Option<(history::Mapping, Report, verify::sizes::Note)> {
         if matches!(self.verification, Verification::Off) {
             return None;
         }
@@ -1748,7 +1748,7 @@ impl SolidCraftWriter {
             if writer.timeout.is_zero() {
                 return None;
             }
-            let measured = writer
+            let (measured, said) = writer
                 .check(model, history, step, &written, progress, &mut notes)
                 .ok()?;
             measured_count = measured_count.checked_add(1)?;
@@ -1763,13 +1763,13 @@ impl SolidCraftWriter {
                         "history/profile-selection-confirmed",
                         "The complete source shape confirmed the retained sketch profile selection",
                     );
-                    found = Some((mapping, notes, source_id));
+                    found = Some((mapping, notes, source_id, said));
                 }
                 verify::Outcome::Differs(_) => {}
                 verify::Outcome::Unverified(_) => return None,
             }
         }
-        let (mut mapping, notes, source_id) = found?;
+        let (mut mapping, notes, source_id, said) = found?;
         let outcome = mapping
             .features
             .iter_mut()
@@ -1781,7 +1781,7 @@ impl SolidCraftWriter {
             against: dutchman_core::InferredAgainst::OriginalShape,
             deviation_nm: None,
         });
-        Some((mapping, notes))
+        Some((mapping, notes, said))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1793,10 +1793,10 @@ impl SolidCraftWriter {
         written: &[u8],
         progress: Option<&dutchman_core::Progress<'_>>,
         report: &mut Report,
-    ) -> Result<verify::Outcome, Error> {
+    ) -> Result<(verify::Outcome, verify::sizes::Note), Error> {
         let unavailable = |reason: String, report: &mut Report| {
             verify::record_unavailable(report, &model.name, &reason);
-            verify::Outcome::Unverified(reason)
+            (verify::Outcome::Unverified(reason), None)
         };
         if let Some(why) = self.memory_refusal() {
             return Ok(unavailable(why, report));
@@ -1809,6 +1809,7 @@ impl SolidCraftWriter {
         if let Some(why) = self.memory_refusal() {
             return Ok(unavailable(why, report));
         }
+        let before = report.verification_checks().len();
         let result = verify::compare_report(
             cli.as_ref(),
             self.timeout,
@@ -1824,14 +1825,20 @@ impl SolidCraftWriter {
             work::TRANSPORT_STOP,
             report,
         );
-        Ok(match result {
+        // The entry this very comparison added, not another by the part's name.
+        let note = match report.verification_checks().get(before) {
+            Some(entry) => verify::sizes::note(entry),
+            None => Some(Err("not confirmed: the check was not recorded".to_owned())),
+        };
+        let result = match result {
             verify::Outcome::Unverified(why) if history.pattern_replay_required => {
                 verify::Outcome::Differs(format!(
                     "the pattern instance set could not be verified: {why}"
                 ))
             }
             result => result,
-        })
+        };
+        Ok((result, note))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2708,20 +2715,25 @@ impl SolidCraftWriter {
             }
             self.prove_blends(model, &mut mapping, &step, progress)?;
             let mut checked = None;
+            let mut note = None;
             if let Ok(history) = &mapping.result {
                 if history.stop.is_none() && !only_stored_geometry(&mapping.features) {
                     let written =
                         self.history_design(model, history, &step, Live::History, false)?;
-                    checked = Some(self.check(model, history, &step, &written, progress, report)?);
+                    let (outcome, said) =
+                        self.check(model, history, &step, &written, progress, report)?;
+                    checked = Some(outcome);
+                    note = said;
                 }
             }
             if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
-                if let Some((confirmed, notes)) =
+                if let Some((confirmed, notes, said)) =
                     self.confirm_historical_profile(model, &step, progress, report.losses())
                 {
                     mapping = confirmed;
                     history_report = notes;
                     checked = Some(verify::Outcome::Matches);
+                    note = said;
                 }
             }
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
@@ -2844,7 +2856,6 @@ impl SolidCraftWriter {
                     match checked.unwrap_or(verify::Outcome::Unverified("not checked".to_owned())) {
                         verify::Outcome::Matches => {
                             report.append(history_report);
-                            let note = verify::sizes::note(report, &model.name);
                             if let Some(Err(why)) = note {
                                 report.push_at(
                                     Stage::SolidCraft,

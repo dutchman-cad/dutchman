@@ -30,6 +30,10 @@ pub(crate) const SURFACE_DIRECTION: f64 = 1e-4;
 /// areas.
 pub(crate) const SURFACE_AREA: (f64, f64) = (0.01, 1e-3);
 
+/// The share of the larger area the faces on one surface may differ by when a body is measured
+/// from a mesh. The surfaces themselves are still exact.
+pub(crate) const SURFACE_MESH_AREA_RELATIVE: f64 = 2e-2;
+
 /// SolidCraft measures a body from a mesh whose chords keep within this fraction of the body's
 /// box diagonal from its faces.
 pub(crate) const MESH_CHORD_RELATIVE: f64 = 5e-5;
@@ -127,6 +131,7 @@ pub fn report() -> Value {
             "surface_direction": SURFACE_DIRECTION,
             "surface_area_min_mm2": SURFACE_AREA.0,
             "surface_area_relative": SURFACE_AREA.1,
+            "surface_mesh_area_relative": SURFACE_MESH_AREA_RELATIVE,
             "exact": "where SolidCraft measures both bodies from their exact surfaces, the exact numbers apply to volume, area, and center of mass, with no allowance for a measuring mesh",
             "position_min_mm": POSITION_MIN_MM,
             "position_diagonal_relative": POSITION_DIAGONAL_RELATIVE,
@@ -192,6 +197,7 @@ mod tests {
         assert_eq!(EXACT_CENTROID, (1e-3, 1e-5));
         assert_eq!((SURFACE_POSITION_MM, SURFACE_DIRECTION), (0.01, 1e-4));
         assert_eq!(SURFACE_AREA, (0.01, 1e-3));
+        assert_eq!(SURFACE_MESH_AREA_RELATIVE, 2e-2);
         assert_eq!(STORED_EXACT, (0.5, 0.01));
         assert_eq!(STORED_SAMPLED, (1.0, 0.02));
         assert_eq!(NO_VOLUME_MM3, 1e-6);

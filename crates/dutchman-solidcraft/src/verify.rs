@@ -1552,6 +1552,31 @@ pub(crate) fn compare_complete(
     )
 }
 
+/// The most bodies whose faces, or steps whose volumes, one SolidCraft run reads.
+const BATCH: usize = 32;
+
+/// What is left of a check's time limit for the runs that follow its two measures.
+#[derive(Clone, Copy, Debug)]
+struct Allowance {
+    started: dutchman_core::time::Instant,
+    limit: Duration,
+}
+
+impl Allowance {
+    fn new(limit: Duration) -> Self {
+        Self {
+            started: dutchman_core::time::Instant::now(),
+            limit,
+        }
+    }
+
+    fn left(self) -> Option<Duration> {
+        self.limit
+            .checked_sub(self.started.elapsed())
+            .filter(|left| !left.is_zero())
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn compare_measurements(
     cli: &(impl SolidCraftEvaluator + ?Sized),
@@ -1565,6 +1590,7 @@ fn compare_measurements(
     complete: bool,
     evidence: Option<&mut Value>,
 ) -> Outcome {
+    let allowance = Allowance::new(timeout);
     let evaluate = |timeout: Duration, name: &str, design: &[u8]| {
         let _checking = progress.map(|p| {
             p.step(
@@ -1636,10 +1662,10 @@ fn compare_measurements(
     match evidence {
         Some(evidence) if outcome == Outcome::Matches => {
             let designs = (history, original);
-            match surfaces::check(cli, timeout, designs, &expected, &replayed, evidence) {
+            match surfaces::check(cli, allowance, designs, &expected, &replayed, evidence) {
                 Some(why) => Outcome::Differs(why),
                 None => {
-                    sizes::check(cli, timeout, history, &expected, &replayed, evidence);
+                    sizes::check(cli, allowance, history, &expected, &replayed, evidence);
                     outcome
                 }
             }
