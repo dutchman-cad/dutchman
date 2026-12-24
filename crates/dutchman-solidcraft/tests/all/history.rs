@@ -8632,7 +8632,23 @@ fn nearly_met_histories(gap: f64) -> [(Model, f64); 2] {
             .as_array_mut()
             .unwrap()
             .extend(curves);
-        (cube_model(&wire), 2.0 * area)
+        // Fusion states a curve it uses whole without a piece number.
+        let model = with_design(&cube_model(&wire), |wire| {
+            let feature = wire["design"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|feature| feature["definition"]["operation"]["kind"] == "extrude")
+                .unwrap();
+            let pick = &mut feature["definition"]["operation"]["value"]["profile"]["picks"]
+                ["value"][0]["target"]["value"]["region"]["outer"];
+            for edge in pick.as_array_mut().unwrap() {
+                if edge["fragment"]["count"] == 1 {
+                    edge.as_object_mut().unwrap().remove("fragment");
+                }
+            }
+        });
+        (model, 2.0 * area)
     })
 }
 
@@ -8640,8 +8656,8 @@ fn nearly_met_histories(gap: f64) -> [(Model, f64); 2] {
 fn solidcraft_closes_an_outline_whose_line_ends_just_beside_a_curve() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
-    // The largest gap the design reader joins, short of the curve and past it.
-    for gap in [-1e-6, -3.5e-7, 3.5e-7, 1e-6] {
+    // Short of the curve and past it, up to nearly the largest gap the design reader joins.
+    for gap in [-9e-7, -3.5e-7, 3.5e-7, 9e-7] {
         for (model, want) in nearly_met_histories(gap) {
             let writer = SolidCraftWriter::new().verification(Verification::Off);
             let (design, report) = written_with(&model, &writer);

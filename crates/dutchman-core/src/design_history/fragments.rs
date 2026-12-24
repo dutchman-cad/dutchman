@@ -18,9 +18,11 @@ const EPS: f64 = 1e-7;
 /// rounding error is far longer than `EPS`, and would split the touch point into two cuts.
 const TOUCH: f64 = 1e-10;
 /// How far apart (mm) two ends of a stated boundary may lie and still be one corner, when the
-/// boundary does not close exactly. A line that stops beside an arc or another line keeps its own
-/// end, and the piece it cuts off ends at the nearest point of its own curve; measured Fusion
-/// sketches have these up to 3.5e-7 apart. SolidCraft joins curves at up to 1e-5.
+/// boundary does not close exactly. A line that stops beside another curve keeps its own end, and
+/// the piece it cuts off ends on its own curve. Where a line runs into an arc without a corner, the
+/// source can cut the line at a crossing that is only rounding: 2e-14 off a radius of 1 moves it
+/// by 2e-7. Measured Fusion sketches have ends up to 4.1e-7 apart. SolidCraft joins curves at up
+/// to 1e-5.
 const JOINED: f64 = 1e-6;
 /// How near (mm) no third end may lie to ends joined by `JOINED`. Fusion's modeling tolerance is
 /// 1e-5, so an end within it could be the one meant instead.

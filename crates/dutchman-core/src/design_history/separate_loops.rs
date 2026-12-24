@@ -1149,6 +1149,43 @@ mod tests {
         }
         boundary
     }
+    #[test]
+    fn a_smooth_corner_cut_beside_the_arcs_end_closes_an_outline_that_a_hole_touches() {
+        // The bottom line runs on past the arc, and its piece starts where rounding makes the two
+        // cross, not at the arc's end. A circle in two halves touches the left side.
+        let curves: Curves = [
+            ("bottom", line((-5., 0.), (10., 0.))),
+            ("right", line((10., 0.), (10., 10.))),
+            ("top", line((10., 10.), (0., 10.))),
+            ("left", line((0., 10.), (0., 1.))),
+            ("corner", arc((1., 1.), 1., 180., 270.)),
+            ("round", circle((2., 5.), 2.)),
+        ]
+        .map(|(id, curve)| (id.to_owned(), curve))
+        .into();
+        let boundary = |start: f64| {
+            vec![
+                part("bottom", (start, 0.), (10., 0.), false),
+                json!({"entity":"right","reversed":false}),
+                json!({"entity":"top","reversed":false}),
+                part("left", (0., 10.), (0., 5.), false),
+                part("round", (4., 5.), (0., 5.), true),
+                part("round", (0., 5.), (4., 5.), true),
+                part("left", (0., 5.), (0., 1.), false),
+                json!({"entity":"corner","reversed":false}),
+            ]
+        };
+        for start in [1. - 4.1e-7, 1. + 2.1e-7, 1. + 9e-7] {
+            let read = region(&boundary(start), &curves, false);
+            assert!(
+                matches!(&read, Ok((Loops::Holed { holes, .. }, true)) if holes.len() == 1),
+                "{start}: {read:?}"
+            );
+        }
+        let refusal = region(&boundary(1. + 2e-6), &curves, false).unwrap_err();
+        assert!(refusal.contains("unmatched ends=2"), "{refusal}");
+    }
+
     /// A 20 mm plate with one circle that touches its bottom side and one that touches its top
     /// side, walked once around as one boundary. Each circle is two halves from its touch point.
     fn plate_with_two_tangent_holes() -> (Vec<Value>, Curves) {
