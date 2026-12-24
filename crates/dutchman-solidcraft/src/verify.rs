@@ -2816,6 +2816,7 @@ pub(crate) fn mismatch_stage(why: &str) -> u8 {
         "box differs from the original's",
         "a body's volume is",
         "a body's area is",
+        "a body's center of mass is",
     ]
     .iter()
     .zip(1..)
@@ -2824,7 +2825,7 @@ pub(crate) fn mismatch_stage(why: &str) -> u8 {
 }
 
 /// The stage of a candidate whose body measures all match but whose surface does not.
-pub(crate) const SURFACE_STAGE: u8 = 5;
+pub(crate) const SURFACE_STAGE: u8 = 6;
 
 /// Whether two sets of bodies match, regardless of body order: in position and box,
 /// volume, and area, within what SolidCraft's measuring meshes can miss.
@@ -2883,7 +2884,7 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
             }
         }
         let (v, w) = (got.volume, want.volume);
-        let allowed = (VOLUME_TOLERANCE * v.abs().max(w.abs())).max(mesh_slack(got, want));
+        let allowed = volume_allowed(got, want);
         if !within((v - w).abs(), allowed) {
             return Outcome::Differs(format!(
                 "a body's volume is {v:.6} mm³, the original's {w:.6} mm³ (difference {:.6} mm³)",
@@ -2891,10 +2892,18 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
             ));
         }
         if let (Some(a), Some(b)) = (got.area, want.area) {
-            if !within((a - b).abs(), AREA_TOLERANCE * a.abs().max(b.abs())) {
+            if !within((a - b).abs(), area_allowed(got, want)) {
                 return Outcome::Differs(format!(
                     "a body's area is {a:.6} mm², the original's {b:.6} mm² (difference {:.6} mm²)",
                     (a - b).abs()
+                ));
+            }
+        }
+        if let (Some(at), Some(to)) = (got.exact_centroid, want.exact_centroid) {
+            let shift = center_distance(&at, &to);
+            if !within(shift, centroid_allowed(got, want)) {
+                return Outcome::Differs(format!(
+                    "a body's center of mass is {shift:.4} mm from the original's"
                 ));
             }
         }
@@ -2913,6 +2922,40 @@ fn center_distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
 /// Whether `difference` is no more than `limit`; not when either is not a number.
 fn within(difference: f64, limit: f64) -> bool {
     difference <= limit
+}
+
+/// Whether SolidCraft measured both bodies from their exact surfaces, so no mesh stands
+/// between the two measurements.
+fn both_exact(a: &Measured, b: &Measured) -> bool {
+    a.exact_centroid.is_some() && b.exact_centroid.is_some()
+}
+
+/// The most the volumes of two bodies of one shape may differ.
+fn volume_allowed(a: &Measured, b: &Measured) -> f64 {
+    let larger = a.volume.abs().max(b.volume.abs());
+    if both_exact(a, b) {
+        crate::tolerances::EXACT_MEASURE_RELATIVE * larger
+    } else {
+        (VOLUME_TOLERANCE * larger).max(mesh_slack(a, b))
+    }
+}
+
+/// The most the areas of two bodies of one shape may differ.
+fn area_allowed(a: &Measured, b: &Measured) -> f64 {
+    let larger = a.area.unwrap_or(0.0).abs().max(b.area.unwrap_or(0.0).abs());
+    let share = if both_exact(a, b) {
+        crate::tolerances::EXACT_MEASURE_RELATIVE
+    } else {
+        AREA_TOLERANCE
+    };
+    share * larger
+}
+
+/// The most the centers of mass of two exactly measured bodies of one shape may be apart.
+fn centroid_allowed(a: &Measured, b: &Measured) -> f64 {
+    let (minimum, share) = crate::tolerances::EXACT_CENTROID;
+    let size = a.size.unwrap_or(0.0).max(b.size.unwrap_or(0.0));
+    (share * size).max(minimum)
 }
 
 /// The most two SolidCraft measurements of one shape can differ in volume: each mesh's chords
@@ -2944,6 +2987,9 @@ struct Measured {
     center: Option<[f64; 3]>,
     /// The minimum and maximum corners of its box, when SolidCraft gives it.
     bounds: Option<([f64; 3], [f64; 3])>,
+    /// Its center of mass, only when SolidCraft says it measured the body from its exact
+    /// surfaces (`measured_by` is `smlib`) and not from a mesh.
+    exact_centroid: Option<[f64; 3]>,
 }
 
 /// One design as SolidCraft evaluated it.
@@ -3811,6 +3857,9 @@ fn parse(value: &Value) -> Result<Eval, String> {
                 size: size.filter(|size| size.is_finite()),
                 center,
                 bounds,
+                exact_centroid: (body.get("measured_by").and_then(Value::as_str) == Some("smlib"))
+                    .then(|| evidence::vector(body.get("center_of_mass")))
+                    .flatten(),
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
@@ -4545,6 +4594,7 @@ mod tests {
                 size: None,
                 center: None,
                 bounds: None,
+                exact_centroid: None,
             })
             .collect()
     }
@@ -4558,6 +4608,7 @@ mod tests {
             size: Some(size),
             center: None,
             bounds: None,
+            exact_centroid: None,
         }]
     }
 
@@ -6843,4 +6894,81 @@ pub(crate) fn construction<T>(run: impl FnOnce() -> T) -> T {
     let _restore = Restore(constructing());
     CONSTRUCTING.with(|slot| slot.set(true));
     run()
+}
+
+#[cfg(test)]
+mod exact_measure_tests {
+    use super::*;
+    use serde_json::json;
+
+    /// A 100 x 100 x 10 mm plate with a 3 mm bore of `depth` at (30, 40).
+    fn plate(depth: f64, measured_by: Option<&str>) -> Eval {
+        let bore = std::f64::consts::PI * 2.25 * depth;
+        let volume = 100_000.0 - bore;
+        // The plate's center of mass with the bore's taken out, along one axis.
+        let center = |plate: f64, hole: f64| (100_000.0 * plate - bore * hole) / volume;
+        let mut body = json!({
+            "volume_mm3": volume,
+            "area_mm2": 24_000.0 + std::f64::consts::PI * 3.0 * depth,
+            "bbox": {"min": [0.0, 0.0, 0.0], "max": [100.0, 100.0, 10.0]},
+            "center_of_mass": [
+                center(50.0, 30.0),
+                center(50.0, 40.0),
+                center(5.0, 10.0 - depth / 2.0),
+            ],
+        });
+        if let Some(measured_by) = measured_by {
+            body["measured_by"] = json!(measured_by);
+        }
+        parse(&json!({"bodies": [body], "timeline": []})).unwrap()
+    }
+
+    fn compare(written: f64, source: f64, sides: (Option<&str>, Option<&str>)) -> Outcome {
+        match_bodies(
+            &plate(written, sides.0).bodies,
+            &plate(source, sides.1).bodies,
+        )
+    }
+
+    #[test]
+    fn a_hole_too_deep_differs_only_where_both_bodies_are_measured_exactly() {
+        let exact = (Some("smlib"), Some("smlib"));
+        assert!(matches!(compare(5.0, 5.0, exact), Outcome::Matches));
+        assert!(matches!(
+            compare(7.0, 5.0, exact),
+            Outcome::Differs(why) if why.starts_with("a body's volume is ")
+        ));
+        for sides in [
+            (None, None),
+            (Some("smlib"), None),
+            (Some("mesh"), Some("smlib")),
+        ] {
+            assert!(
+                matches!(compare(7.0, 5.0, sides), Outcome::Matches),
+                "{sides:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn exact_measures_leave_room_for_rounding() {
+        let exact = (Some("smlib"), Some("smlib"));
+        assert!(matches!(compare(5.0 + 1e-9, 5.0, exact), Outcome::Matches));
+    }
+
+    #[test]
+    fn a_moved_hole_shows_in_the_center_of_mass() {
+        let source = plate(5.0, Some("smlib"));
+        let mut moved = plate(5.0, Some("smlib"));
+        for body in &mut moved.bodies {
+            if let Some([x, _, _]) = body.exact_centroid.as_mut() {
+                *x -= 0.002;
+            }
+        }
+        assert!(matches!(
+            match_bodies(&moved.bodies, &source.bodies),
+            Outcome::Differs(why)
+                if why.starts_with("a body's center of mass is ") && mismatch_stage(&why) == 5
+        ));
+    }
 }

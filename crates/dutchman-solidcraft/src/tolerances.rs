@@ -10,6 +10,14 @@ use serde_json::{json, Value};
 /// when SolidCraft gives no area and box to bound its meshes' error by.
 pub(crate) const VOLUME_RELATIVE: f64 = 1e-4;
 
+/// Two bodies that SolidCraft both measured from their exact surfaces: the relative difference
+/// in volume and in area at which a replay no longer matches the original.
+pub(crate) const EXACT_MEASURE_RELATIVE: f64 = 1e-5;
+
+/// For such a pair, the least its center of mass may move, in millimeters, and the share of the
+/// larger box diagonal.
+pub(crate) const EXACT_CENTROID: (f64, f64) = (1e-3, 1e-5);
+
 /// SolidCraft measures a body from a mesh whose chords keep within this fraction of the body's
 /// box diagonal from its faces.
 pub(crate) const MESH_CHORD_RELATIVE: f64 = 5e-5;
@@ -100,6 +108,10 @@ pub fn report() -> Value {
             "bodies": "the replayed and original design hold the same number of bodies",
             "volume_relative": VOLUME_RELATIVE,
             "area_relative": AREA_RELATIVE,
+            "exact_measure_relative": EXACT_MEASURE_RELATIVE,
+            "exact_centroid_min_mm": EXACT_CENTROID.0,
+            "exact_centroid_diagonal_relative": EXACT_CENTROID.1,
+            "exact": "where SolidCraft measures both bodies from their exact surfaces, the exact numbers apply to volume, area, and center of mass, with no allowance for a measuring mesh",
             "position_min_mm": POSITION_MIN_MM,
             "position_diagonal_relative": POSITION_DIAGONAL_RELATIVE,
             "mesh_chord_relative": MESH_CHORD_RELATIVE,
@@ -160,6 +172,8 @@ mod tests {
         assert_eq!(POSITION_MIN_MM, 0.01);
         assert_eq!(POSITION_DIAGONAL_RELATIVE, 4.0 * 5e-5);
         assert_eq!(AREA_RELATIVE, 1e-3);
+        assert_eq!(EXACT_MEASURE_RELATIVE, 1e-5);
+        assert_eq!(EXACT_CENTROID, (1e-3, 1e-5));
         assert_eq!(STORED_EXACT, (0.5, 0.01));
         assert_eq!(STORED_SAMPLED, (1.0, 0.02));
         assert_eq!(NO_VOLUME_MM3, 1e-6);
