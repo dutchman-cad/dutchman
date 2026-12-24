@@ -193,7 +193,7 @@ expected to have a volume.
   gives no name, would act on another part's body inside an assembly. Dutchman names the part's
   body where it is certain which one is meant. Where it is not, that part's history stops before
   the step and is kept hidden beside the original.
-- A step that mirrors components becomes SolidCraft's own mirrored occurrences (0.60 or newer),
+- A step that mirrors components becomes SolidCraft's own mirrored occurrences (0.69 or newer),
   which follow their sources and the plane, when each copy shows the same part as its source and
   SolidCraft would put it where the file does: the part reversed along one of its axes, through
   the middle of its box. Otherwise the copies stay placed components, and the report says
@@ -1359,7 +1359,7 @@ is started after that, and a step still unmeasured keeps the refusal.
 A trimmed profile region, including a revolve's, is selected by a point inside its boundary. A
 region whose boundary is pinched where a hole touches it from inside, such as a circle tangent to a
 side of the square it lies in, is selected the same way when the target is SolidCraft 0.54 or
-newer; older targets pick the hole too, so they keep the refusal. When the target is SolidCraft 0.60 or
+newer; older targets pick the hole too, so they keep the refusal. When the target is SolidCraft 0.69 or
 newer, so is a region whose boundary several holes touch at one point each, one with holes that touch each
 other, and one whose boundary runs along a line both ways because the line ends inside the region or
 joins a hole to its edge; pieces whose ends miss each other by at most 0.001 mm are then joined at the
@@ -1918,7 +1918,7 @@ positions the file states at one end is one hole from there. Any other fixed dep
 sides, an end at a chosen face, and older targets keep the original geometry, with a reason.
 
 A Solid Edge hole that starts away from its sketch starts at the point the file states, for
-SolidCraft 0.60 and newer: Dutchman writes one hole for each point and measures its depth from
+SolidCraft 0.69 and newer: Dutchman writes one hole for each point and measures its depth from
 there. Where a point already lies on a face, the replay shows it and the hole is written as a
 plain hole there. Without a replay the history stops at the hole. A hole that ends on a plane
 square to its axis gets the depth to that plane, which then no longer follows the plane; a

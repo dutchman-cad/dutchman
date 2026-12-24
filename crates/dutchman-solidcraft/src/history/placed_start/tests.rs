@@ -25,7 +25,7 @@ fn definition(starts: &[[f64; 3]]) -> Value {
 fn written(definition: &Value) -> Vec<Value> {
     let model = json!({});
     let mut ctx = Context::testing(&model);
-    ctx.target_version = "0.60.0".parse().unwrap();
+    ctx.target_version = "0.69.0".parse().unwrap();
     let last = map(&feature(), definition, &mut ctx, &mut Report::default()).unwrap();
     let mut rows = std::mem::take(&mut ctx.extra);
     rows.push(last);

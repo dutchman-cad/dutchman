@@ -20,7 +20,7 @@ use super::{describe, extrude, hole, name, Context, History, Mapping, Replayed};
 pub(super) const PENDING: &str = "_placed_start";
 /// The words of SolidCraft's refusal of `from_position` for a start on a face.
 const ON_A_FACE: &str = "already on a face";
-const NEWER: &str = "a hole that starts away from its sketch needs SolidCraft 0.60 or newer; choose a newer target to keep this feature editable";
+const NEWER: &str = "a hole that starts away from its sketch needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable";
 const PLACEMENT: &str = "a hole that starts away from its sketch needs stated positions, drilling directions, and target; not supported yet for this placement";
 const BEHIND: &str =
     "its start lies on a face, and from there SolidCraft drills behind it; not supported yet";
@@ -47,7 +47,7 @@ pub(super) fn map(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
         return Err(NEWER.to_owned());
     }
     let placements = definition
