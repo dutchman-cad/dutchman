@@ -80,6 +80,26 @@ pub(super) fn refuse(
     Ok(())
 }
 
+/// Turns each paste in `pasted` that is not in `refused` into a step that holds the bodies it
+/// made. The part a body is pasted into has no source for it.
+pub(super) fn keep_as_stored(
+    slice: &mut Design,
+    pasted: &BTreeMap<String, Vec<String>>,
+    refused: &BTreeMap<String, &'static str>,
+) -> Result<(), String> {
+    for feature in &mut slice.features {
+        let id = feature.id.as_str();
+        let Some(bodies) = pasted.get(id).filter(|_| !refused.contains_key(id)) else {
+            continue;
+        };
+        feature.definition = serde_json::from_value(json!({"operation": {"kind": "stored",
+            "value": {"bodies": bodies, "tessellations": [], "origin": {"kind": "base"},
+                "native_options": {}, "source_settings": {}}}}))
+        .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 /// The identity of the timeline a slice writes.
 const TIMELINE: &str = "dutchman:slice:container#timeline";
 

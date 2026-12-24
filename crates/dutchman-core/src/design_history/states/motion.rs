@@ -9,7 +9,7 @@ use super::{body_records, StateIndex, Touched};
 /// How far a stored point may lie from where the motion takes it, in millimetres.
 const NEAR: f64 = 1e-4;
 /// The most points of one side that are compared.
-const POINTS: usize = 20_000;
+pub(super) const POINTS: usize = 20_000;
 /// A direction shorter than one, so that two points are never further apart along it than they
 /// are. It is askew to the model axes, where many points share a coordinate.
 const ALONG: [f64; 3] = [0.67, 0.54, 0.41];
@@ -46,7 +46,7 @@ impl StateIndex<'_> {
 }
 
 /// The points of the bodies `ids` where each body is placed. `None` when one of them has none.
-fn positions<'i>(
+pub(super) fn positions<'i>(
     records: &Topology,
     ids: impl Iterator<Item = &'i String>,
 ) -> Option<Vec<[f64; 3]>> {
@@ -92,7 +92,7 @@ fn along(point: &[f64; 3]) -> f64 {
 }
 
 /// Whether each of `points` has one of `others` near it.
-fn covers(others: &[[f64; 3]], points: &[[f64; 3]]) -> bool {
+pub(super) fn covers(others: &[[f64; 3]], points: &[[f64; 3]]) -> bool {
     let mut others: Vec<(f64, &[f64; 3])> =
         others.iter().map(|other| (along(other), other)).collect();
     others.sort_by(|(a, _), (b, _)| a.total_cmp(b));

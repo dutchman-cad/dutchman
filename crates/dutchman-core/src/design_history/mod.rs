@@ -106,6 +106,7 @@ use crate::{Report, Severity};
 
 use json::{kind, payload, text};
 
+pub(crate) use body::pasted::{stored_elsewhere, taken as taken_by_paste};
 pub use parameters::Parameter;
 pub(crate) use split::{
     CONSUMED as SPLIT_TOOLS_CONSUMED, CONSUMED_CODE as SPLIT_TOOLS_CONSUMED_CODE,
@@ -865,6 +866,18 @@ fn project_planned<'a>(
                     });
                 }
             }
+            // The states prove which bodies a paste made, also where a later step used them up.
+            let rebuilt = row
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| matches!(kind, "move_body" | "base_feature"));
+            if let Some(Ok(pasted)) = plan
+                .pastes
+                .get(id)
+                .filter(|_| rebuilt && outputs.is_empty())
+            {
+                outputs.clone_from(&pasted.made);
+            }
             if !outputs.is_empty() {
                 bound.extend(outputs.iter().cloned());
                 row["outputs"] = json!(outputs);
@@ -937,6 +950,8 @@ struct Plan<'a> {
     /// For each Boolean or combine with a pick the source does not resolve, what the states
     /// around it show it did to its input bodies, or why they do not show it.
     touched_bodies: BTreeMap<String, Result<states::Touched, String>>,
+    /// What the states around each paste of bodies show of it, or why they show nothing.
+    pastes: BTreeMap<String, Result<states::Pasted, String>>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
     /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
@@ -1380,6 +1395,7 @@ impl<'a> Plan<'a> {
             proven_joins: BTreeMap::new(),
             removed_bodies: BTreeMap::new(),
             touched_bodies: BTreeMap::new(),
+            pastes: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             hole_changes: BTreeMap::new(),
             input_wires: BTreeMap::new(),
@@ -1646,7 +1662,7 @@ impl<'a> Plan<'a> {
                             | "delete_bodies"
                             | "combine"
                     )
-                )
+                ) || body::pasted::is_copy(id, operation)
             })
     }
 
@@ -1855,7 +1871,8 @@ impl<'a> Plan<'a> {
                 // under its own kind, without a reason to stop the history at it.
                 Some(item)
                     if crate::is_native_occurrence_item(item)
-                        && ops::body_free_marker(operation).is_none() =>
+                        && ops::body_free_marker(operation).is_none()
+                        && !self.imported.contains_key(id) =>
                 {
                     let mut row = out.row(&header);
                     set_operation(&mut row, native_operation(item));
@@ -3035,6 +3052,10 @@ impl Rows {
             _ => reason,
         };
         let native = match kind(operation) {
+            // Under its own kind it would count as a step that only places components.
+            Some("native") if reason == ops::PASTE_CHANGES_BODIES => {
+                "component paste with bodies".to_owned()
+            }
             Some("native") => text(payload(operation), "kind").unwrap_or(label).to_owned(),
             Some("unresolved") => payload(operation)
                 .get("family")

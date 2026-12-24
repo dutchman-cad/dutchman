@@ -66,6 +66,7 @@ enum Read<'r> {
     Hole(usize),
     Wires(usize),
     Moved(usize),
+    Pasted(usize),
     MayHoldBodies(usize),
     Step(usize),
     Seeds(&'r str),
@@ -173,6 +174,9 @@ pub(super) fn read(
         if plan.joins_unread_targets(id) {
             reads.push((index.nearest_visit(id), Read::MayHoldBodies(at)));
         }
+        if operation(plan, id).is_some_and(|step| body::pasted::pastes_bodies(id, step)) {
+            reads.push((index.step_visit(id), Read::Pasted(at)));
+        }
         reads.push((index.step_visit(id), Read::Step(at)));
     }
     for id in &producers {
@@ -201,6 +205,8 @@ pub(super) fn read(
     let mut proven_joins = BTreeMap::new();
     let mut removed_bodies = BTreeMap::new();
     let mut touched_bodies = BTreeMap::new();
+    let mut pastes = BTreeMap::new();
+    let mut changing = Vec::new();
     let mut hole_targets = BTreeMap::new();
     let mut hole_changes = BTreeMap::new();
     let mut input_wires = BTreeMap::new();
@@ -335,6 +341,18 @@ pub(super) fn read(
                 };
                 touched_bodies.insert(id.clone(), moved_bodies(index, id, step));
             }
+            Read::Pasted(at) => {
+                let Some((id, step)) = members
+                    .get(at)
+                    .and_then(|id| Some((id, operation(plan, id)?)))
+                else {
+                    continue;
+                };
+                let shown = body::pasted::sources(step).and_then(|sources| {
+                    index.shows_paste(id, &sources, body::pasted::is_cut(step))
+                });
+                pastes.insert(id.clone(), shown);
+            }
             Read::Seeds(id) => {
                 if let Some(solids) = index.solids_around(id) {
                     seed_solids.insert(id.to_owned(), solids);
@@ -366,6 +384,11 @@ pub(super) fn read(
                     if let Some(body) = index.unique_join(id) {
                         proven_joins.insert(id.clone(), body);
                     }
+                }
+                if operation(plan, id).is_some_and(ops::pastes_a_component)
+                    && index.changes_the_body_list(id)
+                {
+                    changing.push(id.clone());
                 }
                 if operation(plan, id).is_some_and(super::body::removes_an_unread_body) {
                     if let Some(bodies) = index.removed_bodies(id) {
@@ -471,6 +494,7 @@ pub(super) fn read(
     plan.proven_joins = proven_joins;
     plan.removed_bodies = removed_bodies;
     plan.touched_bodies = touched_bodies;
+    plan.pastes = pastes;
     plan.hole_targets = hole_targets;
     plan.hole_changes = hole_changes;
     plan.input_wires = input_wires;
@@ -483,6 +507,10 @@ pub(super) fn read(
     plan.step_changes = step_changes;
     plan.collect_pinned_faces(&extents, extent_faces);
     imported::prepare(plan, index.document(), &imports);
+    for id in changing {
+        plan.imported
+            .insert(id, Err(ops::PASTE_CHANGES_BODIES.to_owned()));
+    }
     index.release_states();
     Answers {
         steps,
@@ -577,10 +605,15 @@ fn input(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> Option<Value> {
         .or_else(|| {
             operation(plan, id)
                 .and_then(kind)
-                .filter(|kind| matches!(*kind, "pattern" | "transform_bodies" | "delete_bodies"))
+                .filter(|kind| {
+                    matches!(
+                        *kind,
+                        "pattern" | "transform_bodies" | "extract" | "delete_bodies"
+                    )
+                })
                 .and_then(|kind| {
-                    // A move of whole bodies needs none of their faces or edges.
-                    if kind == "transform_bodies" {
+                    // A move or a copy of whole bodies needs none of their faces or edges.
+                    if matches!(kind, "transform_bodies" | "extract") {
                         index.moved_input(id)
                     } else {
                         index.input_bodies(id)

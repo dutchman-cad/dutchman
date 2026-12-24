@@ -34,6 +34,7 @@ mod chains;
 mod hole_change;
 pub mod measures;
 mod motion;
+mod pasted;
 mod qualified;
 pub mod solid;
 
@@ -128,6 +129,7 @@ const KEPT_RECORDS: usize = 600_000;
 const FEWEST_KEPT_STATES: usize = 4;
 
 pub(super) use hole_change::{HoleChange, NoChange};
+pub(super) use pasted::Pasted;
 pub(crate) use qualified::Doubts;
 
 /// A body only a stored state of the history holds.
@@ -1756,6 +1758,24 @@ impl<'a> StateIndex<'a> {
         }
         match (unique(&place.before), unique(&place.after)) {
             (Some(before), Some(after)) => before.state == after.state,
+            _ => false,
+        }
+    }
+
+    /// Whether the states stored around `feature` show that it made a body or took one away.
+    /// `false` when they are not stored, or rest on what the reader only assumed.
+    pub(super) fn changes_the_body_list(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        if self.omits_around(place) || self.rests_on_assumed(feature) {
+            return false;
+        }
+        match (
+            self.bodies_before(place),
+            bodies(self, place.scope, &place.after),
+        ) {
+            (Some((_, before, _)), Some((_, after, _))) => !before.keys().eq(after.keys()),
             _ => false,
         }
     }
