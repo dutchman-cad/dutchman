@@ -2477,6 +2477,27 @@ fn a_freecad_root_that_only_extrudes_a_new_body_keeps_its_history() {
 }
 
 #[test]
+fn a_rollback_in_a_later_scope_counts_from_the_members_before_it() {
+    let mut design = ordered_with(
+        json!([{"kind": "feature", "value": "base"}]),
+        vec![
+            json!({"kind": "ordered", "value": {"id": "second", "kind": "timeline",
+            "members": [{"kind": "feature", "value": "sketch-a"},
+                {"kind": "feature", "value": "extrude"},
+                {"kind": "feature", "value": "sketch-b"}],
+            "rollback": {"kind": "before", "value": {"kind": "feature", "value": "extrude"}}}}),
+        ],
+    );
+    design["scopes"] = json!([{"definition": "one", "roots": ["root"]},
+        {"definition": "two", "roots": ["second"]}]);
+    let order = super::timeline::order(&design).unwrap();
+    let after = BTreeSet::from(["extrude".to_owned(), "sketch-b".to_owned()]);
+    assert_eq!(order.rolled_back, after);
+    assert!(order.scopes[0].rolled_back.is_empty());
+    assert_eq!(order.scopes[1].rolled_back, after);
+}
+
+#[test]
 fn independent_shape_binder_planes_do_not_join_solid_timelines() {
     let mut wire = independent_modeling_roots();
     let plane = feature_id(3);

@@ -124,8 +124,8 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
             [] if several => {}
             [root] => {
                 let root_id = root.as_str().ok_or("the scope's root is not an id")?;
-                if let Some(start) = timeline(&containers, root_id, 0, &mut flat)? {
-                    rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                if let Some(bar) = timeline(&containers, root_id, 0, &mut flat)? {
+                    rolled_back.extend(flat.members.iter().skip(bar).cloned());
                 }
             }
             // One timeline beside root groups of sketch owners (Creo states its sections no
@@ -185,8 +185,8 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     })?,
                     [only, ..] => *only,
                 };
-                if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
-                    rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                if let Some(bar) = timeline(&containers, only, 0, &mut flat)? {
+                    rolled_back.extend(flat.members.iter().skip(bar).cloned());
                 }
                 let mut root_members = vec![flat.members.get(first..).unwrap_or_default().to_vec()];
                 for id in timelines.into_iter().filter(|id| *id != only) {
@@ -448,8 +448,8 @@ fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Resu
     Ok(())
 }
 
-/// Flattens a timeline. The result is the position the root's rollback names, when it names
-/// one.
+/// Flattens a timeline. The result is the position in `flat.members` that the root's rollback
+/// names, when it names one.
 fn timeline(
     containers: &BTreeMap<&str, &Value>,
     id: &str,
