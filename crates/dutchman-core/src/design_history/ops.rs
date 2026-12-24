@@ -305,6 +305,9 @@ fn project_operation(
             "move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "split"
             | "combine" | "delete_bodies",
         ) => super::body::project(operation, feature, plan, sketches, binder),
+        Some("reverse_bodies") => {
+            Err("reversing the faces of surface bodies is not supported yet".into())
+        }
         Some("unresolved") if text(payload(operation), "family") == Some("thread") => Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".into()),
         Some("unresolved") => Err(super::json::kind_reason(
             "the source states only its family",

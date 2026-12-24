@@ -302,13 +302,25 @@ pub(super) const FILLET_EDGE_AMBIGUOUS: &str = "its edges include one the decode
 /// `history.face-slot-identity-assumed` is left out: it is about extent and start picks,
 /// which are matched by their geometry and are not read here.
 /// `feature.replace-face-identity-assumed` is about a trailing word, not about which faces.
-const ASSUMED_FACE_PICKS: [&str; 5] = [
+/// `feature.extrude-target-candidate-assumed` is about the end of an extrude only.
+const ASSUMED_FACE_PICKS: [&str; 8] = [
     "/feature.face-recipe-prior-feature-assumed",
     "/feature.face-recipe-design-reference-stale-assumed",
     "/feature.surface-delete-face-first-operand-assumed",
     "/feature.extrude-face-recipe-every-name-assumed",
     "/feature.extrude-profile-face-order-assumed",
+    "/feature.face-recipe-feature-side-assumed",
+    "/feature.extrude-profile-face-side-assumed",
+    OWN_NAME_ASSUMED,
 ];
+
+/// The decoder took a face because the pick's recipe names it (cadmpeg #4604). The faces of a
+/// Delete Face and the limits of an extrude share this code.
+const OWN_NAME_ASSUMED: &str = "/feature.face-recipe-own-name-assumed";
+
+/// How the text of [`OWN_NAME_ASSUMED`] starts for the end of a one-sided extrude, which is an
+/// extent pick. Any other text counts as a face pick.
+const EXTRUDE_END: &str = "Extrude termination ";
 
 /// Why a step bound by the source's name for a pick is refused when the decoder assumed such a
 /// pick. No check is sure to compare the step with the source, so it cannot be kept on trust;
@@ -326,6 +338,16 @@ pub(super) fn assumed_pick(
         .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
         .pointer("/definition/operation")?;
     let step = operation.get("kind").and_then(Value::as_str);
+    // The file says at which place of a curved target the side ends, and the decoder does not
+    // read it (cadmpeg #4608).
+    if step == Some("extrude")
+        && named_loss(feature, losses, "/feature.extrude-target-word-assumed")
+    {
+        return Some(
+            "the decoder assumed at which place of its target it ends, which is not supported yet"
+                .to_owned(),
+        );
+    }
     // A body loss names its feature.
     let body = step == Some("pattern")
         && named_operands(operation, "body")
@@ -341,6 +363,7 @@ pub(super) fn assumed_pick(
             loss.code
                 .as_deref()
                 .is_some_and(|code| code.ends_with(suffix))
+                && !(suffix == OWN_NAME_ASSUMED && loss.detail.starts_with(EXTRUDE_END))
         })
     };
     // The replaced and replacement faces can be exchanged. A split's face operand can be
@@ -2059,6 +2082,27 @@ mod tests {
         assert!(assumed_pick(&row(2), &design, Report::default().losses()).is_none());
         assert!(assumed_pick(&row(2), &design, face.losses())
             .is_some_and(|reason| reason.contains("assumed which face or body")));
+        for code in [
+            "f3d/feature.face-recipe-feature-side-assumed",
+            "f3d/feature.extrude-profile-face-side-assumed",
+            "f3d/feature.face-recipe-own-name-assumed",
+        ] {
+            let face = losses(code, "Face operand synthetic:operand#9 selects face 4.");
+            assert!(assumed_pick(&row(2), &design, face.losses()).is_some());
+            assert!(assumed_pick(&row(3), &design, face.losses()).is_none());
+        }
+        let end = losses(
+            "f3d/feature.face-recipe-own-name-assumed",
+            "Extrude termination synthetic:operand#9 selects preceding face 4 by the names.",
+        );
+        assert!(assumed_pick(&row(2), &design, end.losses()).is_none());
+        let place = losses(
+            "f3d/feature.extrude-target-word-assumed",
+            "Extrude synthetic:feature#3 assumes that target word 1 ends the side.",
+        );
+        assert!(assumed_pick(&row(3), &design, place.losses())
+            .is_some_and(|reason| reason.contains("at which place")));
+        assert!(assumed_pick(&row(4), &design, place.losses()).is_none());
         // The targets of a Boolean bound by identity before, so a face loss leaves them.
         assert!(assumed_pick(&row(4), &design, face.losses()).is_none());
         let frame = losses(
