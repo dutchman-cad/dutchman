@@ -270,9 +270,7 @@ fn map_bodies(
             name(both).unwrap_or("?")
         ));
     }
-    let named = ctx.named_bodies.len();
-    let builds = ctx.builds;
-    let held = ctx.imported.clone();
+    let before = BeforeImport::of(ctx);
     let imported = match (nests.as_slice(), stated.as_slice()) {
         ([nest], [body]) => import_history_body(feature, body, nest, !proven, ctx),
         _ => import_history_bodies(feature, &nests, ctx),
@@ -285,18 +283,49 @@ fn map_bodies(
         return Ok(imported);
     }
     // Two Imports: later steps rebuild on the bodies of the first and leave those of the second.
-    let rest = place(feature, &ending, ctx).inspect_err(|_| {
-        ctx.named_bodies.truncate(named);
-        ctx.builds = builds;
-        ctx.imported = held;
-    });
-    let mut rest = rest?;
+    let mut rest = match place(feature, &ending, ctx) {
+        Ok(rest) => rest,
+        Err(why) => {
+            before.put_back(ctx);
+            return Err(why);
+        }
+    };
     if let Some(fields) = rest.as_object_mut() {
         let title = name(feature).unwrap_or("Base Feature");
         fields.insert("name".to_owned(), json!(format!("{title} (other bodies)")));
     }
     ctx.extra.push(imported);
     Ok(rest)
+}
+
+/// What the history knew of its bodies before an Import. A feature that is refused after one of
+/// its Imports leaves none of them behind.
+struct BeforeImport {
+    named: usize,
+    aliases: std::collections::BTreeSet<String>,
+    regions: std::collections::BTreeMap<String, String>,
+    imported: std::collections::BTreeMap<String, std::rc::Rc<cadmpeg_ir::document::Topology>>,
+    builds: bool,
+}
+
+impl BeforeImport {
+    fn of(ctx: &Context) -> Self {
+        Self {
+            named: ctx.named_bodies.len(),
+            aliases: ctx.body_aliases.clone(),
+            regions: ctx.imported_regions.clone(),
+            imported: ctx.imported.clone(),
+            builds: ctx.builds,
+        }
+    }
+
+    fn put_back(self, ctx: &mut Context) {
+        ctx.named_bodies.truncate(self.named);
+        ctx.body_aliases = self.aliases;
+        ctx.imported_regions = self.regions;
+        ctx.imported = self.imported;
+        ctx.builds = self.builds;
+    }
 }
 
 /// Maps a base feature as [`map_step`] does, taking every body it lists for its own.
@@ -2851,6 +2880,38 @@ mod tests {
     /// states show that it moved the faces of the base body when `moved`. The reader only inferred
     /// the state between the two when `inferred`. Whether the Import holds the finished body.
     fn base_before_a_silent(kind: &str, moved: bool, inferred: bool) -> Result<bool, String> {
+        let source = base_and_edit(moved, inferred, None);
+        let body = source.ir.geometry.bodies[0].id.as_str().to_owned();
+        let (model, base) = base_then(kind, &[&body]);
+        let definition = super::super::operation(&base).clone();
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        let counted = !later_changes(&base, &[body.as_str()], &ctx).is_empty();
+        assert_eq!(counted, kind == "move_body");
+        let mapped = map(&base, &definition, &mut ctx)?;
+        assert_eq!(mapped["type"], "import");
+        // Only an Import of the finished body names it as one.
+        let finished: Vec<&str> = finished_bodies(&mapped).collect();
+        assert!(finished.is_empty() || finished == [body.as_str()]);
+        Ok(!finished.is_empty())
+    }
+
+    /// A design whose base feature is followed by a step of `kind` that names no body, and that
+    /// base feature, which lists `bodies`.
+    fn base_then(kind: &str, bodies: &[&str]) -> (Value, Value) {
+        let base = json!({"id": "test:design:feature#1", "name": "Base Feature 1",
+                "ordinal": 1, "outputs": bodies,
+                "definition": {"kind": "operation", "value": {"kind": "base_feature",
+                    "value": {"bodies": {"kind": "resolved", "value": {"bodies": bodies}}}}}});
+        let model = json!({"features": [base, {"id": "test:design:feature#2", "name": "Edit",
+                "ordinal": 2, "outputs": [], "definition": {"kind": "operation", "value": {
+                    "kind": kind, "value": {"bodies": {"kind": "native"}}}}}]});
+        (model, base)
+    }
+
+    /// The cube with the states after a base feature and after the edit that follows it. The first
+    /// holds the cube elsewhere when `moved`, and under the id `stored` if one is given.
+    fn base_and_edit(moved: bool, inferred: bool, stored: Option<&str>) -> Model {
         use crate::testing::{cube, design_feature, designed, native_operation};
         let mut source = designed(
             cube(),
@@ -2869,6 +2930,13 @@ mod tests {
             shift(&mut first, -30.0);
             assert_ne!(first["surfaces"], last["surfaces"]);
         }
+        if let Some(stored) = stored {
+            let body = last["bodies"][0]["id"].as_str().unwrap();
+            let renamed = first
+                .to_string()
+                .replace(&format!("\"{body}\""), &format!("\"{stored}\""));
+            first = serde_json::from_str(&renamed).unwrap();
+        }
         wire["design"]["evaluations"] = json!([(1, first), (2, last)].map(|(n, records)| json!({
                 "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
                 "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
@@ -2885,25 +2953,63 @@ mod tests {
                 );
             source.ir.read_doubts(report.losses());
         }
+        source
+    }
+
+    /// A second Import that fails takes back all that the first one told the history.
+    #[test]
+    fn a_base_whose_second_import_fails_leaves_nothing_of_the_first() {
+        let known = |ctx: &Context| {
+            (
+                ctx.named_bodies.clone(),
+                ctx.body_aliases.clone(),
+                ctx.imported_regions.clone(),
+                ctx.imported.keys().cloned().collect::<Vec<_>>(),
+                ctx.builds,
+            )
+        };
+        // Only a body the finished design names gets a name from an Import.
+        let held = |mut model: Value, body: &str| {
+            model["bodies"] = json!([{"id": body, "name": "Cube", "kind": "solid"}]);
+            model["regions"] = json!([{"id": "region", "body": body, "shells": ["shell"]}]);
+            model
+        };
+        let source = base_and_edit(true, false, None);
         let body = source.ir.geometry.bodies[0].id.as_str().to_owned();
-        let definition = json!({"bodies": {"kind": "resolved", "value": {"bodies": [body]}}});
-        let base = json!({"id": "test:design:feature#1", "name": "Base Feature 1",
-                "ordinal": 1, "outputs": [body],
-                "definition": {"kind": "operation", "value": {
-                    "kind": "base_feature", "value": definition}}});
-        let model = json!({"features": [base, {"id": "test:design:feature#2", "name": "Edit",
-                "ordinal": 2, "outputs": [], "definition": {"kind": "operation", "value": {
-                    "kind": kind, "value": {"bodies": {"kind": "native"}}}}}]});
+        // The finished design does not hold the second body.
+        let bodies = [body.as_str(), "test:body#absent"];
+        let (model, base) = base_then("replace_face", &bodies);
+        let model = held(model, &body);
         let mut ctx = Context::testing(&model);
         ctx.set_source(&source);
-        let counted = !later_changes(&base, &[body.as_str()], &ctx).is_empty();
-        assert_eq!(counted, kind == "move_body");
-        let mapped = map(&base, &definition, &mut ctx)?;
-        assert_eq!(mapped["type"], "import");
-        // Only an Import of the finished body names it as one.
-        let finished: Vec<&str> = finished_bodies(&mapped).collect();
-        assert!(finished.is_empty() || finished == [body.as_str()]);
-        Ok(!finished.is_empty())
+        ctx.named_bodies
+            .push(("earlier".to_owned(), "Block".to_owned()));
+        let before = known(&ctx);
+        let why = map_bodies(&base, &bodies, false, &mut ctx).unwrap_err();
+        assert!(why.contains(ONLY_IN_HISTORY), "{why}");
+        assert_eq!(known(&ctx), before);
+        assert!(ctx.extra.is_empty());
+
+        // An Import of a body the state holds under an id of its own adds that id as an alias.
+        let source = base_and_edit(true, false, Some("test:stored:body#0"));
+        let (model, base) = base_then("replace_face", &[&body]);
+        let model = held(model, &body);
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        let before = BeforeImport::of(&ctx);
+        let nothing = known(&ctx);
+        map_bodies(&base, &[&body], true, &mut ctx).unwrap();
+        assert!(ctx.body_aliases.contains("test:stored:body#0"));
+        assert_eq!(ctx.imported_regions["Cube"], "region");
+        assert_eq!(ctx.named_bodies.len(), 2);
+        assert!(ctx.imported.contains_key("Cube") && ctx.builds);
+        before.put_back(&mut ctx);
+        assert_eq!(known(&ctx), nothing);
+        // So a body a later step makes under that id is not taken for a second id of another.
+        for id in ["test:stored:body#0", "test:other:body#0"] {
+            ctx.named_bodies.push((id.to_owned(), "Block".to_owned()));
+        }
+        assert!(ctx.body_name_shared("test:stored:body#0", "Block"));
     }
 
     #[test]
