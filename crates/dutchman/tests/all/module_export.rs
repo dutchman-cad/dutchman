@@ -1,5 +1,8 @@
 //! `dutchman module export`: the folder a module gets, on public test files.
 
+#![allow(clippy::disallowed_methods)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
