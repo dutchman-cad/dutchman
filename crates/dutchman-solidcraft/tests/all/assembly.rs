@@ -4123,6 +4123,11 @@ fn a_part_that_ends_early_keeps_its_later_steps_suppressed_in_an_assembly() {
             .into_iter()
             .filter(|(_, off)| *off)
             .collect();
+        // Each part's stored shape follows its history suppressed, as in every history design.
+        let (stored, off): (Vec<_>, Vec<_>) = off
+            .into_iter()
+            .partition(|(name, _)| name == "Original geometry (imported)");
+        assert_eq!(stored.len(), 2, "{stored:?}");
         assert_eq!(off.len(), 2, "{off:?}");
         assert!(
             off.iter().all(|(name, _)| name.starts_with("Boss ")),
