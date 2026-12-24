@@ -1241,7 +1241,12 @@ pub(super) fn map(
                             json!({"kind": "two_distances", "first": length(feature, "width1", model, unresolved)?, "second": length(feature, "width2", model, unresolved)?})
                         }
                         Some("DISTANCE_ANGLE") => {
-                            json!({"kind": "distance_angle", "distance": length(feature, "width", model, unresolved)?, "angle": quantity(parameter(feature, "angle")?, true, model, unresolved)?})
+                            let angle =
+                                quantity(parameter(feature, "angle")?, true, model, unresolved)?;
+                            if (angle - std::f64::consts::FRAC_PI_4).abs() > 1e-12 {
+                                return Err("a chamfer with a distance and an angle other than 45 degrees is not supported yet".into());
+                            }
+                            json!({"kind": "distance_angle", "distance": length(feature, "width", model, unresolved)?, "angle": angle})
                         }
                         _ => return Err("this chamfer type is not supported yet".into()),
                     },

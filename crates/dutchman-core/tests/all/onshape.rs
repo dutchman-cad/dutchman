@@ -1290,7 +1290,7 @@ fn chamfer_forms_keep_both_dimensions_and_direction() {
         ),
         (
             "DISTANCE_ANGLE",
-            json!({"kind":"distance_angle","distance":0.4,"angle":std::f64::consts::FRAC_PI_6}),
+            json!({"kind":"distance_angle","distance":0.4,"angle":std::f64::consts::FRAC_PI_4}),
         ),
     ] {
         let bytes = changed(&fixture("plate-fillet"), |path, value| {
@@ -1304,7 +1304,7 @@ fn chamfer_forms_keep_both_dimensions_and_direction() {
                 json!({"parameterId":"width","expression":"0.4 mm"}),
                 json!({"parameterId":"width1","expression":"0.4 mm"}),
                 json!({"parameterId":"width2","expression":"0.8 mm"}),
-                json!({"parameterId":"angle","expression":"30 deg"}),
+                json!({"parameterId":"angle","expression":"45 deg"}),
                 json!({"parameterId":"oppositeDirection","value":true}),
             ]);
         });
@@ -1341,6 +1341,32 @@ fn chamfer_forms_keep_both_dimensions_and_direction() {
         // The writer takes this mark only where the faces meet square.
         assert_eq!(chamfer["groups"][0]["measure"], "offset_faces");
     }
+}
+
+#[test]
+fn a_chamfer_angle_other_than_45_degrees_is_refused() {
+    let bytes = changed(&fixture("plate-fillet"), |path, value| {
+        if !path.ends_with("features.json") {
+            return;
+        }
+        let feature = &mut value["features"][2];
+        feature["featureType"] = json!("chamfer");
+        feature["parameters"].as_array_mut().unwrap().extend([
+            json!({"parameterId":"chamferType","value":"DISTANCE_ANGLE"}),
+            json!({"parameterId":"width","expression":"0.4 mm"}),
+            json!({"parameterId":"angle","expression":"30 deg"}),
+        ]);
+    });
+    let (model, report) = read(&bytes).unwrap();
+    assert!(!format!("{:?}", kinds(&model)).contains("chamfer"));
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("other than 45 degrees")),
+        "{:?}",
+        report.losses()
+    );
 }
 
 #[test]
