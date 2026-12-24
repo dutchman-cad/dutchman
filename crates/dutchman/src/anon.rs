@@ -2505,9 +2505,9 @@ mod tests {
         while let Some(open) = rest.find('{') {
             out.push_str(&rest[..open]);
             let inner = &rest[open + 1..];
-            if inner.starts_with('{') {
+            if let Some(after) = inner.strip_prefix('{') {
                 out.push('{');
-                rest = &inner[1..];
+                rest = after;
                 continue;
             }
             out.push_str(value);
