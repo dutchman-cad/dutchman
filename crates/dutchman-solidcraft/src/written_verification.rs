@@ -131,7 +131,7 @@ impl SolidCraftWriter {
         let mut step = "saved design".to_owned();
         let mut failed: Vec<FailedStep> = Vec::new();
         let mut from_build = false;
-        let mut empty = false;
+        let mut empty = Vec::new();
         // Why it isn't known whether the design opens the same on another computer.
         let mut unconfirmed: Option<String> = None;
         let result = (|| -> Result<(), String> {
@@ -181,7 +181,9 @@ impl SolidCraftWriter {
                     .map_err(|why| limit_reason(why, started.elapsed()))?,
             };
             failed = failed_steps(&result);
-            empty = has_bodies(model) && shows_no_body(&result);
+            if shows_no_body(&result) {
+                empty = shown_parts(model);
+            }
             accepted(&result)?;
             if rolls {
                 for chunk in features.chunks_mut(BATCH) {
@@ -307,8 +309,10 @@ impl SolidCraftWriter {
         if !failed.is_empty() {
             report.record_failed_steps(failed);
         }
-        if empty {
-            crate::missing::left_out(model, report);
+        if !empty.is_empty() {
+            for part in empty {
+                crate::missing::left_out(part, report);
+            }
             report.record_opens_empty(true);
         }
         let checked = features
@@ -368,10 +372,33 @@ fn limit_reason(why: String, elapsed: Duration) -> String {
     }
 }
 
-/// Whether the part has bodies with faces that the written design should show.
-fn has_bodies(model: &dutchman_core::Model) -> bool {
-    let geometry = &model.ir.geometry;
-    !geometry.bodies.is_empty() && !geometry.faces.is_empty()
+/// The parts whose bodies the written design should show: each part that an assembly shows, at any
+/// depth, or else the model itself. A design of sketches alone can store a sheet that is no body
+/// of it and that no file could hold.
+fn shown_parts(model: &dutchman_core::Model) -> Vec<&dutchman_core::Model> {
+    // A part placed by several sub-assemblies is stored once, and looked at once.
+    let mut seen = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    let mut open = vec![model];
+    while let Some(model) = open.pop() {
+        if !seen.insert(std::ptr::from_ref(model)) {
+            continue;
+        }
+        if let Some(assembly) = &model.assembly {
+            let shown = assembly.placements.iter().filter(|placed| !placed.hidden);
+            open.extend(shown.filter_map(|placed| assembly.parts.get(placed.part)));
+        }
+        let geometry = &model.ir.geometry;
+        let own = !geometry.bodies.is_empty() && !geometry.faces.is_empty();
+        if own && !crate::sketches_only(model) {
+            found.push(model);
+        }
+    }
+    // An assembly's own model can hold the bodies of its parts once more.
+    if found.iter().any(|part| part.assembly.is_none()) {
+        found.retain(|part| part.assembly.is_none());
+    }
+    found
 }
 
 /// Whether an evaluation says that the design has no body. One that lists none is no answer.
