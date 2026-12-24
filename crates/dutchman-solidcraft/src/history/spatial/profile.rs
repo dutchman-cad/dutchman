@@ -202,7 +202,9 @@ fn map_limited(
 }
 
 /// A profile stated only as the curves picked in a 3D sketch. They must form closed outlines in
-/// one plane, which is the copy's. Outlines inside each other are holes as in a planar sketch.
+/// one plane. An extrude also states its travel, and the copy's plane is the one square to it, so
+/// the side the extrude runs to never rests on the direction the curves were drawn in. Outlines
+/// inside each other are holes as in a planar sketch.
 fn drawn(
     sketch: &str,
     value: &Value,
@@ -243,7 +245,7 @@ fn drawn(
         .collect::<Result<Vec<_>, String>>()?;
     let loops = closed_loops(&ends).map_err(|fault| {
         match fault {
-            Fault::Open => "its 3D sketch profile is not closed: a curve end meets no other picked curve; revolving open curves of a 3D sketch is not supported yet",
+            Fault::Open => "its 3D sketch profile is not closed: a curve end meets no other picked curve; extruding or revolving open curves of a 3D sketch is not supported yet",
             Fault::Branched => "its 3D sketch profile branches: more than two picked curve ends meet at one point, which is not supported yet",
         }
         .to_owned()
@@ -262,8 +264,44 @@ fn drawn(
     }) {
         return Err(FLAT.to_owned());
     }
-    // Whether every curve lies in the plane is checked where the curves are copied.
-    let (origin, normal, x) = plane_of(&geometries, &ends, FLAT)?;
+    let (origin, own, x) = plane_of(&geometries, &ends, FLAT)?;
+    let lies_in = |normal: V3, x: V3| -> Result<(), String> {
+        let y = unit(cross(normal, x)).ok_or("its 3D profile axes are parallel")?;
+        let frame = Frame {
+            origin,
+            normal,
+            x,
+            y,
+        };
+        geometries
+            .iter()
+            .try_for_each(|geometry| frame.geometry(geometry).map(|_| ()))
+    };
+    let (normal, x) = match value.get("travel") {
+        None => {
+            lies_in(own, x)?;
+            (own, x)
+        }
+        Some(travel) => {
+            let travel = v3(Some(travel))
+                .and_then(unit)
+                .ok_or("its extrusion direction is malformed")?;
+            let off = dot(x, travel);
+            let square = unit(sub(x, travel.map(|part| part * off)))
+                .filter(|square| lies_in(travel, *square).is_ok());
+            match square {
+                Some(square) => (travel, square),
+                None => {
+                    // Curves that do not lie in any one plane are named as such.
+                    lies_in(own, x)?;
+                    let angle = dot(own, travel).abs().min(1.0).acos().to_degrees();
+                    return Err(format!(
+                        "its extrusion direction is {angle:.9} degrees from the normal of its 3D sketch profile; oblique extrusion is not supported yet"
+                    ));
+                }
+            }
+        }
+    };
     let rows: Vec<Value> = loops
         .iter()
         .map(|ring| {
@@ -278,10 +316,15 @@ fn drawn(
                 "boundary": boundary})
         })
         .collect();
+    let title = if value.get("travel").is_some() {
+        "3D sketch extrude profile"
+    } else {
+        "3D sketch revolve profile"
+    };
     copy(
         sketch,
         &rows.iter().collect::<Vec<_>>(),
-        "3D sketch revolve profile",
+        title,
         true,
         ctx,
         constraint_limit,
@@ -1096,8 +1139,11 @@ mod tests {
         ]
     }
 
-    /// The profile of every curve of `geometry`.
-    fn drawn_profile(geometry: Vec<Value>) -> (Result<(String, Value), String>, Option<Value>) {
+    /// The profile of every curve of `geometry`, moved along `travel` or revolved.
+    fn drawn_profile(
+        geometry: Vec<Value>,
+        travel: Option<V3>,
+    ) -> (Result<(String, Value), String>, Option<Value>) {
         let count = geometry.len();
         let source = json!({
             "spatial_sketches":[{"id":"s","profiles":[]}],
@@ -1114,8 +1160,11 @@ mod tests {
                 wires: Default::default(),
             },
         );
-        let value = json!({"sketch":"s",
+        let mut value = json!({"sketch":"s",
             "curves":(0..count).map(|i| format!("e{i}")).collect::<Vec<_>>()});
+        if let Some(travel) = travel {
+            value["travel"] = xyz(travel);
+        }
         let result = map(
             &json!({"kind":"spatial_sketch_profiles","value":value}),
             &mut ctx,
@@ -1131,40 +1180,53 @@ mod tests {
     }
 
     #[test]
-    fn a_drawn_profile_is_copied_to_its_own_plane() {
-        let (result, feature) = drawn_profile(outline());
-        let (_, selection) = result.unwrap();
-        assert_eq!(selection["type"], "curves");
-        assert_eq!(selection["loops"].as_array().unwrap().len(), 1);
-        assert_eq!(selection["loops"][0].as_array().unwrap().len(), 4);
-        let feature = feature.unwrap();
-        assert_eq!(feature["name"], "3D sketch revolve profile");
-        let kinds: Vec<_> = feature["sketch"]["curves"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|curve| curve["type"].as_str().unwrap())
-            .collect();
-        assert_eq!(kinds, ["line", "arc", "spline", "line"]);
-        assert!((dot(sketch_normal(&feature), N).abs() - 1.0).abs() < 1e-9);
+    fn a_drawn_profile_is_copied_to_the_plane_square_to_its_travel() {
+        for sign in [1.0, -1.0] {
+            let travel = N.map(|part| part * sign);
+            let (result, feature) = drawn_profile(outline(), Some(travel));
+            let (_, selection) = result.unwrap();
+            assert_eq!(selection["type"], "curves");
+            assert_eq!(selection["loops"].as_array().unwrap().len(), 1);
+            assert_eq!(selection["loops"][0].as_array().unwrap().len(), 4);
+            let feature = feature.unwrap();
+            assert_eq!(feature["name"], "3D sketch extrude profile");
+            let kinds: Vec<_> = feature["sketch"]["curves"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|curve| curve["type"].as_str().unwrap())
+                .collect();
+            assert_eq!(kinds, ["line", "arc", "spline", "line"]);
+            // The side the extrude runs to follows the stated vector alone.
+            let normal = sketch_normal(&feature);
+            assert!(length(sub(normal, travel)) < 1e-9, "{normal:?}");
+        }
     }
 
     #[test]
     fn a_drawn_outline_inside_another_is_its_hole() {
         let mut curves = outline();
         curves.push(tilted_circle([5.0, 0.0], 2.0));
-        let (_, selection) = drawn_profile(curves).0.unwrap();
-        assert_eq!(selection["type"], "whole_boundaries", "{selection}");
-        let profiles = selection["profiles"].as_array().unwrap();
-        assert_eq!(profiles.len(), 1);
-        assert_eq!(profiles[0]["outer"].as_array().unwrap().len(), 4);
-        assert_eq!(profiles[0]["holes"].as_array().unwrap().len(), 1);
+        for travel in [Some(N), None] {
+            let (result, feature) = drawn_profile(curves.clone(), travel);
+            let (_, selection) = result.unwrap();
+            assert_eq!(selection["type"], "whole_boundaries", "{selection}");
+            let profiles = selection["profiles"].as_array().unwrap();
+            assert_eq!(profiles.len(), 1);
+            assert_eq!(profiles[0]["outer"].as_array().unwrap().len(), 4);
+            assert_eq!(profiles[0]["holes"].as_array().unwrap().len(), 1);
+            let title = match travel {
+                Some(_) => "3D sketch extrude profile",
+                None => "3D sketch revolve profile",
+            };
+            assert_eq!(feature.unwrap()["name"], title);
+        }
         // Beside each other, each is a region of its own.
         let apart = vec![
             tilted_circle([0.0, 0.0], 2.0),
             tilted_circle([9.0, 0.0], 2.0),
         ];
-        let (_, selection) = drawn_profile(apart).0.unwrap();
+        let (_, selection) = drawn_profile(apart, Some(N)).0.unwrap();
         assert_eq!(selection["profiles"].as_array().unwrap().len(), 2);
     }
 
@@ -1197,17 +1259,20 @@ mod tests {
             tilted_line([0.0, 0.0], [4.0, 4.0]),
             tilted_line([4.0, 4.0], [0.0, 0.0]),
         ];
-        for (curves, reason) in [
-            (open, "not closed"),
-            (branched, "branches"),
-            (lifted, "not planar"),
-            (unread, "ellipses are not supported yet"),
-            (point, "point geometry is not supported yet"),
-            (crossing, "touch, cross"),
-            (bow, "crosses itself"),
-            (back, "encloses no area"),
+        for (curves, travel, reason) in [
+            (open, N, "not closed"),
+            (branched, N, "branches"),
+            (lifted, N, "not planar"),
+            (unread, N, "ellipses are not supported yet"),
+            (point, N, "point geometry is not supported yet"),
+            (crossing, N, "touch, cross"),
+            (bow, N, "crosses itself"),
+            (back, N, "encloses no area"),
+            (outline(), [0.0, 0.0, 1.0], "oblique extrusion"),
+            // Within the plane.
+            (outline(), V, "oblique extrusion"),
         ] {
-            let (result, feature) = drawn_profile(curves);
+            let (result, feature) = drawn_profile(curves, Some(travel));
             let refusal = result.unwrap_err();
             assert!(refusal.contains(reason), "{reason}: {refusal}");
             assert!(feature.is_none());

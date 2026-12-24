@@ -655,5 +655,26 @@ fn curve(curve: &Value) -> Result<Value, String> {
     }
 }
 
+/// A point of the plane that a flat 3D sketch curve lies in: an end of a line, the center of a
+/// circle or an arc, or a pole of a spline. `None` for a point and for a curve that is not read.
+pub(super) fn plane_point(entity: &Value) -> Option<[f64; 3]> {
+    let definition = entity.get("definition")?;
+    let solved = match kind(definition)? {
+        "free" => payload(definition),
+        "defined" => payload(definition).get("solved")?,
+        _ => return None,
+    };
+    let row = curve(solved).ok()?;
+    let point = match kind(&row)? {
+        "line" => row.get("start"),
+        "circle" | "arc" => row.get("center"),
+        "nurbs" => row
+            .pointer("/curve/poles/points/0")
+            .map(|pole| pole.get("point").unwrap_or(pole)),
+        _ => None,
+    };
+    point.and_then(vector)
+}
+
 #[cfg(test)]
 mod tests;

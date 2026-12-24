@@ -1,9 +1,9 @@
 //! Profiles picked as curves of a 3D sketch.
 //!
-//! An extrude that states its profile plane keeps that frame with an ordered chain. A revolve
-//! states only the curves: the writer finds their closed outlines and proves the plane from the
-//! solved curves.
-use super::json::{kind, payload, rows, text};
+//! An extrude that states its profile plane keeps that frame with an ordered chain. An extrude
+//! along a stated vector, and a revolve, state only the curves: the writer finds their closed
+//! outlines and proves the plane from the solved curves.
+use super::json::{kind, payload, rows, text, vector, xyz};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,7 +25,21 @@ enum Picked {
     /// A row of the sketch's profiles, which holds the stated plane and the chain.
     Framed(usize),
     /// The picked curves as they are stated.
-    Curves(Vec<String>),
+    Curves {
+        curves: Vec<String>,
+        /// The unit direction of an extrude. A revolve states none here.
+        travel: Option<[f64; 3]>,
+        /// A point of the plane the curves lie in, when the first one is read.
+        point: Option<[f64; 3]>,
+    },
+}
+
+/// The plane of an extrude along a stated vector, as its ends are measured from it.
+#[derive(Clone, Copy)]
+pub(super) struct Travel<'a> {
+    pub(super) sketch: &'a str,
+    pub(super) origin: Option<[f64; 3]>,
+    pub(super) direction: [f64; 3],
 }
 
 #[derive(Default)]
@@ -67,9 +81,15 @@ impl Profiles {
             let Some(id) = text(feature, "id") else {
                 continue;
             };
-            if revolve {
-                let selected =
-                    picked_curves(selection, &entities, &sketches).and_then(|(selected, count)| {
+            let along = operation
+                .get("direction")
+                .filter(|direction| !revolve && kind(direction) == Some("along"));
+            if revolve || along.is_some() {
+                let selected = along
+                    .map(travel)
+                    .transpose()
+                    .and_then(|travel| picked_curves(selection, travel, &entities, &sketches))
+                    .and_then(|(selected, count)| {
                         result.charge(count)?;
                         Ok(selected)
                     });
@@ -180,19 +200,43 @@ impl Profiles {
                     Picked::Framed(_) if !earlier => {
                         return Err("its spatial sketch is not available before the extrude".into())
                     }
-                    Picked::Curves(_) if !earlier => return Err(
+                    Picked::Curves { .. } if !earlier => return Err(
                         "its profile's 3D sketch is not an earlier step of the same component, \
                          which is not supported yet"
                             .into(),
                     ),
                     Picked::Framed(index) => json!({"sketch":sketch,"profiles":[index]}),
-                    Picked::Curves(curves) => json!({"sketch":sketch,"curves":curves}),
+                    Picked::Curves { curves, travel, .. } => {
+                        let mut value = json!({"sketch":sketch,"curves":curves});
+                        if let (Some(travel), Some(fields)) = (travel, value.as_object_mut()) {
+                            fields.insert("travel".into(), xyz(*travel));
+                        }
+                        value
+                    }
                 };
             Ok((
                 json!({"kind":"spatial_sketch_profiles","value":value}),
                 vec![owner.clone()],
             ))
         })
+    }
+
+    /// Where the extrude `feature` starts and which way it runs, when it moves curves of a 3D
+    /// sketch along a stated vector.
+    pub(super) fn travel(&self, feature: &str) -> Option<Travel<'_>> {
+        let selected = self.features.get(feature)?.as_ref().ok()?;
+        match &selected.picked {
+            Picked::Curves {
+                travel: Some(direction),
+                point,
+                ..
+            } => Some(Travel {
+                sketch: &selected.sketch,
+                origin: *point,
+                direction: *direction,
+            }),
+            _ => None,
+        }
     }
 }
 
@@ -202,9 +246,19 @@ fn charged(uses: usize, count: usize) -> Result<usize, String> {
         .ok_or_else(|| "its spatial profile inventory exceeds the projection limit".to_owned())
 }
 
+/// The unit vector an extrude states as its direction.
+fn travel(direction: &Value) -> Result<[f64; 3], String> {
+    direction
+        .pointer("/direction/resolved")
+        .and_then(vector)
+        .ok_or_else(|| "its extrusion vector is not resolved".to_owned())
+        .and_then(super::ops::extrusion_unit)
+}
+
 /// The curves of one 3D sketch that `selection` picks, and how many there are.
 fn picked_curves(
     selection: &Value,
+    travel: Option<[f64; 3]>,
     entities: &BTreeMap<&str, &Value>,
     sketches: &BTreeMap<&str, &Value>,
 ) -> Result<(Selection, usize), String> {
@@ -225,6 +279,7 @@ fn picked_curves(
         ));
     }
     let mut sketch = None;
+    let mut point = None;
     let mut used = BTreeSet::new();
     let mut curves = Vec::with_capacity(picks.len());
     for pick in picks {
@@ -259,7 +314,10 @@ fn picked_curves(
                 "its profile picks one 3D sketch curve twice, which is not supported yet".into(),
             );
         }
-        sketch = Some(of);
+        if sketch.is_none() {
+            sketch = Some(of);
+            point = super::spatial::plane_point(entity);
+        }
         curves.push(id.to_owned());
     }
     let sketch = sketch.ok_or("its 3D sketch profile picks no curve")?;
@@ -272,7 +330,11 @@ fn picked_curves(
         Selection {
             sketch: sketch.to_owned(),
             owner: owner.to_owned(),
-            picked: Picked::Curves(curves),
+            picked: Picked::Curves {
+                curves,
+                travel,
+                point,
+            },
         },
         count,
     ))
@@ -359,10 +421,19 @@ mod tests {
         }
     }
 
-    /// [`design`] with its block turned instead of extruded.
-    fn turned() -> Value {
+    /// [`design`] with its block stated as cadmpeg states a Fusion extrude of 3D sketch curves.
+    fn along(vector: [f64; 3]) -> Value {
         let mut design = design();
-        design["features"][1]["definition"]["operation"]["kind"] = json!("revolve");
+        let operation = &mut design["features"][1]["definition"]["operation"]["value"];
+        operation["origin"] = json!({"kind":"profile_plane"});
+        operation["direction"] = json!({"kind":"along","direction":{
+            "inputs":[],"after":[],"resolved_in":{},"resolved":xyz(vector)}});
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(design["features"][1]["definition"]["operation"].clone())
+                .unwrap();
+        design["spatial_sketch_entities"][0]["definition"] = json!({"kind":"free","value":{
+            "kind":"bounded","value":{"carrier":{"kind":"line","origin":xyz([1.0, 2.0, 3.0]),
+                "direction":xyz([1.0, 0.0, 0.0])},"range":[0.0, 4.0]}}});
         design
     }
 
@@ -374,18 +445,36 @@ mod tests {
     }
 
     #[test]
-    fn a_revolve_states_its_curves() {
-        let design = turned();
-        let (profile, deps) = selected(&design).unwrap();
-        assert_eq!(deps, vec![feature_id(1)]);
-        assert_eq!(
-            profile,
-            json!({"kind":"spatial_sketch_profiles","value":{
-                "sketch":"test:design:spatial-sketch#1",
-                "curves":["test:design:spatial-sketch-entity#1",
-                    "test:design:spatial-sketch-entity#2"]}})
-        );
-        assert!(Profiles::new(&design).sketches.is_empty());
+    fn an_extrude_along_a_vector_states_its_curves_and_travel() {
+        for z in [1.0, -1.0] {
+            let design = along([0.0, 0.0, z]);
+            let (profile, deps) = selected(&design).unwrap();
+            assert_eq!(deps, vec![feature_id(1)]);
+            assert_eq!(profile["kind"], "spatial_sketch_profiles");
+            assert_eq!(
+                profile["value"],
+                json!({"sketch":"test:design:spatial-sketch#1",
+                    "curves":["test:design:spatial-sketch-entity#1",
+                        "test:design:spatial-sketch-entity#2"],
+                    "travel":xyz([0.0, 0.0, z])})
+            );
+            let index = Profiles::new(&design);
+            assert!(index.sketches.is_empty());
+            let travel = index.travel(&feature_id(2)).unwrap();
+            assert_eq!(travel.sketch, "test:design:spatial-sketch#1");
+            assert_eq!(travel.origin, Some([1.0, 2.0, 3.0]));
+            assert_eq!(travel.direction, [0.0, 0.0, z]);
+        }
+    }
+
+    #[test]
+    fn a_revolve_states_its_curves_without_a_travel() {
+        let mut design = along([0.0, 0.0, 1.0]);
+        design["features"][1]["definition"]["operation"]["kind"] = json!("revolve");
+        let (profile, _) = selected(&design).unwrap();
+        assert_eq!(profile["value"]["curves"].as_array().unwrap().len(), 2);
+        assert!(profile["value"].get("travel").is_none());
+        assert!(Profiles::new(&design).travel(&feature_id(2)).is_none());
     }
 
     #[test]
@@ -396,9 +485,10 @@ mod tests {
             ("sketches", "several 3D sketches"),
             ("twice", "twice"),
             ("missing", "the design does not hold"),
+            ("vector", "vector is not resolved"),
             ("later", "not an earlier step"),
         ] {
-            let mut design = turned();
+            let mut design = along([0.0, 0.0, 1.0]);
             match case {
                 "mixed" => {
                     design.pointer_mut(picks).unwrap()[1]["target"] =
@@ -417,6 +507,10 @@ mod tests {
                         .as_array_mut()
                         .unwrap()
                         .pop();
+                }
+                "vector" => {
+                    design["features"][1]["definition"]["operation"]["value"]["direction"]
+                        ["direction"]["resolved"] = Value::Null
                 }
                 _ => design["spatial_sketches"][0]["owner"] = json!(feature_id(2)),
             }

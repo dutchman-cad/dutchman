@@ -508,7 +508,12 @@ pub(super) fn map(
             ctx.profile_unverified = false;
             history.features = trial.preceding;
             report.append(trial.notes);
-            report.push(Severity::Info, describe(feature), "its planar 3D sketch profile is written as a separate planar sketch; the source body check confirmed it");
+            let note = if start_assumed(super::operation(feature)) {
+                START_ASSUMED
+            } else {
+                "its planar 3D sketch profile is written as a separate planar sketch; the source body check confirmed it"
+            };
+            report.push(Severity::Info, describe(feature), note);
             return Some(Ok(Mapped::Feature(trial.mapped)));
         }
         let mapped = if inferred_profile {
@@ -612,6 +617,29 @@ pub(super) fn map(
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
+}
+
+/// What the report says of an extrude that starts where [`start_assumed`] puts it. The design
+/// does not state the plane of a 3D sketch, so whether its curves lie off it is not known here.
+const START_ASSUMED: &str = "its planar 3D sketch profile is written as a separate planar sketch; the rebuilt shape agrees with the source within the check's tolerances. Dutchman assumes that the extrude starts at the plane of the picked curves: the design does not state the plane of the 3D sketch, and if the curves lie off that plane, the check can miss a small difference in the starting height";
+
+/// Whether an extrude of 3D sketch curves along a stated vector rests on where the source starts
+/// it: not when it states a starting object, nor when it runs through everything both ways.
+fn start_assumed(operation: &Value) -> bool {
+    let kind = |path: &str| operation.pointer(path).and_then(Value::as_str);
+    let through =
+        |side: &str| kind(&format!("/extent/{side}/termination/kind")) == Some("through_all");
+    let both_ways = match kind("/extent/kind") {
+        Some("symmetric") => through("side"),
+        Some("two_sided") => through("first") && through("second"),
+        _ => false,
+    };
+    operation.pointer("/profile/value/travel").is_some()
+        && matches!(
+            kind("/start/kind"),
+            None | Some("profile_plane" | "offset_profile_plane")
+        )
+        && !both_ways
 }
 
 /// Where the profile pick of `feature` stands, when taking its whole sketch would take more
@@ -2681,6 +2709,36 @@ mod drawn_profile_tests {
             "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
             "extent":{"kind":"one_sided","side":{
                 "termination":{"kind":"blind","length":10.0}}}}})
+    }
+
+    #[test]
+    fn an_extrude_of_3d_sketch_curves_needs_more_than_its_place() {
+        let mut profile = curves();
+        profile["travel"] = json!({"x":0.0,"y":0.0,"z":1.0});
+        needs_the_whole_body(&block(&profile));
+    }
+
+    #[test]
+    fn only_an_extrude_that_starts_at_its_curves_rests_on_an_assumed_start() {
+        let mut profile = curves();
+        profile["travel"] = json!({"x":0.0,"y":0.0,"z":1.0});
+        let along = block(&profile)["value"].clone();
+        assert!(super::start_assumed(&along));
+        let mut offset = along.clone();
+        offset["start"] = json!({"kind":"offset_profile_plane","offset":3.0});
+        assert!(super::start_assumed(&offset));
+        let mut plane = along.clone();
+        plane["start"] = json!({"kind":"from_plane"});
+        assert!(!super::start_assumed(&plane));
+        let through = json!({"termination":{"kind":"through_all"}});
+        let mut both = along.clone();
+        both["extent"] = json!({"kind":"two_sided","first":through,"second":through});
+        assert!(!super::start_assumed(&both));
+        both["extent"]["second"] = json!({"termination":{"kind":"blind","length":2.0}});
+        assert!(super::start_assumed(&both));
+        // A stated plane leaves nothing to assume.
+        let framed = block(&json!({"sketch":"s","profiles":[0]}));
+        assert!(!super::start_assumed(&framed["value"]));
     }
 
     #[test]

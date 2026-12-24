@@ -1507,6 +1507,14 @@ to the side that its curves prove: they must all lie on one side of the axis. An
 with its whole circle there, so a partial revolve of a half disc whose center is on the axis
 stops, and so does one with a spline in its profile.
 
+An extrude whose direction is stated as a vector square to the curves follows the same rules.
+The cadmpeg version Dutchman uses now states no such vector for Fusion extrudes, so no Fusion
+file reaches this yet. The copy's normal is that vector, so the side comes from the source and
+not from how the curves were drawn. Without a stated starting object, Dutchman assumes that the
+extrude starts at the plane of the curves, and the report says so: the design does not state the
+plane of the 3D sketch, and when the curves lie off it, the check can miss a small difference in
+the starting height.
+
 The step stays editable only when the source confirms the whole shape: the finished design,
 or the exact bodies stored right after the step when later steps follow. Box, volume, and
 center of mass all have to agree, so a wrong outline, depth, side, or height that moves
@@ -1514,7 +1522,8 @@ them stops the step. A step without such a stored state stops too.
 
 These also stop the step with a named reason: curves that are not in one plane, an outline that
 is open, branches, or crosses itself, outlines that touch or cross, a curve that could not be
-read, and picks from several 3D sketches or mixed with other picks.
+read, picks from several 3D sketches or mixed with other picks, and a direction oblique to the
+profile.
 
 ## A .f3d whose inserted designs are missing
 
