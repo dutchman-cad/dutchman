@@ -437,7 +437,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .collect();
     plan.adjust_inputs = adjust_copies::measured_inputs(&plan)
         .into_iter()
-        .filter(|id| outputs_index.has_current_input(id))
+        .filter(|id| outputs_index.has_exact_input(id))
         .filter_map(|id| Some((id.clone(), outputs_index.input_topology(&id)?)))
         .collect();
     // Blends may pin their picks to a specific historical input position. Keep those
@@ -1346,7 +1346,7 @@ impl Plan {
             &pattern.name,
             CODE_PATTERN_COPIES,
             format!(
-                "each copy of this adjusting pattern was rebuilt as its own sketch and extrusion ({count} in all), ending where that copy lands; a later change to the seed doesn't change them"
+                "each copy of this adjusting pattern was rebuilt as its own sketch and extrusion ({count} in all), ending where that copy lands; the copied sketches have no constraints or dimensions, and a later change to the seed or to the pattern's count or spacing doesn't change the copies"
             ),
         );
         for (index, copy) in copies.into_iter().enumerate() {

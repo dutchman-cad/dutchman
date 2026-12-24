@@ -803,6 +803,30 @@ impl<'a> StateIndex<'a> {
             })
     }
 
+    /// Whether the state [`Self::input_topology`] reads is the model right before `feature`: it
+    /// is stored at that position, or after a step from which only sketches, datums and
+    /// spreadsheets follow.
+    pub(super) fn has_exact_input(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let Some(evaluation) = input_evaluation(self, feature, None) else {
+            return false;
+        };
+        let Evaluated::State(position) = &evaluation.of else {
+            return false;
+        };
+        let rank = |position: &Position| self.outputs.positions.get(position).copied();
+        let unchanged = || {
+            let from = rank(&Position::After(Member::Feature(place.input_after.clone()?)))?;
+            Some(from <= rank(position)?)
+        };
+        evaluation.status == cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+            && evaluation.scope == place.scope.definition
+            && (*position == place.before || unchanged() == Some(true))
+            && self.resolve(evaluation).is_some()
+    }
+
     /// Whether the design layer stores any evaluation in `feature`'s scope.
     pub(super) fn has_evaluations(&self, feature: &str) -> bool {
         self.outputs.places.get(feature).is_some_and(|place| {

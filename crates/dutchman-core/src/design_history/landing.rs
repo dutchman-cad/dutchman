@@ -1,9 +1,9 @@
 //! Where a profile swept from a new place ends: how far a face of a stored model state lies
 //! from it, proved from the state's own sampled edges.
 //!
-//! Only flat faces square to the sweep, with straight convex outlines, can be the end. They
-//! must cover the whole box around the profile, and nothing else may be in the way. Whatever
-//! is not proved is refused.
+//! Only flat faces square to the sweep can be the end, with convex outlines of straight edges
+//! and of arcs that round their corners. They must cover the whole box around the profile, and
+//! nothing else may be in the way. Whatever is not proved is refused.
 
 use std::collections::BTreeMap;
 
@@ -86,6 +86,17 @@ impl Span {
         self.include(other.high);
     }
 
+    /// The box with `by` more on every side.
+    fn grown(mut self, by: f64) -> Self {
+        for low in &mut self.low {
+            *low -= by;
+        }
+        for high in &mut self.high {
+            *high += by;
+        }
+        self
+    }
+
     fn finite(&self) -> bool {
         self.low.iter().chain(&self.high).all(|v| v.is_finite())
     }
@@ -151,6 +162,8 @@ pub(super) fn apart(a: &Sweep, b: &Sweep) -> bool {
 struct Edge {
     ends: [V3; 2],
     straight: bool,
+    /// A point between the ends, when the sample states one.
+    middle: Option<V3>,
     span: Span,
 }
 
@@ -203,29 +216,41 @@ fn edge(row: &Value, axes: &Axes) -> Result<Edge, String> {
     Ok(Edge {
         ends: [start, end],
         straight,
+        middle: point("interior"),
         span,
     })
 }
 
-/// Whether the edges of a face on this surface bound all of it.
-fn bounded(surface: &Value, edges: &[Edge]) -> bool {
-    match kind(surface) {
-        Some("plane" | "cylinder") => true,
+/// How far a face on this surface can reach past the box around its edges, `None` when that
+/// isn't known. Stored surfaces are not placed with their body, so only their sizes count.
+fn overhang(surface: &Value, edges: &[Edge]) -> Option<f64> {
+    let size = |key: &str| {
+        surface
+            .get(key)
+            .and_then(Value::as_f64)
+            .map(f64::abs)
+            .filter(|size| size.is_finite())
+    };
+    match kind(surface)? {
+        "plane" | "cylinder" => Some(0.0),
+        // No two points of a sphere or a torus are farther apart than across all of it.
+        "sphere" => Some(2.0 * size("radius")?),
+        "torus" => Some(2.0 * (size("major_radius")? + size("minor_radius")?)),
         // A cone that comes to its point reaches past its one circle.
-        Some("cone") => {
+        "cone" => {
             let mut round = edges.iter().filter(|edge| !edge.straight);
-            let first = round.next().map(|edge| edge.span);
-            first.is_some_and(|first| {
-                round.any(|edge| {
+            let first = round.next()?.span;
+            round
+                .any(|edge| {
                     first
                         .low
                         .iter()
                         .zip(edge.span.low)
                         .any(|(a, b)| (a - b).abs() > NEAR)
                 })
-            })
+                .then_some(0.0)
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -256,14 +281,15 @@ fn faces(state: &Value, axes: &Axes) -> Result<Vec<Option<Face>>, String> {
             .iter()
             .map(|row| edge(row, axes).ok())
             .collect::<Option<Vec<_>>>()?;
-        if !bounded(surfaces.get(id)?, &edges) {
-            return None;
-        }
+        let overhang = overhang(surfaces.get(id)?, &edges)?;
         let mut span = Span::EMPTY;
         for edge in &edges {
             span.join(&edge.span);
         }
-        Some(Face { edges, span })
+        Some(Face {
+            edges,
+            span: span.grown(overhang),
+        })
     };
     Ok(list("faces")?.iter().map(measured).collect())
 }
@@ -313,8 +339,9 @@ impl Face {
         (high - low <= NEAR).then_some(low * 0.5 + high * 0.5)
     }
 
-    /// Whether the face covers all of `profile`: the profile lies inside one convex outline
-    /// of straight edges, and clear of every other ring.
+    /// Whether the face covers all of `profile`: the profile lies inside the convex polygon
+    /// through the corners of one outline, and clear of every other ring. An arc of the
+    /// outline must bulge out of that polygon, as a rounded corner does.
     fn covers(&self, profile: &Span) -> bool {
         let near: Vec<Vec<&Edge>> = rings(&self.edges)
             .into_iter()
@@ -329,7 +356,7 @@ impl Face {
         let [ring] = near.as_slice() else {
             return false;
         };
-        if ring.len() < 3 || ring.iter().any(|edge| !edge.straight) {
+        if ring.len() < 3 {
             return false;
         }
         let corners = [
@@ -343,18 +370,25 @@ impl Face {
             let [a, b] = edge.ends;
             let along = [b[0] - a[0], b[1] - a[1]];
             let slack = NEAR * along[0].hypot(along[1]);
+            let across = |[u, v]: [f64; 2]| along[0] * (v - a[1]) - along[1] * (u - a[0]);
             let (mut low, mut high) = (0.0_f64, 0.0_f64);
-            for [u, v] in ring
+            for point in ring
                 .iter()
                 .flat_map(|edge| edge.ends)
                 .map(|end| [end[0], end[1]])
                 .chain(corners)
             {
-                let side = along[0] * (v - a[1]) - along[1] * (u - a[0]);
+                let side = across(point);
                 low = low.min(side);
                 high = high.max(side);
             }
-            high - low > slack && (low >= -slack || high <= slack)
+            let bulge = match edge.middle.map(|middle| across([middle[0], middle[1]])) {
+                _ if edge.straight => 0.0,
+                Some(bulge) => bulge,
+                None => return false,
+            };
+            high - low > slack
+                && ((low >= -slack && bulge <= slack) || (high <= slack && bulge >= -slack))
         })
     }
 }
@@ -598,6 +632,76 @@ pub(super) mod tests {
         };
         near(first_face(&drilled(30.0), &sweep(0.0)), 5.0);
         assert!(first_face(&drilled(30.0), &sweep(25.0)).is_err());
+    }
+
+    /// The top of a 40 mm square block whose corner at (20, 20) has a 5 mm arc, rounding it
+    /// (`outward`) or cut into it.
+    fn cornered(outward: bool) -> Value {
+        let (z, tangent, tip) = (5.0, 15.0, 20.0);
+        let (row, mut edges) = face_of(
+            "top",
+            &[
+                [-20.0, -20.0, z],
+                [tip, -20.0, z],
+                [tip, tangent, z],
+                [tangent, tip, z],
+                [-20.0, tip, z],
+            ],
+            [0.0, 0.0, 1.0],
+        );
+        let half = 5.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let (center, middle) = if outward {
+            (tangent, tangent + half)
+        } else {
+            (tip, tip - half)
+        };
+        edges[2]["curve_kind"] = json!("circle");
+        edges[2]["interior"] = xyz([middle, middle, z]);
+        edges[2]["carrier"] = json!({"curve": {"kind": "circle", "radius": 5.0,
+            "center": xyz([center, center, z]), "axis": xyz([0.0, 0.0, 1.0])}});
+        state(vec![(row, edges)])
+    }
+
+    #[test]
+    fn a_rounded_corner_leaves_the_rest_of_the_face_an_end() {
+        near(first_face(&cornered(true), &sweep(0.0)), 5.0);
+        // The same corners with the arc cut into the face are not a convex outline.
+        assert!(first_face(&cornered(false), &sweep(0.0)).is_err());
+        // An arc whose middle isn't stated could go either way.
+        let mut unknown = cornered(true);
+        unknown["edge_geometry"][2]
+            .as_object_mut()
+            .unwrap()
+            .remove("interior");
+        assert!(first_face(&unknown, &sweep(0.0)).is_err());
+    }
+
+    #[test]
+    fn a_ball_or_ring_matters_only_near_the_profile() {
+        for (surface, reach) in [
+            (json!({"kind": "sphere", "radius": -2.0}), 4.0),
+            (
+                json!({"kind": "torus", "major_radius": 3.0, "minor_radius": 1.0}),
+                8.0,
+            ),
+        ] {
+            let rounded = |x: f64| {
+                let mut model = steps();
+                model["faces"].as_array_mut().unwrap().push(json!("blend"));
+                let rows = model["face_owners"].as_array_mut().unwrap();
+                rows.push(json!({"face": "blend", "body": "body"}));
+                let rows = model["face_geometry"].as_array_mut().unwrap();
+                rows.push(json!({"face": "blend", "surface": surface}));
+                let edge = round("blend", [x, 5.0, 3.0], 1.0);
+                model["edge_geometry"].as_array_mut().unwrap().push(edge);
+                model
+            };
+            // The profile ends at x = 10, and the edge reaches 1 mm from its center.
+            near(first_face(&rounded(11.5 + reach), &sweep(0.0)), 5.0);
+            assert!(first_face(&rounded(10.5 + reach), &sweep(0.0))
+                .unwrap_err()
+                .contains("in the way"));
+        }
     }
 
     #[test]

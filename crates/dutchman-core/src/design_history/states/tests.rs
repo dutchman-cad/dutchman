@@ -5,7 +5,7 @@
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
-use super::{consumed_by, input_topology, made_by, topology};
+use super::{consumed_by, input_topology, made_by, topology, StateIndex};
 use crate::design_history::tests::{
     blind, construction, cut, datum, design_only, extrude, feature, feature_id, new_body,
     sketch_id, square_sketch, xyz,
@@ -745,8 +745,8 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
 }
 
 /// A cube feature, `between` members that leave the bodies as they are, then a cut. The state
-/// after the cube is stored; the cut is the last feature.
-fn input_after_of_cut_after(between: Vec<Value>) -> Option<String> {
+/// after the cube is stored; the cut is the last feature. Returns the cut's id too.
+fn cut_after(between: Vec<Value>) -> (CadIr, String) {
     let consumer = between.len() as u32 + 2;
     let mut features = vec![feature(1, "Base", extrude(1, Some(blind(5.0)), new_body()))];
     features.extend(between);
@@ -764,8 +764,27 @@ fn input_after_of_cut_after(between: Vec<Value>) -> Option<String> {
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["evaluations"] = json!([state(1, 1, &earlier)]);
     let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
-    let input = input_topology(&ir, &feature_id(consumer)).unwrap();
+    (ir, feature_id(consumer))
+}
+
+fn input_after_of_cut_after(between: Vec<Value>) -> Option<String> {
+    let (ir, consumer) = cut_after(between);
+    let input = input_topology(&ir, &consumer).unwrap();
     input["input_after"].as_str().map(str::to_owned)
+}
+
+#[test]
+fn an_exact_input_has_only_steps_without_bodies_after_it() {
+    let another = feature(2, "More", extrude(1, Some(blind(1.0)), cut()));
+    for (between, exact) in [
+        (Vec::new(), true),
+        (vec![sketch_feature(2)], true),
+        (vec![plane_feature(2), sketch_feature(3)], true),
+        (vec![another], false),
+    ] {
+        let (ir, consumer) = cut_after(between);
+        assert_eq!(StateIndex::new(&ir).has_exact_input(&consumer), exact);
+    }
 }
 
 fn sketch_feature(n: u32) -> Value {

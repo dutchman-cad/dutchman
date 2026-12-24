@@ -1112,7 +1112,7 @@ mod tests {
 
     #[test]
     fn the_next_face_is_read_from_the_model_stored_just_before_the_pattern() {
-        // A 2 mm square at the corner of the 10 mm example cube, and copies 3 mm apart.
+        // A 1 mm square near the corner of the 10 mm example cube, and copies 3 mm apart.
         let (sketch, mut entities) = square_sketch(2, 2);
         for entity in &mut entities {
             let line = &mut entity["definition"]["value"]["value"];
@@ -1151,6 +1151,146 @@ mod tests {
             let end = &rows[index]["definition"]["value"]["value"]["extent"]["side"]["termination"];
             close(&[end["length"].as_f64().unwrap()], &[10.0]);
         }
+    }
+
+    #[test]
+    fn a_symmetric_grid_places_its_copies_on_both_sides() {
+        let layout = json!({"kind": "linear", "direction": xyz([2.0, 0.0, 0.0]),
+            "spacing": 10.0, "count": 4, "symmetric": true,
+            "second": {"direction": xyz([0.0, 1.0, 0.0]), "spacing": -3.0, "count": 2},
+            "omitted_instances": [[-1, 1], [2, 0]]});
+        let places: Vec<V3> = moves(&layout)
+            .unwrap()
+            .into_iter()
+            .map(|by| by.point([0.0; 3]))
+            .collect();
+        // Along the first direction the copies are 0, 1, -1 and 2 steps from the seed.
+        assert_eq!(
+            places,
+            [
+                [0.0, -3.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0, -3.0, 0.0],
+                [-10.0, 0.0, 0.0],
+                [20.0, -3.0, 0.0],
+            ]
+        );
+    }
+
+    #[test]
+    fn layouts_that_become_too_many_steps_or_come_back_to_the_seed_are_refused() {
+        let row = |count: u32| {
+            json!({"kind": "linear", "direction": xyz([1.0, 0.0, 0.0]),
+                "spacing": 1.0, "count": count})
+        };
+        assert_eq!(moves(&row(200)).unwrap().len(), 199);
+        let mut grid = row(15);
+        grid["second"] = row(15);
+        for layout in [row(201), grid] {
+            let refused = moves(&layout).err().unwrap();
+            assert!(refused.contains("more than 200"), "{refused}");
+        }
+        let turn = json!({"kind": "circular_angles", "axis_origin": xyz([0.0; 3]),
+            "axis_dir": xyz([0.0, 0.0, 1.0]), "angles": [0.0, TAU * 0.5, TAU]});
+        let refused = moves(&turn).err().unwrap();
+        assert!(refused.contains("comes back to the seed"), "{refused}");
+    }
+
+    #[test]
+    fn a_seed_that_starts_away_from_its_sketch_measures_from_its_start() {
+        let mut seed = to_plane([0.0, 0.0, 9.0], [0.0, 0.0, 1.0]);
+        seed["value"]["origin"] = json!({"kind": "offset", "value": lit(2.0)});
+        let copies = measured(seed, pattern(adjust(), rectangular(3)), Vec::new()).unwrap();
+        close(&lengths(&copies), &[7.0, 7.0]);
+        assert_eq!(
+            copies[0].extrude["value"]["start"]["kind"],
+            "offset_profile_plane"
+        );
+    }
+
+    #[test]
+    fn an_end_at_a_chosen_face_is_read_in_the_model_before_the_seed() {
+        let steps = || {
+            state(vec![
+                level("near", 5.0, [-5.0, 35.0], [-5.0, 15.0]),
+                level("far", 8.0, [35.0, 60.0], [-5.0, 15.0]),
+            ])
+        };
+        let design = serde_json::to_value(
+            &design(through(), pattern(adjust(), rectangular(3))).design,
+        )
+        .unwrap();
+        let mut plan = Plan::new(&design).unwrap();
+        plan.adjust_inputs.insert(feature_id(2), steps());
+        let sketches = Sketches::new(&design);
+        let binder = Binder::new(&design);
+        let (id, consumer) = (feature_id(2), feature_id(3));
+        let mut seed = Seed::read(&id, &consumer, &[id.clone()], &plan, &sketches, &binder).unwrap();
+        seed.extrude["extent"]["side"]["termination"] = json!({"kind": "to_shape",
+            "target": {"kind": "historical",
+                "value": {"state": "synthetic", "faces": ["near"]}}});
+        let there = |x: f64| seed.frame.moved(Move::Along([x, 0.0, 0.0]));
+        let row = seed.landed(there(20.0), None, &plan, true).unwrap();
+        assert_eq!(row["extent"]["side"]["termination"]["kind"], "blind");
+        close(
+            &[row["extent"]["side"]["termination"]["length"].as_f64().unwrap()],
+            &[5.0],
+        );
+        // The chosen face ends before the third copy.
+        let refused = seed.landed(there(40.0), None, &plan, true).unwrap_err();
+        assert!(refused.contains("doesn't reach"), "{refused}");
+        let refused = seed.landed(there(20.0), None, &plan, false).unwrap_err();
+        assert!(refused.contains("may have moved the face"), "{refused}");
+    }
+
+    #[test]
+    fn a_two_sided_seed_finds_each_end_on_its_own_side() {
+        let plane = |z: f64| {
+            to_plane([0.0, 0.0, z], [0.0, 0.0, 1.0])["value"]["span"]["end"].clone()
+        };
+        let two = |start: f64, end: f64| {
+            let seed = extrude(2, Some(between(plane(start), plane(end))), cut());
+            measured(seed, pattern(adjust(), rectangular(2)), Vec::new())
+        };
+        let copies = two(-3.0, 4.0).unwrap();
+        assert_eq!(copies.len(), 1);
+        let extent = &copies[0].extrude["value"]["extent"];
+        for (side, length) in [("first", 4.0), ("second", 3.0)] {
+            let end = &extent[side]["termination"];
+            assert_eq!(end["kind"], "blind");
+            close(&[end["length"].as_f64().unwrap()], &[length]);
+        }
+        let refused = two(3.0, 4.0).err().unwrap();
+        assert!(refused.contains("isn't ahead"), "{refused}");
+    }
+
+    #[test]
+    fn a_step_that_may_change_the_model_disturbs_the_seed_unless_it_is_suppressed() {
+        let steady = |between: Value| {
+            let ir = design_only(
+                vec![
+                    feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                    feature(2, "Pocket", through()),
+                    between,
+                    feature(4, "Pattern", pattern(adjust(), rectangular(2))),
+                ],
+                vec![square_sketch(1, 1), square_sketch(2, 2)],
+                None,
+            );
+            let design = serde_json::to_value(&ir.design).unwrap();
+            let plan = Plan::new(&design).unwrap();
+            undisturbed(&feature_id(2), &feature_id(4), &[feature_id(2)], &plan)
+        };
+        let step = || feature(3, "Cut", extrude(1, Some(blind(1.0)), cut()));
+        assert!(!steady(step()));
+        let mut off = step();
+        off["suppressed"] = json!({"kind": "literal", "value": true});
+        assert!(steady(off));
+        assert!(steady(feature(
+            3,
+            "Section",
+            json!({"kind": "sketch", "value": sketch_id(2)})
+        )));
     }
 
     #[test]
