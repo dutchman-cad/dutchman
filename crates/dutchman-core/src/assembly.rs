@@ -1586,8 +1586,16 @@ fn local_components_in_document(
         let meets = world_at(&assembly, &joint.a)
             .zip(world_at(&assembly, &joint.b))
             .is_some_and(|(a, b)| as_built(&a, &b, &joint).is_some());
-        if !joined && meets {
+        if joined {
+            continue;
+        }
+        if meets {
             assembly.joints.push(joint);
+        } else {
+            left_out.push(JointNote {
+                text: APART.to_owned(),
+                family: None,
+            });
         }
     }
     // Owned bodies are excluded from the loose-body part. If their definition has
@@ -1756,6 +1764,10 @@ const NOT_PLACED: &str = "it joins a component the design does not place";
 /// What a joint holds when its part isn't written but the design says where the part is.
 const HOLDS_AROUND: &str = "it is written, but it holds the whole component around its part, \
      because the part isn't written";
+
+/// Why a component's own joint isn't written in one of its other placements.
+const APART: &str = "a joint of a component placed more than once is left out in one placement, \
+     where its parts don't meet as the joint says; they stay where the file has them";
 
 /// Where the design has its occurrences, with those that aren't written, such as a linked
 /// design whose file is missing.
@@ -8847,7 +8859,7 @@ mod tests {
 
     /// What joins what, once the frame's own hinge between its arm and its base is stated from
     /// inside it, and where the second frame's arm is.
-    fn hinged_by_the_frame(second_arm: Placement3x4) -> (Vec<Joint>, Placement3x4) {
+    fn hinged_by_the_frame(second_arm: Placement3x4) -> (Vec<Joint>, Placement3x4, Vec<String>) {
         let side = |key: &str, at: Placement3x4| {
             json!({"operand": {"container": {"kind": "occurrence",
                     "occurrence": format!("f3d:model:occurrence#{key}"), "occurrence_path": []},
@@ -8862,14 +8874,14 @@ mod tests {
         );
         let model = with_joints(two_frames_with_arms(second_arm), json!([hinge]));
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
-        assert!(notes.is_empty(), "{notes:?}");
         let arm = world_at(&assembly, &[1, 1]).unwrap();
-        (assembly.joints, arm)
+        (assembly.joints, arm, notes)
     }
 
     #[test]
     fn a_components_own_joint_holds_in_every_placement_at_its_own_angle() {
-        let (joints, arm) = hinged_by_the_frame(at([0.0, 0.0, 10.0], 0.5));
+        let (joints, arm, notes) = hinged_by_the_frame(at([0.0, 0.0, 10.0], 0.5));
+        assert!(notes.is_empty(), "{notes:?}");
         let turns: Vec<_> = joints
             .iter()
             .map(|joint| match joint.motion {
@@ -8888,14 +8900,16 @@ mod tests {
         );
         assert!(near(&arm, &at([1000.0, 0.0, 10.0], 0.5)), "{arm:?}");
         // Placements that hold their parts alike are one component, with one joint.
-        let (joints, _) = hinged_by_the_frame(at([0.0, 0.0, 10.0], 0.0));
+        let (joints, _, notes) = hinged_by_the_frame(at([0.0, 0.0, 10.0], 0.0));
         assert_eq!(joints.len(), 1);
+        assert!(notes.is_empty(), "{notes:?}");
     }
 
     #[test]
     fn a_components_own_joint_never_moves_the_parts_of_another_placement() {
         // The second arm stands 5 mm off the hinge's axis: the joint doesn't hold it there.
-        let (joints, arm) = hinged_by_the_frame(at([5.0, 0.0, 10.0], 0.0));
+        let (joints, arm, notes) = hinged_by_the_frame(at([5.0, 0.0, 10.0], 0.0));
+        assert_eq!(notes, [APART]);
         assert_eq!(joints.len(), 1);
         assert_eq!(joints[0].a, [0, 1]);
         assert!(near(&arm, &at([1005.0, 0.0, 10.0], 0.0)), "{arm:?}");
