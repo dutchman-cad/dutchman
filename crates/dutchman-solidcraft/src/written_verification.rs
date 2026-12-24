@@ -1,7 +1,7 @@
 //! Deadline-limited checking of an immutable, already constructed archive.
 use std::time::Duration;
 
-use dutchman_core::{Check, FailedStep, Report, Severity, StepKind};
+use dutchman_core::{Check, CheckLimit, FailedStep, Report, Severity, StepKind, UncheckedSteps};
 use serde_json::{json, Value};
 
 use crate::{SolidCraftWriter, Verification};
@@ -160,6 +160,15 @@ impl SolidCraftWriter {
             }
             Ok(())
         })();
+        let limit = result.as_ref().err().map(|why| {
+            if why.starts_with("time limit") {
+                CheckLimit::Time
+            } else if why.starts_with("memory limit") {
+                CheckLimit::Memory
+            } else {
+                CheckLimit::Other
+            }
+        });
         let incomplete = result.err().map(|why| format!("Incomplete verification at {step}: {why}; the design was written as built; remaining features were not checked"));
         if let Some(why) = &incomplete {
             report.push_coded(
@@ -182,7 +191,7 @@ impl SolidCraftWriter {
                 Severity::Degraded,
                 &one.name,
                 "verification/step-failed",
-                &format!(
+                format!(
                     "this step doesn't rebuild in the finished design: {}",
                     one.reason
                 ),
@@ -195,6 +204,14 @@ impl SolidCraftWriter {
             .iter()
             .filter(|feature| feature.get("status").and_then(Value::as_str) == Some("checked"))
             .count();
+        // A step that doesn't rebuild says more than how far the check came.
+        report.record_unchecked_steps(limit.filter(|_| report.failed_steps().is_empty()).map(
+            |limit| UncheckedSteps {
+                count: total_features.saturating_sub(checked),
+                total: total_features,
+                limit,
+            },
+        ));
         report.record_verification_checks(
             json!({"subject":"saved design", "kind":"saved_design_replay",
             "status":if incomplete.is_some() {"incomplete"} else {"complete"},

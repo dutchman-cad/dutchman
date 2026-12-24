@@ -291,10 +291,14 @@ fn summary(report: &Report) -> String {
         (count > 0).then(|| format!("{count} {label}"))
     })
     .collect();
-    if counts.is_empty() {
+    let said = if counts.is_empty() {
         status(report).into()
     } else {
         format!("{}; Losses: {}", status(report), counts.join(", "))
+    };
+    match report.unchecked_step_message() {
+        Some(message) => format!("{said}. {message}"),
+        None => said,
     }
 }
 fn verification(check: &Check) -> Value {

@@ -3989,7 +3989,7 @@ mod separate_loop_tests {
         assert!(refused[0]["reason"]
             .as_str()
             .unwrap()
-            .contains("cut count mismatch"));
+            .contains("the source divides this curve at 6 points, but 4 were found"));
     }
 
     #[test]

@@ -1214,6 +1214,11 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `failed_steps.steps` | array of objects | The steps that fail. | With `failed_steps`. |
 | `failed_steps.steps[].name` | string | The step's name in the written design. | For each such step. |
 | `failed_steps.steps[].reason` | string | What SolidCraft says about it. | For each such step. |
+| `unchecked_steps` | object | How much of the finished file was written without a check. | When the check of the finished file stopped before its end and found no step that fails. |
+| `unchecked_steps.count` | integer | Written steps the check didn't reach. | With `unchecked_steps`. |
+| `unchecked_steps.limit` | string | What stopped the check: `time`, `memory`, or `other`. | With `unchecked_steps`. |
+| `unchecked_steps.message` | string | The same in words, as the summary says it. | With `unchecked_steps`. |
+| `unchecked_steps.total` | integer | All written steps. | With `unchecked_steps`. |
 | `missing_geometry` | object | Faces or bodies of the source that the written design lacks, and solids with another volume than in the source; see [Missing geometry](#missing-geometry). | When the result lacks source geometry or a volume differs. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
@@ -3539,6 +3544,8 @@ An interrupted check also gives an `Info` loss with the code `verification/incom
 subject `verification`, whose message is the `reason`. When time ran out, that message says
 "SolidCraft ran out of time after N s; on a faster or less busy computer it may convert". The
 features it didn't reach stay `not_checked`: they are neither verified nor found to differ.
+`unchecked_steps` has their number, and the summary says it, such as "37 of 120 steps not checked:
+time limit." `ok` and the exit code don't change for it: the design may well be right.
 
 An `Info` loss with the code `verification/out-of-time` says what else was left unchecked because
 a time limit ran out: the steps mapped after SolidCraft stopped answering in time, which profiles

@@ -60,9 +60,13 @@ fn complete_design_bytes_do_not_depend_on_evaluator_speed() {
 #[test]
 fn verification_limits_keep_the_design_and_do_not_poison_the_next_conversion() {
     let model = historical_profiles::tests::model();
-    for reason in [
-        "SolidCraft timed out",
-        "History check stopped: the computer was running low on memory",
+    // A host's words for running out of time are replaced: they can name a file.
+    for (reason, said) in [
+        ("SolidCraft timed out", "SolidCraft ran out of time after "),
+        (
+            "History check stopped: the computer was running low on memory",
+            "History check stopped: the computer was running low on memory",
+        ),
     ] {
         let host = Arc::new(Host {
             delay: Duration::ZERO,
@@ -78,7 +82,7 @@ fn verification_limits_keep_the_design_and_do_not_poison_the_next_conversion() {
             assert!(report.verification_checks().last().unwrap()["reason"]
                 .as_str()
                 .unwrap()
-                .contains(reason));
+                .contains(said));
             let previous = bytes.clone();
             bytes.clear();
             host.stop.store(false, Ordering::Relaxed);
@@ -214,6 +218,10 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
                 .iter()
                 .skip(64)
                 .all(|row| row["status"] == "not_checked"));
+            let unchecked = report.unchecked_steps().unwrap();
+            assert_eq!(unchecked.count, rows.len() - 64);
+            assert_eq!(unchecked.total, rows.len());
+            assert_eq!(unchecked.limit, dutchman_core::CheckLimit::Time);
             assert!(report
                 .outcome()
                 .unwrap()
@@ -222,6 +230,7 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
                 .all(|f| f.status == FeatureStatus::Mapped));
         } else {
             assert_eq!(evidence["status"], "complete");
+            assert_eq!(report.unchecked_steps(), None);
         }
     }
 }
@@ -389,6 +398,16 @@ fn a_saved_design_that_opens_too_slowly_is_opened_once_and_stays_not_checked() {
     assert_eq!(evidence["checked"], 0);
     let rows = evidence["features"].as_array().unwrap();
     assert!(!rows.is_empty() && rows.iter().all(|row| row["status"] == "not_checked"));
+    let steps = rows.len();
+    assert_eq!(
+        report.unchecked_step_message().unwrap(),
+        format!(
+            "{steps} of {steps} {} not checked: time limit.",
+            if steps == 1 { "step" } else { "steps" }
+        )
+    );
+    // The design may well be right: that isn't a partial result.
+    assert_eq!(report.incomplete_message(), None);
     let said = report
         .losses()
         .iter()
