@@ -13,8 +13,10 @@ it: a plate with round holes, a step of several levels, a tube.
 - Fast, Standard, and Full without history give the same as before.
 
 A part gets a history only when all its bodies are solid and made of outlines pushed along one
-direction, and the outlines enclose the volume of the stored shape. If the finished design does not
-pass its checks with the history, it is written without one, with its drawn lines.
+direction, and the outlines enclose the volume of the stored shape. In a part with several bodies,
+only one of them can have several levels, as each further level is joined to all that is there. If
+the finished design does not pass its checks with the history, it is written without one, with its
+drawn lines.
 
 SketchUp reading stays behind the optional `import-skp` feature, which is off in release builds.
 

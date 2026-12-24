@@ -22,8 +22,8 @@ struct Rows {
 }
 
 /// Adds the steps of each definition, given by its number, with a plan for each of its bodies, and
-/// returns their features. What the design holds already stays. The model is as it was when this
-/// fails.
+/// returns their features. At most one body of a definition may have several steps. What the design
+/// holds already stays. The model is as it was when this fails.
 ///
 /// The ids are `skp:design:…`, and those of drawn lines and stored bodies are `skp:model:…`, so no
 /// two are equal.
@@ -40,8 +40,14 @@ pub(super) fn write(
         if definition.bodies.len() != plans.len() {
             return Err("a body of a part is missing".to_owned());
         }
+        if !super::can_join(plans) {
+            return Err("more than one body of a part has steps to join".to_owned());
+        }
         let mut part = Part::new(*number, definition.id.as_str());
-        for (body, (plan, stored)) in plans.iter().zip(&definition.bodies).enumerate() {
+        let mut bodies: Vec<_> = plans.iter().zip(&definition.bodies).enumerate().collect();
+        // The body with steps to join comes first, before there is another they could join.
+        bodies.sort_by_key(|(_, (plan, _))| plan.steps.len() < 2);
+        for (body, (plan, stored)) in bodies {
             let first = part.body(body, plan, &mut rows);
             // The stored body is the one the first step makes and the others add to.
             names.insert(
@@ -118,11 +124,9 @@ impl<'a> Part<'a> {
             let boolean = if number == 0 {
                 json!({"kind": "new_body"})
             } else {
-                // Joined to this body only, as others of the part may touch it.
-                json!({"kind": "apply", "op": {"kind": "join"}, "targets": {
-                    "kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "named",
-                        "value": [{"target": {"kind": "entity", "value": {"kind": "generated",
-                            "value": {"kind": "body", "feature": first}}}}]}}})
+                // To every body there is, which is this one alone, as it comes first. The writers
+                // read a named target only from a stored state before the step, and there is none.
+                json!({"kind": "apply", "op": {"kind": "join"}, "targets": {"kind": "all"}})
             };
             let profile = self.sketch(&key, &feature, count, (plan, step), rows);
             rows.features.push(json!({
