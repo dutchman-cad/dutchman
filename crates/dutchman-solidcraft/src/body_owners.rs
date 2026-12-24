@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::history::body_references;
+use crate::history::{body_references, step_names::repeated};
 use crate::SolidCraftEvaluator;
 
 /// Most steps whose bodies are read back.
@@ -26,8 +26,8 @@ pub(crate) enum Owners {
     Unread(String),
 }
 
-/// Whether a step the design shows works on a body it names. Without one no step can act on
-/// another part's body. A design that can't be read counts as having one.
+/// Whether a step the design shows works on a body or repeats a step that it names. Without one
+/// no step can act on another part. A design that can't be read counts as having one.
 pub(crate) fn acts_by_name(bytes: &[u8]) -> bool {
     let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
         return true;
@@ -48,7 +48,7 @@ pub(crate) fn acts_by_name(bytes: &[u8]) -> bool {
         .unwrap_or(features.len());
     features.iter().take(end).any(|step| {
         step.get("suppressed").and_then(Value::as_bool) != Some(true)
-            && !body_references(step).is_empty()
+            && (!body_references(step).is_empty() || repeated(step).next().is_some())
     })
 }
 
@@ -362,6 +362,24 @@ mod tests {
             &json!({"bodies": []}),
         );
         assert!(matches!(owners, Owners::Own));
+    }
+
+    #[test]
+    fn a_step_that_repeats_a_named_step_acts_by_name() {
+        let design = |suppressed: bool| {
+            crate::container::Container::empty()
+                .finish(&json!({
+                    "components": [{"id": 1}, {"id": 2}],
+                    "features": [
+                        {"id": 10, "name": "Cut", "type": "extrude", "component": 1},
+                        {"id": 11, "name": "Copy", "type": "mirror", "component": 2,
+                            "features": ["Cut"], "suppressed": suppressed}
+                    ]
+                }))
+                .unwrap()
+        };
+        assert!(acts_by_name(&design(false)));
+        assert!(!acts_by_name(&design(true)));
     }
 
     #[test]
