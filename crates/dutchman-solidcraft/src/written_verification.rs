@@ -79,8 +79,10 @@ impl SolidCraftWriter {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
             }
+            // On a first opening: SolidCraft keeps an imported body in its store even when its
+            // own check refused it, and takes it from there without the check later.
             let result = cli
-                .measure(
+                .first_opening(
                     bytes,
                     remaining(allowance, started)?,
                     "saved design opening",

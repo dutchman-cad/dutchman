@@ -34,6 +34,19 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
         self.evaluate(design, timeout, label)
     }
 
+    /// Like [`measure`](Self::measure), as a computer that never opened the design answers.
+    /// SolidCraft stores a body it imported even when its own check then refuses it, and later
+    /// openings take the stored body without that check. A host with such a store starts from
+    /// an empty one for each opening.
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        self.measure(design, timeout, label)
+    }
+
     /// Open the archive and execute ordered engine commands, returning one raw result
     /// per command, including failures. The writer requests timeline.roll_to,
     /// document.inspect, model.edges and model.faces, plus inspect.measure for closed
@@ -48,18 +61,29 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
     ) -> Result<Vec<Value>, String>;
 }
 
+#[cfg(not(target_family = "wasm"))]
+const INSPECTION_LIMIT: Duration = Duration::from_secs(30);
+
 /// The native SolidCraft CLI transport, retaining launch retries, deadlines and memory watch.
 #[cfg(not(target_family = "wasm"))]
 #[derive(Clone, Debug)]
 pub struct CliEvaluator {
     path: std::path::PathBuf,
+    /// Start each run with an empty store of imported bodies.
+    unstored: bool,
+    /// The most time the measured inspection gets before a full evaluation.
+    pub(crate) inspection_limit: Duration,
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl CliEvaluator {
     /// Use an already selected CLI. Discovery/version checks are owned by the writer.
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            unstored: false,
+            inspection_limit: INSPECTION_LIMIT,
+        }
     }
     fn cached_version(&self) -> Option<crate::SolidCraftVersion> {
         crate::verify::cached_solidcraft_version(&crate::Verification::With(self.path.clone()))
@@ -69,6 +93,17 @@ impl CliEvaluator {
                     .parse::<crate::SolidCraftVersion>()
                     .ok()
             })
+    }
+
+    /// The empty store of a run in `dir`, a folder that no other run uses.
+    fn imports(&self, dir: &std::path::Path) -> Result<Option<std::path::PathBuf>, String> {
+        if !self.unstored {
+            return Ok(None);
+        }
+        let imports = dir.join("imports");
+        std::fs::create_dir(&imports)
+            .map_err(|err| format!("no folder for imported bodies: {err}"))?;
+        Ok(Some(imports))
     }
 }
 
@@ -82,7 +117,15 @@ impl SolidCraftEvaluator for CliEvaluator {
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         let dir = crate::verify::scratch_folder(&self.path)
             .map_err(|err| format!("no scratch folder: {err}"))?;
-        crate::verify::evaluate_json(&self.path, timeout, dir.path(), label, design)
+        let imports = self.imports(dir.path())?;
+        crate::verify::evaluate_json_with(
+            &self.path,
+            timeout,
+            dir.path(),
+            label,
+            design,
+            imports.as_deref(),
+        )
     }
 
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
@@ -92,6 +135,7 @@ impl SolidCraftEvaluator for CliEvaluator {
         {
             return self.evaluate(design, timeout, label);
         }
+        let started = dutchman_core::time::Instant::now();
         let command = serde_json::json!({"command":"document.inspect","params":{"measure":true}});
         let measured = match self.run(
             design,
@@ -99,7 +143,7 @@ impl SolidCraftEvaluator for CliEvaluator {
             if timeout == Duration::MAX {
                 timeout
             } else {
-                timeout.min(Duration::from_secs(30))
+                timeout.min(self.inspection_limit)
             },
             label,
         ) {
@@ -113,7 +157,27 @@ impl SolidCraftEvaluator for CliEvaluator {
         if let Some(result) = measured {
             return Ok(result);
         }
-        self.evaluate(design, timeout, label)
+        let left = if self.unstored && timeout != Duration::MAX {
+            timeout.saturating_sub(started.elapsed())
+        } else {
+            timeout
+        };
+        self.evaluate(design, left, label)
+    }
+
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let fresh = Self {
+            path: self.path.clone(),
+            unstored: true,
+            // Without a stored import, the first start does all the work.
+            inspection_limit: Duration::MAX,
+        };
+        fresh.measure(design, timeout, label)
     }
 
     fn run(
@@ -129,7 +193,16 @@ impl SolidCraftEvaluator for CliEvaluator {
         let extension = crate::verify::evaluator_extension(design);
         let input = dir.path().join(format!("history.{extension}"));
         std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
-        crate::verify::run_script_until(&self.path, deadline, dir.path(), label, &input, commands)
+        let imports = self.imports(dir.path())?;
+        crate::verify::run_script_until(
+            &self.path,
+            deadline,
+            dir.path(),
+            label,
+            &input,
+            commands,
+            imports.as_deref(),
+        )
     }
 }
 
@@ -338,6 +411,16 @@ impl SolidCraftEvaluator for Budgeted {
             .measure(design, self.remaining(timeout)?, label)
     }
 
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        self.evaluator
+            .first_opening(design, self.remaining(timeout)?, label)
+    }
+
     fn run(
         &self,
         design: &[u8],
@@ -479,6 +562,16 @@ impl SolidCraftEvaluator for Reusing {
 
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         self.answer(design, timeout, label, true)
+    }
+
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        // An answer kept from an earlier opening is not one of a first opening.
+        self.evaluator.first_opening(design, timeout, label)
     }
 
     fn run(
@@ -650,6 +743,12 @@ impl SolidCraftEvaluator for Proof {
             self.evaluator.measure(design, Duration::MAX, label)
         })
     }
+
+    fn first_opening(&self, design: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+        self.checked(label, || {
+            self.evaluator.first_opening(design, Duration::MAX, label)
+        })
+    }
     fn run(
         &self,
         design: &[u8],
@@ -680,6 +779,16 @@ impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         self.work.charge()?;
         self.evaluator.measure(design, timeout, label)
+    }
+
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        self.work.charge()?;
+        self.evaluator.first_opening(design, timeout, label)
     }
     fn run(
         &self,

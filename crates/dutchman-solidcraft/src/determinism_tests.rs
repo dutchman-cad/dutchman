@@ -400,3 +400,100 @@ fn a_saved_design_that_opens_too_slowly_is_opened_once_and_stays_not_checked() {
         Check::Verified | Check::Differs(_)
     ));
 }
+
+/// SolidCraft's own check refuses an imported body on its first opening only: by then the body
+/// is in the store, and the next opening takes it from there.
+#[cfg(unix)]
+#[test]
+fn a_refused_import_counts_although_solidcraft_has_stored_it() {
+    use std::os::unix::fs::PermissionsExt;
+    const DESIGN: &[u8] = b"blobs/body.step";
+    let _turn = crate::testing::scripts();
+    let model = historical_profiles::tests::model();
+    // Both kinds of start, and a first start that gives nothing usable: the second one must
+    // not find what the first one stored.
+    for first in ["", "[ \"$1\" = run ] && exit 1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("solidcraft-cli");
+        let script = format!(
+            r#"#!/bin/sh
+[ "$1" = --version ] && {{ echo 'solidcraft-cli 0.69.2'; exit 0; }}
+for last; do :; done
+store="${{SOLIDCRAFT_IMPORT_CACHE_DIR:-{store}}}"
+mkdir -p "$store"
+error='"the check refuses the result"'
+bodies=
+if [ -e "$store/body" ]; then
+    error=null
+    bodies='{{"name":"Body","volume_mm3":1000,"area_mm2":600,"bbox":{{"min":[0,0,0],"max":[10,10,10]}}}}'
+fi
+: > "$store/body"
+{first}
+answer="{{\"bodies\":[$bodies],\"timeline\":[{{\"name\":\"Body\",\"error\":$error}}]}}"
+case "$1" in
+    run) echo "[$answer]" ;;
+    *) echo "$answer" ;;
+esac > "$last"
+"#,
+            store = dir.path().join("store").display(),
+        );
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Only a known version is asked for a measured inspection first.
+        crate::solidcraft_version(&Verification::With(cli.clone())).unwrap();
+        let evaluator = crate::CliEvaluator::new(&cli);
+        let limit = Duration::from_secs(60);
+        assert!(evaluator.supports_measured_rollbacks());
+        let refused =
+            |answer: &Value| answer["timeline"][0]["error"] == "the check refuses the result";
+        evaluator.evaluate(DESIGN, limit, "build").unwrap();
+        let stored = evaluator.evaluate(DESIGN, limit, "build").unwrap();
+        assert!(!refused(&stored), "{stored}");
+        for _ in 0..2 {
+            let answer = evaluator.first_opening(DESIGN, limit, "first").unwrap();
+            assert!(refused(&answer), "{first}: {answer}");
+        }
+
+        let writer = SolidCraftWriter::new().verification(Verification::With(cli));
+        let mut report = Report::default();
+        writer.verify_written(&model, DESIGN, &mut report, None);
+        assert_eq!(report.failed_steps().len(), 1, "{first}");
+        assert!(report.incomplete_message().is_some());
+    }
+}
+
+/// Reading an imported body for the first time can take longer than a measured inspection
+/// gets, and one that runs out of time says nothing about the design.
+#[cfg(unix)]
+#[test]
+fn a_first_opening_may_take_longer_than_a_measured_inspection() {
+    use std::os::unix::fs::PermissionsExt;
+    let _turn = crate::testing::scripts();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("solidcraft-cli");
+    std::fs::write(
+        &path,
+        r#"#!/bin/sh
+[ "$1" = --version ] && { echo 'solidcraft-cli 0.69.2'; exit 0; }
+for last; do :; done
+sleep 2
+answer='{"bodies":[],"timeline":[{"name":"Body","error":"refused"}]}'
+case "$1" in
+    run) echo "[$answer]" ;;
+    *) echo "$answer" ;;
+esac > "$last"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::solidcraft_version(&Verification::With(path.clone())).unwrap();
+    let mut cli = crate::CliEvaluator::new(&path);
+    cli.inspection_limit = Duration::from_millis(100);
+    let whole = Duration::from_secs(120);
+    // The version must be known, or a measurement is a full evaluation from the start.
+    assert!(cli.supports_measured_rollbacks());
+    let why = cli.measure(b"design", whole, "short").unwrap_err();
+    assert!(why.contains("timed out") || why.contains("time"), "{why}");
+    let answer = cli.first_opening(b"design", whole, "first").unwrap();
+    assert_eq!(answer["timeline"][0]["error"], "refused");
+}

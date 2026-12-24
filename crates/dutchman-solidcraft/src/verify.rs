@@ -3107,6 +3107,24 @@ pub(crate) fn evaluate_json(
     name: &str,
     design: &[u8],
 ) -> Result<Value, String> {
+    evaluate_json_with(cli, timeout, dir, name, design, None)
+}
+
+/// The variable that names the folder where SolidCraft keeps bodies it imported.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) const IMPORT_STORE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
+
+/// Like [`evaluate_json`], with SolidCraft's imported bodies kept in `imports` instead of its
+/// own store.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn evaluate_json_with(
+    cli: &Path,
+    timeout: Duration,
+    dir: &Path,
+    name: &str,
+    design: &[u8],
+    imports: Option<&Path>,
+) -> Result<Value, String> {
     let extension = evaluator_extension(design);
     let input = dir.join(format!("{name}.{extension}"));
     // A script design is staged as `.json` itself, so the result needs a name of its own:
@@ -3123,6 +3141,9 @@ pub(crate) fn evaluate_json(
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if let Some(imports) = imports {
+            command.env(IMPORT_STORE, imports);
+        }
     })
     .map_err(|err| launch_failure(cli, err))?;
     let started = Instant::now();
@@ -3581,7 +3602,7 @@ pub(crate) fn run_script(
     design: &Path,
     script: &[Value],
 ) -> Result<Vec<Value>, String> {
-    run_script_until(cli, Some(deadline), dir, name, design, script)
+    run_script_until(cli, Some(deadline), dir, name, design, script, None)
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -3592,6 +3613,7 @@ pub(crate) fn run_script_until(
     name: &str,
     design: &Path,
     script: &[Value],
+    imports: Option<&Path>,
 ) -> Result<Vec<Value>, String> {
     let path = dir.join(format!("{name}.json"));
     let output = dir.join(format!("{name}-out.json"));
@@ -3611,6 +3633,9 @@ pub(crate) fn run_script_until(
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        if let Some(imports) = imports {
+            command.env(IMPORT_STORE, imports);
+        }
     })
     .map_err(|err| launch_failure(cli, err))?;
     let status = wait(&mut child, cli, deadline)?;
