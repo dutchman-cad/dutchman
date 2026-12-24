@@ -1025,6 +1025,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                         "name": body.name,
                         "reason": body.reason.map(|reason| reason.id()),
                     })).collect::<Vec<_>>(),
+                    "first_feature_only": part.first_feature_only,
                     "checked": !part.unchecked,
                     "volume_differences": part.volumes.iter().map(|volume| json!({
                         "body": volume.body,
@@ -2460,6 +2461,7 @@ mod tests {
             solids: 2,
             bodies_missing: 1,
             bodies: 3,
+            first_feature_only: true,
             unchecked: true,
             volumes: vec![dutchman_core::VolumeDifference {
                 body: Some("Lid".into()),

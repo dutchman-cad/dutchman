@@ -531,6 +531,9 @@ pub struct MissingGeometry {
     pub bodies_missing: u64,
     /// Source bodies in the part.
     pub bodies: u64,
+    /// The reader could rebuild only the first feature of the part and gave its stored faces up,
+    /// so what the later features change is missing, and nobody knows how many faces that is.
+    pub first_feature_only: bool,
     /// SolidCraft did not open the result, so only what was read is known.
     pub unchecked: bool,
     /// The solids that are there with every face, but whose volume is not the source's.
@@ -633,6 +636,7 @@ impl MissingGeometry {
             && self.preview_area.is_none()
             && self.bodies_missing == 0
             && self.volumes.is_empty()
+            && !self.first_feature_only
     }
 
     /// Whether both describe the same part of the design, with or without a prefix before
@@ -806,6 +810,13 @@ impl MissingGeometry {
                 "{more} more solid{} with another volume than in the source",
                 if more == 1 { "" } else { "s" }
             ));
+        }
+        if self.first_feature_only {
+            said.push(if said.is_empty() {
+                format!("only the first feature of {name} could be read, so later changes to its shape may be missing")
+            } else {
+                "only its first feature could be read, so more may be missing".to_owned()
+            });
         }
         if self.unchecked {
             said.push("SolidCraft didn't check the result".to_owned());
