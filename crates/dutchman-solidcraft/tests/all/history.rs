@@ -480,11 +480,12 @@ fn a_sweep_that_follows_a_3d_path_stays_only_where_the_finished_shape_confirms_i
     let checked =
         |swept| SolidCraftWriter::new().evaluator(std::sync::Arc::new(SweptBox { swept }));
     let unchecked = SolidCraftWriter::new().verification(Verification::Off);
-    for (writer, kept) in [
-        (checked(10.0), true),
-        (checked(12.0), false),
-        (unchecked, false),
+    for (writer, refusal) in [
+        (checked(10.0), None),
+        (checked(12.0), Some("replay differs")),
+        (unchecked, Some("how its profile turns along it")),
     ] {
+        let kept = refusal.is_none();
         let (document, report) = convert(&model, &writer);
         let sweep = document["features"]
             .as_array()
@@ -500,9 +501,9 @@ fn a_sweep_that_follows_a_3d_path_stays_only_where_the_finished_shape_confirms_i
             .find(|feature| feature.kind == "sweep")
             .unwrap();
         assert_eq!(step.status == dutchman_core::FeatureStatus::Mapped, kept);
-        if !kept {
+        if let Some(refusal) = refusal {
             let why = step.reason.as_deref().unwrap();
-            assert!(why.contains("how its profile turns along it"), "{why}");
+            assert!(why.contains(refusal), "{why}");
         }
     }
 }
