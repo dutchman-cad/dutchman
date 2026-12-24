@@ -955,6 +955,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_seed_the_design_does_not_end_with_takes_the_name_its_maker_gave_it() {
+        let model = json!({"feature_input_topologies": [
+            {"id": "input", "input_of": "ring", "bodies": ["shaft", "sleeve", "rib"]}]});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("shaft".into(), "Shaft".into()));
+        ctx.generated_bodies
+            .push((("post".into(), "rib".into()), "Rib".into()));
+        let ring = json!({"id": "ring"});
+        let seed = |body: &str| json!({"kind": "historical", "value": {"state": "input", "bodies": [body]}});
+        let names = |body: &str| body_seeds(&ring, Some(&seed(body)), &ctx);
+        assert_eq!(names("rib").unwrap(), ["Rib"]);
+        assert_eq!(names("shaft").unwrap(), ["Shaft"]);
+        // No step before the pattern names this one.
+        assert!(names("sleeve").is_err());
+    }
+
+    #[test]
     fn adjust_pattern_keeps_native_output_only_without_copies() {
         let model = json!({});
         let mut ctx = Context::testing(&model);

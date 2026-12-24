@@ -1713,7 +1713,8 @@ Missing, ambiguous, and forward identities remain refused; native expressions
 are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
 Several picks of one body in a Combine, Move, or Boolean target count as that one body;
 a repeat that names one body and resolves to another, and a repeated pattern seed, stay unsupported.
-A body pattern takes its picked body also when its input holds several bodies. A circular
+A body pattern takes its picked body also when its input holds several bodies, and when a later
+step uses that body up: it then has the name of the one step that made it. A circular
 pattern over a whole turn spaces its copies evenly around the circle; over any other span the
 last copy stands at the end of the span.
 
