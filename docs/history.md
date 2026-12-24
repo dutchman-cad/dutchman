@@ -744,8 +744,26 @@ metric thread label such as `M6x1`. For SolidCraft 0.40 and newer a left-hand th
 its hand, and a blind hole without an entry recess keeps its thread length; SolidCraft 0.43
 and newer also keep an ISO tolerance class such as `6H`. What doesn't carry across (a thread
 length in a through or recessed hole, or any of these on an older target) is listed in the
-report as Degraded. Taper, exit treatments, and modeled threads are not supported yet,
-and the report names the option.
+report as Degraded. Modeled threads are not supported yet, and the report names the option.
+
+A through hole with a chamfer, countersink or counterbore where it leaves the part becomes two
+steps for SolidCraft 0.69 and newer: the hole, and a cut from the exit face back into the part.
+A hole with a tapered bore becomes a drafted cut from the plane where the hole starts, narrower
+or wider along the drilling direction as the source states. A tapered bore with a drill point is
+a full turn of its section about the hole axis instead. Several positions share one cut when
+their circles stay apart. A pattern of the hole repeats all of its steps.
+
+These cuts keep a fixed place and do not follow a later change of the thickness; the report says
+so. The exit face must therefore be proven: as the flat end of the only body before the hole, or
+as the wide end of the stored wall that the treatment left. The diameter of a tapered bore is
+read as the one where the hole starts, so a tapered hole replaces the original shape only when a
+finished check finds the same shape. A thread on a tapered bore is left out and listed as
+Degraded.
+
+The history stops with a named reason at a blind hole with an exit treatment, a taper of 90
+degrees or more, a taper that closes the bore before its end, a tapered hole with a counterbore
+or countersink, and an exit treatment that reaches the entry of the hole.
+
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft

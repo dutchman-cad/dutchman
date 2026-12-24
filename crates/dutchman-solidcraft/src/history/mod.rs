@@ -34,6 +34,7 @@ mod first_face;
 mod helix;
 mod helpers;
 mod hole;
+mod hole_ends;
 mod hole_sides;
 pub(crate) mod infer;
 pub(crate) mod late_join;
@@ -3934,6 +3935,10 @@ fn map_into(
                     .as_object_mut()
                     .and_then(|fields| fields.remove(blend::PICK_ORDER))
                     .is_some();
+                let of_hole = mapped
+                    .as_object_mut()
+                    .and_then(|fields| fields.remove(hole_ends::PARTS))
+                    .is_some();
                 // A frozen shape repeats nothing, so no later pattern may seed it.
                 if let Some(id) = feature
                     .get("id")
@@ -3946,7 +3951,9 @@ fn map_into(
                     let written = extras
                         .iter()
                         .filter_map(|index| history.features.get(*index));
-                    let mut halves: Vec<String> = if apart {
+                    let mut halves: Vec<String> = if of_hole {
+                        hole_ends::parts(written)
+                    } else if apart {
                         written
                             .filter(|part| part.get("type") == mapped.get("type"))
                             .filter_map(|part| part.get("name")?.as_str().map(str::to_owned))
@@ -5521,7 +5528,8 @@ fn prove_blend_inputs(
                 let target = history
                     .features
                     .get_mut(pending.feature.saturating_add(inserted))
-                    .and_then(Value::as_object_mut);
+                    .and_then(Value::as_object_mut)
+                    .filter(|fields| !hole_ends::is_cut(fields));
                 if let Some(fields) = target {
                     fields.insert("body".to_owned(), json!(body));
                 }
@@ -5565,7 +5573,10 @@ fn prove_blend_inputs(
                     .features
                     .get_mut(pending.feature.saturating_add(inserted));
                 let value = serde_json::json!(direction);
-                if let Some(fields) = target.and_then(Value::as_object_mut) {
+                if let Some(fields) = target
+                    .and_then(Value::as_object_mut)
+                    .filter(|fields| !hole_ends::is_cut(fields))
+                {
                     let changed = fields.get("direction") != Some(&value);
                     fields.insert("direction".to_owned(), value);
                     if changed && index.saturating_add(1) < blends.len() {
@@ -7535,6 +7546,9 @@ fn map_feature(
         }
         Some("hole") if placed_start::applies(feature, definition) => {
             placed_start::map(feature, definition, ctx, report).map(Mapped::Feature)
+        }
+        Some("hole") if hole_ends::applies(definition) => {
+            hole_ends::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding, report),

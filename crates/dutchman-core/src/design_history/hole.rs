@@ -332,8 +332,8 @@ pub(super) fn project(
     if let Some(diameter) = diameter {
         shape_row.insert("diameter".to_owned(), json!(diameter));
     }
-    if bore.get("far_chamfer").is_some() {
-        shape_row.insert("exit_kind".to_owned(), json!({"kind": "chamfer"}));
+    if let Some(far) = bore.get("far_chamfer") {
+        shape_row.insert("exit_kind".to_owned(), exit_chamfer(far, binder)?);
     }
     row.insert("shape".to_owned(), Value::Object(shape_row));
     if let Some(extent) = extent {
@@ -1285,6 +1285,22 @@ fn drill_point(bottom: Option<&Value>, binder: &Binder<'_>) -> Result<Drill, Str
 
 fn dimension(body: &Value, key: &str, binder: &Binder<'_>) -> Result<Option<f64>, String> {
     body.get(key).map(|value| binder.number(value)).transpose()
+}
+
+/// The chamfer where a hole leaves the part, with the two sizes that the design states. A size
+/// that is not stated is left out, so the mapper can refuse a chamfer that stays open.
+fn exit_chamfer(far: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    let mut row = Map::new();
+    row.insert("kind".to_owned(), json!("chamfer"));
+    for key in ["diameter", "depth"] {
+        if let Some(size) = dimension(far, key, binder)? {
+            row.insert(key.to_owned(), json!(size));
+        }
+    }
+    if let Some(angle) = far.get("angle") {
+        row.insert("angle".to_owned(), json!(binder.angle(angle)?));
+    }
+    Ok(Value::Object(row))
 }
 
 /// The entry form of a hole: its kind and the dimensions of its recess.

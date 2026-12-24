@@ -214,7 +214,7 @@ fn counterbores_countersinks_and_drill_points_keep_their_dimensions() {
         partial["value"]["shape"]["construction"]["value"]["kind"]["kind"],
         "partial_counterbore"
     );
-    // An entry chamfer is the row's chamfer form; an exit chamfer is left for the mapper to refuse.
+    // An entry chamfer is the row's chamfer form; an exit chamfer keeps the stated sizes.
     let chamfer = hole_row(hole(
         json!({"kind": "bore", "diameter": lit(json!(4.0)),
             "near_chamfer": {"diameter": lit(json!(6.0)), "angle": lit(json!(1.5))},
@@ -225,7 +225,10 @@ fn counterbores_countersinks_and_drill_points_keep_their_dimensions() {
         chamfer["value"]["shape"]["construction"]["value"]["kind"]["kind"],
         "chamfer"
     );
-    assert!(chamfer["value"]["shape"]["exit_kind"].is_object());
+    assert_eq!(
+        chamfer["value"]["shape"]["exit_kind"],
+        json!({"kind": "chamfer", "diameter": 6.0, "angle": 1.5})
+    );
 }
 
 #[test]
@@ -501,11 +504,26 @@ fn geometric_threads_keep_the_native_geometry_refusal() {
 }
 
 #[test]
-fn exit_chamfers_are_preserved_for_the_mapper_to_refuse() {
-    let row = hole_row(hole(bore(4.0), |v| {
-        v["shape"]["far_chamfer"] = json!({"diameter":lit(json!(6.0)),"angle":lit(json!(1.5))});
-    }));
-    assert_eq!(row["value"]["shape"]["exit_kind"]["kind"], "chamfer");
+fn exit_chamfers_keep_the_sizes_the_design_states() {
+    for (far, sizes) in [
+        (
+            json!({"diameter": lit(json!(6.0)), "angle": lit(json!(1.5))}),
+            json!({"kind": "chamfer", "diameter": 6.0, "angle": 1.5}),
+        ),
+        (
+            json!({"diameter": lit(json!(6.0)), "depth": lit(json!(1.0))}),
+            json!({"kind": "chamfer", "diameter": 6.0, "depth": 1.0}),
+        ),
+        (
+            json!({"diameter": lit(json!(6.0))}),
+            json!({"kind": "chamfer", "diameter": 6.0}),
+        ),
+    ] {
+        let row = hole_row(hole(bore(4.0), |v| {
+            v["shape"]["far_chamfer"] = far;
+        }));
+        assert_eq!(row["value"]["shape"]["exit_kind"], sizes);
+    }
 }
 
 #[test]
@@ -1674,6 +1692,104 @@ fn the_walls_of_a_hole_are_coaxial_and_of_its_size() {
     assert!(check(whole, vec![round(5.0, 2.0)])
         .unwrap_err()
         .contains("leave out"));
+}
+
+#[test]
+fn the_wall_of_a_tapered_hole_has_its_radius_at_the_position() {
+    use super::super::states::HoleChange;
+
+    let angle = 0.05_f64.atan();
+    let design = json!({});
+    let sketches = super::Sketches::new(&design);
+    let prove = |row: &Value, new_faces: Vec<Value>, omitted_faces: Vec<Value>| {
+        super::drilled::prove(
+            row.as_object().unwrap(),
+            &HoleChange {
+                body: FIRST.to_owned(),
+                new_faces,
+                omitted_faces,
+            },
+            &sketches,
+        )
+    };
+    let hole = |taper: f64| {
+        json!({"placements": [directed(DOWN)], "taper_angle": taper,
+            "shape": {"diameter": 4.0,
+                "construction": {"value": {"kind": {"kind": "simple"}}}}})
+    };
+    let start = directed(DOWN)["position"]["z"].as_f64().unwrap();
+    // A cone that is `radius` wide 4 mm below the position. Its own axis points up or down.
+    let cone = |axis: [f64; 3], radius: f64, half_angle: f64| {
+        json!({"kind": "cone", "origin": xyz([5.0, 5.0, start - 4.0]), "axis": xyz(axis),
+            "radius": radius, "ratio": 1.0, "half_angle": half_angle})
+    };
+    // Narrowing by 0.05 for each millimeter, the bore is 1.8 wide there; widening, 2.2.
+    for (taper, radius) in [(angle, 1.8), (-angle, 2.2)] {
+        for (axis, half_angle) in [(DOWN, -taper), (UP, taper)] {
+            let wall = cone(axis, radius, half_angle);
+            assert_eq!(prove(&hole(taper), vec![wall.clone()], vec![]), Ok(()));
+            // The other taper, another width at the position, and a straight wall differ.
+            assert!(prove(&hole(-taper), vec![wall.clone()], vec![]).is_err());
+            assert!(prove(&hole(taper), vec![cone(axis, 2.0, half_angle)], vec![]).is_err());
+            assert!(prove(&hole(0.0), vec![wall.clone()], vec![]).is_err());
+            // A body that the states leave out must not have this wall.
+            assert!(prove(&hole(taper), vec![wall.clone()], vec![wall])
+                .unwrap_err()
+                .contains("leave out"));
+        }
+    }
+    let steep = hole(std::f64::consts::FRAC_PI_2);
+    assert!(prove(&steep, vec![cone(DOWN, 2.0, 0.1)], vec![]).is_err());
+}
+
+#[test]
+fn a_treated_exit_belongs_to_the_walls_of_its_hole() {
+    use super::super::states::HoleChange;
+
+    let design = json!({});
+    let sketches = super::Sketches::new(&design);
+    let round = |radius: f64| {
+        json!({"kind": "cylinder", "origin": xyz([5.0, 5.0, 2.0]), "axis": xyz(UP),
+            "radius": radius})
+    };
+    let cone = |half_angle: f64| {
+        json!({"kind": "cone", "origin": xyz([5.0, 5.0, 2.0]), "axis": xyz(DOWN), "radius": 2.0,
+            "ratio": 1.0, "half_angle": half_angle})
+    };
+    let eighth = std::f64::consts::FRAC_PI_4;
+    for (exit, wall, wrong) in [
+        (
+            json!({"kind": "chamfer", "diameter": 6.0, "angle": 1.5}),
+            cone(0.75),
+            cone(0.5),
+        ),
+        (
+            json!({"kind": "chamfer", "diameter": 6.0, "depth": 1.0}),
+            cone(eighth),
+            cone(0.75),
+        ),
+        (
+            json!({"kind": "counterbore", "diameter": 6.0, "depth": 1.0}),
+            round(3.0),
+            round(2.5),
+        ),
+    ] {
+        let row = json!({"placements": [directed(DOWN)], "shape": {"diameter": 4.0,
+            "construction": {"value": {"kind": {"kind": "simple"}}}, "exit_kind": exit}});
+        let check = |face: Value| {
+            super::drilled::prove(
+                row.as_object().unwrap(),
+                &HoleChange {
+                    body: FIRST.to_owned(),
+                    new_faces: vec![round(2.0), face],
+                    omitted_faces: vec![],
+                },
+                &sketches,
+            )
+        };
+        assert_eq!(check(wall), Ok(()));
+        assert!(check(wrong).is_err());
+    }
 }
 
 #[test]

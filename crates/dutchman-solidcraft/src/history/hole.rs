@@ -590,9 +590,9 @@ pub(super) fn places(
 
 /// How far below the entry the cylindrical bore starts: the depth of a counterbore, or of the
 /// cone between a countersink's two diameters.
-fn recess_depth(form: &Value, diameter: f64) -> Result<f64, String> {
+pub(super) fn recess_depth(form: &Value, diameter: f64) -> Result<f64, String> {
     let depth = match form.get("kind").and_then(Value::as_str) {
-        Some("counterbore") => number(form.get("depth")),
+        Some("counterbore" | "counterbore_drilled") => number(form.get("depth")),
         Some("countersink" | "chamfer") => number(form.get("diameter"))
             .zip(number(form.get("angle")))
             .map(|(entry, angle)| (entry - diameter) / 2.0 / (angle / 2.0).tan()),
@@ -636,7 +636,7 @@ pub(super) fn first_face_note(feature: &Value, ctx: &Context) -> String {
 }
 
 /// A datum supplies the start plane only when no entry face was selected.
-fn datum_start(definition: &Value, ctx: &Context) -> Result<Value, String> {
+pub(super) fn datum_start(definition: &Value, ctx: &Context) -> Result<Value, String> {
     let mut out = definition.clone();
     let is_datum = |value: &Value| value.get("kind").and_then(Value::as_str) == Some("datum");
     if definition
@@ -1446,6 +1446,29 @@ fn side_unproven(feature: &Value, points: Option<&Value>, direction: V3, ctx: &C
 /// a body this proof does not cover.
 fn material_side(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<V3> {
     const NEAR: f64 = 1e-7;
+    let along = sketch.normal;
+    let span = only_body_span(feature, along, ctx)?;
+    let at = dot(sketch.origin, along);
+    if at >= span.high - NEAR {
+        Some(along.map(|c| -c))
+    } else if at <= span.low + NEAR {
+        Some(along)
+    } else {
+        None
+    }
+}
+
+/// Where the only body before a hole lies along a direction.
+pub(super) struct BodySpan {
+    pub(super) low: f64,
+    pub(super) high: f64,
+    /// Whether the body ends on both sides in a flat face square to the direction.
+    pub(super) square: bool,
+}
+
+/// The heights along `along` between which the only body before `feature` lies. `None` when
+/// another or unmapped feature comes before it, or for a body this proof does not cover.
+pub(super) fn only_body_span(feature: &Value, along: V3, ctx: &Context) -> Option<BodySpan> {
     let ordinal = feature.get("ordinal").and_then(Value::as_u64)?;
     let mut earlier = ctx.arena("features").iter().filter(|row| {
         // Reference geometry makes no body: an Inventor part lists its three origin planes first.
@@ -1469,12 +1492,13 @@ fn material_side(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<V3> 
     if op.get("op").and_then(Value::as_str) != Some("new_body") {
         return None;
     }
-    let along = sketch.normal;
+    let mut square = true;
     let (low, high) = match super::operation_kind(body)? {
         "block" => {
             let (corner, extent) = super::primitive::box_bounds(op).ok()?;
-            // A box's height range along the normal: its corner plus, per axis, the part of
-            // its extent that points along or against the normal.
+            // A box's height range along the direction: its corner plus, per axis, the part of
+            // its extent that points along or against it.
+            square = along.iter().any(|c| c.abs() >= 1.0 - 1e-9);
             let base = dot(corner, along);
             let (rise, fall) = extent
                 .iter()
@@ -1517,14 +1541,7 @@ fn material_side(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<V3> 
         }
         _ => return None,
     };
-    let at = dot(sketch.origin, along);
-    if at >= high - NEAR {
-        Some(along.map(|c| -c))
-    } else if at <= low + NEAR {
-        Some(along)
-    } else {
-        None
-    }
+    Some(BodySpan { low, high, square })
 }
 
 /// A whole cylinder an entry face of the hole's own input topology stands on. The input
@@ -2638,11 +2655,11 @@ fn box_cap(op: &Value, face: &PlanarFace) -> Option<V3> {
     })
 }
 
-fn sub(a: V3, b: V3) -> V3 {
+pub(super) fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
 }
 
-fn add(a: V3, direction: V3, distance: f64) -> V3 {
+pub(super) fn add(a: V3, direction: V3, distance: f64) -> V3 {
     [
         a[0] + direction[0] * distance,
         a[1] + direction[1] * distance,
@@ -2771,7 +2788,7 @@ fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<Plana
 }
 
 /// Whether an active feature after `feature` can change the body.
-fn shape_changes_after(feature: &Value, ctx: &Context) -> bool {
+pub(super) fn shape_changes_after(feature: &Value, ctx: &Context) -> bool {
     let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
     let Some(at) = ordinal(feature) else {
         return true;
@@ -4323,6 +4340,64 @@ impl<'a> StoredBody<'a> {
             .filter(|other| other.get("id") != face.get("id") && uses(other))
             .peekable();
         beyond.peek().is_some() && beyond.all(flat)
+    }
+
+    /// The walls about the line through `entry` along `direction`, of any radius, that lie
+    /// between two whole circles: the height and the radius of each circle, the lower first.
+    pub(super) fn round_walls(&self, entry: V3, direction: V3) -> Vec<[(f64, f64); 2]> {
+        let row = |arena, id| self.row(arena, id);
+        let near = crate::tolerances::FACE_POSITION_MM;
+        // The height of a point on the line, `None` for a point beside it.
+        let height = |point: V3| -> Option<f64> {
+            let away = sub(point, entry);
+            let along = dot(away, direction);
+            (dot(away, away) - along * along <= near * near).then_some(along)
+        };
+        let square = |axis: V3| dot(axis, direction).abs() >= 1.0 - 1e-9;
+        let rim = |lp: &'a Value| -> Option<(f64, f64)> {
+            let coedges = row("loops", lp)?.pointer("/boundary/coedges")?.as_array()?;
+            let [coedge] = coedges.as_slice() else {
+                return None;
+            };
+            let edge = row("edges", row("coedges", coedge)?.get("edge")?)?;
+            let curve = row("curves", edge.pointer("/carrier/curve")?)?.pointer("/geometry/value")?;
+            let range = edge.pointer("/carrier/param_range")?.as_array()?;
+            let span = number(range.get(1))? - number(range.first())?;
+            if curve.get("kind")?.as_str()? != "circle"
+                || (span.abs() - std::f64::consts::TAU).abs() > 1e-9
+                || !square(unit(v3(curve.get("axis"))?)?)
+            {
+                return None;
+            }
+            Some((
+                height(v3(curve.get("center"))?)?,
+                number(curve.get("radius"))?,
+            ))
+        };
+        self.faces
+            .iter()
+            .filter_map(|face| {
+                let shell = row("shells", face.get("shell")?)?;
+                let region = row("regions", shell.get("region")?)?;
+                let surface = row("surfaces", face.get("surface")?)?.pointer("/geometry/value")?;
+                if region.get("body")?.as_str()? != self.id
+                    || !matches!(surface.get("kind")?.as_str()?, "cylinder" | "cone")
+                    || !square(unit(v3(surface.get("axis"))?)?)
+                {
+                    return None;
+                }
+                height(v3(surface.get("origin"))?)?;
+                let [first, second] = face.pointer("/loops/loops")?.as_array()?.as_slice() else {
+                    return None;
+                };
+                let (first, second) = (rim(first)?, rim(second)?);
+                Some(if first.0 <= second.0 {
+                    [first, second]
+                } else {
+                    [second, first]
+                })
+            })
+            .collect()
     }
 
     /// The walls of the bore of `radius` about `direction` through `entry`. Two whole circular

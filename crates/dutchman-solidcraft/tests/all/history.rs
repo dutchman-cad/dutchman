@@ -7687,7 +7687,7 @@ fn unsupported_hole_ends_have_specific_reasons() {
 }
 
 #[test]
-fn native_threads_and_exit_treatments_are_refused() {
+fn native_threads_and_exit_treatments_of_blind_holes_are_refused() {
     let _integration_test = crate::parallel_test();
     for (change, reason) in [
         (
@@ -7696,8 +7696,8 @@ fn native_threads_and_exit_treatments_are_refused() {
         ),
         (
             json!({"shape": {"diameter": 4.0, "construction": {"kind": "form", "value": {"kind": {"kind": "simple"}}}, "exit_kind": {"kind": "chamfer", "diameter": 6.0,
-                "angle": 1.5}}}),
-            "a hole with an exit treatment is not mapped yet",
+                "angle": 1.5}}, "extent": {"kind": "blind", "length": 6.0}}),
+            "a blind hole with an exit treatment is not supported yet",
         ),
     ] {
         let model = holed_cube(4.0, |hole| {
@@ -7718,12 +7718,52 @@ fn native_threads_and_exit_treatments_are_refused() {
 }
 
 #[test]
+fn an_exit_chamfer_of_a_through_hole_is_a_cut_on_the_far_face() {
+    let _integration_test = crate::parallel_test();
+    let model = holed_cube(4.0, |hole| {
+        hole["shape"]["exit_kind"] =
+            json!({"kind": "chamfer", "diameter": 6.0, "angle": std::f64::consts::FRAC_PI_2});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.69.0".parse().unwrap()))
+            .replay(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    // The bore, the circle on the far face at z = 0, and the cut back into the cube.
+    let [bore, profile, cut] = [3, 4, 5].map(|index| &document["features"][index]);
+    assert_eq!(bore["type"], "hole");
+    assert_eq!(bore["name"], "Hole (bore)");
+    assert_eq!(profile["type"], "sketch");
+    assert_eq!(profile["plane"]["plane"]["origin"], json!([5.0, 5.0, 0.0]));
+    assert_eq!(profile["sketch"]["curves"][0]["r"], 3.0);
+    assert_eq!(cut["type"], "extrude");
+    assert_eq!(cut["name"], "Hole");
+    assert_eq!(cut["operation"], "cut");
+    assert_eq!(cut["sketch"], profile["id"]);
+    // From 6 mm wide to 4 mm at 45 degrees is 1 mm deep.
+    let number = |value: &Value| -> f64 {
+        let text = value.as_str().unwrap();
+        text.split(' ').next().unwrap().parse().unwrap()
+    };
+    assert!((number(&cut["extent"]["distance"]) - 1.0).abs() < 1e-9);
+    assert!((number(&cut["extent"]["taper"]) + 45.0).abs() < 1e-9);
+    assert!(cut.get("_hole_parts").is_none());
+}
+
+#[test]
 fn holes_refuse_unproven_faces_and_unsupported_geometry() {
     let _integration_test = crate::parallel_test();
     for (change, reason) in [
         (
-            json!({"taper_angle": 0.1}),
-            "a tapered hole is not mapped yet",
+            json!({"taper_angle": 0.1, "shape": {"diameter": 4.0, "construction": {"kind": "form", "value": {"kind": {"kind": "counterbore", "diameter": 6.0, "depth": 2.0}}}}}),
+            "a tapered hole with a counterbore or countersink is not supported yet",
         ),
         (
             json!({"shape": {"diameter": 4.0, "construction": {"kind": "form", "value": {"kind": {"kind": "simple"}, "specification": {"kind": "threaded", "standard": "ISO",

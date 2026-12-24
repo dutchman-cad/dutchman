@@ -841,6 +841,10 @@ pub enum VersionGate {
     /// A hole to both sides of its sketch plane, written as two holes with the sketch-point side
     /// control. New work, so it starts at the default target, inside the support window.
     HoleBothSides,
+    /// A hole with a treated far end or a tapered bore, written with drafted or revolved cuts.
+    /// Both cuts are older. New work, so it starts at the default target, inside the support
+    /// window.
+    HoleEnds,
     /// A mirrored part copy: the linked body, a Mirror that names its copy, and a Remove of the
     /// unmirrored body. The gate starts at the default target, which is inside the support
     /// window.
@@ -937,6 +941,7 @@ impl VersionGate {
             | Self::PartSplit
             | Self::SheetFold
             | Self::HoleBothSides
+            | Self::HoleEnds
             | Self::MirroredPartCopy
             | Self::ThinLoft
             | Self::SlantedPlaneExtent
@@ -7845,6 +7850,7 @@ mod version_tests {
             VersionGate::PartSplit,
             VersionGate::SheetFold,
             VersionGate::HoleBothSides,
+            VersionGate::HoleEnds,
             VersionGate::MirroredPartCopy,
             VersionGate::ThinLoft,
             VersionGate::SlantedPlaneExtent,

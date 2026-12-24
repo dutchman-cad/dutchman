@@ -140,13 +140,14 @@ this order:
 2. The stored states before and after the hole. With complete states, exactly one body has to
    change. When a state leaves bodies out, the new faces of that body also have to be cylinders
    and cones of the hole's size on its axis, or flat floors square to it, and the final shape of
-   every body left out must not have such a wall.
+   every body left out must not have such a wall. The wall of a tapered hole is a cone that has
+   the hole's diameter at its stated position and leans the stated way.
 3. The timeline, when the states can't be compared and the steps before the hole prove that
    exactly one body exists.
 
-Otherwise the history stops at the hole, and the message names the missing fact. A tapered
-hole, a hole placed by a whole sketch, and a body moved from where its faces are stated are not
-compared with a state that leaves bodies out.
+Otherwise the history stops at the hole, and the message names the missing fact. A hole placed
+by a whole sketch, a tapered hole placed on an axis, and a body moved from where its faces are
+stated are not compared with a state that leaves bodies out.
 
 Variable-warning regressions use typed parameters and literal fillet dimensions
 with an evaluated input state. They retain source suppression-adapter checks and

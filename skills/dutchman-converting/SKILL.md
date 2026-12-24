@@ -520,8 +520,11 @@ unsupported corner transitions, section interpolation, tangent-path extension or
 simplification. Explain that the converted design keeps its original geometry.
 
 Holes keep chamfered entries and tapped holes (the bore plus an ISO metric thread label; a
-thread's hand, class, and length are listed as losses). Taper, exit treatments, modeled
-threads, and bounded entry recesses with drill points on older targets block history: explain the reported reason.
+thread's hand, class, and length are listed as losses). For SolidCraft 0.69 and newer a chamfer,
+countersink or counterbore at the exit of a through hole is a separate cut after the hole, and a
+tapered bore is a cut instead of a hole. Modeled threads, exit treatments on blind holes, tapered
+holes with an entry recess, and bounded entry recesses with drill points on older targets block
+history: explain the reported reason.
 "SolidCraft holes take a drill point only on a plain drilled hole" means SolidCraft 0.21.0
 ignores drill points on bounded counterbores and countersinks; conversion keeps the original geometry.
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and

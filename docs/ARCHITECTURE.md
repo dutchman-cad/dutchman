@@ -426,7 +426,8 @@ solid feature's one-sided new-body extrusion; a face from final geometry alone i
 chamfered entries map as countersinks; a tapped hole keeps its resolved bore and an ISO
 metric thread label (`M6x1`, the pitch from the designation, the source, or the coarse
 series), and the thread's hand, class, and length are reported as Degraded, not mapped;
-exit treatments, taper, and modeled threads are not mapped;
+modeled threads are not mapped; an exit treatment of a through hole is a cut of its own, and a
+tapered bore is a drafted or revolved cut instead of a hole (`history/hole_ends.rs`);
 patterns of earlier features or named bodies, linear in one or
 two directions (a symmetric direction, with instances on both sides of the original, becomes a
 centerd SolidCraft direction), circular over a partial span or all the way round, or at fixed spacing along
