@@ -622,6 +622,13 @@ fn pages_from_records(
                     "image and center mark drawing geometry is not supported yet",
                 ),
                 Some(form) => {
+                    // A balloon's place is the center of its text where the source says no other.
+                    let anchor = presentation.anchor.or_else(|| {
+                        matches!(form, PresentationForm::Balloon { .. }).then_some(TextAnchor {
+                            horizontal: HorizontalAnchor::Center,
+                            vertical: VerticalAnchor::Middle,
+                        })
+                    });
                     let marks = match form {
                         PresentationForm::Leader { path } => {
                             marks::leader(path.iter().map(|at| spot.beside(at.get())).collect())
@@ -633,7 +640,11 @@ fn pages_from_records(
                             .zip(position)
                             .map(|(text, at)| {
                                 let tip = tip.map(|tip| spot.in_view(tip.get()));
-                                marks::balloon(text, at, text_height(presentation), tip)
+                                let height = text_height(presentation);
+                                let center = anchor.map_or(at, |anchor| {
+                                    marks::middle(text, at, height, anchor, spot.angle)
+                                });
+                                marks::balloon(text, center, height, tip)
                             }),
                         _ => None,
                     }
@@ -706,7 +717,7 @@ fn pages_from_records(
                                     written_lines = written_lines.saturating_add(1);
                                 }
                             }
-                            if let Some(attachment) = presentation.anchor.and_then(attachment) {
+                            if let Some(attachment) = anchor.and_then(attachment) {
                                 // One text holds every line, placed from the point of it the
                                 // source states.
                                 document.entities.push((
@@ -721,7 +732,7 @@ fn pages_from_records(
                                 ));
                                 notes.push(Severity::Degraded, subject, "text keeps its height, turn, and alignment; font family, line spacing, and rich styling are not carried");
                             } else {
-                                let align = match presentation.anchor.map(|at| at.horizontal) {
+                                let align = match anchor.map(|at| at.horizontal) {
                                     Some(HorizontalAnchor::Center) => Align::Center,
                                     Some(HorizontalAnchor::Right) => Align::Right,
                                     Some(HorizontalAnchor::Left) | None => Align::Left,
@@ -1476,7 +1487,9 @@ mod tests {
         assert!(near(line.point(10), [20.0, 32.0]));
         assert!(near(of("CIRCLE")[0].point(10), [60.0, 30.0]));
         assert_eq!(of("SOLID").len(), 2);
-        assert_eq!(of("TEXT")[0].text(1), Some("7"));
+        let text = of("MTEXT")[0];
+        assert_eq!((text.text(1), text.text(71)), (Some("7"), Some("5")));
+        assert!(near(text.point(10), [60.0, 30.0]));
         assert!(says(&pages[0], "Leader", "arrow at its first point"));
         assert!(says(&pages[0], "Balloon", "circle with a straight line"));
         // Without a path there is nothing to write, and the report says so.

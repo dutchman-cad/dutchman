@@ -1,5 +1,8 @@
 //! Marks beside the curves of a view: detail circles, leaders, and balloons.
 
+use cadmpeg_ir::pmi::{HorizontalAnchor, TextAnchor, VerticalAnchor};
+use dutchman_core::drawing::Frame;
+
 use crate::dimensions::{along, arrow, arrow_size, direction, sub, GAP};
 use crate::entities::{Align, Entity};
 use crate::text::room;
@@ -42,6 +45,30 @@ pub(crate) fn leader(path: Vec<[f64; 2]>) -> Option<Vec<Entity>> {
         },
     };
     Some(vec![line, head])
+}
+
+/// The center of a text placed at `at` by the point of it that `anchor` names, turned by `angle`
+/// radians.
+pub(crate) fn middle(
+    text: &str,
+    at: [f64; 2],
+    height: f64,
+    anchor: TextAnchor,
+    angle: f64,
+) -> [f64; 2] {
+    let [width, tall] = room(text, height);
+    let x = match anchor.horizontal {
+        HorizontalAnchor::Left => width / 2.0,
+        HorizontalAnchor::Center => 0.0,
+        HorizontalAnchor::Right => -width / 2.0,
+    };
+    let y = match anchor.vertical {
+        VerticalAnchor::Top => -tall / 2.0,
+        VerticalAnchor::Middle => 0.0,
+        VerticalAnchor::Baseline => height - tall / 2.0,
+        VerticalAnchor::Bottom => tall / 2.0,
+    };
+    Frame { origin: at, angle }.apply([x, y])
 }
 
 /// A balloon around a text centered at `at`, with a line from it to its tip. The text itself is
@@ -99,6 +126,55 @@ mod tests {
         assert!(leader(vec![[1.0, 1.0], [1.0, 1.0]]).is_none());
         assert!(leader(vec![[1.0, 1.0]]).is_none());
         assert!(leader(Vec::new()).is_none());
+    }
+
+    #[test]
+    fn the_middle_of_a_text_follows_its_anchor_and_turn() {
+        let [width, tall] = room("ab\ncd", 4.0);
+        let from = |horizontal, vertical, angle| {
+            let anchor = TextAnchor {
+                horizontal,
+                vertical,
+            };
+            middle("ab\ncd", [10.0, 20.0], 4.0, anchor, angle)
+        };
+        let near = |found: [f64; 2], x: f64, y: f64| {
+            assert!(
+                (found[0] - 10.0 - x).abs() < 1e-9 && (found[1] - 20.0 - y).abs() < 1e-9,
+                "{found:?}"
+            );
+        };
+        let (half, down) = (width / 2.0, tall / 2.0);
+        near(
+            from(HorizontalAnchor::Center, VerticalAnchor::Middle, 1.0),
+            0.0,
+            0.0,
+        );
+        near(
+            from(HorizontalAnchor::Left, VerticalAnchor::Top, 0.0),
+            half,
+            -down,
+        );
+        near(
+            from(HorizontalAnchor::Right, VerticalAnchor::Bottom, 0.0),
+            -half,
+            down,
+        );
+        near(
+            from(HorizontalAnchor::Center, VerticalAnchor::Baseline, 0.0),
+            0.0,
+            4.0 - down,
+        );
+        // Turned a quarter, what is right of the point is above it.
+        near(
+            from(
+                HorizontalAnchor::Left,
+                VerticalAnchor::Middle,
+                std::f64::consts::FRAC_PI_2,
+            ),
+            0.0,
+            half,
+        );
     }
 
     #[test]
