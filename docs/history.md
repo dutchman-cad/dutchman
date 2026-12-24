@@ -385,6 +385,24 @@ Geometry-only output has no source measurements to compare against, so a solid i
 an open shell is still reported. Sheets remain exempt from volume and closed-shell checks.
 `--no-verify` skips these checks too.
 
+### Steps on the body of a Base Feature
+
+A Fusion component's timeline can list a Base Feature whose body another component holds. The Base
+Feature goes to the part with that body. The steps after it that state no component and change only
+that body go there too: fillets, chamfers, shells, face offsets and deleted faces, and an extrude
+together with its sketch when all of this holds:
+
+- The sketch is a step of the same timeline, states no component, and nothing else uses it.
+- Neither step needs a plane, axis, or point, or another sketch, that the source leaves unsolved.
+- The extrude takes nothing from another body, and doesn't end at the next or last face it meets
+  or at geometry the source doesn't identify.
+- The body right after the extrude shows where the sketch lies: as drawn, or moved by the placement
+  between the two components. When neither fits, or both do, the place isn't proven.
+
+The sketch is then in that part only, in its coordinates. The first step that doesn't qualify stays
+where it was listed, and so do the steps on that body after it; the part's history stops there, and
+the report names the step.
+
 ### A step that changes another component's body
 
 A step can be held by one component and change a body of another, such as an extrude in the top

@@ -5269,16 +5269,44 @@ fn slice(
             body_owners.entry(body).or_default().insert(id);
         }
     }
-    let followers = match state_index {
+    // A document, or the definition a timeline builds, that nothing places is the world itself.
+    let documents: BTreeSet<&str> = histories
+        .iter()
+        .map(|history| history.definition.as_str())
+        .chain(root_definitions.iter().copied())
+        .collect();
+    let world = |id: &str| {
+        let placed = occurrences
+            .iter()
+            .any(|row| definition_key(row) == Some(id));
+        if !placed && documents.contains(id) {
+            return Some(IDENTITY);
+        }
+        single_world(occurrences, Some(id))
+    };
+    // How the coordinates of the component `owner` move into those of the part `part`, where both
+    // are at the end: a part with more than one place in the world is looked at inside `owner`.
+    let between = |part: &str, owner: &str| {
+        let frame = stored_frame_component(wire, part);
+        match world(frame) {
+            Some(here) => world(owner).map(|there| compose(&inverse(&here), &there)),
+            None => pose_inside(occurrences, frame, owner).map(|within| inverse(&within)),
+        }
+    };
+    let Followers {
+        steps: followers,
+        sketches: followed_sketches,
+    } = match state_index {
         Some(states) => base_followers(
             &model.ir,
             slices,
             &histories,
-            &states.feature_bodies,
+            states,
             &body_owners,
             &root_definitions,
+            &between,
         )?,
-        None => BTreeMap::new(),
+        None => Followers::default(),
     };
     let owned = |row: &Value| match owner {
         HistoryOwner::Definition(_) => {
@@ -5304,21 +5332,6 @@ fn slice(
                     .and_then(|id| scopes.get(id).copied())
             })
             .map(str::to_owned)
-    };
-    // A document, or the definition a timeline builds, that nothing places is the world itself.
-    let documents: BTreeSet<&str> = histories
-        .iter()
-        .map(|history| history.definition.as_str())
-        .chain(root_definitions.iter().copied())
-        .collect();
-    let world = |id: &str| {
-        let placed = occurrences
-            .iter()
-            .any(|row| definition_key(row) == Some(id));
-        if !placed && documents.contains(id) {
-            return Some(IDENTITY);
-        }
-        single_world(occurrences, Some(id))
     };
     let here_world = match frame_of {
         HistoryOwner::Definition(id) => world(id),
@@ -5371,19 +5384,8 @@ fn slice(
             let Some(evidence) = index.evidence.get(id) else {
                 continue;
             };
-            let between = match inside(&owner) {
-                Some(within) => Some(inverse(&within)),
-                None => here_world
-                    .zip(world(&owner))
-                    .map(|(here, there)| compose(&inverse(&here), &there)),
-            };
-            // Drawn where the body still is, or before its component moved to its place.
-            let fits: Vec<Placement3x4> = std::iter::once(IDENTITY)
-                .chain(between.filter(|by| !poses::close(by, &IDENTITY)))
-                .filter(|by| evidence.fits(by))
-                .collect();
-            if let [by] = fits.as_slice() {
-                placed.insert(id, *by);
+            if let Some(by) = only_fit(evidence, between(definition, &owner)) {
+                placed.insert(id, by);
             }
         }
     }
@@ -5508,7 +5510,11 @@ fn slice(
             let sketches = component.get("sketches").and_then(Value::as_array);
             for sketch in sketches.map_or(&[][..], Vec::as_slice) {
                 if let Some(id) = sketch.as_str() {
-                    if rows.contains_key(id) && keep.insert(id, ()).is_none() {
+                    // A sketch that followed its extrude into another part is that part's.
+                    let elsewhere = followed_sketches
+                        .get(id)
+                        .is_some_and(|(holder, _)| Some(*holder) != definition);
+                    if !elsewhere && rows.contains_key(id) && keep.insert(id, ()).is_none() {
                         queue.push(id);
                     }
                 }
@@ -5591,7 +5597,11 @@ fn slice(
         let mut unprojected: Vec<&str> = Vec::new();
         // The sketches whose place in the part their step's result shows. `None` when two steps
         // show different ones.
-        let mut shown: BTreeMap<&str, Option<Placement3x4>> = BTreeMap::new();
+        let mut shown: BTreeMap<&str, Option<Placement3x4>> = followed_sketches
+            .iter()
+            .filter(|(_, (holder, _))| Some(*holder) == definition)
+            .map(|(sketch, (_, by))| (*sketch, Some(*by)))
+            .collect();
         let lookup = slices.lookup(&model.ir)?;
         // A step that isn't projected names its sketches only in the design.
         let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = model
@@ -5689,10 +5699,17 @@ fn slice(
             let elsewhere = shown
                 .get(sketch)
                 .is_some_and(|by| by.is_none_or(|by| !poses::close(&by, &IDENTITY)));
-            if builders.iter().any(|id| {
-                keep.contains_key(id)
-                    && (!elsewhere || rows.get(*id).is_some_and(|entry| owned(entry.row)))
-            }) {
+            // One that followed its extrude here is owned by this part, but not drawn in its
+            // coordinates.
+            let followed = followed_sketches
+                .get(sketch)
+                .is_some_and(|(holder, _)| Some(*holder) == definition);
+            if !followed
+                && builders.iter().any(|id| {
+                    keep.contains_key(id)
+                        && (!elsewhere || rows.get(*id).is_some_and(|entry| owned(entry.row)))
+                })
+            {
                 continue;
             }
             let mut owners = BTreeSet::new();
@@ -5773,7 +5790,7 @@ fn slice(
             };
             carried.insert(sketch.to_owned(), movement);
             // Dimensions that need nothing else of the sketch's component come along.
-            if !same
+            if (!same || followed)
                 && model
                     .ir
                     .design
@@ -6250,19 +6267,46 @@ fn draws_nothing(
     Ok(needs.sketches.is_empty() && needs.datums.is_empty())
 }
 
-/// The steps that follow a base feature into the component that holds its body, with that
-/// component. A base feature listed by another component's timeline goes with its body, so a
-/// step of that timeline that states no component and works only on this body goes there too.
-/// A step in between that draws something, or that changes another body as well, ends this: the
-/// body was then no longer worked on by such steps alone.
+/// The one movement that puts the sketch of `evidence` on the body its step changed: none, for a
+/// sketch drawn where the body still is, or `between`, for one drawn before the body's component
+/// moved to its place. `None` when neither fits, and when both do.
+fn only_fit(
+    evidence: &profile_frame::Evidence,
+    between: Option<Placement3x4>,
+) -> Option<Placement3x4> {
+    let mut fits = std::iter::once(IDENTITY)
+        .chain(between.filter(|by| !poses::close(by, &IDENTITY)))
+        .filter(|by| evidence.fits(by));
+    let by = fits.next()?;
+    fits.next().is_none().then_some(by)
+}
+
+/// What follows base features into the components that hold their bodies.
+#[derive(Default)]
+struct Followers<'a> {
+    /// The steps, each with that component. A sketch's own step is one of them.
+    steps: BTreeMap<&'a str, &'a str>,
+    /// The sketches of those steps, each with that component and the movement that takes what it
+    /// states into the component's coordinates.
+    sketches: BTreeMap<&'a str, (&'a str, Placement3x4)>,
+}
+
+/// The steps that follow a base feature into the component that holds its body. A base feature
+/// listed by another component's timeline goes with its body, so a step of that timeline that
+/// states no component and works only on this body goes there too: one that draws nothing, or an
+/// extrude together with its sketch, when [`followed_sketch`] proves where the sketch lies.
+/// `between` says how the coordinates of a timeline's component (the second) move into those of
+/// a part (the first). Any other step that changes the body ends this: the body was then no
+/// longer worked on by such steps alone.
 fn base_followers<'a>(
     ir: &'a cadmpeg_ir::CadIr,
     slices: &'a slicing::Index<'_>,
     histories: &[crate::design_history::ScopeHistory],
-    changed: &BTreeMap<String, BTreeSet<String>>,
+    states: &stored_states::Index,
     owners: &BTreeMap<&'a str, BTreeSet<&'a str>>,
     roots: &BTreeSet<&str>,
-) -> Result<BTreeMap<&'a str, &'a str>, String> {
+    between: &dyn Fn(&str, &str) -> Option<Placement3x4>,
+) -> Result<Followers<'a>, String> {
     use cadmpeg_ir::design::feature::FeatureOperation;
     let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = ir
         .design
@@ -6270,7 +6314,7 @@ fn base_followers<'a>(
         .iter()
         .map(|feature| (feature.id.as_str(), feature))
         .collect();
-    let mut found = BTreeMap::new();
+    let mut found = Followers::default();
     for history in histories {
         // Each body with the component its base feature took it to, or none once ended.
         let mut taken: BTreeMap<&str, Option<&str>> = BTreeMap::new();
@@ -6288,7 +6332,8 @@ fn base_followers<'a>(
             let bodies: Vec<&str> = if is_base {
                 base
             } else {
-                changed
+                states
+                    .feature_bodies
                     .get(id)
                     .into_iter()
                     .flatten()
@@ -6316,11 +6361,23 @@ fn base_followers<'a>(
                 Some(holder)
                     if bodies
                         .iter()
-                        .all(|body| taken.get(body) == Some(&Some(holder)))
-                        && draws_nothing(ir, slices.lookup(ir)?, feature)? =>
+                        .all(|body| taken.get(body) == Some(&Some(holder))) =>
                 {
-                    found.insert(feature.id.as_str(), holder);
-                    Some(holder)
+                    if draws_nothing(ir, slices.lookup(ir)?, feature)? {
+                        found.steps.insert(feature.id.as_str(), holder);
+                        Some(holder)
+                    } else if let Some((step, sketch, by)) =
+                        followed_sketch(ir, slices, states, history, feature, &bodies, &|| {
+                            between(holder, &history.definition)
+                        })?
+                    {
+                        found.steps.insert(step, holder);
+                        found.steps.insert(feature.id.as_str(), holder);
+                        found.sketches.insert(sketch, (holder, by));
+                        Some(holder)
+                    } else {
+                        None
+                    }
                 }
                 _ => None,
             };
@@ -6330,6 +6387,146 @@ fn base_followers<'a>(
         }
     }
     Ok(found)
+}
+
+/// The sketch an extrude can take along to the part whose `bodies` it changes: the step that
+/// draws it, the sketch, and the movement that takes it into the part's coordinates. `None`
+/// unless all of this is proven:
+/// - The extrude needs no datum, and takes nothing from a body other than `bodies`.
+/// - Its one sketch is drawn by a step before it in the same timeline that states no component
+///   and needs no datum or other sketch, and nothing else uses the sketch.
+/// - The changed body shows where the sketch lies, by exactly one movement: none, or `between`.
+fn followed_sketch<'a>(
+    ir: &'a cadmpeg_ir::CadIr,
+    slices: &slicing::Index<'_>,
+    states: &stored_states::Index,
+    history: &crate::design_history::ScopeHistory,
+    feature: &cadmpeg_ir::design::feature::Feature,
+    bodies: &[&str],
+    between: &dyn Fn() -> Option<Placement3x4>,
+) -> Result<Option<(&'a str, &'a str, Placement3x4)>, String> {
+    use cadmpeg_ir::design::feature::FeatureOperation;
+    let id = feature.id.as_str();
+    // A placement of its own is stated in the coordinates of the timeline's component.
+    if !matches!(feature.definition.operation, FeatureOperation::Extrude(_))
+        || feature.placement.is_some()
+    {
+        return Ok(None);
+    }
+    let Some(evidence) = states.evidence.get(id) else {
+        return Ok(None);
+    };
+    let lookup = slices.lookup(ir)?;
+    let needs = lookup.needs(ir, feature)?;
+    if !needs.datums.is_empty()
+        || needs.sketches.len() != 1
+        || !needs.sketches.contains(&evidence.sketch)
+        || !reads_only(feature, states, bodies)?
+    {
+        return Ok(None);
+    }
+    let Some(sketch) = ir
+        .design
+        .sketches
+        .iter()
+        .find(|sketch| sketch.id.as_str() == evidence.sketch)
+    else {
+        return Ok(None);
+    };
+    let name = sketch.id.as_str();
+    let before = history
+        .members
+        .iter()
+        .take_while(|member| *member != id)
+        .any(|member| member == sketch.owner.as_str());
+    let Some(step) = ir.design.features.iter().find(|step| {
+        before
+            && step.id == sketch.owner
+            && step.component.is_none()
+            && step.placement.is_none()
+            && lookup.sketch_of_step(step.id.as_str()) == Some(name)
+    }) else {
+        return Ok(None);
+    };
+    let drawn = slices
+        .rows
+        .get(step.id.as_str())
+        .is_some_and(|entry| sketched(entry.row) == Some(name));
+    let movable = slices.rows.get(name).is_some_and(|entry| {
+        entry.row.pointer("/placement/kind").and_then(Value::as_str) == Some("resolved")
+            && entry.row.pointer("/placement/frame").is_some()
+    });
+    let own = lookup.needs(ir, step)?;
+    if !drawn || !movable || !own.datums.is_empty() || !own.sketches.is_empty() {
+        return Ok(None);
+    }
+    // Another step that uses the sketch can stay outside, and would lose it.
+    if !lookup
+        .users(ir)?
+        .get(name)
+        .is_some_and(|users| users.iter().all(|user| user == id))
+    {
+        return Ok(None);
+    }
+    Ok(only_fit(evidence, between()).map(|by| (step.id.as_str(), name, by)))
+}
+
+/// Whether the extrude `feature` names geometry of `bodies` only, and starts and ends at none
+/// that it leaves open: "up to the next face" can be a face of any body.
+fn reads_only(
+    feature: &cadmpeg_ir::design::feature::Feature,
+    states: &stored_states::Index,
+    bodies: &[&str],
+) -> Result<bool, String> {
+    let row = serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+    let mut named = Vec::new();
+    strings(&row, &mut named);
+    if named.iter().any(|id| {
+        states
+            .holders(id)
+            .iter()
+            .any(|body| !bodies.contains(&body.as_str()))
+    }) {
+        return Ok(false);
+    }
+    let Some(span) = row.pointer("/operation/value/span") else {
+        return Ok(false);
+    };
+    let limits = ["start", "end", "limit"]
+        .into_iter()
+        .filter_map(|side| span.get(side));
+    Ok(limits
+        .chain(row.pointer("/operation/value/origin"))
+        .all(|limit| match limit.get("kind").and_then(Value::as_str) {
+            Some("at_origin" | "amount" | "through_all" | "profile_plane" | "offset") => true,
+            Some("to_geometry" | "to_plane" | "to_point" | "faces" | "plane" | "point") => {
+                let mut picks = Vec::new();
+                picked(limit, &mut picks);
+                !picks.is_empty()
+                    && picks.iter().all(|pick| {
+                        let mut named = Vec::new();
+                        strings(pick, &mut named);
+                        named.iter().any(|id| !states.holders(id).is_empty())
+                    })
+            }
+            _ => false,
+        }))
+}
+
+/// Every single pick inside `value`.
+fn picked<'v>(value: &'v Value, out: &mut Vec<&'v Value>) {
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                match value.get("value").and_then(Value::as_array) {
+                    Some(picks) if key == "picks" => out.extend(picks),
+                    _ => picked(value, out),
+                }
+            }
+        }
+        Value::Array(values) => values.iter().for_each(|value| picked(value, out)),
+        _ => {}
+    }
 }
 
 /// The sketch a feature builds, when it builds one.
@@ -8714,11 +8911,314 @@ mod tests {
             .and_then(|feature| feature.component.as_ref());
         assert_eq!(owner.map(|id| id.as_str()), Some(BLOCK));
 
-        // A step in between that draws in Other's coordinates isn't Block's to repeat, so the
-        // fillet after it doesn't work on the body Block has.
+        // A step in between whose sketch has no step of its own to take along stays with Other,
+        // so the fillet after it doesn't work on the body Block has.
         let [block, _] = parts(vec![(2, extrude()), (3, fillet())], &[2, 3]);
         assert!(refusal(&block, &design::feature_id(2)).is_some());
         assert!(refusal(&block, &design::feature_id(3)).is_some());
+    }
+
+    /// A design whose component Other lists, in its own timeline, a base feature with Block's
+    /// body (1), a captured position (6), a sketch (4) and an extrude of it that changes that
+    /// body (2), then a sketch (5) and an extrude (3) of Other's own. No step states a component.
+    /// The square of the first sketch lies on the body's lower side when it is moved by the
+    /// inverse of `drawn`; Block is placed at `place`. `restate` edits the design. Returns the
+    /// parts Block and Other.
+    fn drawn_on_a_base_body(
+        drawn: Placement3x4,
+        place: Placement3x4,
+        restate: impl FnOnce(&mut Value),
+    ) -> [Model; 2] {
+        use crate::design_history::tests as design;
+        const OTHER: &str = "f3d:model:component#other";
+        let (body, copy) = ("synthetic:cube:body#0", "synthetic:copy:body#copy");
+        let sketch = |n: u32| json!({"kind": "sketch", "value": design::sketch_id(n)});
+        let extrude =
+            |sketch: u32| design::extrude(sketch, Some(design::blind(10.0)), design::new_body());
+        let mut square = design::square_sketch(1, 4);
+        let column = |c: usize| design::xyz(crate::placement::column(&drawn, c));
+        square.0["plane"]["resolved"] = json!({"origin": column(3),
+            "x_axis": column(0), "y_axis": column(1), "z_axis": column(2)});
+        let features = vec![
+            design::feature(
+                1,
+                "Carried in",
+                json!({"kind":"stored","value":{
+                    "bodies":[body],"tessellations":[],"origin":{"kind":"base"},
+                    "native_options":{},"source_settings":{}}}),
+            ),
+            design::datum(
+                7,
+                "Plane",
+                "plane",
+                design::construction(json!({"origin": design::xyz([0.0, 0.0, 10.0]),
+                    "normal": design::xyz([0.0, 0.0, 1.0]),
+                    "x_axis": design::xyz([1.0, 0.0, 0.0])})),
+            ),
+            design::feature(6, "Position", design::native("f3d:Position")),
+            design::feature(4, "Square", sketch(1)),
+            design::feature(2, "On the body", extrude(1)),
+            design::feature(5, "Square", sketch(2)),
+            design::feature(3, "Of Other", extrude(2)),
+        ];
+        let mut model = component_histories(
+            design::scopes(features, vec![square, design::square_sketch(2, 5)], &[]),
+            "other",
+            true,
+            0,
+        );
+        let mut typed = crate::ir_wire::to_value(&model.ir).unwrap();
+        typed["design"]["scopes"][0]["definition"] = json!(OTHER);
+        for feature in typed["design"]["features"].as_array_mut().unwrap() {
+            feature.as_object_mut().unwrap().remove("component");
+        }
+        restate(&mut typed);
+        let evaluation = |n: u32| format!("test:design:evaluation#after-{n}");
+        let states: Vec<Value> = [(1, body), (2, body), (3, copy)]
+            .into_iter()
+            .map(|(n, changed)| {
+                let mut records = typed["geometry"].clone();
+                records["bodies"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|row| row["id"] == changed);
+                if changed == copy {
+                    for (arena, rows) in records.as_object_mut().unwrap() {
+                        if arena != "bodies" && rows.is_array() {
+                            *rows = json!([]);
+                        }
+                    }
+                }
+                let base = if n == 1 {
+                    json!({"kind": "empty"})
+                } else {
+                    json!({"kind": "evaluation", "value": evaluation(n - 1)})
+                };
+                json!({"id": evaluation(n), "scope": OTHER, "status": "current",
+                    "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": design::feature_id(n)}}},
+                    "content": {"base": base, "delta": {"records": records, "removed": [],
+                        "names": [], "owners": {}, "members": {}, "instance_bodies": [],
+                        "poses": []}}})
+            })
+            .collect();
+        typed["design"]["evaluations"] = json!(states);
+        *model.ir = crate::test_products::read(&typed);
+        let mut document = placed_document(&model);
+        for row in document["model"]["features"].as_array_mut().unwrap() {
+            let base = row["id"] == design::feature_id(1);
+            row["product_definition"] = json!(if base { BLOCK } else { OTHER });
+        }
+        for row in document["model"]["occurrences"].as_array_mut().unwrap() {
+            let at = if definition_key(row) == Some(BLOCK) {
+                place
+            } else {
+                IDENTITY
+            };
+            row["transform"] = json!(at);
+        }
+        // The component that lists the sketch must not keep it once it is in the other part.
+        for row in document["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+        {
+            if row["id"] == OTHER {
+                row["sketches"] = json!([design::sketch_id(1), design::sketch_id(2)]);
+            }
+        }
+        let slices = slicing::Index::value(&document).unwrap();
+        [(BLOCK, body), (OTHER, copy)].map(|(definition, body)| {
+            slice(
+                &model,
+                &slices,
+                &[body],
+                HistoryOwner::Definition(definition),
+                "Part".to_owned(),
+                true,
+            )
+            .unwrap()
+        })
+    }
+
+    /// The step `n` of the design `wire`.
+    fn step_of(wire: &mut Value, n: u32) -> &mut Value {
+        let id = crate::design_history::tests::feature_id(n);
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == id.as_str())
+            .unwrap()
+    }
+
+    fn sketch_count(part: &Model, n: u32) -> usize {
+        let id = crate::design_history::tests::sketch_id(n);
+        let sketches = &part.ir.design.sketches;
+        sketches.iter().filter(|row| row.id.as_str() == id).count()
+    }
+
+    /// Checks that the extrude and its sketch are Block's alone, with the sketch drawn at the
+    /// corner of its body.
+    fn assert_followed([block, other]: &[Model; 2]) {
+        use crate::design_history::tests as design;
+        assert_eq!(refusal(block, &design::feature_id(2)), None);
+        let ids = design_feature_ids(&block.ir);
+        for n in [4, 2] {
+            let id = design::feature_id(n);
+            assert_eq!(ids.iter().filter(|held| **held == id).count(), 1, "{ids:?}");
+            assert!(!design_feature_ids(&other.ir).contains(&id));
+            let step = block
+                .ir
+                .design
+                .features
+                .iter()
+                .find(|f| f.id.as_str() == id);
+            let owner = step.and_then(|step| step.component.as_ref());
+            assert_eq!(owner.map(|id| id.as_str()), Some(BLOCK));
+        }
+        assert_eq!((sketch_count(block, 1), sketch_count(other, 1)), (1, 0));
+        let sketch = block.ir.design.sketches.first().unwrap();
+        let plane = serde_json::to_value(&sketch.plane).unwrap();
+        for (key, expected) in [
+            ("origin", [0.0, 0.0, 0.0]),
+            ("x_axis", [1.0, 0.0, 0.0]),
+            ("y_axis", [0.0, 1.0, 0.0]),
+            ("z_axis", [0.0, 0.0, 1.0]),
+        ] {
+            for (axis, expected) in ["x", "y", "z"].into_iter().zip(expected) {
+                let at = plane["resolved"][key][axis].as_f64().unwrap();
+                assert!((at - expected).abs() < 1e-9, "{key} {axis}: {at}");
+            }
+        }
+        // Other keeps what it drew for itself.
+        let ids = design_feature_ids(&other.ir);
+        assert!(ids.contains(&design::feature_id(3)), "{ids:?}");
+        assert_eq!((sketch_count(block, 2), sketch_count(other, 2)), (0, 1));
+    }
+
+    /// Checks that Block stops at the extrude, and that the sketch stays Other's.
+    fn assert_stayed([block, other]: &[Model; 2], why: &str) {
+        use crate::design_history::tests as design;
+        assert!(refusal(block, &design::feature_id(2)).is_some(), "{why}");
+        assert!(!design_feature_ids(&block.ir).contains(&design::feature_id(4)));
+        assert!(design_feature_ids(&other.ir).contains(&design::feature_id(4)));
+        assert_eq!(
+            (sketch_count(block, 1), sketch_count(other, 1)),
+            (0, 1),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn an_extrude_on_the_body_of_a_base_feature_takes_its_sketch_along() {
+        // Drawn where the body is, whether or not Block is placed elsewhere since.
+        assert_followed(&drawn_on_a_base_body(IDENTITY, IDENTITY, |_| {}));
+        assert_followed(&drawn_on_a_base_body(IDENTITY, TURNED, |_| {}));
+    }
+
+    #[test]
+    fn a_sketch_that_follows_its_extrude_is_moved_into_the_part() {
+        // Drawn at Block's place in the design, which is moved and turned.
+        assert_followed(&drawn_on_a_base_body(TURNED, TURNED, |_| {}));
+    }
+
+    #[test]
+    fn a_moved_sketch_keeps_the_dimensions_that_need_nothing_else() {
+        let parts = drawn_on_a_base_body(TURNED, TURNED, |wire| {
+            wire["design"]["sketch_constraints"] = json!([{
+                "id": "test:design:sketch-constraint#length",
+                "sketch": crate::design_history::tests::sketch_id(1),
+                "relation": {"kind": "length", "value": {"of": ["test:design:sketch-entity#10"],
+                    "value": {"kind": "literal", "value": 10.0}}},
+                "native_options": {}, "source_settings": {}}]);
+        });
+        assert_followed(&parts);
+        assert_eq!(parts[0].ir.design.sketch_constraints.len(), 1);
+    }
+
+    #[test]
+    fn an_extrude_stays_where_its_body_does_not_place_the_sketch() {
+        // 3 mm beside the body, in either component's coordinates.
+        let mut beside = IDENTITY;
+        beside[0][3] = 3.0;
+        assert_stayed(
+            &drawn_on_a_base_body(beside, TURNED, |_| {}),
+            "no movement fits",
+        );
+        // A quarter turn about the middle of the square lays it on itself: it could have been
+        // drawn before or after Block was turned.
+        let about_the_middle = [
+            [0.0, -1.0, 0.0, 10.0],
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        assert_stayed(
+            &drawn_on_a_base_body(IDENTITY, about_the_middle, |_| {}),
+            "two movements fit",
+        );
+    }
+
+    #[test]
+    fn an_extrude_stays_when_another_step_uses_its_sketch() {
+        use crate::design_history::tests as design;
+        let parts = drawn_on_a_base_body(IDENTITY, IDENTITY, |wire| {
+            step_of(wire, 3)["definition"]["operation"] =
+                design::extrude(1, Some(design::blind(10.0)), design::new_body());
+        });
+        assert_stayed(&parts, "Other's own extrude would lose the sketch");
+        assert_eq!(refusal(&parts[1], &design::feature_id(3)), None);
+    }
+
+    #[test]
+    fn an_extrude_stays_when_it_ends_at_something_outside_its_body() {
+        use crate::design_history::tests as design;
+        let pick = |pick: Value| {
+            json!({"at": {"kind": "input"},
+            "picks": {"kind": "named", "value": [pick]}})
+        };
+        let datum = json!({"target": {"kind": "datum",
+            "value": {"feature": design::feature_id(7)}}});
+        let native = json!({"target": {"kind": "native", "value": {}}});
+        let mut of_other = native.clone();
+        of_other["resolved"] = json!([{"kind": "body", "value": "synthetic:copy:body#copy"}]);
+        for (why, end) in [
+            (
+                "a plane of Other",
+                json!({"kind": "to_plane", "value": {"inputs": [{
+                    "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+                    "reference": {"kind": "picks", "value": pick(datum)}}],
+                    "after": [], "resolved_in": {}}}),
+            ),
+            (
+                "the body of Other",
+                json!({"kind": "to_geometry", "value": {"target": pick(of_other)}}),
+            ),
+            (
+                "geometry the source doesn't identify",
+                json!({"kind": "to_geometry", "value": {"target": pick(native)}}),
+            ),
+            ("the next face of any body", json!({"kind": "next"})),
+        ] {
+            let parts = drawn_on_a_base_body(IDENTITY, IDENTITY, |wire| {
+                step_of(wire, 2)["definition"]["operation"]["value"]["span"]["end"] = end;
+            });
+            assert_stayed(&parts, why);
+        }
+        // A body the part holds itself is no reason to stay.
+        let mut own = json!({"target": {"kind": "native", "value": {}}});
+        own["resolved"] = json!([{"kind": "body", "value": "synthetic:cube:body#0"}]);
+        assert_followed(&drawn_on_a_base_body(IDENTITY, IDENTITY, |wire| {
+            step_of(wire, 2)["definition"]["operation"]["value"]["span"]["end"] =
+                json!({"kind": "to_geometry", "value": {"target": pick(own)}});
+        }));
+    }
+
+    #[test]
+    fn an_extrude_stays_when_its_sketch_states_a_component() {
+        let parts = drawn_on_a_base_body(IDENTITY, IDENTITY, |wire| {
+            step_of(wire, 4)["component"] = json!("f3d:model:component#other");
+        });
+        assert_stayed(&parts, "the sketch is stated to be Other's");
     }
 
     #[test]

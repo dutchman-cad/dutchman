@@ -27,6 +27,8 @@ pub(super) struct Lookup {
     movers: BTreeSet<String>,
     /// The occurrences for which a stored state states another place than the design's own.
     posed: BTreeSet<String>,
+    /// What uses each sketch, read when a step asks.
+    users: std::sync::OnceLock<Result<BTreeMap<String, BTreeSet<String>>, String>>,
 }
 
 /// The datums and sketches a step needs to be there.
@@ -54,6 +56,7 @@ impl Lookup {
             built: BTreeMap::new(),
             movers: BTreeSet::new(),
             posed: BTreeSet::new(),
+            users: std::sync::OnceLock::new(),
         };
         for feature in &ir.design.features {
             let id = feature.id.as_str().to_owned();
@@ -137,6 +140,77 @@ impl Lookup {
             needs.sketches.remove(own);
         }
         Ok(needs)
+    }
+
+    /// The steps, and the other sketches, that name each sketch, its own step or one of its
+    /// curves anywhere in what they state, also beside a solved result. The step that draws a
+    /// sketch is not one of its users.
+    pub fn users(&self, ir: &CadIr) -> Result<&BTreeMap<String, BTreeSet<String>>, String> {
+        self.users
+            .get_or_init(|| self.read_users(ir))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    fn read_users(&self, ir: &CadIr) -> Result<BTreeMap<String, BTreeSet<String>>, String> {
+        let design = &ir.design;
+        let sketches: BTreeSet<&str> = design.sketches.iter().map(|row| row.id.as_str()).collect();
+        let mut users: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        // `own` is the sketch `user` is, draws or belongs to.
+        let mut read = |user: &str, own: Option<&str>, stated: serde_json::Result<Value>| {
+            let stated = stated.map_err(|err| err.to_string())?;
+            let mut names = Vec::new();
+            strings(&stated, &mut names);
+            for name in names {
+                let sketch = sketches
+                    .get(name)
+                    .copied()
+                    .or_else(|| self.sketch_of.get(name).map(String::as_str))
+                    .or_else(|| self.sketch_of_step(name));
+                if let Some(sketch) = sketch.filter(|sketch| own != Some(*sketch)) {
+                    users
+                        .entry(sketch.to_owned())
+                        .or_default()
+                        .insert(user.to_owned());
+                }
+            }
+            Ok::<(), String>(())
+        };
+        for feature in &design.features {
+            let id = feature.id.as_str();
+            let own = self.sketch_of_step(id);
+            read(id, own, serde_json::to_value(&feature.definition))?;
+            read(id, own, serde_json::to_value(&feature.placement))?;
+            read(id, own, serde_json::to_value(&feature.driven_by))?;
+        }
+        for sketch in &design.sketches {
+            let id = sketch.id.as_str();
+            read(id, Some(id), serde_json::to_value(&sketch.plane))?;
+            read(id, Some(id), serde_json::to_value(&sketch.origin))?;
+        }
+        for entity in &design.sketch_entities {
+            let id = entity.sketch.as_str();
+            read(id, Some(id), serde_json::to_value(&entity.definition))?;
+        }
+        for constraint in &design.sketch_constraints {
+            let id = constraint.sketch.as_str();
+            read(id, Some(id), serde_json::to_value(&constraint.relation))?;
+        }
+        for entity in &design.spatial_sketch_entities {
+            read(
+                entity.sketch.as_str(),
+                None,
+                serde_json::to_value(&entity.definition),
+            )?;
+        }
+        for constraint in &design.spatial_sketch_constraints {
+            read(
+                constraint.sketch.as_str(),
+                None,
+                serde_json::to_value(&constraint.relation),
+            )?;
+        }
+        Ok(users)
     }
 
     /// The sketch the sketch feature `id` builds.
