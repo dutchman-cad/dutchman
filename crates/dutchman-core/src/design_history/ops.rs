@@ -2659,20 +2659,9 @@ pub(super) fn extrude(
         Some(direction) => return Err(extrusion_direction_refusal(direction)),
     };
     // Ends that a stored plane or vertex fixes become lengths before the span is read.
-    let plane = profile(operation.get("profile"), feature, plan, sketches)
+    let frame = profile(operation.get("profile"), feature, plan, sketches)
         .ok()
-        .and_then(|(sketch, _)| {
-            Some(extent::Profile {
-                sketch,
-                origin: sketches.origin(sketch)?,
-                normal: sketches.normal(sketch)?,
-                reversed,
-            })
-        });
-    let frame = plane.as_ref().map(|plane| (plane.origin, plane.normal));
-    // A plane stated only by what it lies on gets its position first.
-    let placed = extent::place_planes(operation, plane, binder, feature, plan)?;
-    let operation = placed.as_ref().unwrap_or(operation);
+        .and_then(|(sketch, _)| Some((sketches.origin(sketch)?, sketches.normal(sketch)?)));
     let fixed = extent::fix_ends(operation, frame, reversed, binder, |selection| {
         extent::faces(Some(selection), feature, plan)
     })?;
@@ -2797,24 +2786,18 @@ pub(super) fn extrude(
         } else {
             span
         };
-        // Such an end is a plane at a stored place; the step says so.
-        let stored_plane = std::cell::Cell::new(false);
-        let (mut extent, against) = extent::extrude_between(
-            span,
-            binder,
-            |selection| {
-                extent::datum_plane(selection, plan)
-                    .unwrap_or_else(|| extent::faces(Some(selection), feature, plan))
-            },
-            |selection| {
-                let plane = extent::extended_plane(selection, feature, plan);
-                stored_plane.set(stored_plane.get() || matches!(plane, Some(Ok(_))));
-                plane
-            },
-        )?;
-        if stored_plane.get() {
-            row.insert("source_plane_limit".to_owned(), json!(true));
+        // Whether an Onshape end runs past its face's bounds is not read.
+        if feature.starts_with("onshape:") {
+            for limit in ["start", "end"].into_iter().filter_map(|key| span.get(key)) {
+                if payload(limit).get("extend").is_some() {
+                    refuse_stated(payload(limit), &["target", "offset"], &[])?;
+                }
+            }
         }
+        let (mut extent, against) = extent::extrude_selected(span, binder, |selection| {
+            extent::datum_plane(selection, plan)
+                .unwrap_or_else(|| extent::faces(Some(selection), feature, plan))
+        })?;
         extent::mark_unsettled_offsets(operation, &mut extent, binder)?;
         row.insert("extent".to_owned(), extent);
         if against {
@@ -3373,9 +3356,6 @@ fn refuse_blend_stated(
     refuse_stated(operation, &known, named)
 }
 
-const CHAMFER_MEASURE: &str =
-    "its chamfer distances are measured in a way that is not supported yet";
-
 /// Whether a reference selection identifies no face at all: its picks are unread, or each
 /// is the source's own record, with no face target, resolved face or witness.
 fn unidentified(reference: &Value) -> bool {
@@ -3496,25 +3476,7 @@ fn blend(
                 }
                 section.get("size").ok_or("its blend size is missing")?
             } else {
-                refuse_blend_stated(
-                    kind,
-                    set,
-                    &["edges", "size", "flip", "reference", "measure"],
-                    &[],
-                )?;
-                // Distances along the faces are SolidCraft's own. Offset faces cut the same
-                // only on square faces, which the writer must prove on the rebuilt body.
-                if let Some(measure) = set.get("measure") {
-                    match super::json::kind(measure) {
-                        Some("along_faces") => {}
-                        Some("offset_faces") => {
-                            if let Some(map) = row.as_object_mut() {
-                                map.insert("measure".to_owned(), json!("offset_faces"));
-                            }
-                        }
-                        _ => return Err(CHAMFER_MEASURE.to_owned()),
-                    }
-                }
+                refuse_blend_stated(kind, set, &["edges", "size", "flip", "reference"], &[])?;
                 if let Some(reference) = set.get("reference") {
                     // The first distance lies on the reference face, or on the other face of
                     // each edge when the set flips. Keep the faces the input topology proves;
@@ -3653,15 +3615,6 @@ fn blend(
             "reference_flip",
             "flip_direction",
         ];
-        if kind == "chamfer" {
-            known.push("measure");
-            if group
-                .get("measure")
-                .is_some_and(|measure| measure != "offset_faces")
-            {
-                return Err(CHAMFER_MEASURE.to_owned());
-            }
-        }
         refuse_blend_stated(
             kind,
             group,
@@ -4215,6 +4168,19 @@ pub(super) fn blend_edges(
     if kind(selection) == Some("historical") {
         return Ok(selection.clone());
     }
+    // A picked Onshape face is refused even where its edges come stated.
+    if feature.starts_with("onshape:")
+        && selection
+            .pointer("/picks/value/terms")
+            .and_then(Value::as_array)
+            .is_some_and(|terms| {
+                terms
+                    .iter()
+                    .any(|term| term.pointer("/rule/kind").and_then(Value::as_str) == Some("of"))
+            })
+    {
+        return Err("a fillet or chamfer on a picked Onshape face is not supported yet".into());
+    }
     if !matches!(
         selection.pointer("/at/kind").and_then(Value::as_str),
         Some("input" | "pinned")
@@ -4227,7 +4193,7 @@ pub(super) fn blend_edges(
     // FreeCAD can ask for every edge of its base shape, or pick a face for all of its edges.
     let freecad = feature.starts_with("fcstd:");
     let every_edge = freecad.then(|| every_edge_of(selection)).flatten();
-    let face_rule = if freecad {
+    let face_rule = if freecad || feature.starts_with("onshape:") {
         None
     } else {
         super::face_edges::face_rule(selection).transpose()?
@@ -5244,6 +5210,18 @@ mod blend_tests {
     }
 
     #[test]
+    fn a_picked_onshape_face_gives_a_blend_no_edges() {
+        for resolved in [Value::Null, json!([{"target": {"kind": "native"}}])] {
+            let selection = json!({"at": {"kind": "input"}, "picks": {"kind": "rule", "value": {
+                "terms": [{"rule": {"kind": "of", "value": {"kind": "edge"}},
+                    "seeds": [{"target": {"kind": "native"}}]}],
+                "resolved": resolved}}});
+            let reason = blend_edges(&selection, "onshape:model:feature#round", &[]).unwrap_err();
+            assert!(reason.contains("picked Onshape face"), "{reason}");
+        }
+    }
+
+    #[test]
     fn inventor_scoped_generated_names_keep_the_released_edge_proof() {
         let pick = json!({"target":{"kind":"native","value":{"within":{"kind":"feature","value":"producer"}}},
             "native":{"codec":"inventor","value":{"kind":"text","value":
@@ -5296,43 +5274,6 @@ mod blend_tests {
                 "{refusal}"
             );
         }
-    }
-
-    #[test]
-    fn chamfer_measures_keep_the_distances_and_mark_offset_faces() {
-        let sizes = [
-            (
-                json!({"kind":"distance","value":{"kind":"literal","value":0.4}}),
-                json!({"kind":"distance","distance":0.4}),
-            ),
-            (
-                json!({"kind":"distances","value":{
-                    "first":{"kind":"literal","value":0.4},
-                    "second":{"kind":"literal","value":0.8}}}),
-                json!({"kind":"two_distances","first":0.4,"second":0.8}),
-            ),
-        ];
-        let binder = Binder::new(&Value::Null);
-        for (size, spec) in sizes {
-            for (measure, marked) in [("offset_faces", true), ("along_faces", false)] {
-                let operation = json!({"sets":[{
-                    "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
-                    "size":size,"measure":{"kind":measure}}]});
-                let (row, _) = blend("chamfer", &operation, "f", &[], false, &binder).unwrap();
-                let group = &row["value"]["groups"][0];
-                assert_eq!(group["spec"], spec);
-                assert_eq!(
-                    group.get("measure"),
-                    marked.then(|| json!("offset_faces")).as_ref()
-                );
-            }
-        }
-        let other = json!({"sets":[{
-            "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
-            "size":{"kind":"distance","value":{"kind":"literal","value":0.4}},
-            "measure":{"kind":"native","value":"APEX_RANGE"}}]});
-        let error = blend("chamfer", &other, "f", &[], false, &binder).unwrap_err();
-        assert_eq!(error, CHAMFER_MEASURE);
     }
 
     #[test]

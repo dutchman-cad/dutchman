@@ -16,8 +16,7 @@ Unreadable or oversized members use `onshape/member.not-supported`; malformed fe
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
 caller resource budgets can still stop conversion. Inspect the reported losses before
 relying on editable history.
-Open, one-sided thin walls retain directed left/right data in the reader; writing
-those sides is not supported yet, so the final STEP geometry remains.
+Thin walls from Onshape are not supported yet; the original shape is kept.
 
 # Converting CAD files with Dutchman
 
@@ -67,16 +66,12 @@ kept. Compressed REST queries can resolve built-in plane frames and explicit ske
 region boundaries. Do not treat a deterministic region ID as a whole-sketch pick;
 explain a refused boundary using its specific loss. The ordinary history/verification
 report still applies. See [docs/onshape.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape.md).
-An active custom FeatureScript feature is never editable itself. When the bundle stores the
-complete body right after it, its row is `frozen`: explain that it is one fixed body, that later
-steps are editable on it, and that each step named by `history/cut-off-by-custom-feature` can
-still be edited but no longer changes the shape after it. When the row is `blocked`, give its
-reason (state missing or incomplete) and use the retained final shape; do not promise that
-fetching again will change that. Suppressed custom features are left out.
+Custom FeatureScript features are not supported yet. The row is `blocked`: give its reason and
+use the retained original shape; do not promise that fetching again will change that.
+Suppressed custom features are left out.
 Ellipses and elliptical arcs retain editable curves. Variables keep units and
 expressions, and remain design parameters alongside the STEP fallback even when no
-sketch maps. Thin extrudes map stored thicknesses, sides and directions after proving
-the selected input-body scope. Missing controls retain final STEP geometry with
+sketch maps. Thin walls from Onshape are not supported yet: the original shape is kept, with
 `onshape/extrude.thin-not-supported`. Repeated ellipse trims use solved chord endpoints
 and intersection records; outside-face witnesses recover complete closed loops.
 Tied intersections remain named losses. Asymmetric chamfers need input reference-face
@@ -1421,9 +1416,8 @@ To share a document with us, send the .onshape-bundle; never send your keys.
 For offline Onshape bundles, review `onshape/history.not-supported` for unresolved
 variable rebinding, quantities without explicit units, malformed Booleans, face/cap
 attachments without stored frames, up-to-next extents without exact stored-target
-coverage, ambiguous directed regions and incomplete hole facts. Thin walls map stored
-controls after proving the input-body scope; missing or contradictory controls retain
-`onshape/extrude.thin-not-supported`. The final STEP shape remains available. Do not infer an omitted drill angle,
+coverage, ambiguous directed regions and incomplete hole facts. Thin walls from Onshape are not
+supported yet and report `onshape/extrude.thin-not-supported`. The original shape is kept. Do not infer an omitted drill angle,
 depth reference, thread hand or presentation; see [docs/onshape-open-items.md](https://github.com/dutchman-cad/dutchman/blob/main/docs/onshape-open-items.md).
 
 Meeting 3D curve endpoints do not create relations without a decoded source relation.

@@ -977,8 +977,12 @@ fn holes_use_locations_and_retain_entry_forms() {
 }
 
 #[test]
-fn a_versioned_hole_is_read_from_its_current_rows() {
-    for (version, expected) in [(true, 1.5), (false, 1.0)] {
+fn a_versioned_hole_whose_current_rows_differ_is_refused() {
+    for (version, current, converted) in [
+        (true, "3 mm", false),
+        (true, "2 mm", true),
+        (false, "3 mm", true),
+    ] {
         let bytes = changed(&fixture("hole"), |path, value| {
             if path.ends_with("features.json") {
                 let params = value["features"][3]["parameters"].as_array_mut().unwrap();
@@ -991,23 +995,17 @@ fn a_versioned_hole_is_read_from_its_current_rows() {
                 params.extend([
                     json!({"parameterId":"isV2","value":version}),
                     json!({"parameterId":"holeDiameter","expression":"2 mm"}),
-                    json!({"parameterId":"holeDiameterV2","expression":"3 mm"}),
+                    json!({"parameterId":"holeDiameterV2","expression":current}),
                 ]);
             }
         });
         let (model, report) = read(&bytes).unwrap();
-        let wire = timeline(&model);
         assert_eq!(
             kinds(&model).last().unwrap(),
-            "hole",
+            if converted { "hole" } else { "native" },
             "{:?}",
             report.losses()
         );
-        let diameter = wire["model"]["features"][3]["definition"]["value"]["value"]["shape"]
-            ["diameter"]
-            .as_f64()
-            .unwrap();
-        assert!((diameter - 2.0 * expected).abs() < 1e-9, "{diameter}");
     }
 }
 
@@ -2190,25 +2188,20 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
     }
 }
 
-/// The public route nests an assembly as cadmpeg places it and reads each Part Studio as that
-/// studio alone; its instances stand where the legacy reader puts them.
+/// The public route tries cadmpeg's codec first and takes the established reader for these
+/// studios' incomplete rollback evidence. The assembly must come out the same either way.
 #[test]
 fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instance() {
-    let public = |bytes: &[u8]| {
-        let mut report = Report::default();
-        let model = read_bytes(
-            Format::OnshapeBundle,
-            Path::new("test.onshape-bundle"),
-            bytes,
-            &mut report,
-        )
-        .unwrap();
-        (model, report)
-    };
-    let (single, _) = public(&fixture("plate-fillet"));
     let bytes = assembly_bundle(false);
     let (direct, _) = read(&bytes).unwrap();
-    let (model, report) = public(&bytes);
+    let mut report = Report::default();
+    let model = read_bytes(
+        Format::OnshapeBundle,
+        Path::new("test.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
     assert!(model.ir.geometry.bodies.is_empty());
     assert!(model.ir.design.features.is_empty());
     assert!(model.ir.design.sketches.is_empty());
@@ -2216,16 +2209,14 @@ fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instan
     let assembly = model.assembly.as_ref().unwrap();
     let expected = direct.assembly.as_ref().unwrap();
     assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
-    for (placement, expected) in assembly.placements.iter().zip(&expected.placements) {
-        assert_eq!(placement.transform, expected.transform);
-        assert_eq!(placement.name, expected.name);
-    }
+    assert_eq!(assembly.placements, expected.placements);
+    assert_eq!(assembly.stored_placements, expected.stored_placements);
     assert!(assembly.left_out.is_empty());
-    assert_eq!(assembly.parts.len(), 2);
-    for part in assembly.parts.iter() {
-        assert_eq!(part.ir.geometry, single.ir.geometry);
-        assert_eq!(kinds(part), kinds(&single));
-        assert_eq!(arena(part, "features"), arena(&single, "features"));
+    assert_eq!(assembly.parts.len(), expected.parts.len());
+    for (part, expected) in assembly.parts.iter().zip(&expected.parts) {
+        assert_eq!(part.ir.geometry, expected.ir.geometry);
+        assert_eq!(kinds(part), ["sketch", "extrude", "fillet"]);
+        assert_eq!(arena(part, "features"), arena(expected, "features"));
     }
 }
 

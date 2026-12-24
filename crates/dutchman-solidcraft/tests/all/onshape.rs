@@ -369,10 +369,7 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
                 && loss.code.as_deref() == Some(dutchman_core::design_history::CODE_FEATURE)
         })
         .unwrap();
-    assert!(report
-        .losses()
-        .iter()
-        .any(|note| { note.code.as_deref() == Some("onshape/history.not-supported") }));
+    assert!(loss.detail.contains("the source states only its own kind"));
     assert_eq!(loss.severity, dutchman_core::Severity::Degraded);
     // With no proven input edge the reader keeps the fillet as a native step.
     assert_eq!(outcome.features[3].kind, "native");
@@ -534,7 +531,7 @@ fn custom_plate() -> Vec<u8> {
 }
 
 #[test]
-fn a_custom_feature_keeps_its_stored_body_and_the_steps_on_it() {
+fn a_custom_feature_is_not_held_as_its_stored_body() {
     let _integration_test = crate::parallel_test();
     let mut report = Report::default();
     let model = dutchman_core::read_bytes(
@@ -556,45 +553,14 @@ fn a_custom_feature_keeps_its_stored_body_and_the_steps_on_it() {
         .write(&model, &mut output, &mut report)
         .unwrap();
     let outcome = report.outcome().unwrap();
-    let statuses: Vec<_> = outcome.features.iter().map(|row| row.status).collect();
-    assert_eq!(
-        statuses,
-        [
-            FeatureStatus::Frozen,
-            FeatureStatus::Mapped,
-            FeatureStatus::Mapped
-        ],
+    assert!(
+        outcome
+            .features
+            .iter()
+            .all(|row| row.status != FeatureStatus::Frozen),
         "{:?}",
         report.losses()
     );
-    let doc = document(&output);
-    let features = doc["features"].as_array().unwrap();
-    let kinds: Vec<_> = features
-        .iter()
-        .map(|feature| feature["type"].as_str().unwrap())
-        .collect();
-    assert_eq!(kinds[..3], ["import", "sketch", "extrude"], "{doc}");
-    assert_eq!(features[0]["name"], "Custom base");
-    // The fixed body is the stored box as a closed solid: it reaches 1 mm, not the plate's 2 mm.
-    let blob = features[0]["step_blob"].as_str().unwrap();
-    let mut archive = zip::ZipArchive::new(Cursor::new(&output)).unwrap();
-    let mut step = String::new();
-    archive
-        .by_name(blob)
-        .unwrap()
-        .read_to_string(&mut step)
-        .unwrap();
-    assert!(step.contains("MANIFOLD_SOLID_BREP"), "{step}");
-    let heights: Vec<f64> = step
-        .split("CARTESIAN_POINT")
-        .skip(1)
-        .filter_map(|point| {
-            let z = point.split('(').nth(2)?.split(')').next()?;
-            z.split(',').nth(2)?.trim().parse().ok()
-        })
-        .collect();
-    let highest = heights.into_iter().fold(f64::NEG_INFINITY, f64::max);
-    assert!((highest - 1.0).abs() < 1e-9, "{highest}");
     // The loss that names the custom feature stays.
     assert!(report.losses().iter().any(|loss| {
         loss.code.as_deref() == Some("onshape/history.not-supported")
@@ -1867,19 +1833,19 @@ fn derived_companion_conversion_losses_are_reported_under_the_insert() {
     let _integration_test = crate::parallel_test();
     let (mut source, mut report) = model("derived");
     let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
-    // Change the captured typed recipe, rather than the retired native history
-    // cache: the companion is rebuilt from its retained design scope.
-    let reference_tool = wire["design"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|feature| {
-            feature["name"] == "Tool" && feature["definition"]["operation"]["kind"] == "extrude"
-        })
-        .unwrap();
-    reference_tool["definition"]["operation"] = json!({"kind":"native","value":{
-        "kind":"synthetic:unsupported", "native_options":{}, "source_settings":{}
-    }});
+    let mut reference: Value = serde_json::from_str(
+        onshape_feature(&mut wire, 2)["source_properties"]["design_reference"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    onshape_feature(&mut reference["ir"], 1)["definition"] = json!({
+        "kind":"operation", "value":{"kind":"native", "value":{
+            "kind":"Synthetic unsupported source operation", "parameters":{}
+        }}
+    });
+    onshape_feature(&mut wire, 2)["source_properties"]["design_reference"] =
+        json!(serde_json::to_string(&reference).unwrap());
     *source.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let mut bytes = Vec::new();
     SolidCraftWriter::new()
@@ -2105,4 +2071,15 @@ fn sketch_only_model() -> (Model, Report) {
         vec![],
     );
     (model, Report::default())
+}
+
+/// The Onshape history row of the feature at `ordinal`, in the document's native records.
+#[cfg(feature = "onshape")]
+fn onshape_feature(document: &mut Value, ordinal: u64) -> &mut Value {
+    document["native"]["onshape"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["ordinal"] == ordinal)
+        .unwrap()
 }

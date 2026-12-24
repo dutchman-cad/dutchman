@@ -53,7 +53,6 @@ pub mod handover;
 mod helix;
 pub mod hidden;
 mod hole;
-mod hole_controls;
 mod imported;
 mod json;
 pub(crate) mod left_out;
@@ -65,7 +64,6 @@ mod parameters;
 mod pattern;
 mod pattern_compute;
 mod pick;
-pub(crate) use hole_controls::unstored_control;
 mod picked_face;
 pub(crate) use pattern::restates_note;
 pub(crate) use sweep::unread_control;
@@ -1479,10 +1477,11 @@ impl<'a> Plan<'a> {
                 let input = feature
                     .pointer(element)
                     .and_then(|value| value.pointer("/inputs/0/reference"));
-                let rests_on_a_plane = feature
-                    .pointer("/definition/operation/kind")
-                    .and_then(Value::as_str)
-                    == Some("datum")
+                let rests_on_a_plane = !datum::is_onshape(feature)
+                    && feature
+                        .pointer("/definition/operation/kind")
+                        .and_then(Value::as_str)
+                        == Some("datum")
                     && feature
                         .pointer(element)
                         .is_some_and(|value| value.get("resolved").is_none())
@@ -2184,18 +2183,6 @@ impl<'a> Plan<'a> {
                     "the plane it ends at keeps its stored position; the link to what the plane was made from isn't kept",
                 );
             }
-            if kind(operation) == Some("extrude")
-                && operation
-                    .pointer("/value/origin")
-                    .is_some_and(extent::starts_at_a_constructed_plane)
-            {
-                report.push_coded(
-                    Severity::Info,
-                    &header.name,
-                    CODE_PLANE_LIMIT_FIXED,
-                    "the plane it starts at keeps its stored position; the link to what the plane was made from isn't kept",
-                );
-            }
             for name in evaluated {
                 report.push_coded(
                     Severity::Info,
@@ -2602,9 +2589,7 @@ fn unsupported_envelope(feature: &Value) -> Option<String> {
             .and_then(Value::as_str)
             == Some("hole")
     {
-        if let Some(reason) = hole_controls::refusal(feature) {
-            return Some(reason);
-        }
+        return Some("the reader assumed missing hole controls; replay of these unstated controls is not supported yet".into());
     }
 
     // Picks by surface carry no count of their own: a face the reader left out would stay shut.

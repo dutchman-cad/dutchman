@@ -192,7 +192,7 @@ fn a_refused_feature_stays_a_native_row_in_the_design_layer() {
 }
 
 #[test]
-fn incomplete_history_keeps_the_codec_conversion_view() {
+fn incomplete_history_keeps_typed_source_and_the_established_conversion_view() {
     let bytes = fixture("unsupported");
     let mut codec_report = Report::default();
     let codec = dutchman_core::read_onshape_codec(
@@ -204,7 +204,7 @@ fn incomplete_history_keeps_the_codec_conversion_view() {
     let (model, _) = read(&bytes);
     let model = model.unwrap();
     assert_eq!(model.ir.design, codec.ir.design);
-    assert!(read_by_codec(&model));
+    assert!(model.ir.native.namespace("onshape").is_some());
     assert!(cadmpeg_ir::validate_neutral(&model.ir).unwrap().is_ok());
 }
 
@@ -518,44 +518,36 @@ fn sub_and_leaf(model: &Model) -> (usize, usize) {
     (sub, 1 - sub)
 }
 
-/// Stored states after a step leave cadmpeg's rollback evidence incomplete, which is no reason
-/// to lose the subassemblies or a history.
+/// Stored states after a step leave cadmpeg's rollback evidence incomplete, so the in-tree reader
+/// reads the assembly: every part at its position in the whole assembly, without subassemblies.
 #[test]
-fn an_assembly_with_stored_states_keeps_its_subassemblies() {
-    let studio = fixture("plate-fillet");
-    let (single, _) = read(&studio);
-    let single = single.unwrap();
-    let (model, report) = read(&with_subassembly(&assembly_of(&studio, false)));
+fn an_assembly_with_stored_states_places_every_part_in_one_list() {
+    let (model, report) = read(&with_subassembly(&assembly_of(
+        &fixture("plate-fillet"),
+        false,
+    )));
     let model = model.unwrap();
-    assert!(in_tree_note(&report).is_none(), "{:?}", report.losses());
-    let (sub, leaf) = sub_and_leaf(&model);
+    assert!(
+        report.losses().iter().any(|loss| loss
+            .detail
+            .contains("does not state complete rollback evidence")),
+        "{:?}",
+        report.losses()
+    );
     let assembly = model.assembly.as_ref().unwrap();
-    let inner = assembly.parts[assembly.placements[sub].part]
-        .assembly
-        .as_ref()
-        .unwrap();
-    assert_eq!(inner.placements.len(), 2, "{:?}", report.losses());
-    let world = |index: usize| {
-        dutchman_core::placement::compose(
-            &assembly.placements[sub].transform,
-            &inner.placements[index].transform,
-        )
+    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
+    assert!(assembly.parts.iter().all(|part| part.assembly.is_none()));
+    let origin = |index: usize| {
+        let [x, y, z] = assembly.placements[index].transform;
+        [x[3], y[3], z[3]]
     };
-    for (transform, expected) in [
-        (world(0), [0., 0., 0.]),
-        (world(1), [40., 20., 3.]),
-        (assembly.placements[leaf].transform, [-10., 0., 0.]),
-    ] {
-        for (row, expected) in transform.iter().zip(expected) {
-            assert!((row[3] - expected).abs() < 1e-9, "{transform:?}");
+    for (index, expected) in [[0., 0., 0.], [40., 20., 3.], [-10., 0., 0.]]
+        .into_iter()
+        .enumerate()
+    {
+        for (actual, expected) in origin(index).into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-9, "{:?}", origin(index));
         }
-    }
-    for part in [
-        &inner.parts[inner.placements[0].part],
-        &assembly.parts[assembly.placements[leaf].part],
-    ] {
-        assert_eq!(design_kinds(part), design_kinds(&single));
-        assert_eq!(part.source_step, single.source_step);
     }
 }
 
@@ -750,7 +742,7 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
 }
 
 #[test]
-fn onshape_partial_boundary_keeps_codec_history_and_reasons_once() {
+fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
     let bytes = fixture("plate-fillet");
     let path = std::path::Path::new("synthetic.onshape-bundle");
     let mut codec_report = Report::default();
@@ -764,14 +756,15 @@ fn onshape_partial_boundary_keeps_codec_history_and_reasons_once() {
         .any(|loss| { loss.code.as_deref() == Some("onshape/history.rollback-unread") }));
     let (result, report) = read(&bytes);
     let model = result.unwrap();
-    assert!(!model.ir.design.features.is_empty());
-    assert!(read_by_codec(&model));
-    assert!(in_tree_note(&report).is_none());
-    for loss in codec_report.losses().iter().filter(|loss| {
-        loss.code.as_deref().is_some_and(|code| {
-            code.starts_with("onshape/history.") && code != "onshape/history.not-supported"
-        })
-    }) {
+    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("does not state complete rollback evidence")));
+    for loss in codec_report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some("onshape/history.rollback-unread"))
+    {
         assert_eq!(
             report
                 .losses()
@@ -787,12 +780,8 @@ fn onshape_partial_boundary_keeps_codec_history_and_reasons_once() {
 
 /// The features a conversion maps, by name: the model rows of the JSON view.
 fn mapped_features(model: &Model) -> Vec<String> {
-    let mut report = Report::default();
-    let Some((projection, _)) = dutchman_core::design_history::project(&model.ir, &mut report)
-    else {
-        return Vec::new();
-    };
-    let mut rows = projection["features"].as_array().unwrap().clone();
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut rows = wire["model"]["features"].as_array().unwrap().clone();
     rows.sort_by_key(|row| row["ordinal"].as_u64());
     rows.iter()
         .map(|row| row["name"].as_str().unwrap().to_owned())
@@ -800,11 +789,11 @@ fn mapped_features(model: &Model) -> Vec<String> {
 }
 
 #[test]
-fn a_cut_history_stops_there_on_the_codec_route() {
+fn a_cut_history_stops_there_when_dutchmans_own_onshape_reader_made_it() {
     use dutchman_core::parts;
     let (result, _) = read(&fixture("plate-fillet"));
     let model = result.unwrap();
-    assert!(read_by_codec(&model));
+    assert!(model.ir.native.namespace("onshape").is_some());
     let whole = mapped_features(&model);
     assert_eq!(whole.len(), 3, "{whole:?}");
     assert_eq!(parts::history_length(&model), whole.len());
@@ -859,7 +848,9 @@ fn variable_fillet(smooth: bool, edit: impl Fn(&mut Value)) -> Vec<u8> {
 /// The projected history row called `name`, and whether a note still says that variable
 /// fillets are not supported.
 fn projected_row(bytes: &[u8], name: &str) -> (Value, bool) {
-    let (model, mut report) = read(bytes);
+    let mut report = Report::default();
+    let path = std::path::Path::new("synthetic.onshape-bundle");
+    let model = dutchman_core::read_onshape_codec(path, bytes, &mut report);
     let model = model.unwrap();
     let (rows, _) = dutchman_core::design_history::project(&model.ir, &mut report).unwrap();
     let row = rows["features"]
@@ -1055,8 +1046,9 @@ fn with_outlines(rings: &[&[[f64; 2]]]) -> Vec<u8> {
 
 /// The profile of the one extrude of a bundle, or nothing when the extrude is not editable.
 fn extruded_profile(bytes: &[u8]) -> Option<Value> {
-    let (model, _) = read(bytes);
     let mut report = Report::default();
+    let path = std::path::Path::new("synthetic.onshape-bundle");
+    let model = dutchman_core::read_onshape_codec(path, bytes, &mut report);
     let (projection, _) =
         dutchman_core::design_history::project(&model.unwrap().ir, &mut report).unwrap();
     projection["features"]
@@ -1082,93 +1074,69 @@ fn a_whole_sketch_of_crossing_outlines_stays_editable_and_a_bow_tie_does_not() {
     assert_eq!(extruded_profile(&with_outlines(&[&bow_tie])), None);
 }
 
-/// A plate, then an extrude that ends on the flat face `top` of a round disc. The disc's rims are
-/// whole circles, which the bundle stores without end vertices.
-fn to_round_face(surface: &Value) -> Vec<u8> {
-    let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
-    let rim = |id: &str, z: f64| {
-        json!({"id": id, "vertices": [],
-            "curve": {"type": "CIRCLE", "origin": at(0.0, 0.0, z), "radius": 0.007,
-                "normal": at(0.0, 0.0, 1.0)},
-            "geometry": {"startPoint": at(0.007, 0.0, z), "endPoint": at(0.007, 0.0, z),
-                "midPoint": at(-0.007, 0.0, z), "arcSweep": std::f64::consts::TAU}})
-    };
-    let face = |id: &str, surface: Value, rims: &[&str]| {
-        let loops: Vec<Value> = rims
-            .iter()
-            .map(|rim| {
-                json!({"isOuter": rims.len() == 1,
-                    "coedges": [{"edgeId": rim, "orientation": true}]})
-            })
-            .collect();
-        json!({"id": id, "orientation": true, "surface": surface, "loops": loops})
-    };
-    let flat =
-        |z: f64| json!({"type": "PLANE", "origin": at(0.0, 0.0, z), "normal": at(0.0, 0.0, 1.0)});
-    let round = json!({"type": "CYLINDER", "origin": at(0.0, 0.0, 0.0),
-        "axis": at(0.0, 0.0, 1.0), "radius": 0.007});
-    changed(&fixture("plate-fillet"), |path, value| {
-        if path.ends_with("features.json") {
-            value["features"][2] = json!({"btType": "BTMFeature-134", "featureType": "extrude",
-                "featureId": "toFace", "name": "To face", "parameters": [
-                {"parameterId": "bodyType", "value": "SOLID"},
-                {"parameterId": "operationType", "value": "NEW"},
-                {"parameterId": "entities", "queries": [
-                    {"btType": "BTMIndividualSketchRegionQuery-140", "featureId": "Base sketch"}]},
-                {"parameterId": "endBound", "value": "UP_TO_SURFACE"},
-                {"parameterId": "endBoundEntityFace", "queries": [
-                    {"btType": "BTMIndividualQuery-138", "deterministicIds": ["top"]}]}
-            ]});
-        }
-        if path.ends_with("bodydetails/2.json") {
-            let body = &mut value["bodies"][0];
-            body["edges"] = json!([rim("low", 0.0), rim("high", 0.013)]);
-            body["faces"] = json!([
-                face("bottom", flat(0.0), &["low"]),
-                face("top", surface.clone(), &["high"]),
-                face("side", round.clone(), &["low", "high"])
-            ]);
-        }
-    })
-}
-
 #[test]
-fn an_extrude_ends_on_a_flat_face_whose_rim_is_a_whole_circle() {
-    let run = |surface: &Value| {
+fn a_step_that_is_not_converted_from_onshape_is_refused_in_cadmpegs_history() {
+    let cases = [
+        ("sweep", None, "sweeps from Onshape"),
+        ("cPlane", None, "planes added in Onshape"),
+        ("sheetMetalStart", None, "sheet metal from Onshape"),
+        ("shell", None, "picked Onshape faces"),
+        (
+            "fillet",
+            Some(("filletType", "FACE")),
+            "fillets on picked Onshape faces",
+        ),
+        (
+            "extrude",
+            Some(("bodyType", "THIN")),
+            "thin walls from Onshape",
+        ),
+        (
+            "extrude",
+            Some(("endBound", "UP_TO_NEXT")),
+            "ends at the next face",
+        ),
+        (
+            "hole",
+            Some(("style", "UNKNOWN")),
+            "this Onshape hole style",
+        ),
+    ];
+    let refused = |bytes: &[u8]| {
         let mut report = Report::default();
         let model = dutchman_core::read_onshape_codec(
             std::path::Path::new("synthetic.onshape-bundle"),
-            &to_round_face(surface),
+            bytes,
             &mut report,
         )
         .unwrap();
-        let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let row = wire["model"]["features"]
-            .as_array()
-            .unwrap()
+        let details: Vec<_> = report
+            .losses()
             .iter()
-            .find(|row| row["id"].as_str().unwrap().ends_with("#toFace"))
-            .unwrap()
-            .clone();
-        (row, format!("{:?}", report.losses()))
+            .filter(|loss| loss.code.as_deref() == Some("onshape/history.step-not-supported"))
+            .map(|loss| loss.detail.clone())
+            .collect();
+        (
+            details,
+            serde_json::to_string(&model.ir.design.features).unwrap(),
+        )
     };
-    let at = |z: f64| json!({"x": 0.0, "y": 0.0, "z": z});
-    let (row, losses) = run(&json!({"type": "PLANE", "origin": at(0.013), "normal": at(1.0)}));
-    let end = &row["definition"]["value"]["value"]["extent"]["side"]["termination"];
-    assert_eq!(end["kind"], "to_plane", "{losses}");
-    assert_eq!(end["plane"]["origin"], at(13.0));
-    assert!(
-        losses.contains("design-history/plane-limit-fixed"),
-        "{losses}"
-    );
-    // The same end on a curved face has no plane to stop at.
-    let (row, losses) = run(
-        &json!({"type": "CYLINDER", "origin": at(0.0), "axis": at(1.0),
-        "radius": 0.007}),
-    );
-    assert_eq!(row["definition"]["value"]["kind"], "native");
-    assert!(
-        losses.contains("extended to a curved (cylinder) surface"),
-        "{losses}"
-    );
+    assert!(refused(&plate("MODEL")).0.is_empty());
+    for (kind, parameter, reason) in cases {
+        let bytes = changed(&plate("MODEL"), |path, value| {
+            if path.ends_with("/features.json") {
+                let feature = &mut value["features"][1];
+                feature["featureType"] = json!(kind);
+                if let Some((id, setting)) = parameter {
+                    let rows = feature["parameters"].as_array_mut().unwrap();
+                    rows.retain(|row| row["parameterId"] != id);
+                    rows.push(json!({"parameterId": id, "value": setting}));
+                }
+            }
+        });
+        let (details, features) = refused(&bytes);
+        assert_eq!(details.len(), 1, "{kind}: {details:?}");
+        assert!(details[0].contains(reason), "{kind}: {details:?}");
+        assert!(features.contains(reason), "{kind}: {features}");
+    }
 }

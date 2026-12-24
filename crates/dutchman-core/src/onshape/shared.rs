@@ -89,10 +89,97 @@ pub(crate) fn studio_bundle(bytes: &[u8], eid: &str, element: &Value) -> Result<
     Ok(zip.finish().map_err(zip_error)?.into_inner())
 }
 
+/// A step of cadmpeg's history that is not converted.
+pub(crate) struct UnsupportedStep {
+    /// The step's feature id in its Part Studio.
+    pub feature: String,
+    /// The step's name.
+    pub step: String,
+    /// Whether it is a step of this document, not of a referenced one.
+    pub own: bool,
+    pub reason: &'static str,
+}
+
+/// Every captured Part Studio feature list that reads, and whether one does not. A list that
+/// does not read states steps nothing can check.
+fn feature_lists(bytes: &[u8]) -> Result<(Vec<(String, Value)>, bool), Error> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(zip_error)?;
+    let mut names = Vec::new();
+    for index in 0..archive.len() {
+        let member = archive.by_index_raw(index).map_err(zip_error)?;
+        let Ok(name) = member.name().map(|name| name.into_owned()) else {
+            continue;
+        };
+        if name.contains("partstudios/") && name.ends_with("/features.json") {
+            names.push(name);
+        }
+    }
+    let mut lists = Vec::new();
+    let mut unread = false;
+    for name in names {
+        match json_member(bytes, &name) {
+            Ok(Some(list)) => lists.push((name, list)),
+            Ok(None) | Err(_) => unread = true,
+        }
+    }
+    Ok((lists, unread))
+}
+
+/// Whether a Part Studio feature list does not read, so that only Dutchman's own reader, which
+/// leaves such a list out by name, can be trusted with the bundle.
+pub(crate) fn feature_list_unread(bytes: &[u8]) -> Result<bool, Error> {
+    Ok(feature_lists(bytes)?.1)
+}
+
+/// The unsuppressed steps of every captured feature list that are not converted.
+pub(crate) fn unsupported_steps(bytes: &[u8]) -> Result<Vec<UnsupportedStep>, Error> {
+    let mut steps = Vec::new();
+    for (list, response) in feature_lists(bytes)?.0 {
+        let rows: Vec<&Value> = response
+            .get("features")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|feature| super::suppression(feature) != Ok(true))
+            .collect();
+        let derived = rows
+            .iter()
+            .any(|feature| super::derived::is_derived(feature));
+        for &feature in &rows {
+            let boolean =
+                feature.get("featureType").and_then(Value::as_str) == Some("booleanBodies");
+            // A Boolean is converted only beside a Derived part.
+            let reason = if boolean && !derived {
+                Some("this Onshape step is not supported yet")
+            } else {
+                super::features::not_converted(feature)
+            };
+            let Some(reason) = reason else {
+                continue;
+            };
+            let text = |key| {
+                feature
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned()
+            };
+            steps.push(UnsupportedStep {
+                feature: text("featureId"),
+                step: text("name"),
+                own: list.starts_with("partstudios/"),
+                reason,
+            });
+        }
+    }
+    Ok(steps)
+}
+
 /// The unsuppressed steps of Part Studio `eid` with an option that cadmpeg's history leaves
 /// out while it still states the step.
 pub(crate) fn options_left_out(bytes: &[u8], eid: &str) -> Result<Vec<LeftOutOption>, Error> {
-    let Some(response) = json_member(bytes, &format!("partstudios/{eid}/features.json"))? else {
+    // A list that does not read is named by the reader of its studio.
+    let Ok(Some(response)) = json_member(bytes, &format!("partstudios/{eid}/features.json")) else {
         return Ok(Vec::new());
     };
     Ok(response
@@ -117,4 +204,37 @@ pub(crate) fn options_left_out(bytes: &[u8], eid: &str) -> Result<Vec<LeftOutOpt
             })
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+    use std::io::{Cursor, Write};
+
+    use super::{feature_list_unread, unsupported_steps};
+
+    #[test]
+    fn a_list_that_does_not_read_is_left_out_and_noticed() {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, data) in [
+            (
+                "partstudios/a/features.json",
+                r#"{"features":[{"featureType":"loft","featureId":"l","name":"Loft"}]}"#,
+            ),
+            ("references/d/v/e/partstudios/b/features.json", "{"),
+            (
+                "assemblies/c/features.json",
+                r#"{"features":[{"featureType":"mate"}]}"#,
+            ),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(data.as_bytes()).unwrap();
+        }
+        let bytes = zip.finish().unwrap().into_inner();
+        assert!(feature_list_unread(&bytes).unwrap());
+        let steps = unsupported_steps(&bytes).unwrap();
+        assert_eq!(steps.len(), 1);
+        assert!(steps.iter().all(|step| step.own && step.step == "Loft"));
+    }
 }

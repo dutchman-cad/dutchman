@@ -609,13 +609,7 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
-offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
-the faces, unless the faces meet at a right angle. It maps with equal or unequal distances where
-the right angle is proven as for a 45-degree chamfer above, and is refused otherwise. That holds
-with an angle too: the face that takes the distance has that setback along it, and the chamfer face
-makes the angle with it, so the other setback is the distance times the angle's tangent. Any other
-stated measure is refused.
+cutting it elsewhere either way round are refused, saying which. A chamfer that states how its distances are measured is refused.
 Inventor and Solid Edge chamfers
 that state a reference face map when both faces of each picked edge are planes the stored input
 topology proves and the reference face is exactly one of them: the first distance goes on the
@@ -795,9 +789,7 @@ remain editable; a guide rail requires the default orientation without twist or 
 A sweep whose section keeps its angle to the path tangent is written with the default
 orientation when the path is drawn in one plane sketch; on any other path it is not mapped
 yet.
-An Onshape sweep that twists its profile, trims its ends, extends along the full path, or keeps
-its profile's orientation through the older setting keeps the original geometry and names the
-setting, also when it cuts or scales.
+Sweeps from Onshape are not supported yet; the original shape is kept.
 
 Loft settings that state the plain loft keep the loft editable: trimming at the end sections,
 a position-only or default section condition, and smoothing that is off. A surface style,
@@ -1090,8 +1082,8 @@ measures a flange height from where the outer faces meet, so a height measured f
 faces is written as the equal outer height, without a link to its parameter. A stated K-factor
 must be the base sheet's. A flange that stops a stated distance short of the ends of one edge of
 the base sheet maps too, on SolidCraft 0.69.0 or newer; the reliefs beside those ends are the ones
-SolidCraft cuts by the sheet's rule. An Onshape flange like that is not supported yet: Onshape
-also trims the rest of the edge back to the bend. After such a flange, a flange on a side that shares a corner with its side
+SolidCraft cuts by the sheet's rule. Onshape edge flanges
+are not supported yet and stop with a reason. After such a flange, a flange on a side that shares a corner with its side
 keeps the geometry. Other partial widths and tangent bend placement (except the FreeCAD walls
 below), object-ended heights, adjacent bend placement,
 flanges flipped to the other side of the sheet, and flanges after a cut or another shape change keep the
@@ -1100,13 +1092,7 @@ On a base that is not one plain rectangle, the whole outline must stay on the sh
 the flange's edge, so an edge that ends at an inward corner keeps the geometry. A bend that cuts
 the sheet back (material inside or outside, not one that starts at the edge) also needs a square
 corner with a straight edge at both ends, and a sheet at least that deep behind the whole edge.
-Two flanges on neighboring edges need a square corner between them. For an Onshape flange step
-on such edges, the sheet's minimal clearance becomes the gap of its SolidCraft rule (times the
-square root of 2, because SolidCraft measures across the corner's diagonal), and a round or
-rectangular corner relief keeps its size. This needs SolidCraft 0.69.0 or newer, right-angle walls
-with one face on the sheet's edges, the automatic miter, and sizes stated without variables. A
-round relief too small to reach the corner of the sheet is left out, as Onshape does. Any other
-corner keeps the flange as geometry and says why. Outlines with holes, other
+Two flanges on neighboring edges need a square corner between them. Outlines with holes, other
 curves, or two edges end to end in one straight line aren't supported yet.
 A flange's height, angle, and radius can be read from a file whose edge for it was not. Dutchman
 then builds the flange along each edge of the base sheet's two faces. It tries every bend
@@ -1241,18 +1227,8 @@ All of these must hold, and otherwise the history stops at the step as described
 Only one step per part is frozen. The part counts as partly converted: the frozen step is not
 counted as rebuilt.
 
-A custom Onshape feature follows wider rules, because the file never says how one is built:
-
-- Every custom feature of a part can be frozen, not only one, and the finished part may have
-  several bodies.
-- A later step that can't be rebuilt stops the history at that step; the custom feature's fixed
-  body and the steps up to there are kept.
-- When the replay could not run, or differs from the original, the original shape stays the
-  visible model and the history is not reported as verified.
-- Each earlier step whose body the fixed body replaces is named in a Degraded
-  `history/cut-off-by-custom-feature` loss.
-- Without a complete stored body right after it, the history stops there and the reason says
-  whether that state is missing or incomplete. See [Onshape](onshape.md).
+Custom Onshape features are not supported yet. The history stops at one and the original shape
+is kept. See [Onshape](onshape.md).
 
 ## Partial history
 
@@ -1488,7 +1464,7 @@ source feature checkpoint or final body before the reduction is kept. Missing ev
 an inconclusive replay keeps the original geometry.
 
 Some sources run an extrude end on past the target face's bounds, to its whole surface
-(Onshape Up to face, NX until extended). Where the target face is resolved and that surface is a plane parallel to the sketch, Dutchman writes a
+(NX until extended; an Onshape end that states it stops with the reason). Where the target face is resolved and that surface is a plane parallel to the sketch, Dutchman writes a
 blind distance from the start to the plane, plus the source's offset along the end's travel. It
 is the distance to the plane wherever the profile lies, so the face's trim does not matter; a
 later edit that moves the face does not move the end. Any other target
@@ -1779,12 +1755,8 @@ or a taper. An extrusion can run to the next face on one side or on both.
 An extrusion that ends at a plane made from other geometry or placement steps uses the
 plane's stored position. The report then carries the Info code
 `design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.
-When the source stores no position but names one earlier plane, or one flat face of the shape
-before the step, Dutchman takes the position from there. An Onshape end can also name a vertex:
-the plane then runs through it, parallel to the sketch. A positive Onshape offset lies farther
-along the extrusion's travel, whichever way the plane or face looks. An extrusion can start at
-such a plane too, without an offset. A plane whose position depends on the configuration still
-stops the history, and so does a plane that nothing places.
+A plane whose position depends on the configuration still stops the history, and so does a
+plane with no stored position.
 
 The two ends of an extrusion can be planes parallel to the sketch, vertices, or lengths, in
 any pair. When both are on the same side of the sketch, the extrusion becomes the slab between

@@ -49,8 +49,7 @@ Unreadable or oversized members use `onshape/member.not-supported`; malformed fe
 remain Native with `onshape/history.not-supported`. Container admission and exhausted
 caller resource budgets can still stop conversion. Inspect the reported losses before
 relying on editable history.
-Open, one-sided thin walls retain directed left/right data in the reader; writing
-those sides is not supported yet, so the final STEP geometry remains.
+Thin walls from Onshape are not supported yet; the original shape is kept.
 
 The desktop app also accepts pasted files, paths, Onshape links, and confirmed HTTPS
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
@@ -64,7 +63,9 @@ studio, part binding, or stored placement cannot be used; other instances contin
 `onshape/assembly.mates-not-supported` counts the mates that become no joint; their parts
 keep their saved positions. The `joints` losses name each one, and each limit left out.
 In an assembly, `onshape/history.option-not-supported` names a Part Studio step whose option the
-codec's history leaves out; that studio's history stops at the step. No report fields or schema
+codec's history leaves out; that studio's history stops at the step.
+`onshape/history.step-not-supported` names a step of the codec's history that Dutchman does not
+convert from Onshape, with the reason; the history stops at that step. No report fields or schema
 versions change.
 
 Onshape bundles add the format identifier `onshape_bundle` and extension
@@ -98,17 +99,11 @@ Captured studio responses are checked against their own manifest microversion, i
 of the root studio. Fetch a new bundle when the reported reference evidence is missing.
 
 An active custom FeatureScript feature uses that same Degraded loss code, with a message
-naming the feature. When the bundle stores the complete body right after it, its `history` row
-has status `frozen`, a Degraded `history/frozen-step` loss names it as well, and later features
-can be `mapped`. A Degraded `history/cut-off-by-custom-feature` loss then names, in `subject`,
-each earlier feature whose body the fixed body replaces. Otherwise the row is `blocked`, its
-`reason` says whether the stored state is missing or incomplete, later body-building rows are
-blocked too, and the final STEP shape is preserved. Suppressed custom features are left out
-without this loss. No report schema or field changes.
-`onshape/extrude.thin-not-supported` is a Degraded loss at stage `map` for
-thin construction with missing or contradictory domain, input-body scope, thickness,
-side or direction values. Proven controls emit a typed design feature.
-The final STEP geometry remains available. Repeated ellipse trims and incomplete
+naming the feature. Custom features are not supported yet: its `history` row is `blocked`,
+later body-building rows are blocked too, and the original shape is preserved. Suppressed
+custom features are left out without this loss. No report schema or field changes.
+`onshape/extrude.thin-not-supported` is a Degraded loss at stage `map` for a thin extrude
+from Onshape, which is not supported yet. The original shape is kept. Repeated ellipse trims and incomplete
 outside-face witness lists use the existing history rows; unresolved intersections
 and tied connections retain `onshape/history.not-supported`. Two-offset and distance-and-angle chamfers retain their dimensions in
 CADIR; asymmetric forms report missing input reference-face ordering in the existing
@@ -125,9 +120,8 @@ face/cap sketch attachments without a stored complete frame, up-to-next extents 
 exact stored-target coverage, ambiguous directed region boundaries
 and missing required hole facts retain `onshape/history.not-supported` with a specific
 reason. `onshape/history.hole-default-assumed` means the hole's record leaves out a value, such
-as its drill point angle or threaded depth, and Onshape's default was read instead; the hole
-stays editable with that value, and like every step it is kept only where its rebuilt shape fits the
-stored one. `onshape/record.malformed`
+as its drill point angle or threaded depth, and Onshape's default was read instead; the hole stays
+native in the projected history unless it goes through the whole part. `onshape/record.malformed`
 means a stored record is unreadable, contradicts another record, or repeats an earlier feature; the
 loss names the record. When two records give one feature id different content, that feature stays
 native in the projected history. A repeat with the same content changes nothing. When the reader
@@ -3395,7 +3389,7 @@ or intersection could have split the body. Where only holes could have split it,
 assumes that no later hole removes one of the pieces completely.
 
 The Info code `design-history/plane-limit-fixed`, with the feature name as subject, says
-that an extrude starts or ends at a plane made from other geometry or placement steps. The plane
+that an extrude ends at a plane made from other geometry or placement steps. The plane
 keeps its stored position; the link to what it was made from is not kept.
 
 The Info code `history/next-end-as-all`, with the feature name as subject, says that a cut
@@ -3737,8 +3731,8 @@ A loss may have a null code when only a human-readable explanation is available.
 | `camtools/tool.not-represented` | The tool cannot be represented and is omitted from the library. |
 | `camtools/tool.note` | Additional information about a converted tool. |
 | `camtools/tool.renamed` | A duplicate tool name receives a unique name. |
-| `history/cut-off-by-custom-feature` | An earlier feature stays editable, but a custom feature's fixed body replaces what it built, so editing it no longer changes the shape after that. |
 | `history/combine-tool-imported` | A tool body that a Combine uses up is the shape the file stores for it, imported just before the Combine; it can't be edited. |
+| `history/cut-off-by-custom-feature` | Not emitted yet, because custom features are not supported. |
 | `history/frozen-step` | A feature that can't be rebuilt is kept as the body the file stores right after it; later features build on that body. |
 | `history/omitted-solid` | A feature that makes a solid left out of the design (for example, one whose void can't be written as a closed shell) is left out of editable history. |
 | `history/point-end-fixed` | An extrude that ends at a point in the source ends at a fixed distance in the design, and no longer follows the point. |
