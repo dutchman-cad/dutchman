@@ -10,6 +10,9 @@
 //!
 //! A body the replay does not show keeps what it had without this: its name, where the step's
 //! outputs give it one, or none. Without a SolidCraft to ask, that holds for every body.
+//!
+//! Bodies that only a Combine of all of them uses need no order ([`super::body_groups`]) and no
+//! replay. Their names stay held back in their group when a replay does not show all of them.
 
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -115,12 +118,14 @@ struct Made {
     name: String,
     /// Whether later steps can already use that name.
     bound: bool,
+    /// Whether the name is held back in the step's group.
+    held: bool,
     /// The solid it is, by position among those the step makes.
     solid: Option<usize>,
 }
 
 /// Whether `value` holds one of `ids` anywhere.
-fn mentions(value: &Value, ids: &BTreeSet<&str>) -> bool {
+pub(super) fn mentions(value: &Value, ids: &BTreeSet<&str>) -> bool {
     match value {
         Value::String(text) => ids.contains(text.as_str()),
         Value::Array(values) => values.iter().any(|value| mentions(value, ids)),
@@ -213,6 +218,15 @@ pub(super) fn tell_apart(
         .filter_map(Value::as_str)
         .map(str::to_owned)
         .collect();
+    let step = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let group = ctx.body_groups.iter().find(|group| group.is_of(step));
+    if group.is_some_and(|group| group.needs_no_order(ctx)) {
+        return;
+    }
+    let grouped = group.is_some();
     let Some(mut made) = made(feature, &given, ctx) else {
         return;
     };
@@ -234,11 +248,7 @@ pub(super) fn tell_apart(
             .filter(|name| !given.contains(name))
             .cloned(),
     );
-    let state = feature
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|step| ctx.states()?.bodies_after(step));
-    let Some(state) = state else {
+    let Some(state) = ctx.states().and_then(|states| states.bodies_after(step)) else {
         return;
     };
     let assumed = check.assumes_match();
@@ -253,7 +263,10 @@ pub(super) fn tell_apart(
     } else {
         find(&state, &trial, &mut made, ctx, history, params, check);
     }
-    if made.iter().all(|body| body.solid.is_none()) {
+    // A group is taken apart as a whole, or left for a Combine of all its bodies.
+    if made.iter().all(|body| body.solid.is_none())
+        || (grouped && made.iter().any(|body| body.solid.is_none()))
+    {
         return;
     }
     // A step whose picked bodies all have a name keeps its names, unless one is on another solid.
@@ -300,7 +313,16 @@ fn made(feature: &Value, given: &[String], ctx: &Context) -> Option<Vec<Made>> {
                 && !made.iter().any(|body| body.name == name)
         };
         let bound = known.is_some();
+        let kept = ctx
+            .body_groups
+            .iter()
+            .find(|group| group.is_of(step))
+            .and_then(|group| group.name_of(&id))
+            .filter(|_| !bound)
+            .cloned();
+        let held = kept.is_some();
         let name = known
+            .or(kept)
             .or_else(|| {
                 ctx.row("bodies", &id)?
                     .get("name")?
@@ -313,6 +335,7 @@ fn made(feature: &Value, given: &[String], ctx: &Context) -> Option<Vec<Made>> {
             id,
             name,
             bound,
+            held,
             solid: None,
         });
     }
@@ -320,11 +343,16 @@ fn made(feature: &Value, given: &[String], ctx: &Context) -> Option<Vec<Made>> {
     given
         .iter()
         .all(|name| {
-            let mut own = made.iter().filter(|body| body.bound && body.name == *name);
+            let mut own = made
+                .iter()
+                .filter(|body| (body.bound || body.held) && body.name == *name);
             own.next().is_some() && own.next().is_none()
         })
         .then_some(made)
-        .filter(|made| made.iter().filter(|body| body.bound).count() == given.len())
+        .filter(|made| {
+            let named = made.iter().filter(|body| body.bound || body.held);
+            named.count() == given.len()
+        })
 }
 
 /// Finds the solid of each body of the stored `state` after the step on the replay of the history
@@ -426,6 +454,7 @@ fn bind(feature: &Value, made: &[Made], unnamed: bool, ctx: &mut Context) {
     }
     if made.iter().all(|body| body.bound || body.solid.is_some()) {
         ctx.unnamed_bodies = unnamed;
+        ctx.body_groups.retain(|group| !group.is_of(step));
     }
 }
 
@@ -773,6 +802,7 @@ mod tests {
             id: id.to_owned(),
             name: name.to_owned(),
             bound,
+            held: false,
             solid,
         };
         let trial = ["P", "Q", "C"].map(str::to_owned);
@@ -784,6 +814,45 @@ mod tests {
                 body("c#1", "C", false, Some(solid)),
             ];
             assert_eq!(in_order(&mut made, &trial, &ctx).unwrap(), names);
+        }
+    }
+
+    /// The rows of [`blocks`] with a step that picks `picked`, and then a join of both bodies of
+    /// the first step.
+    fn joined_later(picked: &[&str]) -> Value {
+        let mut model = rows(&[], picked);
+        let body =
+            |id: &str| json!({"kind": "historical", "value": {"state": "s", "bodies": [id]}});
+        model["features"].as_array_mut().unwrap().push(json!({
+            "id": step(4), "ordinal": 4, "outputs": [], "definition": {"kind": "operation",
+                "value": {"kind": "combine", "value": {"op": "join", "keep_tools": false,
+                    "operands": {"target": body(LEFT), "tools": body(RIGHT)}}}}}));
+        let member = |id: &str| json!({"kind": "body", "id": id});
+        model["feature_result_topologies"] = json!([{"id": "r", "output_of": step(1),
+            "members": [member(LEFT), member(RIGHT)]}]);
+        model
+    }
+
+    #[test]
+    fn a_combine_of_all_the_bodies_needs_no_replay_and_a_pick_before_it_does() {
+        let source = blocks();
+        let names = json!(["Body 1", "Body 2"]);
+        for (picked, solids, asked, written) in [
+            (vec![], [50.0, -50.0], 0, names.clone()),
+            (vec![LEFT], [50.0, -50.0], 1, json!(["Body 2", "Body 1"])),
+            // One of the two is not shown: the Combine can still take both.
+            (vec![LEFT], [-50.0, 30.0], 1, names),
+        ] {
+            let model = joined_later(&picked);
+            let mut ctx = context(&source, &model);
+            let mut check = Solids(solids.to_vec(), 0);
+            let found = write(1, &model, &mut ctx, &mut History::default(), &mut check);
+            assert_eq!(check.1, asked);
+            let apart = found == json!(["Body 2", "Body 1"]);
+            assert_eq!(found, written);
+            assert_eq!(name(&ctx, LEFT).is_some(), apart);
+            assert_eq!(ctx.body_groups.is_empty(), apart);
+            assert_eq!(ctx.unnamed(), !apart);
         }
     }
 
