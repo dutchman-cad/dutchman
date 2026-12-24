@@ -22,6 +22,7 @@ mod position_smart;
 mod primitive_frame;
 pub(crate) mod products;
 mod profile_frame;
+mod shared_bodies;
 mod sketch_instance;
 mod slicing;
 mod solidworks;

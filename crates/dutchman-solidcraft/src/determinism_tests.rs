@@ -448,7 +448,7 @@ struct NotesOpenings {
     asked: std::sync::Mutex<Vec<String>>,
 }
 impl SolidCraftEvaluator for NotesOpenings {
-    fn answers_alike(&self) -> bool {
+    fn answers_alike(&self, _: &[u8]) -> bool {
         self.alike
     }
     fn evaluate(&self, design: &[u8], _: Duration, label: &str) -> Result<Value, String> {
@@ -472,13 +472,8 @@ impl SolidCraftEvaluator for NotesOpenings {
 fn a_finished_design_is_opened_once_where_the_same_bytes_give_the_same_answer() {
     let model = historical_profiles::tests::model();
     let mut checks = Vec::new();
-    // A design with an imported body is opened again: SolidCraft may have refused that body on
-    // the first opening only.
-    for (alike, design, again) in [
-        (false, b"history" as &[u8], true),
-        (true, b"history", false),
-        (true, b"blobs/body.step", true),
-    ] {
+    for alike in [false, true] {
+        let (design, again): (&[u8], _) = (b"history", !alike);
         let host = Arc::new(NotesOpenings {
             alike,
             asked: std::sync::Mutex::default(),
@@ -589,6 +584,67 @@ esac > "$last"
         let mut report = Report::default();
         writer.verify_written(&model, DESIGN, &kept, &mut report, None);
         assert_eq!(report.failed_steps().len(), 1, "{first}");
+    }
+}
+
+/// A conversion that saw SolidCraft take every imported body doesn't compute them once more, also
+/// when a run before gave no answer; one that saw a body refused still opens the design as for the
+/// first time.
+#[cfg(unix)]
+#[test]
+fn a_last_look_computes_imports_again_only_after_a_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+    const DESIGN: &[u8] = b"blobs/body.step";
+    let _turn = crate::testing::scripts();
+    for (refuses, answers, computed) in [(false, true, 1), (true, true, 2), (false, false, 2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("solidcraft-cli");
+        let count = dir.path().join("count");
+        let error = if refuses { "'\"refused\"'" } else { "null" };
+        let lost = if answers {
+            ""
+        } else {
+            "[ $new = 1 ] && [ \"$1\" = run ] && exit 1"
+        };
+        std::fs::write(
+            &path,
+            format!(
+                r#"#!/bin/sh
+[ "$1" = --version ] && {{ echo 'solidcraft-cli 0.69.2'; exit 0; }}
+for last; do :; done
+error=null
+new=0
+if [ ! -e "$SOLIDCRAFT_IMPORT_CACHE_DIR/body.step-import" ]; then
+    new=1
+    error={error}
+    echo import >> "{count}"
+    : > "$SOLIDCRAFT_IMPORT_CACHE_DIR/body.step-import"
+fi
+{lost}
+answer="{{\"bodies\":[{{\"name\":\"Body\",\"volume_mm3\":1000,\"area_mm2\":600,\"bbox\":{{\"min\":[0,0,0],\"max\":[10,10,10]}}}}],\"timeline\":[{{\"name\":\"Body\",\"type\":\"BaseFeature\",\"error\":$error}}]}}"
+case "$1" in
+    run) echo "[$answer]" ;;
+    *) echo "$answer" ;;
+esac > "$last"
+"#,
+                count = count.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::solidcraft_version(&Verification::With(path.clone())).unwrap();
+        let store = dir.path().join("imports");
+        std::fs::create_dir(&store).unwrap();
+        let mut cli = crate::CliEvaluator::new(&path);
+        cli.own_store = Some(store);
+        let limit = Duration::from_secs(60);
+        let _ = cli.measure(DESIGN, limit, "build");
+        assert_eq!(cli.answers_alike(DESIGN), !refuses);
+        assert!(cli.answers_alike(b"a design without imported bodies"));
+        let last = cli.first_opening(DESIGN, limit, "last").unwrap();
+        assert_eq!(last["timeline"][0]["error"].is_string(), refuses, "{last}");
+        let computations = std::fs::read_to_string(&count).unwrap().lines().count();
+        assert_eq!(computations, computed);
     }
 }
 

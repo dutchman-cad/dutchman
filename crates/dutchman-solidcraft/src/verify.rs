@@ -4279,6 +4279,7 @@ pub(crate) fn step_warnings(
     dir: &Path,
     name: &str,
     step: &[u8],
+    imports: Option<&Path>,
 ) -> Option<Vec<String>> {
     let input = dir.join(format!("{name}.step"));
     let output = dir.join(format!("{name}-result.json"));
@@ -4295,6 +4296,9 @@ pub(crate) fn step_warnings(
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from));
+        if let Some(imports) = imports {
+            command.env(crate::import_store::VARIABLE, imports);
+        }
     })
     .ok()?;
     let status = wait(&mut child, cli, Instant::now().checked_add(timeout)).ok()?;
