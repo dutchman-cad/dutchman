@@ -1792,8 +1792,7 @@ mod tests {
         let mut open = open_part("Lid", dutchman_skp::OpenReason::ThinFace);
         open.bodies[0].faces.push(dutchman_skp::Face {
             outer: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.5, 0.0, 0.0]],
-            holes: Vec::new(),
-            color: None,
+            ..Default::default()
         });
         // Placed at two sizes, it is in two parts.
         let mut large = placed(0, None, None);
