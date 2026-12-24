@@ -96,6 +96,22 @@ mod tests {
     }
 
     #[test]
+    fn a_check_revised_after_writing_outlasts_what_is_recorded_later() {
+        let mut report = Report::default();
+        report.set_outcome(Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        let revised = Check::Partial("a step was removed".to_owned());
+        report.revise_check(|_| revised.clone());
+        assert_eq!(report.outcome().unwrap().check, revised);
+        report.record_failed_steps(vec![step("Offset1")]);
+        report.record_failed_steps(Vec::new());
+        assert_eq!(report.outcome().unwrap().check, revised);
+    }
+
+    #[test]
     fn many_failed_steps_are_counted_and_the_first_are_named() {
         let mut report = Report::default();
         report.record_failed_steps((1..=5).map(|n| step(&format!("Step {n}"))).collect());

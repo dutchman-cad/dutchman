@@ -1734,6 +1734,17 @@ impl Report {
         }
     }
 
+    /// Changes the check after a final look at the written file. The writer's own check changes
+    /// with it, so what is recorded or withdrawn later can't bring the old one back.
+    pub fn revise_check(&mut self, revise: impl Fn(&Check) -> Check) {
+        if let Some(outcome) = &mut self.outcome {
+            outcome.check = revise(&outcome.check);
+        }
+        if let Some(written) = &mut self.written_check {
+            *written = revise(written);
+        }
+    }
+
     /// Why the written design lacks parts or geometry of the source, or holds a step that
     /// doesn't rebuild, when it does. The result
     /// is then partial, whatever the history's check says.
@@ -1952,6 +1963,7 @@ impl Report {
     }
 
     /// Update the writer's recorded outcome after a final check, without copying its features.
+    /// Its check is changed with [`Report::revise_check`].
     pub fn outcome_mut(&mut self) -> Option<&mut Outcome> {
         self.outcome.as_mut()
     }

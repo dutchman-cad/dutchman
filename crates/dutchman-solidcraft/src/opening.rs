@@ -346,6 +346,7 @@ impl SolidCraftWriter {
                     },
                     &reason,
                 );
+                let mut flattened = false;
                 if let Some(outcome) = report.outcome_mut() {
                     for feature in &mut outcome.features {
                         if feature.output.ids.iter().any(|id| removed.contains(id)) {
@@ -355,13 +356,18 @@ impl SolidCraftWriter {
                             feature.output.method = dutchman_core::OutputMatch::NoOutput;
                         }
                     }
-                    if outcome.mode == Mode::Import && original.is_none() {
-                        outcome.check = Check::Flattened(reason);
-                    } else {
+                    flattened = outcome.mode == Mode::Import && original.is_none();
+                    if !flattened {
                         outcome.mode = Mode::PartialHistory;
-                        outcome.check = Check::Partial(reason);
                     }
                 }
+                report.revise_check(|_| {
+                    if flattened {
+                        Check::Flattened(reason.clone())
+                    } else {
+                        Check::Partial(reason.clone())
+                    }
+                });
             }
             if removed.is_empty() {
                 not_located(report, &unlocated);
@@ -486,29 +492,26 @@ fn not_located(report: &mut Report, failures: &[String]) {
         failures.join("; ")
     );
     report.push_at(Stage::SolidCraft, Severity::Degraded, crate::HISTORY, &why);
-    if let Some(outcome) = report.outcome_mut() {
-        if matches!(outcome.check, Check::Verified) {
-            outcome.check = Check::Differs(why);
-        }
-    }
+    report.revise_check(|check| match check {
+        Check::Verified => Check::Differs(why.clone()),
+        other => other.clone(),
+    });
 }
 
 fn unavailable(report: &mut Report, why: &str) {
     let why = format!("Not verified: {why}");
     report.push_at(Stage::SolidCraft, Severity::Info, crate::HISTORY, &why);
-    if let Some(outcome) = report.outcome_mut() {
-        outcome.check = match &outcome.check {
-            // Nothing of the history was written, or there was none: the final check not
-            // running changes neither, so the stop or its absence stays what it was.
-            Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
-            Check::NotApplicable(previous) if !previous.is_empty() => {
-                Check::NotApplicable(format!("{previous}; {why}"))
-            }
-            Check::NotApplicable(_) => Check::NotApplicable(why),
-            Check::Partial(previous) => Check::Unverified(format!("{previous}; {why}")),
-            _ => Check::Unverified(why),
-        };
-    }
+    report.revise_check(|check| match check {
+        // Nothing of the history was written, or there was none: the final check not
+        // running changes neither, so the stop or its absence stays what it was.
+        Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
+        Check::NotApplicable(previous) if !previous.is_empty() => {
+            Check::NotApplicable(format!("{previous}; {why}"))
+        }
+        Check::NotApplicable(_) => Check::NotApplicable(why.clone()),
+        Check::Partial(previous) => Check::Unverified(format!("{previous}; {why}")),
+        _ => Check::Unverified(why.clone()),
+    });
 }
 
 fn failure(why: impl std::fmt::Display) -> Error {
@@ -826,6 +829,54 @@ mod tests {
             && loss.detail.contains("Dependent fillet")
             && loss.detail.contains("Synthetic STEP refusal")
             && loss.detail.contains("earlier editable history")));
+    }
+
+    fn verified() -> Report {
+        let mut report = Report::default();
+        report.set_outcome(dutchman_core::Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        report
+    }
+
+    #[test]
+    fn a_step_removed_at_the_last_opening_leaves_a_matched_history_partial() {
+        let bytes = crate::container::Container::empty()
+            .finish(&json!({"features": [
+                {"id":0,"name":"Base sketch","type":"sketch"},
+                {"id":1,"name":"Hole","type":"hole"}
+            ]}))
+            .unwrap();
+        // The step fails once; the design without it opens clean.
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RefusedImport));
+        let mut report = verified();
+        writer.check_opening(bytes, &mut report, None).unwrap();
+        let outcome = report.outcome().unwrap();
+        assert_eq!(outcome.mode, Mode::PartialHistory);
+        let Check::Partial(why) = &outcome.check else {
+            panic!("{:?}", outcome.check);
+        };
+        assert!(why.contains("\"Hole\"") && why.contains("Synthetic STEP refusal"));
+    }
+
+    #[test]
+    fn a_failure_that_names_no_written_step_does_not_stay_verified() {
+        for name in ["Not in the design", ""] {
+            let bytes = crate::container::Container::empty()
+                .finish(&json!({"features": [{"id":0,"name":"Base sketch","type":"sketch"}]}))
+                .unwrap();
+            let answer = json!({"bodies": [], "timeline": [{"name": name, "error": "Refused"}]});
+            let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(Said(Ok(answer))));
+            let mut report = verified();
+            writer.check_opening(bytes, &mut report, None).unwrap();
+            let check = &report.outcome().unwrap().check;
+            assert!(
+                matches!(check, Check::Differs(why) | Check::Unverified(why) if why.contains("Refused")),
+                "{check:?}"
+            );
+        }
     }
 
     #[test]
