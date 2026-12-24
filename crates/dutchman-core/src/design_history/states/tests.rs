@@ -4283,3 +4283,45 @@ fn a_combine_into_a_new_component_is_projected_and_reported() {
     assert_eq!(noted.len(), 1, "{report:?}");
     assert_eq!(noted[0].subject, "Mix");
 }
+
+#[test]
+fn results_read_ahead_match_direct_reads_and_resolve_no_state_again() {
+    let ir = history(|earlier, nothing| {
+        // A captured tool result that names a body without a face for it.
+        let mut named = nothing.clone();
+        named["bodies"] = json!([earlier["bodies"][0].clone()]);
+        named["bodies"][0]["id"] = json!("synthetic:tool:body#0");
+        let mut tool = state(3, 2, &named);
+        tool["of"] = json!({"kind": "tool", "value": feature_id(2)});
+        vec![state(1, 1, earlier), state(2, 2, nothing), tool]
+    });
+    let direct = super::StateIndex::new(&ir);
+    let ahead = super::StateIndex::new(&ir);
+    let features = [feature_id(1), feature_id(2)];
+    work();
+    let read = features
+        .each_ref()
+        .map(|id| crate::design_history::state_pass::step(&ahead, id, false));
+    let composed = work().composed;
+    assert_eq!(composed.len(), 3);
+    assert!(composed.values().all(|times| *times == 1), "{composed:?}");
+    for (id, (step, bodies)) in features.iter().zip(&read) {
+        let identities = direct.identity_results(id);
+        let made: Vec<String> = direct.made_by(id).into_iter().map(|body| body.id).collect();
+        let finals = direct.final_outputs(id);
+        assert_eq!(step.final_outputs, finals);
+        if identities.is_empty() || finals.is_empty() {
+            assert_eq!(step.made, made);
+        }
+        assert_eq!(
+            bodies,
+            if identities.is_empty() {
+                &made
+            } else {
+                &identities
+            }
+        );
+    }
+    assert_eq!(read[0].0.made.len(), 1);
+    assert_eq!(read[1].1, ["synthetic:tool:body#0"]);
+}

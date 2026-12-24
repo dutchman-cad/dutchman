@@ -3633,6 +3633,7 @@ fn input_topology_in(
     if state.state.records().bodies.is_empty()
         || state.state.records().bodies.len() > SAMPLED_EDGES
         || state.state.records().faces.len() > SAMPLED_EDGES
+        || state.state.records().edges.len() > SAMPLED_EDGES
     {
         return None;
     }
