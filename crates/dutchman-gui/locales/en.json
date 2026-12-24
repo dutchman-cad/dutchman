@@ -807,7 +807,7 @@
   "result.sketchup_scenes_not_written": "The file's scenes weren't carried over, neither their cameras nor what only they hide; set up the views you need again in SolidCraft.",
   "result.sketchup_spheres_and_tori": "Balls, domes, and rings became true spheres and tori, so the volume differs slightly from SketchUp's; there is nothing to do.",
   "result.sketchup_tag_folders_unread": "The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you don't want to see it.",
-  "result.sketchup_tag_unnamed": "Some faces or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body or sketch in SolidCraft if you don't want to see it.",
+  "result.sketchup_tag_unnamed": "Some components, faces, or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide the component, body, or sketch in SolidCraft if you don't want to see it.",
   "result.sketchup_tags_not_written": "SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp if you need to tell them apart.",
   "refusal.sketchup_unreadable": "This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy.",
   "refusal.sketchup_incomplete": "This SketchUp file is not converted, as part of the design would be missing. Save it from a newer SketchUp and convert that copy.",

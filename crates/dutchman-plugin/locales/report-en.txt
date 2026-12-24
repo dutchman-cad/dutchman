@@ -107,5 +107,5 @@ Round holes, rods, and rounded edges were written as true cylinders, so the volu
 The file's scenes weren't carried over, neither their cameras nor what only they hide; set up the views you need again i
 Balls, domes, and rings became true spheres and tori, so the volume differs slightly from SketchUp's; there is nothing t
 The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you d
-Some faces or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their b
+Some components, faces, or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them;
 SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp i

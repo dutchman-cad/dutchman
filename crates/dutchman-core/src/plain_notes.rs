@@ -331,7 +331,7 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     ),
     coded(
         "sketchup/tag-unnamed",
-        "Some faces or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body or sketch in SolidCraft if you don't want to see it.",
+        "Some components, faces, or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide the component, body, or sketch in SolidCraft if you don't want to see it.",
         Shown::Yes,
     ),
     coded(
