@@ -5,12 +5,7 @@ use dutchman_skp::Document;
 
 use crate::{Report, Severity};
 
-/// Code for texts, dimensions, guides, and section planes, which are not written.
-pub const DRAWN_NOT_WRITTEN: &str = "sketchup/drawn-not-written";
-/// Code for pieces in groups of their own that are one body here.
-pub const PIECES_JOINED: &str = "sketchup/pieces-joined";
-/// Code for bodies divided along the walls inside them.
-pub const BODIES_DIVIDED: &str = "sketchup/bodies-divided";
+pub use crate::sketchup_notes::{BODIES_DIVIDED, DRAWN_NOT_WRITTEN, PIECES_JOINED};
 
 fn counted(count: usize, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })

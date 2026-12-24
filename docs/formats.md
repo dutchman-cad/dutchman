@@ -30,7 +30,7 @@ The **Designs** input row shows only the plain reader status.
 | Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
-| SketchUp model | `.skp` | Recognized, not read yet | – | Not yet |
+| SketchUp model | `.skp`, `.skb` | Recognized, not read yet | – | Not yet |
 | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -71,6 +71,11 @@ the outline. An outline with unsolved curves, or a sketch with text, stops that 
   reports the older ones as skipped; `bracket.prt.7` writes `bracket.sc`, and an existing
   output for a numbered save is kept unless you choose another path (or `--force` for one
   file).
+- SketchUp keeps the save before the last one as a backup with the ending `.skb`, in the same
+  format as `.skp`. A folder conversion skips a backup when its `.skp` is beside it, and reports
+  it as skipped. A SketchUp file with an unknown ending, or none, is recognized by its first
+  bytes when you name it or drop it; a folder conversion goes by the ending.
+- What converts from a SketchUp file, in a build that reads them: [SketchUp](sketchup.md).
 - Inputs without a geometry reader are refused with exit 1. IGES (`.igs`, `.iges`) is
   refused before decoding, in single files and folders alike: "Dutchman doesn't convert
   IGES yet: open it in SolidCraft directly (File > Import)."
@@ -147,8 +152,8 @@ Got a file that converts wrong? Please send it to Dutchy in a Discord DM; a STEP
 
 What converts today, and what still stands in the way upstream:
 [Fusion](fusion.md), [Inventor](inventor.md), [SolidWorks](sldprt.md),
-[Solid Edge](solidedge.md), [FreeCAD](freecad.md), [eDrawings](edrawings.md), and [Alibre Design](alibre.md). [cadmpeg](https://github.com/cadmpeg/cadmpeg) reads the native files,
-so a format improves in Dutchman when it improves there.
+[Solid Edge](solidedge.md), [FreeCAD](freecad.md), [eDrawings](edrawings.md), [Alibre Design](alibre.md), and [SketchUp](sketchup.md). [cadmpeg](https://github.com/cadmpeg/cadmpeg) reads the native files,
+so a format improves in Dutchman when it improves there. SketchUp files have a reader of their own.
 
 Resolved Solid Edge holes in shared CADIR model history use the common hole mapper:
 simple, drilled, counterbore, and countersink forms and supported cosmetic metric

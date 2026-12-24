@@ -272,11 +272,12 @@
       "converts": "left out of this build (the `import-skp` feature, not in release builds yet)",
       "extension": "skp",
       "extensions": [
-        "skp"
+        "skp",
+        "skb"
       ],
       "id": "sketchup",
       "level": null,
-      "name": "SketchUp model (.skp)",
+      "name": "SketchUp model (.skp, .skb)",
       "status": "not_supported",
       "words": "recognized, not read yet"
     },

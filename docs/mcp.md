@@ -575,7 +575,7 @@ refused before decoding by `inspect`, `convert`, and `convert_all`, with `error.
 `Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import).`
 Batch results retain that refusal; IGES does not trigger the CLI or GUI fixtures invitation.
 Numbered `.prt.N` saves are identified by contents too; a directory conversion keeps only
-the highest revision per part and returns older saves in `skipped_revisions` (`path`, `newer`).
+the highest revision per part and returns older saves in `skipped_revisions` (`path`, `newer`), as it does a SketchUp backup (`.skb`) whose model is beside it.
 Numbered saves use the part's base output name and keep existing output files.
 The CLI and desktop volunteer invitation links to <https://dutchmancad.xyz/fixtures/>
 and is absent from MCP and `--json` output.
@@ -835,7 +835,8 @@ Inspect a file:
 The `inspect` report matches `dutchman inspect --json` for the same input and search
 options. MCP adds the JSON-RPC reply and tool-result envelope: `structuredContent`
 holds the report, `content` holds the same report as JSON text, and `isError` is
-true when the report's `ok` is false.
+true when the report's `ok` is false. For a SketchUp file, in a build that reads them, the
+report's `sketchup` section says what it holds ([JSON reports](json.md#dutchmaninspect1)).
 
 ```json
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect","arguments":{"input":"/home/me/designs/solidworks_cube.sldprt"}}}

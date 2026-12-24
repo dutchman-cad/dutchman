@@ -76,3 +76,36 @@ technical note from the file reader
 approximate curve carrier
 sketch relation not read
 appearance scope not resolved
+This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy.
+This SketchUp file is not converted, as part of the design would be missing. Save it from a newer SketchUp and convert that copy.
+This SketchUp file has no faces or lines, so there is nothing to convert. Draw something in SketchUp, save the file, and convert it again.
+This SketchUp file has no faces or lines to convert. In SketchUp, add faces or lines to the model, save the file, and convert it again.
+This SketchUp file has no faces to convert, and its edges have no length or no usable end. In SketchUp, draw them again, save the file, and convert it again.
+This SketchUp file has no faces or lines to convert, only components placed nowhere. In SketchUp, place the components in the model, save the file, and convert it again.
+This SketchUp file has no faces to convert, only edges with no length or no usable end, and components placed nowhere. In SketchUp, draw the edges again or place the components in the model, save the file, and convert it again.
+This SketchUp file has no faces to convert, and none of its lines can be drawn in a sketch, as a sketch needs lines that join in one plane. In SketchUp, make faces from the lines, save the file, and convert it again.
+This SketchUp file is not converted. If it is very large, save parts of it as files of their own in SketchUp and convert those.
+This SketchUp file is not converted, as it places a component that it does not hold. Open it in SketchUp, save it again, and convert the new copy.
+This SketchUp file is not converted, as the position of a component could not be read. Open it in SketchUp, save it again, and convert the new copy.
+This SketchUp file is not converted, as the shape of one of its faces could not be read. Open it in SketchUp, save it again, and convert the new copy.
+This SketchUp file is not converted, as the plane of some of its lines could not be read. Open it in SketchUp, save it again, and convert the new copy.
+Bodies with walls inside, doubled faces, or parts that only touch were written as closed solids, such as one for each ro
+Some copies of a component show the color of an earlier copy, because one for each color would make the design too large
+Countersinks, chamfered rims, and tapered pins were written as true cones, so the volume differs slightly from SketchUp'
+Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert
+Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in Sket
+Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 o
+Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCra
+Lines that SketchUp hides are in their own sketches, named as hidden, and may show; hide or delete those sketches in Sol
+Some things in the file weren't read, such as textures, pictures, or components placed nowhere; place any such component
+Lines drawn without faces were written as sketches; next to bodies a sketch starts hidden, so turn it on in SolidCraft's
+Some drawn lines were left out, such as those that don't lie in one plane; redraw them in SolidCraft, or split them into
+Components and groups that hold no faces or lines, only things such as guides or texts, were left out; draw faces or lin
+Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you ca
+Groups or components whose faces meet along the same edges were joined into one body and lost their names; there is noth
+Round holes, rods, and rounded edges were written as true cylinders, so the volume differs slightly from SketchUp's; the
+The file's scenes weren't carried over, neither their cameras nor what only they hide; set up the views you need again i
+Balls, domes, and rings became true spheres and tori, so the volume differs slightly from SketchUp's; there is nothing t
+The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you d
+Some faces or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their b
+SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp i

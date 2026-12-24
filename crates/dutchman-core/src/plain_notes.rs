@@ -213,6 +213,122 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
         Shown::Yes,
     ),
+    // SketchUp files.
+    coded(
+        "sketchup/bodies-divided",
+        "Bodies with walls inside, doubled faces, or parts that only touch were written as closed solids, such as one for each room; combine them in SolidCraft if you need a single body.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/color-limit",
+        "Some copies of a component show the color of an earlier copy, because one for each color would make the design too large; set their colors in SolidCraft if you need them.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/cones",
+        "Countersinks, chamfered rims, and tapered pins were written as true cones, so the volume differs slightly from SketchUp's; there is nothing to do.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/copied-for-color",
+        "A component placed in more than one color was written once for each color; there is nothing to do.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/drawn-not-written",
+        "Texts, dimensions, guides, and section planes weren't carried over; add any you need again in SolidCraft.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/face-degenerate",
+        "Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert again.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/face-faults",
+        "Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/faces-unread",
+        "Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/hidden-faces-shown",
+        "Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCraft if you don't want to see it.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/hidden-lines",
+        "Lines that SketchUp hides are in their own sketches, named as hidden, and may show; hide or delete those sketches in SolidCraft if you don't need them.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/left-out",
+        "Some things in the file weren't read, such as textures, pictures, or components placed nowhere; place any such component you need in the model in SketchUp and convert again.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/lines-in-sketches",
+        "Lines drawn without faces were written as sketches; next to bodies a sketch starts hidden, so turn it on in SolidCraft's browser to see it.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/lines-not-written",
+        "Some drawn lines were left out, such as those that don't lie in one plane; redraw them in SolidCraft, or split them into flat parts in SketchUp and convert again.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/no-faces-inside",
+        "Components and groups that hold no faces or lines, only things such as guides or texts, were left out; draw faces or lines in any you need and convert again.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/older-large",
+        "Reading this file can take several minutes.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/open-bodies",
+        "Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you can repair them in SketchUp and convert again.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/pieces-joined",
+        "Groups or components whose faces meet along the same edges were joined into one body and lost their names; there is nothing to do.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/round-faces",
+        "Round holes, rods, and rounded edges were written as true cylinders, so the volume differs slightly from SketchUp's; there is nothing to do.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/scenes-not-written",
+        "The file's scenes weren't carried over, neither their cameras nor what only they hide; set up the views you need again in SolidCraft.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/spheres-and-tori",
+        "Balls, domes, and rings became true spheres and tori, so the volume differs slightly from SketchUp's; there is nothing to do.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/tag-folders-unread",
+        "The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you don't want to see it.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/tag-unnamed",
+        "Some faces or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body or sketch in SolidCraft if you don't want to see it.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/tags-not-written",
+        "SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp if you need to tell them apart.",
+        Shown::Yes,
+    ),
 ];
 
 /// The row that covers a note, from its loss code (or its subject and message when it has no code).

@@ -240,6 +240,16 @@ with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reas
 blocked one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
 
+For a SketchUp file, in a build that reads them, the first lines say what it holds:
+
+```text
+SketchUp model (.skp, .skb): 3 parts, 7 placements
+bodies: 4 closed (solids), 1 open (surfaces)
+drawn lines without faces: 2
+saved by: SketchUp 21.0.1
+lengths shown in: millimeter
+```
+
 If the format is recognized but cannot be read yet, plain-text `inspect` says
 “not supported yet,” names the format, and points to `dutchman formats` and
 [the supported formats](formats.md). An unknown extension gets the same support

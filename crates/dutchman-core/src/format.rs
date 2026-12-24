@@ -27,7 +27,7 @@ pub enum Format {
     Iges,
     /// An OpenSCAD script (.scad), read by the clean-room `solidcraft-scad` reader.
     OpenScad,
-    /// A SketchUp model (.skp), read by the `dutchman-skp` crate.
+    /// A SketchUp model (.skp, or .skb for its backup), read by the `dutchman-skp` crate.
     SketchUp,
     /// A circuit board file, read by the included electronics module.
     ModuleBoard,
@@ -164,7 +164,12 @@ impl Format {
             ),
             Self::Iges => ("iges", "iges", "IGES (.igs, .iges)", "IGES"),
             Self::OpenScad => ("openscad", "scad", "OpenSCAD script (.scad)", "OpenSCAD"),
-            Self::SketchUp => ("sketchup", "skp", "SketchUp model (.skp)", "SketchUp"),
+            Self::SketchUp => (
+                "sketchup",
+                "skp",
+                "SketchUp model (.skp, .skb)",
+                "SketchUp",
+            ),
             Self::ModuleBoard => (
                 "module_board",
                 "PcbDoc",
@@ -256,7 +261,8 @@ impl Format {
             Self::OnshapeBundle => &["onshape-bundle", "onshapebundle"],
             Self::Iges => &["igs", "iges"],
             Self::OpenScad => &["scad"],
-            Self::SketchUp => &["skp"],
+            // SketchUp keeps the save before the last one as `.skb`, in the same format.
+            Self::SketchUp => &["skp", "skb"],
             // The fallback: with the module installed, `dutchman-electronics info` lists them all.
             Self::ModuleBoard => crate::module::FALLBACK_EXTENSIONS,
             Self::InventorDrawing => &["idw"],
@@ -459,8 +465,16 @@ impl Format {
         format!("{list} files")
     }
 
-    /// Identifies extensions, using cadmpeg content detection for the shared `.prt` suffix.
+    /// The format of the file at `path`, by its ending, or by its first bytes when the ending is
+    /// unknown and the file is a SketchUp model.
     pub fn from_path(path: &Path) -> Option<Self> {
+        Self::from_ending(path)
+            .or_else(|| crate::skp_header::begins(path).then_some(Self::SketchUp))
+    }
+
+    /// Identifies extensions, using cadmpeg content detection for the shared `.prt` suffix. A file
+    /// with an unknown ending is not opened, so this is what a search through folders uses.
+    pub fn from_ending(path: &Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?;
         // A compound suffix such as `.circuit.json` is matched at the end of the file name.
         if crate::module::reads_file(path) && !Self::is_known_extension(ext) {

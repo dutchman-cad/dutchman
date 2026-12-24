@@ -177,6 +177,7 @@ pub(crate) fn plain(text: &str) -> String {
                             ".asm",
                             ".fcstd",
                             ".skp",
+                            ".skb",
                             ".onshape-bundle",
                             ".onshapebundle",
                         ]

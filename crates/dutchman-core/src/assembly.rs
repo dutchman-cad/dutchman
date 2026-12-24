@@ -353,7 +353,7 @@ fn leave_out_solidworks_suppressed(occurrences: &mut Vec<&Value>, report: &mut R
     let solidworks = |row: &Value| {
         row.pointer("/prototype/document/path")
             .and_then(Value::as_str)
-            .and_then(|path| Format::from_path(Path::new(path)))
+            .and_then(|path| Format::from_ending(Path::new(path)))
             .is_some_and(|format| {
                 matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly)
             })
@@ -716,7 +716,7 @@ pub(crate) fn resolve(
             continue;
         };
         let file = file_name(stored);
-        let format = match Format::from_path(Path::new(file)) {
+        let format = match Format::from_ending(Path::new(file)) {
             Some(format @ (Format::InventorPart | Format::InventorAssembly)) if !solid_edge => {
                 format
             }

@@ -131,6 +131,31 @@ mod tests {
         }
     }
 
+    // A build without the SketchUp reader checks these too.
+    #[test]
+    fn every_sketchup_note_and_refusal_has_german() {
+        use dutchman_core::sketchup_notes::{CODES, REFUSALS};
+        let sentences = CODES.iter().map(|code| {
+            let row = dutchman_core::row_for(Some(code), "", "").filter(|row| row.code == *code);
+            row.map_or_else(|| panic!("{code} has no plain sentence"), |row| row.sentence)
+        });
+        let rows: Vec<_> = include_str!("../locales/report-de.tsv")
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .collect();
+        for english in REFUSALS {
+            let german = text(english, Locale::German);
+            assert!(rows.contains(&(*english, german.as_str())), "{english}");
+        }
+        for english in sentences {
+            // A title in the host's list ends after 120 bytes.
+            for shown in [english, english.get(..120).unwrap_or(english)] {
+                let german = text(shown, Locale::German);
+                assert!(rows.contains(&(shown, german.as_str())), "{shown}");
+            }
+        }
+    }
+
     #[test]
     fn folded_descriptions_follow_counts_in_both_languages() {
         for (singular, plural, one, many) in [

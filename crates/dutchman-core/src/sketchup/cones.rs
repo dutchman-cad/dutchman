@@ -10,8 +10,7 @@ use dutchman_skp::Cone;
 use super::point;
 use super::round::{frame, is_full, vector, Grid, Kind, Rim};
 
-/// Code for countersinks, chamfered rims, and tapered pins written as true cones.
-pub const CONES: &str = "sketchup/cones";
+pub use crate::sketchup_notes::CONES;
 
 /// A cone as a grid, or nothing when it states no surface.
 pub(super) fn cone(cone: &Cone) -> Option<Grid<'_>> {

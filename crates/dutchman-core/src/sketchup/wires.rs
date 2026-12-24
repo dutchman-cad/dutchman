@@ -31,14 +31,9 @@ use cadmpeg_ir::{identity_namespace, CadIr};
 use dutchman_skp::{Point, Wire, WireArc};
 
 use super::{minus, point};
-use crate::{Error, Report, Severity};
+use crate::{sketchup_notes, Error, Report, Severity};
 
-/// Code for drawn lines that are in sketches.
-pub const LINES_IN_SKETCHES: &str = "sketchup/lines-in-sketches";
-/// Code for drawn lines that are in no sketch.
-pub const LINES_NOT_WRITTEN: &str = "sketchup/lines-not-written";
-/// Code for hidden lines, as a sketch cannot be marked hidden.
-pub const HIDDEN_LINES: &str = "sketchup/hidden-lines";
+pub use crate::sketchup_notes::{HIDDEN_LINES, LINES_IN_SKETCHES, LINES_NOT_WRITTEN};
 
 /// How far a point may be from the plane of its sketch, or from its arc, in millimeters.
 const OFF: f64 = 1e-3;
@@ -336,9 +331,8 @@ fn write(
     let sketch = id!(SketchId, "sketch", key.clone());
     let owner = id!(FeatureId, "feature", key.clone());
     let frame = group.plane.frame();
-    let frame = frame.ok_or_else(|| {
-        Error::SketchUp("a sketch of this SketchUp file could not be stated".to_owned())
-    })?;
+    let frame =
+        frame.ok_or_else(|| Error::SketchUp(sketchup_notes::SKETCH_NOT_STATED.to_owned()))?;
     ir.design.sketches.push(Sketch {
         id: sketch.clone(),
         owner: owner.clone(),

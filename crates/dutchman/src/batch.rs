@@ -941,6 +941,7 @@ fn plan_with_zip_detection(
                 ));
             }
             newest_revisions(&mut found, &mut skipped_revisions);
+            leave_out_backups(&mut found, &mut skipped_revisions);
         } else if input.is_file() {
             let name = input.file_name().map(PathBuf::from).unwrap_or_default();
             found.push((input.clone(), name));
@@ -1362,6 +1363,26 @@ fn newest_revisions(found: &mut Vec<(PathBuf, PathBuf)>, skipped: &mut Vec<Value
     });
 }
 
+/// Leaves out each SketchUp backup (`house.skb`) whose model (`house.skp`) is in the same folder:
+/// it is the save before the last one, and both would be written as `house.sc`.
+fn leave_out_backups(found: &mut Vec<(PathBuf, PathBuf)>, skipped: &mut Vec<Value>) {
+    let key = |path: &Path| path.with_extension("").to_string_lossy().to_lowercase();
+    let models: BTreeMap<String, PathBuf> = found
+        .iter()
+        .filter(|(path, _)| extension_of(path) == "skp")
+        .map(|(path, _)| (key(path), path.clone()))
+        .collect();
+    found.retain(|(path, _)| {
+        let model = (extension_of(path) == "skb")
+            .then(|| models.get(&key(path)))
+            .flatten();
+        if let Some(newer) = model {
+            skipped.push(json!({"path": path, "newer": newer}));
+        }
+        model.is_none()
+    });
+}
+
 /// A file's extension as the reports count it: lower case, letters and digits only, at most
 /// eight of them; `other` for anything else and `none` for no extension, so no part of a
 /// file's name can show through.
@@ -1417,7 +1438,7 @@ fn search(
         if meta.is_dir() {
             search(root, &path, depth + 1, out, skipped, include, left);
         } else if meta.is_file()
-            && Format::from_path(&path).is_none()
+            && Format::from_ending(&path).is_none()
             && !crate::tool_library::is_library(&path)
         {
             *skipped.entry(extension_of(&path)).or_insert(0) += 1;
@@ -3587,6 +3608,35 @@ mod tests {
             .map(|job| job.search.project)
             .collect();
         assert_eq!(projects, [Some(project), None]);
+    }
+
+    #[test]
+    fn a_sketchup_backup_is_skipped_only_beside_its_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("in");
+        std::fs::create_dir_all(input.join("old")).unwrap();
+        for name in ["house.skp", "House.SKB", "shed.skb", "old/house.skb"] {
+            std::fs::write(input.join(name), b"x").unwrap();
+        }
+        let folder = plan(std::slice::from_ref(&input), &dir.path().join("out"));
+        let mut inputs: Vec<_> = folder
+            .jobs
+            .iter()
+            .map(|job| job.input.strip_prefix(&input).unwrap().to_path_buf())
+            .collect();
+        inputs.sort();
+        assert_eq!(
+            inputs,
+            ["house.skp", "old/house.skb", "shed.skb"].map(PathBuf::from)
+        );
+        assert_eq!(folder.skipped, 1);
+        assert_eq!(
+            folder.skipped_revisions,
+            [json!({"path": input.join("House.SKB"), "newer": input.join("house.skp")})]
+        );
+        // Named by the person, both are converted.
+        let named = [input.join("house.skp"), input.join("House.SKB")];
+        assert_eq!(plan(&named, &dir.path().join("out")).jobs.len(), 2);
     }
 
     #[test]

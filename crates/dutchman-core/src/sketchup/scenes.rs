@@ -8,8 +8,7 @@ use dutchman_skp::Scene;
 
 use crate::{Report, Severity};
 
-/// Code for scenes, which a converted design has no place for.
-pub const SCENES_NOT_WRITTEN: &str = "sketchup/scenes-not-written";
+pub use crate::sketchup_notes::SCENES_NOT_WRITTEN;
 
 /// One note for the scenes of a file.
 pub(super) fn report(scenes: &[Scene], report: &mut Report) {

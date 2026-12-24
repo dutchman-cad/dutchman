@@ -72,6 +72,42 @@ texts! {
     PlainNote24 => "result.note_24",
     PlainNote25 => "result.note_25",
     PlainNote26 => "result.note_26",
+    SketchUpNoteBodiesDivided => "result.sketchup_bodies_divided",
+    SketchUpNoteColorLimit => "result.sketchup_color_limit",
+    SketchUpNoteCones => "result.sketchup_cones",
+    SketchUpNoteCopiedForColor => "result.sketchup_copied_for_color",
+    SketchUpNoteDrawnNotWritten => "result.sketchup_drawn_not_written",
+    SketchUpNoteFaceDegenerate => "result.sketchup_face_degenerate",
+    SketchUpNoteFaceFaults => "result.sketchup_face_faults",
+    SketchUpNoteFacesUnread => "result.sketchup_faces_unread",
+    SketchUpNoteHiddenFacesShown => "result.sketchup_hidden_faces_shown",
+    SketchUpNoteHiddenLines => "result.sketchup_hidden_lines",
+    SketchUpNoteLeftOut => "result.sketchup_left_out",
+    SketchUpNoteLinesInSketches => "result.sketchup_lines_in_sketches",
+    SketchUpNoteLinesNotWritten => "result.sketchup_lines_not_written",
+    SketchUpNoteNoFacesInside => "result.sketchup_no_faces_inside",
+    SketchUpNoteOlderLarge => "result.sketchup_older_large",
+    SketchUpNoteOpenBodies => "result.sketchup_open_bodies",
+    SketchUpNotePiecesJoined => "result.sketchup_pieces_joined",
+    SketchUpNoteRoundFaces => "result.sketchup_round_faces",
+    SketchUpNoteScenesNotWritten => "result.sketchup_scenes_not_written",
+    SketchUpNoteSpheresAndTori => "result.sketchup_spheres_and_tori",
+    SketchUpNoteTagFoldersUnread => "result.sketchup_tag_folders_unread",
+    SketchUpNoteTagUnnamed => "result.sketchup_tag_unnamed",
+    SketchUpNoteTagsNotWritten => "result.sketchup_tags_not_written",
+    SketchUpUnreadable => "refusal.sketchup_unreadable",
+    SketchUpIncomplete => "refusal.sketchup_incomplete",
+    SketchUpEmpty => "refusal.sketchup_empty",
+    SketchUpNoFaces => "refusal.sketchup_no_faces",
+    SketchUpOnlyEdges => "refusal.sketchup_only_edges",
+    SketchUpOnlyUnplaced => "refusal.sketchup_only_unplaced",
+    SketchUpEdgesAndUnplaced => "refusal.sketchup_edges_and_unplaced",
+    SketchUpNoSketch => "refusal.sketchup_no_sketch",
+    SketchUpNotConverted => "refusal.sketchup_not_converted",
+    SketchUpMissingPart => "refusal.sketchup_missing_part",
+    SketchUpNoPlacement => "refusal.sketchup_no_placement",
+    SketchUpFaceNotStated => "refusal.sketchup_face_not_stated",
+    SketchUpSketchNotStated => "refusal.sketchup_sketch_not_stated",
     ResultReportFile => "result.reportfile",
     ResultJoinTitle => "result.jointitle",
     ResultJoinButton => "result.joinbutton",
@@ -1603,7 +1639,37 @@ pub(crate) fn result_text(source: &str) -> String {
     result_text_in(current_locale(), source)
 }
 
+/// The refusals of a SketchUp file, in the order of `dutchman_core::sketchup_notes::REFUSALS`.
+const SKETCHUP_REFUSALS: [Text; 13] = [
+    Text::SketchUpUnreadable,
+    Text::SketchUpIncomplete,
+    Text::SketchUpEmpty,
+    Text::SketchUpNoFaces,
+    Text::SketchUpOnlyEdges,
+    Text::SketchUpOnlyUnplaced,
+    Text::SketchUpEdgesAndUnplaced,
+    Text::SketchUpNoSketch,
+    Text::SketchUpNotConverted,
+    Text::SketchUpMissingPart,
+    Text::SketchUpNoPlacement,
+    Text::SketchUpFaceNotStated,
+    Text::SketchUpSketchNotStated,
+];
+
 fn result_text_in(locale: Locale, source: &str) -> String {
+    // A report has these words before a refusal, which is a whole sentence without them.
+    let refusal = source
+        .strip_prefix("cannot read this design: ")
+        .unwrap_or(source);
+    for id in SKETCHUP_REFUSALS {
+        // What the reader says after the sentence stays as it is.
+        if let Some(details) = refusal.strip_prefix(text(Locale::En, id)) {
+            if locale == Locale::En {
+                return source.to_owned();
+            }
+            return std::format!("{}{details}", text(locale, id));
+        }
+    }
     for (prefix, suffix, id, arg) in [
         (
             "Paste the message. Dutchy replies with a private upload link (up to ",
@@ -1921,6 +1987,29 @@ fn board_text_in(locale: Locale, source: &str) -> String {
         Text::PlainNote24,
         Text::PlainNote25,
         Text::PlainNote26,
+        Text::SketchUpNoteBodiesDivided,
+        Text::SketchUpNoteColorLimit,
+        Text::SketchUpNoteCones,
+        Text::SketchUpNoteCopiedForColor,
+        Text::SketchUpNoteDrawnNotWritten,
+        Text::SketchUpNoteFaceDegenerate,
+        Text::SketchUpNoteFaceFaults,
+        Text::SketchUpNoteFacesUnread,
+        Text::SketchUpNoteHiddenFacesShown,
+        Text::SketchUpNoteHiddenLines,
+        Text::SketchUpNoteLeftOut,
+        Text::SketchUpNoteLinesInSketches,
+        Text::SketchUpNoteLinesNotWritten,
+        Text::SketchUpNoteNoFacesInside,
+        Text::SketchUpNoteOlderLarge,
+        Text::SketchUpNoteOpenBodies,
+        Text::SketchUpNotePiecesJoined,
+        Text::SketchUpNoteRoundFaces,
+        Text::SketchUpNoteScenesNotWritten,
+        Text::SketchUpNoteSpheresAndTori,
+        Text::SketchUpNoteTagFoldersUnread,
+        Text::SketchUpNoteTagUnnamed,
+        Text::SketchUpNoteTagsNotWritten,
         Text::ResultReportFile,
         Text::ResultJoinTitle,
         Text::ResultJoinButton,
@@ -2009,6 +2098,21 @@ mod tests {
                 super::result_text_in(super::Locale::De, note.sentence),
                 note.sentence
             );
+        }
+        assert_eq!(
+            super::SKETCHUP_REFUSALS.map(|id| super::text(super::Locale::En, id)),
+            dutchman_core::sketchup_notes::REFUSALS
+        );
+        for refusal in dutchman_core::sketchup_notes::REFUSALS {
+            let source = std::format!("{refusal} Details: a reason");
+            assert_eq!(super::result_text_in(super::Locale::En, &source), source);
+            let german = super::result_text_in(super::Locale::De, &source);
+            assert!(german.starts_with("Diese SketchUp-Datei"), "{german}");
+            assert!(german.ends_with(". Details: a reason"), "{german}");
+            // As a report has it.
+            let error = dutchman_core::Error::SketchUp(source).to_string();
+            assert_eq!(super::result_text_in(super::Locale::En, &error), error);
+            assert_eq!(super::result_text_in(super::Locale::De, &error), german);
         }
         let external = "body: a message from SolidCraft";
         for source in ["part.step", "unknown result sentence", "{file}.sldprt"] {

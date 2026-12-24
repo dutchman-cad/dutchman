@@ -108,7 +108,7 @@ pub(super) fn resolve(
                 Stage::Input,
                 "its part is not in a separate file Dutchman can find".to_owned(),
             ))?;
-            let format = match Format::from_path(Path::new(file_name(stored))) {
+            let format = match Format::from_ending(Path::new(file_name(stored))) {
                 Some(format @ (Format::SolidWorksPart | Format::SolidWorksAssembly)) => format,
                 _ => return Err((Stage::Input, "not a SolidWorks part or assembly".to_owned())),
             };

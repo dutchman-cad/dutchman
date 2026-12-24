@@ -454,7 +454,7 @@ Explicit output paths keep their given extension. The container format stays `so
 |---|---|
 | `ok` | `true` when the design was written with no unplaced parts and no missing geometry. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI returns exit code 3. See `completeness`. |
 | `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `history_memory_uncertain` is `true` when history is kept and its memory is not measured well for the format (SolidWorks parts and assemblies): the peak can then be far above `peak_bytes` and `memory_band`. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion, and checking costs; other formats keep their combined heuristic. |
-| `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files only (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
+| `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021) and, in a build that reads them, SketchUp files (the version in the file's header, where `17.0.1` is SketchUp 2017; it can have fewer or more than three numbers). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
 | `threads` | `{requested, used}` records the per-part worker limit (`0`: automatic, `1`: serial) and the bounded maximum used across component slicing and SolidCraft preparation. Counts are limited by part count and available memory, and never below `1`. Present on SolidCraft writes and on assembly reads that reach component slicing, including inspection and other output formats; omitted for pre-read estimates and reads/writers with no part-worker stage. Batch entries and watch reports carry it within each conversion report. Native decoding stays serial. |
 | `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.69`). `status` is `newer`, `too_old`, `older_than_target`, `older_loses_history`, `current`, or `none_found`. `older_than_target` means the installed release meets the 0.18.2 floor but is older than the selected output target; update SolidCraft or select an older target. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.58.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.60) is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). |
 | `choices` | `part_positions` is `smart` (default), `last-shown`, or `first-placed`. Smart admits current poses after checking touching joints, assembly bounds, and repeated inserted designs; last-shown uses available current poses; first-placed ignores later moves. Compatibility `stored_placements` is true only for first-placed. Selected `preset` (`fast`, `standard`, or `full`) and effective `history`, `sketches`, and `joints` booleans after narrowing. `history` is false when Standard leaves history out to fit memory. These describe requested retention, not proof that every feature maps. FreeCAD output honors history only. |
@@ -1390,7 +1390,7 @@ For example, from the working directory, input folder `batch café` and output f
 
 `results` holds one `dutchman.convert/1` report per file (inputs that are neither a file nor a
 folder come first), in the order found, each with `elapsed_ms`, the time it took. `skipped`
-counts older numbered saves and files in the folders searched that are not in a format Dutchman knows; unknown formats are not
+counts older numbered saves, SketchUp backups beside their models, and files in the folders searched that are not in a format Dutchman knows; unknown formats are not
 converted and not reported one by one, and `skipped_by_extension` counts them by extension
 (lower case; `none`, or `other` for one that is not 1–8 letters and digits). `resumed` counts
 the files whose reports came from `--journal` rather than a new conversion. `ok` is `true` only
@@ -1407,6 +1407,8 @@ Existing files can require an additional free-name suffix.
 For numbered `.prt.N` saves found in a directory, only the highest numeric revision per
 part in that folder is converted. `skipped_revisions` lists each older save as
 `{"path": "bracket.prt.3", "newer": "bracket.prt.7"}` (full paths as supplied).
+A SketchUp backup is listed the same way when its model is in the same folder:
+`{"path": "house.skb", "newer": "house.skp"}`.
 These skips count in `skipped`, separately from `skipped_by_extension`. Explicit file
 arguments are converted as named. A numbered save strips exactly one revision suffix
 before deriving its base output name (`bracket.sc`); existing outputs are kept.
@@ -1485,6 +1487,21 @@ The same fields as `convert` except `output` (with `completeness` for an assembl
 `conversion.possible` is `false` when converting the file would fail, with `reason` saying
 why, for example a design whose only geometry is a sketch: "the model has no solids or surfaces
 SolidCraft can import". `geometry` counts what was read, whether or not it can be written.
+
+For a SketchUp file, in a build that reads them, `sketchup` says what the file holds, and
+`source_version` which version saved it:
+
+```text
+"sketchup": {"unit": "millimeter", "parts": 3, "placements": 7, "closed_bodies": 4, "open_bodies": 1, "drawn_lines": 2}
+```
+
+| Field | Meaning |
+|---|---|
+| `unit` | The unit SketchUp shows lengths in: `inch`, `foot`, `yard`, `millimeter`, `centimeter`, or `meter`; `null` when it was not read. It changes no size. |
+| `parts` | Components and groups that are placed. One placed at several sizes counts once for each size. |
+| `placements` | How often they are placed, counting those inside every placed copy of another one. Placements with no faces or drawn lines inside are left out here and in the design. |
+| `closed_bodies`, `open_bodies` | Bodies that become solids, and those that stay surfaces, counted once for each part, after pieces are joined and rooms divided. |
+| `drawn_lines` | Lines that no face uses, counted once for each part. Edges that join end to end count as one. Those that lie in one plane become sketches. |
 
 `inspect` writes nothing and runs no SolidCraft, so a history that would be written reports
 `verification.status` `unverified`, or `partial` when mapping identifies a retained prefix
@@ -3343,6 +3360,7 @@ A build with the `import-skp` feature reports these for SketchUp files:
 | `sketchup/left-out` | What the file holds that is not read, counted by kind: edges that no face uses and that have no length or no usable end, guides, dimensions, texts, and section planes with no usable place, pictures, textures, scenes past the first 10,000, and components placed nowhere. A textured material keeps only its color. |
 | `sketchup/lines-in-sketches` | Drawn lines that no face uses are in sketches of their component, one for each plane and tag. The message gives how many lines and sketches. Edges that join end to end count as one line, and each copy written counts. A file with only such lines is converted too. |
 | `sketchup/lines-not-written` | Drawn lines that no face uses are left out, counted by reason: not in one plane, past the number of lines a design can take, or too short to draw. |
+| `sketchup/no-faces-inside` | Placed components and groups that hold no faces and no drawn lines, their own or in another one inside them, are left out and counted. When `sketchup/faces-unread` is reported, none is left out. |
 | `sketchup/older-large` | A file from before SketchUp 2021 is over 20 MB, so reading it can take several minutes. |
 | `sketchup/open-bodies` | Bodies whose faces do not close stay surfaces. The message gives the count (a component counts once for each size it is placed at), the reasons (among them a face too thin to have a plane or not flat, and an edge that is too short), and a place to look in the first one. |
 | `sketchup/pieces-joined` | Pieces stored in groups or components of their own are one body, as their faces meet along the same edges. The message gives how many pieces and bodies. |

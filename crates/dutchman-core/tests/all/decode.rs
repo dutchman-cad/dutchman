@@ -349,6 +349,8 @@ fn recognizes_all_format_extensions_and_shared_part_contents() {
             Format::Iges,
         ),
         ("x.FCStd", b"PK\x03\x04", Format::FreeCadDocument),
+        ("x.skp", b"\xff\xfe\xff\x0e", Format::SketchUp),
+        ("x.skb", b"\xff\xfe\xff\x0e", Format::SketchUp),
         ("unknown.prt", b"unknown", Format::UnclassifiedPart),
         ("unknown.prt.7", b"unknown", Format::UnclassifiedPart),
     ] {
@@ -365,6 +367,23 @@ fn recognizes_all_format_extensions_and_shared_part_contents() {
     }
     assert_eq!(Format::from_path(Path::new("x.txt")), None);
     assert_eq!(Format::from_path(Path::new("x.prt.3.7")), None);
+}
+
+#[test]
+fn a_sketchup_file_under_another_name_is_recognized_by_its_first_bytes() {
+    let bytes = std::fs::read(fixture("sketchup_box_group.skp")).unwrap();
+    for name in ["house.bak", "house", "house.skp~"] {
+        let path = scratch(name, &bytes);
+        assert_eq!(Format::from_path(&path), Some(Format::SketchUp), "{name}");
+        // A search through folders does not open files with an unknown ending.
+        assert_eq!(Format::from_ending(&path), None, "{name}");
+    }
+    let other = scratch("letter.bak", b"SketchUp Model");
+    assert_eq!(Format::from_path(&other), None);
+    assert_eq!(Format::from_path(&std::env::temp_dir()), None);
+    // A known ending says what the file is.
+    let step = scratch("house.step", &bytes);
+    assert_eq!(Format::from_path(&step), Some(Format::Step));
 }
 
 #[test]

@@ -49,7 +49,7 @@ use cadmpeg_ir::transform::Transform;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::{identity_key, identity_namespace, CadIr};
 
-use crate::{Error, Report, Severity, MAX_INPUT_BYTES};
+use crate::{sketchup_notes, Error, Report, Severity, SketchUpContents, MAX_INPUT_BYTES};
 
 pub use cones::CONES;
 pub use contents::{BODIES_DIVIDED, DRAWN_NOT_WRITTEN, PIECES_JOINED};
@@ -58,34 +58,14 @@ pub use scenes::SCENES_NOT_WRITTEN;
 pub use turned::SPHERES_AND_TORI;
 use wires::Drawings;
 
-/// Code for a face too thin to have a plane.
-pub const FACE_DEGENERATE: &str = "sketchup/face-degenerate";
-/// Code for tags, which a SolidCraft design has no place for.
-pub const TAGS_NOT_WRITTEN: &str = "sketchup/tags-not-written";
-/// Code for faces or drawn lines whose tag the file does not name.
-pub const TAG_UNNAMED: &str = "sketchup/tag-unnamed";
-/// Code for hidden faces that show, as others of their body are not hidden.
-pub const HIDDEN_FACES_SHOWN: &str = "sketchup/hidden-faces-shown";
-/// Code for a file whose tag folders could not be read.
-pub const TAG_FOLDERS_UNREAD: &str = "sketchup/tag-folders-unread";
-/// Code for what the file holds that is not read, such as texts and textures.
-pub const LEFT_OUT: &str = "sketchup/left-out";
-/// Code for faces of an older file that the reader did not reach.
-pub const FACES_UNREAD: &str = "sketchup/faces-unread";
-/// Code for an older file so large that reading it can take minutes.
-pub const OLDER_LARGE: &str = "sketchup/older-large";
-/// The size from which an older file is one of those, in bytes.
+pub use crate::sketchup_notes::{
+    COLOR_LIMIT, COPIED_FOR_COLOR, FACES_UNREAD, FACE_DEGENERATE, FACE_FAULTS, HIDDEN_FACES_SHOWN,
+    LEFT_OUT, NO_FACES_INSIDE, OLDER_LARGE, OPEN_BODIES, ROUND_FACES, TAGS_NOT_WRITTEN,
+    TAG_FOLDERS_UNREAD, TAG_UNNAMED,
+};
+
+/// The size from which reading an older file can take minutes, in bytes.
 const LARGE: usize = 20_000_000;
-/// Code for faces the reader found a fault in, or could not check for one.
-pub const FACE_FAULTS: &str = "sketchup/face-faults";
-/// Code for bodies that stay surfaces, as their faces do not close.
-pub const OPEN_BODIES: &str = "sketchup/open-bodies";
-/// Code for components repeated so that each color has its own.
-pub const COPIED_FOR_COLOR: &str = "sketchup/copied-for-color";
-/// Code for placements that could not be given their own color.
-pub const COLOR_LIMIT: &str = "sketchup/color-limit";
-/// Code for round holes, rods, and rounded edges written as true cylinders.
-pub const ROUND_FACES: &str = "sketchup/round-faces";
 
 /// Faces that copies made for their colors may add, as painted copies multiply a small file.
 const MOST_REPAINTED_FACES: usize = 1_000_000;
@@ -124,15 +104,15 @@ pub(crate) fn read(bytes: &[u8], name: &str, report: &mut Report) -> Result<CadI
     if let Some(faces) = document.older_faces {
         report_older(faces, bytes.len(), name, report);
     }
+    if let Some(version) = &document.version {
+        report.record_source_version(version.clone());
+    }
     let ir = build(&document, report)?;
     if ir.geometry.bodies.is_empty() && ir.design.sketches.is_empty() {
-        return Err(Error::SketchUp(NO_SKETCH.to_owned()));
+        return Err(Error::SketchUp(sketchup_notes::NO_SKETCH.to_owned()));
     }
     Ok(ir)
 }
-
-/// The refusal for a drawing without faces when no sketch can hold any of its lines.
-const NO_SKETCH: &str = "This SketchUp file has no faces to convert, and none of its lines can be drawn in a sketch, as a sketch needs lines that join in one plane. In SketchUp, make faces from the lines, save the file, and convert it again.";
 
 /// What to know about a file from before SketchUp 2021: whether the reader reached all its faces,
 /// and that reading a large one takes long.
@@ -160,7 +140,7 @@ fn report_older(faces: dutchman_skp::OlderFaces, size: usize, name: &str, report
             Severity::Info,
             "file",
             OLDER_LARGE,
-            "reading a file this large from before SketchUp 2021 can take several minutes",
+            "reading this file can take several minutes",
         );
     }
 }
@@ -184,34 +164,29 @@ fn with_rigid_placements(
 fn refusal(error: dutchman_skp::Error) -> Error {
     use dutchman_skp::Error as Skp;
     Error::SketchUp(match error {
-        Skp::Unreadable(why) => format!(
-            "This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy. Details: {why}"
-        ),
-        Skp::Incomplete { .. } => format!(
-            "This SketchUp file is not converted, as part of the design would be missing: {error}. Save it from a newer SketchUp and convert that copy."
-        ),
-        Skp::Empty => "This SketchUp file has no faces, so there is nothing to convert.".to_owned(),
+        Skp::Unreadable(why) => explained(sketchup_notes::UNREADABLE, why),
+        Skp::Incomplete { .. } => explained(sketchup_notes::INCOMPLETE, error),
+        Skp::Empty => sketchup_notes::EMPTY.to_owned(),
         Skp::NoFaces(left_out) => no_faces(&left_out),
-        other => format!("This SketchUp file is not converted: {other}."),
+        other => explained(sketchup_notes::NOT_CONVERTED, other),
     })
 }
 
-/// The refusal for a file that holds something, but no face.
+/// A refusal, followed by what the reader says.
+fn explained(refusal: &str, why: impl std::fmt::Display) -> String {
+    format!("{refusal} Details: {why}")
+}
+
+/// The refusal for a file that holds something, but no face and no line that a sketch could state.
+/// The edges counted are those with no length or no usable end, as the others are lines.
 fn no_faces(left_out: &dutchman_skp::LeftOut) -> String {
-    let mut steps = Vec::new();
-    if left_out.edges > 0 {
-        steps.push("make faces from the edges");
-    }
-    if left_out.unplaced_components > 0 {
-        steps.push("place the components in the model");
-    }
-    if steps.is_empty() {
-        steps.push("add faces to the model");
-    }
-    format!(
-        "This SketchUp file has no faces to convert. It holds only {left_out}. In SketchUp, {}, save the file, and convert it again.",
-        steps.join(" or ")
-    )
+    let refusal = match (left_out.edges > 0, left_out.unplaced_components > 0) {
+        (true, true) => sketchup_notes::EDGES_AND_UNPLACED,
+        (true, false) => sketchup_notes::ONLY_EDGES,
+        (false, true) => sketchup_notes::ONLY_UNPLACED,
+        (false, false) => sketchup_notes::NO_FACES,
+    };
+    explained(refusal, format_args!("it holds only {left_out}"))
 }
 
 fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr, Error> {
@@ -221,6 +196,7 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
         ..Definitions::default()
     };
     let needs_paint = needs_paint(document);
+    let holds = holds_shapes(document);
     let root_at = match document.root {
         Some(part) => written.add(&mut ir, document, part, None, root())?,
         None => {
@@ -240,6 +216,11 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
             .and_then(|at| paints.get(at).copied().flatten());
         let paint = instance.color.or(above);
         paints.push(paint);
+        if holds.get(index) == Some(&false) {
+            // Nothing inside this one has a shape either, so no placement below it is missed.
+            placed_as.push(usize::MAX);
+            continue;
+        }
         let owner = match instance.parent {
             None => Some(root_at),
             Some(parent) => placed_as
@@ -300,6 +281,8 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
     ir.model.product_definitions = std::mem::take(&mut written.list);
     written.report(&ir, document, report);
     written.drawings.report(report);
+    report.record_sketchup(contents(document, &holds));
+    report_empty(&holds, report);
     report_shown(document, report);
     report_open(document, report);
     report_faults(document, report);
@@ -466,6 +449,79 @@ fn report_left_out(left_out: &dutchman_skp::LeftOut, report: &mut Report) {
         text.push_str("; a textured material keeps only its color");
     }
     report.push_coded(Severity::Info, "contents", LEFT_OUT, text);
+}
+
+/// Which placements to write: those with a body or a drawn line, their own or in a placement inside
+/// them. When the reader did not reach all faces of an older file, that is every one, as a component
+/// that looks empty may be one of those it missed.
+fn holds_shapes(document: &dutchman_skp::Document) -> Vec<bool> {
+    let missed = |faces: dutchman_skp::OlderFaces| faces.read < faces.in_file;
+    if document.older_faces.is_some_and(missed) {
+        return vec![true; document.instances.len()];
+    }
+    let own = |instance: &dutchman_skp::Instance| {
+        let part = document.parts.get(instance.part);
+        // A missing part is refused later, so it is not left out here.
+        part.is_none_or(|part| !part.bodies.is_empty() || !part.wires.is_empty())
+    };
+    let mut holds: Vec<bool> = document.instances.iter().map(own).collect();
+    // Children come after their parents.
+    for (index, instance) in document.instances.iter().enumerate().rev() {
+        if holds.get(index) == Some(&true) {
+            if let Some(above) = instance.parent.and_then(|at| holds.get_mut(at)) {
+                *above = true;
+            }
+        }
+    }
+    holds
+}
+
+/// What the file holds, for a person who looks before converting. `holds` says which placements
+/// are written; the others are not counted.
+fn contents(document: &dutchman_skp::Document, holds: &[bool]) -> SketchUpContents {
+    use dutchman_skp::Unit;
+
+    let placed = document.instances.iter().zip(holds);
+    let placed: Vec<usize> = placed
+        .filter(|(_, holds)| **holds)
+        .map(|(instance, _)| instance.part)
+        .collect();
+    let bodies = || document.parts.iter().flat_map(|part| &part.bodies);
+    let closed = bodies().filter(|body| body.closed).count();
+    SketchUpContents {
+        unit: document.unit.map(|unit| match unit {
+            Unit::Inch => "inch",
+            Unit::Foot => "foot",
+            Unit::Millimeter => "millimeter",
+            Unit::Centimeter => "centimeter",
+            Unit::Meter => "meter",
+            Unit::Yard => "yard",
+        }),
+        parts: placed.iter().collect::<BTreeSet<_>>().len(),
+        placements: placed.len(),
+        closed_bodies: closed,
+        open_bodies: bodies().count() - closed,
+        drawn_lines: document.parts.iter().map(|part| part.wires.len()).sum(),
+    }
+}
+
+/// One note for the placements left out, as nothing inside them has a face or a drawn line.
+fn report_empty(holds: &[bool], report: &mut Report) {
+    let count = holds.iter().filter(|holds| !**holds).count();
+    if count == 0 {
+        return;
+    }
+    let what = if count == 1 {
+        "placed component or group is left out, as it holds no faces or lines, only things such as guides or texts"
+    } else {
+        "placed components or groups are left out, as they hold no faces or lines, only things such as guides or texts"
+    };
+    report.push_coded(
+        Severity::Info,
+        "components",
+        NO_FACES_INSIDE,
+        format!("{count} {what}"),
+    );
 }
 
 /// Which parts show the color they are placed with: those with an unpainted face, their own or
@@ -664,9 +720,7 @@ impl Definitions {
 }
 
 fn missing_part() -> Error {
-    Error::SketchUp(
-        "This SketchUp file is not converted: a component places a missing part.".to_owned(),
-    )
+    Error::SketchUp(sketchup_notes::MISSING_PART.to_owned())
 }
 
 fn root() -> ProductDefinition {
@@ -688,7 +742,7 @@ fn definition_id(part: usize) -> ProductDefinitionId {
 fn transform(m: &[f64; 16]) -> Result<Transform, Error> {
     let &[a, b, c, _, d, e, f, _, g, h, i, _, x, y, z, _] = m;
     Transform::affine([[a, d, g, x], [b, e, h, y], [c, f, i, z]])
-        .ok_or_else(|| Error::SketchUp("a component has no usable placement".to_owned()))
+        .ok_or_else(|| Error::SketchUp(sketchup_notes::NO_PLACEMENT.to_owned()))
 }
 
 /// The corners and edges of one body, each stated once and shared by the faces that meet there.
@@ -1287,9 +1341,7 @@ fn minus([a, b, c]: dutchman_skp::Point, [x, y, z]: dutchman_skp::Point) -> Vect
 }
 
 fn geometry(why: impl std::fmt::Display) -> Error {
-    Error::SketchUp(format!(
-        "a face of this SketchUp file could not be stated: {why}"
-    ))
+    Error::SketchUp(explained(sketchup_notes::FACE_NOT_STATED, why))
 }
 
 #[cfg(test)]
@@ -1316,6 +1368,7 @@ mod tests {
             None,
         )
         .unwrap();
+        assert_eq!(report.source_version(), Some("17.0.1"));
         let geometry = &model.ir.geometry;
         assert_eq!(geometry.bodies.len(), 1);
         assert_eq!(geometry.bodies[0].kind, BodyKind::Solid);
@@ -1429,6 +1482,130 @@ mod tests {
             .losses()
             .iter()
             .any(|loss| loss.code.as_deref() == Some(COPIED_FOR_COLOR)));
+    }
+
+    /// A part with a name and no body.
+    fn empty(name: &str) -> dutchman_skp::Part {
+        dutchman_skp::Part {
+            name: name.to_owned(),
+            ..Default::default()
+        }
+    }
+
+    /// Guides alone, a group of those, and a group that also holds a block two levels down.
+    fn with_empty_components() -> dutchman_skp::Document {
+        dutchman_skp::Document {
+            parts: vec![
+                empty("Guides"),
+                empty("Group of guides"),
+                empty("Group"),
+                part(cube(0.0, 1.0)),
+                empty("Inner group"),
+            ],
+            instances: vec![
+                placed(0, None, None),
+                placed(1, None, Some(RED)),
+                placed(0, Some(1), None),
+                placed(2, None, None),
+                placed(0, Some(3), None),
+                placed(4, Some(3), None),
+                placed(3, Some(5), None),
+            ],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn components_with_no_faces_inside_are_left_out_and_counted() {
+        let mut report = Report::default();
+        let ir = build(&with_empty_components(), &mut report).unwrap();
+        // The outer group, the inner one, and the block, each inside the one before.
+        assert_eq!(ir.model.occurrences.len(), 3);
+        let names = ir.model.product_definitions.iter();
+        let names: Vec<_> = names
+            .filter_map(|definition| definition.source_name.as_deref())
+            .collect();
+        assert_eq!(names, ["Group", "Inner group", "Block"]);
+        assert_eq!(
+            details(&report, NO_FACES_INSIDE),
+            [
+                "4 placed components or groups are left out, as they hold no faces or lines, only \
+              things such as guides or texts"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_component_with_only_a_drawn_line_stays() {
+        let mut document = with_empty_components();
+        document.parts[0].name = "Line".to_owned();
+        document.parts[0].wires = vec![dutchman_skp::Wire {
+            points: vec![[0.0; 3], [10.0, 0.0, 0.0]],
+            ..Default::default()
+        }];
+        // Neither a line nor a face, still.
+        document.parts.push(empty("Guides"));
+        let guides = document.parts.len() - 1;
+        document.instances.push(placed(guides, None, None));
+        let mut report = Report::default();
+        let ir = build(&document, &mut report).unwrap();
+        // The line by itself, in the group of its own, and in the group with the block.
+        assert_eq!(ir.model.occurrences.len(), 7);
+        let names = ir.model.product_definitions.iter();
+        let names: Vec<_> = names
+            .filter_map(|definition| definition.source_name.as_deref())
+            .collect();
+        assert!(names.contains(&"Line") && names.contains(&"Group of guides"));
+        assert!(!names.contains(&"Guides"), "{names:?}");
+        assert_eq!(ir.design.sketches.len(), 1);
+        assert_eq!(
+            details(&report, NO_FACES_INSIDE),
+            [
+                "1 placed component or group is left out, as it holds no faces or lines, only \
+              things such as guides or texts"
+            ]
+        );
+        assert_eq!(report.sketchup().unwrap().drawn_lines, 1);
+    }
+
+    #[test]
+    fn what_the_file_holds_is_counted_without_what_is_left_out() {
+        let mut document = with_empty_components();
+        document.unit = Some(dutchman_skp::Unit::Foot);
+        document
+            .parts
+            .push(open_part("Lid", dutchman_skp::OpenReason::OneFace));
+        let lid = document.parts.len() - 1;
+        document.instances.push(placed(lid, None, None));
+        document.instances.push(placed(lid, None, None));
+        let mut report = Report::default();
+        build(&document, &mut report).unwrap();
+        assert_eq!(
+            report.sketchup(),
+            Some(&SketchUpContents {
+                unit: Some("foot"),
+                parts: 4,
+                placements: 5,
+                closed_bodies: 1,
+                open_bodies: 1,
+                drawn_lines: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn components_stay_when_the_reader_did_not_reach_all_faces() {
+        let mut document = with_empty_components();
+        for (read, written) in [(5, 7), (6, 3)] {
+            document.older_faces = Some(dutchman_skp::OlderFaces { read, in_file: 6 });
+            let mut report = Report::default();
+            let ir = build(&document, &mut report).unwrap();
+            assert_eq!(ir.model.occurrences.len(), written);
+            assert_eq!(
+                details(&report, NO_FACES_INSIDE).is_empty(),
+                written == document.instances.len()
+            );
+        }
     }
 
     #[test]
@@ -1858,7 +2035,7 @@ mod tests {
             "{said}"
         );
         assert!(
-            said.contains("make faces from the edges or place the components in the model"),
+            said.contains("draw the edges again or place the components in the model"),
             "{said}"
         );
     }
@@ -1905,7 +2082,10 @@ mod tests {
             assert!(whole.losses().is_empty());
         }
         let large = older(6, 6, LARGE + 1);
-        assert_eq!(details(&large, OLDER_LARGE).len(), 1);
+        assert_eq!(
+            details(&large, OLDER_LARGE),
+            ["reading this file can take several minutes"]
+        );
         assert_eq!(large.incomplete_message(), None);
     }
 

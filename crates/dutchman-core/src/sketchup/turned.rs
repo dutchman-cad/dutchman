@@ -15,8 +15,7 @@ use dutchman_skp::Turned;
 use super::round::{cylinder, frame, is_full, vector, Grid, Kind, Profile, Rim, OFF};
 use super::{minus, point};
 
-/// Code for balls, domes, and rings written as true spheres and tori.
-pub const SPHERES_AND_TORI: &str = "sketchup/spheres-and-tori";
+pub use crate::sketchup_notes::SPHERES_AND_TORI;
 
 /// The spheres and tori of a body, and the cylinders that go with them. A set is left out when one
 /// of its surfaces can't be written.

@@ -41,6 +41,7 @@ pub mod saved_report;
 pub(crate) mod schedule;
 pub mod share_links;
 pub mod shutdown;
+pub mod sketchup_contents;
 pub mod stop;
 pub mod sync;
 pub mod sync_state;
@@ -1248,6 +1249,9 @@ impl Inspection {
                 Err(reason) => json!({"possible": false, "reason": reason}),
             },
         );
+        if let Some(contents) = self.report.sketchup() {
+            out.insert("sketchup".to_owned(), sketchup_contents::json(contents));
+        }
         if let Some((parts, placements)) = self.assembly {
             out.insert(
                 "assembly".to_owned(),

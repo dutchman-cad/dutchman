@@ -90,7 +90,7 @@ pub(super) fn resolve(
                 "the external link names no file path; document identifiers are not supported yet"
                     .to_owned(),
             ))?;
-            if Format::from_path(Path::new(stored)) != Some(Format::FreeCadDocument) {
+            if Format::from_ending(Path::new(stored)) != Some(Format::FreeCadDocument) {
                 return Err((Stage::Input, format!("{stored}: not a FreeCAD document")));
             }
             // Prefer a sibling even when the saved link came from another machine.

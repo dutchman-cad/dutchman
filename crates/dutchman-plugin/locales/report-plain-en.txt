@@ -25,3 +25,26 @@ The features of each part were grouped into a folder in the timeline.
 Parts were placed with the position rule chosen for this conversion.
 Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.
 Some parts use a stored position that nothing else confirms; check them if one looks misplaced.
+Bodies with walls inside, doubled faces, or parts that only touch were written as closed solids, such as one for each room; combine them in SolidCraft if you need a single body.
+Some copies of a component show the color of an earlier copy, because one for each color would make the design too large; set their colors in SolidCraft if you need them.
+Countersinks, chamfered rims, and tapered pins were written as true cones, so the volume differs slightly from SketchUp's; there is nothing to do.
+A component placed in more than one color was written once for each color; there is nothing to do.
+Texts, dimensions, guides, and section planes weren't carried over; add any you need again in SolidCraft.
+Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert again.
+Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.
+Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.
+Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCraft if you don't want to see it.
+Lines that SketchUp hides are in their own sketches, named as hidden, and may show; hide or delete those sketches in SolidCraft if you don't need them.
+Some things in the file weren't read, such as textures, pictures, or components placed nowhere; place any such component you need in the model in SketchUp and convert again.
+Lines drawn without faces were written as sketches; next to bodies a sketch starts hidden, so turn it on in SolidCraft's browser to see it.
+Some drawn lines were left out, such as those that don't lie in one plane; redraw them in SolidCraft, or split them into flat parts in SketchUp and convert again.
+Components and groups that hold no faces or lines, only things such as guides or texts, were left out; draw faces or lines in any you need and convert again.
+Reading this file can take several minutes.
+Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you can repair them in SketchUp and convert again.
+Groups or components whose faces meet along the same edges were joined into one body and lost their names; there is nothing to do.
+Round holes, rods, and rounded edges were written as true cylinders, so the volume differs slightly from SketchUp's; there is nothing to do.
+The file's scenes weren't carried over, neither their cameras nor what only they hide; set up the views you need again in SolidCraft.
+Balls, domes, and rings became true spheres and tori, so the volume differs slightly from SketchUp's; there is nothing to do.
+The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you don't want to see it.
+Some faces or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body or sketch in SolidCraft if you don't want to see it.
+SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp if you need to tell them apart.

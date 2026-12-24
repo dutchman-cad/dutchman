@@ -2323,6 +2323,14 @@ fn inspect(
     let count =
         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     match inspection.assembly {
+        // A SketchUp file holds all its parts itself.
+        _ if inspection.report.sketchup().is_some() => {
+            let report = &inspection.report;
+            let lines = report.sketchup().map(|contents| {
+                dutchman::sketchup_contents::lines(contents, report.source_version())
+            });
+            println!("{format}: {}", lines.unwrap_or_default().join("\n"));
+        }
         Some((parts, placements)) => println!(
             "{format}: {} placed, from {}",
             count(placements, "part", "parts"),

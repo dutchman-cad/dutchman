@@ -65,3 +65,17 @@ fn json_docs_examples_parse_with_documented_schemas() -> Result<(), Box<dyn std:
     }
     Ok(())
 }
+
+#[test]
+fn every_sketchup_code_has_one_row_in_the_docs() {
+    let docs = include_str!("../../../../docs/json.md");
+    let rows: Vec<_> = docs
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `sketchup/")?.split('`').next())
+        .collect();
+    let codes: Vec<_> = dutchman_core::sketchup_notes::CODES
+        .iter()
+        .filter_map(|code| code.strip_prefix("sketchup/"))
+        .collect();
+    assert_eq!(rows, codes);
+}

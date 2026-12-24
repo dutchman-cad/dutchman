@@ -475,6 +475,12 @@ Call `inspect` with `input`. It writes nothing. Read:
 - `verification.reason`: why there is no history, when there is none.
 - `history.features`: each feature's `status`; a `blocked` one has a `reason`.
 - `losses`: everything that will not carry across intact.
+- `sketchup`, for a SketchUp file (`.skp` or `.skb`) in a build that reads them: `unit`, `parts`,
+  `placements`, `closed_bodies`, `open_bodies`, and `drawn_lines` (lines without faces, which
+  become sketches where they lie in one plane). `source_version` names the SketchUp version
+  that saved it. Open bodies convert as surfaces, not solids; the `sketchup/open-bodies` loss says
+  why and where to look, so the person can close them in SketchUp and convert again. Release
+  builds recognize these files but do not read them yet; say so when `conversion.reason` does.
 
 For SolidCraft 0.44 and newer, a sweep can follow a connected chain of proven historical
 input edges on one body. Closed chains made from open edges also remain refused until

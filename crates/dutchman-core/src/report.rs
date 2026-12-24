@@ -267,6 +267,23 @@ pub struct BoardInput {
 /// The most names one report records: enough for any real design, bounded for a hostile one.
 const MAX_NAMES: usize = 100_000;
 
+/// What a SketchUp file holds, as `dutchman inspect` lists it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SketchUpContents {
+    /// The unit the file shows lengths in, in words, when it was read.
+    pub unit: Option<&'static str>,
+    /// The components and groups that are placed, one for each size a component is placed at.
+    pub parts: usize,
+    /// How often they are placed, those inside each placed copy of another one included.
+    pub placements: usize,
+    /// Bodies whose faces close, counted once for each part.
+    pub closed_bodies: usize,
+    /// Bodies whose faces do not close, counted the same way.
+    pub open_bodies: usize,
+    /// Drawn lines that no face uses, counted the same way. Edges that join end to end are one.
+    pub drawn_lines: usize,
+}
+
 /// Everything a conversion could not carry across. A conversion that returns a report
 /// succeeded; the report says how faithfully.
 #[derive(Clone, Debug, Default)]
@@ -293,6 +310,8 @@ pub struct Report {
     pub board_source_inputs_incomplete: bool,
     /// The version of the program that saved the input file, as `major.minor.revision`.
     source_version: Option<String>,
+    /// What the input holds, when it is a SketchUp file.
+    sketchup: Option<SketchUpContents>,
     threads: Option<(usize, usize)>,
     part_positions: Option<(crate::PartPositions, crate::PartPositionCounts)>,
     placement_assumptions: Vec<(String, crate::PlacementAssumption)>,
@@ -897,7 +916,8 @@ impl Report {
     }
 
     /// The version of the program that saved the input file, as `major.minor.revision`, when
-    /// the file states it as numbers (an Inventor file does). Never read from a name or message.
+    /// the file states it as numbers (Inventor and SketchUp files do). Never read from a name or
+    /// message.
     pub fn source_version(&self) -> Option<&str> {
         self.source_version.as_deref()
     }
@@ -905,6 +925,16 @@ impl Report {
     /// Records the saving program's version once; the first one recorded is kept.
     pub fn record_source_version(&mut self, version: String) {
         self.source_version.get_or_insert(version);
+    }
+
+    /// What the input holds, when it is a SketchUp file.
+    pub fn sketchup(&self) -> Option<&SketchUpContents> {
+        self.sketchup.as_ref()
+    }
+
+    /// Records what a SketchUp file holds.
+    pub fn record_sketchup(&mut self, contents: SketchUpContents) {
+        self.sketchup = Some(contents);
     }
 
     /// What the source states about its up axis and what the writer did about it.
@@ -1326,6 +1356,9 @@ impl Report {
         }
         if let Some(version) = other.source_version {
             self.record_source_version(version);
+        }
+        if let Some(contents) = other.sketchup {
+            self.record_sketchup(contents);
         }
         self.merge_threads(other.threads);
         if let Some((mode, counts)) = other.part_positions {
