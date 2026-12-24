@@ -285,7 +285,8 @@ pub struct ConvertOptions {
     #[arg(long, hide = true)]
     #[arg(verbatim_doc_comment)]
     pub no_clobber: bool,
-    /// Seconds each SolidCraft check may run before the history is written unverified.
+    /// Seconds the check of the saved design may take before it is reported as not confirmed.
+    /// The checks made while the design is built always have 120 seconds.
     #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::verify_timeout, long, value_name = "SECONDS", default_value_t = DEFAULT_TIMEOUT.as_secs())]
     #[arg(verbatim_doc_comment)]
     pub verify_timeout: u64,

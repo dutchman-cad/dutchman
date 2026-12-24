@@ -135,7 +135,7 @@ CAD extension selects conversion.
 | `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.60). |
 | `--no-verify` | Write the history without checking it in SolidCraft. Cannot be combined with `--solidcraft`. |
 | `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; a feature SolidCraft refused is kept as its last step, with a `note`; the JSON report names it as `replay_script`. |
-| `--verify-timeout SECONDS` | How long each SolidCraft check may run before the history is written unverified. Default 120. |
+| `--verify-timeout SECONDS` | How long the check of the saved design may take before it is reported as not confirmed. Default 120. The checks made while the design is built always have 120 seconds. |
 | `--replace` | Replace any existing design at the output, without asking; the old file goes to the trash. Without it only a design Dutchman made from the same input, unchanged since, is replaced: a taken name gets the next free one (`part (2).sc`, `part (3).sc`), and the `.report.json`, `.failed.json`, and `.replay.json` beside it, the logs, and the anonymous report follow the same rule. The report states the path written. |
 | `--no-clobber` | Does nothing: not replacing is the default. Kept so existing scripts work. |
 | `--project DIR` | The project folder an assembly's part files are searched in when they are not at their stored paths. Default: the nearest folder above the assembly holding an `.ipj`, else two folders up. See [Finding the part files](inventor.md#finding-the-part-files). |
@@ -311,8 +311,10 @@ with the designs read when batch counts exist. The skip hint disappears after a 
 These per-step thresholds apply when the existing whole-file estimates cannot describe an
 individual part or subprocess. They are notices, not deadlines.
 
-SolidCraft's `--verify-timeout` defaults to 120 s per subprocess evaluation. Comparing a
-history with the original can run two evaluations, each with its own clock. The line
+While it builds a design, Dutchman gives each SolidCraft evaluation 120 s. `--verify-timeout`
+(default 120 s) sets the time for the check of the saved design only. Comparing a
+history with the original can run two evaluations, each with its own clock, and the comparison
+of their surfaces has a clock of its own after them. The line
 distinguishes **Checking Bracket (original geometry)** and **Checking Bracket (rebuilt
 history)**, so a fresh clock identifies the next evaluation. Blend proofs, retained
 history and converted geometry also identify their check. Blend proofs

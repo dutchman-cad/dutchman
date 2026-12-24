@@ -1244,6 +1244,14 @@ mod tests {
         hole: f64,
         second: &'static str,
         broken: Option<&'static str>,
+        slow: Slow,
+    }
+
+    /// How long each measure of a design, and each run that lists faces, takes.
+    #[derive(Clone, Copy, Debug, Default)]
+    struct Slow {
+        measure: Duration,
+        faces: Duration,
     }
 
     impl Blocks {
@@ -1277,6 +1285,7 @@ mod tests {
 
     impl SolidCraftEvaluator for Blocks {
         fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            std::thread::sleep(self.slow.measure);
             let (first, second) = (874.336, 1000.0);
             let bodies = if label == "original" {
                 vec![
@@ -1297,6 +1306,7 @@ mod tests {
             _: Duration,
             _: &str,
         ) -> Result<Vec<Value>, String> {
+            std::thread::sleep(self.slow.faces);
             commands
                 .iter()
                 .map(|command| {
@@ -1317,6 +1327,13 @@ mod tests {
 
     /// The outcome of the whole comparison, its evidence, and what that leaves unconfirmed.
     fn blocks(cli: &Blocks) -> (Outcome, Value, Option<Result<String, String>>) {
+        blocks_within(cli, MINUTE)
+    }
+
+    fn blocks_within(
+        cli: &Blocks,
+        limit: Duration,
+    ) -> (Outcome, Value, Option<Result<String, String>>) {
         let mut evidence = Value::Null;
         let expected = Expected {
             solids: 1,
@@ -1325,7 +1342,7 @@ mod tests {
         };
         let outcome = compare_measurements(
             cli,
-            MINUTE,
+            limit,
             b"history",
             b"original",
             expected,
@@ -1345,6 +1362,7 @@ mod tests {
             hole: 5.0,
             second: "Right",
             broken: None,
+            slow: Slow::default(),
         };
         let (outcome, evidence, note) = blocks(&cli);
         assert_eq!((outcome, note), (Outcome::Matches, None), "{evidence}");
@@ -1364,11 +1382,63 @@ mod tests {
     }
 
     #[test]
+    fn slow_measures_leave_the_surfaces_their_own_time() {
+        // Both measures together take longer than the limit; each one alone does not.
+        let slow = Slow {
+            measure: Duration::from_millis(600),
+            faces: Duration::ZERO,
+        };
+        let same = Blocks {
+            hole: 5.0,
+            second: "Right",
+            broken: None,
+            slow,
+        };
+        let limit = Duration::from_secs(1);
+        let (outcome, evidence, note) = blocks_within(&same, limit);
+        assert_eq!((outcome, note), (Outcome::Matches, None), "{evidence}");
+        assert_eq!(
+            evidence["bodies"][0]["checks"]["surfaces"]["status"],
+            "pass"
+        );
+
+        // A hole in another place is found as well, though no measure tells it.
+        let moved = Blocks { hole: 6.0, ..same };
+        let (outcome, evidence, _) = blocks_within(&moved, limit);
+        assert!(matches!(outcome, Outcome::Differs(_)), "{evidence}");
+    }
+
+    #[test]
+    fn surfaces_that_use_up_their_own_time_are_not_confirmed() {
+        // The faces of the original take the whole time, so those of the history are not listed.
+        let cli = Blocks {
+            hole: 5.0,
+            second: "Right",
+            broken: None,
+            slow: Slow {
+                measure: Duration::ZERO,
+                faces: Duration::from_millis(60),
+            },
+        };
+        let (outcome, evidence, note) = blocks_within(&cli, Duration::from_millis(50));
+        assert_eq!(outcome, Outcome::Matches, "{evidence}");
+        assert_eq!(
+            evidence["bodies"][0]["checks"]["surfaces"]["reason"],
+            OUT_OF_TIME
+        );
+        assert!(
+            matches!(&note, Some(Err(why)) if why.contains(OUT_OF_TIME)),
+            "{note:?}"
+        );
+    }
+
+    #[test]
     fn a_piece_that_cant_be_read_or_told_apart_leaves_the_sum_not_confirmed() {
         let unreadable = Blocks {
             hole: 5.0,
             second: "Right",
             broken: Some("Right"),
+            slow: Slow::default(),
         };
         let (_, _, note) = blocks(&unreadable);
         assert!(
