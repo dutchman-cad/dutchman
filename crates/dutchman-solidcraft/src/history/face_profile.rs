@@ -833,6 +833,14 @@ fn points_on(
         let surface = super::faces::historical_carrier(ctx, feature, Some(&one))
             .and_then(|row| row.get("surface"));
         let kind = surface.and_then(|surface| surface.get("kind")?.as_str());
+        let mut add_point = || -> Result<(), String> {
+            points.push(point_in(
+                face,
+                planar_only,
+                planar_only && ctx.target_version >= crate::SolidCraftVersion::V0_45_0,
+            )?);
+            Ok(())
+        };
         let found = if matches!(kind, Some("cone" | "sphere" | "torus")) {
             // One circle around such a face is flat, but the face is not.
             Err(if planar_only {
@@ -842,18 +850,14 @@ fn points_on(
             }
             .to_owned())
         } else {
-            point_in(
-                face,
-                planar_only,
-                planar_only && ctx.target_version >= crate::SolidCraftVersion::V0_45_0,
-            )
+            add_point()
         };
-        points.push(match (found, surface) {
+        match (found, surface) {
             (Err(why), Some(surface)) if why == NOT_ROUND => {
-                stated::point(face, surface).ok_or(why)?
+                points.push(stated::point(face, surface).ok_or(why)?);
             }
             (found, _) => found?,
-        });
+        }
     }
     Ok(points)
 }

@@ -2613,7 +2613,7 @@ fn side(
             let distance = termination.get("offset_kind").and_then(Value::as_str)
                 == Some("distance")
                 && number(termination.get("offset")).is_some_and(|offset| offset != 0.0);
-            let (point, surface) = match super::faces::end_pick(
+            let point = match super::faces::end_pick(
                 ctx,
                 feature,
                 selection,
@@ -2692,6 +2692,7 @@ fn side(
                     (point, super::faces::EndSurface::Curved)
                 }
             };
+            let (point, surface) = point;
             // ToShape carries only a face selection in CADIR; it has no offset or flip.
             // Keep the same face proof and replay checks as a ToFace termination.
             Ok(match to_face_offset(termination, surface, travel)? {

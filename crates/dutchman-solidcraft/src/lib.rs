@@ -516,8 +516,10 @@ impl SolidCraftWriter {
     /// of the features gave the bodies' names. Never a history that imports a Combine tool:
     /// a part of a history is not compared with the whole original.
     fn writes_rest_visibly(&self, history: &history::History) -> bool {
+        if history.imports_a_tool() {
+            return false;
+        }
         history.replayed_bodies.is_some()
-            && !history.imports_a_tool()
             && VersionGate::RemoveBody.supported(self.resolved_version())
     }
 
