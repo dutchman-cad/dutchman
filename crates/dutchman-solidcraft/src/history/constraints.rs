@@ -1005,7 +1005,8 @@ impl Mapper<'_, '_> {
         }
         let total = number(row.pointer("/value/value"))?;
         let turned = stated.get("negated").and_then(Value::as_bool) == Some(true);
-        ((total.abs() - TAU).abs() <= ANGLE_TOLERANCE).then_some(if turned { -total } else { total })
+        let turn = if turned { -total } else { total };
+        ((turn.abs() - TAU).abs() <= ANGLE_TOLERANCE).then_some(turn)
     }
 
     /// Copies over a whole turn. The last copy is one step short of the seed there, but at the
@@ -3743,10 +3744,14 @@ mod tests {
 
     /// The point at the center of circle `key`.
     fn center_of(builder: &Builder, key: &str) -> usize {
-        match builder.shapes.get(key) {
-            Some(Shape::Curve(curve)) => curve.center.unwrap(),
-            _ => panic!("{key} is not a curve"),
-        }
+        builder
+            .shapes
+            .get(key)
+            .and_then(|shape| match shape {
+                Shape::Curve(curve) => curve.center,
+                _ => None,
+            })
+            .unwrap()
     }
 
     /// That the circles settle at `wanted` once `parameter` is `value`.

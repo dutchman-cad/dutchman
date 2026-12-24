@@ -1193,9 +1193,9 @@ chains of exact spline pieces with shared endpoints (up to 200 pieces). Unequal 
 remain unsupported except for the rational quadratic Béziers above. Constraints that cannot
 apply to a chain are left out with an Info message; the geometry remains exact.
 An unsupported relation appears in `losses` as a counted `Degraded` sketch
-message with its reason, while the solved sketch remains mapped. Static sketch patterns
-retain point and radius associations; driving count and span parameters still produce a
-constraint loss. A relation to geometry outside its sketch is named in the loss with what it
+message with its reason, while the solved sketch remains mapped. Sketch patterns
+retain point and radius associations, or live dimensions where a parameter sets their pitch, span
+or angle. A count set by a parameter stays as drawn, with its own `Degraded` message. A relation to geometry outside its sketch is named in the loss with what it
 reaches.
 
 Whole-sketch hole placements exclude construction entities; explicit entity selections

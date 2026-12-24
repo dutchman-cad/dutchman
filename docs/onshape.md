@@ -229,8 +229,8 @@ a curve. Which of them Dutchman receives depends on what the Onshape reader stat
 | Relation | Written as | Kept as a named loss |
 |---|---|---|
 | Offset | Lines: parallel and line distance. Concentric circles or arcs: concentric and the gap between them (SolidCraft 0.69.0 or newer). The distance keeps its parameter | Pairs that do not show the stated distance, other curve kinds |
-| Circular sketch pattern | Point and radius associations about the center or the Origin | An open angle, a count held by a parameter, a copy that is not the turned seed |
-| Linear sketch pattern | Point associations measured along the pattern line, so copies follow it | A second direction, a count or pitch held by a parameter |
+| Circular sketch pattern | Point and radius associations about the center or the Origin; an angle held by a parameter becomes a live angle from each copy to the next | A count held by a parameter (the copies stay, their number is fixed), a copy that is not the turned seed, a parameter for the angle of a whole turn |
+| Linear sketch pattern, one or two directions | Point associations measured along the pattern line, so copies follow it; a pitch or span held by a parameter becomes a live distance from each copy to the next | A count held by a parameter (the copies stay, their number is fixed), copies the sketch already dimensions |
 | Distance across a centerline, or between two parallel lines | Half the parameter, as a line distance | A value that is not twice the solved distance |
 | Point to circle, or circle to circle | Distance to the circle's edge (SolidCraft 0.69.0 or newer) | A value that is not the solved gap, a point on the center, crossing circles |
 | Concentric with the Origin; horizontal or vertical with the Origin | The center or point tied to the Origin point | A point that is not solved there |

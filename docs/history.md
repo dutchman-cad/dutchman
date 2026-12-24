@@ -1027,8 +1027,16 @@ width scaling or a medium weight. An extrude of a region picked beside a text us
 sketch without the text; other steps with such a pick are not supported yet. When the source
 draws the letters as curves, those curves are used in place of the text.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
-relations carry across. Static sketch patterns retain point and radius associations;
-driving count or span parameters are not supported yet. Constraints that cannot carry
+relations carry across. Sketch patterns whose sizes are plain numbers
+retain point and radius associations. A pitch, span or angle set by a parameter stays live in
+patterns along one or two sketch lines and about a center: each copy is dimensioned from the
+copy before it, along the pattern's line or as an angle about its center. A span is divided by
+the number of steps, in a parameter named after it (`Reach_step` for `Reach`). The number of
+copies stays as drawn, and a `Degraded` note says so when a parameter set it; the spacing stays
+live. The angle of a whole turn set by a parameter, and a step of a half turn or more, are not
+supported yet. When the sketch's own constraints already hold the copies, or the sketch has a
+curve or constraint Dutchman can't check for this, the pattern's dimensions are left out with a
+note, so the sketch is never over-constrained by them. Constraints that cannot carry
 across are counted in a `Degraded` sketch loss with a specific reason; they never by
 themselves flatten a sketch whose solved geometry maps.
 

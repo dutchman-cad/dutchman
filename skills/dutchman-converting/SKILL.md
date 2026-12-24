@@ -858,8 +858,9 @@ When a sketch reports `constraints not carried`, translate the count and reason 
 editability: the solved geometry remains exact. The bracketed `#N` labels (with a quoted
 source name, such as `#4 "d3"`, when there is one) say which constraints to add again. Coordinate, intersection, coradial,
 endpoint tangency, curvature, point symmetry, regular polygon, and repeated dimensions can
-now carry across. Static patterns keep point and radius associations, but driving count
-or span parameters still need a loss. Bounded parabolas and hyperbolas, elliptical arcs
+now carry across. Sketch patterns keep point and radius associations, and a pitch, span or angle
+set by a parameter stays live. When the report says a pattern's count "stays at" a number, only
+the number of copies is fixed: to change it, add or remove copies in the sketch. Bounded parabolas and hyperbolas, elliptical arcs
 up to one turn, rational quadratic Béziers, equal-weight rational splines, and clamped
 polynomial splines map. Periodic and unclamped splines are clamped exactly by endpoint knot insertion.
 Nonuniform spacing and repeated interior knots become chains of exact spline pieces with
