@@ -91,11 +91,20 @@ pub(super) fn unstated(
     // Writing a pattern can add to the sketches before it, so keep what there was.
     let (before, extra) = (preceding.clone(), ctx.extra.len());
     let flags = (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required);
+    let id = feature.get("id").and_then(Value::as_str);
+    let stages = id.and_then(|id| ctx.pattern_features.get(id).cloned());
     let mapped = map(feature, definition, ctx, preceding);
     if !compared || mapped.is_err() {
         *preceding = before;
         ctx.extra.truncate(extra);
         (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required) = flags;
+        // A later pattern of this one must not name the stages that were taken back.
+        if let Some(id) = id {
+            match stages {
+                Some(stages) => ctx.pattern_features.insert(id.to_owned(), stages),
+                None => ctx.pattern_features.remove(id),
+            };
+        }
     }
     let stopped = |why: &str, report: &mut Report| {
         report.push_coded(
@@ -1201,8 +1210,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_step_that_cannot_be_written_stops_although_its_result_is_stored() {
+    /// A design of a seed and a pattern, `test:design:feature#2`, whose results are stored.
+    fn grid_with_a_stored_result() -> dutchman_core::Model {
         use crate::testing::{cube, design_feature, designed, native_operation};
         let mut source = designed(
             cube(),
@@ -1224,6 +1233,54 @@ mod tests {
                 "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}
         })));
         *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        source
+    }
+
+    #[test]
+    fn a_later_pattern_does_not_name_the_stages_an_import_replaced() {
+        let source = grid_with_a_stored_result();
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology("test:design:feature#2").unwrap();
+        let model = json!({"feature_input_topologies": [input]});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.copies = Copies::Refuted;
+        ctx.named_bodies
+            .push(("synthetic:cube:body#0".into(), "Seed body".into()));
+        ctx.feature_names.insert("seed".into(), "Seed".into());
+        let row = json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "count": 2, "spacing": 7.0});
+        let mirror = json!({"kind": "mirror", "plane_origin": {"x": 20.0, "y": 0.0, "z": 0.0},
+            "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}});
+        let mut preceding = Vec::new();
+        let imported = unstated(
+            &json!({"id": "test:design:feature#2", "name": "Grid"}),
+            &json!({"compute": "unstated", "seeds": [{"kind": "feature", "value": "seed"}],
+                "pattern": {"kind": "composite",
+                    "stages": [{"pattern": row}, {"pattern": mirror}]}}),
+            &mut ctx,
+            &mut preceding,
+            &mut Report::default(),
+        )
+        .unwrap();
+        assert_eq!(imported["type"], "import");
+        assert!(preceding.is_empty(), "{preceding:?}");
+        ctx.feature_names
+            .insert("test:design:feature#2".into(), "Grid".into());
+        let later = map(
+            &json!({"id": "later", "name": "Later"}),
+            &json!({"seeds": [{"kind": "feature", "value": "test:design:feature#2"}],
+                "pattern": row}),
+            &mut ctx,
+            &mut preceding,
+        )
+        .unwrap();
+        assert_eq!(later["features"], json!(["Grid"]));
+    }
+
+    #[test]
+    fn a_step_that_cannot_be_written_stops_although_its_result_is_stored() {
+        let source = grid_with_a_stored_result();
         let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
         let input = states.input_topology("test:design:feature#2").unwrap();
         let model = json!({"feature_input_topologies": [input]});

@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 
 use super::super::tests::{
-    blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+    blind, datum, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
 };
 
 use crate::Report;
@@ -1735,6 +1735,63 @@ fn a_hole_to_a_plane_square_to_its_axis_takes_the_distance_from_each_start() {
         hole["extent"] = end_plane([0.0, 0.0, 4.0], [0.6, 0.0, 0.8], [0.0, 1.0, 0.0]);
     }));
     assert!(why.contains("aslant"), "{why}");
+}
+
+/// A hole from `positions` down to z = 4, started on a datum plane through z = 10 with `normal`.
+fn from_datum_to_plane(positions: &[[f64; 3]], normal: [f64; 3]) -> (Value, Report) {
+    let end = end_plane([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let start = end_plane([0.0, 0.0, 10.0], normal, [0.0, 1.0, 0.0])["value"].clone();
+    let points: Vec<Value> = positions
+        .iter()
+        .map(|at| json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": xyz(*at)}))
+        .collect();
+    let operation = hole(bore(4.0), |hole| {
+        hole["positions"] = json!({"kind": "placed", "value": points});
+        hole["start"] = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+            {"target": {"kind": "datum", "value": {"feature": feature_id(2)}}}]}});
+        hole["extent"] = end;
+    });
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            datum(2, "Start", "plane", start),
+            feature(3, "Hole", operation),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut report = Report::default();
+    super::super::project(&ir, &mut report);
+    let wire = crate::ir_wire::to_value(&ir).unwrap();
+    let rows = wire["model"]["features"].as_array().unwrap();
+    let row = rows.iter().find(|row| row["id"] == feature_id(3)).unwrap();
+    (row["definition"]["value"].clone(), report)
+}
+
+#[test]
+fn a_hole_from_a_datum_to_a_plane_measures_its_depth_from_the_datum() {
+    // Above the datum, on it, and below it: the bore runs from z = 10 to z = 4.
+    for z in [12.0, 10.0, 7.0] {
+        for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+            let (row, report) = from_datum_to_plane(&[[5.0, 5.0, z]], normal);
+            assert_eq!(row["kind"], "hole", "{report:?}");
+            assert_eq!(row["value"]["face"]["kind"], "datum");
+            assert_eq!(
+                row["value"]["extent"],
+                json!({"kind": "blind", "length": 6.0})
+            );
+        }
+    }
+    // A slanted datum starts the two positions at different heights.
+    let (row, report) = from_datum_to_plane(&[[2.0, 5.0, 12.0], [6.0, 5.0, 12.0]], [0.6, 0.0, 0.8]);
+    assert_eq!(row["kind"], "native");
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("start at different distances")),
+        "{report:?}"
+    );
 }
 
 /// Two sides through everything are two holes, also when the positions are placed.
