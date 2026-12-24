@@ -12,7 +12,9 @@ import json
 import re
 import sys
 
-NOTE = re.compile(r"^joint \d+: ")
+# A joint goes by its name, by its number when it has none, and by both when others share its name:
+# `joint "Hinge": `, `joint 3: `, `joint "Hinge" (joint 3): `. A name can hold any character.
+NOTE = re.compile(r'^joint (?:\d+|".+?"(?: \(joint \d+\))?): ', re.DOTALL)
 # These joints are written: the note says how.
 KEPT = ("it is kept suppressed", "it is written, but ")
 

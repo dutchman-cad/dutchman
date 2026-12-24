@@ -260,10 +260,10 @@ When no placement survives, the error includes counts for the leading lookup, re
 transform reasons. Supply the project folder with `--search DIR` and check these reasons.
 
 Decoded CADIR joint drives are reported individually as not supported yet, by joint
-name (or number, when it has none), drive position, and drive name or id when supplied. Static joints still convert where
-their connectors resolve. A retained revolute or slider joint does not preserve a
-motion law; set its positions in SolidCraft. Drives the codec does not expose cannot
-yet be named in this report.
+name (or number, when it has none), drive position, and drive name or id when supplied.
+Static joints still convert where their connectors resolve. A retained revolute or slider
+joint does not preserve a motion law; set its positions in SolidCraft. Drives the codec does
+not expose cannot yet be named in this report.
 
 When no placement survives, the error includes counts for the leading lookup, read, or
 transform reasons. Supply the project folder with `--search DIR` and check these reasons.

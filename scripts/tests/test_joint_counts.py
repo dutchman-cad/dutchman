@@ -18,7 +18,7 @@ class JointCounts(unittest.TestCase):
         {"subject": "joints", "message": "joint 6: cylindrical joints are not converted yet"},
         {"subject": "joints", "message": "joint 2: its parts are placed by other joints; it is kept suppressed, so they stay"},
         {"subject": "joints", "message": "joint 3: it is written, but its limits are not carried over, so it can move further than in the original"},
-        {"subject": "joints", "message": "joint 4: it is written, but which way its parts face couldn't be read (\"Hinge\"), so they are put face to face; check that neither is the wrong way round"},
+        {"subject": "joints", "message": "joint 4: it is written, but which way its parts face couldn't be read, so they are put face to face; check that neither is the wrong way round"},
         {"subject": "joints", "message": "joint 1: it is written, but it holds the whole component around its part, because the part isn't written"},
         {"subject": "joints", "message": "a joint is mentioned here"},
     ]}
@@ -33,6 +33,18 @@ class JointCounts(unittest.TestCase):
 
     def test_counts_written_joints_and_the_ones_the_report_names(self):
         self.assertEqual(joint_counts.counts(self.REPORT), (4, 2))
+
+    def test_counts_joints_named_as_the_original_program_does(self):
+        def left_out(message):
+            return joint_counts.counts({"losses": [{"subject": "joints", "message": message}]})[1]
+
+        for name in ('joint "Assemble1"', 'joint "Assemble1" (joint 3)', 'joint "Pin: 3" long"',
+                     'joint "Two\nlines"', "joint 3"):
+            self.assertEqual(left_out(name + ": ball joints are not converted yet"), 1, name)
+            self.assertEqual(left_out(name + ": it is written, but its limits are not carried over"), 0, name)
+        for other in ("a joint is mentioned here", 'the fixed side of joint "Assemble1": it holds them',
+                      "2 joints written as built"):
+            self.assertEqual(left_out(other), 0, other)
 
     def test_passes_only_when_every_joint_is_accounted_for(self):
         self.assertEqual(self.run_check(4, 6), 0)
