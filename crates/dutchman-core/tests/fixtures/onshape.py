@@ -214,7 +214,9 @@ def grooves(cli):
                                        query("axis", btType="BTMIndividualQuery-138", queryString=axis), enum("revolveType", "FULL")])
     up = [0, 1, 0]
     commands = [command("solid.cylinder", radius=30, height=20, base=[0, 0, 0], axis=up, body_name="Disk")]
-    commands += [command("solid.torus", center=[0, at, 0], axis=up, major=30, minor=1, operation="cut", targets=["Disk"]) for at in (4, 16)]
+    for at in (4, 16):
+        commands += [command("sketch.create", plane="XY", name=f"Round {at}"), command("sketch.circle.center", center=[30, at], radius=1),
+                     command("sketch.finish"), command("solid.revolve", axis="Y", angle="360 deg", operation="cut", name=f"Groove {at}")]
     for at in (8, 12):
         commands += [command("sketch.create", plane="XY", name=f"Vee {at}"),
                      command("sketch.line", points=[[30, at-1], [29, at], [30, at+1], [31, at+1], [31, at-1]], closed=True),
