@@ -7718,7 +7718,12 @@ fn inspecting_an_assembly_maps_each_parts_history() {
 }
 /// The cube history followed by a pattern of its extrude, laid out by `layout`.
 fn patterned(layout: Value) -> Model {
-    let mut model = cube_with_history(10.0, first_profile(), None);
+    patterned_block(10.0, layout)
+}
+
+/// [`patterned`], with an extrude of `length`.
+fn patterned_block(length: f64, layout: Value) -> Model {
+    let mut model = cube_with_history(length, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"]
         .as_array_mut()
@@ -9220,6 +9225,67 @@ fn solidcraft_mirrors_the_features_across_the_plane() {
                 .any(|(min, max)| near(*min, copy_min) && near(*max, copy_max)),
             "{normal:?}: {boxes:?}"
         );
+    }
+}
+
+/// Two parts whose steps share every name, each repeating its own "Block" by `layout`. The block
+/// of the first is 10 mm high and that of the second 5 mm.
+fn parts_that_repeat_a_block(layout: &Value) -> Model {
+    let mut model = assembly_of_histories();
+    let parts = &mut model.assembly.as_mut().unwrap().parts;
+    for (part, length) in parts.iter_mut().zip([10.0, 5.0]) {
+        part.ir = patterned_block(length, layout.clone()).ir;
+    }
+    model
+}
+
+/// A mirror and a pattern that each make one copy.
+fn one_copy_layouts() -> [Value; 2] {
+    [
+        json!({"kind": "mirror", "plane_origin": {"x": 20.0, "y": 0.0, "z": 0.0},
+            "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}),
+        json!({"kind": "linear", "direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 20.0,
+            "count": 2, "omitted_instances": [], "symmetric": false}),
+    ]
+}
+
+#[test]
+fn a_mirror_or_pattern_in_an_assembly_names_the_step_of_its_own_part() {
+    for layout in one_copy_layouts() {
+        let (document, report) = convert(
+            &parts_that_repeat_a_block(&layout),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let features = document["features"].as_array().unwrap();
+        let repeats: Vec<_> = features
+            .iter()
+            .filter(|f| f["type"] == "mirror" || f["type"] == "pattern")
+            .collect();
+        assert_eq!(repeats.len(), 2, "{report:?}");
+        assert_eq!(repeats[0]["features"], json!(["Block"]));
+        assert_eq!(repeats[1]["features"], json!(["Block (2)"]));
+        for repeat in repeats {
+            let named: Vec<_> = features
+                .iter()
+                .filter(|f| f["name"] == repeat["features"][0])
+                .collect();
+            assert_eq!(named.len(), 1, "{layout}: only one step has the name");
+            assert_eq!(named[0]["component"], repeat["component"]);
+        }
+    }
+}
+
+#[test]
+fn solidcraft_repeats_the_block_of_each_parts_own_history() {
+    let Some(cli) = solidcraft() else { return };
+    for layout in one_copy_layouts() {
+        let volumes = volumes(&cli, &written(&parts_that_repeat_a_block(&layout)).0);
+        let of = |size: f64| volumes.iter().filter(|v| (**v - size).abs() < 1e-6).count();
+        // The first part is placed once, so two of its blocks are there, and no other body is
+        // as large.
+        assert_eq!(of(1000.0), 2, "{layout}: {volumes:?}");
+        assert!(of(500.0) >= 2, "{layout}: {volumes:?}");
+        assert_eq!(of(1000.0) + of(500.0), volumes.len(), "{volumes:?}");
     }
 }
 

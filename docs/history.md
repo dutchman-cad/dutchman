@@ -533,6 +533,10 @@ stop editable body-building history with a specific reason. This CADIR version h
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.
 
+In an assembly, a step that a pattern or mirror repeats gets a number after its name, such as
+`Cutout 1 (2)`, where a step of another part has the same name. SolidCraft looks the name up in the
+whole design, so each pattern or mirror then repeats the step of its own part.
+
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
 polynomial control splines. Uniform periodic (closed) B-splines keep their exact shape

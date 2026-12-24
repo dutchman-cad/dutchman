@@ -41,6 +41,7 @@ mod sheet;
 mod shell;
 mod sketch;
 mod spatial;
+pub(crate) mod step_names;
 mod sweep;
 mod thin;
 mod thread;
