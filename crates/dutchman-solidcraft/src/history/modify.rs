@@ -3403,3 +3403,64 @@ mod kept_split_tests {
         assert!(why.contains("needs SolidCraft 0.69 or newer"), "{why}");
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod captured_tests {
+    use dutchman_core::Model;
+    use serde_json::json;
+
+    use super::super::Context;
+    use super::{body_by_id, captured_names, held_bodies_by_id};
+
+    #[test]
+    fn a_captured_result_that_can_mean_either_of_two_bodies_picks_neither() {
+        let cube = crate::testing::cube();
+        let mut wire = dutchman_core::ir_wire::to_value(&cube.ir).unwrap();
+        let body = wire["geometry"]["bodies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        wire["model"]["feature_result_topologies"] = json!([{
+            "id": "synthetic:history-result:state#0", "output_of": "f3d:model:feature#3",
+            "members": [{"kind": "body", "id": body}]}]);
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_str(&wire.to_string())
+                .unwrap()
+                .into(),
+            ..cube
+        };
+        let bindings = json!([{"id": body, "name": "Block"}]).to_string();
+        let rows = json!({"features": [{"id": "f3d:model:feature#3", "ordinal": 3,
+            "source_properties": {"historical_bodies": bindings}}]});
+        let mut ctx = Context::testing(&rows);
+        ctx.source = Some(&model);
+        ctx.feature_names
+            .insert("f3d:model:feature#3".to_owned(), "Edit".to_owned());
+        ctx.named_bodies.push((body.clone(), "Block".to_owned()));
+        let selection = json!({"kind": "generated", "value": {"bodies": [
+            {"feature": "f3d:model:feature#3", "local_id": body}]}});
+        assert!(captured_names(&selection, &ctx).is_ok());
+        ctx.shared_ids.push((body.clone(), 2));
+        assert!(captured_names(&selection, &ctx).is_err());
+    }
+
+    #[test]
+    fn a_state_pick_by_a_generated_name_asks_about_the_first_body() {
+        let rows = json!({"features": [], "feature_input_topologies": [
+            {"id": "state", "input_of": "step", "bodies": ["x", "y"]}]});
+        let mut ctx = Context::testing(&rows);
+        ctx.named_bodies.push(("y".to_owned(), "Other".to_owned()));
+        ctx.generated_bodies
+            .push((("b".to_owned(), "x".to_owned()), "Main (2)".to_owned()));
+        let step = json!({"id": "step", "ordinal": 4});
+        let pick = json!({"kind": "historical", "value": {"state": "state", "bodies": ["x"]}});
+        let held = [json!("x")];
+        assert!(held_bodies_by_id(&step, &held, &ctx).is_some());
+        assert_eq!(body_by_id(&step, &pick, &ctx), Some("Main (2)".to_owned()));
+        // The first of the two bodies with this identity has no name of its own.
+        ctx.shared_ids.push(("x".to_owned(), 2));
+        assert_eq!(held_bodies_by_id(&step, &held, &ctx), None);
+        assert_eq!(body_by_id(&step, &pick, &ctx), None);
+    }
+}

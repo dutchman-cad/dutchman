@@ -50053,3 +50053,51 @@ fn solidcraft_finds_no_change_of_place_beside_a_partial_history_and_its_rest() {
         report.losses()
     );
 }
+
+#[test]
+fn a_face_split_beside_a_second_body_of_one_identity_is_refused() {
+    let _integration_test = crate::parallel_test();
+    let model = datum_split_face();
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let at = features
+        .iter()
+        .position(|f| f["definition"]["value"]["kind"] == "extrude")
+        .unwrap();
+    features[at]["outputs"] = json!([body]);
+    // The same extrude again: a second body the source gives the first one's identity.
+    let mut second = features[at].clone();
+    second["id"] = json!("f3d:model:feature#98");
+    second["name"] = json!("Second body");
+    second["ordinal"] = json!(2);
+    for feature in features.iter_mut() {
+        if feature["id"] == "f3d:model:feature#99" {
+            feature["ordinal"] = json!(3);
+        } else if feature["definition"]["value"]["kind"] == "split_face" {
+            feature["ordinal"] = json!(4);
+        }
+    }
+    features.insert(at + 1, second);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..model
+    };
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0));
+    let (document, report) = convert(&model, &writer);
+    let features = document["features"].as_array().unwrap();
+    assert_eq!(
+        features.iter().filter(|f| f["type"] == "extrude").count(),
+        2,
+        "{}",
+        history_line(&report)
+    );
+    assert!(features.iter().all(|f| f["type"] != "split_face"));
+    assert!(
+        history_line(&report).contains("not on a unique earlier named body"),
+        "{}",
+        history_line(&report)
+    );
+}
