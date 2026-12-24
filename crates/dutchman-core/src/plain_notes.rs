@@ -250,6 +250,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "sketchup/faces-opposed",
+        "Some neighboring faces have their front sides facing opposite ways, so inside and outside aren't clear there; if that matters, use Orient Faces in SketchUp and convert again.",
+        Shown::Yes,
+    ),
+    coded(
         "sketchup/faces-unread",
         "Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.",
         Shown::Yes,
