@@ -383,11 +383,17 @@ pub(super) fn project(
                 }
                 _ => return Err("its move or copy mode is not resolved".into()),
             };
-            let (translation, rotation) = motion(
-                value
-                    .get("transformation")
-                    .ok_or("its body transform is absent")?,
-            )?;
+            let transformation = value
+                .get("transformation")
+                .ok_or("its body transform is absent")?;
+            // A motion between two points of which one is not stated is left out of the row,
+            // with the result the source states for it, if any. The mapper reads the motion
+            // from the bodies stored around the step.
+            let stated = if copies == 0.0 && unstated_points(transformation) {
+                None
+            } else {
+                Some(motion(transformation)?)
+            };
             let mut selection = json!({"kind":"bodies","value":bodies});
             // A sole captured input, or a body proven in the input state, can carry a local
             // identity distinct from its producer's result. Keep that state binding for the
@@ -408,10 +414,24 @@ pub(super) fn project(
                 selection =
                     json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
             }
-            let mut row =
-                json!({"bodies":selection,"copies":copies as u64,"translation":xyz(translation)});
-            if let (Some(rotation), Some(fields)) = (rotation, row.as_object_mut()) {
-                fields.insert("rotation".into(), rotation);
+            let mut row = json!({"bodies":selection,"copies":copies as u64});
+            if let Some(fields) = row.as_object_mut() {
+                match stated {
+                    Some((translation, rotation)) => {
+                        fields.insert("translation".into(), xyz(translation));
+                        if let Some(rotation) = rotation {
+                            fields.insert("rotation".into(), rotation);
+                        }
+                    }
+                    None => {
+                        if let Some(result) = transformation
+                            .get("resolved")
+                            .filter(|result| !result.is_null())
+                        {
+                            fields.insert("stated_result".into(), json!(placement(result)?));
+                        }
+                    }
+                }
             }
             json!({"kind":"move_body","value":row})
         }
@@ -2545,6 +2565,25 @@ fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
         }
     }
     Ok((translation, rotation))
+}
+
+/// Whether a step from one point to another does not state where one of them is. A point that
+/// depends on a configuration is stated, only not for this one.
+fn unstated_points(transformation: &Value) -> bool {
+    let steps = transformation.get("steps").and_then(Value::as_array);
+    steps.into_iter().flatten().any(|step| {
+        let ends = payload(step);
+        kind(step) == Some("point_to_point")
+            && ["from", "to"].iter().any(|end| {
+                ends.get(*end).is_none_or(|at| {
+                    at.get("resolved").is_none_or(Value::is_null)
+                        && at
+                            .get("resolved_in")
+                            .and_then(Value::as_object)
+                            .is_none_or(|held| held.is_empty())
+                })
+            })
+    })
 }
 
 /// The motion the steps state, one after another.

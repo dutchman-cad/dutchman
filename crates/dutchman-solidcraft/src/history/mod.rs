@@ -7151,7 +7151,9 @@ fn map_feature(
             blend::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("move_face") => move_face::map(feature, definition, ctx).map(Mapped::Feature),
-        Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
+        Some("move_body") => {
+            move_body::map(feature, definition, ctx, preceding, report).map(Mapped::Feature)
+        }
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("hole") if definition.get("both_sides").is_some() => {
             hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)

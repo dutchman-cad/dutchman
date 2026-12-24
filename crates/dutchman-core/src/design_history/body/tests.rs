@@ -2438,3 +2438,45 @@ fn another_programs_projected_split_line_is_not_read_as_a_split_face() {
         }
     }
 }
+
+#[test]
+fn a_move_whose_point_is_not_stated_keeps_its_place_for_the_stored_states() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"move","bodies":["test:model:body#1"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let operation = |from: Value, mode: Value, result: Value| {
+        json!({"kind":"transform_bodies","value":{
+            "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},
+                "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+            "mode":mode,"transformation":{"resolved":result,"steps":[
+                {"kind":"point_to_point","value":{"from":from,
+                    "to":{"resolved":{"x":3.0,"y":0.0,"z":0.0}}}}]}}})
+    };
+    let row = |operation: &Value| {
+        super::super::ops::project(operation, "move", &plan, &sketches, &binder)
+            .map(|(row, _)| row["value"].clone())
+    };
+    let shift = json!([[1.0, 0.0, 0.0, 2.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+    let moves = json!({"kind":"move"});
+    // Two stated points give the translation.
+    let stated = json!({"resolved":{"x":1.0,"y":0.0,"z":0.0}});
+    let known = row(&operation(stated, moves.clone(), Value::Null)).unwrap();
+    assert_eq!(known["translation"], json!({"x":2.0,"y":0.0,"z":0.0}));
+    // One that is not stated leaves the motion open, with the result the source states.
+    let open = row(&operation(json!({}), moves.clone(), Value::Null)).unwrap();
+    assert!(open.get("translation").is_none() && open.get("stated_result").is_none());
+    let open = row(&operation(json!({}), moves.clone(), shift.clone())).unwrap();
+    assert!(open.get("translation").is_none());
+    assert_eq!(open["stated_result"], shift);
+    // A point of another configuration, and the motion of a copy, stay refused.
+    let configured = json!({"resolved_in":{"other":{"x":1.0,"y":0.0,"z":0.0}}});
+    assert!(row(&operation(configured, moves, Value::Null)).is_err());
+    let copy = json!({"kind":"copy","count":{"kind":"literal","value":1},
+        "divisions":{"kind":"literal","value":1}});
+    assert!(row(&operation(json!({}), copy, Value::Null)).is_err());
+}

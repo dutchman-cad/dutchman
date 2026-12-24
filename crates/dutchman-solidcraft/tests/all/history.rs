@@ -35896,16 +35896,167 @@ fn body_moves_rebuild_from_a_captured_base_with_two_identity_aliases() {
     }
 }
 
+/// `model` with the records its source stores right after each of these features, in place of
+/// whatever states it had.
+fn with_records_after(model: &Model, states: &[(&str, Value)]) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let rows: Vec<Value> = states
+        .iter()
+        .enumerate()
+        .map(|(index, (feature, records))| {
+            let mut delta =
+                serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default())
+                    .unwrap();
+            for body in records["bodies"].as_array().unwrap() {
+                delta["owners"][body["id"].as_str().unwrap()] = scope.clone();
+            }
+            delta["records"] = records.clone();
+            json!({"id": format!("test:design:evaluation#stored-{index}"), "scope": scope,
+                "of": {"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": feature}}},
+                "status": "current",
+                "content": {"base": {"kind": "empty"}, "delta": delta}})
+        })
+        .collect();
+    wire["design"]["evaluations"] = json!(rows);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model.clone()
+    }
+}
+
+/// The cube of `records` moved by `x`, under identities of its own.
+fn cube_copy(records: &Value, x: f64, prefix: &str) -> Value {
+    let mut copy = records.clone();
+    for arena in ["points", "curves", "surfaces"] {
+        shift_positions(&mut copy[arena], x);
+    }
+    serde_json::from_str(&copy.to_string().replace("synthetic:cube:", prefix)).unwrap()
+}
+
+/// The rows of both.
+fn both_records(first: &Value, second: &Value) -> Value {
+    let mut both = first.clone();
+    for (arena, rows) in second.as_object().unwrap() {
+        if let (Some(both), Some(rows)) = (both[arena].as_array_mut(), rows.as_array()) {
+            both.extend(rows.iter().cloned());
+        }
+    }
+    both
+}
+
+#[test]
+fn each_of_several_copies_is_a_move_of_its_own() {
+    let _integration_test = crate::parallel_test();
+    let mut definition = body_move([20.0, 0.0, 0.0], None);
+    definition["value"]["copies"] = json!(2);
+    let model = modifying(definition);
+    let cube = serde_json::to_value(&model.ir).unwrap()["geometry"].clone();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0));
+    // The state lists the second copy before the first.
+    let copies = |second: f64| {
+        both_records(
+            &cube_copy(&cube, second, "synthetic:copy-b:"),
+            &cube_copy(&cube, 20.0, "synthetic:copy-a:"),
+        )
+    };
+    let states = |second: f64| {
+        [
+            ("f3d:model:feature#2", cube.clone()),
+            ("f3d:model:feature#3", both_records(&cube, &copies(second))),
+        ]
+    };
+    let (document, report) = convert(&with_records_after(&model, &states(40.0)), &writer);
+    let moves: Vec<&Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "move")
+        .collect();
+    assert_eq!(moves.len(), 2, "{}", history_line(&report));
+    let mut names = BTreeSet::new();
+    for (step, x) in moves.iter().zip(["20 mm", "40 mm"]) {
+        assert_eq!(step["copy"], true);
+        assert_eq!(step["bodies"], json!(["unit cube"]));
+        assert_eq!(step["translate"][0], x);
+        assert_eq!(step["body_names"].as_array().unwrap().len(), 1);
+        names.insert(step["body_names"][0].as_str().unwrap());
+    }
+    assert_eq!(names.len(), 2);
+    // Two equal copies in one place, and a copy the motion does not reach, stay refused.
+    for second in [20.0, 41.0] {
+        let (_, report) = convert(&with_records_after(&model, &states(second)), &writer);
+        assert!(
+            history_line(&report).contains("needs stored bodies"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn a_move_between_points_that_are_not_stated_is_read_from_the_stored_states() {
+    let _integration_test = crate::parallel_test();
+    let model = modifying(body_move([5.0, 0.0, 0.0], None));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let step = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:feature#3")
+        .unwrap();
+    step["definition"]["operation"]["value"]["transformation"]["steps"][0]["value"]["from"]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    let cube = wire["geometry"].clone();
+    let open = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model.clone()
+    };
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0));
+    let states = |after: Value| {
+        [
+            ("f3d:model:feature#2", cube.clone()),
+            ("f3d:model:feature#3", after),
+        ]
+    };
+    let moved = cube_copy(&cube, 7.0, "synthetic:cube:");
+    let (document, report) = convert(&with_records_after(&open, &states(moved.clone())), &writer);
+    let step = &document["features"][2];
+    assert_eq!(step["type"], "move", "{}", history_line(&report));
+    assert_eq!(step["translate"], json!(["7 mm", "0 mm", "0 mm"]));
+    let read = |report: &Report| {
+        report
+            .losses
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("history/move-read-from-states"))
+    };
+    assert!(read(&report));
+    // One vertex that moved another way leaves no motion to take.
+    let mut bent = moved;
+    shift_positions(&mut bent["points"][0], 1.0);
+    let (_, report) = convert(&with_records_after(&open, &states(bent)), &writer);
+    assert!(
+        history_line(&report).contains("unresolved point-to-point motion"),
+        "{}",
+        history_line(&report)
+    );
+    assert!(!read(&report));
+}
+
 #[test]
 fn body_moves_refuse_copies_unresolved_bodies_and_older_targets() {
     let _integration_test = crate::parallel_test();
     for (change, reason) in [
-        // The fixture's move has no outputs, so nothing names its copy.
-        (
-            json!({"copies": 1}),
-            "its copied body is not its one output",
-        ),
-        (json!({"copies": 2}), "several copies of a body"),
+        // The fixture's move has no outputs and no stored state, so nothing shows its copies.
+        (json!({"copies": 1}), "needs stored bodies"),
+        (json!({"copies": 2}), "needs stored bodies"),
         (
             json!({"bodies": {"kind": "native", "value": "synthetic unresolved selection"}}),
             "native body reference",
