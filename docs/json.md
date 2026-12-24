@@ -3587,8 +3587,9 @@ complete.
 SolidCraft measures how far a body's edges lie from its faces' surfaces when it reads imported
 geometry. The surfaces may be slightly wrong where they do, although every face is there.
 `edge_gaps` states the measured distance; the tolerance the source file states plays no part.
-SolidCraft up to 0.70 states the tolerance it gave such an edge, which is three times the
-distance; `edge_gaps` has the distance.
+SolidCraft up to 0.70 states the tolerance it gave such an edge instead. Below 0.5 mm that is three
+times the distance. From 0.5 mm it can be as little as 1.5 times the distance, so `edge_gaps` then
+has the largest distance the tolerance allows.
 
 | Largest distance | Result |
 | --- | --- |
