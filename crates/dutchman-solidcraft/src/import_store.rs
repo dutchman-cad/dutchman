@@ -38,9 +38,16 @@ pub(crate) fn own(cli: &Path) -> Option<PathBuf> {
         .then_some(store)
 }
 
-/// The files of bodies that SolidCraft took without an error when it first saw them, for each
-/// conversion's own store.
-static TAKEN: Mutex<BTreeMap<PathBuf, BTreeSet<OsString>>> = Mutex::new(BTreeMap::new());
+/// What SolidCraft said of the stored bodies when it first saw them, by their files.
+#[derive(Debug, Default)]
+struct Verdicts {
+    taken: BTreeSet<OsString>,
+    /// Two runs beside each other can both be the first to see a body.
+    refused: BTreeSet<OsString>,
+}
+
+/// The verdicts on the bodies in each conversion's own store.
+static VERDICTS: Mutex<BTreeMap<PathBuf, Verdicts>> = Mutex::new(BTreeMap::new());
 
 /// The folder in a conversion's own store that holds the views of its runs, so that they go
 /// with it when the conversion is stopped.
@@ -77,9 +84,11 @@ pub(crate) fn all_taken(store: &Path, design: &[u8]) -> bool {
     // An empty store says that nothing was imported yet, or that this SolidCraft keeps its
     // bodies elsewhere, as an old version does.
     !files.is_empty()
-        && TAKEN
-            .lock()
-            .is_ok_and(|taken| taken.get(store).is_some_and(|taken| files.is_subset(taken)))
+        && VERDICTS.lock().is_ok_and(|verdicts| {
+            verdicts.get(store).is_some_and(|verdicts| {
+                files.is_subset(&verdicts.taken) && files.is_disjoint(&verdicts.refused)
+            })
+        })
 }
 
 /// One run's view of a conversion's own store. What the run adds to it is its own first look at
@@ -99,7 +108,7 @@ impl Shelf {
         let view = tempfile::tempdir_in(runs)?;
         // A body that can't be shown is only computed once more.
         for name in files(&store).unwrap_or_default() {
-            let _ = share(&store.join(&name), &view.path().join(&name));
+            let _ = share(&store.join(&name), &view.path().join(&name), view.path());
         }
         let before = files(view.path()).unwrap_or_default();
         Ok(Self {
@@ -121,74 +130,82 @@ impl Shelf {
             return;
         };
         let new: BTreeSet<OsString> = after.difference(&self.before).cloned().collect();
-        if new.is_empty() {
+        let ended = !answers
+            .iter()
+            .any(|answer| set(answer, "evaluation_failed"));
+        if new.is_empty() || !ended {
             return;
         }
-        if imports_taken(answers).is_some_and(|imports| new.len() <= imports) {
-            if let Ok(mut taken) = TAKEN.lock() {
-                taken
-                    .entry(self.store.clone())
-                    .or_default()
-                    .extend(new.iter().cloned());
+        let failed = answers.iter().any(shows_failure);
+        if failed || imports_shown(answers).is_some_and(|imports| new.len() <= imports) {
+            if let Ok(mut verdicts) = VERDICTS.lock() {
+                let verdicts = verdicts.entry(self.store.clone()).or_default();
+                if failed {
+                    verdicts.refused.extend(new.iter().cloned());
+                } else {
+                    verdicts.taken.extend(new.iter().cloned());
+                }
             }
         }
         for name in &new {
-            let _ = share(&self.view.path().join(name), &self.store.join(name));
+            let (from, to) = (self.view.path().join(name), self.store.join(name));
+            let _ = share(&from, &to, self.view.path());
         }
     }
 }
 
 /// Gives the finished file `from` the second name `to`, or copies it where the file system has no
 /// second names. A file of that name stays. SolidCraft writes a stored body only once.
-fn share(from: &Path, to: &Path) -> std::io::Result<()> {
+/// `view` is the folder that no other run looks into.
+fn share(from: &Path, to: &Path, view: &Path) -> std::io::Result<()> {
     if to.exists() || std::fs::hard_link(from, to).is_ok() || to.exists() {
         return Ok(());
     }
-    let mut copy = tempfile::NamedTempFile::new_in(from.parent().unwrap_or(from))?;
+    let mut copy = tempfile::NamedTempFile::new_in(view)?;
     std::io::copy(&mut std::fs::File::open(from)?, &mut copy)?;
     copy.persist_noclobber(to)
         .map(drop)
         .map_err(|err| err.error)
 }
 
-/// How many imports `answers` show as rebuilt, when no step failed and one answer shows the
-/// design to its end with a body. `None` otherwise, and when an import is suppressed, since that
-/// hides its error. Other steps may be suppressed: they import nothing.
-fn imports_taken(answers: &[Value]) -> Option<usize> {
-    let set = |value: &Value, key: &str| {
-        value
-            .get(key)
-            .is_some_and(|value| !value.is_null() && *value != Value::Bool(false))
-    };
-    let refused = |value: &Value| {
-        set(value, "error")
-            || set(value, "evaluation_failed")
-            || value.get("ok") == Some(&Value::Bool(false))
-    };
-    let list = |answer: &Value, key: &str| -> Vec<Value> {
-        answer
-            .get(key)
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
-    if answers.iter().any(|answer| {
-        refused(answer)
-            || list(answer, "timeline").iter().any(refused)
-            || list(answer, "bodies").iter().any(refused)
-    }) {
-        return None;
-    }
+/// Whether `value` holds more than nothing under `key`.
+fn set(value: &Value, key: &str) -> bool {
+    value
+        .get(key)
+        .is_some_and(|value| !value.is_null() && *value != Value::Bool(false))
+}
+
+fn list<'a>(answer: &'a Value, key: &str) -> &'a [Value] {
+    answer
+        .get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Whether `answer` names an error, its own or one of a step or a body.
+fn shows_failure(answer: &Value) -> bool {
+    let failed =
+        |value: &Value| set(value, "error") || value.get("ok") == Some(&Value::Bool(false));
+    failed(answer)
+        || list(answer, "timeline").iter().any(failed)
+        || list(answer, "bodies").iter().any(failed)
+}
+
+/// How many imports the answer to a whole design with a body shows. A suppressed one isn't
+/// computed, and one behind the timeline's marker would not show its error.
+fn imports_shown(answers: &[Value]) -> Option<usize> {
     answers.iter().find_map(|answer| {
         let rows = list(answer, "timeline");
-        let imports: Vec<&Value> = rows
-            .iter()
-            .filter(|row| row.get("type").and_then(Value::as_str) == Some("BaseFeature"))
-            .collect();
-        let shown = !list(answer, "bodies").is_empty()
-            && !rows.iter().any(|row| set(row, "rolled_back"))
-            && !imports.iter().any(|row| set(row, "suppressed"));
-        shown.then_some(imports.len())
+        let whole =
+            !list(answer, "bodies").is_empty() && !rows.iter().any(|row| set(row, "rolled_back"));
+        whole.then(|| {
+            rows.iter()
+                .filter(|row| {
+                    row.get("type").and_then(Value::as_str) == Some("BaseFeature")
+                        && !set(row, "suppressed")
+                })
+                .count()
+        })
     })
 }
 
@@ -342,11 +359,32 @@ mod tests {
     }
 
     #[test]
+    fn a_body_that_one_of_two_first_looks_refused_is_not_taken() {
+        for refused_first in [false, true] {
+            let conversion = Conversion::new();
+            let (one, other) = (conversion.run(), conversion.run());
+            import(&one, "a");
+            import(&other, "a");
+            let mut answers = [answer(Value::Null), answer(json!("refused"))];
+            if refused_first {
+                answers.reverse();
+            }
+            let [first, second] = answers;
+            one.answered(&[first]);
+            other.answered(&[second]);
+            assert!(!conversion.all_taken(), "{refused_first}");
+        }
+    }
+
+    #[test]
     fn a_run_without_an_answer_leaves_nothing_in_the_store() {
         let conversion = Conversion::new();
         let run = conversion.run();
         import(&run, "a");
         drop(run);
+        let run = conversion.run();
+        import(&run, "a");
+        run.answered(&[json!({"evaluation_failed": "exited with 1"})]);
         assert!(!conversion.run().folder().join("a.step-import").exists());
     }
 
@@ -369,47 +407,36 @@ mod tests {
     }
 
     #[test]
-    fn an_import_counts_only_where_every_error_would_show() {
-        let row = |kind: &str, key: &str| json!({"name": "Step", "type": kind, key: true});
-        let with = |row: Value| {
+    fn an_import_counts_only_where_its_error_would_show() {
+        let with = |kind: &str, key: &str| {
             let mut answer = answer(Value::Null);
+            let row = json!({"name": "Step", "type": kind, key: true});
             answer["timeline"].as_array_mut().unwrap().push(row);
             answer
         };
-        assert_eq!(imports_taken(&[answer(Value::Null)]), Some(1));
-        // The original beside its suppressed history steps.
-        let original = with(row("Extrude", "suppressed"));
-        assert_eq!(imports_taken(&[original]), Some(1));
+        assert_eq!(imports_shown(&[answer(Value::Null)]), Some(1));
+        // The original beside its suppressed history, and a history beside its suppressed original.
+        assert_eq!(imports_shown(&[with("Extrude", "suppressed")]), Some(1));
+        assert_eq!(imports_shown(&[with("BaseFeature", "suppressed")]), Some(1));
         // One result of a script shows the whole design, another one a part of it.
-        let rolled = with(row("Extrude", "rolled_back"));
+        let rolled = with("Extrude", "rolled_back");
         assert_eq!(
-            imports_taken(&[answer(Value::Null), rolled.clone()]),
+            imports_shown(&[rolled.clone(), answer(Value::Null)]),
             Some(1)
         );
         let mut empty = answer(Value::Null);
         empty["bodies"] = json!([]);
+        for part in [rolled, empty, json!({"edges": []})] {
+            assert_eq!(imports_shown(&[part]), None);
+        }
+        assert_eq!(imports_shown(&[]), None);
+
         let mut unmeasured = answer(Value::Null);
         unmeasured["bodies"][0]["error"] = json!("no volume");
-        for hidden in [
-            rolled,
-            with(row("BaseFeature", "suppressed")),
-            empty,
-            unmeasured,
-            answer(json!("refused")),
-            json!({"evaluation_failed": "exited with 1"}),
-            json!({"edges": []}),
-        ] {
-            assert_eq!(
-                imports_taken(std::slice::from_ref(&hidden)),
-                None,
-                "{hidden}"
-            );
+        for failure in [unmeasured, answer(json!("refused")), json!({"ok": false})] {
+            assert!(shows_failure(&failure), "{failure}");
         }
-        assert_eq!(
-            imports_taken(&[answer(Value::Null), json!({"ok": false})]),
-            None
-        );
-        assert_eq!(imports_taken(&[]), None);
+        assert!(!shows_failure(&answer(Value::Null)));
     }
 
     #[test]

@@ -47,13 +47,6 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
         self.measure(design, timeout, label)
     }
 
-    /// Whether [`measure`](Self::measure) already answers as
-    /// [`first_opening`](Self::first_opening) does, because this conversion saw the engine take
-    /// every body it has stored without an error. `false` only costs the extra opening.
-    fn knows_first_opening(&self, _design: &[u8]) -> bool {
-        false
-    }
-
     /// Open the archive and execute ordered engine commands, returning one raw result
     /// per command, including failures. The writer requests timeline.roll_to,
     /// document.inspect, model.edges and model.faces, plus inspect.measure for closed
@@ -145,6 +138,14 @@ impl CliEvaluator {
             .filter(crate::verify::measured_evaluation))
     }
 
+    /// Whether this conversion saw SolidCraft take every body it has stored without an error, so
+    /// that opening `design` with them says what a first opening would.
+    pub(crate) fn knows_first_opening(&self, design: &[u8]) -> bool {
+        self.own_store
+            .as_deref()
+            .is_some_and(|store| crate::import_store::all_taken(store, design))
+    }
+
     /// Whether this SolidCraft answers a measured inspection.
     fn inspects(&self) -> bool {
         self.cached_version()
@@ -229,12 +230,6 @@ impl SolidCraftEvaluator for CliEvaluator {
             inspection_limit: Duration::MAX,
         };
         fresh.measure(design, left, label)
-    }
-
-    fn knows_first_opening(&self, design: &[u8]) -> bool {
-        self.own_store
-            .as_deref()
-            .is_some_and(|store| crate::import_store::all_taken(store, design))
     }
 
     fn run(
@@ -486,10 +481,6 @@ impl SolidCraftEvaluator for Budgeted {
             .first_opening(design, self.remaining(timeout)?, label)
     }
 
-    fn knows_first_opening(&self, design: &[u8]) -> bool {
-        self.evaluator.knows_first_opening(design)
-    }
-
     fn run(
         &self,
         design: &[u8],
@@ -639,15 +630,8 @@ impl SolidCraftEvaluator for Reusing {
         timeout: Duration,
         label: &str,
     ) -> Result<Value, String> {
-        if self.evaluator.knows_first_opening(design) {
-            return self.measure(design, timeout, label);
-        }
         // An answer kept from an earlier opening is not one of a first opening.
         self.evaluator.first_opening(design, timeout, label)
-    }
-
-    fn knows_first_opening(&self, design: &[u8]) -> bool {
-        self.evaluator.knows_first_opening(design)
     }
 
     fn run(
@@ -825,10 +809,6 @@ impl SolidCraftEvaluator for Proof {
             self.evaluator.first_opening(design, Duration::MAX, label)
         })
     }
-    fn knows_first_opening(&self, design: &[u8]) -> bool {
-        self.evaluator.knows_first_opening(design)
-    }
-
     fn run(
         &self,
         design: &[u8],
@@ -870,10 +850,6 @@ impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
         self.work.charge()?;
         self.evaluator.first_opening(design, timeout, label)
     }
-    fn knows_first_opening(&self, design: &[u8]) -> bool {
-        self.evaluator.knows_first_opening(design)
-    }
-
     fn run(
         &self,
         design: &[u8],
