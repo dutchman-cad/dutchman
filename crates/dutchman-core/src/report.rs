@@ -310,6 +310,8 @@ pub struct Report {
     completeness: Option<Completeness>,
     /// Parts whose written geometry lacks something the source has, one entry per part.
     missing_geometry: Vec<MissingGeometry>,
+    /// Steps SolidCraft can't rebuild; see [`Report::record_failed_steps`].
+    pub(crate) failed_steps: Vec<crate::FailedStep>,
     /// The check the writer gave, before anything missing made it partial.
     written_check: Option<Check>,
     joints: std::collections::BTreeMap<String, u64>,
@@ -1215,6 +1217,7 @@ impl Report {
     pub fn append(&mut self, other: Report) {
         self.missing_geometry
             .extend(other.missing_geometry.iter().cloned());
+        self.failed_steps.extend(other.failed_steps.iter().cloned());
         self.refused_commands
             .extend(other.refused_commands.iter().cloned());
         if let Some(note) = &other.result_note {
@@ -1278,6 +1281,12 @@ impl Report {
             self.missing_geometry.push(MissingGeometry {
                 name,
                 ..missing.clone()
+            });
+        }
+        for step in &other.failed_steps {
+            self.failed_steps.push(crate::FailedStep {
+                name: format!("{prefix}: {}", step.name),
+                ..step.clone()
             });
         }
         self.refused_commands
@@ -1380,7 +1389,8 @@ impl Report {
         }
     }
 
-    /// Why the written design lacks parts or geometry of the source, when it does. The result
+    /// Why the written design lacks parts or geometry of the source, or holds a step that
+    /// doesn't rebuild, when it does. The result
     /// is then partial, whatever the history's check says.
     pub fn incomplete_message(&self) -> Option<String> {
         let unplaced = self
@@ -1388,12 +1398,16 @@ impl Report {
             .as_ref()
             .and_then(Completeness::unplaced_message);
         let geometry = self.missing_geometry_message();
-        if unplaced.is_none() && geometry.is_none() {
+        let steps = self.failed_step_message();
+        if unplaced.is_none() && geometry.is_none() && steps.is_none() {
             return None;
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, geometry].into_iter().flatten().collect();
+        let said: Vec<String> = [links, unplaced, geometry, steps]
+            .into_iter()
+            .flatten()
+            .collect();
         Some(said.join(" "))
     }
 

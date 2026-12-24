@@ -226,6 +226,82 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
     }
 }
 
+/// Opens every design whole, except the finished one, where one step fails. It never answers
+/// about single steps in time.
+#[derive(Debug)]
+struct FailsWhenSaved {
+    fails: bool,
+}
+impl SolidCraftEvaluator for FailsWhenSaved {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        let mut answer = historical_profiles::tests::Measurement {
+            tie: true,
+            unavailable: false,
+        }
+        .evaluate(design, timeout, label)?;
+        if self.fails && label == "saved design opening" {
+            answer["timeline"] = serde_json::json!([
+                {"name": "Step 1"},
+                {"name": "Step 2", "error": "no face there"},
+                {"name": "Step 3", "error": "no body there", "suppressed": true},
+            ]);
+        }
+        Ok(answer)
+    }
+    fn run(
+        &self,
+        _: &[u8],
+        _: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if label == "saved design checkpoints" {
+            std::thread::sleep(timeout + Duration::from_millis(1));
+        }
+        Err("SolidCraft timed out during a checkpoint".to_owned())
+    }
+}
+
+#[test]
+fn a_step_that_fails_in_the_finished_design_makes_the_result_partial() {
+    let model = historical_profiles::tests::model();
+    let mut written = Vec::new();
+    for fails in [false, true] {
+        let writer = SolidCraftWriter::new()
+            .evaluator(Arc::new(FailsWhenSaved { fails }))
+            .opening_timeout(Duration::from_millis(500));
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        written.push(bytes);
+        let found = report.failed_steps();
+        let losses = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some("verification/step-failed"))
+            .count();
+        if fails {
+            // The suppressed step doesn't count, and running out of time on the single steps
+            // can't hide the one that fails.
+            assert_eq!(found.len(), 1, "{found:?}");
+            assert_eq!(found[0].name, "Step 2");
+            assert_eq!(found[0].reason, "no face there");
+            assert_eq!(losses, 1);
+            let why = report.incomplete_message().unwrap();
+            assert_eq!(report.outcome().unwrap().check, Check::Partial(why));
+        } else {
+            assert!(found.is_empty(), "{found:?}");
+            assert_eq!(losses, 0);
+            assert_eq!(report.incomplete_message(), None);
+        }
+    }
+    // Checking never changes what was written.
+    assert_eq!(written[0], written[1]);
+}
+
 #[derive(Debug)]
 struct UnavailableProof;
 impl SolidCraftEvaluator for UnavailableProof {

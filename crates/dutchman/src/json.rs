@@ -736,6 +736,16 @@ pub fn ensure_reason(report: &mut Value) {
     let unplaced = unplaced_message(report);
     let missing = missing_links_message(report);
     let geometry = missing_geometry_message(report);
+    let steps = failed_step_message(report);
+    let code = if geometry.is_some() {
+        "missing_geometry"
+    } else {
+        "steps_do_not_rebuild"
+    };
+    let geometry = [geometry, steps]
+        .into_iter()
+        .flatten()
+        .reduce(|said, more| format!("{said} {more}"));
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -970,6 +980,17 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             json!({"message": message, "parts": parts}),
         );
     }
+    if let Some(message) = report.failed_step_message() {
+        let steps: Vec<Value> = report
+            .failed_steps()
+            .iter()
+            .map(|step| json!({"name": step.name, "reason": step.reason}))
+            .collect();
+        out.insert(
+            "failed_steps".to_owned(),
+            json!({"message": message, "steps": steps}),
+        );
+    }
     if let Some(reason) = report.incomplete_message() {
         out.insert(
             "verification".to_owned(),
@@ -1067,12 +1088,25 @@ pub fn missing_geometry_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why a written design is incomplete: parts without a place, or missing geometry.
+/// The steps of the written design that SolidCraft can't rebuild, in words.
+pub fn failed_step_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/failed_steps/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Why a written design is incomplete: parts without a place, missing geometry, or steps that
+/// don't rebuild.
 pub fn incomplete_message(report: &Value) -> Option<String> {
-    let said: Vec<String> = [unplaced_message(report), missing_geometry_message(report)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let said: Vec<String> = [
+        unplaced_message(report),
+        missing_geometry_message(report),
+        failed_step_message(report),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
 
@@ -2270,6 +2304,25 @@ mod tests {
                     .is_some_and(|changes| !changes.trim().is_empty())
             }),
             "Add a changelog row for {documented_schema} in docs/json.md"
+        );
+    }
+
+    #[test]
+    fn a_step_that_does_not_rebuild_makes_the_result_partial() {
+        let mut report = Report::default();
+        report.record_failed_steps(vec![dutchman_core::FailedStep {
+            name: "Offset1".into(),
+            reason: "no face there".into(),
+        }]);
+        let mut partial = Value::Object(success(CONVERT, input(Path::new("test.f3d")), &report));
+        ensure_reason(&mut partial);
+        assert_eq!(partial["ok"], false);
+        assert_eq!(partial["verification"]["status"], "partial");
+        assert_eq!(partial["reason"]["code"], "steps_do_not_rebuild");
+        assert_eq!(partial["failed_steps"]["steps"][0]["name"], "Offset1");
+        assert_eq!(
+            partial["reason"]["message"],
+            partial["failed_steps"]["message"]
         );
     }
 

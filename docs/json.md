@@ -1036,6 +1036,11 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
 | `losses[].summary` | string | Plain display summary. | For every loss. |
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
+| `failed_steps` | object | Steps of the written design that SolidCraft can't rebuild; see [Steps that don't rebuild](#steps-that-dont-rebuild). | When the finished file has such a step. |
+| `failed_steps.message` | string | How many steps fail, the first of them, and what to do. | With `failed_steps`. |
+| `failed_steps.steps` | array of objects | The steps that fail. | With `failed_steps`. |
+| `failed_steps.steps[].name` | string | The step's name in the written design. | For each such step. |
+| `failed_steps.steps[].reason` | string | What SolidCraft says about it. | For each such step. |
 | `missing_geometry` | object | Faces or bodies of the source that the written design lacks; see [Missing geometry](#missing-geometry). | When the result lacks source geometry. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
@@ -2911,8 +2916,9 @@ output links: a mapped feature remains in the file even when it was not checked.
 `checked` here means that its saved replay succeeded, not a new claim of source geometry
 equivalence; earlier source-comparison evidence remains available. At most 100,000
 feature verification rows are listed; any omitted rows count as not checked and the
-report names the work limit. Completed checkpoint batches remain checked if a later
-batch or the final opening check reaches a limit. No verification result rewrites this
+report names the work limit. The finished file is opened as a whole first, then the steps are
+checked in batches. Completed checkpoint batches remain checked if a later batch reaches a
+limit. No verification result rewrites this
 finished archive.
 
 The loss code `body.check-failed` has stage `project` and severity `dropped`.
@@ -2960,6 +2966,16 @@ found does not make the result partial.
 Faces and edges that we couldn't read always give a loss with their count, with the code
 `geometry/faces-not-read` or `geometry/edges-not-read`, even when the opened result is
 complete.
+
+### Steps that don't rebuild
+
+After writing the file, we open it in SolidCraft once more. If a step fails there, `ok` is `false`,
+`verification.status` is `partial`, and the exit code is 3, even when the comparison before it found
+no difference. `failed_steps` names each such step with SolidCraft's reason, and so does a `Degraded`
+loss with the code `verification/step-failed` for each of the first 100. Suppressed steps don't
+count. The `reason` code is `steps_do_not_rebuild`, unless geometry or parts are also missing. The
+file keeps its history. With `--no-verify`, without SolidCraft, or when time or memory runs out
+before the file is open, no step is listed, which doesn't mean that every step rebuilds.
 
 ### FreeCAD relationship losses
 

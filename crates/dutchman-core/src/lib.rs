@@ -22,6 +22,8 @@ pub mod design_history;
 #[doc(hidden)]
 pub use design_history::design_port;
 pub mod drawing;
+mod failed_steps;
+pub use failed_steps::FailedStep;
 mod error;
 pub mod estimate;
 mod export_folder;

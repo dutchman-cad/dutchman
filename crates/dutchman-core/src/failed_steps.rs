@@ -1,0 +1,113 @@
+//! Steps of the finished design that SolidCraft can't rebuild.
+
+use crate::Report;
+
+/// The most steps the sentence names.
+const NAMED: usize = 3;
+
+/// A step in the written design that SolidCraft fails to rebuild when it opens the file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FailedStep {
+    /// The step's name in the written design.
+    pub name: String,
+    /// What SolidCraft says about it.
+    pub reason: String,
+}
+
+impl FailedStep {
+    /// The step and SolidCraft's reason, in words.
+    pub fn message(&self) -> String {
+        format!("\"{}\": {}", self.name, self.reason)
+    }
+}
+
+impl Report {
+    /// Records the steps SolidCraft can't rebuild in the finished design, replacing an earlier
+    /// check. The result is then partial, whatever the history's own check says.
+    pub fn record_failed_steps(&mut self, steps: Vec<FailedStep>) {
+        self.failed_steps = steps;
+        self.refresh_check();
+    }
+
+    /// The steps SolidCraft can't rebuild in the finished design.
+    pub fn failed_steps(&self) -> &[FailedStep] {
+        &self.failed_steps
+    }
+
+    /// What is wrong with those steps and what to do, when there are any.
+    pub fn failed_step_message(&self) -> Option<String> {
+        let count = self.failed_steps.len();
+        let steps = match count {
+            0 => return None,
+            1 => "1 step in the written design doesn't rebuild".to_owned(),
+            n => format!("{n} steps in the written design don't rebuild"),
+        };
+        let mut named: Vec<String> = self
+            .failed_steps
+            .iter()
+            .take(NAMED)
+            .map(FailedStep::message)
+            .collect();
+        match count.saturating_sub(NAMED) {
+            0 => {}
+            n => named.push(format!("and {n} more")),
+        }
+        Some(format!(
+            "{steps} in SolidCraft, so the shape can be wrong there ({}). Convert again with a \
+             longer --verify-timeout, or repair or suppress the step in SolidCraft.",
+            named.join("; ")
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FailedStep;
+    use crate::{Check, Mode, Outcome, Report};
+
+    fn step(name: &str) -> FailedStep {
+        FailedStep {
+            name: name.to_owned(),
+            reason: "no face there".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_failed_step_makes_a_verified_result_partial() {
+        let mut report = Report::default();
+        report.set_outcome(Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        assert_eq!(report.failed_step_message(), None);
+        report.record_failed_steps(vec![step("Offset1")]);
+        let said = report.incomplete_message().unwrap();
+        assert!(
+            said.starts_with("1 step in the written design doesn't rebuild"),
+            "{said}"
+        );
+        assert!(said.contains("\"Offset1\": no face there"), "{said}");
+        assert_eq!(report.outcome().unwrap().check, Check::Partial(said));
+        // A later check that finds none withdraws it.
+        report.record_failed_steps(Vec::new());
+        assert_eq!(report.incomplete_message(), None);
+        assert_eq!(report.outcome().unwrap().check, Check::Verified);
+    }
+
+    #[test]
+    fn many_failed_steps_are_counted_and_the_first_are_named() {
+        let mut report = Report::default();
+        report.record_failed_steps((1..=5).map(|n| step(&format!("Step {n}"))).collect());
+        let said = report.failed_step_message().unwrap();
+        assert!(
+            said.starts_with("5 steps in the written design don't rebuild"),
+            "{said}"
+        );
+        assert!(
+            said.contains("\"Step 3\"") && !said.contains("\"Step 4\""),
+            "{said}"
+        );
+        assert!(said.contains("and 2 more"), "{said}");
+    }
+}
