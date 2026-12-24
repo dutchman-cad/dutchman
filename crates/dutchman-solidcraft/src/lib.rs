@@ -5095,9 +5095,9 @@ fn has_body_edit(history: &history::History) -> bool {
     })
 }
 
-/// Cuts the history before its first sweep whose turn along the path is assumed and that no
-/// stored state, in `walk`, proves: for a history nothing else could check. False when it has
-/// none.
+/// Cuts the history before its first feature written on an assumption ([`history::History::assumed`])
+/// that no stored state, in `walk`, proves: for a history nothing else could check. False when
+/// it has none.
 fn unproven_assumption_stop(mapping: &mut history::Mapping, walk: Option<&StateWalk>) -> bool {
     let nothing = Default::default();
     let confirmed = walk.map_or(&nothing, |walk| &walk.confirmed);
