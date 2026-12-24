@@ -780,7 +780,8 @@ fn note_assumptions(
             continue;
         } else if later {
             PlacementAssumption::LaterPoseUnused
-        } else if held(id) {
+        } else if held(id) || id.starts_with("skp:") {
+            // SketchUp has no joints, and a file states one place for each copy: where it is.
             continue;
         } else {
             PlacementAssumption::OnlyStoredPose
@@ -897,6 +898,19 @@ mod tests {
             [("Motor / Pulley".to_owned(), "only_stored_pose")]
         );
         assert!(assumed(&mut document, crate::PartPositions::FirstPlaced).is_empty());
+    }
+
+    #[test]
+    fn a_sketchup_copy_is_where_the_file_puts_it() {
+        let mut document = json!({"model":{"occurrences":[
+            {"id": "skp:model:occurrence#0", "transform": at(5.0), "parent": {"kind":"root"}, "prototype": {"definition":"d"}, "ordinal": 0, "scale": [1, 1, 1]}
+        ],"product_definitions":[{"id":"d","label":"Chair"}]},"native":{}});
+        assert!(assumed(&mut document, crate::PartPositions::Smart).is_empty());
+        document["model"]["occurrences"][0]["id"] = json!("other:model:occurrence#0");
+        assert_eq!(
+            assumed(&mut document, crate::PartPositions::Smart),
+            [("Chair".to_owned(), "only_stored_pose")]
+        );
     }
 
     #[test]

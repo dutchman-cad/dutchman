@@ -120,14 +120,14 @@ fn curves(ir: &CadIr) -> Vec<PlanarCurve> {
     entities
         .map(|entity| match &entity.definition {
             EntityDefinition::Free(curve) => curve.clone(),
-            other => unreachable!("{other:?}"),
+            other => panic!("{other:?}"),
         })
         .collect()
 }
 
 fn frame(ir: &CadIr, sketch: usize) -> FrameValue {
     let SketchPlane::Placed(plane) = &ir.design.sketches[sketch].plane else {
-        unreachable!("a sketch without a plane");
+        panic!("a sketch without a plane");
     };
     plane.resolved.clone().unwrap()
 }
@@ -189,7 +189,7 @@ fn an_arc_runs_counterclockwise_whichever_way_it_is_drawn() {
         let (ir, _) = written(&drawing(vec![round([0.0; 3], sweep, 6)]));
         let [curve] = curves(&ir).try_into().unwrap();
         let PlanarCurve::Arc { start, end, .. } = curve else {
-            unreachable!("{curve:?}");
+            panic!("{curve:?}");
         };
         for (angle, wanted) in [start.get(), end.get()].into_iter().zip(wanted) {
             assert!((angle - wanted).abs() < 1e-9);
@@ -353,9 +353,9 @@ fn tags_and_hidden_lines_have_sketches_of_their_own() {
     let (ir, report) = written(&drawing(vec![square(0.0), tagged, hidden]));
     let mut names: Vec<_> = ir
         .design
-        .sketches
+        .features
         .iter()
-        .map(|sketch| sketch.name.clone().unwrap())
+        .filter_map(|feature| feature.name.clone())
         .collect();
     names.sort();
     assert_eq!(
