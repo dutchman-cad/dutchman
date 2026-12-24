@@ -109,18 +109,27 @@ fn captured_names(
         if !known || !proven {
             return Err("its generated body is not a captured earlier feature result".into());
         }
-        let matches: Vec<_> = ctx
+        const NONE: &str = "its generated body has no unique earlier name";
+        const SHARED: &str = "its generated body name is not unique";
+        if ctx
             .named_bodies
             .iter()
             .filter(|(id, _)| id == local)
-            .collect();
-        let [(_, name)] = matches.as_slice() else {
-            return Err("its generated body has no unique earlier name".into());
-        };
-        if ctx.body_name_shared(local, name) || names.iter().any(|(_, known)| known == name) {
-            return Err("its generated body name is not unique".into());
+            .count()
+            > 1
+        {
+            return Err(NONE.into());
         }
-        names.push((Some(local.to_owned()), name.clone()));
+        // The identity means what it meant where its producer's result lists it.
+        let name = match ctx.body_at(local, owner).ok_or(NONE)? {
+            Ok(name) => name.to_owned(),
+            Err(super::Unsure::Name) => return Err(SHARED.into()),
+            Err(unsure @ super::Unsure::Body) => return Err(unsure.selected().into()),
+        };
+        if names.iter().any(|(_, known)| *known == name) {
+            return Err(SHARED.into());
+        }
+        names.push((Some(local.to_owned()), name));
     }
     if names.is_empty() {
         return Err("it selects no generated bodies".into());
@@ -753,8 +762,12 @@ pub(super) fn split_face(
         }
         found => return Err(super::unsupported_selection("split input face", found)),
     };
-    let names: std::collections::BTreeSet<_> =
-        ctx.named_bodies.iter().map(|(_, name)| name).collect();
+    let names: std::collections::BTreeSet<_> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name)
+        .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+        .collect();
     let body = match names.into_iter().collect::<Vec<_>>().as_slice() {
         [name] if !ctx.unnamed_bodies => (*name).clone(),
         _ => return Err("its split faces are not on a unique earlier named body".to_owned()),
