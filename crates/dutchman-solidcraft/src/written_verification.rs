@@ -263,26 +263,9 @@ impl SolidCraftWriter {
                 why,
             );
         }
-        for one in failed.iter().take(NAMED_LOSSES) {
-            report.push_coded(
-                Severity::Degraded,
-                &one.name,
-                "verification/step-failed",
-                format!(
-                    "this step doesn't rebuild in the finished design: {}",
-                    one.reason
-                ),
-            );
-        }
-        if !failed.is_empty() {
-            report.record_failed_steps(failed);
-        }
-        if empty {
-            crate::missing::left_out(model, report);
-            report.record_opens_empty(true);
-        }
+        // Before the failed steps are recorded: what they say about the check stands alone.
         let unconfirmed = unconfirmed.map(|why| {
-            let steps = if incomplete.is_none() && report.failed_steps().is_empty() {
+            let steps = if incomplete.is_none() && failed.is_empty() {
                 "; its steps were checked as they open here"
             } else {
                 ""
@@ -309,6 +292,24 @@ impl SolidCraftWriter {
                 Check::Differs(previous) => Check::Differs(format!("{previous}; {why}")),
                 _ => Check::Unverified(why.clone()),
             });
+        }
+        for one in failed.iter().take(NAMED_LOSSES) {
+            report.push_coded(
+                Severity::Degraded,
+                &one.name,
+                "verification/step-failed",
+                format!(
+                    "this step doesn't rebuild in the finished design: {}",
+                    one.reason
+                ),
+            );
+        }
+        if !failed.is_empty() {
+            report.record_failed_steps(failed);
+        }
+        if empty {
+            crate::missing::left_out(model, report);
+            report.record_opens_empty(true);
         }
         let checked = features
             .iter()
