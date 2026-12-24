@@ -85,13 +85,14 @@ impl<'a> Skeleton<'a> {
             &inserted,
             &Stated::read(&occurrences, worlds.clone()),
         );
+        let places = super::places(&frame_paths);
         let unchecked = framed
             .iter()
             .filter(|row| {
                 row.get("suppressed").and_then(Value::as_bool) != Some(true)
                     // A component the design doesn't have holds nothing.
                     && row.get("frame_projection_error").and_then(Value::as_str) != Some(NOT_PLACED)
-                    && joint(row, &frame_paths, &frame_worlds, &inserted).is_err()
+                    && joint(row, &frame_paths, &places, &frame_worlds, &inserted).is_err()
             })
             .cloned()
             .collect();

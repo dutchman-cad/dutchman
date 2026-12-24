@@ -3753,11 +3753,7 @@ fn joints(
     // first.
     let mut copied: Vec<bool> = Vec::new();
     let mut notes = Vec::new();
-    // The occurrence at each placement path.
-    let places: BTreeMap<&[usize], &str> = paths
-        .iter()
-        .map(|(id, located)| (located.own.as_slice(), *id))
-        .collect();
+    let places = places(paths);
     let resolved: Vec<_> = rows
         .iter()
         .map(|row| {
@@ -3955,6 +3951,14 @@ fn mate_names(row: &Value) -> Option<String> {
 /// once to something outside that copy.
 const WHOLE_COPY: &str =
     "it holds the whole copy of the component placed more than once that its part is in";
+
+/// The occurrence at each placement path.
+fn places<'a>(paths: &'a BTreeMap<&'a str, Located>) -> BTreeMap<&'a [usize], &'a str> {
+    paths
+        .iter()
+        .map(|(id, located)| (located.own.as_slice(), *id))
+        .collect()
+}
 
 /// One joint row as a joint, with a note when it is changed, and whether it is in a copy of a
 /// component placed more than once other than the first.
@@ -6883,7 +6887,14 @@ mod tests {
             &Stated::default(),
         );
         assert_eq!(
-            super::joint(&framed[0], &paths, &worlds, &BTreeMap::new()).unwrap_err(),
+            super::joint(
+                &framed[0],
+                &paths,
+                &super::places(&paths),
+                &worlds,
+                &BTreeMap::new()
+            )
+            .unwrap_err(),
             "it joins a component the design does not place"
         );
     }

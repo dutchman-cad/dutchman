@@ -1538,7 +1538,7 @@ impl Report {
             .extend(other.missing_geometry.iter().cloned());
         self.edge_gaps.extend(other.edge_gaps.iter().cloned());
         self.failed_steps.extend(other.failed_steps.iter().cloned());
-        self.add_unchecked_steps(other);
+        self.add_unchecked_steps(&other);
         self.released_meshes
             .extend(other.released_meshes.iter().cloned());
         self.refused_commands
