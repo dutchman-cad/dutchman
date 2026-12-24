@@ -35629,6 +35629,13 @@ fn a_refused_source_import_reports_missing_geometry_as_a_last_resort() {
         ),
         "{report:?}"
     );
+    // A design without its body is not a success.
+    let why = report.incomplete_message().unwrap();
+    assert!(!why.is_empty());
+    assert!(
+        matches!(&report.outcome().unwrap().check, Check::Partial(said) if *said == why),
+        "{report:?}"
+    );
 }
 
 #[cfg(unix)]

@@ -1818,6 +1818,28 @@ impl Report {
             1 => said.push("1 solid is left out; the report names it.".to_owned()),
             n => said.push(format!("{n} solids are left out; the report names them.")),
         }
+        // SolidCraft refused these when the written file was opened. A part that lacks geometry
+        // already says so above, and may count the same body.
+        if self.missing_geometry.is_empty() {
+            let refused = self
+                .losses
+                .iter()
+                .filter(|loss| {
+                    loss.severity == Severity::Dropped
+                        && loss.code.as_deref() == Some("geometry/import-failed")
+                })
+                .count();
+            match refused {
+                0 => {}
+                1 => said.push(
+                    "1 imported shape is left out because SolidCraft refused it; the report names it."
+                        .to_owned(),
+                ),
+                n => said.push(format!(
+                    "{n} imported shapes are left out because SolidCraft refused them; the report names them."
+                )),
+            }
+        }
         // A part file that was not found is not part of the source we were given, and linked
         // components have their own sentence. Every other part left out is missing.
         let links = self.missing_links.as_ref().map(|(_, why)| why);

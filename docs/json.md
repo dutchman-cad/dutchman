@@ -2943,8 +2943,8 @@ resort. Its detail says the body geometry is `MISSING` and names the part, featu
 refusal; the refused import and its dependent features are left out. Removed feature IDs are
 cleared from `history.features[].output_ids` and use `output_match: "no_output"` when none
 remain. A combined import can omit a whole part; the loss names the import feature and
-SolidCraft's reason. Geometry-only output uses `flattened` with the named omission as its
-reason. No successful verification is claimed for the removed history. A named failure that
+SolidCraft's reason. An omitted import makes the
+result `partial`, with `ok: false` and exit code 3. No successful verification is claimed for the removed history. A named failure that
 cannot be safely repaired stops conversion before the output is written. An evaluator error or
 nonzero exit without named failed features is unavailable verification: output is still written
 with `verification.status: "unverified"` and the reason. Disabled verification remains
