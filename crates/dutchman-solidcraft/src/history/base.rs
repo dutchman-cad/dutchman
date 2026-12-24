@@ -536,11 +536,10 @@ pub(super) fn import_consumed(
         .filter(|body| ctx.named_bodies.iter().any(|(known, _)| known == body));
     if nest.produced_by.is_some() || earlier.is_some() {
         let key = earlier.unwrap_or_else(|| nest.topology.body.id.as_str().to_owned());
-        let made = ctx
-            .named_bodies
-            .iter()
-            .find(|(known, _)| *known == key)
-            .map(|(_, body)| body.clone());
+        let made = match ctx.body_at(&key, feature) {
+            Some(named) => Some(named.map_err(super::Unsure::selected)?.to_owned()),
+            None => None,
+        };
         if let Some(body) = made {
             if !target.is_empty() {
                 ctx.named_bodies.push((target.to_owned(), body.clone()));

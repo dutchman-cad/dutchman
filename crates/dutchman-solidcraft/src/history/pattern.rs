@@ -352,21 +352,19 @@ fn body_seeds(
     ids.into_iter()
         .map(|id| {
             let id = id.as_str().ok_or("its body selection is malformed")?;
-            let (_, name) = ctx
-                .named_bodies
-                .iter()
-                .find(|(known, _)| known == id)
+            let named = ctx
+                .body_at(id, feature)
                 .ok_or("it patterns a body without an earlier mapped name")?;
-            if ctx.body_name_shared(id, name) {
-                return Err("it patterns a body whose name is ambiguous".to_owned());
-            }
-            if ctx.either_of_two(id, feature) {
-                return Err(
+            match named {
+                Ok(name) => Ok(name.to_owned()),
+                Err(super::Unsure::Name) => {
+                    Err("it patterns a body whose name is ambiguous".to_owned())
+                }
+                Err(super::Unsure::Body) => Err(
                     "it patterns one of two bodies that are joined later, and which is not certain"
                         .to_owned(),
-                );
+                ),
             }
-            Ok(name.clone())
         })
         .collect()
 }

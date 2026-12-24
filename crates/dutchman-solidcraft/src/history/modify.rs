@@ -58,21 +58,11 @@ fn bodies(
     let mut names = Vec::new();
     for value in members(selection)? {
         let id = value.as_str().ok_or("its body reference is malformed")?;
-        let (_, name) = ctx
-            .named_bodies
-            .iter()
-            .find(|(known, _)| known == id)
-            .ok_or("it selects a body that an earlier feature has not named")?;
-        if ctx.body_name_shared(id, name) {
-            return Err("its body name is not unique".to_owned());
-        }
-        if ctx.either_of_two(id, source) {
-            return Err(
-                "it selects one of two bodies that are joined later, and which is not certain"
-                    .to_owned(),
-            );
-        }
-        names.push((Some(id.to_owned()), name.clone()));
+        let name = ctx
+            .body_at(id, source)
+            .ok_or("it selects a body that an earlier feature has not named")?
+            .map_err(super::Unsure::selected)?;
+        names.push((Some(id.to_owned()), name.to_owned()));
     }
     if names.is_empty() {
         return Err("it selects no bodies".to_owned());
