@@ -523,7 +523,12 @@ feature. When a retained prefix fails its body comparison and source checkpoints
 replay checkpoints in order with the stored-body comparison's tolerances. The
 states a Fusion design stores are measured by `design_history::states::measures` in
 dutchman-core: once for the whole design, since a component's slice lacks the geometry its
-states build on, and shared by its components. `design_history::states::qualified` reads the
+states build on, and shared by its components. What each state holds is read for all of them
+together, the last first; the bodies a change touches are kept as a pass of their own and
+measured when a step that holds them is asked for, so a part that never asks costs no measuring.
+A pass keeps those bodies' records only (`measures/records.rs`), with an empty edge for each one
+left out, because cadmpeg allows a pass work by the size of its document.
+`design_history::states::qualified` reads the
 losses in which cadmpeg says what it assumed about them, by their codes and, only where a code
 can't say which steps or bodies it means, by their texts. Nothing assumed counts as evidence,
 nor does anything a loss it can't read might be about.

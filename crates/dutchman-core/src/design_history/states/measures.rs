@@ -6,11 +6,15 @@
 //! records, with each body's transform applied: occurrence placements and the state's poses move
 //! no body here.
 //!
+//! What each state holds is worked out for all of them together. A body is measured only when a
+//! step that holds it is asked for: many parts keep a complete history and never ask.
+//!
 //! Only Fusion's states are measured. What other formats store at a step has not been compared
 //! with their files yet.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::OnceLock;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::{Mutex, OnceLock};
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
 use cadmpeg_core::parallelism::serially;
@@ -28,23 +32,30 @@ use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection, WorkPro
 use serde_json::Value;
 
 use super::qualified::{history_of, Assumed, At as AssumedAt, Qualifiers};
-use super::StateIndex;
+use super::{record_count, StateIndex};
 use crate::{Loss, Model};
+
+mod records;
+
+use records::{holders, Excerpt, Holders};
 
 /// Ceilings against a hostile file, for a whole design: the records one state may hold, the
 /// records all states may hold together, and the faces measured over all of them. Past them a
-/// state is unknown. They are not measured costs.
+/// state is unknown. They are not measured costs. `waiting` is the most records kept for bodies
+/// nothing has asked for yet: what comes after is measured at once, with the same result.
 #[derive(Clone, Copy, Debug)]
 struct Limits {
     state_records: usize,
     records: usize,
     faces: usize,
+    waiting: usize,
 }
 
 const LIMITS: Limits = Limits {
     state_records: 1_000_000,
     records: 20_000_000,
     faces: 200_000,
+    waiting: 600_000,
 };
 
 /// How far apart (mm, and in each component of a unit direction) two carriers of one surface may
@@ -99,20 +110,61 @@ pub struct StoredStep {
     pub may_be_short: bool,
 }
 
-/// The stored states of one design, measured together the first time any of them is asked for
-/// and shared by all its components.
+/// The stored states of one design, read together the first time any of them is asked for and
+/// shared by all its components.
 pub struct DesignStates<'a> {
     design: &'a Model,
     qualifiers: Qualifiers,
     limits: Limits,
     measured: OnceLock<Measured>,
+    /// The first definition that lists each body.
+    owners: OnceLock<HashMap<&'a str, &'a str>>,
 }
 
-/// Everything measured, as plain values.
+/// What the states hold, as plain values, and their bodies to measure.
 #[derive(Debug, Default)]
 struct Measured {
     /// By the feature the state comes after.
     steps: BTreeMap<String, Step>,
+    passes: Vec<Pass>,
+}
+
+/// The bodies one state holds in a form no state after it does. They are measured together.
+#[derive(Debug)]
+struct Pass {
+    /// Their records, until they are measured.
+    waiting: Mutex<Option<Excerpt>>,
+    /// By body id. `None` when measuring failed.
+    bodies: OnceLock<Option<BTreeMap<String, MeasuredBody>>>,
+}
+
+impl Pass {
+    fn new(excerpt: Excerpt) -> Self {
+        Self {
+            waiting: Mutex::new(Some(excerpt)),
+            bodies: OnceLock::new(),
+        }
+    }
+
+    /// The measured bodies, which are measured the first time they are asked for.
+    fn bodies(&self, ir: &CadIr) -> Option<&BTreeMap<String, MeasuredBody>> {
+        self.bodies
+            .get_or_init(|| {
+                let excerpt = self.waiting.lock().ok()?.take()?;
+                // Measuring is third-party code on file-controlled geometry, as decoding is.
+                // The passes are many and short: worker threads would keep the memory each one
+                // frees.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    serially(|| measure(ir, excerpt.into_records()))
+                }))
+                .ok()
+                .map(|bodies| {
+                    let rows = bodies.into_iter();
+                    rows.map(|body| (body.id.clone(), body)).collect()
+                })
+            })
+            .as_ref()
+    }
 }
 
 #[derive(Debug)]
@@ -135,7 +187,12 @@ struct Held {
     owner: String,
     /// The feature after which it first exists, when that is certain.
     born: Option<String>,
-    body: MeasuredBody,
+    /// The body's id in the state.
+    id: String,
+    /// The design ends with this body exactly as it is here.
+    as_it_ends: bool,
+    /// Which of [`Measured::passes`] measures it.
+    pass: usize,
 }
 
 /// Whose bodies of a state to keep.
@@ -157,6 +214,7 @@ impl<'a> DesignStates<'a> {
             qualifiers: Qualifiers::read(losses, &design.ir, &design.name, top),
             limits: LIMITS,
             measured: OnceLock::new(),
+            owners: OnceLock::new(),
         }
     }
 
@@ -164,7 +222,8 @@ impl<'a> DesignStates<'a> {
     /// of it. `None` when nothing usable is stored there, which is unknown, not "no bodies".
     pub fn after(&self, part: &Model, feature: &str) -> Option<StoredStep> {
         let owner = self.owner(part)?;
-        let step = self.measured().steps.get(feature)?;
+        let measured = self.measured();
+        let step = measured.steps.get(feature)?;
         let wanted = match &owner {
             Owner::Definition(id) => Some(id.as_str()),
             Owner::Scope => Some(step.scope.as_str()),
@@ -179,12 +238,13 @@ impl<'a> DesignStates<'a> {
         };
         // A state gives each body its owner now. One that came into the component later was not
         // built by the component's own features, so its history can't be expected to hold it.
-        let built = |held: &Held| {
-            held.born.as_deref().is_some_and(|born| {
-                let mut features = part.ir.design.features.iter();
-                features.any(|feature| feature.id.as_str() == born)
-            })
+        let own: HashSet<&str> = if step.owners_unsure {
+            let features = part.ir.design.features.iter();
+            features.map(|feature| feature.id.as_str()).collect()
+        } else {
+            HashSet::new()
         };
+        let built = |held: &Held| held.born.as_deref().is_some_and(|born| own.contains(born));
         // Where owners aren't certain, a body left out may have been the component's here: its own
         // one that nothing says the part built, or another's that the part may have built.
         let doubtful = |held: &Held| {
@@ -197,17 +257,24 @@ impl<'a> DesignStates<'a> {
             })
         };
         let complete = step.counted && !(step.owners_unsure && step.bodies.iter().any(doubtful));
-        Some(StoredStep {
-            bodies: step
-                .bodies
-                .iter()
-                .filter(|held| {
-                    wanted.is_none_or(|wanted| {
-                        held.owner == wanted && (!step.owners_unsure || built(held))
-                    })
+        let bodies = step
+            .bodies
+            .iter()
+            .filter(|held| {
+                wanted.is_none_or(|wanted| {
+                    held.owner == wanted && (!step.owners_unsure || built(held))
                 })
-                .map(|held| held.body.clone())
-                .collect(),
+            })
+            .map(|held| {
+                let pass = measured.passes.get(held.pass)?;
+                let mut body = pass.bodies(&self.design.ir)?.get(&held.id)?.clone();
+                body.as_it_ends = held.as_it_ends;
+                Some(body)
+            })
+            // A body that can't be measured is no missing body: nothing is known of the step.
+            .collect::<Option<Vec<_>>>()?;
+        Some(StoredStep {
+            bodies,
             counted: step.counted,
             complete,
             may_be_short: step.may_be_short,
@@ -224,10 +291,9 @@ impl<'a> DesignStates<'a> {
             if !fusion || ir.fragment || ir.design.evaluations.is_empty() {
                 return Measured::default();
             }
-            // Measuring is third-party code on file-controlled geometry, as decoding is.
-            // The passes are many and short: worker threads would keep the memory each one frees.
+            // Composing states is third-party code on file-controlled records, as decoding is.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                serially(|| measure_all(ir, &self.qualifiers, self.limits))
+                serially(|| read_all(ir, &self.qualifiers, self.limits))
             }))
             .unwrap_or_default()
         })
@@ -243,15 +309,20 @@ impl<'a> DesignStates<'a> {
         if self.design.source_file != part.source_file {
             return None;
         }
-        let mut owners = part.ir.geometry.bodies.iter().map(|body| {
-            self.design
-                .ir
-                .model
-                .product_definitions
-                .iter()
-                .find(|definition| definition.bodies.contains(&body.id))
-                .map(|definition| definition.id.as_str())
+        let listed = self.owners.get_or_init(|| {
+            let design: &'a Model = self.design;
+            let mut listed = HashMap::new();
+            for definition in &design.ir.model.product_definitions {
+                for body in &definition.bodies {
+                    listed
+                        .entry(body.as_str())
+                        .or_insert(definition.id.as_str());
+                }
+            }
+            listed
         });
+        let bodies = part.ir.geometry.bodies.iter();
+        let mut owners = bodies.map(|body| listed.get(body.id.as_str()).copied());
         let owner = owners.next()?;
         if owners.any(|other| other != owner) {
             return None;
@@ -264,16 +335,20 @@ impl<'a> DesignStates<'a> {
 struct At<'a> {
     evaluation: &'a Evaluation,
     state: ResolvedState,
-    /// The measures of its bodies made so far.
-    known: BTreeMap<String, MeasuredBody>,
+    /// The number of its records.
+    size: usize,
+    /// All its bodies.
+    here: Rc<BTreeSet<String>>,
+    /// The pass that measures each of its bodies met so far.
+    known: BTreeMap<String, usize>,
     /// The bodies that are here as the design ends with them.
     ends: BTreeSet<String>,
 }
 
-/// Measures every stored state of `ir`, from the last step back. Fusion states each state as a
-/// change of the next later one, so each is one change away from the state just resolved, and
-/// only the bodies the change touches need measuring.
-fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
+/// Reads what every stored state of `ir` holds, from the last step back. Fusion states each state
+/// as a change of the next later one, so each is one change away from the state just resolved,
+/// and only the bodies the change touches need measuring.
+fn read_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
     let index = StateIndex::new(ir);
     let mut steps: Vec<(usize, &str, &Evaluation)> = index
         .outputs
@@ -292,7 +367,11 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
         .collect();
     steps.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     let chain_limits = ResourceLimits::default();
-    let mut resolver = ir.evaluation_resolver().with_max_cached_states(0);
+    // The resolver keeps the state it resolved last and applies the next change to that one,
+    // rather than to a copy of what it returned.
+    let mut resolver = ir.evaluation_resolver().with_max_cached_states(1);
+    // No chain can be too long then, so a state without a change is known to resolve.
+    let short = ir.design.evaluations.len() as u64 <= chain_limits.max_state_chain_depth;
     let mut sizes: HashMap<&str, usize> = HashMap::new();
     let mut current: HashMap<&str, bool> = HashMap::new();
     let mut held: BTreeSet<String> = ir
@@ -302,9 +381,10 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
         .map(|body| body.id.as_str().to_owned())
         .collect();
     let (mut records_left, mut faces_left) = (limits.records, limits.faces);
+    let mut waiting_left = limits.waiting;
     let mut out = Measured::default();
     // The bodies each resolved state holds, whether or not it turns out to be evidence.
-    let mut present: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut present: BTreeMap<String, Rc<BTreeSet<String>>> = BTreeMap::new();
     let mut at: Option<At<'_>> = None;
     for (rank, feature, evaluation) in steps {
         // Decided on the stated sizes: resolving a state copies all of its records.
@@ -319,34 +399,36 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             at = None;
             continue;
         }
-        let resolved = match &at {
-            Some(at) => resolver.resolve_with_parent(
-                &at.evaluation.id,
-                &at.state,
-                &evaluation.id,
-                &chain_limits,
-            ),
-            None => resolver.resolve(&evaluation.id, &chain_limits),
+        let mut now = match at.take() {
+            Some(before) if short && repeats(&index, before.evaluation, evaluation) => At {
+                evaluation,
+                ..before
+            },
+            before => {
+                // Before the next state is composed, so that no more than one is held here.
+                let carried = Carried::over(ir, before, evaluation);
+                let Ok(state) = resolver.resolve(&evaluation.id, &chain_limits) else {
+                    continue;
+                };
+                let (known, ends) = carried.kept_in(&state);
+                let bodies = state.records().bodies.iter();
+                let here: BTreeSet<String> =
+                    bodies.map(|body| body.id.as_str().to_owned()).collect();
+                held.extend(here.iter().cloned());
+                At {
+                    evaluation,
+                    size: record_count(state.records()),
+                    here: Rc::new(here),
+                    known,
+                    ends,
+                    state,
+                }
+            }
         };
-        let Ok(state) = resolved else {
-            at = None;
-            continue;
-        };
-        sizes.insert(
-            evaluation.id.as_str(),
-            crate::ir_retain::identities(state.records()).len(),
-        );
-        let (mut known, ends) = carried(ir, at.take(), evaluation, &state);
-        let here: BTreeSet<String> = state
-            .records()
-            .bodies
-            .iter()
-            .map(|body| body.id.as_str().to_owned())
-            .collect();
-        held.extend(here.iter().cloned());
-        present.insert(feature.to_owned(), here);
+        sizes.insert(evaluation.id.as_str(), now.size);
+        present.insert(feature.to_owned(), now.here.clone());
         // A body whose own new-body feature runs later can't be part of this state.
-        let early = state.records().bodies.iter().any(|body| {
+        let early = now.state.records().bodies.iter().any(|body| {
             index
                 .outputs
                 .new_body_births
@@ -354,13 +436,18 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 .is_some_and(|(scope, birth)| scope == evaluation.scope.as_str() && *birth > rank)
         });
         if !early {
-            let left_out: BTreeSet<&str> = state
-                .instance_bodies()
-                .values()
-                .flatten()
-                .map(|body| body.as_str())
-                .collect();
-            if let Some(bodies) = step(ir, &state, &left_out, &ends, &mut known, &mut faces_left) {
+            if let Some((bodies, fresh)) = step(&mut now, out.passes.len(), &mut faces_left) {
+                if let Some(excerpt) = fresh {
+                    let size = excerpt.len();
+                    let pass = Pass::new(excerpt);
+                    match waiting_left.checked_sub(size) {
+                        Some(left) => waiting_left = left,
+                        None => {
+                            pass.bodies(ir);
+                        }
+                    }
+                    out.passes.push(pass);
+                }
                 out.steps.insert(
                     feature.to_owned(),
                     Step {
@@ -378,12 +465,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 );
             }
         }
-        at = Some(At {
-            evaluation,
-            state,
-            known,
-            ends,
-        });
+        at = Some(now);
     }
     // Last, because a loss may name any body some state holds.
     let mut timelines = BTreeMap::new();
@@ -423,7 +505,7 @@ impl Timeline {
     fn read(
         index: &StateIndex<'_>,
         scope: &str,
-        present: &BTreeMap<String, BTreeSet<String>>,
+        present: &BTreeMap<String, Rc<BTreeSet<String>>>,
     ) -> Self {
         let features: HashMap<&str, &Feature> = index
             .ir
@@ -446,7 +528,7 @@ impl Timeline {
         let mut timeline = Self {
             histories: present
                 .values()
-                .flatten()
+                .flat_map(|here| here.iter())
                 .filter_map(|body| history_of(body))
                 .map(str::to_owned)
                 .collect(),
@@ -487,7 +569,7 @@ impl Timeline {
                 } else {
                     timeline.late.insert(id.to_owned());
                 }
-                for body in here {
+                for body in here.iter() {
                     timeline
                         .born
                         .entry(body.clone())
@@ -550,7 +632,7 @@ impl Timeline {
         step.may_be_short = self.several.contains(feature);
         step.owners_unsure |= self.last_giver.is_some_and(|giver| step.rank < giver);
         step.bodies.retain_mut(|held| {
-            let id = held.body.id.as_str();
+            let id = held.id.as_str();
             held.born = self.born.get(id).cloned().flatten();
             let ends = || ir.geometry.bodies.iter().any(|body| body.id.as_str() == id);
             !assumed.bodies.contains(id)
@@ -560,7 +642,7 @@ impl Timeline {
                     .chain(&short)
                     .any(|at| self.concerns(at, id))
                 && (!after_gap || ends())
-                && (held.body.as_it_ends || !after_short.iter().any(|at| self.concerns(at, id)))
+                && (held.as_it_ends || !after_short.iter().any(|at| self.concerns(at, id)))
         });
         !step.bodies.is_empty() || inferred.is_empty() && unborn.is_empty() && short.is_empty()
     }
@@ -652,105 +734,155 @@ fn stores_several(operation: &FeatureOperation) -> bool {
     }
 }
 
-/// The measures and the final bodies of the state before that still hold in `state`: those of
-/// every body its change doesn't touch.
-fn carried(
-    ir: &CadIr,
-    before: Option<At<'_>>,
-    evaluation: &Evaluation,
-    state: &ResolvedState,
-) -> (BTreeMap<String, MeasuredBody>, BTreeSet<String>) {
-    let nothing = (BTreeMap::new(), BTreeSet::new());
-    let Some(content) = &evaluation.content else {
-        return nothing;
-    };
-    let holders = holders(state.records());
-    match (&content.base, before) {
-        (StateBase::Evaluation(base), Some(before)) if *base == before.evaluation.id => {
-            let At {
-                state: later,
+/// Whether the state of `evaluation` is that of `before`, which it is stated from without any
+/// change.
+fn repeats(index: &StateIndex<'_>, before: &Evaluation, evaluation: &Evaluation) -> bool {
+    evaluation.content.as_ref().is_some_and(|content| {
+        matches!(&content.base, StateBase::Evaluation(base) if *base == before.id)
+            && content.delta == StateDelta::default()
+    }) && evaluation.scope == before.scope
+        && evaluation.configuration == before.configuration
+        // The resolver reads the first record of an id.
+        && !index.evaluations.repeated.contains(evaluation.id.as_str())
+        && !index.evaluations.repeated.contains(before.id.as_str())
+}
+
+/// What is known of the bodies of a state before it is resolved, to be kept for every body its
+/// change doesn't touch.
+enum Carried<'a> {
+    Nothing,
+    /// The state is a change of the one the walk came from.
+    Later {
+        known: BTreeMap<String, usize>,
+        ends: BTreeSet<String>,
+        changed: BTreeSet<&'a str>,
+        /// The bodies that held the changed records there.
+        holders: Holders<'a>,
+    },
+    /// The design as it ends, with a change: what that doesn't touch is as it ends.
+    Finished {
+        changed: BTreeSet<&'a str>,
+        /// The bodies that hold the changed records there. A record only the finished design has
+        /// is one the change takes away.
+        holders: Holders<'a>,
+    },
+}
+
+impl<'a> Carried<'a> {
+    fn over(ir: &CadIr, before: Option<At<'_>>, evaluation: &'a Evaluation) -> Self {
+        let Some(content) = &evaluation.content else {
+            return Self::Nothing;
+        };
+        match (&content.base, before) {
+            (StateBase::Evaluation(base), Some(before)) if *base == before.evaluation.id => {
+                let changed = changed(&content.delta);
+                Self::Later {
+                    holders: holders(before.state.records(), &changed),
+                    known: before.known,
+                    ends: before.ends,
+                    changed,
+                }
+            }
+            (StateBase::Current(_), _) => {
+                let changed = changed(&content.delta);
+                Self::Finished {
+                    holders: holders(&ir.geometry, &changed),
+                    changed,
+                }
+            }
+            _ => Self::Nothing,
+        }
+    }
+
+    /// The passes and the final bodies known to hold in `state` as well.
+    fn kept_in(self, state: &ResolvedState) -> (BTreeMap<String, usize>, BTreeSet<String>) {
+        let nothing = (BTreeMap::new(), BTreeSet::new());
+        match self {
+            Self::Nothing => nothing,
+            Self::Later {
                 mut known,
                 mut ends,
-                ..
-            } = before;
-            let earlier = self::holders(later.records());
-            let touched = touched(&content.delta, &[&holders, &earlier]);
-            match touched {
-                Some(touched) => {
-                    known.retain(|body, _| !touched.contains(body.as_str()));
-                    ends.retain(|body| !touched.contains(body.as_str()));
-                    (known, ends)
-                }
-                None => nothing,
+                changed,
+                holders: earlier,
+            } => {
+                let now = holders(state.records(), &changed);
+                let Some(touched) = touched(&changed, &[&now, &earlier]) else {
+                    return nothing;
+                };
+                known.retain(|body, _| !touched.contains(body.as_str()));
+                ends.retain(|body| !touched.contains(body.as_str()));
+                (known, ends)
+            }
+            Self::Finished {
+                changed,
+                holders: finished,
+            } => {
+                let now = holders(state.records(), &changed);
+                let Some(touched) = touched(&changed, &[&now, &finished]) else {
+                    return nothing;
+                };
+                let bodies = state.records().bodies.iter();
+                let ends = bodies
+                    .map(|body| body.id.as_str())
+                    .filter(|body| !touched.contains(body))
+                    .map(str::to_owned)
+                    .collect();
+                (BTreeMap::new(), ends)
             }
         }
-        // The design as it ends, with the change: what it doesn't touch is as it ends.
-        (StateBase::Current(_), _) => {
-            // A record only the finished design has is one the change takes away.
-            let finished = self::holders(&ir.geometry);
-            let Some(touched) = touched(&content.delta, &[&holders, &finished]) else {
-                return nothing;
-            };
-            let ends = state
-                .records()
-                .bodies
-                .iter()
-                .map(|body| body.id.as_str())
-                .filter(|body| !touched.contains(body))
-                .map(str::to_owned)
-                .collect();
-            (BTreeMap::new(), ends)
-        }
-        _ => nothing,
     }
 }
 
-/// The measured bodies of `state` with their owners, measuring those not `known` yet. `None`
-/// when that would pass the limit on faces.
+/// The bodies of the state `at` with their owners, and the records of those no pass measures yet,
+/// which become the pass `next`. `None` when that would go over the limit on faces.
 fn step(
-    ir: &CadIr,
-    state: &ResolvedState,
-    left_out: &BTreeSet<&str>,
-    ends: &BTreeSet<String>,
-    known: &mut BTreeMap<String, MeasuredBody>,
+    at: &mut At<'_>,
+    next: usize,
     faces_left: &mut usize,
-) -> Option<Vec<Held>> {
-    let records = state.records();
+) -> Option<(Vec<Held>, Option<Excerpt>)> {
+    let records = at.state.records();
+    let left_out: BTreeSet<&str> = at
+        .state
+        .instance_bodies()
+        .values()
+        .flatten()
+        .map(|body| body.as_str())
+        .collect();
     let kept: Vec<&cadmpeg_ir::topology::Body> = records
         .bodies
         .iter()
         .filter(|body| body.kind != BodyKind::Wire && !left_out.contains(body.id.as_str()))
         .collect();
-    if kept
+    let fresh: BTreeSet<&str> = kept
         .iter()
-        .any(|body| !known.contains_key(body.id.as_str()))
-    {
-        let mut fresh = records.clone();
-        fresh.bodies.retain(|body| {
-            body.kind != BodyKind::Wire
-                && !left_out.contains(body.id.as_str())
-                && !known.contains_key(body.id.as_str())
-        });
-        crate::ir_retain::drop_unowned_shells(&mut fresh);
-        *faces_left = faces_left.checked_sub(fresh.faces.len())?;
-        for body in measure(ir, fresh) {
-            known.insert(body.id.clone(), body);
+        .map(|body| body.id.as_str())
+        .filter(|body| !at.known.contains_key(*body))
+        .collect();
+    let excerpt = if fresh.is_empty() {
+        None
+    } else {
+        let excerpt = Excerpt::of(records, &fresh);
+        *faces_left = faces_left.checked_sub(excerpt.faces())?;
+        for body in fresh {
+            at.known.insert(body.to_owned(), next);
         }
-    }
-    let owners = state.owners();
-    Some(
-        kept.into_iter()
-            .filter_map(|body| {
-                let mut found = known.get(body.id.as_str())?.clone();
-                found.as_it_ends = ends.contains(body.id.as_str());
-                Some(Held {
-                    owner: owners.get(&body.id)?.as_str().to_owned(),
-                    born: None,
-                    body: found,
-                })
+        Some(excerpt)
+    };
+    let owners = at.state.owners();
+    let bodies = kept
+        .into_iter()
+        .filter_map(|body| {
+            let id = body.id.as_str();
+            Some(Held {
+                pass: *at.known.get(id)?,
+                owner: owners.get(&body.id)?.as_str().to_owned(),
+                born: None,
+                id: id.to_owned(),
+                as_it_ends: at.ends.contains(id),
             })
-            .collect(),
-    )
+        })
+        .collect();
+    Some((bodies, excerpt))
 }
 
 /// The most records `evaluation` can hold: those of the state it is stated from, and its own.
@@ -772,16 +904,13 @@ fn stated_size<'a>(
         let Some(content) = &evaluation.content else {
             break;
         };
-        path.push((
-            evaluation.id.as_str(),
-            crate::ir_retain::identities(&content.delta.records).len(),
-        ));
+        path.push((evaluation.id.as_str(), record_count(&content.delta.records)));
         match &content.base {
             StateBase::Evaluation(base) => {
                 at = index.evaluations.ids.get(base.as_str()).copied();
             }
             StateBase::Current(_) => {
-                size = crate::ir_retain::identities(&index.ir.geometry).len();
+                size = record_count(&index.ir.geometry);
             }
             StateBase::Empty => {}
         }
@@ -829,88 +958,28 @@ fn is_current<'a>(
     answer
 }
 
-/// The body that holds each record, by the record's id. `None` for a record several share.
-type Holders<'t> = HashMap<&'t str, Option<&'t str>>;
-
-fn holders(records: &Topology) -> Holders<'_> {
-    let mut held: Holders<'_> = HashMap::new();
-    /// `id` is held by whatever holds `by`.
-    fn hold<'t>(held: &mut Holders<'t>, id: &'t str, by: &str) {
-        let Some(body) = held.get(by).copied() else {
-            return;
-        };
-        held.entry(id)
-            .and_modify(|before| {
-                if *before != body {
-                    *before = None;
-                }
-            })
-            .or_insert(body);
-    }
-    for body in &records.bodies {
-        held.insert(body.id.as_str(), Some(body.id.as_str()));
-    }
-    for region in &records.regions {
-        hold(&mut held, region.id.as_str(), region.body.as_str());
-    }
-    for shell in &records.shells {
-        hold(&mut held, shell.id.as_str(), shell.region.as_str());
-    }
-    for face in &records.faces {
-        hold(&mut held, face.id.as_str(), face.shell.as_str());
-        hold(&mut held, face.surface.as_str(), face.shell.as_str());
-    }
-    for boundary in &records.loops {
-        hold(&mut held, boundary.id.as_str(), boundary.face.as_str());
-    }
-    for coedge in &records.coedges {
-        let by = coedge.owner_loop.as_str();
-        hold(&mut held, coedge.id.as_str(), by);
-        hold(&mut held, coedge.edge.as_str(), by);
-        for used in &coedge.pcurves {
-            hold(&mut held, used.pcurve.as_str(), by);
-        }
-        if let Some(own) = &coedge.use_curve {
-            hold(&mut held, own.curve.as_str(), by);
-        }
-    }
-    for edge in &records.edges {
-        if let Some(curve) = edge.curve() {
-            hold(&mut held, curve.as_str(), edge.id.as_str());
-        }
-        for vertex in edge.vertices() {
-            hold(&mut held, vertex.as_str(), edge.id.as_str());
-        }
-    }
-    for vertex in &records.vertices {
-        hold(&mut held, vertex.point.as_str(), vertex.id.as_str());
-    }
-    for surface in &records.surfaces {
-        if let Some(made) = surface.geometry.procedural_construction() {
-            hold(&mut held, made.as_str(), surface.id.as_str());
-        }
-    }
-    for curve in &records.curves {
-        if let Some(made) = curve.geometry.procedural_construction() {
-            hold(&mut held, made.as_str(), curve.id.as_str());
-        }
-    }
-    held
-}
-
-/// The bodies `delta` changes, going by who holds its records before and after. `None` when a
-/// record is shared or held by no body directly: then any body may have changed.
-fn touched<'t>(delta: &StateDelta, holders: &[&Holders<'t>]) -> Option<BTreeSet<&'t str>> {
-    let mut bodies = BTreeSet::new();
+/// The records `delta` states or takes away.
+fn changed(delta: &StateDelta) -> BTreeSet<&str> {
     let removed = delta.removed.iter().map(record_id);
-    for id in crate::ir_retain::identities(&delta.records)
+    crate::ir_retain::identities(&delta.records)
         .into_iter()
         .chain(removed)
-    {
+        .collect()
+}
+
+/// The bodies a change of the records `changed` touches, going by who holds them before and
+/// after. `None` when a record is shared or held by no body directly: then any body may have
+/// changed.
+fn touched<'h>(
+    changed: &BTreeSet<&str>,
+    holders: &[&'h Holders<'_>],
+) -> Option<BTreeSet<&'h str>> {
+    let mut bodies = BTreeSet::new();
+    for id in changed {
         let mut found = false;
         for held in holders {
             if let Some(body) = held.get(id) {
-                bodies.insert((*body)?);
+                bodies.insert(body.as_deref()?);
                 found = true;
             }
         }

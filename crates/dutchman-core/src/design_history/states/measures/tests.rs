@@ -2,11 +2,14 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
+use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+use super::records::{holders, Excerpt};
 use super::{DesignStates, Limits, MeasuredBody, StoredStep, LIMITS};
 use crate::design_history::tests::{
     blind, cut, design_only, extrude, feature, feature_id, native, new_body, square_sketch,
@@ -749,6 +752,81 @@ fn a_design_past_the_limits_leaves_its_earliest_states_unmeasured() {
         ..LIMITS
     };
     assert_eq!(known(all), [false, true, true]);
+}
+
+#[test]
+fn a_body_is_measured_when_a_step_that_holds_it_is_asked_for() {
+    let part = model(chain());
+    let states = states(&part, &[]);
+    states.after(&part, &feature_id(3)).unwrap();
+    let measured = |states: &DesignStates<'_>| {
+        let passes = &states.measured.get().unwrap().passes;
+        passes
+            .iter()
+            .map(|pass| pass.bodies.get().is_some())
+            .collect::<Vec<_>>()
+    };
+    // The cube has its pass, and the second cube of the first state one of its own.
+    assert_eq!(measured(&states), [true, false]);
+    states.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(measured(&states), [true, true]);
+}
+
+#[test]
+fn bodies_measured_at_once_and_when_asked_for_are_the_same() {
+    let part = model(design(|cube, nothing| {
+        vec![
+            state(3, nothing, &current()),
+            state(2, &moved(cube, "synthetic:cube:", 7.0), &after(3)),
+            state(1, &moved(cube, "synthetic:second:", 100.0), &after(2)),
+        ]
+    }));
+    let all = |waiting: usize| {
+        let mut states = states(&part, &[]);
+        states.limits = Limits { waiting, ..LIMITS };
+        // From the first step on, against the order they are read in.
+        [1, 2, 3].map(|n| states.after(&part, &feature_id(n)).unwrap())
+    };
+    assert_eq!(all(0), all(LIMITS.waiting));
+}
+
+/// The cube, and a second one beside it.
+fn two_cubes() -> (Topology, Topology) {
+    let ir = design(|_, _| Vec::new());
+    let cube = serde_json::to_value(&ir.geometry).unwrap();
+    let second = moved(&cube, "synthetic:second:", 100.0);
+    let all = serde_json::from_value(both(&cube, &second)).unwrap();
+    (all, serde_json::from_value(second).unwrap())
+}
+
+#[test]
+fn a_record_is_held_by_the_body_above_it() {
+    let (mut all, second) = two_cubes();
+    let edge = second.edges[0].id.as_str().to_owned();
+    let surface = all.faces[0].surface.as_str().to_owned();
+    let wanted = BTreeSet::from([edge.as_str(), surface.as_str(), "synthetic:none"]);
+    let found = holders(&all, &wanted);
+    assert_eq!(found.len(), 2, "nothing holds the last one");
+    assert_eq!(
+        found[edge.as_str()].as_deref(),
+        Some("synthetic:second:body#0")
+    );
+    assert_eq!(found[surface.as_str()].as_deref(), Some(CUBE));
+    // A face of the second cube on the same surface: it belongs to neither.
+    let shared = all.faces[0].surface.clone();
+    all.faces.last_mut().unwrap().surface = shared;
+    assert_eq!(holders(&all, &wanted)[surface.as_str()], None);
+}
+
+#[test]
+fn an_excerpt_holds_one_body_and_counts_the_edges_of_the_others() {
+    let (all, second) = two_cubes();
+    let excerpt = Excerpt::of(&all, &BTreeSet::from(["synthetic:second:body#0"]));
+    assert_eq!(excerpt.faces(), second.faces.len());
+    let mut records = excerpt.into_records();
+    assert_eq!(records.edges.len(), all.edges.len());
+    records.edges.truncate(second.edges.len());
+    assert_eq!(records, second);
 }
 
 #[test]
