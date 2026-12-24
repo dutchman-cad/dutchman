@@ -93,7 +93,10 @@ impl Error {
             | Error::Assembly(_)
             // An empty export is the file itself, not something the reader failed at.
             | Error::EmptyExport(_) => Stage::Input,
-            Error::NotSupportedYet { .. } | Error::Decode(_) | Error::SketchUp(_) | Error::Module(_) => Stage::Decode,
+            Error::NotSupportedYet { .. }
+            | Error::Decode(_)
+            | Error::SketchUp(_)
+            | Error::Module(_) => Stage::Decode,
             Error::NoGeometry(_) | Error::Checks { .. } => Stage::Project,
             Error::Encode(_) | Error::Restate(_) => Stage::Write,
         }
