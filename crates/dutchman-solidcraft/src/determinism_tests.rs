@@ -401,6 +401,137 @@ fn a_saved_design_that_opens_too_slowly_is_opened_once_and_stays_not_checked() {
     ));
 }
 
+/// What happens to the opening of the finished design.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Opening {
+    InTime,
+    TooSlow,
+    Empty,
+    /// The checks of the steps run out of time as well.
+    AllTooSlow,
+}
+
+/// Builds every design, and notes the time it was given for each check of the finished one.
+#[derive(Debug)]
+struct NotesTime {
+    opening: Opening,
+    given: std::sync::Mutex<Vec<(String, Duration)>>,
+}
+impl SolidCraftEvaluator for NotesTime {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        if label == "saved design opening" {
+            let mut given = self.given.lock().unwrap();
+            given.push((label.to_owned(), timeout));
+            match self.opening {
+                Opening::TooSlow | Opening::AllTooSlow => {
+                    std::thread::sleep(timeout);
+                    return Err("SolidCraft timed out".to_owned());
+                }
+                Opening::Empty => {
+                    return Ok(serde_json::json!({"bodies":[],"timeline":[
+                        {"name":"Body","error":"the check refuses the result"}]}));
+                }
+                Opening::InTime => {}
+            }
+        }
+        historical_profiles::tests::Measurement {
+            tie: true,
+            unavailable: false,
+        }
+        .evaluate(design, timeout, label)
+    }
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if label != "saved design checkpoints" {
+            return Err("no construction scripts expected".to_owned());
+        }
+        let mut given = self.given.lock().unwrap();
+        given.push((label.to_owned(), timeout));
+        if self.opening == Opening::AllTooSlow {
+            return Err("SolidCraft timed out".to_owned());
+        }
+        let answer = serde_json::json!({"bodies":[],"timeline":[]});
+        Ok(vec![answer; commands.len()])
+    }
+}
+
+#[test]
+fn a_slow_opening_of_the_finished_design_takes_no_time_from_the_check_of_its_steps() {
+    let model = historical_profiles::tests::model();
+    let allowance = Duration::from_secs(2);
+    let mut written = Vec::new();
+    for opening in [
+        Opening::InTime,
+        Opening::TooSlow,
+        Opening::Empty,
+        Opening::AllTooSlow,
+    ] {
+        let host = Arc::new(NotesTime {
+            opening,
+            given: std::sync::Mutex::default(),
+        });
+        let writer = SolidCraftWriter::new()
+            .evaluator(host.clone())
+            .opening_timeout(allowance);
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        written.push(bytes);
+        let given = host.given.lock().unwrap();
+        let openings = given
+            .iter()
+            .filter(|(label, _)| label == "saved design opening");
+        assert_eq!(openings.count(), 1, "{given:?}");
+        let steps = given
+            .iter()
+            .find(|(label, _)| label == "saved design checkpoints");
+        let evidence = report.verification_checks().last().unwrap();
+        let reason = evidence["reason"].as_str().unwrap_or_default();
+        let slow = matches!(opening, Opening::TooSlow | Opening::AllTooSlow);
+        assert_eq!(
+            reason.contains("opens the same on another computer"),
+            slow,
+            "{reason}"
+        );
+        let code = Some("verification/opening-not-confirmed");
+        let mut losses = report.losses().iter();
+        assert_eq!(losses.any(|loss| loss.code.as_deref() == code), slow);
+        // A step that failed stays what the report says, and stops the check as before.
+        assert_eq!(
+            report.failed_steps().len(),
+            usize::from(opening == Opening::Empty)
+        );
+        if opening == Opening::Empty {
+            assert_eq!(evidence["status"], "incomplete");
+            continue;
+        }
+        // With one shared time, an opening that ran out would have left nothing.
+        assert!(steps.unwrap().1 * 4 > allowance * 3, "{given:?}");
+        let all = opening != Opening::AllTooSlow;
+        assert_eq!(evidence["not_checked"] == 0, all, "{evidence}");
+        assert_eq!(report.unchecked_steps().is_none(), all);
+        assert_eq!(
+            reason.contains("its steps were checked"),
+            slow && all,
+            "{reason}"
+        );
+        let complete = opening == Opening::InTime;
+        assert_eq!(evidence["status"] == "complete", complete);
+        if !complete {
+            assert!(!matches!(report.outcome().unwrap().check, Check::Verified));
+        }
+    }
+    assert!(written.iter().all(|bytes| bytes == &written[0]));
+}
+
 /// SolidCraft's own check refuses an imported body on its first opening only: by then the body
 /// is in the store, and the next opening takes it from there.
 #[cfg(unix)]

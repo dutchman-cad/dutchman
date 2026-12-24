@@ -2941,6 +2941,12 @@ checked in batches. Completed checkpoint batches remain checked if a later batch
 limit. No verification result rewrites this
 finished archive.
 
+Opening the whole file can take long, because it may compute every imported body again as a
+computer that never opened the design does. The steps then have a time limit of their own. When
+the time for the opening runs out, the steps are still checked. `status` is then `incomplete`,
+`reason` says that it isn't confirmed that the design opens the same on another computer, and an
+`Info` loss has the code `verification/opening-not-confirmed`.
+
 
 An interrupted check also gives an `Info` loss with the code `verification/incomplete` and the
 subject `verification`, whose message is the `reason`. The features it didn't reach stay

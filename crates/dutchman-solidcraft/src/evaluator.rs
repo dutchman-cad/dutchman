@@ -120,12 +120,13 @@ impl CliEvaluator {
             .map_err(|err| format!("no folder for imported bodies: {err}"))
     }
 
-    /// The answer of one measured inspection. `None` when it gave no usable measurement.
+    /// The answer of one measured inspection. `None` when it isn't `usable`.
     fn inspect(
         &self,
         design: &[u8],
         timeout: Duration,
         label: &str,
+        usable: fn(&Value) -> bool,
     ) -> Result<Option<Value>, String> {
         let command = serde_json::json!({"command":"document.inspect","params":{"measure":true}});
         let measured = match self.run(design, &[command], timeout, label) {
@@ -135,7 +136,7 @@ impl CliEvaluator {
         Ok(measured
             .filter(|results| results.len() == 1)
             .and_then(|mut results| results.pop())
-            .filter(crate::verify::measured_evaluation))
+            .filter(usable))
     }
 
     /// Whether this conversion saw SolidCraft take every body it has stored without an error, so
@@ -192,7 +193,8 @@ impl SolidCraftEvaluator for CliEvaluator {
         } else {
             timeout.min(self.inspection_limit)
         };
-        if let Some(result) = self.inspect(design, limit, label)? {
+        let usable = crate::verify::measured_evaluation;
+        if let Some(result) = self.inspect(design, limit, label, usable)? {
             return Ok(result);
         }
         let left = if self.unstored && timeout != Duration::MAX {
@@ -210,10 +212,24 @@ impl SolidCraftEvaluator for CliEvaluator {
         label: &str,
     ) -> Result<Value, String> {
         let started = dutchman_core::time::Instant::now();
+        let fresh = Self {
+            path: self.path.clone(),
+            unstored: true,
+            own_store: None,
+            // Without a stored import, the first start does all the work.
+            inspection_limit: Duration::MAX,
+        };
         // Only one start may use the store: it can keep a body that this start is the first to
         // see, and a second start would take that one without its error.
-        if self.inspects() && self.knows_first_opening(design) {
-            if let Some(result) = self.inspect(design, timeout, label)? {
+        if self.inspects() {
+            let opened = if self.knows_first_opening(design) {
+                self
+            } else {
+                &fresh
+            };
+            // Whether it opens doesn't depend on sizes, which an open body has none of.
+            let usable = crate::verify::opened_evaluation;
+            if let Some(result) = opened.inspect(design, timeout, label, usable)? {
                 return Ok(result);
             }
         }
@@ -222,14 +238,7 @@ impl SolidCraftEvaluator for CliEvaluator {
         } else {
             timeout.saturating_sub(started.elapsed())
         };
-        let fresh = Self {
-            path: self.path.clone(),
-            unstored: true,
-            own_store: None,
-            // Without a stored import, the first start does all the work.
-            inspection_limit: Duration::MAX,
-        };
-        fresh.measure(design, left, label)
+        fresh.evaluate(design, left, label)
     }
 
     fn run(

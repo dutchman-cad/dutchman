@@ -3830,6 +3830,38 @@ fn wait(
 /// refusal. Incomplete command answers fall back to the full evaluation transport.
 #[cfg(not(target_family = "wasm"))]
 pub(crate) fn measured_evaluation(value: &Value) -> bool {
+    if !opened_evaluation(value) {
+        return false;
+    }
+    let Ok(eval) = parse(value) else { return false };
+    if !eval.errors.is_empty() {
+        return true;
+    }
+    let Some(bodies) = value.get("bodies").and_then(Value::as_array) else {
+        return false;
+    };
+    bodies.iter().zip(&eval.bodies).all(|(raw, body)| {
+        raw.get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| !name.is_empty())
+            && raw.get("volume_mm3").is_some()
+            && body.volume.is_finite()
+            && body.volume >= 0.0
+            && body
+                .area
+                .is_some_and(|area| area.is_finite() && area >= 0.0)
+            && body.center.is_some()
+            && body.size.is_some()
+            && body
+                .bounds
+                .is_some_and(|(min, max)| min.iter().zip(max).all(|(low, high)| *low <= high))
+    })
+}
+
+/// An inspection that says of every step whether it rebuilds, and shows a body or names a step
+/// that doesn't. Its bodies need no sizes.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn opened_evaluation(value: &Value) -> bool {
     let Some(timeline) = value.get("timeline").and_then(Value::as_array) else {
         return false;
     };
@@ -3851,28 +3883,7 @@ pub(crate) fn measured_evaluation(value: &Value) -> bool {
     }
     // A body-free inspection cannot establish that every sketch was evaluated.
     // Keep the full evaluation path for sketch-only and empty designs.
-    if eval.bodies.is_empty() {
-        return false;
-    }
-    let Some(bodies) = value.get("bodies").and_then(Value::as_array) else {
-        return false;
-    };
-    bodies.iter().zip(&eval.bodies).all(|(raw, body)| {
-        raw.get("name")
-            .and_then(Value::as_str)
-            .is_some_and(|name| !name.is_empty())
-            && raw.get("volume_mm3").is_some()
-            && body.volume.is_finite()
-            && body.volume >= 0.0
-            && body
-                .area
-                .is_some_and(|area| area.is_finite() && area >= 0.0)
-            && body.center.is_some()
-            && body.size.is_some()
-            && body
-                .bounds
-                .is_some_and(|(min, max)| min.iter().zip(max).all(|(low, high)| *low <= high))
-    })
+    !eval.bodies.is_empty()
 }
 
 /// A reusable answer must also pass the geometry reader's existing schema checks.
@@ -3978,6 +3989,22 @@ mod tests {
         super::Extent {
             volume: side * side * side,
             bounds: ([0.0; 3], [side; 3]),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    #[test]
+    fn a_body_without_sizes_shows_that_the_design_opens_and_measures_nothing() {
+        let steps = serde_json::json!([{"name": "Step 1"}]);
+        let open = serde_json::json!({"timeline": steps, "bodies": [{"name": "Body1"}]});
+        assert!(super::opened_evaluation(&open));
+        assert!(!super::measured_evaluation(&open));
+        for nothing in [
+            serde_json::json!({"timeline": steps, "bodies": []}),
+            serde_json::json!({"bodies": [{"name": "Body1"}]}),
+            serde_json::json!({"ok": false, "timeline": steps, "bodies": [{"name": "Body1"}]}),
+        ] {
+            assert!(!super::opened_evaluation(&nothing), "{nothing}");
         }
     }
 
