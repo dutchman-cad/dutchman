@@ -449,7 +449,10 @@ impl dutchman_solidcraft::SolidCraftEvaluator for SweptBox {
             .as_array()
             .unwrap()
             .iter()
-            .any(|feature| feature["type"] == "sweep" && feature["suppressed"] != true);
+            .any(|feature| {
+                (feature["type"] == "sweep" || feature["name"] == "Face extent")
+                    && feature["suppressed"] != true
+            });
         let height = if live { self.swept } else { 10.0 };
         Ok(
             json!({"bodies": [{"name": "unit cube", "volume_mm3": 100.0 * height,
@@ -18253,6 +18256,65 @@ fn displaced_draft_requires_a_source_checkpoint() {
     *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(&model, &trim_extent_writer());
     assert!(history_line(&report).contains("stored source result edge checkpoint"));
+}
+
+/// An untapered join that starts at the top face and runs back into the block, with no result
+/// stored after it.
+fn reversed_face_start(change: impl FnOnce(&mut Value)) -> Model {
+    face_ended_extrude_with(true, 0.0, true, |definition| {
+        definition["op"] = json!("join");
+        definition["direction"] = json!({"kind": "reversed_profile_normal"});
+        change(definition);
+    })
+}
+
+#[test]
+fn a_reversed_face_start_without_a_stored_result_stays_only_where_the_finished_shape_confirms_it() {
+    let _integration_test = crate::parallel_test();
+    let model = reversed_face_start(|_| {});
+    let checked = |swept| {
+        trim_extent_writer()
+            .replay(Verification::Auto)
+            .evaluator(std::sync::Arc::new(SweptBox { swept }))
+    };
+    for (writer, refusal) in [
+        (checked(10.0), None),
+        (checked(12.0), Some("replay differs")),
+        (trim_extent_writer(), Some("could not confirm its start")),
+    ] {
+        let kept = refusal.is_none();
+        let (document, report) = convert(&model, &writer);
+        let extrude = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["name"] == "Face extent");
+        assert_eq!(extrude.is_some(), kept, "{report:?}");
+        if let Some(extrude) = extrude {
+            assert_eq!(extrude["extent"]["direction"], "negative");
+            assert_eq!(extrude["extent"]["distance"], "2 mm");
+        }
+        if let Some(refusal) = refusal {
+            let why = report
+                .outcome()
+                .unwrap()
+                .features
+                .iter()
+                .find_map(|feature| feature.reason.as_deref())
+                .unwrap();
+            assert!(why.contains(refusal), "{why}");
+        }
+    }
+    // With a draft, the finished shape alone doesn't settle which way it leans.
+    let drafted = reversed_face_start(|definition| {
+        definition["extent"]["side"]["draft"] = json!(-0.2_f64.atan());
+    });
+    let (_, report) = convert(&drafted, &checked(10.0));
+    assert!(
+        history_line(&report).contains("stored source result edge checkpoint"),
+        "{}",
+        history_line(&report)
+    );
 }
 
 /// A target that writes the end planes proven from stored states.

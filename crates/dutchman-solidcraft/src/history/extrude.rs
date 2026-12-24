@@ -47,6 +47,12 @@ pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 /// Removed from helper sketches by the history mapper after recording them.
 pub(super) const START_PROFILE: &str = "_start_profile";
 
+/// Why an untapered extrude that runs back from a face is kept only after a check.
+pub(super) const UNPROVEN_START: &str =
+    "it starts at a face and runs back towards its sketch, the \
+     file stores no single result right after it, and SolidCraft's check could not confirm its \
+     start";
+
 /// Source result witnesses; removed before any design is replayed or saved.
 pub(super) const RESULT_SAMPLES: &str = "_extrude_result_samples";
 
@@ -1082,7 +1088,16 @@ fn map_ends(
         return Err("a draft whose direction only the stored result settles is not supported yet on an extrude written as two features".to_owned());
     }
     let result_samples = if translated_start {
-        Some(start_result_samples(feature, ctx)?)
+        match start_result_samples(feature, ctx) {
+            Ok(samples) => Some(samples),
+            // Without a taper only the start is in question, and the finished shape can settle
+            // that. A taper's direction and reference section need the state after this step.
+            Err(_) if !shifted_draft && !unsettled_draft => {
+                ctx.start_unproven = true;
+                None
+            }
+            Err(reason) => return Err(reason),
+        }
     } else if unsettled_draft {
         Some(start_result_samples(feature, ctx).map_err(|_| {
             "the source does not settle which way its draft leans, and it stores no single result to check it against; this is not supported yet"

@@ -1824,8 +1824,10 @@ does not copy source constraints or external links. Slanted drafted starts and
 non-blind displaced draft are not supported yet. Reversed blind face starts also
 use the translated plane. These constructions require one stored source result
 checkpoint, and every stored edge sample must lie on the rebuilt result within
-the existing position tolerance. Missing or differing checks keep the original
-geometry; no alternative taper reference or sign is tried. The check compares the
+the existing position tolerance. Without a checkpoint, a reversed blind face start
+without a draft stays only where the finished shape confirms it. Other missing or
+differing checks keep the original geometry; no alternative taper reference or sign
+is tried. The check compares the
 whole body, so a difference left by an earlier step stops the history here too.
 
 A cut with a draft, and a drafted extrusion that starts away from its sketch plane, state

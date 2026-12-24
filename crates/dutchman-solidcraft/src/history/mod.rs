@@ -2048,6 +2048,9 @@ pub(crate) struct Context<'a> {
     /// Whether the feature just mapped joins a body that has no name, so that its targets are
     /// left out ([`extrude::UNLISTED_TARGET`]).
     unlisted_target: bool,
+    /// Set by the feature being mapped: no stored result proves its start at a face
+    /// ([`extrude::UNPROVEN_START`]).
+    start_unproven: bool,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
@@ -2213,6 +2216,7 @@ impl<'a> Context<'a> {
             copies_adjusted: false,
             wall_sides_unknown: false,
             unlisted_target: false,
+            start_unproven: false,
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
@@ -4429,6 +4433,7 @@ fn map_into(
         let copies_adjusted = std::mem::take(&mut ctx.copies_adjusted);
         let wall_sides_unknown = std::mem::take(&mut ctx.wall_sides_unknown);
         let unlisted_target = std::mem::take(&mut ctx.unlisted_target);
+        let start_unproven = std::mem::take(&mut ctx.start_unproven);
         let profiles_measured = std::mem::take(&mut ctx.profiles_measured);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
@@ -4506,7 +4511,9 @@ fn map_into(
                 }
                 let unlisted = (unlisted_target && Some(id) == last_emitted)
                     .then_some(extrude::UNLISTED_TARGET);
-                let assumed = unlisted.or_else(|| assumed_turn(feature));
+                let start =
+                    (start_unproven && Some(id) == last_emitted).then_some(extrude::UNPROVEN_START);
+                let assumed = unlisted.or(start).or_else(|| assumed_turn(feature));
                 if let Some(why) = assumed.filter(|_| !imported_body) {
                     history.unconfirmed.insert(id);
                     history.assumed.insert(id, why);
