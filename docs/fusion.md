@@ -1494,6 +1494,28 @@ by guessed geometry; the sketch is left out (`history/sketch-unresolved`) and la
 only the curves they name. A nonplanar historical face boundary remains a separate face
 selection blocker. Targets before 0.44 keep their existing output and refusals.
 
+### Profiles picked as curves of a 3D sketch
+
+On SolidCraft 0.69 and newer, a revolve can take its profile from curves picked in one 3D
+sketch, without a stated profile plane. The solved curves (lines, arcs, circles, and splines
+with an exact planar form) must lie in one plane and form closed outlines. An outline inside
+another is its hole, as in a planar sketch. Dutchman keeps the 3D sketch and writes a planar
+profile copy as above; a later edit of the 3D sketch does not move that copy.
+
+A full or symmetric revolve needs nothing more. A partial or unequal two-sided revolve turns
+to the side that its curves prove: they must all lie on one side of the axis. An arc counts
+with its whole circle there, so a partial revolve of a half disc whose center is on the axis
+stops, and so does one with a spline in its profile.
+
+The step stays editable only when the source confirms the whole shape: the finished design,
+or the exact bodies stored right after the step when later steps follow. Box, volume, and
+center of mass all have to agree, so a wrong outline, depth, side, or height that moves
+them stops the step. A step without such a stored state stops too.
+
+These also stop the step with a named reason: curves that are not in one plane, an outline that
+is open, branches, or crosses itself, outlines that touch or cross, a curve that could not be
+read, and picks from several 3D sketches or mixed with other picks.
+
 ## A .f3d whose inserted designs are missing
 
 A Fusion assembly saved as one `.f3d` can hold components inserted from other Fusion designs. The

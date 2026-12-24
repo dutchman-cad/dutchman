@@ -31320,6 +31320,10 @@ struct RecordedEvaluator {
     reject_curve_candidate: bool,
     warning: bool,
     require_untransformed: bool,
+    /// Gives each body's center of mass.
+    centers: bool,
+    /// How far above the original the rebuilt body stands.
+    raised: f64,
 }
 
 impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
@@ -31359,9 +31363,17 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
                             == Some("curves")
                 });
         self.calls.lock().unwrap().push(label.to_owned());
+        let mut body = json!({"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
+            "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}});
+        if label == "history" && self.raised != 0.0 {
+            body["bbox"] =
+                json!({"min": [0.0, 0.0, self.raised], "max": [10.0, 10.0, 10.0 + self.raised]});
+        }
+        if self.centers {
+            body["center_of_mass"] = json!([5, 5, 5]);
+        }
         Ok(json!({
-            "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
-                "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+            "bodies": [body],
             "timeline": [{"name": "Original geometry", "error": if rejected { json!("Synthetic candidate refusal") } else { Value::Null },
                 "warning": if self.warning { "1 face could not be meshed" } else { "" }}],
             "total": {"faces": 6}
@@ -34230,6 +34242,185 @@ fn spatial_044_extrudes_use_host_measurements_without_profile_inference() {
             .unwrap()
             .iter()
             .any(|label| label == "history"));
+    }
+}
+
+/// The square of [`spatial_044_extrude`], from the origin to 10 mm along X and Y, turned over
+/// `span` about the axis through `origin` along `direction`.
+fn spatial_revolve(origin: [f64; 3], direction: [f64; 3], span: Value) -> Model {
+    let mut model = spatial_044_extrude(0.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let block = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#2")
+        .unwrap();
+    let operation = &mut block["definition"]["operation"];
+    let (profile, output) = (
+        operation["value"]["profile"].clone(),
+        operation["value"]["output"].clone(),
+    );
+    *operation = json!({"kind": "revolve", "value": {"profile": profile,
+        "axis": {"inputs": [], "after": [], "resolved_in": {},
+            "resolved": {"origin": xyz(origin), "direction": xyz(direction)}},
+        "span": span, "output": output, "native_options": {}, "source_settings": {}}});
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+/// A writer for SolidCraft 0.69 whose check finds the source cube. With `different` the rebuilt
+/// body has only another volume, and `raised` puts it that far above the source's.
+fn recorded_069_writer(different: bool, raised: f64) -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0))
+        .evaluator(std::sync::Arc::new(RecordedEvaluator {
+            different_history: different,
+            centers: true,
+            raised,
+            ..RecordedEvaluator::default()
+        }))
+}
+
+/// The plane normal of the planar copy named `title` in `document`.
+fn copied_normal(document: &Value, title: &str) -> [f64; 3] {
+    let copy = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["name"] == title)
+        .unwrap();
+    let axis = |name: &str| -> [f64; 3] {
+        serde_json::from_value(copy["plane"]["plane"][name].clone()).unwrap()
+    };
+    let ([a, b, c], [d, e, f]) = (axis("x_dir"), axis("y_dir"));
+    [b * f - c * e, c * d - a * f, a * e - b * d]
+}
+
+/// Why `model`'s step of this `kind` was not rebuilt.
+fn blocked_reason(model: &Model, writer: &SolidCraftWriter, kind: &str) -> String {
+    let (_, report) = convert(model, writer);
+    let outcome = report.outcome().unwrap();
+    let step = outcome.features.iter().find(|f| f.kind == kind).unwrap();
+    assert_eq!(
+        step.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    step.reason.clone().unwrap()
+}
+
+#[test]
+fn a_revolve_of_3d_sketch_curves_turns_as_the_source_does() {
+    let _integration_test = crate::parallel_test();
+    let cli = scoped_bodies_cli();
+    let quarter = std::f64::consts::FRAC_PI_2;
+    for side in [1.0, -1.0] {
+        // By the right-hand rule about +Y, the square at +X turns toward -Z.
+        let toward = [0.0, 0.0, -side];
+        for (start, end, first, second) in [
+            (json!({"kind": "at_origin"}), quarter, 90.0_f64, None),
+            (design_amount(quarter / 2.0), quarter, 90.0, Some(45.0_f64)),
+        ] {
+            let span = design_span(start, design_amount(end));
+            let model = spatial_revolve([0.0; 3], [0.0, side, 0.0], span);
+            let (bytes, report) = written_with(&model, &recorded_069_writer(false, 0.0));
+            assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+            let (document, _) = convert(&model, &recorded_069_writer(false, 0.0));
+            let revolve = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == "revolve")
+                .unwrap();
+            assert_eq!(revolve["profiles"]["type"], "curves");
+            let normal = copied_normal(&document, "3D sketch revolve profile");
+            let sign: f64 = normal.iter().zip(toward).map(|(a, b)| a * b).sum();
+            assert!((sign.abs() - 1.0).abs() < 1e-9, "{normal:?}");
+            let degrees = |key: &str| -> Option<f64> {
+                let text = revolve.get(key)?.as_str()?;
+                Some(text.trim_end_matches(" deg").parse().unwrap())
+            };
+            // SolidCraft turns `angle` toward the sketch normal and `angle2` away from it.
+            let (angle, angle2) = match second {
+                None => (sign.signum() * first, None),
+                Some(second) if sign > 0.0 => (first, Some(second)),
+                Some(second) => (second, Some(first)),
+            };
+            assert!(
+                (degrees("angle").unwrap() - angle).abs() < 1e-9,
+                "{revolve}"
+            );
+            assert_eq!(degrees("angle2").is_some(), angle2.is_some(), "{revolve}");
+            if let Some((got, want)) = degrees("angle2").zip(angle2) {
+                assert!((got - want).abs() < 1e-9, "{revolve}");
+            }
+            if let Some(cli) = &cli {
+                // The square's middle turns 5 mm from the axis.
+                let turned = (first + second.unwrap_or(0.0)).to_radians();
+                let volume = volumes(cli, &bytes);
+                assert_eq!(volume.len(), 1);
+                assert!(
+                    (volume[0] / (500.0 * turned) - 1.0).abs() < 1e-3,
+                    "{volume:?}"
+                );
+                let (low, high) = bounds(cli, &bytes)[0];
+                let back = second.map_or(0.0, |second| 10.0 * second.to_radians().sin());
+                let (min, max) = if side > 0.0 {
+                    (-10.0, back)
+                } else {
+                    (-back, 10.0)
+                };
+                assert!((low[2] - min).abs() < 1e-2, "{low:?}");
+                assert!((high[2] - max).abs() < 1e-2, "{high:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_revolve_of_3d_sketch_curves_stops_where_nothing_proves_it() {
+    let _integration_test = crate::parallel_test();
+    let turn = |degrees: f64| {
+        design_span(
+            json!({"kind": "at_origin"}),
+            design_amount(degrees.to_radians()),
+        )
+    };
+    let up = [0.0, 1.0, 0.0];
+    let unchecked = |version: &str| {
+        SolidCraftWriter::new()
+            .target_version(Some(version.parse().unwrap()))
+            .verification(Verification::Off)
+    };
+    let unconfirmed = "has not been confirmed against the source body";
+    for (origin, degrees, writer, reason) in [
+        // The square lies on both sides of the axis.
+        (
+            [5.0, 0.0, 0.0],
+            90.0,
+            recorded_069_writer(false, 0.0),
+            "must lie on one side of the oriented axis",
+        ),
+        (
+            [0.0, 0.0, 1.0],
+            90.0,
+            recorded_069_writer(false, 0.0),
+            "its axis is not in the sketch plane",
+        ),
+        // In the right place with only another volume.
+        ([0.0; 3], 360.0, recorded_069_writer(true, 0.0), unconfirmed),
+        ([0.0; 3], 360.0, unchecked("0.69.0"), unconfirmed),
+        (
+            [0.0; 3],
+            360.0,
+            unchecked("0.44.0"),
+            "needs SolidCraft 0.69 or newer",
+        ),
+    ] {
+        let model = spatial_revolve(origin, up, turn(degrees));
+        let why = blocked_reason(&model, &writer, "revolve");
+        assert!(why.contains(reason), "{reason}: {why}");
     }
 }
 

@@ -4,8 +4,10 @@ use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use super::super::crossing;
+use super::super::profile::whole_boundaries;
 use super::super::sketch::{
-    cross, distance, dot, number, synthesized, unit, v3, COINCIDENT, PARALLEL, V3,
+    cross, distance, dot, number, synthesized, unit, v3, Mapped, COINCIDENT, PARALLEL, V3,
 };
 use super::Context;
 
@@ -109,30 +111,33 @@ impl Frame {
                 }
                 json!({"kind":"nurbs","curve":curve})
             }
-            // The 3D sketch is written without this curve.
-            "not_carried" | "native" => {
-                let why = match geometry.get("why").and_then(Value::as_str) {
-                    Some(why) => why.to_owned(),
-                    None => {
-                        let native = geometry.get("native_kind").and_then(Value::as_str);
-                        format!(
-                            "source geometry \"{}\" has no neutral form",
-                            native.unwrap_or("unknown")
-                        )
-                    }
-                };
-                return Err(format!(
-                    "its 3D profile uses a curve the 3D sketch does not carry: {why}"
-                ));
-            }
-            _ => {
-                return Err(format!(
-                    "a 3D sketch profile with {kind} geometry is not supported yet"
-                ))
-            }
+            _ => return Err(unread(geometry)),
         };
         Ok((out, false))
     }
+}
+
+/// Why a profile cannot take this curve.
+fn unread(geometry: &Value) -> String {
+    let kind = geometry
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown");
+    // The 3D sketch is written without this curve.
+    if matches!(kind, "not_carried" | "native") {
+        let why = match geometry.get("why").and_then(Value::as_str) {
+            Some(why) => why.to_owned(),
+            None => {
+                let native = geometry.get("native_kind").and_then(Value::as_str);
+                format!(
+                    "source geometry \"{}\" has no neutral form",
+                    native.unwrap_or("unknown")
+                )
+            }
+        };
+        return format!("its 3D profile uses a curve the 3D sketch does not carry: {why}");
+    }
+    format!("a 3D sketch profile with {kind} geometry is not supported yet")
 }
 
 /// SolidCraft extrudes planar sketch curves, so keep the 3D source and make an exact planar
@@ -163,6 +168,9 @@ fn map_limited(
     if !ctx.spatial.contains_key(sketch) {
         return Err("its sketch is not an earlier mapped 3D sketch".to_owned());
     }
+    if value.get("curves").is_some() {
+        return drawn(sketch, value, ctx, constraint_limit);
+    }
     let profiles = ctx
         .row("spatial_sketches", sketch)
         .and_then(|s| s.get("profiles"))
@@ -187,10 +195,136 @@ fn map_limited(
         sketch,
         &selected,
         "3D sketch extrude profile",
+        false,
         ctx,
         constraint_limit,
     )
 }
+
+/// A profile stated only as the curves picked in a 3D sketch. They must form closed outlines in
+/// one plane, which is the copy's. Outlines inside each other are holes as in a planar sketch.
+fn drawn(
+    sketch: &str,
+    value: &Value,
+    ctx: &mut Context,
+    constraint_limit: usize,
+) -> Result<(String, Value), String> {
+    const FLAT: &str = "its 3D sketch profile encloses no area";
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("a profile picked as curves of a 3D sketch needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable".to_owned());
+    }
+    let picked = value
+        .get("curves")
+        .and_then(Value::as_array)
+        .filter(|curves| !curves.is_empty() && curves.len() <= MAX_EDGES)
+        .ok_or("its 3D profile selection is empty or exceeds SolidCraft’s 2000-edge limit")?;
+    let mut curves = Vec::with_capacity(picked.len());
+    for id in picked {
+        let id = id.as_str().ok_or("its 3D profile curve is missing")?;
+        let geometry = ctx
+            .row("spatial_sketch_entities", id)
+            .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch))
+            .and_then(|row| row.get("geometry"))
+            .ok_or("its 3D profile uses a missing sketch curve")?;
+        if !matches!(
+            geometry.get("kind").and_then(Value::as_str),
+            Some("line" | "arc" | "circle" | "nurbs")
+        ) {
+            return Err(unread(geometry));
+        }
+        curves.push((id, geometry));
+    }
+    let ends = curves
+        .iter()
+        .map(|(_, geometry)| {
+            let ends = super::ends(geometry)?;
+            Ok(ends.map(|[start, end]| [start.at, end.at]))
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let loops = closed_loops(&ends).map_err(|fault| {
+        match fault {
+            Fault::Open => "its 3D sketch profile is not closed: a curve end meets no other picked curve; revolving open curves of a 3D sketch is not supported yet",
+            Fault::Branched => "its 3D sketch profile branches: more than two picked curve ends meet at one point, which is not supported yet",
+        }
+        .to_owned()
+    })?;
+    let geometries: Vec<&Value> = curves.iter().map(|(_, geometry)| *geometry).collect();
+    // Two straight lines between the same points enclose nothing.
+    if loops.iter().any(|ring| {
+        ring.len() == 2
+            && ring.iter().all(|(index, _)| {
+                geometries
+                    .get(*index)
+                    .and_then(|geometry| geometry.get("kind"))
+                    .and_then(Value::as_str)
+                    == Some("line")
+            })
+    }) {
+        return Err(FLAT.to_owned());
+    }
+    // Whether every curve lies in the plane is checked where the curves are copied.
+    let (origin, normal, x) = plane_of(&geometries, &ends, FLAT)?;
+    let rows: Vec<Value> = loops
+        .iter()
+        .map(|ring| {
+            let boundary: Vec<Value> = ring
+                .iter()
+                .filter_map(|(index, reversed)| {
+                    let (id, _) = curves.get(*index)?;
+                    Some(json!({"entity": id, "reversed": reversed}))
+                })
+                .collect();
+            json!({"origin": xyz(origin), "normal": xyz(normal), "u_axis": xyz(x),
+                "boundary": boundary})
+        })
+        .collect();
+    copy(
+        sketch,
+        &rows.iter().collect::<Vec<_>>(),
+        "3D sketch revolve profile",
+        true,
+        ctx,
+        constraint_limit,
+    )
+}
+
+/// How far the picked lines, circles and arcs of `reference`, a profile stated as curves of a 3D
+/// sketch, reach along `at`: an arc counts with its whole circle. `None` for any other profile,
+/// and for one with a curve whose reach is not known.
+pub(in crate::history) fn reach(
+    reference: &Value,
+    ctx: &Context,
+    at: impl Fn(V3) -> f64,
+) -> Option<(f64, f64)> {
+    if reference.get("kind").and_then(Value::as_str) != Some("spatial_sketch_profiles") {
+        return None;
+    }
+    let curves = reference.pointer("/value/curves")?.as_array()?;
+    let mut reach: Option<(f64, f64)> = None;
+    for id in curves {
+        let geometry = ctx
+            .row("spatial_sketch_entities", id.as_str()?)?
+            .get("geometry")?;
+        let (a, b) = match geometry.get("kind")?.as_str()? {
+            "line" => (at(v3(geometry.get("start"))?), at(v3(geometry.get("end"))?)),
+            "circle" | "arc" => {
+                let center = at(v3(geometry.get("center"))?);
+                let radius = number(geometry.get("radius"))?.abs();
+                (center - radius, center + radius)
+            }
+            _ => return None,
+        };
+        if !a.is_finite() || !b.is_finite() {
+            return None;
+        }
+        let (low, high) = reach.unwrap_or((a, a));
+        reach = Some((low.min(a).min(b), high.max(a).max(b)));
+    }
+    reach
+}
+
+/// SolidCraft 0.44 profile detection admits at most 2,000 lifted edges.
+const MAX_EDGES: usize = 2000;
 
 /// The most curves one loft section takes from a 3D sketch.
 const MAX_SECTION: usize = 1000;
@@ -258,13 +392,18 @@ pub(in crate::history) fn section(
         })
         .collect();
     let geometries: Vec<&Value> = curves.iter().map(|(_, geometry)| *geometry).collect();
-    let (origin, normal, x) = plane_of(&geometries, &ends)?;
+    let (origin, normal, x) = plane_of(
+        &geometries,
+        &ends,
+        "its loft section in a 3D sketch encloses no area",
+    )?;
     let row = json!({"origin": xyz(origin), "normal": xyz(normal), "u_axis": xyz(x),
         "boundary": boundary});
     copy(
         sketch,
         &[&row],
         "3D sketch loft section",
+        false,
         ctx,
         super::constraints::MAX_CONSTRAINTS,
     )
@@ -293,6 +432,51 @@ fn closed_loop(ends: &[Option<[V3; 2]>]) -> Result<Vec<(usize, bool)>, String> {
         .map(|ends| ends.filter(|[start, end]| !meet(*start, *end)))
         .collect::<Option<_>>()
         .ok_or(BRANCHED)?;
+    let loops = joined_loops(&ends).map_err(|fault| match fault {
+        Fault::Open => OPEN,
+        Fault::Branched => BRANCHED,
+    })?;
+    match <[_; 1]>::try_from(loops) {
+        Ok([only]) => Ok(only),
+        Err(_) => Err(BRANCHED.to_owned()),
+    }
+}
+
+/// Why curves do not run around closed loops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Fault {
+    /// A curve end meets no other curve.
+    Open,
+    /// More than two curve ends meet at one point.
+    Branched,
+}
+
+/// The closed loops that curves with these ends run around, in the order of the first curve of
+/// each. `None` for ends is a curve that closes on itself, which is a loop of its own.
+fn closed_loops(ends: &[Option<[V3; 2]>]) -> Result<Vec<Vec<(usize, bool)>>, Fault> {
+    let mut loops = Vec::new();
+    let mut open = Vec::new();
+    for (index, ends) in ends.iter().enumerate() {
+        match ends.filter(|[start, end]| length(sub(*start, *end)) > COINCIDENT) {
+            Some(ends) => open.push((index, ends)),
+            None => loops.push(vec![(index, false)]),
+        }
+    }
+    let joints: Vec<[V3; 2]> = open.iter().map(|(_, ends)| *ends).collect();
+    for ring in joined_loops(&joints)? {
+        loops.push(
+            ring.into_iter()
+                .filter_map(|(at, reversed)| Some((open.get(at)?.0, reversed)))
+                .collect(),
+        );
+    }
+    loops.sort_by_key(|ring| ring.first().map(|(index, _)| *index));
+    Ok(loops)
+}
+
+/// The closed loops of open curves with these ends, each starting at its first curve.
+fn joined_loops(ends: &[[V3; 2]]) -> Result<Vec<Vec<(usize, bool)>>, Fault> {
+    let meet = |a: V3, b: V3| length(sub(a, b)) <= COINCIDENT;
     // The one other curve end that meets each curve end.
     let mut joined = Vec::with_capacity(ends.len());
     for (index, curve) in ends.iter().enumerate() {
@@ -302,33 +486,37 @@ fn closed_loop(ends: &[Option<[V3; 2]>]) -> Result<Vec<(usize, bool)>, String> {
                 for (side, at) in points.iter().enumerate() {
                     if other != index && meet(*point, *at) && slot.replace((other, side)).is_some()
                     {
-                        return Err(BRANCHED.to_owned());
+                        return Err(Fault::Branched);
                     }
                 }
             }
         }
         let [Some(before), Some(after)] = both else {
-            return Err(OPEN.to_owned());
+            return Err(Fault::Open);
         };
         joined.push([before, after]);
     }
-    // Enter each curve at one end and leave it at the other, back to the first.
-    let mut order = vec![(0, false)];
-    let mut at = joined.first().map(|[_, after]| *after);
-    while let Some((curve, entered)) = at.filter(|(curve, _)| *curve != 0) {
-        if order.len() >= ends.len() {
-            return Err(BRANCHED.to_owned());
+    let mut taken = BTreeSet::new();
+    let mut loops = Vec::new();
+    for (first, [_, after]) in joined.iter().enumerate() {
+        if !taken.insert(first) {
+            continue;
         }
-        order.push((curve, entered == 1));
-        at = joined
-            .get(curve)
-            .map(|[before, after]| if entered == 0 { *after } else { *before });
+        // Enter each curve at one end and leave it at the other, back to the first.
+        let mut order = vec![(first, false)];
+        let mut at = Some(*after);
+        while let Some((curve, entered)) = at.filter(|(curve, _)| *curve != first) {
+            if !taken.insert(curve) {
+                return Err(Fault::Branched);
+            }
+            order.push((curve, entered == 1));
+            at = joined
+                .get(curve)
+                .map(|[before, after]| if entered == 0 { *after } else { *before });
+        }
+        loops.push(order);
     }
-    if order.len() == ends.len() {
-        Ok(order)
-    } else {
-        Err(BRANCHED.to_owned())
-    }
+    Ok(loops)
 }
 
 const OPEN: &str = "its loft section in a 3D sketch is not closed: a curve end meets no other \
@@ -338,9 +526,13 @@ const BRANCHED: &str = "its loft section in a 3D sketch is not one closed loop: 
 branch or form several loops, which is not supported yet";
 
 /// The plane that a closed loop of solved curves lies in, as its origin, normal and an axis.
-/// Whether every curve lies in it is checked where the curves are copied.
-fn plane_of(curves: &[&Value], ends: &[Option<[V3; 2]>]) -> Result<(V3, V3, V3), String> {
-    const FLAT: &str = "its loft section in a 3D sketch encloses no area";
+/// Whether every curve lies in it is checked where the curves are copied. `flat` says that they
+/// enclose no area.
+fn plane_of(
+    curves: &[&Value],
+    ends: &[Option<[V3; 2]>],
+    flat: &str,
+) -> Result<(V3, V3, V3), String> {
     let mut points: Vec<V3> = ends.iter().flatten().flatten().copied().collect();
     let mut normal = None;
     for curve in curves {
@@ -366,19 +558,19 @@ fn plane_of(curves: &[&Value], ends: &[Option<[V3; 2]>]) -> Result<(V3, V3, V3),
             _ => {}
         }
     }
-    let origin = *points.first().ok_or(FLAT)?;
+    let origin = *points.first().ok_or(flat)?;
     let longest = |vectors: &mut dyn Iterator<Item = V3>| {
         vectors.max_by(|a, b| length(*a).total_cmp(&length(*b)))
     };
     let span = longest(&mut points.iter().map(|point| sub(*point, origin)))
         .and_then(unit)
-        .ok_or(FLAT)?;
+        .ok_or(flat)?;
     let normal = match normal {
         Some(normal) => normal,
         None => longest(&mut points.iter().map(|point| cross(span, sub(*point, origin))))
             .filter(|normal| length(*normal) > COINCIDENT)
             .and_then(unit)
-            .ok_or(FLAT)?,
+            .ok_or(flat)?,
     };
     let off = dot(span, normal);
     let x = unit(sub(span, normal.map(|part| part * off)))
@@ -387,11 +579,13 @@ fn plane_of(curves: &[&Value], ends: &[Option<[V3; 2]>]) -> Result<(V3, V3, V3),
 }
 
 /// A planar sketch named `title` that holds exact copies of the boundaries `selected` of the 3D
-/// sketch `sketch`, each a row with its plane and the curves it runs along.
+/// sketch `sketch`, each a row with its plane and the curves it runs along. `nested` takes the
+/// boundaries as one selection of closed outlines, where one inside another is its hole.
 fn copy(
     sketch: &str,
     selected: &[&Value],
     title: &str,
+    nested: bool,
     ctx: &mut Context,
     constraint_limit: usize,
 ) -> Result<(String, Value), String> {
@@ -417,10 +611,9 @@ fn copy(
         let ring = profile
             .get("boundary")
             .and_then(Value::as_array)
-            .filter(|r| !r.is_empty() && r.len() <= 2000)
+            .filter(|r| !r.is_empty() && r.len() <= MAX_EDGES)
             .ok_or("its 3D profile is not a resolved bounded loop")?;
-        // SolidCraft 0.44 profile detection admits at most 2,000 lifted edges.
-        if entities.len().saturating_add(ring.len()) > 2000 {
+        if entities.len().saturating_add(ring.len()) > MAX_EDGES {
             return Err("its 3D profile selection exceeds SolidCraft’s 2000-edge limit".to_owned());
         }
         let mut boundary = Vec::new();
@@ -482,6 +675,11 @@ fn copy(
             return Err("its 3D profile boundary is not closed".to_owned());
         }
     }
+    let whole = if nested {
+        nesting(&rings, &entities, &mapped)?
+    } else {
+        None
+    };
     let mut constraints = Vec::new();
     for row in ctx
         .arena("spatial_sketch_constraints")
@@ -557,16 +755,61 @@ fn copy(
     if let Some(sketch) = feature.get_mut("sketch").and_then(Value::as_object_mut) {
         sketch.insert("constraints".to_owned(), json!(constraints));
     }
-    let loops = mapped.boundaries(
-        rings
-            .into_iter()
-            .map(|ring| ring.into_iter().map(|(entity, _)| entity).collect())
-            .collect(),
-    )?;
+    let selection = match whole {
+        Some(whole) => whole,
+        None => {
+            let loops = mapped.boundaries(
+                rings
+                    .into_iter()
+                    .map(|ring| ring.into_iter().map(|(entity, _)| entity).collect())
+                    .collect(),
+            )?;
+            json!({"type": "curves", "loops": loops})
+        }
+    };
     let key = format!("spatial-profile-{id}");
     ctx.extra.push(feature);
     ctx.sketches.insert(key.clone(), mapped);
-    Ok((key, json!({"type": "curves", "loops": loops})))
+    Ok((key, selection))
+}
+
+/// Several closed outlines as whole boundaries with their holes, under the even-odd rule that
+/// outlines of a planar sketch follow. `None` for one outline, which needs none.
+fn nesting(
+    rings: &[Vec<(String, bool)>],
+    entities: &[Value],
+    mapped: &Mapped,
+) -> Result<Option<Value>, String> {
+    let table: Vec<Vec<Value>> = rings
+        .iter()
+        .map(|ring| {
+            ring.iter()
+                .map(|(entity, reversed)| json!({"entity": entity, "reversed": reversed}))
+                .collect()
+        })
+        .collect();
+    let entities: Vec<&Value> = entities.iter().collect();
+    if table
+        .iter()
+        .any(|members| crossing::crossed_loop(members, &entities))
+    {
+        return Err(
+            "the outline of its 3D sketch profile crosses itself, which is not supported yet"
+                .to_owned(),
+        );
+    }
+    if table.len() < 2 {
+        return Ok(None);
+    }
+    let every: Vec<usize> = (0..table.len()).collect();
+    crossing::arrangement(&json!({"profiles": table}), &entities, &every)
+        .and_then(|regions| whole_boundaries(&table, regions, mapped))
+        .map(Some)
+        .ok_or_else(|| {
+            "the outlines of its 3D sketch profile touch, cross or cannot be followed, so the \
+             regions they bound are not known; this is not supported yet"
+                .to_owned()
+        })
 }
 
 #[cfg(test)]
@@ -816,5 +1059,179 @@ mod tests {
             .0
             .unwrap_err();
         assert!(refusal.contains("one closed loop"), "{refusal}");
+    }
+
+    /// The tilted plane the drawn profiles below lie in: a point of it at `u`, `v`, and its axes.
+    const U: V3 = [0.6, 0.0, 0.8];
+    const V: V3 = [0.0, 1.0, 0.0];
+    const N: V3 = [-0.8, 0.0, 0.6];
+
+    fn tilted(u: f64, v: f64) -> V3 {
+        let [x, y, z] = U.map(|part| part * u);
+        let [a, b, c] = V.map(|part| part * v);
+        [1.0 + x + a, 2.0 + y + b, 3.0 + z + c]
+    }
+
+    fn tilted_line(a: [f64; 2], b: [f64; 2]) -> Value {
+        json!({"kind":"line","start":xyz(tilted(a[0], a[1])),"end":xyz(tilted(b[0], b[1]))})
+    }
+
+    fn tilted_circle(center: [f64; 2], radius: f64) -> Value {
+        json!({"kind":"circle","center":xyz(tilted(center[0], center[1])),"normal":xyz(N),
+            "reference_direction":xyz(U),"radius":radius})
+    }
+
+    /// A line, an arc, a spline and a line around one closed outline.
+    fn outline() -> Vec<Value> {
+        vec![
+            tilted_line([0.0, -5.0], [10.0, -5.0]),
+            json!({"kind":"arc","center":xyz(tilted(10.0, 0.0)),"normal":xyz(N),
+                "reference_direction":xyz(U),"radius":5.0,
+                "start_angle":-std::f64::consts::FRAC_PI_2,"end_angle":std::f64::consts::FRAC_PI_2}),
+            // Drawn against the way the outline runs.
+            json!({"kind":"nurbs","curve":{"degree":2,"knots":[0.0,0.0,0.0,1.0,1.0,1.0],
+                "periodic":false,"poles":{"kind":"polynomial","points":[
+                    xyz(tilted(0.0, 5.0)), xyz(tilted(5.0, 8.0)), xyz(tilted(10.0, 5.0))]}}}),
+            tilted_line([0.0, 5.0], [0.0, -5.0]),
+        ]
+    }
+
+    /// The profile of every curve of `geometry`.
+    fn drawn_profile(geometry: Vec<Value>) -> (Result<(String, Value), String>, Option<Value>) {
+        let count = geometry.len();
+        let source = json!({
+            "spatial_sketches":[{"id":"s","profiles":[]}],
+            "spatial_sketch_entities":geometry.into_iter().enumerate().map(|(i, geometry)|
+                json!({"id":format!("e{i}"),"sketch":"s","geometry":geometry})).collect::<Vec<_>>(),
+            "spatial_sketch_constraints":[]
+        });
+        let mut ctx = Context::testing(&source);
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+        ctx.spatial.insert(
+            "s".to_owned(),
+            super::super::Mapped {
+                feature: 1,
+                wires: Default::default(),
+            },
+        );
+        let value = json!({"sketch":"s",
+            "curves":(0..count).map(|i| format!("e{i}")).collect::<Vec<_>>()});
+        let result = map(
+            &json!({"kind":"spatial_sketch_profiles","value":value}),
+            &mut ctx,
+        );
+        (result, ctx.extra.pop())
+    }
+
+    fn sketch_normal(feature: &Value) -> V3 {
+        let axis = |name: &str| -> V3 {
+            serde_json::from_value(feature["plane"]["plane"][name].clone()).unwrap()
+        };
+        cross(axis("x_dir"), axis("y_dir"))
+    }
+
+    #[test]
+    fn a_drawn_profile_is_copied_to_its_own_plane() {
+        let (result, feature) = drawn_profile(outline());
+        let (_, selection) = result.unwrap();
+        assert_eq!(selection["type"], "curves");
+        assert_eq!(selection["loops"].as_array().unwrap().len(), 1);
+        assert_eq!(selection["loops"][0].as_array().unwrap().len(), 4);
+        let feature = feature.unwrap();
+        assert_eq!(feature["name"], "3D sketch revolve profile");
+        let kinds: Vec<_> = feature["sketch"]["curves"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|curve| curve["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, ["line", "arc", "spline", "line"]);
+        assert!((dot(sketch_normal(&feature), N).abs() - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_drawn_outline_inside_another_is_its_hole() {
+        let mut curves = outline();
+        curves.push(tilted_circle([5.0, 0.0], 2.0));
+        let (_, selection) = drawn_profile(curves).0.unwrap();
+        assert_eq!(selection["type"], "whole_boundaries", "{selection}");
+        let profiles = selection["profiles"].as_array().unwrap();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0]["outer"].as_array().unwrap().len(), 4);
+        assert_eq!(profiles[0]["holes"].as_array().unwrap().len(), 1);
+        // Beside each other, each is a region of its own.
+        let apart = vec![
+            tilted_circle([0.0, 0.0], 2.0),
+            tilted_circle([9.0, 0.0], 2.0),
+        ];
+        let (_, selection) = drawn_profile(apart).0.unwrap();
+        assert_eq!(selection["profiles"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_drawn_profile_that_is_no_closed_flat_region_is_refused() {
+        let mut open = outline();
+        open.pop();
+        let mut branched = outline();
+        branched.push(tilted_line([0.0, 5.0], [10.0, 5.0]));
+        let mut lifted = outline();
+        lifted.push(
+            json!({"kind":"circle","center":xyz([0.0; 3]),"normal":xyz(N),
+            "reference_direction":xyz(U),"radius":1.0}),
+        );
+        let mut unread = outline();
+        unread[2] = json!({"kind":"not_carried","why":"ellipses are not supported yet"});
+        let mut point = outline();
+        point.push(json!({"kind":"point","position":xyz(tilted(5.0, 0.0))}));
+        let crossing = vec![
+            tilted_circle([0.0, 0.0], 5.0),
+            tilted_circle([4.0, 0.0], 5.0),
+        ];
+        let bow = vec![
+            tilted_line([0.0, 0.0], [4.0, 4.0]),
+            tilted_line([4.0, 4.0], [4.0, 0.0]),
+            tilted_line([4.0, 0.0], [0.0, 4.0]),
+            tilted_line([0.0, 4.0], [0.0, 0.0]),
+        ];
+        let back = vec![
+            tilted_line([0.0, 0.0], [4.0, 4.0]),
+            tilted_line([4.0, 4.0], [0.0, 0.0]),
+        ];
+        for (curves, reason) in [
+            (open, "not closed"),
+            (branched, "branches"),
+            (lifted, "not planar"),
+            (unread, "ellipses are not supported yet"),
+            (point, "point geometry is not supported yet"),
+            (crossing, "touch, cross"),
+            (bow, "crosses itself"),
+            (back, "encloses no area"),
+        ] {
+            let (result, feature) = drawn_profile(curves);
+            let refusal = result.unwrap_err();
+            assert!(refusal.contains(reason), "{reason}: {refusal}");
+            assert!(feature.is_none());
+        }
+    }
+
+    #[test]
+    fn a_drawn_profile_reaches_as_far_as_its_curves() {
+        let source = json!({"spatial_sketch_entities":[
+            {"id":"e0","sketch":"s","geometry":tilted_line([1.0, 0.0], [4.0, 0.0])},
+            {"id":"e1","sketch":"s","geometry":tilted_circle([6.0, 0.0], 2.0)},
+            {"id":"e2","sketch":"s","geometry":outline()[2].clone()}]});
+        let ctx = Context::testing(&source);
+        let along = |point: V3| dot(sub(point, tilted(0.0, 0.0)), U);
+        let of = |curves: &[&str]| {
+            reach(
+                &json!({"kind":"spatial_sketch_profiles","value":{"sketch":"s","curves":curves}}),
+                &ctx,
+                along,
+            )
+        };
+        let (low, high) = of(&["e0", "e1"]).unwrap();
+        assert!((low - 1.0).abs() < 1e-9 && (high - 8.0).abs() < 1e-9);
+        assert_eq!(of(&["e0", "e2"]), None);
+        assert_eq!(of(&["e9"]), None);
     }
 }

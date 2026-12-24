@@ -156,6 +156,18 @@ pub(crate) trait Host {
         Err(super::made_together::NOT_ASKED.to_owned())
     }
 
+    /// Compare the replay with the whole bodies the source stores right after `feature`: their
+    /// number, and each one's box, volume, center of mass and face count.
+    fn step_fit(&mut self, _prefix: &History, _feature: &str) -> Fit {
+        Fit::Unknown
+    }
+
+    /// Whether every body of the finished replay has its center of mass where the original has
+    /// it. `None` when that was not measured.
+    fn same_centers(&mut self, _prefix: &History) -> Option<bool> {
+        None
+    }
+
     /// Whether the two histories make the same solids. `None` when that was not measured.
     fn same_solids(&mut self, _one: &History, _other: &History) -> Option<bool> {
         None
@@ -295,6 +307,22 @@ pub(super) fn map(
             .pointer("/profile/kind")
             .and_then(Value::as_str)
             == Some("spatial_sketch_profiles");
+    let turned = (super::operation_kind(feature) == Some("revolve"))
+        .then(|| super::operation(feature).pointer("/construction/value/profile"))
+        .flatten()
+        .filter(|profile| {
+            profile.get("kind").and_then(Value::as_str) == Some("spatial_sketch_profiles")
+        });
+    let spatial = spatial || turned.is_some();
+    // Curves of a 3D sketch that the writer had to order, nest and place itself. The middle of a
+    // box can't tell a wrong outline, depth or start from the right one, and a slot can sit at
+    // another height in the same box with the same volume. So such a step is held against the
+    // whole bodies, before a later step those the source stores right after this one.
+    let drawn = spatial
+        && !check.assumes_match()
+        && turned
+            .or_else(|| super::operation(feature).pointer("/profile"))
+            .is_some_and(|profile| profile.pointer("/value/curves").is_some());
     // A join that leaves the source with as many bodies as before merged nothing into its
     // output: the extrude targets exactly that body, as the source's body list shows. Without
     // the target, SolidCraft joins every body the profile touches.
@@ -430,7 +458,28 @@ pub(super) fn map(
             return Some(Ok(mapped));
         }
         tried += 1;
-        let measure = match check.fit(&trial.prefix, stored.as_deref(), final_state, false) {
+        let fit = if drawn && !final_state {
+            match feature.get("id").and_then(Value::as_str) {
+                Some(id) => check.step_fit(&trial.prefix, id),
+                None => Fit::Unknown,
+            }
+        } else {
+            check.fit(&trial.prefix, stored.as_deref(), final_state, false)
+        };
+        let fit = match fit {
+            Fit::Matches(measure) if drawn && final_state => {
+                match check.same_centers(&trial.prefix) {
+                    Some(true) => Fit::Matches(measure),
+                    Some(false) => Fit::Differs(
+                        "a rebuilt body's center of mass is not where the original has it"
+                            .to_owned(),
+                    ),
+                    None => Fit::Unknown,
+                }
+            }
+            fit => fit,
+        };
+        let measure = match fit {
             Fit::Matches(measure) => measure,
             Fit::Differs(why) => {
                 difference = Some(why);
@@ -535,6 +584,16 @@ pub(super) fn map(
         if let Some(why) = measured_failure {
             return Some(Err(why));
         }
+    }
+    if drawn && tried > 0 {
+        return Some(Err(match difference {
+            Some(why) => format!("{unconfirmed}: {why}"),
+            None if !final_state => format!(
+                "{unconfirmed}: later steps can change it, and no exact shape that the source \
+                 stores right after this step confirms it"
+            ),
+            None => unconfirmed.to_owned(),
+        }));
     }
     if let Some(why) = difference.filter(|why| {
         inferred_profile && !final_state && (why.contains("volume") || why.contains("face count"))
@@ -2491,5 +2550,149 @@ mod flange_edge_tests {
         assert_eq!(host.1, 0);
         let why = run(&mut super::Unmeasured, true, json!({})).unwrap_err();
         assert!(why.contains("only by comparing"), "{why}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+mod drawn_profile_tests {
+    use serde_json::{json, Value};
+
+    use super::{map, Fit, Host, Measure};
+    use crate::history::{spatial, Context, History, Mapped};
+    use crate::verify::StoredBody;
+
+    /// Takes every place, box and volume as right. `whole` and `centers` answer the rest.
+    struct Places {
+        whole: Fit,
+        centers: Option<bool>,
+        placed: usize,
+    }
+
+    fn matches() -> Fit {
+        Fit::Matches(Measure {
+            against: dutchman_core::InferredAgainst::StoredBodies,
+            deviation: None,
+        })
+    }
+
+    impl Host for Places {
+        fn fit(&mut self, _: &History, _: Option<&[StoredBody]>, _: bool, _: bool) -> Fit {
+            self.placed += 1;
+            matches()
+        }
+
+        fn step_fit(&mut self, _: &History, feature: &str) -> Fit {
+            assert_eq!(feature, "step");
+            self.whole.clone()
+        }
+
+        fn same_centers(&mut self, _: &History) -> Option<bool> {
+            self.centers
+        }
+    }
+
+    /// Maps a step whose profile is the 10 mm square `s` of a 3D sketch. The source also states
+    /// where the middle of its body is.
+    fn step(definition: &Value, final_state: bool, host: &mut Places) -> Result<Value, String> {
+        let xyz = |[x, y]: [f64; 2]| json!({"x":x,"y":y,"z":0.0});
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let side = |i: usize| json!({"entity":format!("e{i}"),"reversed":false});
+        let model = json!({
+            "spatial_sketches":[{"id":"s","profiles":[{
+                "origin":xyz([0.0; 2]),"normal":{"x":0.0,"y":0.0,"z":1.0},
+                "u_axis":{"x":1.0,"y":0.0,"z":0.0},
+                "boundary":(0..4).map(side).collect::<Vec<_>>()}]}],
+            "spatial_sketch_entities":(0..4).map(|i| json!({"id":format!("e{i}"),"sketch":"s",
+                "geometry":{"kind":"line","start":xyz(corners[i]),"end":xyz(corners[(i+1)%4])}}))
+                .collect::<Vec<_>>(),
+            "spatial_sketch_constraints":[]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+        ctx.spatial.insert(
+            "s".to_owned(),
+            spatial::Mapped {
+                feature: 1,
+                wires: Default::default(),
+            },
+        );
+        let feature = json!({"id":"step","name":"Step",
+            "source_properties":{"body_centers":"1:5,5,5","body_centers_exact":"1"},
+            "definition":{"kind":"operation","value":definition}});
+        match map(
+            &feature,
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+            &mut History::default(),
+            &[],
+            final_state,
+            host,
+        ) {
+            Some(Ok(Mapped::Feature(step))) => Ok(step),
+            Some(Err(why)) => Err(why),
+            _ => panic!("a profile of a 3D sketch is always confirmed or refused"),
+        }
+    }
+
+    fn curves() -> Value {
+        json!({"sketch":"s","curves":["e0","e1","e2","e3"]})
+    }
+
+    /// Such a step is kept only when its whole body matches, not by its place.
+    fn needs_the_whole_body(definition: &Value) {
+        let mut host = Places {
+            whole: Fit::Unknown,
+            centers: Some(true),
+            placed: 0,
+        };
+        let why = step(definition, false, &mut host).unwrap_err();
+        assert!(why.contains("no exact shape"), "{why}");
+        host.whole = Fit::Differs("another volume".to_owned());
+        let why = step(definition, false, &mut host).unwrap_err();
+        assert!(why.ends_with("source body: another volume"), "{why}");
+        host.whole = matches();
+        step(definition, false, &mut host).unwrap();
+        assert_eq!(host.placed, 0);
+        // The last step is compared with the final shape, and that includes its height.
+        step(definition, true, &mut host).unwrap();
+        assert_eq!(host.placed, 1);
+        host.centers = Some(false);
+        let why = step(definition, true, &mut host).unwrap_err();
+        assert!(why.contains("center of mass"), "{why}");
+        host.centers = None;
+        assert!(step(definition, true, &mut host).is_err());
+    }
+
+    #[test]
+    fn a_revolve_of_3d_sketch_curves_needs_more_than_its_place() {
+        // A full turn of the square about its left side.
+        needs_the_whole_body(&json!({"kind":"revolve","value":{"op":"new_body",
+            "construction":{"kind":"resolved","value":{
+                "profile":{"kind":"spatial_sketch_profiles","value":curves()},
+                "axis":{"origin":{"x":0.0,"y":0.0,"z":0.0},"direction":{"x":0.0,"y":1.0,"z":0.0}},
+                "extent":{"kind":"one_sided",
+                    "termination":{"kind":"angle","angle":std::f64::consts::TAU}}}}}}));
+    }
+
+    /// The square moved 10 mm up, its profile stated as `profile`.
+    fn block(profile: &Value) -> Value {
+        json!({"kind":"extrude","value":{"op":"new_body",
+            "profile":{"kind":"spatial_sketch_profiles","value":profile},
+            "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
+            "extent":{"kind":"one_sided","side":{
+                "termination":{"kind":"blind","length":10.0}}}}})
+    }
+
+    #[test]
+    fn a_profile_with_a_stated_plane_keeps_its_check() {
+        let mut host = Places {
+            whole: Fit::Unknown,
+            centers: None,
+            placed: 0,
+        };
+        let framed = block(&json!({"sketch":"s","profiles":[0]}));
+        step(&framed, false, &mut host).unwrap();
+        step(&framed, true, &mut host).unwrap();
+        assert_eq!(host.placed, 2);
     }
 }

@@ -396,6 +396,46 @@ pub(crate) fn same_solids(
     }
 }
 
+/// Whether every body of a finished history has its box and center of mass where a body of the
+/// source's own geometry has them, both as SolidCraft evaluates them. A slot at another height in
+/// the same box has the same volume, area and faces, but not the same center of mass. The center
+/// may be off as far as [`same_shape`] allows, without the mesh's own allowance, which on a thin
+/// plate is larger than such a move. `None` when either side is not measured in full, or they hold
+/// another number of bodies.
+pub(crate) fn same_centers(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    history: &[u8],
+    original: &[u8],
+) -> Option<bool> {
+    centers_match(
+        &replay(cli, timeout, original)?,
+        &replay(cli, timeout, history)?,
+    )
+}
+
+fn centers_match(want: &[Replayed], got: &[Replayed]) -> Option<bool> {
+    if want.is_empty()
+        || want.len() != got.len()
+        || want.len() > MAX_BODIES
+        || want.iter().chain(got).any(|body| body.centroid.is_none())
+    {
+        return None;
+    }
+    let mut free: Vec<&Replayed> = got.iter().collect();
+    Some(want.iter().all(|want| {
+        let allowed = position_allowance(diagonal(want.bounds));
+        let found = free.iter().position(|got| {
+            within(furthest(want.bounds, got.bounds), allowed)
+                && want
+                    .centroid
+                    .zip(got.centroid)
+                    .is_some_and(|(at, to)| within(super::center_distance(&at, &to), allowed))
+        });
+        found.map(|index| free.swap_remove(index)).is_some()
+    }))
+}
+
 fn equal_solids(want: &[Replayed], got: &[Replayed]) -> bool {
     if want.is_empty() || want.len() != got.len() || want.len() > MAX_BODIES {
         return false;
@@ -1278,6 +1318,66 @@ mod tests {
         // A free-form face leaves the count unknown.
         got.faces = None;
         assert_eq!(against(&[want], &[got]), SHAPE);
+    }
+
+    #[test]
+    fn a_body_started_at_another_height_has_another_center() {
+        let (want, got) = cube_at(0.0);
+        let original = got;
+        assert_eq!(centers_match(&[original], &[got]), Some(true));
+        // The whole block 3 mm too high.
+        let mut high = got;
+        high.bounds = ([0.0, 0.0, 3.0], [10.0, 10.0, 13.0]);
+        high.centroid = Some([5.0, 5.0, 8.0]);
+        assert_eq!(centers_match(&[original], &[high]), Some(false));
+        assert!(why(against(std::slice::from_ref(&want), &[high])).contains("3.0 mm off"));
+        // A slot of 100 mm³ from side to side, 3 mm too high in the same block: its box, volume,
+        // area and faces are the source's.
+        let slot = |at: f64| Replayed {
+            volume: 900.0,
+            centroid: Some([5.0, 5.0, (5000.0 - 100.0 * at) / 900.0]),
+            ..got
+        };
+        assert_eq!(centers_match(&[slot(4.0)], &[slot(4.0)]), Some(true));
+        assert_eq!(centers_match(&[slot(4.0)], &[slot(7.0)]), Some(false));
+        let mut unmeasured = got;
+        unmeasured.centroid = None;
+        assert_eq!(centers_match(&[original], &[unmeasured]), None);
+        assert_eq!(centers_match(&[original], &[got, got]), None);
+    }
+
+    #[test]
+    fn a_thin_plates_slot_at_another_height_is_seen_in_every_step() {
+        // A 100 x 100 x 10 mm plate with a slot of 100 x 10 x 2 mm through it, its middle at `z`.
+        let bounds = ([0.0; 3], [100.0, 100.0, 10.0]);
+        let slot = |z: f64| Replayed {
+            bounds,
+            faces: Some(10),
+            volume: 98_000.0,
+            area: Some(26_360.0),
+            centroid: Some([50.0, 50.0, (100_000.0 * 5.0 - 2_000.0 * z) / 98_000.0]),
+            flat: true,
+        };
+        let (right, high) = (slot(3.0), slot(6.0));
+        // The mesh's allowance would let the 0.06 mm pass.
+        let off = super::super::center_distance(&right.centroid.unwrap(), &high.centroid.unwrap());
+        assert!(off < centroid_allowance(right.volume, &high));
+        assert_eq!(centers_match(&[right], &[right]), Some(true));
+        assert_eq!(centers_match(&[right], &[high]), Some(false));
+        // Before a later step the same move leaves the shape unconfirmed, and so does a stored
+        // center that is only known more loosely than that.
+        let (mut want, _) = cube_at(0.0);
+        want.bounds = Some(StoredBox {
+            outer: bounds,
+            inner: Some(bounds),
+        });
+        want.faces = Some((10, 10));
+        want.volume = Some((right.volume, 0.001));
+        want.centroid = right.centroid.map(|at| (at, 1e-6));
+        assert_eq!(against(std::slice::from_ref(&want), &[right]), SHAPE);
+        assert_eq!(against(std::slice::from_ref(&want), &[high]), PLACE);
+        want.centroid = right.centroid.map(|at| (at, 0.05));
+        assert_eq!(against(&[want], &[right]), PLACE);
     }
 
     #[test]
