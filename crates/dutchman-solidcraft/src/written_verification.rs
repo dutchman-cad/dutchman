@@ -182,7 +182,7 @@ impl SolidCraftWriter {
             );
         }
         let unconfirmed = unconfirmed.map(|why| {
-            let steps = if incomplete.is_none() && report.failed_steps().is_empty() {
+            let steps = if incomplete.is_none() && failed.is_empty() {
                 "; its steps were checked as they open here"
             } else {
                 ""

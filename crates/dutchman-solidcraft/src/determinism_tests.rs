@@ -157,8 +157,8 @@ impl SolidCraftEvaluator for DeadlineHost {
     }
 }
 
-#[test]
-fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features() {
+/// A history of 70 steps that build bodies: more than one batch of checks holds.
+fn many_steps() -> Model {
     let mut model = historical_profiles::tests::model();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     // Repeated joins of the same square leave one 10 mm cube throughout.
@@ -188,6 +188,12 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
             .push(feature);
     }
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features() {
+    let model = many_steps();
     let mut baseline = None;
     for slow in [false, true] {
         let host = Arc::new(DeadlineHost {
@@ -465,7 +471,7 @@ impl SolidCraftEvaluator for NotesTime {
 
 #[test]
 fn a_slow_opening_of_the_finished_design_takes_no_time_from_the_check_of_its_steps() {
-    let model = historical_profiles::tests::model();
+    let model = many_steps();
     let allowance = Duration::from_secs(2);
     let mut written = Vec::new();
     for opening in [
