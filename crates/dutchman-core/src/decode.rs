@@ -5400,7 +5400,10 @@ mod tests {
                 &format!("Source face {id} remains native because its boundary curve 9 has no proved revolution interval"),
             )
         };
-        let curve = note(BOUNDARY, "Curve 9 at byte 40 on faces 136 and 141 remains native: no arc");
+        let curve = note(
+            BOUNDARY,
+            "Curve 9 at byte 40 on faces 136 and 141 remains native: no arc",
+        );
         assert_eq!(unstated_faces(&[face(136), face(141), curve]), 2);
         assert_eq!(unstated_faces(&[named.clone(), face(136), face(141)]), 5);
         assert_eq!(unstated_faces(&[named, other]), 5);
