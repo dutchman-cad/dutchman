@@ -602,8 +602,17 @@ struct Shared {
     rounds: Rounds,
     /// Edge number by arc number.
     arcs: HashMap<usize, usize>,
-    /// The coedges around each edge, as places in the model's coedge list.
-    around: Vec<Vec<usize>>,
+    /// The faces around each edge.
+    around: Vec<Vec<Side>>,
+}
+
+/// One face at an edge.
+#[derive(Clone, Copy)]
+struct Side {
+    /// Its coedge, as a place in the model's coedge list.
+    coedge: usize,
+    /// The way into the face, square to the edge, when the face is flat.
+    inward: Option<Vector3>,
 }
 
 /// Adds a body and returns how many faces had no plane, and how many cylinders were written.
@@ -701,6 +710,7 @@ fn add_shell(
         rounds,
         ..Shared::default()
     };
+    let first = (ir.geometry.edges.len(), ir.geometry.curves.len());
     let mut dropped = 0;
     for (index, face) in faces.iter().enumerate() {
         let face_key = key.clone().colon(index as u64);
@@ -718,14 +728,15 @@ fn add_shell(
             paint_face(ir, face_key, color, paints);
         }
     }
+    part_overlaps(ir, key, first, &mut shared.around);
     for around in &shared.around {
         let next = around.iter().cycle().skip(1);
         let ring: Vec<_> = around
             .iter()
             .zip(next)
-            .filter_map(|(&at, &next)| {
-                let next = ir.geometry.coedges.get(next)?.id.clone();
-                Some((at, next))
+            .filter_map(|(side, next)| {
+                let next = ir.geometry.coedges.get(next.coedge)?.id.clone();
+                Some((side.coedge, next))
             })
             .collect();
         for (at, next) in ring {
@@ -735,6 +746,100 @@ fn add_shell(
         }
     }
     Ok(dropped)
+}
+
+/// Two faces that leave an edge closer together than this, in radians, count as one on the other.
+const SAME_WAY: f64 = 1e-3;
+
+/// Gives faces that lie on another one at an edge an edge of their own there, in the same place.
+///
+/// Where three or more faces share an edge, their order around it has to be known, and faces drawn
+/// on top of each other have none: SolidCraft then leaves out the whole body. Only open bodies have
+/// such edges. `first` is where the edges and the curves of the shell start in the model.
+fn part_overlaps(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    first: (usize, usize),
+    around: &mut Vec<Vec<Side>>,
+) {
+    for number in 0..around.len() {
+        let apart = match around.get_mut(number) {
+            Some(sides) if sides.len() > 2 => take_overlaps(sides),
+            _ => continue,
+        };
+        for side in apart {
+            let edge = ir.geometry.edges.get(first.0 + number).cloned();
+            let curve = ir.geometry.curves.get(first.1 + number).cloned();
+            let Some((mut edge, mut curve)) = edge.zip(curve) else {
+                continue;
+            };
+            let key = body.clone().colon(around.len() as u64);
+            let Ok(carrier) = EdgeCarrier::new(
+                Some(id!(CurveId, "curve", key.clone())),
+                edge.carrier.param_range().map(|range| range.get()),
+            ) else {
+                continue;
+            };
+            curve.id = id!(CurveId, "curve", key.clone());
+            edge.id = id!(EdgeId, "edge", key);
+            edge.carrier = carrier;
+            if let Some(coedge) = ir.geometry.coedges.get_mut(side.coedge) {
+                coedge.edge = edge.id.clone();
+            }
+            ir.geometry.curves.push(curve);
+            ir.geometry.edges.push(edge);
+            around.push(vec![side]);
+        }
+    }
+}
+
+/// Takes out the sides that lie on another one, which stays.
+fn take_overlaps(sides: &mut Vec<Side>) -> Vec<Side> {
+    // The angle around the edge, from the first flat side on.
+    let Some(zero) = sides.iter().find_map(|side| side.inward) else {
+        return Vec::new();
+    };
+    // A quarter turn further, or nothing when all sides leave along one line.
+    let quarter = sides
+        .iter()
+        .filter_map(|side| side.inward)
+        .map(|way| zero.cross(way).cross(zero))
+        .max_by(|a, b| a.norm().total_cmp(&b.norm()))
+        .and_then(Vector3::unit)
+        .unwrap_or(Vector3::new(0.0, 0.0, 0.0));
+    let mut angles: Vec<(f64, usize)> = sides
+        .iter()
+        .enumerate()
+        .filter_map(|(at, side)| {
+            let way = side.inward?;
+            let angle = way.dot(quarter).atan2(way.dot(zero));
+            // Just before a full turn is the same way as just after the start.
+            let angle = angle.rem_euclid(std::f64::consts::TAU);
+            let near = std::f64::consts::TAU - angle < SAME_WAY;
+            Some((if near { 0.0 } else { angle }, at))
+        })
+        .collect();
+    angles.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    let mut last = f64::NEG_INFINITY;
+    let mut apart = BTreeSet::new();
+    for (angle, at) in angles {
+        if angle - last < SAME_WAY {
+            apart.insert(at);
+        } else {
+            last = angle;
+        }
+    }
+    let mut taken = Vec::with_capacity(apart.len());
+    let mut at = 0;
+    sides.retain(|side| {
+        let stays = !apart.contains(&at);
+        if !stays {
+            taken.push(*side);
+        }
+        at += 1;
+        stays
+    });
+    taken
 }
 
 /// Binds the appearance of `paint` to a face. A binding, not the face's own color, is what every
@@ -797,7 +902,7 @@ fn add_face(
         ir,
         body,
         key,
-        (shell, surface, Sense::Forward),
+        (shell, surface, Sense::Forward, Some(normal)),
         loops,
         shared,
     )
@@ -828,16 +933,18 @@ fn add_round_face(
         Sense::Reversed
     };
     let outer = std::iter::once(&round.outer);
-    add_bounded(ir, body, key, (shell, surface, sense), outer, shared)?;
+    let on = (shell, surface, sense, None);
+    add_bounded(ir, body, key, on, outer, shared)?;
     Ok(())
 }
 
 /// Adds a face with its loops, the outer one first, or returns false when that has no area.
+/// A flat face also states its normal.
 fn add_bounded<'a>(
     ir: &mut CadIr,
     body: &IdentityKey,
     key: IdentityKey,
-    (shell, surface, sense): (&ShellId, SurfaceId, Sense),
+    (shell, surface, sense, flat): (&ShellId, SurfaceId, Sense, Option<Vector3>),
     outlines: impl Iterator<Item = &'a Vec<dutchman_skp::Point>>,
     shared: &mut Shared,
 ) -> Result<bool, Error> {
@@ -845,7 +952,7 @@ fn add_bounded<'a>(
     let mut loops = Vec::new();
     for (index, points) in outlines.enumerate() {
         let loop_key = key.clone().colon(index as u64);
-        if let Some(added) = add_loop(ir, body, loop_key, &face_id, points, shared)? {
+        if let Some(added) = add_loop(ir, body, loop_key, (&face_id, flat), points, shared)? {
             loops.push(added);
         }
     }
@@ -873,7 +980,7 @@ fn add_loop(
     ir: &mut CadIr,
     body: &IdentityKey,
     key: IdentityKey,
-    face: &FaceId,
+    (face, flat): (&FaceId, Option<Vector3>),
     points: &[dutchman_skp::Point],
     shared: &mut Shared,
 ) -> Result<Option<LoopId>, Error> {
@@ -909,7 +1016,12 @@ fn add_loop(
         };
         let coedge = id!(CoedgeId, "coedge", key.clone().colon(index as u64));
         if let Some(around) = shared.around.get_mut(edge) {
-            around.push(ir.geometry.coedges.len());
+            // Holes run the other way around, so this looks into the face there too.
+            let along = minus(span.end, span.start);
+            around.push(Side {
+                coedge: ir.geometry.coedges.len(),
+                inward: flat.and_then(|normal| normal.cross(along).unit()),
+            });
         }
         ir.geometry.coedges.push(Coedge {
             id: coedge.clone(),
@@ -1232,6 +1344,80 @@ mod tests {
         let ir = build(&document, &mut Report::default()).unwrap();
         assert_eq!(ir.geometry.bodies.len(), 1);
         assert_eq!(ir.model.appearances.len(), 1);
+    }
+
+    /// An open body of flat faces, and how many faces are at each of its edges.
+    fn faces_per_edge(outlines: &[[dutchman_skp::Point; 4]]) -> Vec<usize> {
+        let faces = outlines.iter().map(|outline| dutchman_skp::Face {
+            outer: outline.to_vec(),
+            ..cube(0.0, 1.0).remove(0)
+        });
+        let mut open = part(faces.collect());
+        open.bodies[0].closed = false;
+        let document = dutchman_skp::Document {
+            parts: vec![open],
+            root: Some(0),
+            ..Default::default()
+        };
+        let ir = build(&document, &mut Report::default()).unwrap();
+        assert_eq!(ir.geometry.faces.len(), outlines.len());
+        assert_eq!(ir.geometry.curves.len(), ir.geometry.edges.len());
+        let mut counts: Vec<_> = ir
+            .geometry
+            .edges
+            .iter()
+            .map(|edge| {
+                let at = |coedge: &&Coedge| coedge.edge == edge.id;
+                ir.geometry.coedges.iter().filter(at).count()
+            })
+            .collect();
+        counts.sort_unstable();
+        counts
+    }
+
+    const FLOOR: [dutchman_skp::Point; 4] = [
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 4.0, 0.0],
+        [0.0, 4.0, 0.0],
+    ];
+
+    /// A rectangle on the floor's first edge, leaning by `lean`, seen from either side.
+    fn wall(height: f64, lean: f64, turned: bool) -> [dutchman_skp::Point; 4] {
+        let mut wall = [
+            [0.0, 0.0, 0.0],
+            [10.0, 0.0, 0.0],
+            [10.0, lean, height],
+            [0.0, lean, height],
+        ];
+        if turned {
+            wall.reverse();
+        }
+        wall
+    }
+
+    #[test]
+    fn walls_that_meet_at_an_edge_share_it() {
+        let counts = faces_per_edge(&[FLOOR, wall(5.0, 0.0, false), wall(5.0, -3.0, true)]);
+        assert_eq!(counts, [1, 1, 1, 1, 1, 1, 1, 1, 1, 3]);
+    }
+
+    #[test]
+    fn a_wall_on_another_has_its_own_edge() {
+        for turned in [false, true] {
+            let on = wall(8.0, 0.0, turned);
+            let counts = faces_per_edge(&[FLOOR, wall(5.0, 0.0, false), on]);
+            assert_eq!(counts, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]);
+            // The one that the angles start from is not special.
+            let counts = faces_per_edge(&[wall(5.0, 0.0, false), on, FLOOR]);
+            assert_eq!(counts, [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn three_walls_on_each_other_have_three_edges() {
+        let walls = [3.0, 5.0, 8.0].map(|height| wall(height, 0.0, false));
+        assert_eq!(faces_per_edge(&walls), [1; 12]);
     }
 
     /// A hollow the shape of a cube, its faces looking inward.
