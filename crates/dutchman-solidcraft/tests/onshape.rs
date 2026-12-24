@@ -1140,7 +1140,7 @@ fn a_reference_image_beside_sketches_keeps_a_design_sketch_only() {
 }
 
 /// A sketch-only design has no source bodies: a replay must run without a feature error and
-/// build no body, and one that builds a body or fails says so.
+/// build no body. One that builds a body differs, and a step that fails is named.
 #[test]
 fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
     for (eval, expected) in [
@@ -1151,7 +1151,7 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
         ),
         (
             json!({"bodies": [], "timeline": [{"name": "Sketch", "error": "unsolved"}]}),
-            "differs",
+            "failed step",
         ),
     ] {
         #[derive(Debug)]
@@ -1183,6 +1183,13 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
         let check = &report.outcome().unwrap().check;
         match expected {
             "verified" => assert_eq!(check, &Check::Verified),
+            "failed step" => {
+                assert!(
+                    matches!(check, Check::Partial(why) if why.contains("\"Sketch\": unsolved")),
+                    "{check:?}"
+                );
+                assert!(report.incomplete_message().is_some());
+            }
             _ => assert!(matches!(check, Check::Differs(_)), "{check:?}"),
         }
     }
