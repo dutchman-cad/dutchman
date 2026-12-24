@@ -30,3 +30,4 @@ Built with the optional `import-skp` feature, Dutchman reads SketchUp files with
 (Apache License, Version 2.0) from https://github.com/dutchman-cad/skp, which is built on the Rust
 reader of OpenSKP (MIT) from https://github.com/iamahsanmehmood/openskp:
 - openskp, Copyright (c) 2024-2026 Ahsan Mehmood.
+  It holds a port of Earcut (ISC), Copyright (c) 2026, Mapbox.

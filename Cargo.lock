@@ -1965,7 +1965,7 @@ dependencies = [
 [[package]]
 name = "dutchman-skp"
 version = "0.0.1"
-source = "git+https://github.com/dutchman-cad/skp?rev=dcab35b21c98b948cf917be2a5dae189bc446b2d#dcab35b21c98b948cf917be2a5dae189bc446b2d"
+source = "git+https://github.com/dutchman-cad/skp?rev=dfc6443a6bbd3377a81068f50e9ac14747b89286#dfc6443a6bbd3377a81068f50e9ac14747b89286"
 dependencies = [
  "openskp",
 ]
@@ -4086,8 +4086,8 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openskp"
-version = "1.7.0"
-source = "git+https://github.com/iamahsanmehmood/openskp?rev=8a61f6ac55562ca4d5eb3e849aee051a14a4d79b#8a61f6ac55562ca4d5eb3e849aee051a14a4d79b"
+version = "1.11.0"
+source = "git+https://github.com/iamahsanmehmood/openskp?rev=0cfa52d319db9899eb9632371bfea07938b4c9a6#0cfa52d319db9899eb9632371bfea07938b4c9a6"
 
 [[package]]
 name = "orbclient"
