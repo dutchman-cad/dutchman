@@ -58,6 +58,8 @@ pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), Stri
     Ok(())
 }
 
+    refused: &BTreeMap<String, impl AsRef<str>>,
+                "value": {"kind": "literal", "value": reason.as_ref()}}}}}}))
 /// The identity of the timeline a slice writes.
 const TIMELINE: &str = "dutchman:slice:container#timeline";
 

@@ -669,6 +669,11 @@ axis still gives the direction of a part turn. The history stops at a revolve wh
 - it is a part turn that goes further to one side than to the other, its profile and axis move
   differently, and the profile doesn't lie on one side of the axis.
 
+A step that states the solved position of such a plane itself, as a mirror and the start or end of
+an extrude do, gets that position moved the same way. It stays where the step states it when the
+stored result shows it there: a face the step made on its start or end plane, or a mirror image of
+every flat and round face the mirror made.
+
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,

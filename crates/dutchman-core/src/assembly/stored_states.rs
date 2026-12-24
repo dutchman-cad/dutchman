@@ -24,6 +24,8 @@ use crate::ir_retain;
 /// Built once and shared by all component slices.
 pub(super) struct Index {
     ids: HashMap<String, usize>,
+    /// The faces of the part right after a step that takes a solved plane of another component.
+    pub faces: BTreeMap<String, super::solved_plane::Faces>,
     /// The bodies whose geometry reaches a record, in any state.
     bodies_of: Vec<Vec<usize>>,
     /// The records each body reaches in any state, itself included.
@@ -100,6 +102,7 @@ impl Index {
     pub fn new(ir: &CadIr) -> Result<Self, String> {
         let mut index = Self {
             ids: HashMap::new(),
+            faces: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
             touched: Vec::new(),
@@ -154,6 +157,64 @@ impl Index {
         Ok(index)
     }
 
+        let holders: BTreeMap<&str, &str> = ir
+            .design
+            .features
+            .iter()
+            .filter_map(|feature| {
+                let id = feature.id.as_str();
+                let stated = feature.component.as_ref().map(|id| id.as_str());
+                Some((id, stated.or_else(|| timelines.get(id).copied())?))
+            })
+            .collect();
+        for feature in &features {
+            let id = feature.id.as_str();
+            let Some(changed) = self.feature_bodies.get(id) else {
+                continue;
+            };
+            let away = serde_json::to_value(&feature.definition).is_ok_and(|definition| {
+                super::solved_plane::uses(&definition)
+                    .iter()
+                    .any(|used| holders.get(used.datum.as_str()) != holders.get(id))
+            });
+            // Bodies the reader only assumed around the step don't show which faces it made.
+            if !away || stored.rests_on_assumed(id) {
+                continue;
+            }
+            let mut parts = changed.iter().map(|body| homes.get(body.as_str()));
+            let Some(Some(part)) = parts.next() else {
+                continue;
+            };
+            if part.len() != 1 || !parts.all(|other| other == Some(part)) {
+                continue;
+            }
+            let Some(before) = stored.faces_before(id) else {
+                continue;
+            };
+            let after = stored.records_after(id);
+            let current = current_bodies(&ir.design, id);
+            let Some(records) = after.as_deref().or(current.as_ref().map(|_| &ir.geometry)) else {
+                continue;
+            };
+            let bodies: BTreeSet<&str> = records
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str())
+                .filter(|body| {
+                    self.ids
+                        .get(*body)
+                        .and_then(|number| descendants.get(number))
+                        .is_some_and(|targets| {
+                            targets
+                                .iter()
+                                .all(|body| homes.get(body.as_str()) == Some(part))
+                        })
+                })
+                .collect();
+            if let Some(found) = super::solved_plane::Faces::of(&bodies, records, &before) {
+                self.faces.insert(id.to_owned(), found);
+            }
+        }
     /// Follows each body down through its regions, shells, faces, loops and coedges, and from
     /// those to the edges and carriers they name. A record that another body owns is not followed:
     /// a reference to an adjacent body does not bring that body along.

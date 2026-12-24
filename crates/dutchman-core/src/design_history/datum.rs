@@ -383,6 +383,20 @@ pub(super) fn project(feature: &Value) -> Result<Value, String> {
     }
 }
 
+/// The origin and normal of the plane the datum `feature` states, where [`project`] reads it.
+pub(crate) fn plane_of(feature: &Value) -> Option<([f64; 3], [f64; 3])> {
+    let projected = project(feature).ok()?;
+    if kind(&projected) != Some("datum_plane") {
+        return None;
+    }
+    let read = |path: &str| {
+        payload(&projected)
+            .pointer(path)
+            .and_then(super::json::vector)
+    };
+    Some((read("/frame/origin")?, read("/frame/normal")?))
+}
+
 /// A resolved coordinate triple as a model-history point or vector.
 fn point(value: &Value, what: &str) -> Result<Value, String> {
     super::json::vector(value)
