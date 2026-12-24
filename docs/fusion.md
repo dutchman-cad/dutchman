@@ -615,8 +615,9 @@ plane, with a blind other side, runs against the normal to that end with the bli
 second distance. On SolidCraft 0.52 and newer targets, two-sided extrudes with two non-blind ends, or through all against the normal,
 use two one-sided features from the same profile, keeping each side’s draft. New-body
 extrudes join the second side to the first body; joins and cuts apply both sides.
-The report counts one source feature. Intersections remain unsupported because successive
-intersections cannot preserve the union of the two sweeps.
+The report counts one source feature. On SolidCraft 0.69 and newer targets, an intersection makes
+both sides as one tool body and intersects each proven target body with it. See
+[history.md](history.md).
 
 Planar historical face selections also search intervals between trim-loop crossings when
 corner-triangle picks all land in holes. Each new point must lie in the material region,

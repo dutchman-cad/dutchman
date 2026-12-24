@@ -1462,9 +1462,26 @@ Symmetric and two-sided extrude drafts require SolidCraft 0.52 or newer.
 Symmetric distance is total thickness; two-sided drafts remain independent.
 Two non-blind ends, or through all against the sketch normal, use two one-sided
 extrudes with independent drafts and one source report outcome. Joins and cuts
-apply both sweeps; a new body joins the second sweep to the first. Intersections
-are not supported yet because successive intersections would discard both halves.
-Older targets keep the original geometry and report that draft on a symmetric
+apply both sweeps; a new body joins the second sweep to the first.
+
+An intersection with such ends needs SolidCraft 0.69 or newer, because one intersection
+after the other would keep only what both sweeps share. Dutchman writes these steps for the
+one source feature:
+
+1. Two extrudes named `<feature> (first side)` and `<feature> (second side)`, which make and
+   extend one body of their own, `<feature> tool`. Each keeps its own end, draft and distance
+   parameter.
+2. One Combine for each target body, which keeps what the body shares with the tool. The last
+   one has the name of the source feature and uses the tool up, so the tool is not in the
+   result.
+
+Only the bodies the source names are intersected. When it names none, the one body before the
+step is taken, or every body if the source says so. If the targets are not proven, the history
+stops there with that reason. Older targets keep the original geometry and name the release.
+Ends at the next face, open and outside profiles, body-face profiles, several sketches in one
+step, and patterns or mirrors of such an intersection are not supported yet.
+
+For drafts, older targets keep the original geometry and report that draft on a symmetric
 or two-sided extrude is not supported yet. Same-side drafted extents and inner
 wires tapering like the outer wire remain unsupported.
 

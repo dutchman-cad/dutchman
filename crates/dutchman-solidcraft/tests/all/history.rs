@@ -17602,30 +17602,301 @@ fn split_through_all_cuts_match_the_symmetric_volume() {
 }
 
 #[test]
-fn split_object_and_through_all_keep_their_ends_and_refuse_intersection() {
+fn split_object_and_through_all_keep_their_ends() {
     let _integration_test = crate::parallel_test();
-    for op in ["new_body", "intersect"] {
-        let model = plane_ended_extrude(10.0, false, |definition| {
+    let model = |op: &str| {
+        plane_ended_extrude(10.0, false, |definition| {
             let first = definition["extent"]["side"].clone();
             definition["op"] = json!(op);
             definition["extent"] = json!({"kind":"two_sided", "first":first,
                 "second":{"termination":{"kind":"through_all"}}});
-        });
-        let (document, report) = convert(&model, &two_sided_split_writer());
-        if op == "intersect" {
-            assert!(
-                history_line(&report).contains("successive intersections cannot retain the union"),
-                "{}",
-                history_line(&report)
+        })
+    };
+    let (document, _) = convert(&model("new_body"), &two_sided_split_writer());
+    assert_eq!(
+        document["features"][1]["extent"]["to"],
+        json!([37.0, -23.0, 10.0])
+    );
+    assert_eq!(document["features"][2]["extent"]["through_all"], true);
+
+    // Older targets keep the original geometry of an intersection.
+    let (_, report) = convert(&model("intersect"), &two_sided_split_writer());
+    assert!(
+        history_line(&report).contains(
+            "a two-sided intersection whose ends one extrude cannot hold needs SolidCraft 0.69"
+        ),
+        "{}",
+        history_line(&report)
+    );
+}
+
+/// Writes for the oldest release that takes target bodies by name.
+fn scoped_bodies_writer() -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.69.0".parse().unwrap()))
+}
+
+const MEET: &str = "synthetic:scope:feature#1";
+const MEET_SKETCH: &str = "test:generated:sketch#meet";
+
+/// Two bodies on one 10 mm square: "unit cube" from 15 mm below the sketch plane to 15 mm above
+/// it, and "Other cube" from the plane to 10 mm above it. Then an intersection, "Scoped
+/// extrusion", of a 4 mm square at the middle of them, with the ends given. `picks` are its
+/// target bodies in the design record.
+fn two_sided_meet(first: &Value, second: &Value, picks: &Value) -> Model {
+    let mut model = scoped_extrude("intersect");
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    let placement = m["sketches"][0]["placement"].clone();
+    let sides = [5, 6, 7, 8].map(
+        |key| json!({"entity":format!("f3d:model:sketch-entity#{key}"), "reversed":false}),
+    );
+    m["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":MEET_SKETCH, "name":"Meet sketch", "placement":placement,
+            "profiles":[sides]}));
+    for mut side in [
+        line(5, [3.0, 3.0], [7.0, 3.0]),
+        line(6, [7.0, 3.0], [7.0, 7.0]),
+        line(7, [7.0, 7.0], [3.0, 7.0]),
+        line(8, [3.0, 7.0], [3.0, 3.0]),
+    ] {
+        side["sketch"] = json!(MEET_SKETCH);
+        m["sketch_entities"].as_array_mut().unwrap().push(side);
+    }
+    let mut sketch = m["features"][0].clone();
+    sketch["id"] = json!("test:generated:feature#meet-sketch");
+    sketch["name"] = json!("Meet sketch");
+    sketch["ordinal"] = json!(3);
+    sketch["definition"]["value"]["value"]["sketch"]["sketch"] = json!(MEET_SKETCH);
+    let features = m["features"].as_array_mut().unwrap();
+    features[1]["definition"]["value"]["value"]["extent"] = json!({"kind":"symmetric",
+        "side":{"termination":{"kind":"blind", "length":30.0}}});
+    let meet = &mut features[3];
+    meet["ordinal"] = json!(4);
+    let definition = &mut meet["definition"]["value"]["value"];
+    definition["profile"] = json!({"kind":"planar", "value":{"kind":"sketch_profiles",
+        "value":{"sketch":MEET_SKETCH, "profiles":[0]}}});
+    definition["extent"] = json!({"kind":"two_sided", "first":first, "second":second});
+    features.insert(3, sketch);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let record = design_record(&mut wire, MEET);
+    record["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply",
+        "op":{"kind":"intersect"}, "targets":{"kind":"selected", "at":{"kind":"input"},
+            "picks":picks}});
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+/// Target picks that name the bodies the features `makers` made.
+fn made_by(makers: &[&str]) -> Value {
+    let picks: Vec<Value> = makers
+        .iter()
+        .map(|maker| json!({"target":{"kind":"feature_result", "value":maker}}))
+        .collect();
+    json!({"kind":"named", "value":picks})
+}
+
+const UNIT_CUBE: &str = "f3d:model:feature#2";
+const OTHER_CUBE: &str = "synthetic:other:feature#1";
+
+/// The steps written for the intersection of [`two_sided_meet`], sketches left out.
+fn meet_steps(document: &Value) -> Vec<Value> {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|step| step["type"] != "sketch")
+        .filter(|step| {
+            step["name"]
+                .as_str()
+                .is_some_and(|name| name.starts_with("Scoped extrusion"))
+        })
+        .cloned()
+        .collect()
+}
+
+/// The volume of a 4 mm square swept over `height` with its sides leaning out by `draft`.
+fn drafted_square(height: f64, draft: f64) -> f64 {
+    let near = 4.0_f64;
+    let far = near + 2.0 * height * draft.tan();
+    height / 3.0 * (near * near + near * far + far * far)
+}
+
+/// Checks each volume by body name, and with that no other body is there.
+fn assert_meet_volumes(cli: &Path, design: &[u8], expected: &[(&str, f64)]) {
+    let bodies = named_bodies(cli, design);
+    assert_eq!(bodies.len(), expected.len(), "{bodies:?}");
+    for (name, volume) in expected {
+        let found = bodies.get(*name).map(|(volume, _)| *volume);
+        assert!(
+            found.is_some_and(|found| (found - volume).abs() < 1e-3),
+            "{name}: {volume}: {bodies:?}"
+        );
+    }
+}
+
+#[test]
+fn a_two_sided_intersection_keeps_both_halves() {
+    let _integration_test = crate::parallel_test();
+    let through = json!({"termination":{"kind":"through_all"}});
+    let drafted = |side: &Value, draft: f64| {
+        let mut side = side.clone();
+        side["draft"] = json!(draft);
+        side
+    };
+    // The top of the other body, 10 mm above the sketch plane.
+    let to_face = json!({"termination":{"kind":"to_face",
+        "face":{"kind":"faces", "value":["synthetic:other:face#top"]}}});
+    let cases = [
+        (
+            drafted(&through, 0.02),
+            drafted(&through, 0.04),
+            drafted_square(15.0, 0.02) + drafted_square(15.0, 0.04),
+        ),
+        (to_face.clone(), through.clone(), 16.0 * (10.0 + 15.0)),
+        (
+            drafted(&to_face, 0.02),
+            drafted(&through, 0.04),
+            drafted_square(10.0, 0.02) + drafted_square(15.0, 0.04),
+        ),
+    ];
+    let cli = scoped_bodies_cli();
+    for (first, second, expected) in cases {
+        let model = two_sided_meet(&first, &second, &made_by(&[UNIT_CUBE]));
+        let (document, report) = convert(&model, &scoped_bodies_writer());
+        // One source feature: the two cubes and the intersection, with their two sketches.
+        assert!(
+            history_line(&report).starts_with("5 of 5 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let steps = meet_steps(&document);
+        let kinds: Vec<_> = steps
+            .iter()
+            .map(|step| (step["type"].as_str(), step["operation"].as_str()))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (Some("extrude"), Some("new_body")),
+                (Some("extrude"), Some("join")),
+                (Some("combine"), Some("intersect")),
+            ]
+        );
+        assert_eq!(steps[2]["target"], "unit cube");
+        assert_eq!(steps[2]["tools"], steps[0]["body_names"]);
+        assert_eq!(steps[2]["keep_tools"], false);
+        if let Some(cli) = &cli {
+            let bytes = written_with(&model, &scoped_bodies_writer()).0;
+            // The other body is no target and stays whole. The tool is gone.
+            assert_meet_volumes(
+                cli,
+                &bytes,
+                &[("unit cube", expected), ("Other cube", 1000.0)],
             );
-        } else {
-            assert_eq!(
-                document["features"][1]["extent"]["to"],
-                json!([37.0, -23.0, 10.0])
-            );
-            assert_eq!(document["features"][2]["extent"]["through_all"], true);
         }
     }
+}
+
+#[test]
+fn a_through_all_intersection_to_both_sides_has_the_volume_of_both() {
+    let _integration_test = crate::parallel_test();
+    let through = json!({"termination":{"kind":"through_all"}});
+    let model = two_sided_meet(&through, &through, &made_by(&[UNIT_CUBE]));
+    let (bytes, report) = written_with(&model, &scoped_bodies_writer());
+    assert!(
+        history_line(&report).starts_with("5 of 5 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    if let Some(cli) = scoped_bodies_cli() {
+        assert_meet_volumes(
+            &cli,
+            &bytes,
+            &[("unit cube", 16.0 * 30.0), ("Other cube", 1000.0)],
+        );
+    }
+}
+
+#[test]
+fn a_two_sided_intersection_of_several_bodies_takes_each_one_named() {
+    let _integration_test = crate::parallel_test();
+    let drafted = |draft: f64| json!({"termination":{"kind":"through_all"}, "draft":draft});
+    let model = two_sided_meet(
+        &drafted(0.02),
+        &drafted(0.04),
+        &made_by(&[UNIT_CUBE, OTHER_CUBE]),
+    );
+    let (document, report) = convert(&model, &scoped_bodies_writer());
+    let steps = meet_steps(&document);
+    assert_eq!(steps.len(), 4, "{}", history_line(&report));
+    assert_eq!(steps[2]["target"], "unit cube");
+    assert_eq!(steps[2]["keep_tools"], true);
+    assert_eq!(steps[3]["target"], "Other cube");
+    assert_eq!(steps[3]["keep_tools"], false);
+    if let Some(cli) = scoped_bodies_cli() {
+        let both = drafted_square(15.0, 0.02) + drafted_square(15.0, 0.04);
+        assert_meet_volumes(
+            &cli,
+            &written_with(&model, &scoped_bodies_writer()).0,
+            &[
+                ("unit cube", both),
+                ("Other cube", drafted_square(10.0, 0.02)),
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_two_sided_intersection_follows_its_depth_parameter() {
+    let _integration_test = crate::parallel_test();
+    // `d1` is the 10 mm that the source stores for it.
+    let model = two_sided_meet(
+        &json!({"termination":{"kind":"blind", "length":10.0,
+            "length_parameter":{"kind":"parameter", "value":"f3d:model:parameter#1"}}}),
+        &json!({"termination":{"kind":"through_all"}}),
+        &made_by(&[UNIT_CUBE]),
+    );
+    let (bytes, report) = written_with(&model, &scoped_bodies_writer());
+    let (document, _) = convert(&model, &scoped_bodies_writer());
+    let steps = meet_steps(&document);
+    assert_eq!(steps.len(), 3, "{}", history_line(&report));
+    assert_eq!(steps[0]["extent"]["distance"], "d1", "{}", steps[0]);
+    assert_eq!(steps[1]["extent"]["through_all"], true, "{}", steps[1]);
+    if let Some(cli) = scoped_bodies_cli() {
+        for (depth, design) in [
+            (10.0, bytes.clone()),
+            (4.0, with_param(&bytes, "d1", "4 mm")),
+            (12.0, with_param(&bytes, "d1", "12 mm")),
+        ] {
+            assert_meet_volumes(
+                &cli,
+                &design,
+                &[("unit cube", 16.0 * (depth + 15.0)), ("Other cube", 1000.0)],
+            );
+        }
+    }
+}
+
+#[test]
+fn a_two_sided_intersection_with_unproven_targets_is_refused() {
+    let _integration_test = crate::parallel_test();
+    let drafted = |draft: f64| json!({"termination":{"kind":"through_all"}, "draft":draft});
+    let model = two_sided_meet(&drafted(0.02), &drafted(0.04), &json!({"kind":"unread"}));
+    let (document, report) = convert(&model, &scoped_bodies_writer());
+    assert!(meet_steps(&document).is_empty(), "{document}");
+    assert!(
+        history_line(&report).contains(
+            "the file does not prove which of the bodies before it are intersected"
+        ),
+        "{}",
+        history_line(&report)
+    );
 }
 
 #[test]
