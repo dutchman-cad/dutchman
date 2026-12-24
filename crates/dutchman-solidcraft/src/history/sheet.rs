@@ -274,7 +274,11 @@ fn adds(
     ctx: &Context,
     preceding: &[Value],
 ) -> Result<Adds, String> {
-    if !ctx.builds {
+    // The first plate has no sheet to join.
+    let first = preceding.iter().all(|step| {
+        super::keeps_bodies(step) || step.get("suppressed").and_then(Value::as_bool) == Some(true)
+    });
+    if !ctx.builds || first {
         return Ok(Adds::Body);
     }
     let Some((before, after)) = bodies_around(feature, ctx) else {
@@ -3658,6 +3662,25 @@ mod tests {
             &mut [],
         )?;
         Ok((out, ctx.sheet_rules.iter().map(SheetRule::value).collect()))
+    }
+
+    #[test]
+    fn the_first_plate_is_a_body_of_its_own_when_only_the_count_after_it_is_stored() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.builds = true;
+        let plate = json!({"id": "plate", "source_properties": {"body_centers": "body:0,0,0"}});
+        assert_eq!(bodies_around(&plate, &ctx), Some((None, 1)));
+        let sketch = json!({"type": "sketch"});
+        assert!(matches!(
+            adds(&plate, &json!({}), &ctx, &[sketch.clone()]),
+            Ok(Adds::Body)
+        ));
+        let solid = json!({"type": "extrude", "operation": "new_body"});
+        assert!(adds(&plate, &json!({}), &ctx, &[sketch, solid])
+            .err()
+            .unwrap()
+            .contains("is not one sheet"));
     }
 
     #[test]
