@@ -1,0 +1,1936 @@
+diff --git a/README.md b/README.md
+index a5ff870e1d..3aaad45aab 100644
+--- a/README.md
++++ b/README.md
+@@ -138,7 +138,7 @@ Early development: **Reads** says whether a format's geometry can be read, and e
+ | Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; fastened, revolute, and slider mates as joints |
+ | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
+ | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
+-| SketchUp model | `.skp` | Recognized, not read yet | – | Not yet |
++| SketchUp model | `.skp`, `.skb` | Recognized, not read yet | – | Not yet |
+ | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
+ | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
+ | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+@@ -246,7 +246,7 @@ For other clients:
+ 
+ - [Formats](docs/formats.md): how each format is recognized and what converts.
+ - [Fusion tool libraries to CamCraft](docs/camcraft-tools.md): `.tools` and `.json` libraries to `.camtools`, field by field.
+-- [Fusion](docs/fusion.md), [Inventor](docs/inventor.md), [SolidWorks](docs/sldprt.md), [Solid Edge](docs/solidedge.md), [FreeCAD](docs/freecad.md), [eDrawings](docs/edrawings.md), and [Alibre Design](docs/alibre.md): what converts from each program today, and what stands in the way.
++- [Fusion](docs/fusion.md), [Inventor](docs/inventor.md), [SolidWorks](docs/sldprt.md), [Solid Edge](docs/solidedge.md), [FreeCAD](docs/freecad.md), [eDrawings](docs/edrawings.md), [Alibre Design](docs/alibre.md), and [SketchUp](docs/sketchup.md): what converts from each program today, and what stands in the way.
+ - [Feature history](docs/history.md): what maps onto SolidCraft, how it is checked, and partial history.
+ - [Testing Dutchman on your library](docs/testing-your-library.md): convert your own files and report what broke, without sharing a file.
+ - [The anonymous report](docs/report-anon.md): what is safe to share.
+diff --git a/changelog.d/1570-sketchup-backups.md b/changelog.d/1570-sketchup-backups.md
+new file mode 100644
+index 0000000000..b66a49e538
+--- /dev/null
++++ b/changelog.d/1570-sketchup-backups.md
+@@ -0,0 +1,6 @@
++### Formats
++
++- In a build that reads SketchUp models, read their backups (.skb) too, and skip one in a folder
++  when its model is beside it. A SketchUp file under another name is recognized by its first bytes.
++- Leave out components of a SketchUp model that hold only things such as loose edges or guides,
++  and say how many in one note.
+diff --git a/changelog.d/1570-sketchup-page.md b/changelog.d/1570-sketchup-page.md
+new file mode 100644
+index 0000000000..09c636ed9b
+--- /dev/null
++++ b/changelog.d/1570-sketchup-page.md
+@@ -0,0 +1,4 @@
++### Docs
++
++- Add a page about SketchUp files: what comes over, why a body stays a surface, how to repair it
++  in SketchUp, and how units, tags, and older files are treated.
+diff --git a/changelog.d/1570-sketchup-reports.md b/changelog.d/1570-sketchup-reports.md
+new file mode 100644
+index 0000000000..af54bb8bdc
+--- /dev/null
++++ b/changelog.d/1570-sketchup-reports.md
+@@ -0,0 +1,6 @@
++### Reports
++
++- Say each note and refusal about a SketchUp model in plain words with what to do next, and in
++  German in the desktop app.
++- `dutchman inspect` says which version saved a SketchUp model, the unit it shows lengths in, how
++  many parts and placements it has, and how many bodies are closed and open.
+diff --git a/crates/dutchman-core/src/format.rs b/crates/dutchman-core/src/format.rs
+index 857ebbeab7..9685621f47 100644
+--- a/crates/dutchman-core/src/format.rs
++++ b/crates/dutchman-core/src/format.rs
+@@ -27,7 +27,7 @@ pub enum Format {
+     Iges,
+     /// An OpenSCAD script (.scad), read by the clean-room `solidcraft-scad` reader.
+     OpenScad,
+-    /// A SketchUp model (.skp), read by the `dutchman-skp` crate.
++    /// A SketchUp model (.skp, or .skb for its backup), read by the `dutchman-skp` crate.
+     SketchUp,
+     /// A circuit board file, read by the included electronics module.
+     ModuleBoard,
+@@ -164,7 +164,12 @@ impl Format {
+             ),
+             Self::Iges => ("iges", "iges", "IGES (.igs, .iges)", "IGES"),
+             Self::OpenScad => ("openscad", "scad", "OpenSCAD script (.scad)", "OpenSCAD"),
+-            Self::SketchUp => ("sketchup", "skp", "SketchUp model (.skp)", "SketchUp"),
++            Self::SketchUp => (
++                "sketchup",
++                "skp",
++                "SketchUp model (.skp, .skb)",
++                "SketchUp",
++            ),
+             Self::ModuleBoard => (
+                 "module_board",
+                 "PcbDoc",
+@@ -256,7 +261,8 @@ impl Format {
+             Self::OnshapeBundle => &["onshape-bundle", "onshapebundle"],
+             Self::Iges => &["igs", "iges"],
+             Self::OpenScad => &["scad"],
+-            Self::SketchUp => &["skp"],
++            // SketchUp keeps the save before the last one as `.skb`, in the same format.
++            Self::SketchUp => &["skp", "skb"],
+             // The fallback: with the module installed, `dutchman-electronics info` lists them all.
+             Self::ModuleBoard => crate::module::FALLBACK_EXTENSIONS,
+             Self::InventorDrawing => &["idw"],
+@@ -459,8 +465,16 @@ impl Format {
+         format!("{list} files")
+     }
+ 
+-    /// Identifies extensions, using cadmpeg content detection for the shared `.prt` suffix.
++    /// The format of the file at `path`, by its ending, or by its first bytes when the ending is
++    /// unknown and the file is a SketchUp model.
+     pub fn from_path(path: &Path) -> Option<Self> {
++        Self::from_ending(path)
++            .or_else(|| crate::skp_header::begins(path).then_some(Self::SketchUp))
++    }
++
++    /// Identifies extensions, using cadmpeg content detection for the shared `.prt` suffix. A file
++    /// with an unknown ending is not opened, so this is what a search through folders uses.
++    pub fn from_ending(path: &Path) -> Option<Self> {
+         let ext = path.extension()?.to_str()?;
+         // A compound suffix such as `.circuit.json` is matched at the end of the file name.
+         if crate::module::reads_file(path) && !Self::is_known_extension(ext) {
+diff --git a/crates/dutchman-core/src/lib.rs b/crates/dutchman-core/src/lib.rs
+index 91695f623e..47db39edd4 100644
+--- a/crates/dutchman-core/src/lib.rs
++++ b/crates/dutchman-core/src/lib.rs
+@@ -75,6 +75,8 @@ mod refusal;
+ pub mod safe_output;
+ #[cfg(feature = "import-skp")]
+ pub mod sketchup;
++pub mod sketchup_notes;
++mod skp_header;
+ pub mod source;
+ mod source_errors;
+ mod source_shape;
+@@ -236,8 +238,8 @@ pub use report::{
+     AppearanceLoss, Area, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput,
+     FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingBody,
+     MissingGeometry, MissingReason, Mode, Outcome, OutputMatch, PartHistory, PreviewArea,
+-    PreviewSize, Report, RestImported, Severity, Size, SourceError, Stage, VolumeDifference,
+-    HISTORY_CUT,
++    PreviewSize, Report, RestImported, Severity, Size, SketchUpContents, SourceError, Stage,
++    VolumeDifference, HISTORY_CUT,
+ };
+ pub use source_shape::{ShapeSource, SourceShape, SourceSolid};
+ 
+diff --git a/crates/dutchman-core/src/plain_notes.rs b/crates/dutchman-core/src/plain_notes.rs
+index 562a7c11cb..bcf00d1d0b 100644
+--- a/crates/dutchman-core/src/plain_notes.rs
++++ b/crates/dutchman-core/src/plain_notes.rs
+@@ -266,6 +266,77 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
+         "A value that a parameter drives in the source was written as a plain number, because Dutchman couldn't confirm that the parameter rebuilds the same shape; editing the parameter won't change it.",
+         Shown::Yes,
+     ),
++    // SketchUp files.
++    coded(
++        "sketchup/color-limit",
++        "Some copies of a component show the color of an earlier copy, because one for each color would make the design too large; set their colors in SolidCraft if you need them.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/copied-for-color",
++        "A component placed in more than one color was written once for each color; there is nothing to do.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/face-degenerate",
++        "Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert again.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/face-faults",
++        "Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/faces-unread",
++        "Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/hidden-faces-shown",
++        "Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCraft if you don't want to see it.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/left-out",
++        "Some things in the file weren't carried over, such as loose edges, guides, texts, or textures; draw faces from any edges you need and convert again.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/no-faces-inside",
++        "Components and groups that hold no faces, only things such as loose edges or guides, were left out; draw faces from any edges you need and convert again.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/older-large",
++        "Reading this file can take several minutes.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/open-bodies",
++        "Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you can repair them in SketchUp and convert again.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/round-faces",
++        "Round holes, rods, and rounded edges were written as true cylinders, so the volume differs slightly from SketchUp's.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/tag-folders-unread",
++        "The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you don't want to see it.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/tag-unnamed",
++        "Some faces have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body in SolidCraft if you don't want to see it.",
++        Shown::Yes,
++    ),
++    coded(
++        "sketchup/tags-not-written",
++        "SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp if you need to tell them apart.",
++        Shown::Yes,
++    ),
+ ];
+ 
+ /// The row that covers a note, from its loss code (or its subject and message when it has no code).
+diff --git a/crates/dutchman-core/src/preflight.rs b/crates/dutchman-core/src/preflight.rs
+index 1894215802..bf1286626b 100644
+--- a/crates/dutchman-core/src/preflight.rs
++++ b/crates/dutchman-core/src/preflight.rs
+@@ -392,7 +392,9 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
+         ..Default::default()
+     };
+     let finder = crate::locate::Finder::new(&search);
+-    let source_hint = hint(path);
++    // A SketchUp file under another name is known only by its first bytes.
++    let source_hint =
++        hint(path).or_else(|| crate::skp_header::begins(path).then_some(Format::SketchUp));
+     let format = source_hint.and_then(|format| {
+         if format == Format::UnclassifiedPart {
+             scan.detected_codec
+diff --git a/crates/dutchman-core/src/report.rs b/crates/dutchman-core/src/report.rs
+index 895a54c77a..3145f0958a 100644
+--- a/crates/dutchman-core/src/report.rs
++++ b/crates/dutchman-core/src/report.rs
+@@ -267,6 +267,21 @@ pub struct BoardInput {
+ /// The most names one report records: enough for any real design, bounded for a hostile one.
+ const MAX_NAMES: usize = 100_000;
+ 
++/// What a SketchUp file holds, as `dutchman inspect` lists it.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct SketchUpContents {
++    /// The unit the file shows lengths in, in words, when it was read.
++    pub unit: Option<&'static str>,
++    /// The components and groups that are placed, one for each size a component is placed at.
++    pub parts: usize,
++    /// How often they are placed, those inside each placed copy of another one included.
++    pub placements: usize,
++    /// Bodies whose faces close, counted once for each part.
++    pub closed_bodies: usize,
++    /// Bodies whose faces do not close, counted the same way.
++    pub open_bodies: usize,
++}
++
+ /// Everything a conversion could not carry across. A conversion that returns a report
+ /// succeeded; the report says how faithfully.
+ #[derive(Clone, Debug, Default)]
+@@ -293,6 +308,8 @@ pub struct Report {
+     pub board_source_inputs_incomplete: bool,
+     /// The version of the program that saved the input file, as `major.minor.revision`.
+     source_version: Option<String>,
++    /// What the input holds, when it is a SketchUp file.
++    sketchup: Option<SketchUpContents>,
+     threads: Option<(usize, usize)>,
+     part_positions: Option<(crate::PartPositions, crate::PartPositionCounts)>,
+     placement_assumptions: Vec<(String, crate::PlacementAssumption)>,
+@@ -1157,7 +1174,8 @@ impl Report {
+     }
+ 
+     /// The version of the program that saved the input file, as `major.minor.revision`, when
+-    /// the file states it as numbers (an Inventor file does). Never read from a name or message.
++    /// the file states it as numbers (Inventor and SketchUp files do). Never read from a name or
++    /// message.
+     pub fn source_version(&self) -> Option<&str> {
+         self.source_version.as_deref()
+     }
+@@ -1167,6 +1185,16 @@ impl Report {
+         self.source_version.get_or_insert(version);
+     }
+ 
++    /// What the input holds, when it is a SketchUp file.
++    pub fn sketchup(&self) -> Option<&SketchUpContents> {
++        self.sketchup.as_ref()
++    }
++
++    /// Records what a SketchUp file holds.
++    pub fn record_sketchup(&mut self, contents: SketchUpContents) {
++        self.sketchup = Some(contents);
++    }
++
+     /// What the source states about its up axis and what the writer did about it.
+     pub fn up_axis(&self) -> Option<&crate::UpAxisReport> {
+         self.up_axis.as_ref()
+@@ -1566,6 +1594,9 @@ impl Report {
+         if let Some(version) = other.source_version {
+             self.record_source_version(version);
+         }
++        if let Some(contents) = other.sketchup {
++            self.record_sketchup(contents);
++        }
+         self.merge_threads(other.threads);
+         if let Some((mode, counts)) = other.part_positions {
+             self.record_part_positions(mode, counts);
+diff --git a/crates/dutchman-core/src/sketchup.rs b/crates/dutchman-core/src/sketchup.rs
+index 4efac1efdf..d4e2af9bc4 100644
+--- a/crates/dutchman-core/src/sketchup.rs
++++ b/crates/dutchman-core/src/sketchup.rs
+@@ -44,38 +44,18 @@ use cadmpeg_ir::transform::Transform;
+ use cadmpeg_ir::units::FinitePoint3;
+ use cadmpeg_ir::{identity_key, identity_namespace, CadIr};
+ 
+-use crate::{Error, Report, Severity, MAX_INPUT_BYTES};
++use crate::{sketchup_notes, Error, Report, Severity, SketchUpContents, MAX_INPUT_BYTES};
+ 
+ use round::{corner, RoundFace, Rounds};
+ 
+-/// Code for a face too thin to have a plane.
+-pub const FACE_DEGENERATE: &str = "sketchup/face-degenerate";
+-/// Code for tags, which a SolidCraft design has no place for.
+-pub const TAGS_NOT_WRITTEN: &str = "sketchup/tags-not-written";
+-/// Code for faces whose tag the file does not name.
+-pub const TAG_UNNAMED: &str = "sketchup/tag-unnamed";
+-/// Code for hidden faces that show, as others of their body are not hidden.
+-pub const HIDDEN_FACES_SHOWN: &str = "sketchup/hidden-faces-shown";
+-/// Code for a file whose tag folders could not be read.
+-pub const TAG_FOLDERS_UNREAD: &str = "sketchup/tag-folders-unread";
+-/// Code for what the file holds that is not read, such as texts and textures.
+-pub const LEFT_OUT: &str = "sketchup/left-out";
+-/// Code for faces of an older file that the reader did not reach.
+-pub const FACES_UNREAD: &str = "sketchup/faces-unread";
+-/// Code for an older file so large that reading it can take minutes.
+-pub const OLDER_LARGE: &str = "sketchup/older-large";
+-/// The size from which an older file is one of those, in bytes.
++pub use crate::sketchup_notes::{
++    COLOR_LIMIT, COPIED_FOR_COLOR, FACES_UNREAD, FACE_DEGENERATE, FACE_FAULTS, HIDDEN_FACES_SHOWN,
++    LEFT_OUT, NO_FACES_INSIDE, OLDER_LARGE, OPEN_BODIES, ROUND_FACES, TAGS_NOT_WRITTEN,
++    TAG_FOLDERS_UNREAD, TAG_UNNAMED,
++};
++
++/// The size from which reading an older file can take minutes, in bytes.
+ const LARGE: usize = 20_000_000;
+-/// Code for faces the reader found a fault in, or could not check for one.
+-pub const FACE_FAULTS: &str = "sketchup/face-faults";
+-/// Code for bodies that stay surfaces, as their faces do not close.
+-pub const OPEN_BODIES: &str = "sketchup/open-bodies";
+-/// Code for components repeated so that each color has its own.
+-pub const COPIED_FOR_COLOR: &str = "sketchup/copied-for-color";
+-/// Code for placements that could not be given their own color.
+-pub const COLOR_LIMIT: &str = "sketchup/color-limit";
+-/// Code for round holes, rods, and rounded edges written as true cylinders.
+-pub const ROUND_FACES: &str = "sketchup/round-faces";
+ 
+ /// Faces that copies made for their colors may add, as painted copies multiply a small file.
+ const MOST_REPAINTED_FACES: usize = 1_000_000;
+@@ -103,6 +83,9 @@ pub(crate) fn read(bytes: &[u8], name: &str, report: &mut Report) -> Result<CadI
+     if let Some(faces) = document.older_faces {
+         report_older(faces, bytes.len(), name, report);
+     }
++    if let Some(version) = crate::skp_header::version(bytes) {
++        report.record_source_version(version);
++    }
+     build(&document, report)
+ }
+ 
+@@ -132,7 +115,7 @@ fn report_older(faces: dutchman_skp::OlderFaces, size: usize, name: &str, report
+             Severity::Info,
+             "file",
+             OLDER_LARGE,
+-            "reading a file this large from before SketchUp 2021 can take several minutes",
++            "reading this file can take several minutes",
+         );
+     }
+ }
+@@ -156,34 +139,28 @@ fn with_rigid_placements(
+ fn refusal(error: dutchman_skp::Error) -> Error {
+     use dutchman_skp::Error as Skp;
+     Error::SketchUp(match error {
+-        Skp::Unreadable(why) => format!(
+-            "This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy. Details: {why}"
+-        ),
+-        Skp::Incomplete { .. } => format!(
+-            "This SketchUp file is not converted, as part of the design would be missing: {error}. Save it from a newer SketchUp and convert that copy."
+-        ),
+-        Skp::Empty => "This SketchUp file has no faces, so there is nothing to convert.".to_owned(),
++        Skp::Unreadable(why) => explained(sketchup_notes::UNREADABLE, why),
++        Skp::Incomplete { .. } => explained(sketchup_notes::INCOMPLETE, error),
++        Skp::Empty => sketchup_notes::EMPTY.to_owned(),
+         Skp::NoFaces(left_out) => no_faces(&left_out),
+-        other => format!("This SketchUp file is not converted: {other}."),
++        other => explained(sketchup_notes::NOT_CONVERTED, other),
+     })
+ }
+ 
++/// A refusal, followed by what the reader says.
++fn explained(refusal: &str, why: impl std::fmt::Display) -> String {
++    format!("{refusal} Details: {why}")
++}
++
+ /// The refusal for a file that holds something, but no face.
+ fn no_faces(left_out: &dutchman_skp::LeftOut) -> String {
+-    let mut steps = Vec::new();
+-    if left_out.edges > 0 {
+-        steps.push("make faces from the edges");
+-    }
+-    if left_out.unplaced_components > 0 {
+-        steps.push("place the components in the model");
+-    }
+-    if steps.is_empty() {
+-        steps.push("add faces to the model");
+-    }
+-    format!(
+-        "This SketchUp file has no faces to convert. It holds only {left_out}. In SketchUp, {}, save the file, and convert it again.",
+-        steps.join(" or ")
+-    )
++    let refusal = match (left_out.edges > 0, left_out.unplaced_components > 0) {
++        (true, true) => sketchup_notes::EDGES_AND_UNPLACED,
++        (true, false) => sketchup_notes::ONLY_EDGES,
++        (false, true) => sketchup_notes::ONLY_UNPLACED,
++        (false, false) => sketchup_notes::NO_FACES,
++    };
++    explained(refusal, format_args!("it holds only {left_out}"))
+ }
+ 
+ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr, Error> {
+@@ -193,6 +170,7 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
+         ..Definitions::default()
+     };
+     let needs_paint = needs_paint(document);
++    let holds = holds_bodies(document);
+     let root_at = match document.root {
+         Some(part) => written.add(&mut ir, document, part, None, root())?,
+         None => {
+@@ -212,6 +190,11 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
+             .and_then(|at| paints.get(at).copied().flatten());
+         let paint = instance.color.or(above);
+         paints.push(paint);
++        if holds.get(index) == Some(&false) {
++            // Nothing inside this one has a body either, so no placement below it is missed.
++            placed_as.push(usize::MAX);
++            continue;
++        }
+         let owner = match instance.parent {
+             None => Some(root_at),
+             Some(parent) => placed_as
+@@ -270,6 +253,8 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
+     }
+     ir.model.product_definitions = std::mem::take(&mut written.list);
+     written.report(&ir, document.unnamed_tags, report);
++    report.record_sketchup(contents(document, &holds));
++    report_empty(&holds, report);
+     report_shown(document, report);
+     report_open(document, report);
+     report_faults(document, report);
+@@ -436,6 +421,78 @@ fn report_left_out(left_out: &dutchman_skp::LeftOut, report: &mut Report) {
+     report.push_coded(Severity::Info, "contents", LEFT_OUT, text);
+ }
+ 
++/// Which placements to write: those with a body, their own or in a placement inside them. When the
++/// reader did not reach all faces of an older file, that is every one, as a component that looks
++/// empty may be one of those it missed.
++fn holds_bodies(document: &dutchman_skp::Document) -> Vec<bool> {
++    let missed = |faces: dutchman_skp::OlderFaces| faces.read < faces.in_file;
++    if document.older_faces.is_some_and(missed) {
++        return vec![true; document.instances.len()];
++    }
++    let own_bodies = |instance: &dutchman_skp::Instance| {
++        let part = document.parts.get(instance.part);
++        // A missing part is refused later, so it is not left out here.
++        part.is_none_or(|part| !part.bodies.is_empty())
++    };
++    let mut holds: Vec<bool> = document.instances.iter().map(own_bodies).collect();
++    // Children come after their parents.
++    for (index, instance) in document.instances.iter().enumerate().rev() {
++        if holds.get(index) == Some(&true) {
++            if let Some(above) = instance.parent.and_then(|at| holds.get_mut(at)) {
++                *above = true;
++            }
++        }
++    }
++    holds
++}
++
++/// What the file holds, for a person who looks before converting. `holds` says which placements
++/// are written; the others are not counted.
++fn contents(document: &dutchman_skp::Document, holds: &[bool]) -> SketchUpContents {
++    use dutchman_skp::Unit;
++
++    let placed = document.instances.iter().zip(holds);
++    let placed: Vec<usize> = placed
++        .filter(|(_, holds)| **holds)
++        .map(|(instance, _)| instance.part)
++        .collect();
++    let bodies = || document.parts.iter().flat_map(|part| &part.bodies);
++    let closed = bodies().filter(|body| body.closed).count();
++    SketchUpContents {
++        unit: document.unit.map(|unit| match unit {
++            Unit::Inch => "inch",
++            Unit::Foot => "foot",
++            Unit::Millimeter => "millimeter",
++            Unit::Centimeter => "centimeter",
++            Unit::Meter => "meter",
++            Unit::Yard => "yard",
++        }),
++        parts: placed.iter().collect::<BTreeSet<_>>().len(),
++        placements: placed.len(),
++        closed_bodies: closed,
++        open_bodies: bodies().count() - closed,
++    }
++}
++
++/// One note for the placements left out, as nothing inside them has a face.
++fn report_empty(holds: &[bool], report: &mut Report) {
++    let count = holds.iter().filter(|holds| !**holds).count();
++    if count == 0 {
++        return;
++    }
++    let what = if count == 1 {
++        "placed component or group is left out, as it holds no faces, only things such as loose edges or guides"
++    } else {
++        "placed components or groups are left out, as they hold no faces, only things such as loose edges or guides"
++    };
++    report.push_coded(
++        Severity::Info,
++        "components",
++        NO_FACES_INSIDE,
++        format!("{count} {what}"),
++    );
++}
++
+ /// Which parts show the color they are placed with: those with an unpainted face, their own or
+ /// in an unpainted placement inside them.
+ fn needs_paint(document: &dutchman_skp::Document) -> Vec<bool> {
+@@ -606,9 +663,7 @@ impl Definitions {
+ }
+ 
+ fn missing_part() -> Error {
+-    Error::SketchUp(
+-        "This SketchUp file is not converted: a component places a missing part.".to_owned(),
+-    )
++    Error::SketchUp(sketchup_notes::MISSING_PART.to_owned())
+ }
+ 
+ fn root() -> ProductDefinition {
+@@ -630,7 +685,7 @@ fn definition_id(part: usize) -> ProductDefinitionId {
+ fn transform(m: &[f64; 16]) -> Result<Transform, Error> {
+     let &[a, b, c, _, d, e, f, _, g, h, i, _, x, y, z, _] = m;
+     Transform::affine([[a, d, g, x], [b, e, h, y], [c, f, i, z]])
+-        .ok_or_else(|| Error::SketchUp("a component has no usable placement".to_owned()))
++        .ok_or_else(|| Error::SketchUp(sketchup_notes::NO_PLACEMENT.to_owned()))
+ }
+ 
+ /// The corners and edges of one body, each stated once and shared by the faces that meet there.
+@@ -1223,9 +1278,7 @@ fn minus([a, b, c]: dutchman_skp::Point, [x, y, z]: dutchman_skp::Point) -> Vect
+ }
+ 
+ fn geometry(why: impl std::fmt::Display) -> Error {
+-    Error::SketchUp(format!(
+-        "a face of this SketchUp file could not be stated: {why}"
+-    ))
++    Error::SketchUp(explained(sketchup_notes::FACE_NOT_STATED, why))
+ }
+ 
+ #[cfg(test)]
+@@ -1252,6 +1305,7 @@ mod tests {
+             None,
+         )
+         .unwrap();
++        assert_eq!(report.source_version(), Some("17.0.1"));
+         let geometry = &model.ir.geometry;
+         assert_eq!(geometry.bodies.len(), 1);
+         assert_eq!(geometry.bodies[0].kind, BodyKind::Solid);
+@@ -1371,6 +1425,97 @@ mod tests {
+             .any(|loss| loss.code.as_deref() == Some(COPIED_FOR_COLOR)));
+     }
+ 
++    /// A part with a name and no body.
++    fn empty(name: &str) -> dutchman_skp::Part {
++        dutchman_skp::Part {
++            name: name.to_owned(),
++            guid: None,
++            bodies: Vec::new(),
++        }
++    }
++
++    /// Edges alone, a group of those, and a group that also holds a block two levels down.
++    fn with_empty_components() -> dutchman_skp::Document {
++        dutchman_skp::Document {
++            parts: vec![
++                empty("Edges"),
++                empty("Group of edges"),
++                empty("Group"),
++                part(cube(0.0, 1.0)),
++                empty("Inner group"),
++            ],
++            instances: vec![
++                placed(0, None, None),
++                placed(1, None, Some(RED)),
++                placed(0, Some(1), None),
++                placed(2, None, None),
++                placed(0, Some(3), None),
++                placed(4, Some(3), None),
++                placed(3, Some(5), None),
++            ],
++            ..Default::default()
++        }
++    }
++
++    #[test]
++    fn components_with_no_faces_inside_are_left_out_and_counted() {
++        let mut report = Report::default();
++        let ir = build(&with_empty_components(), &mut report).unwrap();
++        // The outer group, the inner one, and the block, each inside the one before.
++        assert_eq!(ir.model.occurrences.len(), 3);
++        let names = ir.model.product_definitions.iter();
++        let names: Vec<_> = names
++            .filter_map(|definition| definition.source_name.as_deref())
++            .collect();
++        assert_eq!(names, ["Group", "Inner group", "Block"]);
++        assert_eq!(
++            details(&report, NO_FACES_INSIDE),
++            [
++                "4 placed components or groups are left out, as they hold no faces, only things \
++              such as loose edges or guides"
++            ]
++        );
++    }
++
++    #[test]
++    fn what_the_file_holds_is_counted_without_what_is_left_out() {
++        let mut document = with_empty_components();
++        document.unit = Some(dutchman_skp::Unit::Foot);
++        document
++            .parts
++            .push(open_part("Lid", dutchman_skp::OpenReason::OneFace));
++        let lid = document.parts.len() - 1;
++        document.instances.push(placed(lid, None, None));
++        document.instances.push(placed(lid, None, None));
++        let mut report = Report::default();
++        build(&document, &mut report).unwrap();
++        assert_eq!(
++            report.sketchup(),
++            Some(&SketchUpContents {
++                unit: Some("foot"),
++                parts: 4,
++                placements: 5,
++                closed_bodies: 1,
++                open_bodies: 1,
++            })
++        );
++    }
++
++    #[test]
++    fn components_stay_when_the_reader_did_not_reach_all_faces() {
++        let mut document = with_empty_components();
++        for (read, written) in [(5, 7), (6, 3)] {
++            document.older_faces = Some(dutchman_skp::OlderFaces { read, in_file: 6 });
++            let mut report = Report::default();
++            let ir = build(&document, &mut report).unwrap();
++            assert_eq!(ir.model.occurrences.len(), written);
++            assert_eq!(
++                details(&report, NO_FACES_INSIDE).is_empty(),
++                written == document.instances.len()
++            );
++        }
++    }
++
+     #[test]
+     fn a_fully_painted_part_is_one_definition_however_it_is_placed() {
+         let mut faces = cube(0.0, 1.0);
+@@ -1846,7 +1991,10 @@ mod tests {
+             assert!(whole.losses().is_empty());
+         }
+         let large = older(6, 6, LARGE + 1);
+-        assert_eq!(details(&large, OLDER_LARGE).len(), 1);
++        assert_eq!(
++            details(&large, OLDER_LARGE),
++            ["reading this file can take several minutes"]
++        );
+         assert_eq!(large.incomplete_message(), None);
+     }
+ 
+diff --git a/crates/dutchman-core/src/sketchup_notes.rs b/crates/dutchman-core/src/sketchup_notes.rs
+new file mode 100644
+index 0000000000..b80ad59c4c
+--- /dev/null
++++ b/crates/dutchman-core/src/sketchup_notes.rs
+@@ -0,0 +1,130 @@
++//! The codes of the notes about a SketchUp file, and the sentences that refuse one.
++//!
++//! They are here, and not with the reader, so that a build without the reader can check that each
++//! has its plain sentence and its German one. The sentences for the notes are in
++//! [`PLAIN_NOTES`](crate::PLAIN_NOTES).
++
++/// Code for placements that could not be given their own color.
++pub const COLOR_LIMIT: &str = "sketchup/color-limit";
++/// Code for components repeated so that each color has its own.
++pub const COPIED_FOR_COLOR: &str = "sketchup/copied-for-color";
++/// Code for a face too thin to have a plane.
++pub const FACE_DEGENERATE: &str = "sketchup/face-degenerate";
++/// Code for faces the reader found a fault in, or could not check for one.
++pub const FACE_FAULTS: &str = "sketchup/face-faults";
++/// Code for faces of an older file that the reader did not reach.
++pub const FACES_UNREAD: &str = "sketchup/faces-unread";
++/// Code for hidden faces that show, as others of their body are not hidden.
++pub const HIDDEN_FACES_SHOWN: &str = "sketchup/hidden-faces-shown";
++/// Code for what the file holds that is not read, such as texts and textures.
++pub const LEFT_OUT: &str = "sketchup/left-out";
++/// Code for placements left out, as nothing inside them has a face.
++pub const NO_FACES_INSIDE: &str = "sketchup/no-faces-inside";
++/// Code for an older file so large that reading it can take minutes.
++pub const OLDER_LARGE: &str = "sketchup/older-large";
++/// Code for bodies that stay surfaces, as their faces do not close.
++pub const OPEN_BODIES: &str = "sketchup/open-bodies";
++/// Code for round holes, rods, and rounded edges written as true cylinders.
++pub const ROUND_FACES: &str = "sketchup/round-faces";
++/// Code for a file whose tag folders could not be read.
++pub const TAG_FOLDERS_UNREAD: &str = "sketchup/tag-folders-unread";
++/// Code for faces whose tag the file does not name.
++pub const TAG_UNNAMED: &str = "sketchup/tag-unnamed";
++/// Code for tags, which a SolidCraft design has no place for.
++pub const TAGS_NOT_WRITTEN: &str = "sketchup/tags-not-written";
++
++/// Every code above.
++pub const CODES: &[&str] = &[
++    COLOR_LIMIT,
++    COPIED_FOR_COLOR,
++    FACE_DEGENERATE,
++    FACE_FAULTS,
++    FACES_UNREAD,
++    HIDDEN_FACES_SHOWN,
++    LEFT_OUT,
++    NO_FACES_INSIDE,
++    OLDER_LARGE,
++    OPEN_BODIES,
++    ROUND_FACES,
++    TAG_FOLDERS_UNREAD,
++    TAG_UNNAMED,
++    TAGS_NOT_WRITTEN,
++];
++
++/// The reader could make nothing of the file.
++pub const UNREADABLE: &str =
++    "This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy.";
++/// The reader would leave part of the design out.
++pub const INCOMPLETE: &str =
++    "This SketchUp file is not converted, as part of the design would be missing. Save it from a newer SketchUp and convert that copy.";
++/// The file holds nothing.
++pub const EMPTY: &str =
++    "This SketchUp file has no faces, so there is nothing to convert. Add faces to the model in SketchUp, save the file, and convert it again.";
++/// The file holds something, but no face, edge, or component left to place.
++pub const NO_FACES: &str =
++    "This SketchUp file has no faces to convert. In SketchUp, add faces to the model, save the file, and convert it again.";
++/// The file holds edges, but no face.
++pub const ONLY_EDGES: &str =
++    "This SketchUp file has no faces to convert. In SketchUp, make faces from the edges, save the file, and convert it again.";
++/// All components of the file are placed nowhere.
++pub const ONLY_UNPLACED: &str =
++    "This SketchUp file has no faces to convert. In SketchUp, place the components in the model, save the file, and convert it again.";
++/// The file holds edges, and components placed nowhere.
++pub const EDGES_AND_UNPLACED: &str =
++    "This SketchUp file has no faces to convert. In SketchUp, make faces from the edges or place the components in the model, save the file, and convert it again.";
++/// Any other reason of the reader, such as one of its limits.
++pub const NOT_CONVERTED: &str =
++    "This SketchUp file is not converted. If it is very large, save parts of it as files of their own in SketchUp and convert those.";
++/// A placement names a component that is not there.
++pub const MISSING_PART: &str =
++    "This SketchUp file is not converted, as it places a component that it does not hold. Open it in SketchUp, save it again, and convert the new copy.";
++/// A placement is not a usable one.
++pub const NO_PLACEMENT: &str =
++    "This SketchUp file is not converted, as the position of a component could not be read. Open it in SketchUp, save it again, and convert the new copy.";
++/// A face could not be put into the neutral model.
++pub const FACE_NOT_STATED: &str =
++    "This SketchUp file is not converted, as the shape of one of its faces could not be read. Open it in SketchUp, save it again, and convert the new copy.";
++
++/// Every refusal above. A message starts with one of them, and what the reader says may follow.
++pub const REFUSALS: &[&str] = &[
++    UNREADABLE,
++    INCOMPLETE,
++    EMPTY,
++    NO_FACES,
++    ONLY_EDGES,
++    ONLY_UNPLACED,
++    EDGES_AND_UNPLACED,
++    NOT_CONVERTED,
++    MISSING_PART,
++    NO_PLACEMENT,
++    FACE_NOT_STATED,
++];
++
++#[cfg(test)]
++#[allow(clippy::unwrap_used)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn every_code_is_listed_and_has_a_plain_sentence_of_its_own() {
++        // The part of this file before its tests.
++        let source = include_str!("sketchup_notes.rs");
++        let stated = source.split("#[cfg(test)]").next().unwrap();
++        assert_eq!(stated.matches("\"sketchup/").count(), CODES.len());
++        assert_eq!(stated.matches("\"This SketchUp file").count(), REFUSALS.len());
++        let mut sentences = std::collections::BTreeSet::new();
++        for code in CODES {
++            let row = crate::row_for(Some(code), "", "").unwrap();
++            assert_eq!(row.code, *code);
++            assert!(sentences.insert(row.sentence), "{code}");
++        }
++    }
++
++    #[test]
++    fn no_refusal_starts_another() {
++        for refusal in REFUSALS {
++            let starts = REFUSALS.iter().filter(|other| other.starts_with(refusal));
++            assert_eq!(starts.count(), 1, "{refusal}");
++        }
++    }
++}
+diff --git a/crates/dutchman-core/src/skp_header.rs b/crates/dutchman-core/src/skp_header.rs
+new file mode 100644
+index 0000000000..b06baa7703
+--- /dev/null
++++ b/crates/dutchman-core/src/skp_header.rs
+@@ -0,0 +1,102 @@
++//! The first bytes of a SketchUp file: its name for itself, then the version that saved it.
++//!
++//! Both are texts of UTF-16 units, each after the bytes FF FE FF and one byte for the number of
++//! units. Our own fixture `sketchup_box_group.skp` starts this way, with "SketchUp Model" and
++//! "{17.0.1}". Files are recognized here in every build, also in one that can't read them.
++
++use std::path::Path;
++
++/// What starts each text.
++const TEXT: &[u8] = &[0xFF, 0xFE, 0xFF];
++/// The first text of every SketchUp file.
++const NAME: &str = "SketchUp Model";
++/// How long that text is in the file, with what starts it.
++const NAME_BYTES: u64 = 32;
++
++/// The text at the start of `bytes`, and what comes after it.
++fn text(bytes: &[u8]) -> Option<(String, &[u8])> {
++    let (&units, rest) = bytes.strip_prefix(TEXT)?.split_first()?;
++    let (units, rest) = rest.split_at_checked(usize::from(units) * 2)?;
++    let units: Vec<u16> = units
++        .chunks_exact(2)
++        .filter_map(|pair| Some(u16::from_le_bytes(pair.try_into().ok()?)))
++        .collect();
++    Some((String::from_utf16(&units).ok()?, rest))
++}
++
++/// What comes after the name, when `bytes` start as a SketchUp file does.
++fn after_name(bytes: &[u8]) -> Option<&[u8]> {
++    text(bytes)
++        .filter(|(name, _)| name == NAME)
++        .map(|(_, rest)| rest)
++}
++
++/// The version of SketchUp that saved the file, such as `17.0.1`, when `bytes` state one as two to
++/// four numbers.
++#[cfg(feature = "import-skp")]
++pub(crate) fn version(bytes: &[u8]) -> Option<String> {
++    let (stated, _) = text(after_name(bytes)?)?;
++    let version = stated.strip_prefix('{')?.strip_suffix('}')?;
++    let number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
++    let numbers = version.split('.').count();
++    ((2..=4).contains(&numbers) && version.split('.').all(number)).then(|| version.to_owned())
++}
++
++/// Whether the file at `path` starts as a SketchUp file does. Only a regular file is opened.
++pub(crate) fn begins(path: &Path) -> bool {
++    use std::io::Read;
++
++    if !std::fs::metadata(path).is_ok_and(|found| found.is_file()) {
++        return false;
++    }
++    let mut start = Vec::new();
++    std::fs::File::open(path)
++        .and_then(|file| file.take(NAME_BYTES).read_to_end(&mut start))
++        .is_ok_and(|_| after_name(&start).is_some())
++}
++
++#[cfg(test)]
++#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
++mod tests {
++    use super::*;
++
++    const BOX: &[u8] = include_bytes!("../tests/fixtures/sketchup_box_group.skp");
++
++    #[test]
++    fn a_sketchup_file_is_told_by_its_first_bytes() {
++        assert!(after_name(&BOX[..NAME_BYTES as usize]).is_some());
++        for other in [
++            b"".as_slice(),
++            b"PK\x03\x04",
++            b"\xff\xfe\xff",
++            &BOX[..NAME_BYTES as usize - 1],
++            // The same letters, as plain text.
++            b"\xff\xfe\xff\x0eSketchUp ModelSketchUp Model",
++        ] {
++            assert!(after_name(other).is_none(), "{other:?}");
++        }
++    }
++
++    #[cfg(feature = "import-skp")]
++    #[test]
++    fn the_version_is_read_only_when_it_is_numbers() {
++        assert_eq!(version(BOX).as_deref(), Some("17.0.1"));
++        let with = |stated: &str| {
++            let mut bytes = BOX[..NAME_BYTES as usize].to_vec();
++            bytes.extend(TEXT);
++            bytes.push(stated.len() as u8);
++            bytes.extend(stated.encode_utf16().flat_map(u16::to_le_bytes));
++            bytes
++        };
++        for stated in ["{8.0.15157}", "{22.0.354}"] {
++            let read = version(&with(stated));
++            assert_eq!(read.as_deref(), stated.get(1..stated.len() - 1));
++        }
++        for other in ["", "{}", "{17}", "{17..1}", "{1.2.3.4.5}", "{a.b}", "17.0.1"] {
++            assert_eq!(version(&with(other)), None, "{other}");
++        }
++        let mut cut = with("{22.0.354}");
++        cut.pop();
++        assert_eq!(version(&cut), None);
++    }
++}
+diff --git a/crates/dutchman-core/tests/all/decode.rs b/crates/dutchman-core/tests/all/decode.rs
+index c7703d922f..3c9e2b86ed 100644
+--- a/crates/dutchman-core/tests/all/decode.rs
++++ b/crates/dutchman-core/tests/all/decode.rs
+@@ -349,6 +349,8 @@ fn recognizes_all_format_extensions_and_shared_part_contents() {
+             Format::Iges,
+         ),
+         ("x.FCStd", b"PK\x03\x04", Format::FreeCadDocument),
++        ("x.skp", b"\xff\xfe\xff\x0e", Format::SketchUp),
++        ("x.skb", b"\xff\xfe\xff\x0e", Format::SketchUp),
+         ("unknown.prt", b"unknown", Format::UnclassifiedPart),
+         ("unknown.prt.7", b"unknown", Format::UnclassifiedPart),
+     ] {
+@@ -367,6 +369,23 @@ fn recognizes_all_format_extensions_and_shared_part_contents() {
+     assert_eq!(Format::from_path(Path::new("x.prt.3.7")), None);
+ }
+ 
++#[test]
++fn a_sketchup_file_under_another_name_is_recognized_by_its_first_bytes() {
++    let bytes = std::fs::read(fixture("sketchup_box_group.skp")).unwrap();
++    for name in ["house.bak", "house", "house.skp~"] {
++        let path = scratch(name, &bytes);
++        assert_eq!(Format::from_path(&path), Some(Format::SketchUp), "{name}");
++        // A search through folders does not open files with an unknown ending.
++        assert_eq!(Format::from_ending(&path), None, "{name}");
++    }
++    let other = scratch("letter.bak", b"SketchUp Model");
++    assert_eq!(Format::from_path(&other), None);
++    assert_eq!(Format::from_path(&std::env::temp_dir()), None);
++    // A known ending says what the file is.
++    let step = scratch("house.step", &bytes);
++    assert_eq!(Format::from_path(&step), Some(Format::Step));
++}
++
+ #[test]
+ fn a_numbered_save_strips_one_suffix_and_uses_contents_for_its_program() {
+     let path = scratch("bracket.prt.7", b"#UGC:2");
+diff --git a/crates/dutchman-gui/locales/de.json b/crates/dutchman-gui/locales/de.json
+index 2b10cf4325..0d19e8eb98 100644
+--- a/crates/dutchman-gui/locales/de.json
++++ b/crates/dutchman-gui/locales/de.json
+@@ -459,6 +459,106 @@
+     "source": "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
+     "text": "Die Quelldatei enthält nichts Verlässliches, mit dem sich das Volumen der konvertierten Form vergleichen lässt; deshalb wurde es nicht verglichen."
+   },
++  "result.note_36": {
++    "source": "Some copies of a component show the color of an earlier copy, because one for each color would make the design too large; set their colors in SolidCraft if you need them.",
++    "text": "Einige Kopien einer Komponente zeigen die Farbe einer früheren Kopie, weil eine Kopie je Farbe das Design zu groß machen würde; legen Sie ihre Farben bei Bedarf in SolidCraft fest."
++  },
++  "result.note_37": {
++    "source": "A component placed in more than one color was written once for each color; there is nothing to do.",
++    "text": "Eine Komponente, die in mehreren Farben platziert ist, wurde für jede Farbe einmal geschrieben; Sie müssen nichts tun."
++  },
++  "result.note_38": {
++    "source": "Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert again.",
++    "text": "Einige Flächen wurden weggelassen, weil sie zu schmal sind, um eine Ebene zu haben; falls eine fehlt, zeichnen Sie sie in SketchUp neu und konvertieren Sie erneut."
++  },
++  "result.note_39": {
++    "source": "Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.",
++    "text": "Einige Flächen haben in der Datei einen Fehler oder konnten nicht darauf geprüft werden; falls die Form falsch aussieht, zeichnen Sie diese Flächen in SketchUp neu und konvertieren Sie erneut."
++  },
++  "result.note_40": {
++    "source": "Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.",
++    "text": "Einige Flächen dieser Datei konnten nicht gelesen werden, daher kann ein Teil des Designs fehlen; speichern Sie sie im Format von SketchUp 2021 oder neuer und konvertieren Sie diese Datei."
++  },
++  "result.note_41": {
++    "source": "Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCraft if you don't want to see it.",
++    "text": "Einige Flächen, die SketchUp ausblendet, sind hier sichtbar, weil sich ein Körper nur als Ganzes ausblenden lässt; blenden Sie den Körper in SolidCraft aus, wenn Sie ihn nicht sehen möchten."
++  },
++  "result.note_42": {
++    "source": "Some things in the file weren't carried over, such as loose edges, guides, texts, or textures; draw faces from any edges you need and convert again.",
++    "text": "Einiges aus der Datei wurde nicht übernommen, etwa lose Kanten, Hilfslinien, Texte oder Texturen; zeichnen Sie aus benötigten Kanten Flächen und konvertieren Sie erneut."
++  },
++  "result.note_43": {
++    "source": "Reading this file can take several minutes.",
++    "text": "Das Lesen dieser Datei kann mehrere Minuten dauern."
++  },
++  "result.note_44": {
++    "source": "Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you can repair them in SketchUp and convert again.",
++    "text": "Einige Körper bleiben Flächen statt Volumenkörper, weil ihre Flächen nicht geschlossen sind; die Details nennen Grund und Stelle, damit Sie sie in SketchUp reparieren und erneut konvertieren können."
++  },
++  "result.note_45": {
++    "source": "Round holes, rods, and rounded edges were written as true cylinders, so the volume differs slightly from SketchUp's.",
++    "text": "Runde Bohrungen, Stäbe und verrundete Kanten wurden als echte Zylinder geschrieben, daher weicht das Volumen leicht von dem in SketchUp ab."
++  },
++  "result.note_46": {
++    "source": "The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you don't want to see it.",
++    "text": "Die Tag-Ordner der Datei konnten nicht gelesen werden, daher kann etwas sichtbar sein, das SketchUp ausblendet; blenden Sie es in SolidCraft aus, wenn Sie es nicht sehen möchten."
++  },
++  "result.note_47": {
++    "source": "Some faces have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body in SolidCraft if you don't want to see it.",
++    "text": "Einige Flächen haben ein Tag, das die Datei nicht benennt, und sind daher sichtbar, auch wenn SketchUp sie ausblendet; blenden Sie ihren Körper in SolidCraft aus, wenn Sie ihn nicht sehen möchten."
++  },
++  "result.note_48": {
++    "source": "SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp if you need to tell them apart.",
++    "text": "Die Tags aus SketchUp wurden nicht übernommen, weil SolidCraft-Designs keine haben; benennen Sie die Gruppen und Komponenten in SketchUp, wenn Sie sie unterscheiden müssen."
++  },
++  "result.note_49": {
++    "source": "Components and groups that hold no faces, only things such as loose edges or guides, were left out; draw faces from any edges you need and convert again.",
++    "text": "Komponenten und Gruppen ohne Flächen, etwa nur mit losen Kanten oder Hilfslinien, wurden weggelassen; zeichnen Sie aus benötigten Kanten Flächen und konvertieren Sie erneut."
++  },
++  "refusal.sketchup_unreadable": {
++    "source": "This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy.",
++    "text": "Diese SketchUp-Datei konnte nicht gelesen werden. Öffnen Sie sie in SketchUp, speichern Sie sie erneut und konvertieren Sie die neue Kopie."
++  },
++  "refusal.sketchup_incomplete": {
++    "source": "This SketchUp file is not converted, as part of the design would be missing. Save it from a newer SketchUp and convert that copy.",
++    "text": "Diese SketchUp-Datei wird nicht konvertiert, weil ein Teil des Designs fehlen würde. Speichern Sie sie mit einem neueren SketchUp und konvertieren Sie diese Kopie."
++  },
++  "refusal.sketchup_empty": {
++    "source": "This SketchUp file has no faces, so there is nothing to convert. Add faces to the model in SketchUp, save the file, and convert it again.",
++    "text": "Diese SketchUp-Datei hat keine Flächen, daher gibt es nichts zu konvertieren. Fügen Sie dem Modell in SketchUp Flächen hinzu, speichern Sie die Datei und konvertieren Sie sie erneut."
++  },
++  "refusal.sketchup_no_faces": {
++    "source": "This SketchUp file has no faces to convert. In SketchUp, add faces to the model, save the file, and convert it again.",
++    "text": "Diese SketchUp-Datei hat keine Flächen zum Konvertieren. Fügen Sie dem Modell in SketchUp Flächen hinzu, speichern Sie die Datei und konvertieren Sie sie erneut."
++  },
++  "refusal.sketchup_only_edges": {
++    "source": "This SketchUp file has no faces to convert. In SketchUp, make faces from the edges, save the file, and convert it again.",
++    "text": "Diese SketchUp-Datei hat keine Flächen zum Konvertieren. Erstellen Sie in SketchUp Flächen aus den Kanten, speichern Sie die Datei und konvertieren Sie sie erneut."
++  },
++  "refusal.sketchup_only_unplaced": {
++    "source": "This SketchUp file has no faces to convert. In SketchUp, place the components in the model, save the file, and convert it again.",
++    "text": "Diese SketchUp-Datei hat keine Flächen zum Konvertieren. Platzieren Sie in SketchUp die Komponenten im Modell, speichern Sie die Datei und konvertieren Sie sie erneut."
++  },
++  "refusal.sketchup_edges_and_unplaced": {
++    "source": "This SketchUp file has no faces to convert. In SketchUp, make faces from the edges or place the components in the model, save the file, and convert it again.",
++    "text": "Diese SketchUp-Datei hat keine Flächen zum Konvertieren. Erstellen Sie in SketchUp Flächen aus den Kanten oder platzieren Sie die Komponenten im Modell, speichern Sie die Datei und konvertieren Sie sie erneut."
++  },
++  "refusal.sketchup_not_converted": {
++    "source": "This SketchUp file is not converted. If it is very large, save parts of it as files of their own in SketchUp and convert those.",
++    "text": "Diese SketchUp-Datei wird nicht konvertiert. Falls sie sehr groß ist, speichern Sie Teile davon in SketchUp als eigene Dateien und konvertieren Sie diese."
++  },
++  "refusal.sketchup_missing_part": {
++    "source": "This SketchUp file is not converted, as it places a component that it does not hold. Open it in SketchUp, save it again, and convert the new copy.",
++    "text": "Diese SketchUp-Datei wird nicht konvertiert, weil sie eine Komponente platziert, die sie nicht enthält. Öffnen Sie sie in SketchUp, speichern Sie sie erneut und konvertieren Sie die neue Kopie."
++  },
++  "refusal.sketchup_no_placement": {
++    "source": "This SketchUp file is not converted, as the position of a component could not be read. Open it in SketchUp, save it again, and convert the new copy.",
++    "text": "Diese SketchUp-Datei wird nicht konvertiert, weil die Position einer Komponente nicht gelesen werden konnte. Öffnen Sie sie in SketchUp, speichern Sie sie erneut und konvertieren Sie die neue Kopie."
++  },
++  "refusal.sketchup_face_not_stated": {
++    "source": "This SketchUp file is not converted, as the shape of one of its faces could not be read. Open it in SketchUp, save it again, and convert the new copy.",
++    "text": "Diese SketchUp-Datei wird nicht konvertiert, weil die Form einer ihrer Flächen nicht gelesen werden konnte. Öffnen Sie sie in SketchUp, speichern Sie sie erneut und konvertieren Sie die neue Kopie."
++  },
+   "result.reportfile": {
+     "source": "Report this file…",
+     "text": "Diese Datei melden…"
+diff --git a/crates/dutchman-gui/locales/en.json b/crates/dutchman-gui/locales/en.json
+index 0270ec0715..f9c705a57e 100644
+--- a/crates/dutchman-gui/locales/en.json
++++ b/crates/dutchman-gui/locales/en.json
+@@ -793,6 +793,31 @@
+   "result.note_33": "A value that a parameter drives in the source was written as a plain number, because Dutchman couldn't confirm that the parameter rebuilds the same shape; editing the parameter won't change it.",
+   "result.note_34": "Dutchman read on which side of its sketch a flat sheet lies from the faces of the saved body, because the file doesn't state it; check it if the shape looks wrong.",
+   "result.note_35": "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
++  "result.note_36": "Some copies of a component show the color of an earlier copy, because one for each color would make the design too large; set their colors in SolidCraft if you need them.",
++  "result.note_37": "A component placed in more than one color was written once for each color; there is nothing to do.",
++  "result.note_38": "Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert again.",
++  "result.note_39": "Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.",
++  "result.note_40": "Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.",
++  "result.note_41": "Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCraft if you don't want to see it.",
++  "result.note_42": "Some things in the file weren't carried over, such as loose edges, guides, texts, or textures; draw faces from any edges you need and convert again.",
++  "result.note_43": "Reading this file can take several minutes.",
++  "result.note_44": "Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you can repair them in SketchUp and convert again.",
++  "result.note_45": "Round holes, rods, and rounded edges were written as true cylinders, so the volume differs slightly from SketchUp's.",
++  "result.note_46": "The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you don't want to see it.",
++  "result.note_47": "Some faces have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body in SolidCraft if you don't want to see it.",
++  "result.note_48": "SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp if you need to tell them apart.",
++  "result.note_49": "Components and groups that hold no faces, only things such as loose edges or guides, were left out; draw faces from any edges you need and convert again.",
++  "refusal.sketchup_unreadable": "This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy.",
++  "refusal.sketchup_incomplete": "This SketchUp file is not converted, as part of the design would be missing. Save it from a newer SketchUp and convert that copy.",
++  "refusal.sketchup_empty": "This SketchUp file has no faces, so there is nothing to convert. Add faces to the model in SketchUp, save the file, and convert it again.",
++  "refusal.sketchup_no_faces": "This SketchUp file has no faces to convert. In SketchUp, add faces to the model, save the file, and convert it again.",
++  "refusal.sketchup_only_edges": "This SketchUp file has no faces to convert. In SketchUp, make faces from the edges, save the file, and convert it again.",
++  "refusal.sketchup_only_unplaced": "This SketchUp file has no faces to convert. In SketchUp, place the components in the model, save the file, and convert it again.",
++  "refusal.sketchup_edges_and_unplaced": "This SketchUp file has no faces to convert. In SketchUp, make faces from the edges or place the components in the model, save the file, and convert it again.",
++  "refusal.sketchup_not_converted": "This SketchUp file is not converted. If it is very large, save parts of it as files of their own in SketchUp and convert those.",
++  "refusal.sketchup_missing_part": "This SketchUp file is not converted, as it places a component that it does not hold. Open it in SketchUp, save it again, and convert the new copy.",
++  "refusal.sketchup_no_placement": "This SketchUp file is not converted, as the position of a component could not be read. Open it in SketchUp, save it again, and convert the new copy.",
++  "refusal.sketchup_face_not_stated": "This SketchUp file is not converted, as the shape of one of its faces could not be read. Open it in SketchUp, save it again, and convert the new copy.",
+   "result.reportfile": "Report this file…",
+   "result.jointitle": "Join our Discord",
+   "result.joinbutton": "Open invite",
+diff --git a/crates/dutchman-gui/src/i18n.rs b/crates/dutchman-gui/src/i18n.rs
+index d631b4f26a..7a6c31eab0 100644
+--- a/crates/dutchman-gui/src/i18n.rs
++++ b/crates/dutchman-gui/src/i18n.rs
+@@ -81,6 +81,31 @@ texts! {
+     PlainNote33 => "result.note_33",
+     PlainNote34 => "result.note_34",
+     PlainNote35 => "result.note_35",
++    PlainNote36 => "result.note_36",
++    PlainNote37 => "result.note_37",
++    PlainNote38 => "result.note_38",
++    PlainNote39 => "result.note_39",
++    PlainNote40 => "result.note_40",
++    PlainNote41 => "result.note_41",
++    PlainNote42 => "result.note_42",
++    PlainNote43 => "result.note_43",
++    PlainNote44 => "result.note_44",
++    PlainNote45 => "result.note_45",
++    PlainNote46 => "result.note_46",
++    PlainNote47 => "result.note_47",
++    PlainNote48 => "result.note_48",
++    PlainNote49 => "result.note_49",
++    SketchUpUnreadable => "refusal.sketchup_unreadable",
++    SketchUpIncomplete => "refusal.sketchup_incomplete",
++    SketchUpEmpty => "refusal.sketchup_empty",
++    SketchUpNoFaces => "refusal.sketchup_no_faces",
++    SketchUpOnlyEdges => "refusal.sketchup_only_edges",
++    SketchUpOnlyUnplaced => "refusal.sketchup_only_unplaced",
++    SketchUpEdgesAndUnplaced => "refusal.sketchup_edges_and_unplaced",
++    SketchUpNotConverted => "refusal.sketchup_not_converted",
++    SketchUpMissingPart => "refusal.sketchup_missing_part",
++    SketchUpNoPlacement => "refusal.sketchup_no_placement",
++    SketchUpFaceNotStated => "refusal.sketchup_face_not_stated",
+     ResultReportFile => "result.reportfile",
+     ResultJoinTitle => "result.jointitle",
+     ResultJoinButton => "result.joinbutton",
+@@ -1699,7 +1724,28 @@ pub(crate) fn result_text(source: &str) -> String {
+     result_text_in(current_locale(), source)
+ }
+ 
++/// The refusals of a SketchUp file, in the order of `dutchman_core::sketchup_notes::REFUSALS`.
++const SKETCHUP_REFUSALS: [Text; 11] = [
++    Text::SketchUpUnreadable,
++    Text::SketchUpIncomplete,
++    Text::SketchUpEmpty,
++    Text::SketchUpNoFaces,
++    Text::SketchUpOnlyEdges,
++    Text::SketchUpOnlyUnplaced,
++    Text::SketchUpEdgesAndUnplaced,
++    Text::SketchUpNotConverted,
++    Text::SketchUpMissingPart,
++    Text::SketchUpNoPlacement,
++    Text::SketchUpFaceNotStated,
++];
++
+ fn result_text_in(locale: Locale, source: &str) -> String {
++    for id in SKETCHUP_REFUSALS {
++        // What the reader says after the sentence stays as it is.
++        if let Some(details) = source.strip_prefix(text(Locale::En, id)) {
++            return std::format!("{}{details}", text(locale, id));
++        }
++    }
+     for (prefix, suffix, id, arg) in [
+         (
+             "Paste the message. Dutchy replies with a private upload link (up to ",
+@@ -2037,6 +2083,20 @@ fn board_text_in(locale: Locale, source: &str) -> String {
+         Text::PlainNote33,
+         Text::PlainNote34,
+         Text::PlainNote35,
++        Text::PlainNote36,
++        Text::PlainNote37,
++        Text::PlainNote38,
++        Text::PlainNote39,
++        Text::PlainNote40,
++        Text::PlainNote41,
++        Text::PlainNote42,
++        Text::PlainNote43,
++        Text::PlainNote44,
++        Text::PlainNote45,
++        Text::PlainNote46,
++        Text::PlainNote47,
++        Text::PlainNote48,
++        Text::PlainNote49,
+         Text::ResultReportFile,
+         Text::ResultJoinTitle,
+         Text::ResultJoinButton,
+@@ -2126,6 +2186,17 @@ mod tests {
+                 note.sentence
+             );
+         }
++        assert_eq!(
++            super::SKETCHUP_REFUSALS.map(|id| super::text(super::Locale::En, id)),
++            dutchman_core::sketchup_notes::REFUSALS
++        );
++        for refusal in dutchman_core::sketchup_notes::REFUSALS {
++            let source = std::format!("{refusal} Details: a reason");
++            assert_eq!(super::result_text_in(super::Locale::En, &source), source);
++            let german = super::result_text_in(super::Locale::De, &source);
++            assert!(german.starts_with("Diese SketchUp-Datei"), "{german}");
++            assert!(german.ends_with(". Details: a reason"), "{german}");
++        }
+         let external = "body: a message from SolidCraft";
+         for source in ["part.step", "unknown result sentence", "{file}.sldprt"] {
+             assert_eq!(result_text_in(Locale::De, source), source);
+diff --git a/crates/dutchman-plugin/locales/report-de.tsv b/crates/dutchman-plugin/locales/report-de.tsv
+index 450d7f95a1..8653fb87ea 100644
+--- a/crates/dutchman-plugin/locales/report-de.tsv
++++ b/crates/dutchman-plugin/locales/report-de.tsv
+@@ -85,3 +85,39 @@ Some of a feature's settings weren't read; check it if the shape looks wrong.	Ei
+ Some of the file's parameters weren't carried over, because their kind of value couldn't be read or can't be written; check the formulas that used them.	Einige Parameter der Datei wurden nicht übernommen, weil die Art ihres Werts nicht gelesen wurde oder nicht geschrieben werden kann; prüfen Sie die Formeln, die sie verwendet haben.
+ A value that a parameter drives in the source was written as a plain number, because Dutchman couldn't confirm that the parameter rebuilds the same shape; editing the parameter won't change it.	Ein Wert, den in der Quelle ein Parameter bestimmt, wurde als feste Zahl geschrieben, weil Dutchman nicht bestätigen konnte, dass mit dem Parameter dieselbe Form entsteht; eine Änderung des Parameters ändert ihn nicht.
+ Dutchman read on which side of its sketch a flat sheet lies from the faces of the saved body, because the file doesn't state it; check it if the shape looks wrong.	Dutchman hat an den Flächen des gespeicherten Körpers abgelesen, auf welcher Seite seiner Skizze ein flaches Blech liegt, weil die Datei das nicht angibt; prüfe es, falls die Form falsch aussieht.
++Some copies of a component show the color of an earlier copy, because one for each color would make the design too large; set their colors in SolidCraft if you need them.	Einige Kopien einer Komponente zeigen die Farbe einer früheren Kopie, weil eine Kopie je Farbe das Design zu groß machen würde; legen Sie ihre Farben bei Bedarf in SolidCraft fest.
++A component placed in more than one color was written once for each color; there is nothing to do.	Eine Komponente, die in mehreren Farben platziert ist, wurde für jede Farbe einmal geschrieben; Sie müssen nichts tun.
++Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert again.	Einige Flächen wurden weggelassen, weil sie zu schmal sind, um eine Ebene zu haben; falls eine fehlt, zeichnen Sie sie in SketchUp neu und konvertieren Sie erneut.
++Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.	Einige Flächen haben in der Datei einen Fehler oder konnten nicht darauf geprüft werden; falls die Form falsch aussieht, zeichnen Sie diese Flächen in SketchUp neu und konvertieren Sie erneut.
++Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.	Einige Flächen dieser Datei konnten nicht gelesen werden, daher kann ein Teil des Designs fehlen; speichern Sie sie im Format von SketchUp 2021 oder neuer und konvertieren Sie diese Datei.
++Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCraft if you don't want to see it.	Einige Flächen, die SketchUp ausblendet, sind hier sichtbar, weil sich ein Körper nur als Ganzes ausblenden lässt; blenden Sie den Körper in SolidCraft aus, wenn Sie ihn nicht sehen möchten.
++Some things in the file weren't carried over, such as loose edges, guides, texts, or textures; draw faces from any edges you need and convert again.	Einiges aus der Datei wurde nicht übernommen, etwa lose Kanten, Hilfslinien, Texte oder Texturen; zeichnen Sie aus benötigten Kanten Flächen und konvertieren Sie erneut.
++Reading this file can take several minutes.	Das Lesen dieser Datei kann mehrere Minuten dauern.
++Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you can repair them in SketchUp and convert again.	Einige Körper bleiben Flächen statt Volumenkörper, weil ihre Flächen nicht geschlossen sind; die Details nennen Grund und Stelle, damit Sie sie in SketchUp reparieren und erneut konvertieren können.
++Round holes, rods, and rounded edges were written as true cylinders, so the volume differs slightly from SketchUp's.	Runde Bohrungen, Stäbe und verrundete Kanten wurden als echte Zylinder geschrieben, daher weicht das Volumen leicht von dem in SketchUp ab.
++The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you don't want to see it.	Die Tag-Ordner der Datei konnten nicht gelesen werden, daher kann etwas sichtbar sein, das SketchUp ausblendet; blenden Sie es in SolidCraft aus, wenn Sie es nicht sehen möchten.
++Some faces have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body in SolidCraft if you don't want to see it.	Einige Flächen haben ein Tag, das die Datei nicht benennt, und sind daher sichtbar, auch wenn SketchUp sie ausblendet; blenden Sie ihren Körper in SolidCraft aus, wenn Sie ihn nicht sehen möchten.
++SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp if you need to tell them apart.	Die Tags aus SketchUp wurden nicht übernommen, weil SolidCraft-Designs keine haben; benennen Sie die Gruppen und Komponenten in SketchUp, wenn Sie sie unterscheiden müssen.
++This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy.	Diese SketchUp-Datei konnte nicht gelesen werden. Öffnen Sie sie in SketchUp, speichern Sie sie erneut und konvertieren Sie die neue Kopie.
++This SketchUp file is not converted, as part of the design would be missing. Save it from a newer SketchUp and convert that copy.	Diese SketchUp-Datei wird nicht konvertiert, weil ein Teil des Designs fehlen würde. Speichern Sie sie mit einem neueren SketchUp und konvertieren Sie diese Kopie.
++This SketchUp file has no faces, so there is nothing to convert. Add faces to the model in SketchUp, save the file, and convert it again.	Diese SketchUp-Datei hat keine Flächen, daher gibt es nichts zu konvertieren. Fügen Sie dem Modell in SketchUp Flächen hinzu, speichern Sie die Datei und konvertieren Sie sie erneut.
++This SketchUp file has no faces to convert. In SketchUp, add faces to the model, save the file, and convert it again.	Diese SketchUp-Datei hat keine Flächen zum Konvertieren. Fügen Sie dem Modell in SketchUp Flächen hinzu, speichern Sie die Datei und konvertieren Sie sie erneut.
++This SketchUp file has no faces to convert. In SketchUp, make faces from the edges, save the file, and convert it again.	Diese SketchUp-Datei hat keine Flächen zum Konvertieren. Erstellen Sie in SketchUp Flächen aus den Kanten, speichern Sie die Datei und konvertieren Sie sie erneut.
++This SketchUp file has no faces to convert. In SketchUp, place the components in the model, save the file, and convert it again.	Diese SketchUp-Datei hat keine Flächen zum Konvertieren. Platzieren Sie in SketchUp die Komponenten im Modell, speichern Sie die Datei und konvertieren Sie sie erneut.
++This SketchUp file has no faces to convert. In SketchUp, make faces from the edges or place the components in the model, save the file, and convert it again.	Diese SketchUp-Datei hat keine Flächen zum Konvertieren. Erstellen Sie in SketchUp Flächen aus den Kanten oder platzieren Sie die Komponenten im Modell, speichern Sie die Datei und konvertieren Sie sie erneut.
++This SketchUp file is not converted. If it is very large, save parts of it as files of their own in SketchUp and convert those.	Diese SketchUp-Datei wird nicht konvertiert. Falls sie sehr groß ist, speichern Sie Teile davon in SketchUp als eigene Dateien und konvertieren Sie diese.
++This SketchUp file is not converted, as it places a component that it does not hold. Open it in SketchUp, save it again, and convert the new copy.	Diese SketchUp-Datei wird nicht konvertiert, weil sie eine Komponente platziert, die sie nicht enthält. Öffnen Sie sie in SketchUp, speichern Sie sie erneut und konvertieren Sie die neue Kopie.
++This SketchUp file is not converted, as the position of a component could not be read. Open it in SketchUp, save it again, and convert the new copy.	Diese SketchUp-Datei wird nicht konvertiert, weil die Position einer Komponente nicht gelesen werden konnte. Öffnen Sie sie in SketchUp, speichern Sie sie erneut und konvertieren Sie die neue Kopie.
++This SketchUp file is not converted, as the shape of one of its faces could not be read. Open it in SketchUp, save it again, and convert the new copy.	Diese SketchUp-Datei wird nicht konvertiert, weil die Form einer ihrer Flächen nicht gelesen werden konnte. Öffnen Sie sie in SketchUp, speichern Sie sie erneut und konvertieren Sie die neue Kopie.
++Some copies of a component show the color of an earlier copy, because one for each color would make the design too large	Einige Kopien einer Komponente zeigen die Farbe einer früheren Kopie, weil eine Kopie je Farbe das Design zu groß machen würde; legen Sie ihre Farben bei Bedarf in SolidCraft fest.
++Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert	Einige Flächen wurden weggelassen, weil sie zu schmal sind, um eine Ebene zu haben; falls eine fehlt, zeichnen Sie sie in SketchUp neu und konvertieren Sie erneut.
++Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in Sket	Einige Flächen haben in der Datei einen Fehler oder konnten nicht darauf geprüft werden; falls die Form falsch aussieht, zeichnen Sie diese Flächen in SketchUp neu und konvertieren Sie erneut.
++Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 o	Einige Flächen dieser Datei konnten nicht gelesen werden, daher kann ein Teil des Designs fehlen; speichern Sie sie im Format von SketchUp 2021 oder neuer und konvertieren Sie diese Datei.
++Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCra	Einige Flächen, die SketchUp ausblendet, sind hier sichtbar, weil sich ein Körper nur als Ganzes ausblenden lässt; blenden Sie den Körper in SolidCraft aus, wenn Sie ihn nicht sehen möchten.
++Some things in the file weren't carried over, such as loose edges, guides, texts, or textures; draw faces from any edges	Einiges aus der Datei wurde nicht übernommen, etwa lose Kanten, Hilfslinien, Texte oder Texturen; zeichnen Sie aus benötigten Kanten Flächen und konvertieren Sie erneut.
++Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you ca	Einige Körper bleiben Flächen statt Volumenkörper, weil ihre Flächen nicht geschlossen sind; die Details nennen Grund und Stelle, damit Sie sie in SketchUp reparieren und erneut konvertieren können.
++The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you d	Die Tag-Ordner der Datei konnten nicht gelesen werden, daher kann etwas sichtbar sein, das SketchUp ausblendet; blenden Sie es in SolidCraft aus, wenn Sie es nicht sehen möchten.
++Some faces have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body in So	Einige Flächen haben ein Tag, das die Datei nicht benennt, und sind daher sichtbar, auch wenn SketchUp sie ausblendet; blenden Sie ihren Körper in SolidCraft aus, wenn Sie ihn nicht sehen möchten.
++SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp i	Die Tags aus SketchUp wurden nicht übernommen, weil SolidCraft-Designs keine haben; benennen Sie die Gruppen und Komponenten in SketchUp, wenn Sie sie unterscheiden müssen.
++Components and groups that hold no faces, only things such as loose edges or guides, were left out; draw faces from any edges you need and convert again.	Komponenten und Gruppen ohne Flächen, etwa nur mit losen Kanten oder Hilfslinien, wurden weggelassen; zeichnen Sie aus benötigten Kanten Flächen und konvertieren Sie erneut.
++Components and groups that hold no faces, only things such as loose edges or guides, were left out; draw faces from any 	Komponenten und Gruppen ohne Flächen, etwa nur mit losen Kanten oder Hilfslinien, wurden weggelassen; zeichnen Sie aus benötigten Kanten Flächen und konvertieren Sie erneut.
+diff --git a/crates/dutchman-plugin/locales/report-en.txt b/crates/dutchman-plugin/locales/report-en.txt
+index c9fef52b45..32f1a0eb00 100644
+--- a/crates/dutchman-plugin/locales/report-en.txt
++++ b/crates/dutchman-plugin/locales/report-en.txt
+@@ -77,3 +77,25 @@ technical note from the file reader
+ approximate curve carrier
+ sketch relation not read
+ appearance scope not resolved
++This SketchUp file could not be read. Open it in SketchUp, save it again, and convert the new copy.
++This SketchUp file is not converted, as part of the design would be missing. Save it from a newer SketchUp and convert that copy.
++This SketchUp file has no faces, so there is nothing to convert. Add faces to the model in SketchUp, save the file, and convert it again.
++This SketchUp file has no faces to convert. In SketchUp, add faces to the model, save the file, and convert it again.
++This SketchUp file has no faces to convert. In SketchUp, make faces from the edges, save the file, and convert it again.
++This SketchUp file has no faces to convert. In SketchUp, place the components in the model, save the file, and convert it again.
++This SketchUp file has no faces to convert. In SketchUp, make faces from the edges or place the components in the model, save the file, and convert it again.
++This SketchUp file is not converted. If it is very large, save parts of it as files of their own in SketchUp and convert those.
++This SketchUp file is not converted, as it places a component that it does not hold. Open it in SketchUp, save it again, and convert the new copy.
++This SketchUp file is not converted, as the position of a component could not be read. Open it in SketchUp, save it again, and convert the new copy.
++This SketchUp file is not converted, as the shape of one of its faces could not be read. Open it in SketchUp, save it again, and convert the new copy.
++Some copies of a component show the color of an earlier copy, because one for each color would make the design too large
++Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert
++Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in Sket
++Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 o
++Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCra
++Some things in the file weren't carried over, such as loose edges, guides, texts, or textures; draw faces from any edges
++Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you ca
++The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you d
++Some faces have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body in So
++SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp i
++Components and groups that hold no faces, only things such as loose edges or guides, were left out; draw faces from any 
+diff --git a/crates/dutchman-plugin/locales/report-plain-en.txt b/crates/dutchman-plugin/locales/report-plain-en.txt
+index d57886f0ac..3c521a300c 100644
+--- a/crates/dutchman-plugin/locales/report-plain-en.txt
++++ b/crates/dutchman-plugin/locales/report-plain-en.txt
+@@ -34,3 +34,17 @@ Dutchman worked out which face a shell removes from the feature that made the fa
+ Some of a feature's settings weren't read; check it if the shape looks wrong.
+ Some of the file's parameters weren't carried over, because their kind of value couldn't be read or can't be written; check the formulas that used them.
+ A value that a parameter drives in the source was written as a plain number, because Dutchman couldn't confirm that the parameter rebuilds the same shape; editing the parameter won't change it.
++Some copies of a component show the color of an earlier copy, because one for each color would make the design too large; set their colors in SolidCraft if you need them.
++A component placed in more than one color was written once for each color; there is nothing to do.
++Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert again.
++Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.
++Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.
++Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCraft if you don't want to see it.
++Some things in the file weren't carried over, such as loose edges, guides, texts, or textures; draw faces from any edges you need and convert again.
++Components and groups that hold no faces, only things such as loose edges or guides, were left out; draw faces from any edges you need and convert again.
++Reading this file can take several minutes.
++Some bodies stay surfaces, not solids, because their faces don't close; the details say why and where to look, so you can repair them in SketchUp and convert again.
++Round holes, rods, and rounded edges were written as true cylinders, so the volume differs slightly from SketchUp's.
++The file's tag folders couldn't be read, so something that SketchUp hides may be visible; hide it in SolidCraft if you don't want to see it.
++Some faces have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body in SolidCraft if you don't want to see it.
++SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp if you need to tell them apart.
+diff --git a/crates/dutchman-plugin/src/notice.rs b/crates/dutchman-plugin/src/notice.rs
+index 672630badf..05f4319d80 100644
+--- a/crates/dutchman-plugin/src/notice.rs
++++ b/crates/dutchman-plugin/src/notice.rs
+@@ -177,6 +177,7 @@ pub(crate) fn plain(text: &str) -> String {
+                             ".asm",
+                             ".fcstd",
+                             ".skp",
++                            ".skb",
+                             ".onshape-bundle",
+                             ".onshapebundle",
+                         ]
+diff --git a/crates/dutchman-plugin/src/report_catalog.rs b/crates/dutchman-plugin/src/report_catalog.rs
+index 1e9b75cc86..0dff49d73c 100644
+--- a/crates/dutchman-plugin/src/report_catalog.rs
++++ b/crates/dutchman-plugin/src/report_catalog.rs
+@@ -131,6 +131,31 @@ mod tests {
+         }
+     }
+ 
++    // A build without the SketchUp reader checks these too.
++    #[test]
++    fn every_sketchup_note_and_refusal_has_german() {
++        use dutchman_core::sketchup_notes::{CODES, REFUSALS};
++        let sentences = CODES.iter().map(|code| {
++            let row = dutchman_core::row_for(Some(code), "", "").filter(|row| row.code == *code);
++            row.map_or_else(|| panic!("{code} has no plain sentence"), |row| row.sentence)
++        });
++        let rows: Vec<_> = include_str!("../locales/report-de.tsv")
++            .lines()
++            .filter_map(|line| line.split_once('\t'))
++            .collect();
++        for english in REFUSALS {
++            let german = text(english, Locale::German);
++            assert!(rows.contains(&(*english, german.as_str())), "{english}");
++        }
++        for english in sentences {
++            // A title in the host's list ends after 120 bytes.
++            for shown in [english, english.get(..120).unwrap_or(english)] {
++                let german = text(shown, Locale::German);
++                assert!(rows.contains(&(shown, german.as_str())), "{shown}");
++            }
++        }
++    }
++
+     #[test]
+     fn folded_descriptions_follow_counts_in_both_languages() {
+         for (singular, plural, one, many) in [
+diff --git a/crates/dutchman/src/batch.rs b/crates/dutchman/src/batch.rs
+index 229fc4c1b2..6892743d0b 100644
+--- a/crates/dutchman/src/batch.rs
++++ b/crates/dutchman/src/batch.rs
+@@ -941,6 +941,7 @@ fn plan_with_zip_detection(
+                 ));
+             }
+             newest_revisions(&mut found, &mut skipped_revisions);
++            leave_out_backups(&mut found, &mut skipped_revisions);
+         } else if input.is_file() {
+             let name = input.file_name().map(PathBuf::from).unwrap_or_default();
+             found.push((input.clone(), name));
+@@ -1362,6 +1363,26 @@ fn newest_revisions(found: &mut Vec<(PathBuf, PathBuf)>, skipped: &mut Vec<Value
+     });
+ }
+ 
++/// Leaves out each SketchUp backup (`house.skb`) whose model (`house.skp`) is in the same folder:
++/// it is the save before the last one, and both would be written as `house.sc`.
++fn leave_out_backups(found: &mut Vec<(PathBuf, PathBuf)>, skipped: &mut Vec<Value>) {
++    let key = |path: &Path| path.with_extension("").to_string_lossy().to_lowercase();
++    let models: BTreeMap<String, PathBuf> = found
++        .iter()
++        .filter(|(path, _)| extension_of(path) == "skp")
++        .map(|(path, _)| (key(path), path.clone()))
++        .collect();
++    found.retain(|(path, _)| {
++        let model = (extension_of(path) == "skb")
++            .then(|| models.get(&key(path)))
++            .flatten();
++        if let Some(newer) = model {
++            skipped.push(json!({"path": path, "newer": newer}));
++        }
++        model.is_none()
++    });
++}
++
+ /// A file's extension as the reports count it: lower case, letters and digits only, at most
+ /// eight of them; `other` for anything else and `none` for no extension, so no part of a
+ /// file's name can show through.
+@@ -1417,7 +1438,7 @@ fn search(
+         if meta.is_dir() {
+             search(root, &path, depth + 1, out, skipped, include, left);
+         } else if meta.is_file()
+-            && Format::from_path(&path).is_none()
++            && Format::from_ending(&path).is_none()
+             && !crate::tool_library::is_library(&path)
+         {
+             *skipped.entry(extension_of(&path)).or_insert(0) += 1;
+@@ -3598,6 +3619,35 @@ mod tests {
+         assert_eq!(projects, [Some(project), None]);
+     }
+ 
++    #[test]
++    fn a_sketchup_backup_is_skipped_only_beside_its_model() {
++        let dir = tempfile::tempdir().unwrap();
++        let input = dir.path().join("in");
++        std::fs::create_dir_all(input.join("old")).unwrap();
++        for name in ["house.skp", "House.SKB", "shed.skb", "old/house.skb"] {
++            std::fs::write(input.join(name), b"x").unwrap();
++        }
++        let folder = plan(std::slice::from_ref(&input), &dir.path().join("out"));
++        let mut inputs: Vec<_> = folder
++            .jobs
++            .iter()
++            .map(|job| job.input.strip_prefix(&input).unwrap().to_path_buf())
++            .collect();
++        inputs.sort();
++        assert_eq!(
++            inputs,
++            ["house.skp", "old/house.skb", "shed.skb"].map(PathBuf::from)
++        );
++        assert_eq!(folder.skipped, 1);
++        assert_eq!(
++            folder.skipped_revisions,
++            [json!({"path": input.join("House.SKB"), "newer": input.join("house.skp")})]
++        );
++        // Named by the person, both are converted.
++        let named = [input.join("house.skp"), input.join("House.SKB")];
++        assert_eq!(plan(&named, &dir.path().join("out")).jobs.len(), 2);
++    }
++
+     #[test]
+     fn numbered_saves_keep_the_highest_number_and_existing_outputs() {
+         let dir = tempfile::tempdir().unwrap();
+diff --git a/crates/dutchman/src/cli.rs b/crates/dutchman/src/cli.rs
+index 2a93ae3739..0a428d4ed2 100644
+--- a/crates/dutchman/src/cli.rs
++++ b/crates/dutchman/src/cli.rs
+@@ -2340,6 +2340,14 @@ fn inspect(
+     let count =
+         |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+     match inspection.assembly {
++        // A SketchUp file holds all its parts itself.
++        _ if inspection.report.sketchup().is_some() => {
++            let report = &inspection.report;
++            let lines = report.sketchup().map(|contents| {
++                dutchman::sketchup_contents::lines(contents, report.source_version())
++            });
++            println!("{format}: {}", lines.unwrap_or_default().join("\n"));
++        }
+         Some((parts, placements)) => println!(
+             "{format}: {} placed, from {}",
+             count(placements, "part", "parts"),
+diff --git a/crates/dutchman/src/lib.rs b/crates/dutchman/src/lib.rs
+index 336b51ae21..8ca9c8fa3c 100644
+--- a/crates/dutchman/src/lib.rs
++++ b/crates/dutchman/src/lib.rs
+@@ -50,6 +50,7 @@ mod sc_input;
+ pub(crate) mod schedule;
+ pub mod share_links;
+ pub mod shutdown;
++pub mod sketchup_contents;
+ pub mod stop;
+ pub mod sync;
+ pub mod sync_state;
+@@ -1286,6 +1287,9 @@ impl Inspection {
+                 Err(reason) => json!({"possible": false, "reason": reason}),
+             },
+         );
++        if let Some(contents) = self.report.sketchup() {
++            out.insert("sketchup".to_owned(), sketchup_contents::json(contents));
++        }
+         if let Some((parts, placements)) = self.assembly {
+             out.insert(
+                 "assembly".to_owned(),
+diff --git a/crates/dutchman/src/sketchup_contents.rs b/crates/dutchman/src/sketchup_contents.rs
+new file mode 100644
+index 0000000000..952b63d253
+--- /dev/null
++++ b/crates/dutchman/src/sketchup_contents.rs
+@@ -0,0 +1,112 @@
++//! What `dutchman inspect` says about a SketchUp file, besides what it says about every file.
++
++use dutchman_core::SketchUpContents;
++use serde_json::{json, Value};
++
++/// The `sketchup` section of the `dutchman.inspect/1` report. The version that saved the file is
++/// the report's `source_version`.
++pub fn json(contents: &SketchUpContents) -> Value {
++    json!({
++        "unit": contents.unit,
++        "parts": contents.parts,
++        "placements": contents.placements,
++        "closed_bodies": contents.closed_bodies,
++        "open_bodies": contents.open_bodies,
++    })
++}
++
++/// The same as lines of text; `version` is the SketchUp version that saved the file.
++pub fn lines(contents: &SketchUpContents, version: Option<&str>) -> Vec<String> {
++    let count =
++        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
++    vec![
++        format!(
++            "{}, {}",
++            count(contents.parts, "part", "parts"),
++            count(contents.placements, "placement", "placements")
++        ),
++        format!(
++            "bodies: {} closed (solids), {} open (surfaces)",
++            contents.closed_bodies, contents.open_bodies
++        ),
++        format!(
++            "saved by: {}",
++            version.map_or_else(
++                || "a SketchUp version the file does not state".to_owned(),
++                |version| format!("SketchUp {version}")
++            )
++        ),
++        format!(
++            "lengths shown in: {}",
++            contents.unit.unwrap_or("a unit that was not read")
++        ),
++    ]
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    const HOUSE: SketchUpContents = SketchUpContents {
++        unit: Some("inch"),
++        parts: 3,
++        placements: 7,
++        closed_bodies: 4,
++        open_bodies: 1,
++    };
++
++    #[test]
++    fn the_text_and_the_report_say_the_same() {
++        assert_eq!(
++            lines(&HOUSE, Some("17.0.1")),
++            [
++                "3 parts, 7 placements",
++                "bodies: 4 closed (solids), 1 open (surfaces)",
++                "saved by: SketchUp 17.0.1",
++                "lengths shown in: inch",
++            ]
++        );
++        assert_eq!(
++            json(&HOUSE),
++            json!({"unit": "inch", "parts": 3, "placements": 7, "closed_bodies": 4, "open_bodies": 1})
++        );
++    }
++
++    #[test]
++    fn what_the_file_does_not_state_is_said() {
++        let bare = SketchUpContents {
++            unit: None,
++            parts: 1,
++            placements: 1,
++            ..HOUSE
++        };
++        let lines = lines(&bare, None);
++        assert_eq!(lines[0], "1 part, 1 placement");
++        assert_eq!(
++            lines[2],
++            "saved by: a SketchUp version the file does not state"
++        );
++        assert_eq!(lines[3], "lengths shown in: a unit that was not read");
++        assert_eq!(json(&bare)["unit"], Value::Null);
++    }
++
++    /// Our own fixture: a 100 x 60 x 40 mm box in a group.
++    #[cfg(feature = "import-skp")]
++    #[test]
++    fn inspecting_a_sketchup_file_says_what_it_holds() {
++        let input = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
++            .join("../dutchman-core/tests/fixtures/sketchup_box_group.skp");
++        let inspection = crate::inspect(&input, &dutchman_core::PartSearch::default()).unwrap();
++        let report = inspection.json(&input);
++        assert_eq!(report["source_version"], "17.0.1");
++        let found = &report["sketchup"];
++        for (key, count) in [
++            ("parts", 1),
++            ("placements", 1),
++            ("closed_bodies", 1),
++            ("open_bodies", 0),
++        ] {
++            assert_eq!(found[key], count, "{key}");
++        }
++    }
++}
+diff --git a/crates/dutchman/tests/fixtures/formats.golden.json b/crates/dutchman/tests/fixtures/formats.golden.json
+index f93b24989d..92627fe889 100644
+--- a/crates/dutchman/tests/fixtures/formats.golden.json
++++ b/crates/dutchman/tests/fixtures/formats.golden.json
+@@ -272,11 +272,12 @@
+       "converts": "left out of this build (the `import-skp` feature, not in release builds yet)",
+       "extension": "skp",
+       "extensions": [
+-        "skp"
++        "skp",
++        "skb"
+       ],
+       "id": "sketchup",
+       "level": null,
+-      "name": "SketchUp model (.skp)",
++      "name": "SketchUp model (.skp, .skb)",
+       "status": "not_supported",
+       "words": "recognized, not read yet"
+     },
+diff --git a/docs/command-line.md b/docs/command-line.md
+index f9d69c4993..bc6f10405f 100644
+--- a/docs/command-line.md
++++ b/docs/command-line.md
+@@ -240,6 +240,15 @@ with its status (`mapped`, `not_needed`, `left_out`, `blocked`, or `frozen`, wit
+ for a blocked or frozen one), and the loss report. `inspect --json` prints the same as a
+ `dutchman.inspect/1` report.
+ 
++For a SketchUp file, in a build that reads them, the first lines say what it holds:
++
++```text
++SketchUp model (.skp, .skb): 3 parts, 7 placements
++bodies: 4 closed (solids), 1 open (surfaces)
++saved by: SketchUp 17.0.1
++lengths shown in: millimeter
++```
++
+ If the format is recognized but cannot be read yet, plain-text `inspect` says
+ “not supported yet,” names the format, and points to `dutchman formats` and
+ [the supported formats](formats.md). An unknown extension gets the same support
+diff --git a/docs/formats.md b/docs/formats.md
+index 2b10c327fe..beec3b30e8 100644
+--- a/docs/formats.md
++++ b/docs/formats.md
+@@ -30,7 +30,7 @@ The **Designs** input row shows only the plain reader status.
+ | Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; fastened, revolute, and slider mates as joints |
+ | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
+ | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
+-| SketchUp model | `.skp` | Recognized, not read yet | – | Not yet |
++| SketchUp model | `.skp`, `.skb` | Recognized, not read yet | – | Not yet |
+ | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
+ | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
+ | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+@@ -72,6 +72,10 @@ that feature.
+   reports the older ones as skipped; `bracket.prt.7` writes `bracket.sc`, and an existing
+   output for a numbered save is kept unless you choose another path (or `--force` for one
+   file).
++- SketchUp keeps the save before the last one as a backup with the ending `.skb`, in the same
++  format as `.skp`. A folder conversion skips a backup when its `.skp` is beside it, and reports
++  it as skipped. A SketchUp file with an unknown ending, or none, is recognized by its first
++  bytes when you name it or drop it; a folder conversion goes by the ending.
+ - Inputs without a geometry reader are refused with exit 1. IGES (`.igs`, `.iges`) is
+   refused before decoding, in single files and folders alike: "Dutchman doesn't convert
+   IGES yet: open it in SolidCraft directly (File > Import)."
+@@ -150,8 +154,8 @@ Got a file that converts wrong? Please send it to Dutchy in a Discord DM; a STEP
+ 
+ What converts today, and what still stands in the way upstream:
+ [Fusion](fusion.md), [Inventor](inventor.md), [SolidWorks](sldprt.md),
+-[Solid Edge](solidedge.md), [FreeCAD](freecad.md), [eDrawings](edrawings.md), and [Alibre Design](alibre.md). [cadmpeg](https://github.com/cadmpeg/cadmpeg) reads the native files,
+-so a format improves in Dutchman when it improves there.
++[Solid Edge](solidedge.md), [FreeCAD](freecad.md), [eDrawings](edrawings.md), [Alibre Design](alibre.md), and [SketchUp](sketchup.md). [cadmpeg](https://github.com/cadmpeg/cadmpeg) reads the native files,
++so a format improves in Dutchman when it improves there. SketchUp files have a reader of their own.
+ 
+ Resolved Solid Edge holes in shared CADIR model history use the common hole mapper:
+ simple, drilled, counterbore, and countersink forms and supported cosmetic metric
+diff --git a/docs/guide.md b/docs/guide.md
+index 18c482ecaa..a19b71fdd4 100644
+--- a/docs/guide.md
++++ b/docs/guide.md
+@@ -826,7 +826,7 @@ what can be read; **Converts** describes what the output can keep.
+ | Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; fastened, revolute, and slider mates as joints |
+ | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
+ | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
+-| SketchUp model | `.skp` | Recognized, not read yet | – | Not yet |
++| SketchUp model | `.skp`, `.skb` | Recognized, not read yet | – | Not yet |
+ | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
+ | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
+ | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
+diff --git a/docs/json.md b/docs/json.md
+index eef85fe767..6ba0287f59 100644
+--- a/docs/json.md
++++ b/docs/json.md
+@@ -493,7 +493,7 @@ Explicit output paths keep their given extension. The container format stays `so
+ |---|---|
+ | `ok` | `true` when the design was written with no unplaced parts and no missing geometry. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI returns exit code 3. See `completeness`. |
+ | `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `history_memory_uncertain` is `true` when history is kept and its memory is not measured well for the format (SolidWorks parts and assemblies): the peak can then be far above `peak_bytes` and `memory_band`. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion, and checking costs; other formats keep their combined heuristic. |
+-| `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files only (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
++| `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). SketchUp files state theirs at the start of the file (`17.0.1` is SketchUp 2017), and it can have two to four numbers. Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
+ | `threads` | `{requested, used}` records the per-part worker limit (`0`: automatic, `1`: serial) and the bounded maximum used across component slicing and SolidCraft preparation. Counts are limited by part count and available memory, and never below `1`. Present on SolidCraft writes and on assembly reads that reach component slicing, including inspection and other output formats; omitted for pre-read estimates and reads/writers with no part-worker stage. Batch entries and watch reports carry it within each conversion report. Native decoding stays serial. |
+ | `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.70`). `status` is `newer`, `too_old`, `older_than_target`, `older_loses_history`, `current`, or `none_found`. `older_than_target` means the installed release meets the 0.18.2 floor but is older than the selected output target; update SolidCraft or select an older target. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.61.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.69) is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). |
+ | `choices` | `part_positions` is `smart` (default), `last-shown`, or `first-placed`. Smart admits current poses after checking touching joints, assembly bounds, and repeated inserted designs; last-shown uses available current poses; first-placed ignores later moves. Compatibility `stored_placements` is true only for first-placed. Selected `preset` (`fast`, `standard`, or `full`) and effective `history`, `sketches`, and `joints` booleans after narrowing. `history` is false when Standard leaves history out to fit memory. These describe requested retention, not proof that every feature maps. FreeCAD output honors history only. |
+@@ -1522,7 +1522,7 @@ For example, from the working directory, input folder `batch café` and output f
+ 
+ `results` holds one `dutchman.convert/1` report per file (inputs that are neither a file nor a
+ folder come first), in the order found, each with `elapsed_ms`, the time it took. `skipped`
+-counts older numbered saves and files in the folders searched that are not in a format Dutchman knows; unknown formats are not
++counts older numbered saves, SketchUp backups beside their models, and files in the folders searched that are not in a format Dutchman knows; unknown formats are not
+ converted and not reported one by one, and `skipped_by_extension` counts them by extension
+ (lower case; `none`, or `other` for one that is not 1–8 letters and digits). `resumed` counts
+ the files whose reports came from `--journal` rather than a new conversion. `ok` is `true` only
+@@ -1539,6 +1539,8 @@ Existing files can require an additional free-name suffix.
+ For numbered `.prt.N` saves found in a directory, only the highest numeric revision per
+ part in that folder is converted. `skipped_revisions` lists each older save as
+ `{"path": "bracket.prt.3", "newer": "bracket.prt.7"}` (full paths as supplied).
++A SketchUp backup is listed the same way when its model is in the same folder:
++`{"path": "house.skb", "newer": "house.skp"}`.
+ These skips count in `skipped`, separately from `skipped_by_extension`. Explicit file
+ arguments are converted as named. A numbered save strips exactly one revision suffix
+ before deriving its base output name (`bracket.sc`); existing outputs are kept.
+@@ -1618,6 +1620,20 @@ The same fields as `convert` except `output` (with `completeness` for an assembl
+ why, for example a design whose only geometry is a sketch: "the model has no solids or surfaces
+ SolidCraft can import". `geometry` counts what was read, whether or not it can be written.
+ 
++For a SketchUp file, in a build that reads them, `sketchup` says what the file holds, and
++`source_version` which version saved it:
++
++```json
++"sketchup": {"unit": "millimeter", "parts": 3, "placements": 7, "closed_bodies": 4, "open_bodies": 1}
++```
++
++| Field | Meaning |
++|---|---|
++| `unit` | The unit SketchUp shows lengths in: `inch`, `foot`, `yard`, `millimeter`, `centimeter`, or `meter`; `null` when it was not read. It changes no size. |
++| `parts` | Components and groups that are placed. One placed at several sizes counts once for each size. |
++| `placements` | How often they are placed, counting those inside every placed copy of another one. Placements with no faces inside are left out here and in the design. |
++| `closed_bodies`, `open_bodies` | Bodies that become solids, and those that stay surfaces, counted once for each part. |
++
+ `inspect` writes nothing and runs no SolidCraft, so a history that would be written reports
+ `verification.status` `unverified`, or `partial` when mapping identifies a retained prefix
+ (the reason states that the prefix is unverified). Both reports look at every feature;
+@@ -3784,6 +3800,7 @@ A build with the `import-skp` feature reports these for SketchUp files:
+ | `sketchup/faces-unread` | The reader did not reach all faces of a file from before SketchUp 2021. The message says how many of about how many were read, `missing_geometry` says the same, and the result is partial (exit code 3). |
+ | `sketchup/hidden-faces-shown` | Hidden faces that show, counted once per component. A body or a cavity can only be hidden as a whole, so one with a face that shows is shown. |
+ | `sketchup/left-out` | What the file holds that is not read, counted by kind: edges that no face uses, guides, dimensions, texts, section planes, pictures, textures, scenes, and components placed nowhere. A textured material keeps only its color. |
++| `sketchup/no-faces-inside` | Placed components and groups that hold no faces, their own or in another one inside them, are left out and counted. One that holds something with faces is kept. When `sketchup/faces-unread` is reported, none is left out. |
+ | `sketchup/older-large` | A file from before SketchUp 2021 is over 20 MB, so reading it can take several minutes. |
+ | `sketchup/open-bodies` | Bodies whose faces do not close stay surfaces. The message gives the count (a component counts once for each size it is placed at), the reasons (among them a face too thin to have a plane or not flat, and an edge that is too short), and a place to look in the first one. |
+ | `sketchup/round-faces` | Round holes, rods, and rounded edges are written as true cylinders, read from SketchUp's own arcs. The message gives how many, and each copy written counts, such as one for another size or color. The volume differs slightly from SketchUp's faceted model. |
+diff --git a/docs/mcp.md b/docs/mcp.md
+index 36e3557f73..d34a4e6405 100644
+--- a/docs/mcp.md
++++ b/docs/mcp.md
+@@ -595,7 +595,7 @@ refused before decoding by `inspect`, `convert`, and `convert_all`, with `error.
+ `Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import).`
+ Batch results retain that refusal; IGES does not trigger the CLI or GUI fixtures invitation.
+ Numbered `.prt.N` saves are identified by contents too; a directory conversion keeps only
+-the highest revision per part and returns older saves in `skipped_revisions` (`path`, `newer`).
++the highest revision per part and returns older saves in `skipped_revisions` (`path`, `newer`), as it does a SketchUp backup (`.skb`) whose model is beside it.
+ Numbered saves use the part's base output name and keep existing output files.
+ The CLI and desktop volunteer invitation links to <https://dutchmancad.xyz/fixtures/>
+ and is absent from MCP and `--json` output.
+@@ -868,7 +868,8 @@ Inspect a file:
+ The `inspect` report matches `dutchman inspect --json` for the same input and search
+ options. MCP adds the JSON-RPC reply and tool-result envelope: `structuredContent`
+ holds the report, `content` holds the same report as JSON text, and `isError` is
+-true when the report's `ok` is false.
++true when the report's `ok` is false. For a SketchUp file, in a build that reads them, the
++report's `sketchup` section says what it holds ([JSON reports](json.md#dutchmaninspect1)).
+ 
+ ```json
+ {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect","arguments":{"input":"/home/me/designs/solidworks_cube.sldprt"}}}
+diff --git a/docs/sketchup.md b/docs/sketchup.md
+new file mode 100644
+index 0000000000..796d73b73e
+--- /dev/null
++++ b/docs/sketchup.md
+@@ -0,0 +1,143 @@
++# SketchUp
++
++Dutchman can convert SketchUp models (`.skp`) into SolidCraft designs. The reader is new and is
++left out of release builds for now: they recognize a SketchUp file and say that they can't read
++it yet. Until then, export a STEP file from SketchUp, if your version offers it, and convert that.
++A build made with the `import-skp` feature reads SketchUp files as this page describes
++(see [Building it yourself](#building-it-yourself)).
++
++Compare the result with the original before you rely on it.
++
++## What comes over
++
++| In SketchUp | In the SolidCraft design |
++|---|---|
++| Groups and components | Placed components, nested as in the model. A component placed many times is written once and placed many times. |
++| A component placed at another size | A component of its own for each size. |
++| A component placed in more than one color | A component of its own for each color, when it has unpainted faces that take the color of their placement. |
++| A closed group or component | A solid. A sealed space inside it stays a hollow. |
++| A group or component with gaps | A surface. See [Why a body stays a surface](#why-a-body-stays-a-surface). |
++| Flat faces | Flat faces. |
++| Round holes, rods, and rounded edges drawn with SketchUp's arcs and circles | True cylinders, so a hole can be picked and has a radius. The volume differs slightly from SketchUp's, which counts the flat strips. |
++| Other curved shapes, such as spheres, cones, and terrain | The flat faces SketchUp draws them with. |
++| Colors | Colors. A textured material keeps only its color. |
++| Hidden groups, components, and bodies | Hidden. |
++
++## What does not come over
++
++- **Editable history.** A SketchUp file holds shapes, not steps, so the design has no features
++  or sketches to edit. You can add features to the solids in SolidCraft.
++- **Tags** (called layers in older versions). SolidCraft designs have none. What a tag hides
++  stays hidden.
++- **Textures and pictures.**
++- **Loose edges, guides, dimensions, texts, section planes, and scenes.** The report counts them.
++- **Components and groups that hold no faces**, only things such as loose edges or guides. One that
++  also holds a component with faces is kept. When some faces of an older file could not be read,
++  all are kept, as an empty one may be missing its faces.
++- **Components that are in the file but placed nowhere** in the model.
++- **Single hidden faces.** A body can only be hidden as a whole, so a hidden face of a body that
++  otherwise shows is shown.
++
++The report names each of these when your file has them. The codes are listed in
++[JSON reports](json.md#loss-code-vocabulary).
++
++## Look before you convert
++
++`dutchman inspect` reads the file and writes nothing. It says how many parts and placements there
++are, how many bodies are closed and open, which SketchUp version saved the file, and which unit
++it shows lengths in. Then come the same notes as after a conversion.
++
++```sh
++dutchman inspect house.skp
++```
++
++```text
++SketchUp model (.skp, .skb): 3 parts, 7 placements
++bodies: 4 closed (solids), 1 open (surfaces)
++saved by: SketchUp 17.0.1
++lengths shown in: millimeter
++```
++
++## Why a body stays a surface
++
++SketchUp lets faces end anywhere. A body is a solid only when its faces close around a space with
++no gap, and when each edge joins exactly two faces. Dutchman never fills a gap by guessing, so a
++body that doesn't close stays a surface with the faces you drew. The report says how many there
++are, why, and where to look in the first one, as a part name and a position in millimeters.
++
++| The report says | What to look for in SketchUp |
++|---|---|
++| an edge that has only one face, such as at a gap | A missing face, or a small gap between two edges that should meet. |
++| an edge shared by three or more faces, such as at a wall inside | A face inside the body, or two bodies that touch in one group. |
++| a face that runs along one of its edges twice | An edge that ends in the middle of a face. |
++| a flat shell that encloses no space | Faces that lie on each other, or a sheet with no thickness. |
++| a surface that has only one side | A twisted strip of faces. |
++| a face too thin to have a plane, or an edge too short | A sliver left over from an intersection. |
++| a face whose corners do not lie in one plane | A face that was bent. Draw a line between two of its corners to split it. |
++
++### Repair it in SketchUp
++
++1. Select the group or component and open **Entity Info**. A closed one shows a volume. One that
++   isn't closed shows none.
++2. Open the group for editing, and turn on **Hidden Geometry** in the **View** menu.
++3. Go to the place the report names. The position counts from the part's own axes.
++4. For a gap, trace one edge along the hole with the **Line** tool, and SketchUp fills the
++   face. For a wall inside, select that face and delete it. Delete loose edges too.
++5. When two bodies touch, make each a group of its own.
++6. Close the group and look at **Entity Info** again. When it shows a volume, save the file and
++   convert it again.
++
++It also helps to make each part a group or component before you start: faces drawn loose in the
++model stick to each other and are read as one part.
++
++## Units
++
++Sizes stay as they are in the model. SketchUp shows lengths in the unit chosen under
++**Window > Model Info > Units**, but that choice doesn't change the shape, and it doesn't change
++the result. Positions in the report are always in millimeters.
++
++If a design is too large or too small by a factor such as 25.4 or 1,000, it has that size in
++SketchUp too. Measure an edge there, scale the model, save, and convert it again.
++
++## Tags
++
++A SolidCraft design has no tags, so they are left out, and the report says how many there were.
++A group or component that a tag hides is hidden in the design. When a body has faces with several
++tags, it is hidden only when all its faces are.
++
++If you use tags to tell parts apart, name the groups and components as well: those names come
++over.
++
++## Backups
++
++SketchUp keeps the save before the last one as a backup with the ending `.skb`. It has the same
++format, so you can convert it like a `.skp`, for example when the model itself is damaged. In a
++folder, a backup is skipped when its `.skp` is beside it.
++
++A SketchUp file with another ending, or none, is recognized by its first bytes when you name it or
++drop it into the app.
++
++## Older files
++
++Files from many versions of SketchUp can be read. Reading a file over 20 MB from before
++SketchUp 2021 can take several minutes, and the report says so. When some of an older file's faces
++could not be reached, the report gives the number and the result counts as partial. If you have a
++newer SketchUp, open the file there, save it in a current format, and convert that copy.
++
++## If it doesn't convert
++
++| Dutchman says | What to do |
++|---|---|
++| The file could not be read | Open it in SketchUp, save it again, and convert the new copy. |
++| Part of the design would be missing | Save it from a newer SketchUp and convert that copy. |
++| The file has no faces to convert | It holds only edges, or components placed nowhere. Make faces from the edges, or place the components. |
++
++If it still doesn't convert, see [Troubleshooting](troubleshooting.md).
++
++## Building it yourself
++
++```sh
++cargo build --release -p dutchman --features import-skp
++```
++
++`dutchman formats` then lists SketchUp files as converted.
+diff --git a/skills/dutchman-converting/SKILL.md b/skills/dutchman-converting/SKILL.md
+index 24db249387..6675d21831 100644
+--- a/skills/dutchman-converting/SKILL.md
++++ b/skills/dutchman-converting/SKILL.md
+@@ -497,6 +497,11 @@ Call `inspect` with `input`. It writes nothing. Read:
+ - `verification.reason`: why there is no history, when there is none.
+ - `history.features`: each feature's `status`; a `blocked` one has a `reason`.
+ - `losses`: everything that will not carry across intact.
++- `sketchup`, for a SketchUp file (`.skp` or `.skb`) in a build that reads them: `unit`, `parts`,
++  `placements`, `closed_bodies`, and `open_bodies`. `source_version` names the SketchUp version
++  that saved it. Open bodies convert as surfaces, not solids; the `sketchup/open-bodies` loss says
++  why and where to look, so the person can close them in SketchUp and convert again. Release
++  builds recognize these files but do not read them yet; say so when `conversion.reason` does.
+ 
+ For SolidCraft 0.44 and newer, a sweep can follow a connected chain of proven historical
+ input edges on one body. Closed chains made from open edges also remain refused until
