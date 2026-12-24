@@ -47659,11 +47659,24 @@ fn a_hidden_history_with_a_frozen_step_does_not_stand_in_for_a_missing_body() {
         &custom_feature_first(true),
         std::sync::Arc::new(NoOriginalBody::default()),
     );
-    assert_eq!(losses_coded(&report, "history/frozen-step").len(), 1);
+    let steps = &report.outcome().unwrap().features;
+    let step = steps
+        .iter()
+        .find(|row| row.name.as_deref() == Some("Unsupported step"))
+        .unwrap();
+    assert_eq!(
+        step.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{step:?}"
+    );
     let missing: Vec<_> = report.missing_geometry().collect();
     assert_eq!(missing.len(), 1, "{report:?}");
     assert_eq!(missing[0].bodies_missing, 1);
-    assert!(report.incomplete_message().is_some());
+    let message = report.incomplete_message().unwrap();
+    assert!(
+        message.contains("1 of 1 bodies is missing from \"cube\""),
+        "{message}"
+    );
 }
 
 /// The type and name of each step of a document.
@@ -49920,7 +49933,10 @@ fn a_face_that_is_not_on_the_imported_body_is_not_moved() {
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     for (lift, moved) in [(0.0, true), (4.0, false)] {
         let (document, report) = convert(&face_move_on_an_import(lift), &writer);
-        assert_eq!(document["features"][0]["type"], "import");
+        // The design's sketch stands before the body it imports.
+        let steps = document["features"].as_array().unwrap();
+        assert_eq!(steps[0]["type"], "sketch");
+        assert_eq!(steps[1]["type"], "import");
         assert_eq!(
             types(&document)
                 .iter()

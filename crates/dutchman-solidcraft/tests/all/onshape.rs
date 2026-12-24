@@ -1905,9 +1905,10 @@ fn derived_boolean_requires_captured_results() {
         .iter()
         .any(|feature| feature["type"] == "combine"));
     assert!(
-        report.losses().iter().any(|loss| loss
-            .detail
-            .contains("a named combine body has no unique earlier stored result")),
+        report.losses().iter().any(|loss| loss.subject == "Cut"
+            && loss
+                .detail
+                .contains("a native body reference is not supported yet")),
         "{report:?}"
     );
 }
