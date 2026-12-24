@@ -7145,12 +7145,18 @@ fn an_assembly_without_any_of_its_part_files_is_refused() {
             .path()
             .join(std::path::Path::new(assembly).file_name().unwrap());
         std::fs::copy(fixture(assembly), &input).unwrap();
-        for target in ["solidcraft", "step"] {
-            let output = dir.path().join(format!("assembly.{target}"));
+        let mut targets = vec![("solidcraft", "sc")];
+        if cfg!(feature = "freecad") {
+            targets.push(("freecad", "FCMacro"));
+        }
+        for (target, extension) in targets {
+            let output = dir.path().join(format!("assembly.{extension}"));
             let out = dutchman(&[
                 "convert",
                 input.to_str().unwrap(),
                 output.to_str().unwrap(),
+                "--to",
+                target,
                 "--no-verify",
                 "--no-memory-check",
                 "--json",
