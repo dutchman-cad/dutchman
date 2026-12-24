@@ -23,10 +23,21 @@ const PAST: &str = " by more than ";
 const TOLERANCE: &str = " mm: their tolerances are the gaps they have (up to ";
 const END: &str = " mm)";
 
-/// SolidCraft gives an edge this many times its gap as its tolerance. Past a third of a
-/// millimeter it can give half as many, so such a gap can be up to twice what is read; it is
-/// over the limit in millimeters either way.
+/// SolidCraft up to 0.70 gives an edge this many times its gap as its tolerance.
 const TOLERANCE_PER_GAP: f64 = 3.0;
+/// Past a gap of a third of a millimeter it can give only this many times the gap.
+const TOLERANCE_PER_LARGE_GAP: f64 = 1.5;
+/// The smallest tolerance in millimeters that such a large gap can have.
+const LARGE_GAP_TOLERANCE_MM: f64 = 0.5;
+
+/// The largest gap in millimeters that an edge with this `tolerance` can have.
+fn gap_within(tolerance: f64) -> f64 {
+    if tolerance < LARGE_GAP_TOLERANCE_MM {
+        tolerance / TOLERANCE_PER_GAP
+    } else {
+        tolerance / TOLERANCE_PER_LARGE_GAP
+    }
+}
 
 /// One body's line.
 #[derive(Clone, Debug, PartialEq)]
@@ -71,7 +82,7 @@ fn largest_gap(note: &str) -> Option<f64> {
         let (past, rest) = rest.split_once(TOLERANCE)?;
         number(past)?;
         let (tolerance, _) = rest.split_once(END)?;
-        return Some(number(tolerance)? / TOLERANCE_PER_GAP);
+        return Some(gap_within(number(tolerance)?));
     }
     let (stated, _) = note.strip_prefix(GAP)?.split_once(COVERED)?;
     // Where the edge with that gap runs may follow it.

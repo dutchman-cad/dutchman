@@ -115,6 +115,24 @@ fn another_form_is_ignored() {
 }
 
 #[test]
+fn a_large_older_tolerance_is_read_as_the_largest_gap_it_can_cover() {
+    // On a part 250 mm across the limit is 0.5 mm. A gap of 0.6 mm can come with a tolerance
+    // of only 0.9 mm, and must not pass as 0.3 mm.
+    let mut result = evaluation(&["Cover"], &older_line("Cover", 4, "9e-1"));
+    result["bodies"][0]["bbox"]["max"] = json!([150, 200, 0]);
+    let report = recorded(&result);
+    assert!((report.edge_gaps()[0].largest_mm - 0.6).abs() < 1e-12);
+    assert!(report
+        .incomplete_message()
+        .unwrap()
+        .contains("up to 0.60 mm"));
+    for (tolerance, gap) in [("4.9e-1", 0.49 / 3.0), ("5e-1", 0.5 / 1.5), ("3e0", 2.0)] {
+        let read = parse(&older_line("Cover", 4, tolerance))[0].largest_mm;
+        assert!((read - gap).abs() < 1e-12, "{tolerance}: {read}");
+    }
+}
+
+#[test]
 fn an_older_note_states_three_times_the_gap() {
     let gap = |warning: &str| match parse(warning).as_slice() {
         [one] => one.largest_mm,
