@@ -368,20 +368,7 @@ pub(in super::super) fn stored_body<'r>(
     if replay.faces.len() != replay.bodies.len() {
         return None;
     }
-    let rows = |key: &str| state.get(key).and_then(Value::as_array);
-    let edges = rows("edge_geometry")?;
-    let flat: std::collections::BTreeSet<&str> = rows("face_geometry")?
-        .iter()
-        .filter(|row| row.pointer("/surface/kind").and_then(Value::as_str) == Some("plane"))
-        .filter_map(|row| row.get("face")?.as_str())
-        .collect();
-    let faces = rows("face_owners")?
-        .iter()
-        .filter(|row| row.get("body").and_then(Value::as_str) == Some(id))
-        .filter_map(|row| row.get("face")?.as_str())
-        .filter(|face| flat.contains(face))
-        .filter_map(|face| whole_face(face, edges))
-        .take(BODY_FACES);
+    let faces = flat_faces(state, id, BODY_FACES);
     let mut candidates: Option<std::collections::BTreeSet<usize>> = None;
     for proof in faces {
         let normal = unit(cross(proof.x, proof.y))?;
@@ -399,6 +386,36 @@ pub(in super::super) fn stored_body<'r>(
         return None;
     };
     replay.bodies.get(body).map(|(name, _)| name)
+}
+
+/// Whether [`stored_body`] has a face to find the body `id` of the stored `state` by.
+pub(in super::super) fn can_be_found(state: &Value, id: &str) -> bool {
+    !flat_faces(state, id, 1).is_empty()
+}
+
+/// The first flat faces of the body `id` of the stored `state` whose whole boundary can be read,
+/// `most` at most.
+fn flat_faces(state: &Value, id: &str, most: usize) -> Vec<Proof> {
+    let rows = |key: &str| {
+        state
+            .get(key)
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+    };
+    let edges = rows("edge_geometry");
+    let flat: std::collections::BTreeSet<&str> = rows("face_geometry")
+        .iter()
+        .filter(|row| row.pointer("/surface/kind").and_then(Value::as_str) == Some("plane"))
+        .filter_map(|row| row.get("face")?.as_str())
+        .collect();
+    rows("face_owners")
+        .iter()
+        .filter(|row| row.get("body").and_then(Value::as_str) == Some(id))
+        .filter_map(|row| row.get("face")?.as_str())
+        .filter(|face| flat.contains(face))
+        .filter_map(|face| whole_face(face, edges))
+        .take(most)
+        .collect()
 }
 
 /// The stored flat face `id` with its whole boundary, or `None` when an edge of it can't be read.

@@ -3822,6 +3822,10 @@ impl history::infer::Host for Measuring<'_, '_> {
         }
     }
 
+    fn start_history(&mut self) {
+        self.rebuilds.start();
+    }
+
     fn rebuilt(&mut self, prefix: &history::History, after: u64) -> Option<verify::Replay> {
         let writer = self.writer;
         if writer.memory_refusal().is_some() {
@@ -3829,15 +3833,25 @@ impl history::infer::Host for Measuring<'_, '_> {
         }
         let cli = writer.selected_evaluator(&writer.verification).ok()?;
         let (model, step, progress) = (self.model, self.step, self.progress);
-        self.rebuilds.of(&prefix.features, || {
+        self.rebuilds.of(prefix, |work, time| {
             let _measuring = progress.map(|p| p.measuring());
+            let started = dutchman_core::time::Instant::now();
             // Imported steps are still without their shapes while the timeline is mapped.
             let mut prefix = prefix.clone();
             history::base::restate(&mut prefix, model).ok()?;
             let design = writer
                 .history_design(model, &prefix, step, Live::History, false)
                 .ok()?;
-            verify::replay_edges(cli.as_ref(), writer.timeout, &design, &[after], true, true)
+            let until = evaluator::Until {
+                evaluator: cli.as_ref(),
+                started,
+                time,
+            };
+            let counted = evaluator::Counted {
+                evaluator: &until,
+                work,
+            };
+            verify::replay_edges(&counted, writer.timeout, &design, &[after], true, true)
                 .ok()?
                 .pop()?
                 .ok()

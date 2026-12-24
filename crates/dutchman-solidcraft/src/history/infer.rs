@@ -138,6 +138,13 @@ pub(crate) trait Host {
         Fit::Unknown
     }
 
+    /// The mapping of a timeline begins: what is allowed once for a history is allowed again.
+    fn start_history(&mut self) {}
+
+    /// The source steps with these ids pick bodies whose names were taken without a replay
+    /// ([`Host::assumes_match`]).
+    fn assumed_picks(&mut self, _steps: Vec<String>) {}
+
     /// The bodies SolidCraft rebuilds right after the feature `after` of `prefix`, with their
     /// edges and faces. `None` when it was not asked, or gives no answer.
     fn rebuilt(&mut self, _prefix: &History, _after: u64) -> Option<crate::verify::Replay> {

@@ -3138,6 +3138,7 @@ fn map_into(
     let projection = model.ir.take_history();
     projection.tell(report);
     let stated = projection.stated().clone();
+    check.start_history();
     if crate::design_only_history(model) {
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }

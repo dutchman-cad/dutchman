@@ -116,9 +116,11 @@ later step picks one of them, SolidCraft's replay up to the step that made them 
 exactly one rebuilt body has the flat faces stored for that body, each with its whole boundary.
 Its name then goes to that solid. A body the replay does not show keeps the name its step gives
 it now, or has none, and then the history stops at the step that picks it. This needs a
-SolidCraft CLI and verification left on, and is tried for up to 16 steps of a history. Both pieces of a body split by a plane can be picked too, also one that
-a later step removes: the shapes stored before and after the split show the side each piece is
-on. Both need SolidCraft 0.69 or newer. Selecting the same body twice, or a native body reference that resolves to no body, is
+SolidCraft CLI and verification left on. Each history gets up to 16 such replays, which share
+240 SolidCraft calls and two minutes; bodies made by later steps stay as they are. Both pieces
+of a body split by a plane can be picked too, also one that a later step removes: the shapes
+stored before and after the split show the side each piece is on. Both need SolidCraft 0.69 or
+newer. Selecting the same body twice, or a native body reference that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.

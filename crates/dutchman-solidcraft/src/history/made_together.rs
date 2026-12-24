@@ -12,12 +12,15 @@
 //! outputs give it one, or none. Without a SolidCraft to ask, that holds for every body.
 
 use std::collections::BTreeSet;
+use std::time::Duration;
 
+use dutchman_core::time::Instant;
 use serde_json::{json, Value};
 
 use super::face_profile::carried;
 use super::{extrude, infer, operation, operation_kind, Context, History};
 use crate::verify::Replay;
+use crate::work::Budget;
 
 /// Most bodies one step may make together to be told apart.
 const MAX_BODIES: usize = 64;
@@ -25,26 +28,82 @@ const MAX_BODIES: usize = 64;
 /// Most replays that tell bodies apart, for one history. They have this allowance to themselves.
 const MAX_REPLAYS: usize = 16;
 
+/// The time those of one history may take together: what measuring the profiles of a sketch gets.
+const TIME: Duration = infer::MEASURE_BUDGET;
+
 /// The replays made to tell bodies apart. A design is mapped several times, mostly with the same
-/// steps, so each is kept with the features it replayed.
-#[derive(Default)]
-pub(crate) struct Rebuilds(Vec<(Vec<Value>, Option<Replay>)>);
+/// steps, so each is kept with what it replayed. The allowance is that of one mapping, and a
+/// kept replay uses it up as its first run did: every mapping of the same steps ends the same.
+pub(crate) struct Rebuilds {
+    known: Vec<Rebuild>,
+    asked: usize,
+    spent: Duration,
+    work: Budget,
+}
+
+struct Rebuild {
+    features: Vec<Value>,
+    params: Vec<Value>,
+    sheet_rules: Vec<Value>,
+    replay: Option<Replay>,
+    took: Duration,
+}
+
+impl Default for Rebuilds {
+    fn default() -> Self {
+        Self {
+            known: Vec::new(),
+            asked: 0,
+            spent: Duration::ZERO,
+            work: Self::work(),
+        }
+    }
+}
 
 impl Rebuilds {
-    /// The replay of `features`, from `run` unless it is known. `None` past the allowance.
+    fn work() -> Budget {
+        Budget::calls(TIME, "bodies made together")
+    }
+
+    /// Gives the next history the whole allowance.
+    pub(crate) fn start(&mut self) {
+        self.asked = 0;
+        self.spent = Duration::ZERO;
+        self.work = Self::work();
+    }
+
+    /// The replay of `prefix`, from `run` unless it is known. `run` gets the calls and the time
+    /// that are left. `None` past the allowance.
     pub(crate) fn of(
         &mut self,
-        features: &[Value],
-        run: impl FnOnce() -> Option<Replay>,
+        prefix: &History,
+        run: impl FnOnce(&Budget, Duration) -> Option<Replay>,
     ) -> Option<Replay> {
-        if let Some((_, replay)) = self.0.iter().find(|(known, _)| known == features) {
-            return replay.clone();
-        }
-        if self.0.len() >= MAX_REPLAYS {
+        let left = TIME.saturating_sub(self.spent);
+        if self.asked >= MAX_REPLAYS || left.is_zero() {
             return None;
         }
-        let replay = run();
-        self.0.push((features.to_vec(), replay.clone()));
+        self.asked = self.asked.saturating_add(1);
+        let known = self.known.iter().find(|known| {
+            known.features == prefix.features
+                && known.params == prefix.params
+                && known.sheet_rules == prefix.sheet_rules
+        });
+        if let Some(known) = known {
+            self.spent = self.spent.saturating_add(known.took);
+            return known.replay.clone();
+        }
+        let started = Instant::now();
+        let replay = run(&self.work, left);
+        let took = started.elapsed();
+        self.spent = self.spent.saturating_add(took);
+        self.known.push(Rebuild {
+            features: prefix.features.clone(),
+            params: prefix.params.clone(),
+            sheet_rules: prefix.sheet_rules.clone(),
+            replay: replay.clone(),
+            took,
+        });
         replay
     }
 }
@@ -81,6 +140,30 @@ fn picked_later(feature: &Value, ids: &BTreeSet<&str>, ctx: &Context) -> bool {
             .arena("features")
             .iter()
             .any(|row| ordinal(row).is_some_and(|at| at > own) && mentions(operation(row), ids))
+}
+
+/// Whether the source calls a body of the finished design `name`, so that no other may get it.
+fn source_name(name: &str, ctx: &Context) -> bool {
+    ctx.arena("bodies")
+        .iter()
+        .any(|row| row.get("name").and_then(Value::as_str) == Some(name))
+}
+
+/// The ids of the steps after `feature` that pick a body of `made` which only now gets a name.
+fn picks(feature: &Value, made: &[Made], ctx: &Context) -> Vec<String> {
+    let ids: BTreeSet<&str> = made
+        .iter()
+        .filter(|body| !body.bound && body.solid.is_some())
+        .map(|body| body.id.as_str())
+        .collect();
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let own = ordinal(feature);
+    ctx.arena("features")
+        .iter()
+        .filter(|row| ordinal(row) > own && mentions(operation(row), &ids))
+        .filter_map(|row| row.get("id")?.as_str())
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The first "Body N" for which `free` holds.
@@ -151,12 +234,24 @@ pub(super) fn tell_apart(
             .filter(|name| !given.contains(name))
             .cloned(),
     );
-    if check.assumes_match() {
+    let state = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|step| ctx.states()?.bodies_after(step));
+    let Some(state) = state else {
+        return;
+    };
+    let assumed = check.assumes_match();
+    if assumed {
+        // Only a body that a replay could show may count as shown.
         for body in &mut made {
-            body.solid = trial.iter().position(|name| *name == body.name);
+            body.solid = trial
+                .iter()
+                .position(|name| *name == body.name)
+                .filter(|_| carried::can_be_found(&state, &body.id));
         }
     } else {
-        find(feature, &trial, &mut made, ctx, history, params, check);
+        find(&state, &trial, &mut made, ctx, history, params, check);
     }
     if made.iter().all(|body| body.solid.is_none()) {
         return;
@@ -171,7 +266,10 @@ pub(super) fn tell_apart(
     if !opens && !moved {
         return;
     }
-    let Some(names) = in_order(&mut made, ctx) else {
+    if assumed {
+        check.assumed_picks(picks(feature, &made, ctx));
+    }
+    let Some(names) = in_order(&mut made, &trial, ctx) else {
         return;
     };
     let Some(fields) = history.features.last_mut().and_then(Value::as_object_mut) else {
@@ -210,7 +308,7 @@ fn made(feature: &Value, given: &[String], ctx: &Context) -> Option<Vec<Made>> {
                     .filter(|name| !name.trim().is_empty() && free(name))
                     .map(str::to_owned)
             })
-            .or_else(|| numbered(free))?;
+            .or_else(|| numbered(|name| free(name) && !source_name(name, ctx)))?;
         made.push(Made {
             id,
             name,
@@ -229,10 +327,10 @@ fn made(feature: &Value, given: &[String], ctx: &Context) -> Option<Vec<Made>> {
         .filter(|made| made.iter().filter(|body| body.bound).count() == given.len())
 }
 
-/// Finds the solid of each body on the replay of the history up to the step, its solids called
-/// `trial`. Two bodies found on one solid prove nothing about either.
+/// Finds the solid of each body of the stored `state` after the step on the replay of the history
+/// up to it, the step's solids called `trial`. Two bodies found on one solid prove nothing about either.
 fn find(
-    feature: &Value,
+    state: &Value,
     trial: &[String],
     made: &mut [Made],
     ctx: &Context,
@@ -240,13 +338,6 @@ fn find(
     params: &[Value],
     check: &mut infer::Check<'_>,
 ) {
-    let state = feature
-        .get("id")
-        .and_then(Value::as_str)
-        .and_then(|step| ctx.states()?.bodies_after(step));
-    let Some(state) = state else {
-        return;
-    };
     let mut prefix = infer::prefix(history, ctx, params);
     let Some(fields) = prefix.features.last_mut().and_then(Value::as_object_mut) else {
         return;
@@ -261,7 +352,7 @@ fn find(
     let solids: Vec<Option<usize>> = made
         .iter()
         .map(|body| {
-            let name = carried::stored_body(&state, &body.id, &replay)?;
+            let name = carried::stored_body(state, &body.id, &replay)?;
             trial.iter().position(|given| given == name)
         })
         .collect();
@@ -272,30 +363,46 @@ fn find(
 }
 
 /// The names of the step's solids in their order: each solid that was found gets the name of its
-/// body. The others get the names left, in the order of the bodies; a body that was not found and
-/// had no name leaves its source name out, because it could be on the wrong solid.
-fn in_order(made: &mut [Made], ctx: &Context) -> Option<Vec<String>> {
+/// body. The name of a body that was not found stays where `trial` has it, unless a found body
+/// is there; then it goes to a solid that is left. A body that was not found and had no name
+/// leaves its source name out, because it could be on the wrong solid.
+fn in_order(made: &mut [Made], trial: &[String], ctx: &Context) -> Option<Vec<String>> {
+    let places: Vec<Option<usize>> = made
+        .iter()
+        .map(|body| trial.iter().position(|name| *name == body.name))
+        .collect();
     for at in 0..made.len() {
         let taken: Vec<String> = made.iter().map(|body| body.name.clone()).collect();
         let body = made.get_mut(at)?;
         if !body.bound && body.solid.is_none() {
             body.name = numbered(|name| {
-                !ctx.body_name_taken(name) && !taken.iter().any(|taken| taken == name)
+                !ctx.body_name_taken(name)
+                    && !source_name(name, ctx)
+                    && !taken.iter().any(|taken| taken == name)
             })?;
         }
     }
-    let mut left = made
-        .iter()
-        .filter(|body| body.solid.is_none())
-        .map(|body| &body.name);
-    (0..made.len())
-        .map(|solid| {
-            made.iter()
-                .find(|body| body.solid == Some(solid))
-                .map(|body| &body.name)
-                .or_else(|| left.next())
-                .cloned()
-        })
+    let mut names: Vec<Option<String>> = vec![None; made.len()];
+    for body in made.iter() {
+        if let Some(solid) = body.solid {
+            *names.get_mut(solid)? = Some(body.name.clone());
+        }
+    }
+    let mut moved = Vec::new();
+    for (body, place) in made.iter().zip(places) {
+        if body.solid.is_none() {
+            let slot = names.get_mut(place?)?;
+            if slot.is_none() {
+                *slot = Some(body.name.clone());
+            } else {
+                moved.push(body.name.clone());
+            }
+        }
+    }
+    let mut moved = moved.into_iter();
+    names
+        .into_iter()
+        .map(|name| name.or_else(|| moved.next()))
         .collect()
 }
 
@@ -599,21 +706,147 @@ mod tests {
         assert!(ctx.unnamed_bodies);
     }
 
+    fn asked(features: Value, params: Value) -> History {
+        History {
+            features: features.as_array().unwrap().clone(),
+            params: params.as_array().unwrap().clone(),
+            ..History::default()
+        }
+    }
+
     #[test]
-    fn the_replays_are_kept_and_have_an_allowance_of_their_own() {
+    fn every_mapping_has_the_whole_allowance_and_finds_the_kept_replays() {
         let mut rebuilds = Rebuilds::default();
         let runs = std::cell::Cell::new(0);
-        let mut ask = |n: usize| {
-            rebuilds.of(&[json!({"id": n})], || {
-                runs.set(runs.get() + 1);
-                Some(Replay::default())
-            })
+        let run = |_: &Budget, _: Duration| {
+            runs.set(runs.get() + 1);
+            Some(Replay::default())
         };
-        for n in 0..MAX_REPLAYS {
-            assert!(ask(n).is_some() && ask(n).is_some());
+        let step = |n: usize| asked(json!([{"id": n}]), json!([]));
+        for _ in 0..2 {
+            rebuilds.start();
+            for n in 0..MAX_REPLAYS {
+                assert!(rebuilds.of(&step(n), run).is_some());
+            }
+            assert!(rebuilds.of(&step(MAX_REPLAYS), run).is_none());
+            assert_eq!(runs.get(), MAX_REPLAYS);
         }
-        assert!(ask(MAX_REPLAYS).is_none());
-        assert!(ask(0).is_some());
-        assert_eq!(runs.get(), MAX_REPLAYS);
+        // A later mapping with other steps, or other parameters, is replayed anew.
+        rebuilds.start();
+        assert!(rebuilds.of(&step(MAX_REPLAYS), run).is_some());
+        let other = asked(json!([{"id": 0}]), json!([{"name": "d1"}]));
+        assert!(rebuilds.of(&other, run).is_some());
+        assert_eq!(runs.get(), MAX_REPLAYS + 2);
+    }
+
+    #[test]
+    fn the_replays_of_one_history_share_their_calls_and_their_time() {
+        let mut rebuilds = Rebuilds::default();
+        let step = |n: usize| asked(json!([{"id": n}]), json!([]));
+        rebuilds.of(&step(0), |work, time| {
+            assert_eq!(time, TIME);
+            while work.charge().is_ok() {}
+            None
+        });
+        rebuilds.of(&step(1), |work, time| {
+            assert!(time <= TIME && work.charge().is_err());
+            None
+        });
+        rebuilds.spent = TIME;
+        assert!(rebuilds
+            .of(&step(2), |_, _| Some(Replay::default()))
+            .is_none());
+        rebuilds.start();
+        assert!(rebuilds
+            .of(&step(2), |work, _| work
+                .charge()
+                .ok()
+                .map(|()| Replay::default()))
+            .is_some());
+    }
+
+    #[test]
+    fn a_name_that_was_not_found_keeps_its_place() {
+        let model = json!({});
+        let ctx = Context::testing(&model);
+        let body = |id: &str, name: &str, bound: bool, solid: Option<usize>| Made {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            bound,
+            solid,
+        };
+        let trial = ["P", "Q", "C"].map(str::to_owned);
+        // The bodies come by their ids, where 10 is before 9.
+        for (solid, names) in [(2, ["P", "Q", "C"]), (0, ["C", "Q", "P"])] {
+            let mut made = [
+                body("b#10", "Q", true, None),
+                body("b#9", "P", true, None),
+                body("c#1", "C", false, Some(solid)),
+            ];
+            assert_eq!(in_order(&mut made, &trial, &ctx).unwrap(), names);
+        }
+    }
+
+    #[test]
+    fn a_new_name_is_not_that_of_another_body_of_the_source() {
+        let source = blocks();
+        let mut model = rows(&[], &[LEFT, RIGHT]);
+        model["bodies"] = json!([{"id": "later", "name": "Body 1"}]);
+        let mut ctx = context(&source, &model);
+        let mut check = Solids(vec![-50.0, 50.0], 0);
+        let written = write(1, &model, &mut ctx, &mut History::default(), &mut check);
+        assert_eq!(written, json!(["Body 2", "Body 3"]));
+    }
+
+    /// Takes every candidate without measuring, and keeps the steps that depend on it.
+    struct Planned(Vec<String>);
+
+    impl infer::Host for Planned {
+        fn assumes_match(&self) -> bool {
+            true
+        }
+
+        fn assumed_picks(&mut self, steps: Vec<String>) {
+            self.0.extend(steps);
+        }
+
+        fn fit(
+            &mut self,
+            _: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> infer::Fit {
+            infer::Fit::Unknown
+        }
+    }
+
+    #[test]
+    fn a_plan_says_which_steps_need_the_replay() {
+        let source = blocks();
+        let model = rows(&[], &[RIGHT]);
+        let mut ctx = context(&source, &model);
+        let mut check = Planned(Vec::new());
+        write(1, &model, &mut ctx, &mut History::default(), &mut check);
+        assert_eq!(name(&ctx, RIGHT).unwrap(), "Body 2");
+        assert_eq!(check.0, [step(3)]);
+    }
+
+    #[test]
+    fn a_body_without_a_flat_face_can_not_be_found() {
+        let corner = |x: f64, y: f64| json!({"x": x, "y": y, "z": 0.0});
+        let edge = |a: Value, b: Value, mid: Value| json!({"edge": "e", "faces": ["f"], "start": a, "end": b, "interior": mid});
+        let state = |kind: &str| {
+            json!({"face_owners": [{"face": "f", "body": "b"}],
+                "face_geometry": [{"face": "f", "surface": {"kind": kind}}],
+                "edge_geometry": [
+                    edge(corner(0.0, 0.0), corner(4.0, 0.0), corner(2.0, 0.0)),
+                    edge(corner(4.0, 0.0), corner(0.0, 4.0), corner(2.0, 2.0)),
+                    edge(corner(0.0, 4.0), corner(0.0, 0.0), corner(0.0, 2.0))]})
+        };
+        assert!(carried::can_be_found(&state("plane"), "b"));
+        assert!(!carried::can_be_found(&state("plane"), "other"));
+        // Two tori of one revolve have only this kind of face.
+        assert!(!carried::can_be_found(&state("torus"), "b"));
     }
 }
