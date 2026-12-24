@@ -30698,6 +30698,38 @@ fn a_bore_deeper_than_the_stored_shape_is_not_verified() {
     }
 }
 
+/// A made-up plate, a 22 x 16 mm parallelogram with 60 and 120 degree corners, 10 mm thick, with a
+/// 0.2 mm chamfer on one 120 degree edge. In the second file the history states 0.285 mm while the
+/// stored shape keeps 0.2 mm, which 0.6.4 called verified.
+///
+/// The chamfer cuts a triangle of `d`, `d`, and 120 degrees: `d^2 * sqrt(3) / 4` of section.
+/// Volume: 176 * sqrt(3) * 10 = 3048.409 mm3, less 0.173 (stored) or 0.352 (history), so
+/// 3048.236 against 3048.058: 0.179 mm3, 5.86e-5 of it. Up to 0.6.4 the allowance was the larger
+/// of 1e-4 (0.305 mm3) and both areas times 5e-5 of the 34.53 mm box diagonal (4.73 mm3), so it
+/// passed; 1e-5 allows 0.030 mm3. Area: 1369.111 against 1368.848 mm2, 0.263 apart: the old 1e-3
+/// allowed 1.37, 1e-5 allows 0.014. The chamfer's plane is `d / 2` from the corner's edge, so it
+/// is 0.0425 mm off, and surfaces must be within 0.01 mm. The center of mass moves 0.0006 mm,
+/// within the 0.001 allowed.
+#[test]
+fn a_chamfer_wider_than_the_stored_shape_is_not_verified() {
+    let Some(cli) = solidcraft() else { return };
+    for (name, verified) in [("chamfer_plate", true), ("chamfer_plate_wide", false)] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(format!("{name}.FCStd"));
+        let mut report = Report::default();
+        let format = dutchman_core::Format::from_path(&path).unwrap();
+        let model = dutchman_core::read(format, &path, &mut report).unwrap();
+        let mut bytes = Vec::new();
+        SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        let check = &report.outcome().unwrap().check;
+        assert_eq!(*check == Check::Verified, verified, "{name}: {check:?}");
+    }
+}
+
 /// Answers as `RecordedEvaluator` does, but can't list the faces the first time it is asked for
 /// a history's.
 #[derive(Debug, Default)]
