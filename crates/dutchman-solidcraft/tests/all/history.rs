@@ -13537,11 +13537,9 @@ fn after_an_unknown_past(model: &Model, feature: &str, change: impl FnOnce(&mut 
     evaluations.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
     let first = "f3d:model:feature#0";
     let features = wire["design"]["features"].as_array_mut().unwrap();
-    features.push(
-        json!({"id": first, "name": "", "definition": {"operation":
+    features.push(json!({"id": first, "name": "", "definition": {"operation":
         {"kind": "native", "value": {"kind": "f3d:Unknown", "native_options": {},
-            "source_settings": {}}}}}),
-    );
+            "source_settings": {}}}}}));
     features.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
     let timeline = wire["design"]["containers"]
         .as_array_mut()
