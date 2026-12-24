@@ -758,10 +758,11 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
                 .target_version(Some("0.44.1".parse().unwrap()))
                 .evaluator(std::sync::Arc::new(UnsoundOriginal));
             let (bytes, document, report) = written_model(&source, &writer);
+            // A design with everything at the root has no component list.
             let hidden: Vec<_> = document["components"]
                 .as_array()
-                .unwrap()
-                .iter()
+                .into_iter()
+                .flatten()
                 .filter(|component| component["history_hidden"] == true)
                 .map(|component| component["id"].clone())
                 .collect();
@@ -783,10 +784,12 @@ fn topological_histories_keep_the_original_position_when_the_source_cannot_be_co
                     feature["type"] == "import"
                         && feature["suppressed"] == false
                         && !hidden.contains(&feature["component"])
-                })
-                .unwrap_or_else(|| {
-                    panic!("no visible original, assembly {assembly}: {document}\n{report:?}")
                 });
+            assert!(
+                original.is_some(),
+                "no visible original, assembly {assembly}: {document}\n{report:?}"
+            );
+            let original = original.unwrap();
             // Compare the actual source payload, including its distant placement, with
             // an import-only conversion rather than trusting the evaluator's bounds.
             let (import_bytes, import_document, _) =
