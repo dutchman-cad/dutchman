@@ -1210,6 +1210,45 @@ pub(super) fn fixes_a_constructed_plane(span: &Value) -> bool {
         })
 }
 
+/// The offset of the object end `limit` (`"start"` or `"end"`) of an extrusion that the source
+/// states without the side it runs to, kept as a source option. `None` without one, and for an
+/// offset of zero, which has no side.
+pub(super) fn unsettled_offset(
+    operation: &Value,
+    limit: &str,
+    binder: &Binder<'_>,
+) -> Result<Option<f64>, String> {
+    let option = if limit == "start" {
+        "f3d:Side2Offset"
+    } else {
+        "f3d:Side1Offset"
+    };
+    let Some(limit) = operation.get("span").and_then(|span| span.get(limit)) else {
+        return Ok(None);
+    };
+    if kind(limit) != Some("to_geometry") || payload(limit).get("offset").is_some() {
+        return Ok(None);
+    }
+    let Some(stated) = operation
+        .get("native_options")
+        .and_then(|options| options.get(option))
+    else {
+        return Ok(None);
+    };
+    let offset = if kind(stated) == Some("length") {
+        binder.number(payload(stated)).ok()
+    } else {
+        None
+    }
+    .ok_or_else(|| {
+        super::json::kind_reason(
+            "the offset of its end object is not readable, so it is not supported yet",
+            Some(option),
+        )
+    })?;
+    Ok((offset != 0.0).then_some(offset))
+}
+
 /// Marks an end at an object whose offset the source states without the side it runs to. The
 /// reader keeps such an offset as a source option; left out, the extrusion would end on the
 /// object itself. The mark lets the writer settle the side by the stored result, or refuse.
@@ -1218,36 +1257,10 @@ pub(super) fn mark_unsettled_offsets(
     extent: &mut Value,
     binder: &Binder<'_>,
 ) -> Result<(), String> {
-    for (limit, option, two_sided) in [
-        ("end", "f3d:Side1Offset", "first"),
-        ("start", "f3d:Side2Offset", "second"),
-    ] {
-        let Some(limit) = operation.get("span").and_then(|span| span.get(limit)) else {
+    for (limit, two_sided) in [("end", "first"), ("start", "second")] {
+        let Some(offset) = unsettled_offset(operation, limit, binder)? else {
             continue;
         };
-        if kind(limit) != Some("to_geometry") || payload(limit).get("offset").is_some() {
-            continue;
-        }
-        let Some(stated) = operation
-            .get("native_options")
-            .and_then(|options| options.get(option))
-        else {
-            continue;
-        };
-        let offset = if kind(stated) == Some("length") {
-            binder.number(payload(stated)).ok()
-        } else {
-            None
-        }
-        .ok_or_else(|| {
-            super::json::kind_reason(
-                "the offset of its end object is not readable, so it is not supported yet",
-                Some(option),
-            )
-        })?;
-        if offset == 0.0 {
-            continue;
-        }
         let side = if kind(extent) == Some("two_sided") {
             two_sided
         } else {

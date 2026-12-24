@@ -29,6 +29,8 @@ const NO_MAKER: &str =
 const FIXED_COPY: &str = "the surface body it ends at is a flat offset copy; the extrusion ends at the stored plane of that body and no longer follows the offset";
 const FIXED_FACE: &str = "the profile lies over one flat face of the surface body it ends at; the extrusion ends at the stored plane of that face and no longer follows the surface";
 
+const UNSETTLED_OFFSET: &str = "it ends at an offset from a surface body, and the file does not say to which side the offset runs; this end is not supported yet";
+
 /// Distance in millimeters below which two heights are the same.
 const SAME: f64 = 1e-6;
 
@@ -538,6 +540,9 @@ pub(super) fn resolve<'a>(
                 continue;
             };
             let end = faces.map_err(str::to_owned).and_then(|faces| {
+                if super::extent::unsettled_offset(payload(operation), side, &binder)?.is_some() {
+                    return Err(UNSETTLED_OFFSET.to_owned());
+                }
                 let made = end_of(&faces, &copies(plan, *position, &binder));
                 if !by_profile(&faces, &made) {
                     return made.map_err(str::to_owned);
@@ -602,5 +607,7 @@ pub(super) fn resolve<'a>(
     names
 }
 
+#[cfg(test)]
+mod design_tests;
 #[cfg(test)]
 mod tests;
