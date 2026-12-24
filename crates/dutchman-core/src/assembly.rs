@@ -5205,7 +5205,18 @@ fn slice(
         })
         .filter_map(|row| row.get("id").and_then(Value::as_str))
         .collect();
-    fn product_definition<'a>(row: &'a Value, roots: &BTreeSet<&str>) -> Option<&'a str> {
+    fn product_definition<'a>(
+        row: &'a Value,
+        roots: &BTreeSet<&str>,
+        followers: &BTreeMap<&'a str, &'a str>,
+    ) -> Option<&'a str> {
+        let follows = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| followers.get(id).copied());
+        if follows.is_some() {
+            return follows;
+        }
         row.get("product_definition")
             .and_then(Value::as_str)
             .filter(|id| !roots.contains(id))
@@ -5242,17 +5253,6 @@ fn slice(
                     .and_then(Value::as_array)
                     .is_some_and(|bodies| !bodies.is_empty())
         });
-    let owned = |row: &Value| match owner {
-        HistoryOwner::Definition(_) => {
-            let owner = product_definition(row, &root_definitions);
-            owner == definition || (folded_root && owner.is_none())
-        }
-        HistoryOwner::Root => {
-            let owner = product_definition(row, &root_definitions);
-            owner == definition && !(owner.is_none() && root_slice_exists)
-        }
-        HistoryOwner::Unknown => false,
-    };
     // A component without bodies of its own becomes no part, so no slice would hold the steps it
     // owns. Such a step belongs to the one part holding every body it built, when both
     // components have the same place: its sketches and planes are then in that part's coordinates.
@@ -5299,11 +5299,55 @@ fn slice(
             }
         }
     }
+    let mut body_owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for part in wire
+        .get("product_definitions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = part.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        for body in part
+            .get("bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            body_owners.entry(body).or_default().insert(id);
+        }
+    }
+    let followers = match state_index {
+        Some(states) => base_followers(
+            &model.ir,
+            slices,
+            &histories,
+            &states.feature_bodies,
+            &body_owners,
+            &root_definitions,
+        )?,
+        None => BTreeMap::new(),
+    };
+    let owned = |row: &Value| match owner {
+        HistoryOwner::Definition(_) => {
+            let owner = product_definition(row, &root_definitions, &followers);
+            owner == definition || (folded_root && owner.is_none())
+        }
+        HistoryOwner::Root => {
+            let owner = product_definition(row, &root_definitions, &followers);
+            owner == definition && !(owner.is_none() && root_slice_exists)
+        }
+        HistoryOwner::Unknown => false,
+    };
     // Missing component ownership means the timeline's scope, not an unrelated root
     // document. Archive document containers and the root component have distinct ids.
     let feature_owner = |row: &Value| {
-        row.get("product_definition")
+        row.get("id")
             .and_then(Value::as_str)
+            .and_then(|id| followers.get(id).copied())
+            .or_else(|| row.get("product_definition").and_then(Value::as_str))
             .or_else(|| {
                 row.get("id")
                     .and_then(Value::as_str)
@@ -5338,26 +5382,6 @@ fn slice(
         HistoryOwner::Definition(id) if here_world.is_none() => pose_inside(occurrences, id, owner),
         _ => None,
     };
-    let mut body_owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for part in wire
-        .get("product_definitions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(id) = part.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        for body in part
-            .get("bodies")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            body_owners.entry(body).or_default().insert(id);
-        }
-    }
     // Whether a component without bodies, at the same place as this part, owns the row.
     let beside = |row: &Value| {
         definition.is_some()
@@ -5468,7 +5492,7 @@ fn slice(
     let unproven = |row: &Value| {
         definition.is_some()
             && !beside(row)
-            && product_definition(row, &root_definitions).is_none()
+            && product_definition(row, &root_definitions, &followers).is_none()
             && feature_owner(row).is_some_and(|owner| {
                 Some(owner.as_str()) != definition && bodiless.contains(owner.as_str())
             })
@@ -5486,7 +5510,7 @@ fn slice(
         if unproven(row) {
             return true;
         }
-        if let Some(owner) = product_definition(row, &root_definitions) {
+        if let Some(owner) = product_definition(row, &root_definitions, &followers) {
             return Some(owner) != definition;
         }
         // A root sketch has no ownership field: repeated parts must resolve its instance
@@ -6002,7 +6026,7 @@ fn slice(
             let kind = row
                 .pointer("/definition/value/kind")
                 .and_then(Value::as_str);
-            let owned_elsewhere = product_definition(row, &root_definitions)
+            let owned_elsewhere = product_definition(row, &root_definitions, &followers)
                 .is_some_and(|owner| owner != *scope && !bodiless.contains(owner));
             if keep.contains_key(id)
                 || owned_elsewhere
@@ -6045,7 +6069,7 @@ fn slice(
             continue;
         };
         let row = entry.row;
-        if adopted(row) || (sketched(row).is_some() && beside(row)) {
+        if adopted(row) || followers.contains_key(*id) || (sketched(row).is_some() && beside(row)) {
             carried_features.insert((*id).to_owned());
         }
     }
@@ -6325,6 +6349,88 @@ fn draws_nothing(
     }
     let needs = lookup.needs(ir, feature)?;
     Ok(needs.sketches.is_empty() && needs.datums.is_empty())
+}
+
+/// The steps that follow a base feature into the component that holds its body, with that
+/// component. A base feature listed by another component's timeline goes with its body, so a
+/// step of that timeline that states no component and works only on this body goes there too.
+/// A step in between that draws something, or that changes another body as well, ends this: the
+/// body was then no longer worked on by such steps alone.
+fn base_followers<'a>(
+    ir: &'a cadmpeg_ir::CadIr,
+    slices: &'a slicing::Index<'_>,
+    histories: &[crate::design_history::ScopeHistory],
+    changed: &BTreeMap<String, BTreeSet<String>>,
+    owners: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    roots: &BTreeSet<&str>,
+) -> Result<BTreeMap<&'a str, &'a str>, String> {
+    use cadmpeg_ir::design::feature::FeatureOperation;
+    let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = ir
+        .design
+        .features
+        .iter()
+        .map(|feature| (feature.id.as_str(), feature))
+        .collect();
+    let mut found = BTreeMap::new();
+    for history in histories {
+        // Each body with the component its base feature took it to, or none once ended.
+        let mut taken: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+        for id in &history.members {
+            let Some(feature) = stated.get(id.as_str()).copied() else {
+                continue;
+            };
+            let base: Vec<&str> = match &feature.definition.operation {
+                FeatureOperation::Stored { bodies, .. } => {
+                    bodies.iter().flatten().map(|body| body.as_str()).collect()
+                }
+                _ => Vec::new(),
+            };
+            let is_base = !base.is_empty();
+            let bodies: Vec<&str> = if is_base {
+                base
+            } else {
+                changed
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect()
+            };
+            let mut holders = bodies.iter().map(|body| {
+                let held = owners.get::<str>(body)?;
+                held.first().copied().filter(|_| held.len() == 1)
+            });
+            let holder = holders
+                .next()
+                .flatten()
+                .filter(|first| holders.all(|other| other == Some(*first)))
+                .filter(|holder| *holder != history.definition && !roots.contains(holder))
+                .filter(|_| feature.component.is_none());
+            let to = match holder {
+                Some(holder) if is_base => slices
+                    .rows
+                    .get(id)
+                    .and_then(|entry| entry.row.get("product_definition")?.as_str())
+                    .filter(|owner| *owner == holder)
+                    .filter(|_| bodies.iter().all(|body| !taken.contains_key(body)))
+                    .map(|_| holder),
+                Some(holder)
+                    if bodies
+                        .iter()
+                        .all(|body| taken.get(body) == Some(&Some(holder)))
+                        && draws_nothing(ir, slices.lookup(ir)?, feature)? =>
+                {
+                    found.insert(feature.id.as_str(), holder);
+                    Some(holder)
+                }
+                _ => None,
+            };
+            for body in bodies {
+                taken.insert(body, to);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// The sketch a feature builds, when it builds one.
@@ -8685,6 +8791,136 @@ mod tests {
         let (part, declined) = with_a_visiting_step(vec![(2, fillet)], TOP, &[TURNED], 1, false);
         assert!(declined.is_empty(), "{declined:?}");
         assert!(design_feature_ids(visited(&part)).contains(&design::feature_id(2)));
+    }
+
+    #[test]
+    fn steps_on_the_body_of_a_base_feature_follow_it_into_its_part() {
+        use crate::design_history::tests as design;
+        const OTHER: &str = "f3d:model:component#other";
+        let fillet = || {
+            json!({"kind":"fillet","value":{
+                "sets": [{
+                    "kind": "edges",
+                    "edges": {"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                        {"target":{"kind":"native","value":{}},
+                         "native":{"codec":"f3d","value":{"kind":"integers","value":[7]}}}
+                    ]}},
+                    "section": {"size":{"kind":"radius","value":{"kind":"literal","value":0.5}}},
+                    "hold": [null, null]
+                }],
+                "controls": {"corners":[],"limits":[],"transitions":[]},
+                "native_options":{}, "source_settings":{}
+            }})
+        };
+        // Other's timeline lists a base feature, whose body Block holds, and then `theirs`, all
+        // of them without a component. The steps `on_block` change Block's body, the others the
+        // body of Other. Returns both parts.
+        let parts = |theirs: Vec<(u32, Value)>, on_block: &[u32]| {
+            let body = "synthetic:cube:body#0";
+            let base = json!({"kind":"stored","value":{
+                "bodies":[body],"tessellations":[],"origin":{"kind":"base"},
+                "native_options":{},"source_settings":{}}});
+            let last = theirs.iter().map(|(n, _)| *n).max().unwrap();
+            let drawn = theirs
+                .iter()
+                .find(|(_, operation)| operation["kind"] == "extrude")
+                .map(|(n, _)| *n)
+                .unwrap();
+            let mut features = vec![design::feature(1, "Carried in", base)];
+            features.extend(
+                theirs
+                    .into_iter()
+                    .map(|(n, operation)| design::feature(n, "Listed", operation)),
+            );
+            let mut model = component_histories(
+                design::scopes(features, vec![design::square_sketch(1, drawn)], &[]),
+                "other",
+                true,
+                0,
+            );
+            let mut typed = crate::ir_wire::to_value(&model.ir).unwrap();
+            typed["design"]["scopes"][0]["definition"] = json!(OTHER);
+            for feature in typed["design"]["features"].as_array_mut().unwrap() {
+                feature.as_object_mut().unwrap().remove("component");
+            }
+            *model.ir = crate::test_products::read(&typed);
+            let mut document = placed_document(&model);
+            for row in document["model"]["features"].as_array_mut().unwrap() {
+                let base = row["id"] == design::feature_id(1);
+                row["product_definition"] = json!(if base { BLOCK } else { OTHER });
+            }
+            let copy = "synthetic:copy:body#copy";
+            let evaluation = |n: u32| format!("test:design:evaluation#after-{n}");
+            let states: Vec<Value> = (1..=last)
+                .map(|n| {
+                    let changed = if n == 1 || on_block.contains(&n) {
+                        body
+                    } else {
+                        copy
+                    };
+                    let mut records = typed["geometry"].clone();
+                    records["bodies"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|row| row["id"] == changed);
+                    if changed == copy {
+                        for (arena, rows) in records.as_object_mut().unwrap() {
+                            if arena != "bodies" && rows.is_array() {
+                                *rows = json!([]);
+                            }
+                        }
+                    }
+                    let base = if n == 1 {
+                        json!({"kind": "empty"})
+                    } else {
+                        json!({"kind": "evaluation", "value": evaluation(n - 1)})
+                    };
+                    json!({"id": evaluation(n), "scope": OTHER, "status": "current",
+                        "of": {"kind": "state", "value": {"kind": "after",
+                            "value": {"kind": "feature", "value": design::feature_id(n)}}},
+                        "content": {"base": base, "delta": {"records": records, "removed": [],
+                            "names": [], "owners": {}, "members": {}, "instance_bodies": [],
+                            "poses": []}}})
+                })
+                .collect();
+            typed["design"]["evaluations"] = json!(states);
+            *model.ir = crate::test_products::read(&typed);
+            let slices = slicing::Index::value(&document).unwrap();
+            [(BLOCK, body), (OTHER, copy)].map(|(definition, body)| {
+                slice(
+                    &model,
+                    &slices,
+                    &[body],
+                    HistoryOwner::Definition(definition),
+                    "Part".to_owned(),
+                    true,
+                )
+                .unwrap()
+            })
+        };
+        let extrude = || design::extrude(1, Some(design::blind(2.0)), design::new_body());
+        let has =
+            |part: &Model, n: u32| design_feature_ids(&part.ir).contains(&design::feature_id(n));
+
+        let [block, other] = parts(vec![(2, fillet()), (3, extrude())], &[2]);
+        assert!(has(&block, 2));
+        assert_eq!(refusal(&block, &design::feature_id(2)), None);
+        assert!(!has(&other, 2), "Other has no such body");
+        assert!(has(&other, 3) && !has(&block, 3));
+        let owner = block
+            .ir
+            .design
+            .features
+            .iter()
+            .find(|feature| feature.id.as_str() == design::feature_id(2))
+            .and_then(|feature| feature.component.as_ref());
+        assert_eq!(owner.map(|id| id.as_str()), Some(BLOCK));
+
+        // A step in between that draws in Other's coordinates isn't Block's to repeat, so the
+        // fillet after it doesn't work on the body Block has.
+        let [block, _] = parts(vec![(2, extrude()), (3, fillet())], &[2, 3]);
+        assert!(refusal(&block, &design::feature_id(2)).is_some());
+        assert!(refusal(&block, &design::feature_id(3)).is_some());
     }
 
     #[test]
