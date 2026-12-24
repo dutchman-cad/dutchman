@@ -161,6 +161,7 @@ fn document(body: Body) -> Document {
             name: "Part".to_owned(),
             guid: None,
             bodies: vec![body],
+            wires: Vec::new(),
         }],
         root: Some(0),
         ..Default::default()

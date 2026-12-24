@@ -1,0 +1,372 @@
+use std::f64::consts::{FRAC_PI_2, PI};
+
+use dutchman_skp::{Body, Document, Face, Instance, Limits, Part};
+
+use super::super::{build, with_rigid_placements};
+use super::*;
+
+fn line(points: &[Point]) -> Wire {
+    Wire {
+        points: points.to_vec(),
+        ..Default::default()
+    }
+}
+
+fn outline(points: &[Point]) -> Wire {
+    Wire {
+        closed: true,
+        ..line(points)
+    }
+}
+
+/// A square of 10 mm at this height.
+fn square(z: f64) -> Wire {
+    outline(&[[0.0, 0.0, z], [10.0, 0.0, z], [10.0, 10.0, z], [0.0, 10.0, z]])
+}
+
+/// Corners on a level circle of 5 mm, and the arc they stand for. It turns clockwise as seen from
+/// above when `sweep` is negative.
+fn round(center: Point, sweep: f64, count: usize) -> Wire {
+    let [x, y, z] = center;
+    let full = sweep.abs() == TAU;
+    let corners = if full { count } else { count + 1 };
+    let points: Vec<Point> = (0..corners)
+        .map(|i| {
+            let (sin, cos) = (sweep * i as f64 / count as f64).sin_cos();
+            [x + 5.0 * cos, y + 5.0 * sin, z]
+        })
+        .collect();
+    Wire {
+        points,
+        closed: full,
+        arcs: vec![WireArc {
+            center,
+            radius: 5.0,
+            axis: [0.0, 0.0, sweep.signum()],
+            start: [1.0, 0.0, 0.0],
+            sweep: sweep.abs(),
+            segments: 0..count,
+        }],
+        ..Default::default()
+    }
+}
+
+fn drawing(wires: Vec<Wire>) -> Document {
+    Document {
+        parts: vec![Part {
+            name: "Plan".to_owned(),
+            guid: None,
+            bodies: Vec::new(),
+            wires,
+        }],
+        root: Some(0),
+        ..Default::default()
+    }
+}
+
+fn cube() -> Body {
+    let corner = |bits: usize| [1, 2, 4].map(|bit| if bits & bit == 0 { 0.0 } else { 10.0 });
+    let sides = [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ];
+    let faces = sides.map(|side| Face {
+        outer: side.map(corner).to_vec(),
+        holes: Vec::new(),
+        color: None,
+    });
+    Body {
+        faces: faces.to_vec(),
+        closed: true,
+        ..Default::default()
+    }
+}
+
+/// The model, after the checks every decoded design goes through, which leave out nothing.
+fn written(document: &Document) -> (CadIr, Report) {
+    let mut report = Report::default();
+    let mut ir = build(document, &mut report).unwrap();
+    let count = |ir: &CadIr| {
+        [
+            ir.geometry.bodies.len(),
+            ir.design.scopes.len(),
+            ir.design.features.len(),
+            ir.design.sketches.len(),
+            ir.design.sketch_entities.len(),
+        ]
+    };
+    let (before, notes) = (count(&ir), report.losses().len());
+    crate::decode::check_design(&mut ir, &mut report).unwrap();
+    assert_eq!(count(&ir), before);
+    assert_eq!(report.losses().len(), notes, "{:?}", report.losses());
+    (ir, report)
+}
+
+fn note(report: &Report, code: &str) -> Option<String> {
+    let mut losses = report.losses().iter();
+    let found = losses.find(|loss| loss.code.as_deref() == Some(code))?;
+    Some(found.detail.clone())
+}
+
+fn curves(ir: &CadIr) -> Vec<PlanarCurve> {
+    let entities = ir.design.sketch_entities.iter();
+    entities
+        .map(|entity| match &entity.definition {
+            EntityDefinition::Free(curve) => curve.clone(),
+            other => unreachable!("{other:?}"),
+        })
+        .collect()
+}
+
+fn frame(ir: &CadIr, sketch: usize) -> FrameValue {
+    let SketchPlane::Placed(plane) = &ir.design.sketches[sketch].plane else {
+        unreachable!("a sketch without a plane");
+    };
+    plane.resolved.clone().unwrap()
+}
+
+/// Where each line starts and ends in the component.
+fn lines(ir: &CadIr) -> Vec<[Point; 2]> {
+    let frame = frame(ir, 0);
+    let origin = frame.origin.get();
+    let origin = Vector3::new(origin.x, origin.y, origin.z);
+    let at = |p: FinitePoint2| {
+        let p = p.get();
+        let at = origin + frame.x_axis.as_raw().scale(p.u) + frame.y_axis.as_raw().scale(p.v);
+        [at.x, at.y, at.z]
+    };
+    let curves = curves(ir).into_iter();
+    curves
+        .filter_map(|curve| match curve {
+            PlanarCurve::Line { start, end } => Some([at(start), at(end)]),
+            _ => None,
+        })
+        .collect()
+}
+
+fn assert_near(a: Point, b: Point) {
+    assert!(minus(a, b).norm() < 1e-9, "{a:?} is not {b:?}");
+}
+
+#[test]
+fn a_drawing_without_faces_is_one_sketch() {
+    let circle = round([20.0, 5.0, 3.0], TAU, 24);
+    let (ir, report) = written(&drawing(vec![square(3.0), circle]));
+    assert!(ir.geometry.bodies.is_empty());
+    assert_eq!(ir.design.sketches.len(), 1);
+    assert_eq!(ir.design.scopes.len(), 1);
+    let curves = curves(&ir);
+    assert_eq!(curves.len(), 5);
+    let circles = curves.iter().filter_map(|curve| match curve {
+        PlanarCurve::Circle { center, radius } => Some((center.get(), radius.get())),
+        _ => None,
+    });
+    let [(center, radius)] = circles.collect::<Vec<_>>().try_into().unwrap();
+    assert_eq!((center.u, center.v, radius), (20.0, 5.0, 5.0));
+    let square = square(3.0);
+    for (i, [start, end]) in lines(&ir).into_iter().enumerate() {
+        assert_near(start, square.points[i]);
+        assert_near(end, square.points[(i + 1) % 4]);
+    }
+    let said = note(&report, LINES_IN_SKETCHES).unwrap();
+    assert!(said.starts_with("2 drawn lines are in 1 sketch,"), "{said}");
+    assert_eq!(report.losses().len(), 1);
+}
+
+#[test]
+fn an_arc_runs_counterclockwise_whichever_way_it_is_drawn() {
+    for (sweep, wanted) in [(FRAC_PI_2, [0.0, FRAC_PI_2]), (-FRAC_PI_2, [-FRAC_PI_2, 0.0])] {
+        let (ir, _) = written(&drawing(vec![round([0.0; 3], sweep, 6)]));
+        let [curve] = curves(&ir).try_into().unwrap();
+        let PlanarCurve::Arc { start, end, .. } = curve else {
+            unreachable!("{curve:?}");
+        };
+        for (angle, wanted) in [start.get(), end.get()].into_iter().zip(wanted) {
+            assert!((angle - wanted).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn an_arc_between_two_lines_takes_the_place_of_its_corners() {
+    let mut wire = round([0.0; 3], FRAC_PI_2, 6);
+    wire.points.insert(0, [5.0, -10.0, 0.0]);
+    wire.points.push([-10.0, 5.0, 0.0]);
+    wire.arcs[0].segments = 1..7;
+    let (ir, _) = written(&drawing(vec![wire.clone()]));
+    let kinds: Vec<_> = curves(&ir)
+        .iter()
+        .map(|curve| matches!(curve, PlanarCurve::Arc { .. }))
+        .collect();
+    assert_eq!(kinds, [false, true, false]);
+
+    // One that is not where the corners are stays straight.
+    wire.arcs[0].radius = 5.1;
+    let (ir, _) = written(&drawing(vec![wire]));
+    assert_eq!(lines(&ir).len(), 8);
+}
+
+#[test]
+fn an_arc_may_end_at_the_first_corner_of_a_closed_line() {
+    let mut wire = round([0.0; 3], PI, 12);
+    wire.closed = true;
+    // The straight side comes first, from the end of the arc to its start.
+    wire.points.rotate_right(1);
+    wire.arcs[0].segments = 1..13;
+    let (ir, _) = written(&drawing(vec![wire]));
+    let curves = curves(&ir);
+    assert_eq!(curves.len(), 2);
+    assert!(matches!(curves[0], PlanarCurve::Line { .. }));
+    assert!(matches!(curves[1], PlanarCurve::Arc { .. }));
+}
+
+#[test]
+fn straight_lines_find_a_plane() {
+    let wires = vec![
+        line(&[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]]),
+        line(&[[0.0, 5.0, 0.0], [10.0, 7.0, 0.0]]),
+        line(&[[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]]),
+        line(&[[1.0, 2.0, 3.0], [4.0, 6.0, 9.0]]),
+    ];
+    let (ir, report) = written(&drawing(wires));
+    // Two are level, one is upright, and one leans.
+    assert_eq!(ir.design.sketches.len(), 3);
+    assert_eq!(curves(&ir).len(), 4);
+    assert_eq!(note(&report, LINES_NOT_WRITTEN), None);
+}
+
+#[test]
+fn a_line_that_leaves_its_plane_is_counted_and_not_written() {
+    let bent = line(&[
+        [0.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        [10.0, 10.0, 0.0],
+        [10.0, 10.0, 10.0],
+    ]);
+    let point = line(&[[1.0, 1.0, 1.0], [1.0, 1.0, 1.0]]);
+    let (ir, report) = written(&drawing(vec![square(0.0), bent, point]));
+    assert_eq!(curves(&ir).len(), 4);
+    let said = note(&report, LINES_NOT_WRITTEN).unwrap();
+    assert!(said.starts_with("2 drawn lines are left out"), "{said}");
+    assert!(said.contains("1 not in one plane; 1 too short"), "{said}");
+}
+
+#[test]
+fn short_pieces_add_up() {
+    let step = 4e-4;
+    let points: Vec<Point> = (0..=10).map(|i| [f64::from(i) * step, 0.0, 0.0]).collect();
+    let (ir, _) = written(&drawing(vec![line(&points)]));
+    let lines = lines(&ir);
+    assert_eq!(lines.len(), 3);
+    assert_near(lines[0][0], points[0]);
+    for (one, next) in lines.iter().zip(&lines[1..]) {
+        assert_near(one[1], next[0]);
+    }
+    let left = minus(points[10], lines[2][1]).norm();
+    assert!(left <= SHORT, "{left}");
+}
+
+#[test]
+fn bodies_beside_a_sketch_are_stored_in_their_own_scope() {
+    let mut document = drawing(vec![square(20.0)]);
+    document.parts[0].bodies.push(cube());
+    document.parts.push(Part {
+        name: "Block".to_owned(),
+        guid: None,
+        bodies: vec![cube()],
+        wires: Vec::new(),
+    });
+    document.instances = vec![placement(1, [[1.0, 0.0], [0.0, 1.0]])];
+    let (ir, _) = written(&document);
+    assert_eq!(ir.geometry.bodies.len(), 2);
+    assert_eq!(ir.design.scopes.len(), 2);
+    let mut bodies: Vec<_> = ir
+        .design
+        .scopes
+        .iter()
+        .flat_map(|scope| scope.current.iter().flat_map(|state| &state.bodies))
+        .collect();
+    bodies.sort();
+    bodies.dedup();
+    assert_eq!(bodies.len(), 2);
+
+    // Without lines there is no scope at all.
+    document.parts[0].wires.clear();
+    let (ir, _) = written(&document);
+    assert!(ir.design.scopes.is_empty() && ir.design.features.is_empty());
+}
+
+/// A placement with these two level axes.
+fn placement(part: usize, [[a, b], [c, d]]: [[f64; 2]; 2]) -> Instance {
+    Instance {
+        part,
+        parent: None,
+        name: None,
+        transform: [
+            a, b, 0.0, 0.0, c, d, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+        ],
+        layer: None,
+        hidden: false,
+        color: None,
+    }
+}
+
+#[test]
+fn a_mirrored_arc_stays_one_and_a_stretched_one_has_straight_pieces() {
+    for (axes, arcs) in [
+        ([[-1.0, 0.0], [0.0, 1.0]], 1),
+        ([[2.0, 0.0], [0.0, 1.0]], 0),
+    ] {
+        let mut document = drawing(vec![round([0.0; 3], FRAC_PI_2, 6)]);
+        document.root = None;
+        document.instances = vec![placement(0, axes)];
+        let document = with_rigid_placements(&document, &Limits::default()).unwrap();
+        let (ir, _) = written(&document);
+        let curves = curves(&ir);
+        let round = |curve: &&PlanarCurve| matches!(curve, PlanarCurve::Arc { .. });
+        assert_eq!(curves.iter().filter(round).count(), arcs);
+        assert_eq!(curves.len(), if arcs == 1 { 1 } else { 6 });
+    }
+}
+
+#[test]
+fn tags_and_hidden_lines_have_sketches_of_their_own() {
+    let tagged = Wire {
+        layer: Some("Walls".to_owned()),
+        ..square(0.0)
+    };
+    let hidden = Wire {
+        hidden: true,
+        ..tagged.clone()
+    };
+    let (ir, report) = written(&drawing(vec![square(0.0), tagged, hidden]));
+    let mut names: Vec<_> = ir
+        .design
+        .sketches
+        .iter()
+        .map(|sketch| sketch.name.clone().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Lines 1", "Lines 2 (Walls)", "Lines 3 (Walls, hidden)"]);
+    let said = note(&report, HIDDEN_LINES).unwrap();
+    assert!(said.starts_with("1 line hidden in SketchUp is in"), "{said}");
+}
+
+#[test]
+fn too_many_lines_are_counted_and_a_large_sketch_is_split() {
+    let row = |i: usize| {
+        let y = i as f64;
+        line(&[[0.0, y, 0.0], [10.0, y, 0.0]])
+    };
+    let mut ir = CadIr::empty();
+    let mut drawings = Drawings::default();
+    let wires: Vec<Wire> = (0..MOST_CURVES + 5).map(row).collect();
+    drawings.add(&mut ir, 0, &wires).unwrap();
+    assert_eq!(drawings.many, 5);
+    assert_eq!(ir.design.sketches.len(), MOST_CURVES / MOST_IN_SKETCH);
+    assert_eq!(ir.design.sketch_entities.len(), MOST_CURVES);
+}

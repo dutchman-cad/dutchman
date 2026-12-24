@@ -5,8 +5,8 @@
 //! shells) and a sheet when they don't. Its faces are flat, except where the file's own arcs say
 //! that a row of flat strips is a cylinder, which then takes their place. Colors are appearance
 //! bindings on faces, tags are presentation layers, and hidden bodies and placements are marked not
-//! visible. The unit the file shows lengths in is stated on each component definition; every length
-//! stays in millimeters.
+//! visible. Lines that no face uses are sketches of their component. The unit the file shows lengths
+//! in is stated on each component definition; every length stays in millimeters.
 //!
 //! A component is one definition however often it is placed, except where placements give its
 //! unpainted faces different colors: the model has no color for one placement that a writer
@@ -47,12 +47,13 @@ use cadmpeg_ir::{identity_key, identity_namespace, CadIr};
 use crate::{Error, Report, Severity, MAX_INPUT_BYTES};
 
 use round::{corner, RoundFace, Rounds};
+use wires::Drawings;
 
 /// Code for a face too thin to have a plane.
 pub const FACE_DEGENERATE: &str = "sketchup/face-degenerate";
 /// Code for tags, which a SolidCraft design has no place for.
 pub const TAGS_NOT_WRITTEN: &str = "sketchup/tags-not-written";
-/// Code for faces whose tag the file does not name.
+/// Code for faces or drawn lines whose tag the file does not name.
 pub const TAG_UNNAMED: &str = "sketchup/tag-unnamed";
 /// Code for hidden faces that show, as others of their body are not hidden.
 pub const HIDDEN_FACES_SHOWN: &str = "sketchup/hidden-faces-shown";
@@ -89,6 +90,11 @@ macro_rules! id {
     };
 }
 
+// After the macro, which it uses.
+mod wires;
+
+pub use wires::{HIDDEN_LINES, LINES_IN_SKETCHES, LINES_NOT_WRITTEN};
+
 /// Reads the file into the neutral model, before Dutchman's own checks. `name` is what the design
 /// is called.
 pub(crate) fn read(bytes: &[u8], name: &str, report: &mut Report) -> Result<CadIr, Error> {
@@ -96,15 +102,25 @@ pub(crate) fn read(bytes: &[u8], name: &str, report: &mut Report) -> Result<CadI
         max_bytes: MAX_INPUT_BYTES,
         ..Default::default()
     };
-    let options = dutchman_skp::Options { cylinders: true };
+    let options = dutchman_skp::Options {
+        cylinders: true,
+        wires: true,
+    };
     let document = dutchman_skp::read_with(bytes, &limits, &options)
         .and_then(|document| with_rigid_placements(&document, &limits))
         .map_err(refusal)?;
     if let Some(faces) = document.older_faces {
         report_older(faces, bytes.len(), name, report);
     }
-    build(&document, report)
+    let ir = build(&document, report)?;
+    if ir.geometry.bodies.is_empty() && ir.design.sketches.is_empty() {
+        return Err(Error::SketchUp(NO_SKETCH.to_owned()));
+    }
+    Ok(ir)
 }
+
+/// The refusal for a drawing without faces when no sketch can hold any of its lines.
+const NO_SKETCH: &str = "This SketchUp file has no faces to convert, and none of its lines can be drawn in a sketch, as a sketch needs lines that join in one plane. In SketchUp, make faces from the lines, save the file, and convert it again.";
 
 /// What to know about a file from before SketchUp 2021: whether the reader reached all its faces,
 /// and that reading a large one takes long.
@@ -268,8 +284,10 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
             native_ref: None,
         });
     }
+    written.drawings.file(&mut ir, &written.list);
     ir.model.product_definitions = std::mem::take(&mut written.list);
-    written.report(&ir, document.unnamed_tags, report);
+    written.report(&ir, document, report);
+    written.drawings.report(report);
     report_shown(document, report);
     report_open(document, report);
     report_faults(document, report);
@@ -428,7 +446,7 @@ fn report_left_out(left_out: &dutchman_skp::LeftOut, report: &mut Report) {
     }
     let mut text = format!("not read from the file: {left_out}");
     if left_out.edges > 0 {
-        text.push_str("; the edges counted are those that no face uses");
+        text.push_str("; the edges counted are those that no face uses, and that have no length or no usable end");
     }
     if left_out.textures > 0 {
         text.push_str("; a textured material keeps only its color");
@@ -476,6 +494,7 @@ struct Definitions {
     copies: usize,
     repainted_faces: usize,
     unpainted_copies: usize,
+    drawings: Drawings,
     /// The unit the file shows lengths in, for each component definition. The root definition
     /// does not state it, as writers would then take it for a component of its own.
     unit: Option<UnitSymbol>,
@@ -542,11 +561,12 @@ impl Definitions {
             }
             definition.bodies.push(body_id);
         }
+        self.drawings.add(ir, number, &source.wires)?;
         self.list.push(definition);
         Ok(number)
     }
 
-    fn report(&self, ir: &CadIr, unnamed_tags: usize, report: &mut Report) {
+    fn report(&self, ir: &CadIr, document: &dutchman_skp::Document, report: &mut Report) {
         let mut say =
             |count: usize, severity: Severity, subject: &str, code: &str, one: &str, many: &str| {
                 if count > 0 {
@@ -579,7 +599,15 @@ impl Definitions {
             "SketchUp tags are not in a SolidCraft design, which has no tags; a body they hide stays hidden when all its faces are",
         );
         say(
-            unnamed_tags,
+            document.unnamed_wires,
+            Severity::Degraded,
+            "tags",
+            TAG_UNNAMED,
+            "drawn line has a tag the file does not name: its sketch is not named after it, and shows even if SketchUp hides the tag",
+            "drawn lines have a tag the file does not name: their sketches are not named after it, and show even if SketchUp hides the tag",
+        );
+        say(
+            document.unnamed_tags,
             Severity::Degraded,
             "tags",
             TAG_UNNAMED,
@@ -1309,6 +1337,7 @@ mod tests {
                 layer: None,
                 hidden: false,
             }],
+            wires: Vec::new(),
         }
     }
 
@@ -1344,6 +1373,7 @@ mod tests {
                     name: "Group".to_owned(),
                     guid: None,
                     bodies: Vec::new(),
+                    wires: Vec::new(),
                 },
                 part(faces),
             ],
@@ -1780,7 +1810,7 @@ mod tests {
             details(&report, LEFT_OUT),
             [
                 "not read from the file: 42 edges, 2 textures, and 1 scene; \
-              the edges counted are those that no face uses; \
+              the edges counted are those that no face uses, and that have no length or no usable end; \
               a textured material keeps only its color"
             ]
         );

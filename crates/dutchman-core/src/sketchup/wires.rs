@@ -1,0 +1,563 @@
+//! Lines that no face uses, as sketches of the component they are drawn in.
+//!
+//! The reader joins such edges into wires. A wire that lies in one plane becomes lines, arcs, and
+//! circles of a sketch there, together with the others of its component, tag, and plane. One that
+//! leaves its plane, or is one too many, is counted and said.
+//!
+//! The neutral model holds sketches in a design scope, and such a scope answers for the bodies of
+//! what it places. So as soon as one component has a sketch, each one with bodies has a scope too,
+//! which says that its bodies are stored as they are.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
+
+use cadmpeg_ir::design::construction::{Construction, FrameValue};
+use cadmpeg_ir::design::container::{Container, UnorderedKind};
+use cadmpeg_ir::design::evaluation::{CurrentState, EvaluationStatus};
+use cadmpeg_ir::design::feature::{Feature, FeatureDefinition, FeatureOperation, StoredOrigin};
+use cadmpeg_ir::design::ids::{ContainerId, FeatureId, SketchEntityId, SketchId};
+use cadmpeg_ir::design::ops::sketch::{
+    EntityDefinition, PlanarCurve, Sketch, SketchEntity, SketchPlane, SketchSolve,
+};
+use cadmpeg_ir::design::options::NativeOptions;
+use cadmpeg_ir::design::refs::{Member, Position};
+use cadmpeg_ir::design::scope::DesignScope;
+use cadmpeg_ir::ids::{Identity, IdentityKey};
+use cadmpeg_ir::math::{Point2, Vector3};
+use cadmpeg_ir::products::ProductDefinition;
+use cadmpeg_ir::scalar::{Angle, PositiveLength};
+use cadmpeg_ir::units::{FinitePoint2, FinitePoint3, UnitVector3};
+use cadmpeg_ir::{identity_namespace, CadIr};
+use dutchman_skp::{Point, Wire, WireArc};
+
+use super::{minus, point};
+use crate::{Error, Report, Severity};
+
+/// Code for drawn lines that are in sketches.
+pub const LINES_IN_SKETCHES: &str = "sketchup/lines-in-sketches";
+/// Code for drawn lines that are in no sketch.
+pub const LINES_NOT_WRITTEN: &str = "sketchup/lines-not-written";
+/// Code for hidden lines, as a sketch cannot be marked hidden.
+pub const HIDDEN_LINES: &str = "sketchup/hidden-lines";
+
+/// How far a point may be from the plane of its sketch, or from its arc, in millimeters.
+const OFF: f64 = 1e-3;
+/// Pieces up to this long, in millimeters, are joined to the next one. SolidCraft takes points that
+/// are closer still for one, and refuses a sketch with a line that has no length.
+const SHORT: f64 = 1e-3;
+/// Lines, arcs, and circles in one sketch. More go into another one in the same plane, as the time
+/// a sketch takes grows with the square of these.
+const MOST_IN_SKETCH: usize = 2_000;
+/// Lines, arcs, and circles in the whole design.
+const MOST_CURVES: usize = 20_000;
+/// Points of all lines looked at. Each is held against the planes found so far, so this bounds the work.
+const MOST_POINTS: usize = 200_000;
+/// Planes with sketches in the whole design.
+const MOST_PLANES: usize = 1_000;
+/// Characters of a tag that a sketch is named after.
+const MOST_NAME: usize = 60;
+
+/// The sketches written so far, and what to say about them.
+#[derive(Default)]
+pub(super) struct Drawings {
+    /// The sketches of each definition, by its number.
+    features: BTreeMap<usize, Vec<FeatureId>>,
+    planes: usize,
+    curves: usize,
+    points: usize,
+    written: usize,
+    hidden: usize,
+    /// Wires that are not in one plane.
+    bent: usize,
+    /// Wires past what a design can take.
+    many: usize,
+    /// Wires with no piece long enough to draw.
+    short: usize,
+}
+
+/// The wires of one component that share a plane and a tag.
+struct Group<'a> {
+    plane: Plane,
+    layer: Option<&'a str>,
+    hidden: bool,
+    curves: Vec<PlanarCurve>,
+}
+
+/// Where a wire runs.
+enum Way {
+    /// Not along a line. If it lies in a plane, this is its normal.
+    Flat(Vector3),
+    /// Along a line in this direction.
+    Straight(Vector3),
+}
+
+impl Drawings {
+    /// Adds sketches for the wires of definition `number`.
+    pub(super) fn add(
+        &mut self,
+        ir: &mut CadIr,
+        number: usize,
+        wires: &[Wire],
+    ) -> Result<(), Error> {
+        let mut groups = Vec::new();
+        let mut straight = Vec::new();
+        for wire in wires {
+            match way(wire) {
+                Some(Way::Flat(normal)) => {
+                    let first = wire.points.first();
+                    let plane = first.and_then(|&at| Plane::through(at, normal));
+                    self.place(&mut groups, wire, plane);
+                }
+                Some(Way::Straight(along)) => straight.push((wire, along)),
+                None => self.short += 1,
+            }
+        }
+        // A straight line lies in many planes, so it joins one that has a sketch if it can.
+        for (wire, along) in straight {
+            self.place(&mut groups, wire, plane_along(wire, along));
+        }
+        self.planes += groups.len();
+        let mut sketch = 0_u64;
+        for group in &groups {
+            for curves in group.curves.chunks(MOST_IN_SKETCH) {
+                let key = IdentityKey::from(number as u64).colon(sketch);
+                sketch += 1;
+                let feature = write(ir, &key, group, name(sketch, group), curves)?;
+                self.features.entry(number).or_default().push(feature);
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a wire to a group whose plane it lies in, or to a new one in `plane`.
+    fn place<'a>(&mut self, groups: &mut Vec<Group<'a>>, wire: &'a Wire, plane: Option<Plane>) {
+        self.points = self.points.saturating_add(wire.points.len());
+        if self.curves >= MOST_CURVES || self.points > MOST_POINTS {
+            self.many += 1;
+            return;
+        }
+        let layer = wire.layer.as_deref();
+        let found = groups.iter().position(|group| {
+            group.layer == layer && group.hidden == wire.hidden && group.plane.holds(&wire.points)
+        });
+        let plane = match found.and_then(|at| groups.get(at)) {
+            Some(group) => Some(group.plane),
+            None => plane.filter(|plane| plane.holds(&wire.points)),
+        };
+        let Some(plane) = plane else {
+            self.bent += 1;
+            return;
+        };
+        let curves = plane.curves(wire).unwrap_or_default();
+        if curves.is_empty() {
+            self.short += 1;
+            return;
+        }
+        let full = found.is_none() && self.planes + groups.len() >= MOST_PLANES;
+        if full || self.curves + curves.len() > MOST_CURVES {
+            self.many += 1;
+            return;
+        }
+        self.curves += curves.len();
+        self.written += 1;
+        self.hidden += usize::from(wire.hidden);
+        match found.and_then(|at| groups.get_mut(at)) {
+            Some(group) => group.curves.extend(curves),
+            None => groups.push(Group {
+                plane,
+                layer,
+                hidden: wire.hidden,
+                curves,
+            }),
+        }
+    }
+
+    /// States the scopes that hold the sketches. A design without sketches needs none.
+    pub(super) fn file(&self, ir: &mut CadIr, definitions: &[ProductDefinition]) {
+        if self.features.is_empty() {
+            return;
+        }
+        for (number, definition) in definitions.iter().enumerate() {
+            let sketches = self.features.get(&number).into_iter().flatten().cloned();
+            let mut members: BTreeSet<Member> = sketches.map(Member::Feature).collect();
+            let mut current = Vec::new();
+            let key = IdentityKey::from(number as u64);
+            if !definition.bodies.is_empty() {
+                let stored = id!(FeatureId, "feature", key.clone());
+                let operation = FeatureOperation::Stored {
+                    bodies: Some(definition.bodies.clone()),
+                    tessellations: Vec::new(),
+                    origin: StoredOrigin::Base {},
+                    native_options: NativeOptions::new(),
+                    source_settings: NativeOptions::new(),
+                };
+                ir.design
+                    .features
+                    .push(feature(stored.clone(), None, operation));
+                members.insert(Member::Feature(stored.clone()));
+                current.push(CurrentState {
+                    at: Position::After(Member::Feature(stored)),
+                    bodies: definition.bodies.clone(),
+                    poses: BTreeMap::new(),
+                    status: EvaluationStatus::Current,
+                    native_ref: None,
+                });
+            }
+            if members.is_empty() {
+                continue;
+            }
+            let container = ContainerId::from(Identity::compose(
+                &identity_namespace!("skp", "model", "container"),
+                key,
+            ));
+            ir.design.containers.push(Container::Unordered {
+                id: container.clone(),
+                name: None,
+                kind: UnorderedKind::Group,
+                members,
+            });
+            ir.design.scopes.push(DesignScope {
+                definition: definition.id.clone(),
+                roots: vec![container],
+                active_configuration: None,
+                active_arrangements: BTreeSet::new(),
+                occurrences: BTreeMap::new(),
+                current,
+                unproduced: BTreeSet::new(),
+                unstated: None,
+            });
+        }
+    }
+
+    pub(super) fn report(&self, report: &mut Report) {
+        if self.written > 0 {
+            let lines = plural(self.written, "drawn line is", "drawn lines are");
+            let sketches: usize = self.features.values().map(Vec::len).sum();
+            let sketches = plural(sketches, "sketch", "sketches");
+            report.push_coded(
+                Severity::Info,
+                "lines",
+                LINES_IN_SKETCHES,
+                format!(
+                    "{lines} in {sketches}, counting each copy written, and edges that join end to end as one line. Next to bodies a sketch starts hidden: turn it on in SolidCraft's browser to see it"
+                ),
+            );
+        }
+        let reasons = [
+            (self.bent, "not in one plane"),
+            (self.many, "past the number of lines a design can take"),
+            (self.short, "too short to draw"),
+        ];
+        let found: Vec<String> = reasons
+            .iter()
+            .filter(|(count, _)| *count > 0)
+            .map(|(count, what)| format!("{count} {what}"))
+            .collect();
+        if !found.is_empty() {
+            let count = self.bent + self.many + self.short;
+            let lines = plural(count, "drawn line is", "drawn lines are");
+            report.push_coded(
+                Severity::Dropped,
+                "lines",
+                LINES_NOT_WRITTEN,
+                format!(
+                    "{lines} left out, counting each copy written: {}. To keep one that is not in one plane, draw it again in SolidCraft, or split it in SketchUp into parts that are each flat",
+                    found.join("; ")
+                ),
+            );
+        }
+        if self.hidden > 0 {
+            let lines = plural(
+                self.hidden,
+                "line hidden in SketchUp is",
+                "lines hidden in SketchUp are",
+            );
+            report.push_coded(
+                Severity::Degraded,
+                "lines",
+                HIDDEN_LINES,
+                format!(
+                    "{lines} in sketches of their own, with \"hidden\" in the name, which may show. Hide or delete those sketches in SolidCraft if you don't need them"
+                ),
+            );
+        }
+    }
+}
+
+fn plural(count: usize, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// The name of sketch `number` of a component, with the tag of its lines.
+fn name(number: u64, group: &Group<'_>) -> String {
+    let tag: String = group
+        .layer
+        .unwrap_or_default()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(MOST_NAME)
+        .collect();
+    match (tag.is_empty(), group.hidden) {
+        (true, false) => format!("Lines {number}"),
+        (true, true) => format!("Lines {number} (hidden)"),
+        (false, false) => format!("Lines {number} ({tag})"),
+        (false, true) => format!("Lines {number} ({tag}, hidden)"),
+    }
+}
+
+fn feature(id: FeatureId, name: Option<String>, operation: FeatureOperation) -> Feature {
+    Feature {
+        id,
+        name,
+        suppressed: None,
+        definition: FeatureDefinition {
+            operation,
+            assembly: None,
+            refine: None,
+            fuzzy_tolerance: None,
+        },
+        placement: None,
+        component: None,
+        driven_by: None,
+        unstated: None,
+        native_ref: None,
+    }
+}
+
+/// Adds a sketch with the feature that holds it.
+fn write(
+    ir: &mut CadIr,
+    key: &IdentityKey,
+    group: &Group<'_>,
+    name: String,
+    curves: &[PlanarCurve],
+) -> Result<FeatureId, Error> {
+    let sketch = id!(SketchId, "sketch", key.clone());
+    let owner = id!(FeatureId, "feature", key.clone());
+    let frame = group.plane.frame();
+    let frame = frame.ok_or_else(|| {
+        Error::SketchUp("a sketch of this SketchUp file could not be stated".to_owned())
+    })?;
+    ir.design.sketches.push(Sketch {
+        id: sketch.clone(),
+        owner: owner.clone(),
+        name: Some(name.clone()),
+        plane: SketchPlane::Placed(Box::new(Construction {
+            inputs: Vec::new(),
+            after: Vec::new(),
+            solution: None,
+            mode: None,
+            resolved: Some(frame),
+            resolved_in: BTreeMap::new(),
+        })),
+        origin: None,
+        solve: SketchSolve {
+            state: None,
+            status: EvaluationStatus::Current,
+        },
+        loops: Vec::new(),
+        native_options: NativeOptions::new(),
+        source_settings: NativeOptions::new(),
+        native_ref: None,
+    });
+    for (index, curve) in curves.iter().enumerate() {
+        ir.design.sketch_entities.push(SketchEntity {
+            id: id!(
+                SketchEntityId,
+                "sketch-entity",
+                key.clone().colon(index as u64)
+            ),
+            sketch: sketch.clone(),
+            definition: EntityDefinition::Free(curve.clone()),
+            roles: Vec::new(),
+            construction: Some(false),
+            centerline: None,
+            native: None,
+            native_options: NativeOptions::new(),
+            source_settings: NativeOptions::new(),
+            native_ref: None,
+        });
+    }
+    let operation = FeatureOperation::Sketch(sketch);
+    ir.design
+        .features
+        .push(feature(owner.clone(), Some(name), operation));
+    Ok(owner)
+}
+
+/// Where a wire runs, or nothing when all its points are in one place.
+fn way(wire: &Wire) -> Option<Way> {
+    let base = *wire.points.first()?;
+    let longest = |a: &Vector3, b: &Vector3| a.norm().total_cmp(&b.norm());
+    let from_base = || wire.points.iter().map(|&at| minus(at, base));
+    let along = from_base().max_by(longest)?.unit()?;
+    let aside = from_base()
+        .map(|from| from - along.scale(from.dot(along)))
+        .max_by(longest)?;
+    if aside.norm() > OFF {
+        return Some(Way::Flat(along.cross(aside)));
+    }
+    Some(match wire.arcs.first() {
+        Some(arc) => Way::Flat(vector(arc.axis)),
+        None => Way::Straight(along),
+    })
+}
+
+/// A plane for a straight wire: level if it can be, else along one of the other axes, else upright.
+fn plane_along(wire: &Wire, along: Vector3) -> Option<Plane> {
+    let at = *wire.points.first()?;
+    let up = Vector3::new(0.0, 0.0, 1.0);
+    let normals = [
+        up,
+        Vector3::new(0.0, 1.0, 0.0),
+        Vector3::new(1.0, 0.0, 0.0),
+        along.cross(up),
+    ];
+    normals
+        .into_iter()
+        .filter_map(|normal| Plane::through(at, normal))
+        .find(|plane| plane.holds(&wire.points))
+}
+
+/// The plane of a sketch, with its axes.
+#[derive(Clone, Copy)]
+struct Plane {
+    origin: Point,
+    x: Vector3,
+    y: Vector3,
+    normal: Vector3,
+}
+
+impl Plane {
+    /// The plane through a point. Which side `normal` looks to makes no difference: lines have no
+    /// sides, and those in one plane should agree.
+    fn through(at: Point, normal: Vector3) -> Option<Plane> {
+        let normal = normal.unit()?;
+        let first = [normal.z, normal.y, normal.x]
+            .into_iter()
+            .find(|value| value.abs() > 1e-9)?;
+        let normal = normal.scale(first.signum());
+        // The x axis is level.
+        let level = Vector3::new(0.0, 0.0, 1.0).cross(normal);
+        let x = if level.norm() > 1e-6 {
+            level.unit()?
+        } else {
+            (Vector3::new(1.0, 0.0, 0.0) - normal.scale(normal.x)).unit()?
+        };
+        let away = normal.scale(vector(at).dot(normal));
+        Some(Plane {
+            origin: [away.x, away.y, away.z],
+            x,
+            y: normal.cross(x).unit()?,
+            normal,
+        })
+    }
+
+    fn frame(&self) -> Option<FrameValue> {
+        Some(FrameValue {
+            origin: FinitePoint3::new(point(self.origin))?,
+            x_axis: UnitVector3::normalized(self.x)?,
+            y_axis: UnitVector3::normalized(self.y)?,
+            z_axis: UnitVector3::normalized(self.normal)?,
+        })
+    }
+
+    fn holds(&self, points: &[Point]) -> bool {
+        let away = |&at: &Point| minus(at, self.origin).dot(self.normal).abs();
+        points.iter().all(|at| away(at) <= OFF)
+    }
+
+    /// The coordinates of a point in the plane.
+    fn flat(&self, at: Point) -> [f64; 2] {
+        let from = minus(at, self.origin);
+        [from.dot(self.x), from.dot(self.y)]
+    }
+
+    /// The pieces of a wire in this plane. Nothing when the wire has no points.
+    fn curves(&self, wire: &Wire) -> Option<Vec<PlanarCurve>> {
+        let last = wire.points.len().checked_sub(1)?;
+        let count = if wire.closed { last + 1 } else { last };
+        // The last piece of a closed wire ends at the first point.
+        let corner = |at: usize| wire.points.get(if at > last { 0 } else { at }).copied();
+        let mut arcs = wire.arcs.iter().peekable();
+        let mut curves = Vec::new();
+        let mut from = corner(0)?;
+        let mut at = 0;
+        while at < count {
+            while arcs.next_if(|arc| arc.segments.start < at).is_some() {}
+            let here = |arc: &&WireArc| {
+                arc.segments.start == at && arc.segments.end > at && arc.segments.end <= count
+            };
+            if let Some(arc) = arcs.next_if(here) {
+                let end = corner(arc.segments.end)?;
+                if let Some(curve) = self.arc(arc, corner(at)?, end) {
+                    curves.push(curve);
+                    at = arc.segments.end;
+                    from = end;
+                    continue;
+                }
+            }
+            at += 1;
+            let to = corner(at)?;
+            // Pieces that are too short add up until they are not.
+            if minus(to, from).norm() > SHORT {
+                curves.push(PlanarCurve::Line {
+                    start: place(self.flat(from))?,
+                    end: place(self.flat(to))?,
+                });
+                from = to;
+            }
+        }
+        Some(curves)
+    }
+
+    /// An arc or a circle of a wire, or nothing when it does not fit here, or its corners.
+    fn arc(&self, arc: &WireArc, start: Point, end: Point) -> Option<PlanarCurve> {
+        let axis = vector(arc.axis).unit()?;
+        let tilted = arc.radius * axis.cross(self.normal).norm();
+        let full = arc.sweep >= TAU - 1e-9;
+        let sound = self.holds(&[arc.center])
+            && tilted <= OFF
+            && arc.sweep > 0.0
+            && (full || minus(end, start).norm() > SHORT);
+        if !sound {
+            return None;
+        }
+        let [u, v] = self.flat(arc.center);
+        let near = |angle: f64, at: Point| {
+            let [a, b] = self.flat(at);
+            let (sin, cos) = angle.sin_cos();
+            (a - u - arc.radius * cos).hypot(b - v - arc.radius * sin) <= OFF
+        };
+        let [a, b] = self.flat(start);
+        let from = (b - v).atan2(a - u);
+        // Arcs of a sketch run counterclockwise, so one that turns the other way starts at its end.
+        let turn = arc.sweep * axis.dot(self.normal).signum();
+        if !near(from, start) || !near(from + turn, end) {
+            return None;
+        }
+        let center = place([u, v])?;
+        let radius = PositiveLength::new(arc.radius)?;
+        if full {
+            return Some(PlanarCurve::Circle { center, radius });
+        }
+        Some(PlanarCurve::Arc {
+            center,
+            radius,
+            start: Angle::new(from.min(from + turn))?,
+            end: Angle::new(from.max(from + turn))?,
+        })
+    }
+}
+
+fn place([u, v]: [f64; 2]) -> Option<FinitePoint2> {
+    FinitePoint2::new(Point2::new(u, v))
+}
+
+fn vector(at: Point) -> Vector3 {
+    minus(at, [0.0; 3])
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests;
