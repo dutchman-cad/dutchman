@@ -15,6 +15,9 @@ use crate::sketchup::minus;
 /// How far apart two places may be that are one, in millimeters. SolidCraft takes the ends of two
 /// curves for one point up to twice this.
 const SAME: f64 = 5e-7;
+/// How far the end of an arc may be from the corner it meets. The writers take two ends for one up
+/// to 1e-7, and a ring with a wider gap for one that is open.
+const MEETS: f64 = 9e-8;
 /// How far the ends of a cylinder may be from those of a level, and the least depth and radius.
 const OFF: f64 = 1e-3;
 /// How far a corner may be from the height of its outline. The reader leaves one that is off by up
@@ -338,9 +341,11 @@ impl Bend {
         let start = y.atan2(x);
         let (sin, cos) = (start + self.sweep).sin_cos();
         let [u, v] = self.center;
-        let end = [u + self.radius * cos, v + self.radius * sin];
+        // With the radius that is written, as the writers find the ends from that one.
+        let end = [u + radius * cos, v + radius * sin];
         // Written so that a value that is no number fails.
-        let meets = off(first) <= SAME && apart(end, last) <= SAME;
+        let begins = (apart(first, self.center) - radius).abs() <= MEETS;
+        let meets = begins && apart(end, last) <= MEETS;
         let (low, high) = if self.sweep > 0.0 {
             (start, start + self.sweep)
         } else {

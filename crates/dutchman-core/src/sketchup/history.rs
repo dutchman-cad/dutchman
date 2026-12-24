@@ -109,11 +109,17 @@ fn add(ir: &mut CadIr, document: &Document, written: &Definitions, report: &mut 
             "history",
             HISTORY_LEFT_OUT,
             format!(
-                "{without} {parts} solid and made of outlines pushed along one direction, or it is too large to work out"
+                "{without} {parts} solid and made of outlines pushed along one direction, more than one body has several levels, or it is too large to work out"
             ),
         );
     }
     steps
+}
+
+/// Whether every step after the first of a body can be joined to that body alone. Such a step joins
+/// all bodies there are, so only the body that is made first can have any.
+fn can_join(plans: &[Plan]) -> bool {
+    plans.iter().filter(|plan| plan.steps.len() > 1).count() <= 1
 }
 
 /// The plans for the bodies of each definition that has one for all of them, by its number, and how
@@ -136,7 +142,7 @@ fn plans(document: &Document, origins: &[Origin]) -> (Vec<(usize, Vec<Plan>)>, u
                 steps_left = steps_left.checked_sub(plan.steps.len())?;
                 plans.push(plan);
             }
-            Some(plans)
+            can_join(&plans).then_some(plans)
         });
         match plans {
             Some(plans) => parts.push((origin.definition, plans)),
