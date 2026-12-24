@@ -406,8 +406,10 @@ fn principal_origin(construction: &Value) -> Option<Value> {
     Some(super::json::xyz([0.0; 3]))
 }
 
-/// Preserve the older SolidWorks principal datum frames, including their axis
-/// directions: Front/XY, Top/XZ and Right/YZ in the design reader's vocabulary.
+/// The frame of an origin plane in the design's own coordinates, the ones its sketches and
+/// bodies are stored in: XY faces +Z, XZ faces +Y and YZ faces +X. Standing a Y-up design
+/// upright turns the finished design, so this frame must not be turned already. The first axis
+/// is the one a SolidWorks sketch on Front, Top or Right starts from.
 pub(super) fn principal_frame(construction: &Value) -> Option<Value> {
     let target = coincident_target(construction)?;
     if kind(target)? != "principal" {
@@ -418,8 +420,8 @@ pub(super) fn principal_frame(construction: &Value) -> Option<Value> {
         return None;
     }
     let (normal, x) = match target.get("entity")?.as_str()? {
-        "xy_plane" => ([0.0, -1.0, 0.0], [0.0, 0.0, -1.0]),
-        "xz_plane" => ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        "xy_plane" => ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        "xz_plane" => ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
         "yz_plane" => ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
         _ => return None,
     };
@@ -1324,10 +1326,10 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn principal_planes_keep_the_older_main_axis_directions() {
+    fn principal_planes_face_the_axes_of_the_design_itself() {
         for (entity, normal, x) in [
-            ("xy_plane", [0., -1., 0.], [0., 0., -1.]),
-            ("xz_plane", [0., 0., 1.], [1., 0., 0.]),
+            ("xy_plane", [0., 0., 1.], [1., 0., 0.]),
+            ("xz_plane", [0., 1., 0.], [1., 0., 0.]),
             ("yz_plane", [1., 0., 0.], [0., 0., -1.]),
         ] {
             let projected = project(&principal(entity)).unwrap();
