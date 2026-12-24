@@ -476,7 +476,10 @@ fn a_finished_design_is_opened_once_where_the_same_bytes_give_the_same_answer() 
             alike,
             asked: std::sync::Mutex::default(),
         });
-        let writer = SolidCraftWriter::new().evaluator(host.clone());
+        // An installed SolidCraft would add a picture, and with it the file holds other bytes.
+        let writer = SolidCraftWriter::new()
+            .evaluator(host.clone())
+            .verification(Verification::With("no-solidcraft-here".into()));
         let mut bytes = Vec::new();
         let mut report = Report::default();
         writer.write(&model, &mut bytes, &mut report).unwrap();
