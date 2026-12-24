@@ -14,7 +14,7 @@ use serde_json::{json, Map, Value};
 
 use super::extrude::{body_names, first_body, operation};
 use super::profile::profile;
-use super::sketch::{cross, minus, number, p2, unit, v3, V3};
+use super::sketch::{along, minus, number, p2, unit, V3};
 use super::{name, Context};
 
 /// How far from the whole path (as a fraction of it) a sweep's extent may be and still be it.
@@ -458,8 +458,9 @@ fn mixed_path(entries: Option<&Value>, ctx: &Context) -> Result<Vec<Value>, Stri
         .collect()
 }
 
-/// The curve `curve` of the planar sketch `sketch` as 3D sketch geometry in model space. Its
-/// ends must be those of the curve the mapped sketch holds, which proves the sketch's plane.
+/// The curve `curve` of the planar sketch `sketch` as 3D sketch geometry in model space. The
+/// mapped sketch can use other axes for the same plane, so the curve is turned by the axes the
+/// source states. Its ends must be those of the curve the mapped sketch holds.
 fn lifted(sketch: &str, curve: &str, ctx: &Context) -> Result<Value, String> {
     let mapped = ctx
         .sketches
@@ -483,16 +484,18 @@ fn lifted(sketch: &str, curve: &str, ctx: &Context) -> Result<Value, String> {
     let xyz = |[x, y, z]: V3| json!({"x": x, "y": y, "z": z});
     let malformed = || "its path uses a malformed sketch curve".to_owned();
     let field = |key: &str| number(geometry.get(key)).ok_or_else(malformed);
+    let [normal, x_dir, y_dir] = ctx
+        .row("sketches", sketch)
+        .and_then(super::sketch::source_axes)
+        .ok_or("a flat curve of its path is in a sketch whose plane is not stated")?;
+    let place = |point: Option<&Value>| {
+        let [u, v] = p2(point).ok_or_else(malformed)?;
+        Ok::<_, String>(along(along(mapped.origin, u, x_dir), v, y_dir))
+    };
     let out = match geometry.get("kind").and_then(Value::as_str) {
         Some("line") => json!({"kind": "line", "start": xyz(start), "end": xyz(end)}),
         Some("arc") => {
-            // The mapped sketch can use other axes for the same plane, so the arc is placed by
-            // its own points, and turns about the normal its angles are stated about.
             let center = at(drawn.center).ok_or_else(malformed)?;
-            let normal = ctx
-                .row("sketches", sketch)
-                .and_then(|row| v3(row.pointer("/placement/frame/normal")))
-                .unwrap_or(mapped.normal);
             let spoke = minus(start, center);
             json!({"kind": "arc", "center": xyz(center), "normal": xyz(normal),
                 "reference_direction": xyz(unit(spoke).ok_or_else(malformed)?),
@@ -500,15 +503,14 @@ fn lifted(sketch: &str, curve: &str, ctx: &Context) -> Result<Value, String> {
                 "end_angle": field("end_angle")? - field("start_angle")?})
         }
         Some("ellipse") => {
-            let center = p2(geometry.get("center")).ok_or_else(malformed)?;
             let (sin, cos) = field("major_angle")?.sin_cos();
-            let axis = super::sketch::along(mapped.x_dir.map(|v| v * cos), sin, mapped.y_dir);
+            let axis = along(x_dir.map(|v| v * cos), sin, y_dir);
             let bound = |index: usize| {
                 number(geometry.get("bounds").and_then(|bounds| bounds.get(index)))
                     .ok_or_else(malformed)
             };
-            json!({"kind": "ellipse", "center": xyz(mapped.world(center)),
-                "normal": xyz(cross(mapped.x_dir, mapped.y_dir)), "major_direction": xyz(axis),
+            json!({"kind": "ellipse", "center": xyz(place(geometry.get("center"))?),
+                "normal": xyz(normal), "major_direction": xyz(axis),
                 "major_radius": field("major_radius")?, "minor_radius": field("minor_radius")?,
                 "start_angle": bound(0)?, "end_angle": bound(1)?})
         }
@@ -521,12 +523,12 @@ fn lifted(sketch: &str, curve: &str, ctx: &Context) -> Result<Value, String> {
                 .and_then(Value::as_array_mut)
                 .ok_or_else(malformed)?;
             for pole in poles {
-                let place = if rational {
+                let point = if rational {
                     pole.get_mut("point").ok_or_else(malformed)?
                 } else {
                     pole
                 };
-                *place = xyz(mapped.world(p2(Some(&*place)).ok_or_else(malformed)?));
+                *point = xyz(place(Some(&*point))?);
             }
             json!({"kind": "nurbs", "curve": spline})
         }
@@ -1072,6 +1074,41 @@ mod construction_tests {
             assert_eq!(wires, ["w1", "w2", "w3"]);
             assert_eq!(sketch["sketch"]["view"]["three_d"], true);
         }
+    }
+
+    #[test]
+    fn a_flat_half_ellipse_keeps_its_side_when_the_mapped_axes_are_turned() {
+        // Half an ellipse from the origin to (10, 0, 0) that bulges towards -Z.
+        let half = json!({"kind": "ellipse", "center": {"u": 5.0, "v": 0.0}, "major_angle": 0.0,
+            "major_radius": 5.0, "minor_radius": 2.0,
+            "bounds": [-std::f64::consts::PI, 0.0]});
+        let source = mixed(half, [10.0, 0.0, 0.0]);
+        let mut ctx = mixed_context(&source, [10.0, 0.0], "ellipse");
+        if let Some(flat) = ctx.sketches.get_mut("flat") {
+            flat.normal = [0.0, 1.0, 0.0];
+            flat.y_dir = [0.0, 0.0, -1.0];
+        }
+        let path = mixed_path(Some(&mixed_entries()), &ctx).unwrap();
+        let (sketch, wires) = super::super::spatial::path_sketch(9, &path).unwrap();
+        assert_eq!(wires.len(), 3);
+        let points = sketch["sketch"]["wires"][2]["pts"].as_array().unwrap();
+        let lowest = points
+            .iter()
+            .filter_map(|point| point[2].as_f64())
+            .fold(0.0, f64::min);
+        assert!((lowest + 2.0).abs() < 1e-3, "{lowest}");
+    }
+
+    #[test]
+    fn a_flat_curve_without_a_stated_plane_is_refused() {
+        let line = json!({"kind": "line", "start": {"u": 0.0, "v": 0.0},
+            "end": {"u": 10.0, "v": 0.0}});
+        let mut source = mixed(line, [10.0, 0.0, 0.0]);
+        source["sketches"][0]["placement"] = json!({"kind": "unresolved"});
+        let ctx = mixed_context(&source, [10.0, 0.0], "line");
+        assert!(mixed_path(Some(&mixed_entries()), &ctx)
+            .unwrap_err()
+            .contains("plane is not stated"));
     }
 
     #[test]

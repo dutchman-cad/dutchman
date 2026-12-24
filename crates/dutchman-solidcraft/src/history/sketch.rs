@@ -747,6 +747,13 @@ fn at_projected_origin(plane: Value, frame: Frame, ctx: &Context) -> (Value, Fra
     )
 }
 
+/// The unit normal and in-plane axes the source states its sketch coordinates and angles in. A
+/// mapped sketch can use other axes for the same plane.
+pub(super) fn source_axes(sketch: &Value) -> Option<[V3; 3]> {
+    let (_, Frame { normal, x, y, .. }) = plane(sketch).ok()?;
+    Some([normal, x, y])
+}
+
 /// Convert native sketch samples to model space before any emitted-plane rotation.
 /// `follow_plane` may turn the written axes and coordinates together; native UV samples
 /// must keep the original resolved frame when they are used for geometric ray proofs.
