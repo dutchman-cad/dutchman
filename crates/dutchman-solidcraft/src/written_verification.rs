@@ -57,17 +57,22 @@ impl SolidCraftWriter {
             })
             .collect();
         let allowance = self.opening_timeout.unwrap_or(self.timeout);
-        let started = dutchman_core::time::Instant::now();
-        let _checking = progress.map(|p| {
-            p.step(
-                StepKind::Checking,
-                Some("saved design"),
-                Some(allowance),
-                Some(crate::work::TRANSPORT_STOP),
-            )
-        });
+        let mut started = dutchman_core::time::Instant::now();
+        let announce = || {
+            progress.map(|p| {
+                p.step(
+                    StepKind::Checking,
+                    Some("saved design"),
+                    Some(allowance),
+                    Some(crate::work::TRANSPORT_STOP),
+                )
+            })
+        };
+        let mut checking = announce();
         let mut step = "saved design".to_owned();
         let mut failed: Vec<FailedStep> = Vec::new();
+        // Why it isn't known whether the design opens whole.
+        let mut unconfirmed: Option<String> = None;
         let result = (|| -> Result<(), String> {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
@@ -79,16 +84,28 @@ impl SolidCraftWriter {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
             }
-            let result = cli
+            let rolls = cli.supports_measured_rollbacks() && !features.is_empty();
+            let opened = cli
                 .measure(
                     bytes,
                     remaining(allowance, started)?,
                     "saved design opening",
                 )
-                .map_err(limit_reason)?;
-            failed = failed_steps(&result);
-            accepted(&result)?;
-            if cli.supports_measured_rollbacks() && !features.is_empty() {
+                .map_err(limit_reason);
+            match opened {
+                // The steps still get checked.
+                Err(why) if rolls && why.starts_with("time limit") => unconfirmed = Some(why),
+                opened => {
+                    let result = opened?;
+                    failed = failed_steps(&result);
+                    accepted(&result)?;
+                }
+            }
+            if rolls {
+                // The steps have a time of their own, whatever the opening took.
+                started = dutchman_core::time::Instant::now();
+                drop(checking.take());
+                checking = announce();
                 for chunk in features.chunks_mut(BATCH) {
                     step = format!(
                         "checkpoint batch starting at {}",
@@ -149,6 +166,7 @@ impl SolidCraftWriter {
             }
             Ok(())
         })();
+        drop(checking);
         let limit = result.as_ref().err().map(|why| {
             if why.starts_with("time limit") {
                 CheckLimit::Time
@@ -166,14 +184,35 @@ impl SolidCraftWriter {
                 "verification/incomplete",
                 why,
             );
-            if let Some(outcome) = report.outcome_mut() {
-                outcome.check = match &outcome.check {
-                    Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
-                    Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
-                    Check::Differs(previous) => Check::Differs(format!("{previous}; {why}")),
-                    _ => Check::Unverified(why.clone()),
-                };
-            }
+        }
+        let unconfirmed = unconfirmed.map(|why| {
+            let steps = if incomplete.is_none() && failed.is_empty() {
+                "; its steps were checked"
+            } else {
+                ""
+            };
+            format!("It isn't confirmed that this design opens whole: {why}{steps}")
+        });
+        if let Some(why) = &unconfirmed {
+            report.push_coded(
+                Severity::Info,
+                "verification",
+                "verification/opening-not-confirmed",
+                why,
+            );
+        }
+        let open: Vec<&str> = [&unconfirmed, &incomplete]
+            .into_iter()
+            .filter_map(|why| why.as_deref())
+            .collect();
+        let why = open.join("; ");
+        if let Some(outcome) = report.outcome_mut().filter(|_| !why.is_empty()) {
+            outcome.check = match &outcome.check {
+                Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
+                Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
+                Check::Differs(previous) => Check::Differs(format!("{previous}; {why}")),
+                _ => Check::Unverified(why.clone()),
+            };
         }
         for one in failed.iter().take(NAMED_LOSSES) {
             report.push_coded(
@@ -203,8 +242,8 @@ impl SolidCraftWriter {
         ));
         report.record_verification_checks(
             json!({"subject":"saved design", "kind":"saved_design_replay",
-            "status":if incomplete.is_some() {"incomplete"} else {"complete"},
-            "step":step,"reason":incomplete,"checked":checked,"not_checked":total_features.saturating_sub(checked),"features":features}),
+            "status":if why.is_empty() {"complete"} else {"incomplete"},
+            "step":step,"reason":(!why.is_empty()).then_some(why),"checked":checked,"not_checked":total_features.saturating_sub(checked),"features":features}),
         );
     }
 }
