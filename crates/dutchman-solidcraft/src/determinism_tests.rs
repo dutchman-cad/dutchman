@@ -462,6 +462,65 @@ esac > "$last"
     }
 }
 
+/// A conversion that saw SolidCraft take every imported body doesn't compute them once more; one
+/// that saw a body refused, or got no answer for it, still opens the design as for the first time.
+#[cfg(unix)]
+#[test]
+fn a_last_look_computes_imports_again_only_after_a_refusal() {
+    use std::os::unix::fs::PermissionsExt;
+    const DESIGN: &[u8] = b"blobs/body.step";
+    let _turn = crate::testing::scripts();
+    for (refuses, answers, computed) in [(false, true, 1), (true, true, 2), (false, false, 3)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("solidcraft-cli");
+        let count = dir.path().join("count");
+        let error = if refuses { "'\"refused\"'" } else { "null" };
+        let lost = if answers {
+            ""
+        } else {
+            "[ $new = 1 ] && [ \"$1\" = run ] && exit 1"
+        };
+        std::fs::write(
+            &path,
+            format!(
+                r#"#!/bin/sh
+[ "$1" = --version ] && {{ echo 'solidcraft-cli 0.69.2'; exit 0; }}
+for last; do :; done
+error=null
+new=0
+if [ ! -e "$SOLIDCRAFT_IMPORT_CACHE_DIR/body" ]; then
+    new=1
+    error={error}
+    echo import >> "{count}"
+    : > "$SOLIDCRAFT_IMPORT_CACHE_DIR/body"
+fi
+{lost}
+answer="{{\"bodies\":[{{\"name\":\"Body\",\"volume_mm3\":1000,\"area_mm2\":600,\"bbox\":{{\"min\":[0,0,0],\"max\":[10,10,10]}}}}],\"timeline\":[{{\"name\":\"Body\",\"error\":$error}}]}}"
+case "$1" in
+    run) echo "[$answer]" ;;
+    *) echo "$answer" ;;
+esac > "$last"
+"#,
+                count = count.display(),
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::solidcraft_version(&Verification::With(path.clone())).unwrap();
+        let store = dir.path().join("imports");
+        std::fs::create_dir(&store).unwrap();
+        let mut cli = crate::CliEvaluator::new(&path);
+        cli.own_store = Some(store);
+        let limit = Duration::from_secs(60);
+        let _ = cli.measure(DESIGN, limit, "build");
+        assert_eq!(cli.knows_first_opening(DESIGN), computed == 1);
+        let last = cli.first_opening(DESIGN, limit, "last").unwrap();
+        assert_eq!(last["timeline"][0]["error"].is_string(), refuses, "{last}");
+        let computations = std::fs::read_to_string(&count).unwrap().lines().count();
+        assert_eq!(computations, computed);
+    }
+}
+
 /// Reading an imported body for the first time can take longer than a measured inspection
 /// gets, and one that runs out of time says nothing about the design.
 #[cfg(unix)]
