@@ -55,8 +55,8 @@ enum Reading {
     Harmless,
     /// The code says it all: no state of the document is evidence.
     Document,
-    /// No state of the scope with the timeline it names is evidence.
-    Timeline,
+    /// Where the rollback marker of the timeline it names stands is not known for certain.
+    Marker,
     /// Which component owns a body is not known for certain.
     Owners,
     /// The text says which features or bodies are meant.
@@ -92,7 +92,7 @@ fn reading(code: &str) -> Option<Reading> {
         "f3d/assembly.component-body-owner-placement-agreed" => Reading::Harmless,
 
         "f3d/history.record-framing-failed" => Reading::Document,
-        "f3d/history.rollback-unread" | "f3d/history.rollback-bound-unread" => Reading::Timeline,
+        "f3d/history.rollback-unread" | "f3d/history.rollback-bound-unread" => Reading::Marker,
         "f3d/assembly.component-body-owner-unresolved" => Reading::Owners,
 
         "f3d/history.state-tail-assumed" => {
@@ -233,6 +233,9 @@ pub(super) struct Assumed {
     /// The features whose state may be short of a history's last changes, which are in the
     /// current state and in no step's.
     pub short: BTreeSet<At>,
+    /// The rollback marker may stand before some of the last items. A state is evidence only up
+    /// to the last item the file says is built.
+    pub marker_open: bool,
     /// None of the scope's states is evidence.
     pub unusable: bool,
 }
@@ -304,7 +307,7 @@ impl Qualifiers {
                 (Some(Reading::Harmless), _) => {}
                 (Some(Reading::Document), _) => read.unusable |= ours,
                 (Some(Reading::Owners), _) => read.owners_unsure |= ours,
-                (Some(Reading::Timeline), _) => {
+                (Some(Reading::Marker), _) => {
                     let scope =
                         text.strip_prefix("timeline ")
                             .and_then(|text| text.split_once(": "))
@@ -314,7 +317,7 @@ impl Qualifiers {
                                 })
                             });
                     match scope {
-                        Some(scope) => read.scope(scope.definition.as_str()).unusable = true,
+                        Some(scope) => read.scope(scope.definition.as_str()).marker_open = true,
                         None => unreadable = ours,
                     }
                 }
@@ -346,6 +349,11 @@ impl Qualifiers {
 
     fn scope(&mut self, scope: &str) -> &mut Assumed {
         self.scopes.entry(scope.to_owned()).or_default()
+    }
+
+    /// Whether the rollback marker of any timeline is not known for certain.
+    pub(super) fn marker_open(&self) -> bool {
+        self.scopes.values().any(|assumed| assumed.marker_open)
     }
 
     /// What is assumed about the states of `scope`. `None` when none of them is evidence.

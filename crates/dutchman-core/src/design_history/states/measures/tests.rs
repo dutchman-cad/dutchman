@@ -313,6 +313,66 @@ fn a_loss_that_cannot_be_read_makes_every_state_unknown() {
     }
 }
 
+/// The steps of [`chain`] that keep a state when the marker is reported open. `flags`: what the
+/// native record of each feature says about being rolled back.
+fn kept_with_an_open_marker(flags: [Option<bool>; 3]) -> Vec<u32> {
+    let mut ir = chain();
+    let mut records = Vec::new();
+    for (feature, flag) in ir.design.features.iter_mut().zip(flags) {
+        let n = (1..=3)
+            .find(|n| feature.id.as_str() == feature_id(*n))
+            .unwrap();
+        let id = cadmpeg_ir::ids::Identity::new(format!("f3d:test:scope#{n}")).unwrap();
+        feature.native_ref = Some(id.clone());
+        let Value::Object(fields) = (match flag {
+            Some(flag) => json!({"tail_flags": {"rolled_back": flag}}),
+            None => json!({}),
+        }) else {
+            panic!("an object")
+        };
+        records.push(cadmpeg_ir::native::NativeRecord::new(id, fields).unwrap());
+    }
+    ir.native
+        .namespace_mut(cadmpeg_ir::codec_id!("f3d"))
+        .arenas_mut()
+        .insert(
+            cadmpeg_core::text::NonBlankString::new("design_parameter_scopes").unwrap(),
+            records,
+        );
+    let part = model(ir);
+    let timeline = part.ir.design.scopes[0].roots[0].as_str().to_owned();
+    let mut report = Report::default();
+    let code = "f3d/history.rollback-unread";
+    report.push_coded(
+        Severity::Info,
+        code,
+        code,
+        format!(
+            "timeline {timeline}: rollback marker not read; stated built through its last item"
+        ),
+    );
+    let states = DesignStates::new(&part, report.losses(), true);
+    (1..=3)
+        .filter(|n| states.after(&part, &feature_id(*n)).is_some())
+        .collect()
+}
+
+#[test]
+fn an_open_marker_leaves_the_states_up_to_the_last_step_the_file_says_is_built() {
+    let (built, rolled) = (Some(false), Some(true));
+    assert_eq!(
+        kept_with_an_open_marker([built, built, built]),
+        [1, 2, 3],
+        "the marker can only stand after them"
+    );
+    assert_eq!(kept_with_an_open_marker([built, built, None]), [1, 2]);
+    // The built step after it proves that the unread one is built.
+    assert_eq!(kept_with_an_open_marker([None, built, None]), [1, 2]);
+    assert_eq!(kept_with_an_open_marker([built, None, rolled]), [1]);
+    assert!(kept_with_an_open_marker([built, rolled, built]).is_empty());
+    assert!(kept_with_an_open_marker([None, None, None]).is_empty());
+}
+
 const PART_BODY: &str = "synthetic:other:body#0";
 
 /// A design with the cube at its root and a second one in a component of its own, and the

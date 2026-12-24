@@ -387,11 +387,16 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
     }
     // Last, because a loss may name any body some state holds.
     let mut timelines = BTreeMap::new();
+    let rolled_back = if qualifiers.marker_open() {
+        rolled_back(ir)
+    } else {
+        HashMap::new()
+    };
     out.steps.retain(|feature, step| {
         let (assumed, timeline) = timelines.entry(step.scope.clone()).or_insert_with(|| {
             (
                 qualifiers.of(&step.scope, |body| held.contains(body)),
-                Timeline::read(&index, &step.scope, &present),
+                Timeline::read(&index, &step.scope, &present, &rolled_back),
             )
         });
         assumed
@@ -417,6 +422,28 @@ struct Timeline {
     several: BTreeSet<String>,
     /// The stored histories the ids of the bodies name.
     histories: BTreeSet<String>,
+    /// Where the last item stands that the file says is built, when no built item follows one it
+    /// says is rolled back.
+    built_through: Option<usize>,
+}
+
+/// Whether the file says each feature is rolled back, by the feature's native record. cadmpeg
+/// states where the marker stands in the timeline, but not which items' flags it read.
+fn rolled_back(ir: &CadIr) -> HashMap<&str, bool> {
+    let Some(native) = ir.native.namespace("f3d") else {
+        return HashMap::new();
+    };
+    native
+        .arenas()
+        .iter()
+        .filter(|(name, _)| name.as_str() == "design_parameter_scopes")
+        .flat_map(|(_, records)| records)
+        .filter_map(|record| {
+            let fields = record.fields().ok()?;
+            let flag = fields.get("tail_flags")?.get("rolled_back")?.as_bool()?;
+            Some((record.id(), flag))
+        })
+        .collect()
 }
 
 impl Timeline {
@@ -424,6 +451,7 @@ impl Timeline {
         index: &StateIndex<'_>,
         scope: &str,
         present: &BTreeMap<String, BTreeSet<String>>,
+        rolled_back: &HashMap<&str, bool>,
     ) -> Self {
         let features: HashMap<&str, &Feature> = index
             .ir
@@ -456,9 +484,18 @@ impl Timeline {
         // 0.7.11 can show some of them one state too late.
         let mut awaited: BTreeSet<&str> = BTreeSet::new();
         let mut gap = false;
+        let mut past_marker = false;
         for (rank, feature, place) in order {
             let id = feature.id.as_str();
             timeline.ranks.insert(id.to_owned(), rank);
+            let flag = feature.native_ref.as_ref();
+            match flag.and_then(|record| rolled_back.get(record.as_str())) {
+                Some(true) => past_marker = true,
+                // The two contradict each other, so neither says where the marker stands.
+                Some(false) if past_marker => timeline.built_through = None,
+                Some(false) => timeline.built_through = Some(rank),
+                None => {}
+            }
             let operation = &feature.definition.operation;
             let configuration = place.scope.active_configuration.as_ref();
             // Suppressed, or of a kind that changes no state.
@@ -509,6 +546,9 @@ impl Timeline {
     /// it is.
     fn settle(&self, ir: &CadIr, feature: &str, step: &mut Step, assumed: &Assumed) -> bool {
         if self.late.contains(feature) {
+            return false;
+        }
+        if assumed.marker_open && self.built_through.is_none_or(|last| step.rank > last) {
             return false;
         }
         // cadmpeg inferred which state of a history stands after the feature.
