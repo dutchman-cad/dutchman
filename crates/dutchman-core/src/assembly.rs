@@ -8790,7 +8790,23 @@ mod tests {
         }});
         let (part, declined) = with_a_visiting_step(vec![(2, fillet)], TOP, &[TURNED], 1, false);
         assert!(declined.is_empty(), "{declined:?}");
-        assert!(design_feature_ids(visited(&part)).contains(&design::feature_id(2)));
+        // A fillet states nothing in its component's coordinates, so the turned part takes it
+        // into its own history, with no second history of visiting steps beside it.
+        let ids = design_feature_ids(&part.ir);
+        let at = |n: u32| ids.iter().position(|id| *id == design::feature_id(n));
+        assert!(at(1) < at(2), "{ids:?}");
+        let step = part
+            .ir
+            .design
+            .features
+            .iter()
+            .find(|feature| feature.id.as_str() == design::feature_id(2))
+            .unwrap();
+        let step = serde_json::to_value(&step.definition).unwrap();
+        assert_eq!(step["operation"]["kind"], "fillet", "{step}");
+        assert!(!part
+            .configuration_geometry
+            .contains_key(crate::WITH_VISITING_STEPS));
     }
 
     #[test]
@@ -9015,8 +9031,7 @@ mod tests {
         let split = json!({"kind": "split", "value": {
             "mode": {"kind": "by_tools",
                 "targets": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
-                    {"target": {"kind": "native", "value": {}},
-                        "resolved": [{"kind": "body", "value": "synthetic:cube:body#0"}]}]}},
+                    {"target": {"kind": "native", "value": {}}}]}},
                 "tools": {"kind": "plane", "inputs": [{
                     "role": {"subject": "whole", "relation": {"kind": "coincident"}},
                     "reference": {"kind": "picks", "value": pick(
@@ -9405,7 +9420,8 @@ mod tests {
     /// after `last`, where Block's body has changed when `changes` says so.
     fn consumed_history(last: impl FnOnce(&str) -> Value, changes: bool, x: f64) -> Model {
         use crate::design_history::tests as design;
-        let block = with_components(true).ir.geometry.bodies[0]
+        // The body of the cube the design is built on, which component_histories gives to Block.
+        let block = cadmpeg_ir::examples::unit_cube().unwrap().geometry.bodies[0]
             .id
             .as_str()
             .to_owned();
@@ -9435,7 +9451,14 @@ mod tests {
         wire["model"]["occurrences"][1]["transform"][0][3] = json!(x);
         let mut gone = wire["geometry"]["bodies"][0].clone();
         gone["id"] = json!(GONE);
-        let mut own = wire["geometry"]["bodies"][0].clone();
+        // Found by its id: the bodies are written in id order, so Block's need not be first.
+        let mut own = wire["geometry"]["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|body| body["id"] == block.as_str())
+            .unwrap()
+            .clone();
         own["name"] = json!("Before the cut");
         let state = |n: u32, base: Value, bodies: Value, removed: Value| {
             let mut records =
@@ -11307,11 +11330,23 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!({"id": "synthetic:model:body#root", "kind": "general"}));
+        // The file places Block twice. It stays beside the two components: listed under the root,
+        // those rows would make the root a component that holds others, and its body without
+        // faces would then take no step.
+        let file = wire["model"]["product_definitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == "synthetic:fixture:definition#file")
+            .unwrap()
+            .clone();
         wire["model"]["product_definitions"] = json!([
-            {"id": block, "kind": "part", "bodies": body, "bom_properties": {}},
+            {"id": block, "kind": "part", "bodies": body, "bom_properties": {},
+                "storage": {"kind": "embedded"}, "occurrences": [], "instance_bodies": []},
             {"id": root, "kind": "part", "bodies": ["synthetic:model:body#root"],
                 "bom_properties": {}, "storage": {"kind": "file", "document": {}},
-                "occurrences": [], "instance_bodies": []}
+                "occurrences": [], "instance_bodies": []},
+            file
         ]);
         for feature in wire["design"]["features"].as_array_mut().unwrap() {
             feature["component"] = json!(block);
