@@ -1186,9 +1186,15 @@ mod bound_value_tests {
             "controls":{},"guides":[],"limits":{},
             "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
             "native_options":{},"source_settings":{}}});
+        let sketch = |n| json!({"kind": "sketch", "value": sketch_id(n)});
+        // A sweep reads only sketches of earlier steps.
         let ir = design_with_parameters(
-            vec![feature(1, "Sweep", operation)],
-            vec![square_sketch(1, 1), square_sketch(2, 1)],
+            vec![
+                feature(1, "Profile", sketch(1)),
+                feature(2, "Path", sketch(2)),
+                feature(3, "Sweep", operation),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
             None,
             vec![fraction(1, "d2", 0.25), fraction(2, "d3", 0.0)],
         );
