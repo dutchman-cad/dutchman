@@ -19,6 +19,7 @@
 
 mod cones;
 mod round;
+mod scenes;
 mod turned;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -51,6 +52,7 @@ use crate::{Error, Report, Severity, MAX_INPUT_BYTES};
 
 pub use cones::CONES;
 use round::{corner, Counts, Grid, RoundFace, Rounds};
+pub use scenes::SCENES_NOT_WRITTEN;
 pub use turned::SPHERES_AND_TORI;
 use wires::Drawings;
 
@@ -296,6 +298,7 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
     report_shown(document, report);
     report_open(document, report);
     report_faults(document, report);
+    scenes::report(&document.scenes, report);
     report_left_out(&document.left_out, report);
     ir.finalize();
     Ok(ir)

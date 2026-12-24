@@ -50,7 +50,8 @@ const SHORT: f64 = 1e-3;
 const MOST_IN_SKETCH: usize = 2_000;
 /// Lines, arcs, and circles in the whole design.
 const MOST_CURVES: usize = 20_000;
-/// Points of all lines looked at. Each is held against the planes found so far, so this bounds the work.
+/// Points of all lines looked at. Each is held against the planes found so far, so this bounds the
+/// work.
 const MOST_POINTS: usize = 200_000;
 /// Planes with sketches in the whole design.
 const MOST_PLANES: usize = 1_000;
@@ -389,7 +390,7 @@ fn write(
 fn way(wire: &Wire) -> Option<Way> {
     let base = *wire.points.first()?;
     let longest = |a: &Vector3, b: &Vector3| a.norm().total_cmp(&b.norm());
-    let from_base = || wire.points.iter().map(|&at| minus(at, base));
+    let from_base = || wire.points.iter().map(move |&at| minus(at, base));
     let along = from_base().max_by(longest)?.unit()?;
     let aside = from_base()
         .map(|from| from - along.scale(from.dot(along)))
