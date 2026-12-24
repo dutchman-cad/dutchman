@@ -81,7 +81,33 @@ fn passes(apex: [f64; 3], axis: [f64; 3], half_angle: f64, point: [f64; 3]) -> b
     near(out * half_angle.cos(), height * half_angle.sin())
 }
 
+/// The most a free-form face may be smaller than the surface it is taken to hold, as a share: what
+/// [`SURFACE_POSITION_MM`] makes at a radius of 0.77 mm. A real design needs it at 0.79 mm.
+const MOST_ROOM: f64 = 0.013;
+
 impl Shape {
+    /// The share by which the area of a face on this surface and that of a free-form face at
+    /// most [`SURFACE_POSITION_MM`] away from it can differ: that distance bends less, or more,
+    /// around a small radius. Flat faces have none.
+    fn room(&self) -> f64 {
+        let share = |radius: f64| SURFACE_POSITION_MM / radius;
+        let room = match *self {
+            Self::Plane { .. } => 0.0,
+            Self::Cylinder(ReplayedCylinder { radius, .. }) => share(radius),
+            Self::Cone {
+                apex, axis, point, ..
+            } => share(length(minus(point, foot(apex, axis, point)))),
+            Self::Sphere { radius, .. } => 2.0 * share(radius),
+            Self::Torus { minor, major, .. } => share(minor) + share(major),
+        };
+        // Also for a radius of zero, which has no share.
+        if room <= MOST_ROOM {
+            room
+        } else {
+            MOST_ROOM
+        }
+    }
+
     /// The cone, sphere, or torus of a face, when SolidCraft gives it.
     fn round(row: &Value, point: [f64; 3]) -> Option<Self> {
         let number = |of: &Value, key: &str| of.get(key)?.as_f64().filter(|v| v.is_finite());
@@ -417,7 +443,8 @@ fn surfaces(source: &[Face], written: &[Face]) -> Vec<Surface> {
 
 /// Compares the area each body has on every plane, cylinder, cone, sphere, and torus of either,
 /// where `relative` is the share of an area that may differ. A body can lack area only where it
-/// has that much more free-form area than the other, and that is left open rather than passed.
+/// has that much more free-form area than the other, give or take the [`Shape::room`] of the
+/// surface, and that is left open rather than passed.
 /// So is a cone, sphere, or torus SolidCraft names without saying where it is.
 ///
 /// Faces on one surface are looked at once, and a surface is compared only with those near it in
@@ -428,7 +455,7 @@ fn compare(source: &[Face], written: &[Face], relative: f64) -> Surfaces {
     let free_written = area(written, Face::free_form);
     let mut open = None;
     let mut unplaced = None;
-    let mut weigh = |want: f64, got: f64, what: &dyn Fn() -> String| {
+    let mut weigh = |want: f64, got: f64, room: f64, what: &dyn Fn() -> String| {
         let allowed = (relative * want.max(got)).max(SURFACE_AREA.0);
         let missing = (want - got).abs();
         if missing <= allowed {
@@ -439,7 +466,7 @@ fn compare(source: &[Face], written: &[Face], relative: f64) -> Surfaces {
         } else {
             free_source - free_written
         };
-        if spare >= missing - allowed {
+        if spare * (1.0 + room) >= missing - allowed {
             open.get_or_insert_with(what);
             return None;
         }
@@ -472,14 +499,16 @@ fn compare(source: &[Face], written: &[Face], relative: f64) -> Surfaces {
                 got += other.written;
             }
         }
-        if let Some(differs) = weigh(want, got, &|| surface.shape.describe()) {
+        if let Some(differs) = weigh(want, got, surface.shape.room(), &|| {
+            surface.shape.describe()
+        }) {
             return differs;
         }
     }
     for kind in KINDS {
         let of_kind = |face: &Face| face.shape.is_none() && face.kind == Some(kind);
         let (want, got) = (area(source, of_kind), area(written, of_kind));
-        if let Some(differs) = weigh(want, got, &|| format!("its {kind} faces")) {
+        if let Some(differs) = weigh(want, got, 0.0, &|| format!("its {kind} faces")) {
             return differs;
         }
         if want.max(got) > SURFACE_AREA.0 {
@@ -978,6 +1007,37 @@ mod tests {
         ));
         // A free-form face too small to hold the plane excuses nothing.
         assert!(differ(&flat, &[spline(1.0)]));
+        // The section of a slanted cylinder, which a replay rounds with an arc 0.005 mm off it.
+        let corner = |radius: f64, area: f64| {
+            let shape = Shape::Cylinder(ReplayedCylinder {
+                origin: [0.0; 3],
+                axis: [0.0, 0.0, 1.0],
+                radius,
+            });
+            face(Some(shape), Some("cylinder"), area)
+        };
+        assert!(matches!(
+            compare(&[spline(6.616)], &[corner(0.789, 6.639)], SURFACE_AREA.1),
+            Surfaces::Open(_)
+        ));
+        // A larger radius leaves less room, a larger gap needs more, and a tiny radius gives no
+        // more than 0.77 mm does.
+        assert!(differ(&[spline(6.616)], &[corner(78.9, 6.639)]));
+        assert!(differ(&[spline(6.4)], &[corner(0.789, 6.639)]));
+        assert!(differ(&[spline(6.4)], &[corner(0.001, 6.639)]));
+        // A radius 0.05 mm too large is five times the distance allowed.
+        for radius in [0.2, 0.789, 5.0] {
+            let wrong = radius + 0.05;
+            let corners = [corner(wrong, 100.0 * wrong / radius)];
+            assert!(differ(&[spline(100.0)], &corners), "{radius}");
+        }
+        // Without a free-form face there is no room at all.
+        for (area, relative) in [(100.1015, SURFACE_AREA.1), (102.075, 2e-2)] {
+            assert!(matches!(
+                compare(&[corner(0.5, 100.0)], &[corner(0.5, area)], relative),
+                Surfaces::Differ(..)
+            ));
+        }
         // Nor does one on both sides.
         let source = [plane(5.0, 1.0, 10.0), spline(100.0)];
         let written = [plane(3.0, 1.0, 10.0), spline(100.0)];
