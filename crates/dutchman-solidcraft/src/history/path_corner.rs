@@ -78,10 +78,10 @@ pub(super) fn check(path: Option<&Value>, profile: (V3, V3), ctx: &Context) -> R
 }
 
 /// One end of a sketch curve and the direction into the curve there, in sketch coordinates.
-type End = ([f64; 2], Option<[f64; 2]>);
+type Tip = ([f64; 2], Option<[f64; 2]>);
 
 /// The two ends of a sketch curve; `None` for a curve without two ends that can be read.
-fn ends(geometry: &Value) -> Option<[End; 2]> {
+fn ends(geometry: &Value) -> Option<[Tip; 2]> {
     let from = |[a0, a1]: [f64; 2], [b0, b1]: [f64; 2]| [b0 - a0, b1 - a1];
     match geometry.get("kind").and_then(Value::as_str)? {
         "line" => {
