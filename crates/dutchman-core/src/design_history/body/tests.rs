@@ -670,10 +670,16 @@ fn a_split_tool_face_is_taken_only_where_its_cached_surface_agrees() {
         row["value"]["tool"]["value"]["value"]["faces"],
         json!(["test:model:face#tool"])
     );
-    // Another plane, or a face the input state does not hold, leaves the tool's place open.
+    // Where the input does not hold the recorded face, the one face on the cached plane is it.
+    let (row, _) = picking("extended", plane(15.0), "test:model:face#gone").unwrap();
+    assert_eq!(
+        row["value"]["tool"]["value"]["value"]["faces"],
+        json!(["test:model:face#tool"])
+    );
+    // A plane no input face lies on leaves the tool's place open, whatever face is recorded.
     for (surface, face) in [
         (plane(16.0), "test:model:face#tool"),
-        (plane(15.0), "test:model:face#gone"),
+        (plane(16.0), "test:model:face#gone"),
     ] {
         let why = picking("extended", surface.clone(), face).unwrap_err();
         assert!(why.contains("\"Extend Splitting Tool\" on"), "{why}");
