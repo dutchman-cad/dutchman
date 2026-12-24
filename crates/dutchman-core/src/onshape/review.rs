@@ -202,7 +202,7 @@ fn a_single_variable_assignment_binds_its_scope_variable() {
 }
 
 #[test]
-fn a_later_variable_assignment_gives_later_consumers_its_value() {
+fn a_reassigned_variable_is_refused_by_name_with_its_consumers() {
     let bytes = edit(&fixture("plate-fillet"), |path, value| {
         if !path.ends_with("features.json") {
             return;
@@ -214,12 +214,12 @@ fn a_later_variable_assignment_gives_later_consumers_its_value() {
     });
     let result = decode(&bytes);
     let wire = wire(&result);
-    assert_eq!(kind(&wire, 3), "extrude");
-    assert_eq!(
-        wire["model"]["features"][3]["definition"]["value"]["value"]["extent"]["side"]
-            ["termination"]["length"],
-        2.0
-    );
+    assert_eq!(kind(&wire, 3), "native");
+    assert!(result.report().losses().iter().any(|loss| {
+        loss.detail
+            .contains("variable reassignment is not supported yet")
+            && loss.detail.contains("replacement")
+    }));
     validate(result);
 }
 

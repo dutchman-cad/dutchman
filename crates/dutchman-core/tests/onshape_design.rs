@@ -868,36 +868,15 @@ fn projected_row(bytes: &[u8], name: &str) -> (Value, bool) {
 }
 
 #[test]
-fn a_variable_fillet_keeps_its_radius_at_each_end_and_its_law() {
-    for (smooth, law) in [(false, "linear"), (true, "smooth")] {
-        let (row, noted) = projected_row(&variable_fillet(smooth, |_| {}), "Corner round");
-        assert!(!noted, "{row}");
+fn a_variable_fillet_is_refused_for_its_setting() {
+    for smooth in [false, true] {
+        let (row, _) = projected_row(&variable_fillet(smooth, |_| {}), "Corner round");
         let definition = &row["definition"]["value"];
-        assert_eq!(definition["kind"], "fillet", "{row}");
-        let groups = definition["value"]["groups"].as_array().unwrap();
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0]["radius"]["kind"], "variable");
-        let stations = &groups[0]["radius"]["stations"];
-        assert_eq!(stations["law"]["kind"], law);
-        assert!(
-            stations["chain_start"]["vertex"]
-                .as_str()
-                .is_some_and(|vertex| vertex.ends_with("low")),
-            "{stations}"
+        assert_eq!(definition["kind"], "native", "{row}");
+        assert_eq!(
+            definition["value"]["projection_reason"],
+            "this Onshape step has a setting that is not supported yet"
         );
-        let ends: Vec<_> = stations["points"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|point| {
-                assert_eq!(point["at"]["value"]["along"], json!({"kind": "chain"}));
-                (
-                    point["at"]["value"]["fraction"].as_f64().unwrap(),
-                    point["value"].as_f64().unwrap(),
-                )
-            })
-            .collect();
-        assert_eq!(ends, [(0.0, 0.5), (1.0, 1.5)]);
     }
 }
 
