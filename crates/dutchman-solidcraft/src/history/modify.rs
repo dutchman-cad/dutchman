@@ -1835,6 +1835,48 @@ fn sketch_line_plane(sketch: &str, ctx: &Context) -> Result<([f64; 3], [f64; 3])
     Ok((origin, normal))
 }
 
+/// The ids of the two pieces the source stores right after a split, the one the plane's normal
+/// points to first. The outputs leave out a piece a later step changes or takes away; the states
+/// on both sides of the split hold it. `None` unless they show that the split left exactly two
+/// pieces of its body, one on each side of the plane, and changed no other body.
+fn stored_halves(
+    source: &Value,
+    selection: &Value,
+    origin: [f64; 3],
+    normal: [f64; 3],
+    ctx: &Context,
+) -> Option<[String; 2]> {
+    let own = source.get("id").and_then(Value::as_str)?;
+    let states = ctx.states()?;
+    // A body the reader only assumed shows nothing about what the split left.
+    if states.rests_on_assumed(own) {
+        return None;
+    }
+    let pieces = states.pieces_of(own, selected_id(selection)?).ok()?;
+    let [first, second] = pieces.as_slice() else {
+        return None;
+    };
+    match (
+        side_of(&first.vertices, origin, normal)?,
+        side_of(&second.vertices, origin, normal)?,
+    ) {
+        (true, false) => Some([first.id.clone(), second.id.clone()]),
+        (false, true) => Some([second.id.clone(), first.id.clone()]),
+        _ => None,
+    }
+}
+
+/// Lets later steps find the piece `id` of a split under `name`: as a body of the finished
+/// design where that holds the id, else as one the split made and a later step took away.
+fn name_half(source: &Value, id: String, name: &str, ctx: &mut Context) {
+    if ctx.row("bodies", &id).is_some() {
+        ctx.named_bodies.push((id, name.to_owned()));
+    } else if let Some(own) = source.get("id").and_then(Value::as_str) {
+        ctx.generated_bodies
+            .push(((own.to_owned(), id), name.to_owned()));
+    }
+}
+
 /// The stored id and the name of the one body a stored-result split works on: the body an
 /// earlier feature named by that id, or the one body the input state and the history both hold.
 /// It is never imported, because the features before it already build it.
@@ -2174,8 +2216,14 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
             ctx.named_bodies.push((kept.clone(), target.clone()));
             ctx.named_bodies.push((cut.clone(), piece.clone()));
         }
-        // The bodies still named are not all there are.
-        _ if all => ctx.unnamed_bodies = true,
+        _ if all => match stored_halves(source, selection, origin, normal, ctx) {
+            Some([front, behind]) => {
+                name_half(source, front, &target, ctx);
+                name_half(source, behind, &piece, ctx);
+            }
+            // The bodies still named are not all there are.
+            None => ctx.unnamed_bodies = true,
+        },
         _ => {}
     }
     let out = feature(
@@ -2282,6 +2330,134 @@ mod tests {
             let mapped = mirror(&row, &definition, &mut ctx).unwrap();
             assert_eq!(mapped["bodies"], json!(["Body 1"]));
             assert_eq!(mapped["combine"], json!(joins));
+        }
+    }
+
+    /// A split of the cube by the plane X = 0, whose result holds the cube itself at `kept` and
+    /// one more piece at each of `others`. The finished design holds only the cube.
+    fn stored_split(kept: f64, others: &[f64]) -> dutchman_core::Model {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Block", native_operation()),
+                design_feature(2, "Split", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        // 10 mm a side, from the origin along each axis.
+        let block = cadmpeg_ir::examples::unit_cube().unwrap();
+        let before = serde_json::to_value(&block.geometry).unwrap();
+        let at = |from: &str, to: &str, x: f64| {
+            let mut records: Value =
+                serde_json::from_str(&before.to_string().replace(from, to)).unwrap();
+            records["bodies"][0]["transform"] = json!([
+                [1.0, 0.0, 0.0, x],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0]
+            ]);
+            records
+        };
+        // The split body keeps its id and gets other faces.
+        let mut after = at("synthetic:cube:face#", "synthetic:cut:face#", kept);
+        for (n, x) in others.iter().enumerate() {
+            let piece = at("synthetic:cube:", &format!("synthetic:piece{n}:"), *x);
+            for (arena, rows) in piece.as_object().unwrap() {
+                if let (Some(all), Some(rows)) = (after[arena].as_array_mut(), rows.as_array()) {
+                    all.extend(rows.clone());
+                }
+            }
+        }
+        wire["design"]["evaluations"] = json!([(1, before.clone()), (2, after)].map(|(n, records)| json!({
+            "id":format!("test:design:evaluation#{n}"), "scope":scope, "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":format!("test:design:feature#{n}")}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+        })));
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        source
+    }
+
+    /// The split, and then a removal of the body `picked` from the state after the split.
+    fn remove_after_split(
+        source: &dutchman_core::Model,
+        held: &[&str],
+        picked: &str,
+    ) -> (Value, Result<Value, String>, bool) {
+        let split_id = "test:design:feature#2";
+        let states = dutchman_core::design_history::states::StateIndex::new(&source.ir);
+        let input = states.input_topology(split_id).unwrap();
+        let picks = |state: &Value, body: &str| {
+            json!({"kind": "historical", "value": {
+            "state": state, "bodies": [body]}})
+        };
+        let targets = picks(&input["id"], "synthetic:cube:body#0");
+        let model = json!({"bodies": [{"id": "synthetic:cube:body#0", "name": null}],
+            "feature_input_topologies": [input,
+                {"id": "after", "input_of": "remove", "bodies": held}]});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(source);
+        ctx.named_bodies
+            .push(("synthetic:cube:body#0".into(), "Block".into()));
+        let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+        let definition = json!({"pieces": "all", "targets": targets,
+            "tool": {"kind": "plane", "value": {"frame": {"origin": point([0.0; 3]),
+                "normal": point([1.0, 0.0, 0.0]), "u_axis": point([0.0, 1.0, 0.0])}}}});
+        let row = json!({"id": split_id, "name": "Split", "outputs": []});
+        let out = split(&row, &definition, &mut ctx).unwrap();
+        let unnamed = ctx.unnamed_bodies;
+        let removed = remove(
+            &json!({"id": "remove", "ordinal": 3}),
+            &json!({"mode": "delete_selected", "bodies": picks(&json!("after"), picked)}),
+            &mut ctx,
+        );
+        (out, removed, unnamed)
+    }
+
+    /// A removed piece is in no output of its split: only the states stored around the split
+    /// say which side it was on.
+    #[test]
+    fn a_later_step_picks_a_split_piece_the_finished_design_leaves_out() {
+        let (cube, other) = ("synthetic:cube:body#0", "synthetic:piece0:body#0");
+        for (kept, gone) in [(-50.0, 50.0), (50.0, -50.0)] {
+            let source = stored_split(kept, &[gone]);
+            for (picked, at) in [(cube, kept), (other, gone)] {
+                let (split, removed, unnamed) = remove_after_split(&source, &[cube, other], picked);
+                // The plane's normal points to +X, where the split body's name stays.
+                let expected = if at > 0.0 {
+                    split["body"].clone()
+                } else {
+                    split["body_names"][0].clone()
+                };
+                assert_eq!(
+                    removed.unwrap()["bodies"],
+                    json!([expected]),
+                    "{picked} {at}"
+                );
+                assert!(!unnamed);
+            }
+        }
+    }
+
+    #[test]
+    fn split_pieces_the_states_do_not_tell_apart_stay_unnamed() {
+        let held = ["synthetic:cube:body#0", "synthetic:piece0:body#0"];
+        // Two pieces on one side, a piece across the plane, and a third piece.
+        for (kept, others) in [
+            (50.0, vec![100.0]),
+            (-5.0, vec![50.0]),
+            (-50.0, vec![50.0, 100.0]),
+        ] {
+            let source = stored_split(kept, &others);
+            let (_, removed, unnamed) = remove_after_split(&source, &held, held[1]);
+            assert!(unnamed, "{kept} {others:?}");
+            assert_eq!(
+                removed.unwrap_err(),
+                "a body from an earlier history state is not supported yet when that state \
+                 holds several bodies"
+            );
         }
     }
 
