@@ -597,8 +597,9 @@ including the product of the counts in a chain. For mirror chains and repeated f
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
 why; turning verification off, or having no usable CLI, still writes unverified history. Nonuniform or
 skipped instances, progressive scaling, face seeds, and unresolved body or path references
-stop editable body-building history with a specific reason. A pattern that builds each copy
-against the model around it stays one pattern, or becomes one extrusion for each copy; see
+stop editable body-building history with a specific reason. A Fusion pattern that builds each
+copy against the model around it stays one pattern, or becomes one extrusion for each copy, also
+where it skips positions; see
 [Adjusting patterns](fusion.md#adjusting-patterns). This CADIR version has no solid-pattern symmetry
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.

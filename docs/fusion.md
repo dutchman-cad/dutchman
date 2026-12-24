@@ -518,14 +518,20 @@ Fusion's Adjust compute option builds every copy of a pattern against the model 
 copy lands. When a seed takes nothing from the model around it, its copies are the seed moved,
 and the pattern stays an editable SolidCraft pattern. That holds for an extrusion of stated
 length from its sketch plane or a distance from it, a revolution of stated angle, a primitive,
-and a hole of stated depth or through everything.
+and a hole of stated depth or through everything. A hole that starts on a flat face or a plane
+also needs a layout that keeps every copy on that plane. The Optimized compute option is read
+the same way as Adjust.
 
 Other extrusions that join or cut are rebuilt copy by copy, for rectangular and circular
 patterns. Each copy becomes its own sketch and extrusion, and the last one keeps the pattern's
 name. A cut through everything stays one. An end at a plane, at one flat face, or at the next
 face becomes the distance from the copy's own sketch, measured in the model the file stores for
-that step. The report says so with code `design-history/pattern-copies`. Later changes to the
-seed don't change these copies.
+that step. A flat face can have rounded corners. Extrusions of stated length are also rebuilt
+this way when the pattern leaves out some of its positions, because a SolidCraft pattern can't.
+
+The report says so with code `design-history/pattern-copies`. The copied sketches have no
+constraints or dimensions. Later changes to the seed, or to the pattern's count or spacing,
+don't change these copies.
 
 The history stops at the pattern with the reason, and the original geometry is kept, when a
 copy's end isn't certain:

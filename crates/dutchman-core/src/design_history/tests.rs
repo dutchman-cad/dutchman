@@ -1038,7 +1038,7 @@ pub(crate) fn datum(n: u32, name: &str, element: &str, construction: Value) -> V
 }
 
 /// A length parameter of the part, `value` mm, or one that states no resolved value.
-fn length_parameter(n: u32, name: &str, value: Option<f64>) -> Value {
+pub(crate) fn length_parameter(n: u32, name: &str, value: Option<f64>) -> Value {
     let mut row = json!({"id": format!("test:design:parameter#{n}"), "scope": SCOPE, "name": name,
         "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
         "unit": [{"symbol": "mm", "power": 1}], "definition": {"kind": "driven"},
@@ -1049,11 +1049,11 @@ fn length_parameter(n: u32, name: &str, value: Option<f64>) -> Value {
     row
 }
 
-fn bound(n: u32) -> Value {
+pub(crate) fn bound(n: u32) -> Value {
     json!({"kind": "parameter", "value": format!("test:design:parameter#{n}")})
 }
 
-fn blind_to(dimension: Value) -> Value {
+pub(crate) fn blind_to(dimension: Value) -> Value {
     json!({"kind": "between", "start": {"kind": "at_origin"},
         "end": {"kind": "amount", "value": dimension}})
 }

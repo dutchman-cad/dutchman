@@ -3104,8 +3104,9 @@ extrude's false outside flag or zero draft, or an extrude's or revolution's
 zero profile fit. The report fields are unchanged.
 
 The Info code `design-history/pattern-copies`, with the pattern's name as subject, says that an
-adjusting pattern was rebuilt as one sketch and extrusion for each copy, and how many. The
-report fields are unchanged.
+adjusting pattern was rebuilt as one sketch and extrusion for each copy, and how many. It also
+says that those sketches have no constraints or dimensions, and that later changes to the seed,
+or to the pattern's count or spacing, don't change the copies. The report fields are unchanged.
 
 When a hole's target body isn't stated and the source stores no bodies for that point in the
 history, the hole takes the only body that the earlier steps leave. `losses[]` then holds an

@@ -225,6 +225,8 @@ pub(super) mod tests {
     use super::super::tests::{
         blind, cut, design_only, extrude, feature, feature_id, new_body, square_sketch,
     };
+    use super::super::parameters::Binder;
+    use super::super::sketch::Sketches;
     use super::super::CODE_FEATURE;
     use super::*;
     use crate::Report;
@@ -422,6 +424,44 @@ pub(super) mod tests {
         // Without a start, the tool is only moved.
         undirected.as_object_mut().unwrap().remove("start");
         assert_eq!(check(&undirected, "plane", &row([0.0, 0.0, 1.0])), Ok(()));
+    }
+
+    #[test]
+    fn a_pattern_row_is_refused_where_a_hole_would_leave_its_start_face() {
+        let ir = design_only(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Pocket", extrude(2, Some(blind(2.0)), cut())),
+                feature(3, "Pattern", pattern(adjust(), rectangular(3))),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        );
+        let project = |method: Value, drill: [f64; 3]| {
+            let mut design = serde_json::to_value(&ir.design).unwrap();
+            for row in design["features"].as_array_mut().unwrap() {
+                if row["id"] == json!(feature_id(2)) {
+                    row["definition"]["operation"] = json!({"kind": "hole", "value": {
+                        "extent": {"kind": "through_all"},
+                        "start": {"at": {"kind": "input"}, "picks": {"kind": "unread"}},
+                        "direction": resolved(xyz(drill))}});
+                }
+            }
+            let plan = Plan::new(&design).unwrap();
+            super::super::pattern::project(
+                &pattern(method, rectangular(3))["value"],
+                &feature_id(3),
+                &plan,
+                &Sketches::new(&design),
+                &Binder::new(&design),
+            )
+        };
+        // The copies step along x.
+        assert!(project(adjust(), [0.0, 0.0, -1.0]).is_ok());
+        let refused = project(adjust(), [1.0, 0.0, 0.0]).unwrap_err();
+        assert!(refused.contains("adjusting pattern"), "{refused}");
+        assert!(refused.contains("would leave"), "{refused}");
+        assert!(project(json!({"kind": "identical"}), [1.0, 0.0, 0.0]).is_ok());
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! ends are found there.
 //!
 //! A cut through everything stays one. An end at a plane, at a flat face, or at the next face
-//! becomes the distance to it from the copy's own sketch. What a source means by building the
+//! becomes the distance to it from the copy's own sketch. A pattern that leaves out positions,
+//! which no SolidCraft pattern can, is written this way too when its seeds allow it. What a source means by building the
 //! copies one after another or all at once never matters for the copies written here: a tool
 //! that would see another copy's result is refused.
 
@@ -61,11 +62,23 @@ fn operation_of<'p>(id: &str, plan: &'p Plan) -> Option<&'p Value> {
     plan.features.get(id)?.pointer("/definition/operation")
 }
 
+/// Whether a pattern leaves out some of its positions.
+fn skips(operation: &Value) -> bool {
+    operation
+        .pointer("/value/instances/value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|instance| instance.get("change").and_then(kind) == Some("skipped"))
+}
+
 /// Whether feature `id` is a pattern that is projected one copy at a time, so no single row
 /// stands for all of its copies.
 pub(super) fn one_by_one(id: &str, plan: &Plan) -> bool {
     operation_of(id, plan).is_some_and(|operation| {
-        adjusting(operation) && named_seeds(operation).any(|seed| differs(seed, plan).is_some())
+        adjusting(operation)
+            && (skips(operation)
+                || named_seeds(operation).any(|seed| differs(seed, plan).is_some()))
     })
 }
 
@@ -714,7 +727,8 @@ fn renamed(value: &Value, names: &BTreeMap<&str, String>) -> Value {
 }
 
 /// The copies of adjusting pattern `feature`, in the order they are built, or `None` when the
-/// pattern doesn't adjust or every copy must be its seed moved.
+/// pattern doesn't adjust, or when one pattern row says it all: every copy must be its seed
+/// moved, and none is left out.
 pub(super) fn copies(
     operation: &Value,
     feature: &str,
@@ -728,7 +742,18 @@ pub(super) fn copies(
     let body = payload(operation);
     let ids = super::pattern::seed_features(body, feature, plan)?;
     if ids.iter().all(|id| differs(id, plan).is_none()) {
-        return Ok(None);
+        if !skips(operation) {
+            return Ok(None);
+        }
+        // Seeds that can't be copied one by one keep the pattern row, which lists the positions
+        // it leaves out for the mapper to refuse.
+        let copies = super::pattern::placed(body, feature, plan, sketches, binder)
+            .and_then(|layout| build(&ids, &layout, feature, plan, sketches, binder))
+            .ok();
+        if copies.is_none() {
+            binder.take();
+        }
+        return Ok(copies);
     }
     let layout = super::pattern::placed(body, feature, plan, sketches, binder)?;
     build(&ids, &layout, feature, plan, sketches, binder)
@@ -845,8 +870,8 @@ mod tests {
     };
     use super::super::landing::tests::{level, state};
     use super::super::tests::{
-        blind, cut, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
-        SCOPE,
+        blind, blind_to, bound, cut, design_only, design_with_parameters, extrude, feature,
+        feature_id, length_parameter, new_body, sketch_id, square_sketch, SCOPE,
     };
     use super::super::{CODE_FEATURE, CODE_PATTERN_COPIES};
     use super::*;
@@ -1026,6 +1051,81 @@ mod tests {
                 .unwrap();
             assert!(refused.contains(reason), "{refused}");
         }
+    }
+
+    #[test]
+    fn two_seeds_are_copied_together_and_keep_their_own_parameters() {
+        let mut both = pattern(adjust(), rectangular(3));
+        both["value"]["seeds"]["features"]["picks"]["value"] = json!([
+            {"target": {"kind": "feature_result", "value": feature_id(2)}},
+            {"target": {"kind": "feature_result", "value": feature_id(3)}}]);
+        let ir = design_with_parameters(
+            vec![
+                feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Pocket", through()),
+                feature(3, "Boss", extrude(3, Some(blind_to(bound(1))), apply("join"))),
+                feature(4, "Pattern", both),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2), square_sketch(3, 3)],
+            None,
+            vec![length_parameter(1, "Height", Some(3.0))],
+        );
+        let design = serde_json::to_value(&ir.design).unwrap();
+        let plan = Plan::new(&design).unwrap();
+        let copies = copies(
+            operation_of(&feature_id(4), &plan).unwrap(),
+            &feature_id(4),
+            &plan,
+            &Sketches::new(&design),
+            &Binder::new(&design),
+        )
+        .unwrap()
+        .unwrap();
+        let names: Vec<&str> = copies.iter().map(|copy| copy.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Pattern copy 2 of Pocket",
+                "Pattern copy 2 of Boss",
+                "Pattern copy 3 of Pocket",
+                "Pattern copy 3 of Boss",
+            ]
+        );
+        for copy in copies.chunks(2) {
+            assert!(copy[0].bound.is_empty());
+            assert_eq!(copy[0].extrude["value"]["op"], "cut");
+            assert_eq!(copy[1].bound, ["Height"]);
+            assert_eq!(copy[1].extrude["value"]["op"], "join");
+        }
+    }
+
+    #[test]
+    fn a_seed_of_stated_length_is_copied_one_by_one_only_around_a_gap() {
+        let seed = |boolean: Value| extrude(2, Some(blind(2.0)), boolean);
+        let mut gap = pattern(adjust(), rectangular(4));
+        gap["value"]["instances"]["value"] =
+            json!([{"index": [2], "change": {"kind": "skipped"}}]);
+        let copies = measured(seed(cut()), gap.clone(), Vec::new()).unwrap();
+        close(&lengths(&copies), &[2.0, 2.0]);
+        let origins: Vec<V3> = copies.iter().map(|copy| at(copy, "origin")).collect();
+        assert_eq!(origins, [[20.0, 0.0, 0.0], [60.0, 0.0, 0.0]]);
+
+        let last = |seed: Value, operation: Value| {
+            let (model, _) = projected(&design(seed, operation));
+            let rows = model["features"].as_array().unwrap();
+            rows.last().unwrap()["definition"]["value"].clone()
+        };
+        assert_eq!(last(seed(cut()), gap.clone())["kind"], "extrude");
+        // Without a gap it is one pattern, and so is a pattern whose copies are identical.
+        let whole = pattern(adjust(), rectangular(4));
+        assert_eq!(last(seed(cut()), whole)["kind"], "pattern");
+        let mut identical = gap.clone();
+        identical["value"]["seeds"]["method"] = json!({"kind": "identical"});
+        assert_eq!(last(seed(cut()), identical)["kind"], "pattern");
+        // A seed that makes its own body can't be copied one by one.
+        let bodies = last(seed(new_body()), gap);
+        assert_eq!(bodies["kind"], "pattern");
+        assert_eq!(bodies["value"]["pattern"]["omitted_instances"], json!([[2]]));
     }
 
     #[test]
