@@ -73,6 +73,7 @@ mod targets;
 mod thin;
 mod thin_loft;
 mod thread;
+mod unchanged_end;
 mod wire;
 
 pub(crate) use blend::{blend_listed_edges, with_listed_blends};
@@ -3423,6 +3424,7 @@ fn map_into(
     if let Some(model) = document.get_mut("model") {
         bind_captured_face_outputs(model, source_ir);
         prove_captured_transitions(model, source_ir);
+        unchanged_end::prove(model, source_ir);
         profile::resolve_sketch_features(model, target_version);
     }
     let wire = document.get("model").unwrap_or(&Value::Null);
