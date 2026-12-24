@@ -8697,6 +8697,7 @@ mod tests {
     /// between the occurrences of these keys (`None` for the design), with its frames meeting
     /// at x = 70. Gives what each written joint joins and the notes, after checking that every
     /// written joint meets there, at the same place in its own copy, and that nothing moved.
+    #[allow(clippy::type_complexity)]
     fn joined_in_nested_copies(
         joined: &[(Option<u32>, Option<u32>)],
     ) -> (Vec<(Vec<usize>, Vec<usize>)>, Vec<String>) {

@@ -4,7 +4,7 @@
 //!
 //! The archive's own design ("Bench") places a post and a cap for each insertion of a linked
 //! design. A linked design's parts are named in the bench's groups only by occurrence keys.
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::collections::BTreeMap;
 
