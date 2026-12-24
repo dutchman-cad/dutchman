@@ -331,6 +331,53 @@ fn diagonal((low, high): Corners) -> f64 {
         .sqrt()
 }
 
+/// Whether the stored state proves that no hole was filled: every body agrees in shape, and
+/// both sides say its face count. A filled hole can be too small a volume to see. A count the
+/// source gives only as a range proves nothing: the missing face can be the hole's.
+pub(crate) fn proves_holes(stored: &StoredStep, replayed: &[Replayed]) -> bool {
+    stored
+        .bodies
+        .iter()
+        .all(|body| body.faces.is_some_and(|(joined, stored)| joined == stored))
+        && replayed.iter().all(|body| body.faces.is_some())
+        && compare(stored, replayed) == Agreement::Matches { shape: true }
+}
+
+/// As [`proves_holes`] for a finished history, against the source's own geometry as SolidCraft
+/// evaluates it: the same bodies, each with the same known face count, volume and box.
+pub(crate) fn same_solids(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    history: &[u8],
+    original: &[u8],
+) -> bool {
+    match (
+        replay(cli, timeout, original),
+        replay(cli, timeout, history),
+    ) {
+        (Some(want), Some(got)) => equal_solids(&want, &got),
+        _ => false,
+    }
+}
+
+fn equal_solids(want: &[Replayed], got: &[Replayed]) -> bool {
+    if want.is_empty() || want.len() != got.len() || want.len() > MAX_BODIES {
+        return false;
+    }
+    let mut free: Vec<&Replayed> = got.iter().collect();
+    want.iter().all(|want| {
+        let found = free.iter().position(|got| {
+            let most = VOLUME_TOLERANCE * want.volume.abs().max(got.volume.abs());
+            want.faces.is_some()
+                && got.faces == want.faces
+                && want.volume.abs() > 0.0
+                && within((want.volume - got.volume).abs(), most)
+                && furthest(want.bounds, got.bounds) <= allowance(want.bounds)
+        });
+        found.map(|index| free.swap_remove(index)).is_some()
+    })
+}
+
 /// Compares the bodies the source stores after a step with the replay's there. The source's
 /// list can leave bodies out, so a replay with more is no difference. One with fewer is, unless
 /// the number of stored bodies is no evidence. A stored body of several pieces can be several
@@ -407,65 +454,6 @@ fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     Agreement::Matches { shape }
 }
 
-/// The bodies on both sides of a step: the ones the source stores and the ones the replay has.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Side<'a> {
-    pub(crate) stored: &'a StoredStep,
-    pub(crate) replayed: &'a [Replayed],
-}
-
-/// The volume of a stored body before and after a step that changed it in the source and
-/// changed nothing in the replay. `None` when either is not certain. Each side is compared with
-/// itself, so this sees a change too small to tell the replay from the source by.
-pub(crate) fn idle(before: Side<'_>, after: Side<'_>) -> Option<(f64, f64)> {
-    if !unchanged(before.replayed, after.replayed) {
-        return None;
-    }
-    changed(before.stored, after.stored)
-        .find(|(was, old, new)| {
-            // The replay has to hold the body as it was. One it holds as the step leaves it
-            // already has the change, from an earlier feature.
-            before.replayed.iter().any(|got| {
-                conflict(was, got).is_none() && (got.volume - old).abs() < (got.volume - new).abs()
-            })
-        })
-        .map(|(_, old, new)| (old, new))
-}
-
-/// The bodies a step changes for certain in the source, with their volumes before and after it.
-pub(crate) fn changed<'a>(
-    before: &'a StoredStep,
-    after: &'a StoredStep,
-) -> impl Iterator<Item = (&'a MeasuredBody, f64, f64)> {
-    // A state short of the last changes of the step before would show them as this step's.
-    let bodies: &[MeasuredBody] = if before.may_be_short {
-        &[]
-    } else {
-        before.bodies.as_slice()
-    };
-    bodies.iter().filter_map(move |was| {
-        // A body only one side holds may be one the reader left out of the other.
-        let is = after.bodies.iter().find(|is| is.id == was.id)?;
-        let ((old, old_error), (new, new_error)) = (was.volume?, is.volume?);
-        let least = old_error.max(0.0)
-            + new_error.max(0.0)
-            + crate::tolerances::STEP_CHANGE_RELATIVE * old.abs().max(new.abs());
-        ((old - new).abs() > least).then_some((was, old, new))
-    })
-}
-
-/// Whether two measurements of a replay show the same bodies.
-fn unchanged(before: &[Replayed], after: &[Replayed]) -> bool {
-    let (share, distance) = crate::tolerances::STEP_IDLE;
-    !before.is_empty()
-        && before.len() == after.len()
-        && before.iter().zip(after).all(|(a, b)| {
-            let most = share * a.volume.abs().max(b.volume.abs());
-            within((a.volume - b.volume).abs(), most)
-                && within(furthest(a.bounds, b.bounds), distance)
-        })
-}
-
 /// Finds stored body `index` a free replayed body it fits, moving earlier ones to other bodies
 /// they fit when that frees one.
 fn place(
@@ -497,6 +485,43 @@ mod tests {
 
     const PLACE: Agreement = Agreement::Matches { shape: false };
     const SHAPE: Agreement = Agreement::Matches { shape: true };
+
+    #[test]
+    fn a_filled_hole_too_small_to_weigh_shows_in_the_face_count() {
+        // A 100 by 100 mm plate with a 1 mm hole, filled by the replay.
+        let (mut stored, mut replayed) = cube_at(0.0);
+        stored.volume = Some((99_999.2, 0.001));
+        replayed.volume = 100_000.0;
+        stored.faces = Some((7, 7));
+        let state = |body: &MeasuredBody| StoredStep {
+            bodies: vec![body.clone()],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        assert!(!proves_holes(&state(&stored), &[replayed]));
+        assert!(!equal_solids(
+            &[Replayed {
+                faces: Some(7),
+                ..replayed
+            }],
+            &[replayed]
+        ));
+        assert!(equal_solids(&[replayed], &[replayed]));
+        // A face count either side doesn't say proves nothing.
+        let unknown = Replayed {
+            faces: None,
+            ..replayed
+        };
+        assert!(!equal_solids(&[unknown], &[replayed]));
+        assert!(!equal_solids(&[replayed], &[unknown]));
+        stored.faces = None;
+        assert!(!proves_holes(&state(&stored), &[replayed]));
+        stored.faces = Some((6, 7));
+        assert!(!proves_holes(&state(&stored), &[replayed]));
+        stored.faces = Some((6, 6));
+        assert!(proves_holes(&state(&stored), &[replayed]));
+    }
 
     fn cube_at(x: f64) -> (MeasuredBody, Replayed) {
         let bounds = ([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);
@@ -788,95 +813,6 @@ mod tests {
         let mut failed = cube.clone();
         failed["error"] = serde_json::json!("nonpositive mass or volume");
         assert!(bodies(serde_json::json!([cube, failed])).is_none());
-    }
-
-    /// [`idle`] for a step that takes `stored` and `replayed` from their first to their second.
-    fn idle_between(
-        stored: [&[MeasuredBody]; 2],
-        replayed: [&[Replayed]; 2],
-        short: bool,
-    ) -> Option<(f64, f64)> {
-        let [before, after] = stored.map(|bodies| StoredStep {
-            bodies: bodies.to_vec(),
-            counted: true,
-            complete: true,
-            may_be_short: false,
-        });
-        let before = StoredStep {
-            may_be_short: short,
-            ..before
-        };
-        let [was, is] = replayed;
-        idle(
-            Side {
-                stored: &before,
-                replayed: was,
-            },
-            Side {
-                stored: &after,
-                replayed: is,
-            },
-        )
-    }
-
-    #[test]
-    fn a_step_that_changes_only_the_source_is_idle() {
-        let (first, one) = cube_at(0.0);
-        let (second, two) = cube_at(50.0);
-        let mut cut = first.clone();
-        // Far below what tells a replayed volume from a stored one.
-        cut.volume = Some((999.99, 0.001));
-        let before = [first.clone(), second.clone()];
-        let after = [cut, second.clone()];
-        let replay = [one, two];
-        assert_eq!(against(&after, &replay), SHAPE);
-        let found = idle_between([&before, &after], [&replay, &replay], false);
-        assert_eq!(found, Some((1000.0, 999.99)));
-        // The source changes nothing either.
-        assert_eq!(
-            idle_between([&before, &before], [&replay, &replay], false),
-            None
-        );
-        // The replay changes a body, right or wrong: the other comparison judges that.
-        let mut other = two;
-        other.volume = 999.99;
-        assert_eq!(
-            idle_between([&before, &after], [&replay, &[one, other]], false),
-            None
-        );
-        // The state before may lack the last changes of the step before.
-        assert_eq!(
-            idle_between([&before, &after], [&replay, &replay], true),
-            None
-        );
-    }
-
-    #[test]
-    fn what_is_not_certain_makes_no_step_idle() {
-        let (was, got) = cube_at(0.0);
-        let with = |volume: Option<(f64, f64)>| MeasuredBody {
-            volume,
-            ..was.clone()
-        };
-        let idle_with = |is: MeasuredBody, got: Replayed| {
-            idle_between([std::slice::from_ref(&was), &[is]], [&[got], &[got]], false)
-        };
-        assert!(idle_with(with(Some((900.0, 0.001))), got).is_some());
-        // Not measured, or within the errors stated for the two volumes.
-        assert_eq!(idle_with(with(None), got), None);
-        assert_eq!(idle_with(with(Some((999.0, 1.0))), got), None);
-        assert_eq!(idle_with(with(Some((f64::NAN, 0.0))), got), None);
-        // A body with another id may be another body.
-        let mut renamed = with(Some((900.0, 0.001)));
-        renamed.id = "synthetic:body#renamed".to_owned();
-        assert_eq!(idle_with(renamed, got), None);
-        // The replay had the change before the step.
-        let mut early = got;
-        early.volume = 999.95;
-        assert_eq!(idle_with(with(Some((999.95, 0.001))), early), None);
-        // The replay doesn't hold the body at all.
-        let (_, far) = cube_at(50.0);
-        assert_eq!(idle_with(with(Some((900.0, 0.001))), far), None);
     }
 
     fn differs() -> Agreement {

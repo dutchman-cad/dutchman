@@ -35,7 +35,9 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let sketches = index(&sketches_rows)?;
     let entities = BTreeMap::new();
     let positions = BTreeMap::from([("sk", 0), ("sw", 1)]);
+    let curves = BTreeSet::new();
     let selections = Selections {
+        curves: &curves,
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -65,7 +67,9 @@ fn native_edge_picks_require_unique_members_of_the_captured_input() {
         json!({"id":"test:design:evaluation#input","input_of":"sweep",
         "edges":["test:brep:edge#rail"]}),
     ];
+    let curves = BTreeSet::new();
     let reader = Selections {
+        curves: &curves,
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -77,6 +81,24 @@ fn native_edge_picks_require_unique_members_of_the_captured_input() {
     }]}});
     let _: cadmpeg_ir::design::selection::SetSelection =
         serde_json::from_value(selection.clone()).unwrap();
+    // A state another selection of the sweep pins is not a second input.
+    let mut with_pin = states.to_vec();
+    with_pin.push(
+        json!({"id":"test:design:evaluation#pin","input_of":"sweep","selection_at":{"kind":"pinned"},
+        "edges":["test:brep:edge#rail"]}),
+    );
+    let pinned_reader = Selections {
+        curves: &curves,
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sweep",
+        topologies: &with_pin,
+    };
+    assert_eq!(
+        pinned_reader.read(&selection, "path").unwrap()["value"]["state"],
+        "test:design:evaluation#input"
+    );
     let path = reader.read(&selection, "path").unwrap();
     assert_eq!(path["kind"], "historical_edges");
     assert_eq!(path["value"]["edges"], json!(["test:brep:edge#rail"]));
@@ -119,7 +141,7 @@ fn supported_sweep_defaults_are_admitted_and_unknown_options_still_refuse() {
                     json!({"kind":if value.is_boolean() {"bool"} else {"text"},
                     "value":{"kind":"literal","value":value}}),
                 );
-            native_options(&operation).unwrap();
+            assert!(!native_options(&operation).unwrap());
         }
         let mut operation = json!({"native_options":{},"source_settings":{}});
         operation
@@ -249,4 +271,151 @@ fn explicit_sweep_targets_keep_source_order() {
     selection["picks"]["value"][0]["resolved"] = json!([
         {"kind":"face","value":"synthetic:design:face#0"}]);
     assert!(targets(&selection).is_err());
+}
+
+#[test]
+fn a_sketch_curve_path_pick_may_carry_its_native_name_and_cache() {
+    let sketch = json!({"id":"test:model:sketch#s","owner":"sk"});
+    let sketches = BTreeMap::from([("test:model:sketch#s", &sketch)]);
+    let entity = json!({"id":"test:model:entity#c","sketch":"test:model:sketch#s"});
+    let entities = BTreeMap::from([("test:model:entity#c", &entity)]);
+    let positions = BTreeMap::from([("sk", 0), ("sw", 1)]);
+    let reader = Selections {
+        curves: &BTreeSet::new(),
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sw",
+        topologies: &[],
+    };
+    let target = json!({"kind":"sketch_entity","value":"test:model:entity#c"});
+    let with = |extra: Value| {
+        let mut pick = json!({"target":target});
+        pick.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        reader.read(
+            &json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}}),
+            "path",
+        )
+    };
+    let row =
+        with(json!({"native":{"kind":"name","value":"n"},"resolved":[target.clone()]})).unwrap();
+    assert_eq!(row["kind"], "sketch_curves");
+    assert_eq!(row["value"]["curves"], json!(["test:model:entity#c"]));
+    let why = with(json!({"context":{"kind":"occurrence","value":[]}})).unwrap_err();
+    assert!(why.contains("occurrence or orientation"), "{why}");
+    assert_eq!(
+        with(json!({"witness":{"curves":[]}})).unwrap(),
+        with(json!({})).unwrap()
+    );
+    for field in ["domain", "resolution", "other"] {
+        let mut extra = json!({"native":{"kind":"name","value":"n"}});
+        extra[field] = json!({});
+        let why = with(extra).unwrap_err();
+        assert!(why.contains("occurrence or orientation"), "{field}: {why}");
+    }
+}
+
+#[test]
+fn several_faces_option_is_left_to_the_profile() {
+    for allow in [true, false] {
+        let operation = json!({"source_settings":{},"native_options":{
+            "fcstd:AllowMultiFace":{"kind":"bool","value":{"kind":"literal","value":allow}}}});
+        assert!(native_options(&operation).unwrap());
+    }
+}
+
+#[test]
+fn a_path_across_sketches_keeps_each_curve_with_its_sketch() {
+    let rows = [
+        json!({"id":"s1","owner":"f1"}),
+        json!({"id":"s2","owner":"f2"}),
+    ];
+    let curves = [
+        json!({"id":"e1","sketch":"s1"}),
+        json!({"id":"e2","sketch":"s2"}),
+    ];
+    let sketches = index(&rows).unwrap();
+    let entities = index(&curves).unwrap();
+    let mut positions = BTreeMap::from([("f1", 0), ("f2", 1), ("sweep", 2)]);
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"sketch_entity","value":"e1"}},
+        {"target":{"kind":"sketch_entity","value":"e2"}}]}});
+    let read = |positions: &BTreeMap<&str, usize>, what: &str| {
+        Selections {
+            curves: &BTreeSet::new(),
+            sketches: &sketches,
+            entities: &entities,
+            positions,
+            consumer: "sweep",
+            topologies: &[],
+        }
+        .read(&selection, what)
+    };
+    assert_eq!(
+        read(&positions, "path").unwrap(),
+        json!({"kind":"sketch_chain","value":[
+            {"sketch":"s1","curve":"e1"},{"sketch":"s2","curve":"e2"}]})
+    );
+    assert!(read(&positions, "guide rail")
+        .unwrap_err()
+        .contains("spans several sketches"));
+    positions.insert("f1", 3);
+    assert!(read(&positions, "path")
+        .unwrap_err()
+        .contains("not available at input"));
+}
+
+#[test]
+fn a_sweep_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
+    let mut doc = document();
+    doc["design"]["features"][1] = json!({"id":"sk","definition":{"operation":{"kind":"sketch"}}});
+    doc["design"]["containers"] = json!([{"kind":"ordered","value":{"id":"t","kind":"timeline",
+        "members":[{"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}]);
+    doc["design"].as_object_mut().unwrap().remove("evaluations");
+    let operation = &mut doc["design"]["features"][0]["definition"]["operation"]["value"];
+    operation["section"] = json!({"kind":"generated","shape":{"kind":"circle",
+        "value":{"diameter":{"kind":"literal","value":2.0}}}});
+    operation["output"]["boolean"] = json!({"kind":"apply","op":{"kind":"join"},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    let design = &doc["design"];
+    let (row, _) = super::project(
+        &design["features"][0]["definition"]["operation"]["value"],
+        "sw",
+        &Plan::new(design).unwrap(),
+        &Sketches::new(design),
+        &super::super::parameters::Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["shape"]["op"], "new_body");
+}
+
+#[test]
+fn recorded_dependencies_are_no_sweep_option() {
+    let ids = json!({"onshape:dependency_feature_ids":{"kind":"list","value":[]},
+        "onshape:dependency_operation_ids":{"kind":"list","value":[]}});
+    assert!(native_options(&json!({"native_options":{},"source_settings":ids})).is_ok());
+    assert!(native_options(&json!({"native_options":ids,"source_settings":{}})).is_err());
+    let other = json!({"onshape:synthetic":{"kind":"list","value":[]}});
+    assert!(native_options(&json!({"native_options":{},"source_settings":other})).is_err());
+}
+
+#[test]
+fn only_one_outline_counts_as_one_face() {
+    let circle = |id: &str, u: f64, radius: f64| {
+        json!({"id":id,"sketch":"s","definition":{"kind":"free","value":{"kind":"circle","value":{
+            "center":{"u":u,"v":0.0},"radius":radius}}}})
+    };
+    #[allow(clippy::let_and_return)]
+    let one = |entities: Vec<Value>| {
+        let design = json!({"sketches":[{"id":"s"}],"sketch_entities":entities});
+        let sketches = Sketches::new(&design);
+        let proved = sketches.one_face(&json!({"kind":"sketch","value":"s"}));
+        proved
+    };
+    assert!(one(vec![circle("a", 0.0, 2.0)]));
+    assert!(one(vec![circle("a", 0.0, 2.0), circle("b", 0.0, 1.0)]));
+    assert!(!one(vec![circle("a", 0.0, 2.0), circle("b", 10.0, 1.0)]));
+    assert!(!one(Vec::new()));
 }

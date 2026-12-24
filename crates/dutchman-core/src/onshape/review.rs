@@ -178,9 +178,54 @@ pub(crate) fn variable(name: &str, id: &str, kind: &str, expression: &str) -> Va
         {"parameterId":key,"expression":expression}]})
 }
 
+// The codec route is pinned: the established reader handled variables already.
+#[test]
+fn a_single_variable_assignment_binds_its_scope_variable() {
+    let bytes = edit(&fixture("plate-fillet"), |path, value| {
+        if !path.ends_with("features.json") {
+            return;
+        }
+        let features = value["features"].as_array_mut().unwrap();
+        parameter(&mut features[1], "depth")["expression"] = json!("#span");
+        features.insert(1, variable("span", "only", "LENGTH", "3 mm"));
+    });
+    let result = decode_codec(&bytes);
+    let wire = wire(&result);
+    assert_eq!(kind(&wire, 1), "tree_node");
+    assert_eq!(kind(&wire, 2), "extrude");
+    assert_eq!(
+        wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]
+            ["termination"]["length"],
+        3.0
+    );
+    validate(result);
+}
+
+#[test]
+fn a_later_variable_assignment_gives_later_consumers_its_value() {
+    let bytes = edit(&fixture("plate-fillet"), |path, value| {
+        if !path.ends_with("features.json") {
+            return;
+        }
+        let features = value["features"].as_array_mut().unwrap();
+        parameter(&mut features[1], "depth")["expression"] = json!("#span");
+        features.insert(1, variable("span", "replacement", "LENGTH", "2 mm"));
+        features.insert(1, variable("span", "original", "LENGTH", "1 mm"));
+    });
+    let result = decode(&bytes);
+    let wire = wire(&result);
+    assert_eq!(kind(&wire, 3), "extrude");
+    assert_eq!(
+        wire["model"]["features"][3]["definition"]["value"]["value"]["extent"]["side"]
+            ["termination"]["length"],
+        2.0
+    );
+    validate(result);
+}
+
 #[test]
 fn latest_refused_variable_binding_blocks_later_consumers() {
-    for replacement in ["2 mm", "unsupported(2 mm)", "repeated-name", "missing-name"] {
+    for replacement in ["unsupported(2 mm)", "repeated-name", "missing-name"] {
         let bytes = edit(&fixture("plate-fillet"), |path, value| {
             if !path.ends_with("features.json") {
                 return;
@@ -595,8 +640,30 @@ fn blind_holes_require_drill_point_and_depth_reference_and_read_thread_facts() {
                 assert_eq!(hole["bottom"]["depth_to_tip"], true);
             }
         } else {
-            assert_eq!(kind(&wire, 5), "native", "{case}");
-            assert!(loss(&result, "onshape/history.not-supported"));
+            let assumed = matches!(
+                case,
+                "missing-angle" | "missing-thread-hand" | "missing-thread-mode"
+            );
+            // A value the reader assumes keeps the hole; the loss names the assumption.
+            let expected = if assumed { "hole" } else { "native" };
+            assert_eq!(kind(&wire, 5), expected, "{case}");
+            if assumed {
+                let design = serde_json::to_value(&result.ir().design).unwrap();
+                let feature = design["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|feature| feature["name"] == "Tapped")
+                    .unwrap();
+                assert_eq!(feature["definition"]["operation"]["kind"], "hole");
+                assert!(
+                    loss(&result, "onshape/history.hole-default-assumed"),
+                    "{case}: {:?}",
+                    result.report().losses()
+                );
+            } else {
+                assert!(loss(&result, "onshape/history.not-supported"));
+            }
         }
         validate(result);
     }

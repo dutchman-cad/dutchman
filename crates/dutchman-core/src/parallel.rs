@@ -141,6 +141,30 @@ pub fn workers_with_memory(
     worker_limit(requested, parts, bytes_per_part, cpus, available)
 }
 
+/// The most threads cadmpeg may use for one read or one measurement.
+#[cfg(not(target_family = "wasm"))]
+const READER_THREADS: usize = 4;
+
+/// Keeps cadmpeg to [`READER_THREADS`], or to the CPUs there are when those are fewer. Its own
+/// default is every CPU. More threads barely shorten the read of a large part, and the memory
+/// each one frees stays in that thread's pool, which adds up when Dutchman measures the stored
+/// states of a design in hundreds of short calls. A `CADMPEG_THREADS` the caller set stands. Call it at the start of a program: cadmpeg reads the variable once.
+#[cfg(not(target_family = "wasm"))]
+pub fn limit_reader_threads() {
+    let set = std::env::var(cadmpeg_core::parallelism::THREADS_ENV).ok();
+    let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+    if let Some(threads) = reader_threads(set.as_deref(), cpus) {
+        std::env::set_var(cadmpeg_core::parallelism::THREADS_ENV, threads.to_string());
+    }
+}
+
+/// The limit to set where `set` is what the caller chose; `None` when that choice counts.
+#[cfg(not(target_family = "wasm"))]
+fn reader_threads(set: Option<&str>, cpus: usize) -> Option<usize> {
+    let chosen = set.and_then(|value| value.parse::<std::num::NonZeroUsize>().ok());
+    chosen.is_none().then_some(READER_THREADS.min(cpus).max(1))
+}
+
 /// The least free memory kept back from parallel workers.
 const MARGIN_FLOOR: u64 = 1 << 30;
 
@@ -190,6 +214,46 @@ mod tests {
             Ok(item * 2)
         });
         assert_eq!(results, [Some(0), None, Some(4), None, Some(8), Some(10)]);
+    }
+
+    #[test]
+    fn a_chosen_reader_thread_count_stands() {
+        assert_eq!(reader_threads(Some("16"), 32), None);
+        for unset in [None, Some(""), Some("0"), Some("many")] {
+            assert_eq!(reader_threads(unset, 32), Some(READER_THREADS), "{unset:?}");
+        }
+        assert_eq!(reader_threads(None, 2), Some(2));
+    }
+
+    /// cadmpeg reads the variable once per process, so each case runs in one of its own.
+    #[test]
+    fn cadmpeg_keeps_to_the_reader_thread_limit() {
+        const CASE: &str = "DUTCHMAN_TEST_READER_THREADS";
+        if let Ok(expected) = std::env::var(CASE) {
+            limit_reader_threads();
+            assert_eq!(cadmpeg_core::parallelism().to_string(), expected);
+            return;
+        }
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        let limit = READER_THREADS.min(cpus).to_string();
+        for (set, expected) in [(None, limit.as_str()), (Some("3"), "3")] {
+            // visible: a test runs its own binary again, from the console running the tests.
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+            child
+                .args([
+                    "--exact",
+                    "parallel::tests::cadmpeg_keeps_to_the_reader_thread_limit",
+                ])
+                .env(CASE, expected)
+                .env_remove(cadmpeg_core::parallelism::THREADS_ENV);
+            if let Some(set) = set {
+                child.env(cadmpeg_core::parallelism::THREADS_ENV, set);
+            }
+            let out = child.output().unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{set:?}: {said}");
+            assert!(said.contains("1 passed"), "{set:?}: {said}");
+        }
     }
 
     #[test]

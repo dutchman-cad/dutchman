@@ -4,22 +4,21 @@ use super::*;
 type LoadedPart = Result<(usize, std::rc::Rc<Model>), (Stage, String)>;
 
 /// Select resolved occurrence geometry before constructing the component tree.
-pub(super) fn select_configuration(model: &mut Model, requested: &str, report: &mut Report) {
-    let Some(selected) = model.configuration_geometry.get(requested) else {
-        return;
-    };
+pub(super) fn select_configuration(
+    model: &Model,
+    requested: &str,
+    report: &mut Report,
+) -> Option<Model> {
+    let selected = model.configuration_geometry.get(requested)?;
     let mut selected = selected.as_ref().clone();
-    let Some(requested_id) = selected
+    let requested_id = selected
         .design
         .configurations
         .iter()
         .find(|configuration| {
             configuration.name.as_ref().map(|name| name.as_str()) == Some(requested)
         })
-        .map(|configuration| configuration.id.clone())
-    else {
-        return;
-    };
+        .map(|configuration| configuration.id.clone())?;
     // The history writer does not accept configuration feature/parameter overrides yet.
     // Preserve saved history only when this is already the saved active state.
     let saved = crate::decode::active_configuration(&selected)
@@ -42,11 +41,24 @@ pub(super) fn select_configuration(model: &mut Model, requested: &str, report: &
             .collect();
         report.push_at(Stage::Project, Severity::Degraded, "history", format!("configuration \"{requested}\" uses its resolved geometry without history; configuration-specific feature states and parameter values are not supported yet by the history writer"));
     }
+    let selected = crate::ModelIr::from(selected);
     if saved {
-        crate::design_history::project(&selected, report);
+        selected.keep_history().tell(report);
     }
-    model.ir = selected;
-    model.name = format!("{} [{requested}]", model.name);
+    Some(Model {
+        ir: selected,
+        name: format!("{} [{requested}]", model.name),
+        fidelity: model.fidelity.clone(),
+        source_file: model.source_file.clone(),
+        assembly: model.assembly.clone(),
+        source_step: model.source_step.clone(),
+        merge_bodies: model.merge_bodies,
+        openscad: model.openscad.clone(),
+        // The mesh shows the saved configuration.
+        preview: model.preview.filter(|_| saved),
+        configuration_geometry: model.configuration_geometry.clone(),
+        linked_copies: model.linked_copies.clone(),
+    })
 }
 
 /// A scope names one active configuration; that proves identity only when exactly one scope does.
@@ -70,6 +82,50 @@ fn report_configuration_fallback(
         format!("occurrence \"{}\"", occurrence.unwrap_or("unnamed")),
         format!("configuration \"{requested}\" could not be selected; placed the file's available {available}; the requested body membership could not be resolved"),
     );
+}
+
+/// The bodies an assembly file holds itself, as its only part, when it places no component
+/// that can be written; `None` when it holds none.
+fn own_bodies(model: &Model) -> Result<Option<Assembly>, String> {
+    let bodies: Vec<&str> = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .collect();
+    if bodies.is_empty() {
+        return Ok(None);
+    }
+    let document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
+    let part = only(
+        model,
+        &document,
+        &bodies,
+        HistoryOwner::Root,
+        model.name.clone(),
+    )?;
+    let hidden = all_hidden(&part);
+    let mut assembly = Assembly {
+        own_part: Some(0),
+        parts: vec![part].into(),
+        placements: vec![Placement {
+            unproven: false,
+            hidden,
+            name: None,
+            part: 0,
+            transform: IDENTITY,
+        }],
+        joints: Vec::new(),
+        left_out: Vec::new(),
+        held: Vec::new(),
+        joint_notes: Vec::new(),
+        stored_placements: Vec::new(),
+        identities: vec![None],
+        definitions: vec![None],
+    };
+    assembly.remember_placements();
+    Ok(Some(assembly))
 }
 
 pub(super) fn resolve(
@@ -117,9 +173,10 @@ pub(super) fn resolve(
                     Stage::Input,
                     format!(
                         "{stored}: {err}; also looked beside the assembly in {}; \
-                         copy the referenced parts beside the assembly with their referenced \
-                         names, or zip the project with its parts and convert the ZIP",
-                        folder.display()
+                         add the missing part file \"{}\" to the assembly's folder and convert again, \
+                         or zip the project with its parts and convert the ZIP",
+                        folder.display(),
+                        file.unwrap_or(stored)
                     ),
                 )
             })?;
@@ -181,7 +238,6 @@ pub(super) fn resolve(
                                     reads,
                                     configuration,
                                 )
-                                .map(std::rc::Rc::new)
                                 .map_err(|err| (err.stage(), err.to_string()));
                                 report.append_prefixed(part_report, file.unwrap_or(stored));
                                 if let Err(error) = &loaded {
@@ -246,18 +302,20 @@ pub(super) fn resolve(
             }
         )));
     }
-    let mut assembly = local_components_with_threads(
+    let components = local_components_with_threads(
         model,
         &external,
         finder.threads,
         finder.part_positions,
         report,
     )
-    .map_err(Error::Assembly)?
-    .map(|(assembly, _)| assembly)
-    .ok_or_else(|| {
-        Error::Assembly("no component placements could be read from the assembly".to_owned())
-    })?;
+    .map_err(Error::Assembly)?;
+    let mut assembly = match components {
+        Some((assembly, _)) => assembly,
+        None => own_bodies(model).map_err(Error::Assembly)?.ok_or_else(|| {
+            Error::Assembly("no component placements could be read from the assembly".to_owned())
+        })?,
+    };
     // Layout numbers are local to this component-tree build. Distinct assembly files
     // must not make unrelated leaf parts share a writer definition just because both
     // were assigned layout 0. Already resolved external trees keep their own namespace.
@@ -312,7 +370,7 @@ mod tests {
 
     fn assembly(cube: &Model, rows: Vec<Value>) -> Model {
         Model {
-            ir: crate::test_products::read(&assembly_wire(cube, rows)),
+            ir: crate::test_products::read(&assembly_wire(cube, rows)).into(),
             ..cube.clone()
         }
     }
@@ -396,6 +454,128 @@ mod tests {
                 }
             })
             .collect();
+    }
+
+    #[test]
+    fn missing_part_names_the_file_to_add_in_a_nine_part_assembly() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = cube();
+        // Nine distinct synthetic part references, plus a repeat of the missing ninth.
+        for i in 0..8 {
+            std::fs::write(dir.path().join(format!("Part{i}.SLDPRT")), []).unwrap();
+        }
+        let rows = (0..10)
+            .map(|i| {
+                occurrence(
+                    i,
+                    &format!(r"C:\Synthetic\part{}.sldprt", i.min(8)),
+                    json!({"kind":"root"}),
+                )
+            })
+            .collect();
+        let source = assembly(&cube, rows);
+        let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+        let mut report = Report::default();
+        let result = resolve(
+            &source,
+            &dir.path().join("Top.sldasm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(dir.path())),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(result.completeness().placed, 8);
+        assert_eq!(result.completeness().placements(), 10);
+        assert_eq!(result.left_out.len(), 2);
+        for left in &result.left_out {
+            assert_eq!(left.file.as_deref(), Some("part8.sldprt"));
+            assert!(left.reason.contains("not found"));
+            assert!(left
+                .reason
+                .contains("add the missing part file \"part8.sldprt\""));
+        }
+    }
+
+    #[test]
+    fn selecting_a_configuration_keeps_the_cached_source_unchanged() {
+        let mut part = cube();
+        configured(
+            &mut part,
+            "Short",
+            &[("Tall", "synthetic:model:body#alternate")],
+            &[],
+        );
+        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
+        let original_name = part.name.clone();
+        let original_body = part.ir.geometry.bodies[0].id.clone();
+        let mut reads = SolidWorksReads::new();
+        let decode = |_, _: &Path, _: &mut Report| Ok(part.clone());
+        let finder = Finder::new(&PartSearch::default());
+        let mut load = |configuration| {
+            read_cached(
+                Format::SolidWorksPart,
+                Path::new("synthetic-cache.sldprt"),
+                &mut Report::default(),
+                &decode,
+                &finder,
+                &mut Vec::new(),
+                &mut reads,
+                configuration,
+            )
+            .unwrap()
+        };
+        let base = load(None);
+        let selected = load(Some("Tall"));
+        assert_ne!(selected.ir.geometry.bodies[0].id, original_body);
+        assert_eq!(base.ir.geometry.bodies[0].id, original_body);
+        assert_eq!(base.name, original_name);
+        assert!(std::rc::Rc::ptr_eq(&base, &load(None)));
+        assert!(std::rc::Rc::ptr_eq(&selected, &load(Some("Tall"))));
+    }
+
+    #[test]
+    fn an_assembly_that_places_nothing_keeps_the_bodies_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let cube = cube();
+        let mut suppressed = occurrence(1, "Pin.SLDPRT", json!({"kind":"root"}));
+        suppressed["suppressed"] = json!(true);
+        for own in [true, false] {
+            let mut wire = assembly_wire(&cube, vec![suppressed.clone()]);
+            if own {
+                wire["geometry"]["bodies"] =
+                    crate::ir_wire::to_value(&cube.ir).unwrap()["geometry"]["bodies"].clone();
+            }
+            let source = Model {
+                ir: crate::test_products::read(&wire).into(),
+                ..cube.clone()
+            };
+            std::fs::write(dir.path().join("Pin.SLDPRT"), b"").unwrap();
+            let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+            let result = resolve(
+                &source,
+                &dir.path().join("Top.SLDASM"),
+                &mut Report::default(),
+                &decode,
+                &Finder::new(&PartSearch::project(dir.path())),
+                &mut Vec::new(),
+                &mut SolidWorksReads::new(),
+            );
+            if own {
+                let assembly = result.unwrap().unwrap();
+                assert_eq!(assembly.own_part, Some(0));
+                assert_eq!(assembly.placements.len(), 1);
+                assert_eq!(
+                    assembly.parts[0].ir.geometry.bodies.len(),
+                    cube.ir.geometry.bodies.len()
+                );
+            } else {
+                let error = result.unwrap_err().to_string();
+                assert!(error.contains("no component placements"), "{error}");
+            }
+        }
     }
 
     #[test]
@@ -514,12 +694,36 @@ mod tests {
             assert!(loss.detail.contains("looked beside the assembly"));
             assert!(loss
                 .detail
-                .contains("copy the referenced parts beside the assembly"));
+                .contains(&format!("add the missing part file \"{name}\"")));
             assert!(loss.detail.contains("zip the project with its parts"));
             assert!(result
                 .left_out
                 .iter()
                 .any(|part| { part.file.as_deref() == Some(name) && part.reason == loss.detail }));
+        }
+    }
+
+    #[test]
+    fn only_the_saved_configuration_keeps_the_measures_of_the_display_mesh() {
+        let preview = crate::Preview {
+            size: [1.0; 3],
+            area: 6.0,
+            corners: [1.0; 3],
+            apart: 0.0,
+        };
+        let mut part = cube();
+        configured(
+            &mut part,
+            "Short",
+            &[("Tall", "synthetic:model:body#alternate")],
+            &[],
+        );
+        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
+        part.preview = Some(preview);
+        for (requested, expected) in [("Short", Some(preview)), ("Tall", None)] {
+            let selected = select_configuration(&part, requested, &mut Report::default()).unwrap();
+            assert!(selected.name.ends_with(&format!("[{requested}]")));
+            assert_eq!(selected.display_preview(), expected, "{requested}");
         }
     }
 
@@ -574,7 +778,7 @@ mod tests {
             .iter_mut()
             .find(|definition| definition["id"] == prototype)
             .unwrap()["storage"]["object"] = json!("Long");
-        source.ir = crate::test_products::read(&wire);
+        *source.ir = crate::test_products::read(&wire);
         let mut part = cube.clone();
         configured(&mut part, "Default", &[], &[]);
         let reads = Cell::new(0);
@@ -614,6 +818,138 @@ mod tests {
             .collect();
         assert_eq!(losses.len(), 1);
         assert!(losses[0].detail.contains("Long"));
+    }
+
+    /// A mate's name, its kind, and the axis or plane it picks on each part, in the assembly.
+    type StatedMate = (&'static str, &'static str, &'static str, [f64; 3], [f64; 3]);
+
+    /// `mates` as the design joints cadmpeg states between the first two occurrences of `source`.
+    fn mated(source: &Model, mates: &[StatedMate]) -> Model {
+        let mut wire = crate::ir_wire::to_value(&source.ir).unwrap();
+        let root = wire["model"]["product_definitions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["storage"]["kind"] == "file" && row["storage"].get("source").is_none())
+            .unwrap()["id"]
+            .clone();
+        let placed: Vec<(Value, f64)> = wire["model"]["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["id"].clone(), row["transform"][0][3].as_f64().unwrap()))
+            .collect();
+        let xyz = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+        let features: Vec<Value> = mates
+            .iter()
+            .enumerate()
+            .map(|(index, (name, kind, on, at, along))| {
+                let side = |(id, x): &(Value, f64)| {
+                    let mut resolved = json!({"origin": xyz([at[0] - x, at[1], at[2]])});
+                    if *on == "plane" {
+                        resolved["normal"] = xyz(*along);
+                        resolved["x_axis"] = xyz([along[2], along[0], along[1]]);
+                    } else {
+                        resolved["direction"] = xyz(*along);
+                    }
+                    json!({"kind": on, "after": [], "resolved_in": {}, "resolved": resolved,
+                        "inputs": [{"reference": {"kind": "picks", "value": {
+                            "at": {"kind": "current"}, "picks": {"kind": "named", "value": [{
+                                "target": {"kind": "native", "value": {}},
+                                "native": {"codec": "sldprt",
+                                    "value": {"kind": "text", "value": "face"}},
+                                "context": {"kind": "occurrence", "value": [{"occurrence":
+                                    {"kind": "occurrence", "value": id}}]}}]}}}}]})
+                };
+                let free = json!({"kind": "literal", "value": false});
+                let (kind, options) = if *kind == "concentric" {
+                    (
+                        json!({"kind": kind}),
+                        json!({"sldprt:lock_rotation": {"kind": "bool", "value": free}}),
+                    )
+                } else {
+                    (json!({"kind": kind, "value": {}}), json!({}))
+                };
+                json!({"id": format!("sldprt:model:feature#mate-0-{index}"), "name": name,
+                    "suppressed": free, "definition": {"operation": {"kind": "joint", "value": {
+                        "connectors": [side(&placed[0]), side(&placed[1])], "kind": kind,
+                        "native_options": options, "source_settings": {}}}}})
+            })
+            .collect();
+        let members: Vec<Value> = features
+            .iter()
+            .map(|feature| json!({"kind": "feature", "value": feature["id"]}))
+            .collect();
+        let design = &mut wire["design"];
+        design["scopes"] = json!([{"definition": root, "roots": ["sldprt:model:container#mates"],
+            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]);
+        design["containers"] = json!([{"kind": "ordered", "value": {
+            "id": "sldprt:model:container#mates", "kind": "timeline", "members": members,
+            "folders": [], "rollback": {"kind": "end"}}}]);
+        design["features"] = json!(features);
+        Model {
+            ir: crate::ir_wire::from_value(wire).unwrap().into(),
+            ..source.clone()
+        }
+    }
+
+    #[test]
+    fn mates_between_parts_in_their_own_files_become_a_joint_and_move_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Block.sldprt"), b"").unwrap();
+        let cube = cube();
+        let root = json!({"kind":"root"});
+        let source = assembly(
+            &cube,
+            vec![
+                occurrence(1, "Block.sldprt", root.clone()),
+                occurrence(2, "Block.sldprt", root),
+            ],
+        );
+        let resolved = |source: &Model| {
+            let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+            resolve(
+                source,
+                &dir.path().join("Top.sldasm"),
+                &mut Report::default(),
+                &decode,
+                &Finder::new(&PartSearch::default()),
+                &mut Vec::new(),
+                &mut SolidWorksReads::new(),
+            )
+            .unwrap()
+            .unwrap()
+        };
+        let poses = |assembly: &Assembly| -> Vec<Placement3x4> {
+            assembly.placements.iter().map(|p| p.transform).collect()
+        };
+        let up = [0.0, 0.0, 1.0];
+        let pin = ("Concentric1", "concentric", "axis", [45.0, 5.0, 2.0], up);
+        let face = ("Coincident1", "coincident", "plane", [0.0, 0.0, 10.0], up);
+
+        let hinge = resolved(&mated(&source, &[pin, face]));
+        assert_eq!(poses(&hinge), poses(&resolved(&source)));
+        assert_eq!(hinge.joint_notes, []);
+        let [joint] = hinge.joints.as_slice() else {
+            panic!("not one joint: {:?}", hinge.joints);
+        };
+        assert_eq!((&joint.a, &joint.b), (&vec![0], &vec![1]));
+        assert!(!joint.suppressed);
+        let Motion::Revolute { angle, limits } = joint.motion else {
+            panic!("not revolute: {:?}", joint.motion);
+        };
+        assert!(angle.abs() < 1e-12 && limits.is_none());
+        // The hinge, at (45, 5, 10) in the assembly, from parts at x = 30 and 60.
+        assert_eq!(joint.frame_a.map(|row| row[3]), [15.0, 5.0, 10.0]);
+        assert_eq!(joint.frame_b.map(|row| row[3]), [-15.0, 5.0, 10.0]);
+
+        let loose = resolved(&mated(&source, &[pin]));
+        assert_eq!(poses(&loose), poses(&hinge));
+        assert!(loose.joints.is_empty());
+        assert_eq!(loose.joint_notes.len(), 1);
+        assert!(loose.joint_notes[0]
+            .text
+            .starts_with("joint 1: mate \"Concentric1\" is left out: "));
     }
 
     #[test]
@@ -731,6 +1067,51 @@ mod tests {
             assert_eq!(report.losses().len(), 1);
             assert!(report.losses()[0].detail.ends_with(reason));
         }
+    }
+
+    #[test]
+    fn releasing_display_meshes_keeps_the_projected_history() {
+        use crate::design_history::{tests as design, PROJECTION_CALLS};
+        let mut source = cube();
+        source.ir = design::with_final_cube(design::block(Some(design::blind(5.0)))).into();
+        let target = "synthetic:display:tessellation#triangle";
+        source.ir.model.tessellations.push(
+            cadmpeg_ir::tessellation::Tessellation::new(
+                target.try_into().unwrap(),
+                cadmpeg_ir::tessellation::TessellationMesh::List {
+                    vertices: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]]
+                        .map(|[x, y]| cadmpeg_ir::math::Point3::new(x, y, 0.0))
+                        .to_vec(),
+                    triangles: vec![[0, 1, 2]],
+                },
+                Vec::new(),
+            )
+            .unwrap(),
+        );
+        source.ir.model.appearance_bindings.push(
+            serde_json::from_value(json!({
+                "id": "synthetic:display:binding#mesh",
+                "target": {"entity": {"kind": "tessellation", "value": target}},
+                "appearance": "synthetic:display:appearance#paint", "channels": {}
+            }))
+            .unwrap(),
+        );
+        let calls = || PROJECTION_CALLS.with(Cell::get);
+        let before = calls();
+        let kept = source.ir.keep_history();
+        assert!(kept.rows().is_some());
+        // A part is released while it is decoded and again when it is read as a part.
+        for _ in 0..2 {
+            release_solidworks_display(&mut source, &mut Report::default());
+            assert!(source.ir.model.tessellations.is_empty());
+            assert!(source.ir.model.appearance_bindings.is_empty());
+            assert_eq!(source.ir.history().rows(), kept.rows());
+        }
+        assert_eq!(calls(), before + 1);
+        // A projection of the document without the meshes gives the same rows.
+        source.ir.release_history();
+        assert_eq!(source.ir.history().rows(), kept.rows());
+        assert_eq!(calls(), before + 2);
     }
 
     #[test]
@@ -1001,7 +1382,7 @@ mod tests {
         );
         wire["model"]["product_definitions"] = json!([{"id": "synthetic:assembly:component#holder", "kind": "part", "source_name": "Holder", "bodies": [], "bom_properties": {}}]);
         let source = Model {
-            ir: crate::test_products::read(&wire),
+            ir: crate::test_products::read(&wire).into(),
             ..cube.clone()
         };
         let dir = tempfile::tempdir().unwrap();

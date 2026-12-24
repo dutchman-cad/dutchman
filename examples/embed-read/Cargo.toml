@@ -1,0 +1,25 @@
+[package]
+name = "dutchman-embed-read"
+description = "An example of building on dutchman-core: reads one CAD file and its design history"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[[bin]]
+name = "dutchman-embed-read"
+path = "src/main.rs"
+
+# No format by default, so a build links only the readers it names: see docs/embedding.md.
+[features]
+nx = ["dutchman-core/nx"]
+solidworks = ["dutchman-core/solidworks"]
+creo = ["dutchman-core/creo"]
+formats = ["dutchman-core/formats"]
+
+[dependencies]
+dutchman-core.workspace = true
+
+[lints]
+workspace = true

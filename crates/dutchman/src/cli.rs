@@ -340,6 +340,9 @@ enum Command {
     /// Install the export add-ins that run inside Fusion and Inventor.
     #[command(verbatim_doc_comment)]
     Addin(dutchman::addins::Command),
+    /// Work with modules: separate programs that add a file format.
+    #[command(verbatim_doc_comment)]
+    Module(dutchman::modules::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
@@ -607,6 +610,7 @@ pub(crate) fn quiet_when_stdout_closes() {
 const CLI_STACK: usize = 64 * 1024 * 1024;
 
 pub fn run(args: Vec<OsString>) -> ExitCode {
+    dutchman_core::parallel::limit_reader_threads();
     match std::thread::Builder::new()
         .name("dutchman".into())
         .stack_size(CLI_STACK)
@@ -1224,6 +1228,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             Ok(false) => ExitCode::FAILURE,
             Err(err) => {
                 eprintln!("dutchman: {err}");
+                ExitCode::FAILURE
+            }
+        },
+        Command::Module(command) => match dutchman::modules::run(&command) {
+            Ok(done) => {
+                println!("{done}");
+                ExitCode::SUCCESS
+            }
+            Err(failure) => {
+                match failure.json {
+                    Some(json) => println!("{json}"),
+                    None => eprintln!("dutchman: {}", failure.message),
+                }
                 ExitCode::FAILURE
             }
         },
@@ -2354,11 +2371,22 @@ fn inspect(
                 FeatureStatus::NotNeeded => "not needed",
                 FeatureStatus::LeftOut => "left out",
                 FeatureStatus::Blocked => "blocked",
+                FeatureStatus::Frozen => "frozen",
             };
             let name = feature.name.as_deref().unwrap_or("(unnamed)");
+            // A feature with a pick that was not read still says what it was.
+            let kind = feature
+                .stated
+                .as_ref()
+                .map_or(feature.kind.as_str(), |stated| stated.kind.as_str());
             match &feature.reason {
-                Some(reason) => println!("  {status:<10} {} \"{name}\": {reason}", feature.kind),
-                None => println!("  {status:<10} {} \"{name}\"", feature.kind),
+                Some(reason) => println!("  {status:<10} {kind} \"{name}\": {reason}"),
+                None => println!("  {status:<10} {kind} \"{name}\""),
+            }
+            if let Some(stated) = feature.stated.as_ref().filter(|_| verbose) {
+                for (place, value) in &stated.values {
+                    println!("             {place}: {value}");
+                }
             }
         }
     }
@@ -2970,7 +2998,7 @@ mod output_tests {
             for version in [
                 "0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0", "0.56.0", "0.57.0",
                 "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
-                "0.66.0", "0.67.0", "0.68.0", "0.69.0",
+                "0.66.0", "0.67.0", "0.68.0", "0.69.0", "0.70.0",
             ] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
@@ -3568,6 +3596,34 @@ mod partial_body_exit_tests {
     }
 
     #[test]
+    fn a_wrong_volume_returns_exit_code_three() {
+        let mut report = dutchman_core::Report::default();
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            name: "Cover".to_owned(),
+            faces: 27,
+            solids: 1,
+            bodies: 1,
+            volumes: vec![dutchman_core::VolumeDifference {
+                body: None,
+                written: 895.0,
+                source: 1000.0,
+                from: dutchman_core::ShapeSource::DisplayMesh,
+            }],
+            ..dutchman_core::MissingGeometry::default()
+        });
+        report.set_outcome(dutchman_core::Outcome {
+            mode: dutchman_core::Mode::Import,
+            check: dutchman_core::Check::Verified,
+            features: vec![],
+        });
+        assert_partial(
+            &report,
+            "\"Cover\" has a volume of 895.000 mm³, but the source file's display mesh gives \
+             1000.000 mm³, so its shape may be wrong.",
+        );
+    }
+
+    #[test]
     fn missing_faces_return_exit_code_three_and_a_complete_result_zero() {
         let part = dutchman_core::MissingGeometry {
             name: "Cover".to_owned(),
@@ -3590,6 +3646,19 @@ mod partial_body_exit_tests {
         assert_partial(
             &report,
             "5 of 27 faces are missing from \"Cover\"; it opens as an open surface, not a solid.",
+        );
+        // Every face that was read is there, but the file's own preview shows more.
+        report.record_missing_geometry(dutchman_core::MissingGeometry {
+            preview_area: Some(dutchman_core::PreviewArea {
+                preview: dutchman_core::Area::from_mm2(900.0),
+                written: dutchman_core::Area::from_mm2(700.0),
+                stated: None,
+            }),
+            ..part.clone()
+        });
+        assert_partial(
+            &report,
+            "geometry is missing from \"Cover\": the preview in the file has an area of 900.0 mm², the result only 700.0 mm². Export the part as STEP from the program that made it to get the whole shape.",
         );
         // SolidCraft opens it whole after all.
         report.record_missing_geometry(part);

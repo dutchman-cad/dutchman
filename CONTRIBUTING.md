@@ -177,9 +177,8 @@ error line, with a link.
 
 All of these except `wasm` run on the pull request itself, under similar conditions, when its
 base is a release branch (`release-*`), when it changes `.github/`, a script CI uses, `Cargo.lock`,
-or any `Cargo.toml`, or when it has the `ci-full` label. Adding that label starts CI again on
-the same commit, and later pushes keep running them while it stays. On a pull request from a fork, a
-maintainer starts it (the `CI full` workflow). Use it when you expect trouble in one of them. Other labels start no CI run and leave the results you have.
+or any `Cargo.toml`, or when it has the `ci-full` label. Adding that label starts a new run, and later
+pushes keep running them while it stays. Use it when you expect trouble in one of them.
 
 Platform code means added or removed lines that touch platform conditions, process
 spawning, or Windows-relevant path or file handling, the listed platform modules, and Windows
@@ -317,12 +316,12 @@ When the run finishes, download its `screenshots-<number or ref>` artifact from 
 (or `gh run download <run id>`), then attach the images to the pull request yourself. The
 workflow posts nothing.
 
-`solidcraft_target_default_screenshots` captures the 0.60 target choices and installation
+`solidcraft_target_default_screenshots` captures the 0.69 target choices and installation
 warning at 1280×800 in both themes and English/German locale settings. Its
 `solidcraft-target.md` artifact compares the locales side by side; the SolidCraft controls
 currently use English text in both locales. The target selector exposes its full displayed
-label to accessibility queries. The general preview uses SolidCraft 0.60 for the current
-release case; the 0.50 window capture checks the warning about losing feature history.
+label to accessibility queries. The general preview uses SolidCraft 0.60 for the case
+without a notice; the 0.50 window capture checks the warning about losing feature history.
 
 ### Testing interrupted conversions
 

@@ -80,6 +80,16 @@ impl ReadView {
         Self { document }
     }
 
+    /// The document this view reads.
+    pub(crate) fn document(&self) -> &Value {
+        &self.document
+    }
+
+    /// The document, handed back.
+    pub(crate) fn into_document(self) -> Value {
+        self.document
+    }
+
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
         Ok(Self {
             // Scope readers use the typed model and design arenas only. Projecting
@@ -104,6 +114,16 @@ impl ReadView {
             .get("native")
             .and_then(|native| native.get(name))
             .is_some()
+    }
+
+    /// The rows of one arena of a format's native namespace.
+    pub(crate) fn native_rows(&self, format: &str, arena: &str) -> &[Value] {
+        self.document
+            .get("native")
+            .and_then(|native| native.get(format))
+            .and_then(|namespace| namespace.get(arena))
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
     }
 
     fn layer(&self, name: &str) -> Layer<'_> {

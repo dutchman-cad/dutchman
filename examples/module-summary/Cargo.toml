@@ -1,0 +1,28 @@
+[package]
+name = "dutchman-summary"
+description = "An example Dutchman module that writes a plain text summary of a design's history"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+autobins = false
+
+[[bin]]
+name = "dutchman-summary"
+path = "src/main.rs"
+
+# Test-only: a module that misbehaves in the way its file name says. See tests/support.
+[[bin]]
+name = "dutchman-misbehave"
+path = "tests/support/misbehave.rs"
+
+[dependencies]
+serde_json.workspace = true
+
+[dev-dependencies]
+dutchman-core = { workspace = true }
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -195,7 +195,7 @@ mod tests {
             ),
         ]);
         let source = model.ir.source.clone();
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         model.ir.source = source;
         model
     }
@@ -260,6 +260,7 @@ mod tests {
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             });
         }
         let mut mapping = Mapping {
@@ -268,6 +269,7 @@ mod tests {
             features,
             references: History::default(),
             keep_sketches: false,
+            withdrawn: Vec::new(),
         };
         let stored = DesignStates::new(&model, report.losses(), true);
         measure(&mut mapping, &stored, &model);

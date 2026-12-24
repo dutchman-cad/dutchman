@@ -1,0 +1,403 @@
+//! An extrusion that ends at a whole surface body.
+//!
+//! SolidCraft ends an extrusion on one face, not on a body. The end is rebuilt when the stored body
+//! is the offset of the faces that one earlier step copies: a flat copy ends at its plane, and any
+//! other copy ends at its offset from those faces. Every other end at a body is refused.
+
+use std::cell::OnceCell;
+use std::collections::BTreeMap;
+
+use cadmpeg_ir::topology::BodyKind;
+use cadmpeg_ir::CadIr;
+use serde_json::{json, Value};
+
+use super::json::{kind, payload, text, vector};
+use super::parameters::Binder;
+use super::Plan;
+
+/// Distance in millimeters below which two heights are the same.
+const SAME: f64 = 1e-6;
+
+/// A point and a unit normal.
+#[derive(Debug, Clone, Copy)]
+struct Flat {
+    origin: [f64; 3],
+    normal: [f64; 3],
+    x_axis: [f64; 3],
+}
+
+/// A surface that stays in its family when it is offset.
+#[derive(Debug, Clone, Copy)]
+enum Surface {
+    Plane(Flat),
+    Cylinder {
+        origin: [f64; 3],
+        axis: [f64; 3],
+        radius: f64,
+    },
+    Sphere {
+        center: [f64; 3],
+        radius: f64,
+    },
+    Torus {
+        center: [f64; 3],
+        axis: [f64; 3],
+        major: f64,
+        minor: f64,
+    },
+}
+
+/// One face of a copy or of an end body: its surface, and the surface row it was read from.
+#[derive(Debug, Clone)]
+struct Carrier {
+    surface: Surface,
+    row: Value,
+}
+
+/// The faces one offset step copies, `None` for one that is not analytic, and how far it moves
+/// them.
+#[derive(Debug)]
+struct OffsetCopy {
+    faces: Vec<Option<Carrier>>,
+    distance: f64,
+}
+
+/// A face of an end body.
+#[derive(Debug)]
+struct EndFace {
+    id: String,
+    carrier: Option<Carrier>,
+}
+
+/// How an extrusion that ends at a surface body is rebuilt.
+#[derive(Debug)]
+enum End {
+    /// At the plane of a flat copy.
+    Plane(Flat),
+    /// At `distance` from the faces the copy was made of. Each entry is a face of the end body and
+    /// the surface that it is the offset of.
+    Offset {
+        faces: Vec<(String, Value)>,
+        distance: f64,
+    },
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+fn minus(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    let ([ax, ay, az], [bx, by, bz]) = (a, b);
+    [ax - bx, ay - by, az - bz]
+}
+
+fn unit(v: [f64; 3]) -> Option<[f64; 3]> {
+    let length = dot(v, v).sqrt();
+    (length.is_finite() && length > 0.0).then(|| v.map(|v| v / length))
+}
+
+fn carrier(row: &Value) -> Option<Carrier> {
+    let row = row
+        .get("value")
+        .filter(|_| kind(row) == Some("solved"))
+        .or_else(|| row.pointer("/value/cache"))
+        .unwrap_or(row);
+    let point = |key: &str| row.get(key).and_then(vector);
+    let length = |key: &str| row.get(key).and_then(Value::as_f64);
+    let surface = match kind(row)? {
+        "plane" => Surface::Plane(Flat {
+            origin: point("origin")?,
+            normal: unit(point("normal")?)?,
+            x_axis: point("u_axis")?,
+        }),
+        "cylinder" => Surface::Cylinder {
+            origin: point("origin")?,
+            axis: unit(point("axis")?)?,
+            radius: length("radius")?.abs(),
+        },
+        "sphere" => Surface::Sphere {
+            center: point("center")?,
+            radius: length("radius")?.abs(),
+        },
+        "torus" => Surface::Torus {
+            center: point("center")?,
+            axis: unit(point("axis")?)?,
+            major: length("major_radius")?,
+            minor: length("minor_radius")?.abs(),
+        },
+        _ => return None,
+    };
+    Some(Carrier {
+        surface,
+        row: row.clone(),
+    })
+}
+
+/// Whether `copy` lies `distance` to either side of `source`. A stored surface does not say which
+/// side the source program counts as positive.
+fn offset_of(copy: &Surface, source: &Surface, distance: f64) -> bool {
+    let apart = |a: f64, b: f64| ((a - b).abs() - distance.abs()).abs() <= SAME;
+    let along = |a: [f64; 3], b: [f64; 3]| dot(a, b).abs() >= 1.0 - 1e-9;
+    let together = |a: [f64; 3], b: [f64; 3]| dot(minus(a, b), minus(a, b)).sqrt() <= SAME;
+    match (copy, source) {
+        (Surface::Plane(copy), Surface::Plane(source)) => {
+            along(copy.normal, source.normal)
+                && apart(dot(minus(copy.origin, source.origin), source.normal), 0.0)
+        }
+        (
+            Surface::Cylinder {
+                origin,
+                axis,
+                radius,
+            },
+            Surface::Cylinder {
+                origin: from,
+                axis: from_axis,
+                radius: from_radius,
+            },
+        ) => {
+            let between = minus(*origin, *from);
+            let height = dot(between, *from_axis);
+            let foot = minus(*from, from_axis.map(|part| -height * part));
+            along(*axis, *from_axis) && together(*origin, foot) && apart(*radius, *from_radius)
+        }
+        (
+            Surface::Sphere { center, radius },
+            Surface::Sphere {
+                center: from,
+                radius: from_radius,
+            },
+        ) => together(*center, *from) && apart(*radius, *from_radius),
+        (
+            Surface::Torus {
+                center,
+                axis,
+                major,
+                minor,
+            },
+            Surface::Torus {
+                center: from,
+                axis: from_axis,
+                major: from_major,
+                minor: from_minor,
+            },
+        ) => {
+            along(*axis, *from_axis)
+                && together(*center, *from)
+                && (major - from_major).abs() <= SAME
+                && apart(*minor, *from_minor)
+        }
+        _ => false,
+    }
+}
+
+/// The source row behind each face of the body, when `copy` makes exactly that body.
+fn sources(faces: &[(&str, &Carrier)], copy: &OffsetCopy) -> Option<Vec<(String, Value)>> {
+    if copy.faces.len() != faces.len() {
+        return None;
+    }
+    let mut left = copy.faces.clone();
+    faces
+        .iter()
+        .map(|(id, face)| {
+            let at = left.iter().position(|source| {
+                source
+                    .as_ref()
+                    .is_some_and(|source| offset_of(&face.surface, &source.surface, copy.distance))
+            })?;
+            let source = left.swap_remove(at)?;
+            Some(((*id).to_owned(), source.row))
+        })
+        .collect()
+}
+
+/// How to rebuild the end at a body of `faces`, when one of `copies` makes exactly that body.
+fn end_of(faces: &[EndFace], copies: &[OffsetCopy]) -> Result<End, &'static str> {
+    let faces: Vec<(&str, &Carrier)> = faces
+        .iter()
+        .map(|face| Some((face.id.as_str(), face.carrier.as_ref()?)))
+        .collect::<Option<_>>()
+        .ok_or("it ends at a surface body with free-form or cone faces, which is not supported yet: the offset that made it cannot be proven")?;
+    let (_, first) = faces.first().ok_or("it ends at a body without faces")?;
+    let mut fits = copies
+        .iter()
+        .filter_map(|copy| Some((sources(&faces, copy)?, copy.distance.abs())));
+    let (sources, distance) = fits.next().ok_or(
+        "it ends at a surface body that no feature before it makes, so the end cannot be rebuilt",
+    )?;
+    if fits.next().is_some() {
+        return Err("it ends at a surface body that more than one offset before it could make");
+    }
+    Ok(match first.surface {
+        Surface::Plane(plane)
+            if faces
+                .iter()
+                .all(|(_, face)| offset_of(&face.surface, &first.surface, 0.0)) =>
+        {
+            End::Plane(plane)
+        }
+        _ => End::Offset {
+            faces: sources,
+            distance,
+        },
+    })
+}
+
+/// The body that a limit picks as a whole.
+fn picked_body(limit: &Value) -> Option<&str> {
+    if kind(limit) != Some("to_geometry") || payload(limit).get("offset").is_some() {
+        return None;
+    }
+    let picks = payload(limit).pointer("/target/picks/value")?.as_array()?;
+    let [pick] = picks.as_slice() else {
+        return None;
+    };
+    let [body] = pick.get("resolved")?.as_array()?.as_slice() else {
+        return None;
+    };
+    (kind(body) == Some("body"))
+        .then(|| payload(body).as_str())
+        .flatten()
+}
+
+/// The copies that the offset steps before `position` make.
+fn copies(plan: &Plan, position: usize, binder: &Binder<'_>) -> Vec<OffsetCopy> {
+    plan.features
+        .iter()
+        .filter(|(id, _)| plan.positions.get(*id).is_some_and(|at| *at < position))
+        .filter_map(|(_, feature)| feature.pointer("/definition/operation"))
+        .filter(|operation| {
+            kind(operation) == Some("offset")
+                && payload(operation).get("result").and_then(kind) == Some("copy")
+        })
+        .flat_map(|operation| {
+            payload(operation)
+                .get("sets")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        })
+        .filter_map(|set| {
+            let faces = set
+                .pointer("/faces/picks/value")?
+                .as_array()?
+                .iter()
+                .map(|pick| pick.pointer("/witness/surface").and_then(carrier))
+                .collect();
+            Some(OffsetCopy {
+                faces,
+                distance: binder.number(set.get("distance")?).ok()?,
+            })
+        })
+        .collect()
+}
+
+/// The faces of the sheet body `id`.
+fn sheet_faces(ir: &CadIr, id: &str) -> Option<Result<Vec<EndFace>, &'static str>> {
+    let body = ir.geometry.bodies.iter().find(|b| b.id.as_str() == id)?;
+    if body.kind != BodyKind::Sheet || body.transform.is_some() {
+        return Some(Err("it ends at a whole body, which is not supported yet: SolidCraft ends an extrude on one face"));
+    }
+    let held = super::states::faces(&ir.geometry, id);
+    Some(Ok(ir
+        .geometry
+        .faces
+        .iter()
+        .filter(|face| held.contains(face.id.as_str()))
+        .map(|face| EndFace {
+            id: face.id.as_str().to_owned(),
+            carrier: ir
+                .geometry
+                .surfaces
+                .iter()
+                .find(|surface| surface.id == face.surface)
+                .and_then(|surface| serde_json::to_value(&surface.geometry).ok())
+                .as_ref()
+                .and_then(carrier),
+        })
+        .collect()))
+}
+
+/// Replaces each extrusion end at an offset copy by the plane of the copy or by its offset from the
+/// copied faces, and refuses the extrusions that end at another body. Returns the names of the
+/// extrusions that now end at a fixed plane.
+pub(super) fn resolve<'a>(
+    ir: &CadIr,
+    plan: &mut Plan<'a>,
+    rewritten: &'a OnceCell<BTreeMap<String, Value>>,
+) -> Vec<String> {
+    let binder = Binder::new(plan.design);
+    let mut changes = Vec::new();
+    let mut refusals = Vec::new();
+    for (id, feature) in &plan.features {
+        let Some(operation) = feature
+            .pointer("/definition/operation")
+            .filter(|operation| kind(operation) == Some("extrude"))
+        else {
+            continue;
+        };
+        let Some(position) = plan.positions.get(id) else {
+            continue;
+        };
+        for side in ["start", "end"] {
+            let Some(body) = payload(operation)
+                .pointer(&format!("/span/{side}"))
+                .and_then(picked_body)
+            else {
+                continue;
+            };
+            let Some(faces) = sheet_faces(ir, body) else {
+                continue;
+            };
+            match faces.and_then(|faces| end_of(&faces, &copies(plan, *position, &binder))) {
+                Ok(end) => changes.push((id.clone(), side, end)),
+                Err(reason) => refusals.push((id.clone(), reason)),
+            }
+        }
+    }
+    for (id, reason) in refusals {
+        plan.order
+            .refusals
+            .entry(id)
+            .or_insert_with(|| reason.to_owned());
+    }
+    let mut names = Vec::new();
+    let mut records = BTreeMap::new();
+    for (id, side, end) in changes {
+        let Some(original) = plan.features.get(&id) else {
+            continue;
+        };
+        let feature = records
+            .entry(id.clone())
+            .or_insert_with(|| Value::clone(original));
+        let name = text(feature, "name").unwrap_or(&id).to_owned();
+        let pointer = format!("/definition/operation/value/span/{side}");
+        let Some(limit) = feature.pointer_mut(&pointer) else {
+            continue;
+        };
+        *limit = match end {
+            End::Plane(plane) => {
+                names.push(name);
+                let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+                json!({"kind": "to_plane", "value": {"inputs": [], "after": [], "resolved_in": {},
+                    "resolved": {"origin": xyz(plane.origin), "normal": xyz(plane.normal),
+                        "x_axis": xyz(plane.x_axis)}}})
+            }
+            End::Offset { faces, distance } => {
+                let faces: Vec<Value> = faces
+                    .into_iter()
+                    .map(|(face, source)| json!({"face": face, "source": source}))
+                    .collect();
+                json!({"kind": "to_offset_surface",
+                    "value": {"faces": faces, "distance": distance}})
+            }
+        };
+    }
+    for (id, record) in rewritten.get_or_init(|| records) {
+        plan.features.insert(id.clone(), record);
+    }
+    names
+}
+
+#[cfg(test)]
+mod tests;

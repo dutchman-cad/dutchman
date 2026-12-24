@@ -379,6 +379,7 @@ pub(super) fn map(
         return Err("only planar sketches are supported yet".into());
     }
     let native = text(feature, "featureId")?;
+    inputs.solved_sketch(native)?;
     let sketch_id = id("sketch", native);
     let plane = frame(
         feature,

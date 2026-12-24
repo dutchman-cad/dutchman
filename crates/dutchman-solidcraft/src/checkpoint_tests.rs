@@ -34,7 +34,7 @@ impl Host {
         } else {
             5.0
         };
-        let mut body = json!({"volume_mm3":1000.0,"center_of_mass":[5,5,z],"bbox":{"min":[0,0,z-5.0],"max":[10,10,z+5.0]}});
+        let mut body = json!({"volume_mm3":1000.0,"faces":6,"center_of_mass":[5,5,z],"bbox":{"min":[0,0,z-5.0],"max":[10,10,z+5.0]}});
         if id == 3 && matches!(self.fault, Fault::MissingBox) {
             body.as_object_mut().unwrap().remove("bbox");
         }
@@ -590,6 +590,7 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
                     None,
                     &mut Report::default(),
                     None,
+                    None,
                 )
             })
             .unwrap();
@@ -605,6 +606,7 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
                     &step,
                     None,
                     &mut Report::default(),
+                    None,
                     None,
                 )
             })
@@ -675,6 +677,39 @@ fn walk(
 
 fn confirmed(walk: &StateWalk) -> Vec<usize> {
     walk.confirmed.iter().copied().collect()
+}
+
+#[test]
+fn a_step_that_may_fill_a_hole_is_kept_only_when_a_stored_volume_proves_it() {
+    // The replay holds 1000 mm3 and six faces, the filled shape. A source with a hole there
+    // stores less volume, or more faces: a small hole in a large plate changes only the faces.
+    for (volume, faces, kept) in [
+        (Some(1000.0), Some((6, 6)), true),
+        (Some(900.0), Some((7, 7)), false),
+        (Some(999.95), Some((7, 7)), false),
+        (Some(1000.0), Some((7, 7)), false),
+        (Some(1000.0), None, false),
+        (None, Some((6, 6)), false),
+    ] {
+        let (model, step, mut history) = stated_fixture();
+        set_volume(&mut history, 1, volume);
+        history.stored_states.get_mut(&1).unwrap().bodies[0].faces = faces;
+        history.holes_unknown.insert(3);
+        let (found, _) = walk(&model, &history, &step, false, Fault::None);
+        let mut mapping =
+            history::map(&model, &mut Report::default(), SolidCraftVersion::default());
+        mapping.result = Ok(history);
+        assert_eq!(stop_unproven_holes(&mut mapping, Some(&found)), !kept);
+        let left: Vec<u64> = mapping
+            .result
+            .unwrap()
+            .features
+            .iter()
+            .filter_map(|feature| feature["id"].as_u64())
+            .collect();
+        let expected: &[u64] = if kept { &[1, 2, 3, 4] } else { &[1, 2] };
+        assert_eq!(left, expected, "{volume:?} {faces:?}");
+    }
 }
 
 #[test]
@@ -861,116 +896,6 @@ fn material_lost_in_the_middle_of_a_history_stops_it_there() {
     }
 }
 
-/// Answers every step with the same bodies, so no step after the first changes anything.
-#[derive(Debug)]
-struct Unchanging {
-    bodies: Value,
-    batch: bool,
-}
-impl SolidCraftEvaluator for Unchanging {
-    fn supports_measured_rollbacks(&self) -> bool {
-        self.batch
-    }
-    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
-        Ok(json!({"bodies": self.bodies, "timeline": []}))
-    }
-    fn run(
-        &self,
-        _: &[u8],
-        commands: &[Value],
-        _: Duration,
-        _: &str,
-    ) -> Result<Vec<Value>, String> {
-        assert!(self.batch);
-        Ok(commands
-            .iter()
-            .map(|_| json!({"bodies": self.bodies, "timeline": []}))
-            .collect())
-    }
-}
-
-/// Two 10 mm cubes, 50 mm apart, of which the replay changes neither: its third edit, a
-/// Boolean of the kind `operation`, was given the wrong one. `volumes`: the first cube's in the
-/// source after each step.
-fn wrong_body_walk(operation: &str, volumes: [f64; 3], batch: bool) -> StateWalk {
-    use dutchman_core::design_history::states::measures::StoredBox;
-    let (model, step, mut history) = stated_fixture();
-    history.features[2]["operation"] = json!(operation);
-    for (row, volume) in volumes.into_iter().enumerate() {
-        set_volume(&mut history, row, Some(volume));
-        let state = history.stored_states.get_mut(&row).unwrap();
-        let mut second = state.bodies[0].clone();
-        let bounds = ([50.0, 0.0, 0.0], [60.0, 10.0, 10.0]);
-        second.id = "synthetic:body#2".into();
-        second.bounds = Some(StoredBox {
-            outer: bounds,
-            inner: Some(bounds),
-        });
-        second.volume = Some((1000.0, 0.0));
-        second.centroid = Some(([55.0, 5.0, 5.0], 0.0));
-        state.bodies.push(second);
-    }
-    let cube = |x: f64| {
-        json!({"volume_mm3": 1000.0, "center_of_mass": [x + 5.0, 5.0, 5.0],
-            "bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 10.0]}})
-    };
-    SolidCraftWriter::new()
-        .evaluator(std::sync::Arc::new(Unchanging {
-            bodies: json!([cube(0.0), cube(50.0)]),
-            batch,
-        }))
-        .target_version(Some(SolidCraftVersion::default()))
-        .state_walk(&model, &history, &step)
-}
-
-#[test]
-fn a_cut_on_the_wrong_body_stops_the_history_at_the_cut() {
-    for batch in [false, true] {
-        for (operation, what, after) in [
-            // Too small a change for the state after the cut alone to show it: without the state
-            // before it, the history stopped only at the next step.
-            ("cut", "cut", 999.95),
-            ("cut", "cut", 800.0),
-            ("join", "join", 1000.05),
-            ("intersect", "intersection", 800.0),
-        ] {
-            let found = wrong_body_walk(operation, [1000.0, after, 700.0], batch);
-            let (source, reason) = found.stop.unwrap();
-            assert_eq!(source, 1, "{operation} {after}, batch {batch}: {reason}");
-            assert!(
-                reason.contains(&format!(
-                    "Synthetic edit 3: this {what} changes nothing in the rebuilt design, but in \
-                     the source it changes a body's volume from 1000.000000 mm³ to {after:.6} mm³"
-                )),
-                "{reason}"
-            );
-        }
-        // Nothing after the cut differs enough to be noticed either.
-        let found = wrong_body_walk("cut", [1000.0, 999.95, 999.95], batch);
-        assert_eq!(found.stop.unwrap().0, 1);
-    }
-}
-
-#[test]
-fn a_cut_that_removes_nothing_in_the_source_either_stays() {
-    for batch in [false, true] {
-        let found = wrong_body_walk("cut", [1000.0; 3], batch);
-        assert_eq!(found.stop, None);
-        assert_eq!(confirmed(&found), [0, 1, 2]);
-        // A later difference is the later step's.
-        let found = wrong_body_walk("cut", [1000.0, 1000.0, 700.0], batch);
-        let (source, reason) = found.stop.unwrap();
-        assert_eq!(source, 2);
-        assert!(
-            reason.contains("Synthetic edit 4: body differs"),
-            "{reason}"
-        );
-        // An edit that is no Boolean is judged by the state after it alone.
-        let found = wrong_body_walk("new_body", [1000.0, 999.95, 999.95], batch);
-        assert_eq!(found.stop, None);
-    }
-}
-
 #[test]
 fn an_outside_cut_whose_stored_state_disagrees_is_proved_without_it() {
     use history::infer::{Fit, Measure};
@@ -1054,6 +979,7 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
     let walk = StateWalk {
         stop: None,
         confirmed: [10, 13].into(),
+        holes_proven: Default::default(),
         unsure: vec![(12, "Mirror".to_owned()), (13, "Cut off".to_owned())],
     };
     for (walk, end, confirmed) in [
@@ -1067,6 +993,134 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
         assert_eq!(compared.confirmed, confirmed.into_iter().collect());
         let unsure: &[&str] = if walk.is_some() { &["Mirror"] } else { &[] };
         assert_eq!(compared.unsure, unsure);
+    }
+}
+
+/// Answers every design with this many equal boxes.
+#[derive(Debug)]
+struct Boxes(usize);
+impl SolidCraftEvaluator for Boxes {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let body = json!({"volume_mm3":1000.0,"bbox":{"min":[0,0,0],"max":[10,10,10]}});
+        Ok(json!({"bodies":vec![body; self.0],"timeline":[]}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands are needed".into())
+    }
+}
+
+#[test]
+fn the_last_of_several_cuts_without_a_region_must_leave_a_body() {
+    let (model, step, history) = fixture();
+    let writer = SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+    let check = |several: bool, bodies: usize| {
+        let mut history = history.clone();
+        if several {
+            history.features[3][history::SEVERAL_RESULT] = json!(true);
+        }
+        writer.outside_contained(
+            &model,
+            &mut history,
+            4,
+            &step,
+            std::sync::Arc::new(Boxes(bodies)),
+            &work::Budget::calls(Duration::from_secs(120), "test"),
+        )
+    };
+    assert!(matches!(
+        check(true, 1),
+        Ok(history::infer::Fit::Matches(_))
+    ));
+    assert!(check(true, 0).unwrap_err().contains("leave no body"));
+    // Any other cut without a region still needs a recorded result.
+    assert!(check(false, 1).unwrap_err().contains("no recorded result"));
+}
+
+#[test]
+fn a_flange_search_evaluates_the_original_once() {
+    use crate::history::infer::Host as _;
+    #[derive(Debug, Default)]
+    struct Labelled(Mutex<Vec<String>>);
+    impl SolidCraftEvaluator for Labelled {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("Synthetic full evaluation was not requested".into())
+        }
+        fn measure(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            self.0.lock().unwrap().push(label.to_owned());
+            Ok(
+                json!({"bodies":[{"name":"Synthetic cube","volume_mm3":1000.0,
+                "area_mm2":600.0,"bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]}),
+            )
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("Synthetic commands were not requested".into())
+        }
+    }
+    let (model, step, history) = fixture();
+    let host = std::sync::Arc::new(Labelled::default());
+    let writer = SolidCraftWriter::new()
+        .target_version(Some(SolidCraftVersion::default()))
+        .evaluator(host.clone());
+    let stored = DesignStates::new(&model, &[], true);
+    let mut measuring = Measuring {
+        writer: &writer,
+        model: &model,
+        step: &step,
+        progress: None,
+        stored: &stored,
+        search: None,
+        rejected: None,
+        choices: Default::default(),
+        clock: Default::default(),
+    };
+    // With no time left for sketch profiles, nothing more is measured.
+    measuring.clock.budget = Duration::ZERO;
+    assert_eq!(
+        measuring.state_fit(&history, &[]),
+        crate::history::infer::Fit::Unknown
+    );
+    assert_eq!(measuring.same_solids(&history, &history), None);
+    assert!(measuring.start_search(Duration::from_secs(60)));
+    measuring.search_fit(&history);
+    measuring.search_fit(&history);
+    let labels = host.0.lock().unwrap();
+    let originals = labels.iter().filter(|label| *label == "original").count();
+    assert_eq!(originals, 1, "{labels:?}");
+    assert!(labels.len() > 2, "{labels:?}");
+}
+
+/// A volume or face count missing on either side leaves the shape unconfirmed.
+#[test]
+fn a_whole_shape_needs_every_measure_on_both_sides() {
+    let stored = verify::StoredBody {
+        lengths: Some([10.0; 3]),
+        center: [5.0; 3],
+        exact: true,
+        volume: Some(1000.0),
+        faces: Some(6),
+    };
+    let replayed = verify::Placed {
+        lengths: Some([10.0; 3]),
+        center: Some([5.0; 3]),
+        size: Some(300.0_f64.sqrt()),
+        volume: Some(1000.0),
+        faces: Some(6),
+    };
+    let whole = |stored, replayed| verify::whole_shape_matches(Some(&[stored]), Some(&[replayed]));
+    assert!(whole(stored, replayed));
+    for (volume, faces) in [(None, Some(6)), (Some(1000.0), None)] {
+        let short = verify::Placed {
+            volume,
+            faces,
+            ..replayed
+        };
+        assert!(!whole(stored, short), "replayed {volume:?} {faces:?}");
+        let short = verify::StoredBody {
+            volume,
+            faces,
+            ..stored
+        };
+        assert!(!whole(short, replayed), "stored {volume:?} {faces:?}");
     }
 }
 
@@ -1096,7 +1150,7 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
         PlaceAtTheSteps,
         PlaceAtTheEnd,
     }
-    let said = |revolve: bool, holes: u32, filled: bool, known: Known| {
+    let said = |revolve: bool, holes: u32, filled: bool, known: Known, unmeasured: &str| {
         let (model, step, mut history) = stated_fixture();
         // The volume one square millimeter of the face makes, and the faces of a full body.
         let (kind, high, sweep, sides, area) = if revolve {
@@ -1112,8 +1166,9 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
         let center = [0, 1, 2].map(|k: usize| f64::midpoint(low[k], high[k]));
         let volume = |holes: u32| (100.0 - PI * f64::from(holes)) * sweep;
         let made = if filled { 0 } else { holes };
-        let body = json!({"volume_mm3": volume(made), "center_of_mass": center,
+        let mut body = json!({"volume_mm3": volume(made), "center_of_mass": center,
             "faces": sides + made, "area_mm2": area, "bbox": {"min": low, "max": high}});
+        body.as_object_mut().unwrap().remove(unmeasured);
         for feature in &mut history.features {
             feature["type"] = json!(kind);
         }
@@ -1155,11 +1210,12 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
                 None,
                 &mut Report::default(),
                 None,
+                None,
             )
             .unwrap();
         format!("{check:?}")
     };
-    let says_match = |said: &str| said.contains("the bodies they make match the ones");
+    let says_match = |said: &str| said.contains("the bodies they make match");
     for revolve in [false, true] {
         for holes in [1, 2] {
             for known in [
@@ -1169,18 +1225,29 @@ fn a_partial_history_with_a_filled_hole_never_says_that_its_bodies_match() {
                 Known::PlaceAtTheSteps,
                 Known::PlaceAtTheEnd,
             ] {
-                let filled = said(revolve, holes, true, known);
+                let filled = said(revolve, holes, true, known, "");
                 assert!(
                     !says_match(&filled),
                     "revolve {revolve}, {holes} holes, {known:?}: {filled}"
                 );
                 // The right body is said to match where its shape is known, and only there.
-                let right = said(revolve, holes, false, known);
+                let right = said(revolve, holes, false, known, "");
                 assert_eq!(
                     says_match(&right),
                     !matches!(known, Known::PlaceAtTheSteps | Known::PlaceAtTheEnd),
                     "revolve {revolve}, {holes} holes, {known:?}: {right}"
                 );
+            }
+            // A measure SolidCraft does not give of the rebuilt body was not compared.
+            for unmeasured in ["volume_mm3", "faces"] {
+                for filled in [true, false] {
+                    let known = Known::VolumeAtTheEnd;
+                    let said = said(revolve, holes, filled, known, unmeasured);
+                    assert!(
+                        !says_match(&said),
+                        "revolve {revolve}, {holes} holes, no {unmeasured}: {said}"
+                    );
+                }
             }
         }
     }

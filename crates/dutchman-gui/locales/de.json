@@ -148,8 +148,8 @@
     "text": "* Verknüpfte Komponenten benötigen einen .f3z-Export."
   },
   "expect.onshape": {
-    "source": "* Assembly instances keep their saved positions; Onshape mates aren't converted yet.",
-    "text": "* Baugruppenteile behalten ihre gespeicherte Lage; Onshape-Verknüpfungen (Mates) werden noch nicht konvertiert."
+    "source": "* Assembly instances keep their saved positions; fastened, revolute, and slider mates become joints.",
+    "text": "* Baugruppenteile behalten ihre gespeicherte Lage; feste, Dreh- und Schiebeverknüpfungen (Mates) werden zu Gelenken."
   },
   "expect.fusion_more": {
     "source": "Learn more about exporting from Fusion",
@@ -423,6 +423,46 @@
     "source": "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
     "text": "Einige Teile verwenden eine gespeicherte Position ohne weitere Bestätigung; prüfe diese, wenn ein Teil falsch platziert aussieht."
   },
+  "result.note_27": {
+    "source": "Dutchman worked out which edge a flange is on, and its bend position or width where those weren't read, and the result matched the source; check it if the shape looks wrong.",
+    "text": "Dutchman hat ermittelt, an welcher Kante eine Lasche sitzt, sowie Biegeposition oder Breite, falls diese nicht gelesen wurden. Das Ergebnis stimmt mit der Quelle überein; prüfe es, falls die Form falsch aussieht."
+  },
+  "result.note_28": {
+    "source": "The file doesn't say whether a feature makes a solid or a surface, so Dutchman made a solid, as every saved body is one; check it if the shape looks wrong.",
+    "text": "Die Datei sagt nicht, ob ein Element einen Volumenkörper oder eine Fläche erzeugt. Dutchman hat einen Volumenkörper erzeugt, weil jeder gespeicherte Körper einer ist; prüfe es, falls die Form falsch aussieht."
+  },
+  "result.note_29": {
+    "source": "The file doesn't say which body a feature changes, so Dutchman used the only body there was at that point; check it if the shape looks wrong.",
+    "text": "Die Datei sagt nicht, welchen Körper ein Element ändert. Dutchman hat den einzigen Körper verwendet, den es an dieser Stelle gab; prüfe es, falls die Form falsch aussieht."
+  },
+  "result.note_30": {
+    "source": "Dutchman worked out which face a shell removes from the feature that made the face, because the file doesn't store the model before that step; check it if the shape looks wrong.",
+    "text": "Dutchman hat über das Element, das die Fläche erzeugt hat, ermittelt, welche Fläche eine Wandung entfernt, weil die Datei das Modell vor diesem Schritt nicht speichert; prüfe es, falls die Form falsch aussieht."
+  },
+  "result.note_31": {
+    "source": "Some of a feature's settings weren't read; check it if the shape looks wrong.",
+    "text": "Einige Einstellungen eines Elements wurden nicht gelesen; prüfe es, falls die Form falsch aussieht."
+  },
+  "result.note_32": {
+    "source": "Some of the file's parameters weren't carried over, because their kind of value couldn't be read or can't be written; check the formulas that used them.",
+    "text": "Einige Parameter der Datei wurden nicht übernommen, weil die Art ihres Werts nicht gelesen wurde oder nicht geschrieben werden kann; prüfe die Formeln, die sie verwendet haben."
+  },
+  "result.note_33": {
+    "source": "A value that a parameter drives in the source was written as a plain number, because Dutchman couldn't confirm that the parameter rebuilds the same shape; editing the parameter won't change it.",
+    "text": "Ein Wert, den in der Quelle ein Parameter bestimmt, wurde als feste Zahl geschrieben, weil Dutchman nicht bestätigen konnte, dass mit dem Parameter dieselbe Form entsteht; eine Änderung des Parameters ändert ihn nicht."
+  },
+  "result.note_34": {
+    "source": "Dutchman read on which side of its sketch a flat sheet lies from the faces of the saved body, because the file doesn't state it; check it if the shape looks wrong.",
+    "text": "Dutchman hat an den Flächen des gespeicherten Körpers abgelesen, auf welcher Seite seiner Skizze ein flaches Blech liegt, weil die Datei das nicht angibt; prüfe es, falls die Form falsch aussieht."
+  },
+  "result.note_35": {
+    "source": "The source file has nothing reliable to compare the volume of the converted shape with, so it was not compared.",
+    "text": "Die Quelldatei enthält nichts Verlässliches, mit dem sich das Volumen der konvertierten Form vergleichen lässt; deshalb wurde es nicht verglichen."
+  },
+  "result.note_36": {
+    "source": "Dutchman worked out which faces a flange's height is measured from, because the file doesn't state it, and the result matched the source; check it if the shape looks wrong.",
+    "text": "Dutchman hat ermittelt, von welchen Flächen aus die Höhe einer Lasche gemessen wird, weil die Datei das nicht angibt. Das Ergebnis stimmt mit der Quelle überein; prüfe es, falls die Form falsch aussieht."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"
@@ -482,6 +522,10 @@
   "result.history_partial_reapplied": {
     "source": "Partial editable history, {rebuilt} of {total} features rebuilt, {count} kept and re-applied to the final body; the rest is one imported body.",
     "text": "Teilweise bearbeitbarer Verlauf: {rebuilt} von {total} Features neu aufgebaut, {count} beibehalten und erneut auf den endgültigen Körper angewendet; der Rest ist ein importierter Körper."
+  },
+  "result.history_partial_frozen": {
+    "source": "Partial editable history, {rebuilt} of {total} features rebuilt; one step is a frozen shape.",
+    "text": "Teilweise bearbeitbarer Verlauf: {rebuilt} von {total} Features neu aufgebaut; ein Schritt ist eine eingefrorene Form."
   },
   "result.history_partial_bare": {
     "source": "Partial editable history; the rest is one imported body.",
@@ -4226,5 +4270,349 @@
   "addins.script": {
     "source": "The add-in's installer stopped: {detail}",
     "text": "Das Installationsprogramm des Add-ins wurde beendet: {detail}"
+  },
+  "modules.heading": {
+    "source": "Community modules",
+    "text": "Community-Module"
+  },
+  "modules.explain": {
+    "source": "These are programs other people made. Each one can do anything you can do on this computer, and we don't maintain them.",
+    "text": "Das sind Programme, die andere Leute gemacht haben. Jedes kann auf diesem Computer alles tun, was du auch tun kannst, und wir pflegen sie nicht."
+  },
+  "modules.search_hint": {
+    "source": "Search by name, author, description, or file type",
+    "text": "Nach Name, Autor, Beschreibung oder Dateityp suchen"
+  },
+  "modules.search_label": {
+    "source": "Search community modules",
+    "text": "Community-Module durchsuchen"
+  },
+  "modules.check_again": {
+    "source": "Check again",
+    "text": "Erneut prüfen"
+  },
+  "modules.loading": {
+    "source": "Getting the list of modules",
+    "text": "Die Liste der Module wird geholt"
+  },
+  "modules.downloads_off_saved": {
+    "source": "Downloads are turned off ({variable}), so this is the list we saved {age} ago. You can remove modules here, but not install or update them.",
+    "text": "Downloads sind ausgeschaltet ({variable}). Deshalb zeigen wir die Liste, die wir vor {age} gespeichert haben. Module kannst du hier entfernen, aber nicht installieren oder aktualisieren."
+  },
+  "modules.downloads_off_none": {
+    "source": "Downloads are turned off ({variable}), and we have no saved list to show.",
+    "text": "Downloads sind ausgeschaltet ({variable}), und wir haben keine gespeicherte Liste zum Anzeigen."
+  },
+  "modules.saved_copy": {
+    "source": "We couldn't get the current list, so this is the list we saved {age} ago. You can't install or update modules until we can.",
+    "text": "Wir konnten die aktuelle Liste nicht holen. Deshalb zeigen wir die Liste, die wir vor {age} gespeichert haben. Installieren und aktualisieren geht erst wieder, wenn wir sie holen können."
+  },
+  "modules.list_failed": {
+    "source": "The list of modules is not available. {detail}",
+    "text": "Die Liste der Module ist nicht verfügbar. {detail}"
+  },
+  "modules.age_less": {
+    "source": "less than a minute",
+    "text": "weniger als einer Minute"
+  },
+  "modules.age_minute": {
+    "source": "{count} minute",
+    "text": "{count} Minute"
+  },
+  "modules.age_minutes": {
+    "source": "{count} minutes",
+    "text": "{count} Minuten"
+  },
+  "modules.age_hour": {
+    "source": "{count} hour",
+    "text": "{count} Stunde"
+  },
+  "modules.age_hours": {
+    "source": "{count} hours",
+    "text": "{count} Stunden"
+  },
+  "modules.age_day": {
+    "source": "{count} day",
+    "text": "{count} Tag"
+  },
+  "modules.age_days": {
+    "source": "{count} days",
+    "text": "{count} Tagen"
+  },
+  "modules.left_out": {
+    "source": "Left out of the list: {note}",
+    "text": "Aus der Liste ausgelassen: {note}"
+  },
+  "modules.empty": {
+    "source": "The list has no modules.",
+    "text": "Die Liste enthält keine Module."
+  },
+  "modules.no_match": {
+    "source": "No module matches your search.",
+    "text": "Kein Modul passt zu deiner Suche."
+  },
+  "modules.by_line": {
+    "source": "Version {version}, by {author}",
+    "text": "Version {version}, von {author}"
+  },
+  "modules.standing_line": {
+    "source": "Standing: {standing}",
+    "text": "Einstufung: {standing}"
+  },
+  "modules.standing_official": {
+    "source": "Official (made by the Dutchman project)",
+    "text": "Offiziell (vom Dutchman-Projekt gemacht)"
+  },
+  "modules.standing_community": {
+    "source": "Community (made by someone else)",
+    "text": "Community (von jemand anderem gemacht)"
+  },
+  "modules.standing_unverified": {
+    "source": "Unverified (listed, and we say nothing more about it)",
+    "text": "Nicht geprüft (aufgelistet, mehr sagen wir dazu nicht)"
+  },
+  "modules.reads": {
+    "source": "Reads: {list}",
+    "text": "Liest: {list}"
+  },
+  "modules.writes": {
+    "source": "Writes: {list}",
+    "text": "Schreibt: {list}"
+  },
+  "modules.nothing": {
+    "source": "nothing",
+    "text": "nichts"
+  },
+  "modules.repository": {
+    "source": "Repository",
+    "text": "Repository"
+  },
+  "modules.repository_accessible": {
+    "source": "Repository of {name}",
+    "text": "Repository von {name}"
+  },
+  "modules.installed": {
+    "source": "Installed ({version})",
+    "text": "Installiert ({version})"
+  },
+  "modules.installed_no_version": {
+    "source": "Installed, but we couldn't read its version",
+    "text": "Installiert, aber wir konnten die Version nicht lesen"
+  },
+  "modules.update_available": {
+    "source": "Version {version} is available.",
+    "text": "Version {version} ist verfügbar."
+  },
+  "modules.withdrawn_row": {
+    "source": "Withdrawn from the list. Reason given: {reason}",
+    "text": "Aus der Liste zurückgezogen. Angegebener Grund: {reason}"
+  },
+  "modules.withdrawn_warning": {
+    "source": "Warning: {name} was withdrawn from the list.",
+    "text": "Warnung: {name} wurde aus der Liste zurückgezogen."
+  },
+  "modules.withdrawn_advice": {
+    "source": "We suggest removing it.",
+    "text": "Wir empfehlen, es zu entfernen."
+  },
+  "modules.cannot_other": {
+    "source": "Needs a different version of Dutchman.",
+    "text": "Braucht eine andere Version von Dutchman."
+  },
+  "modules.cannot_no_download": {
+    "source": "Not supported yet on this computer: there is no download for it.",
+    "text": "Auf diesem Computer noch nicht unterstützt: Es gibt keinen Download dafür."
+  },
+  "modules.cannot_needs_list": {
+    "source": "We need the current list to install or update a module.",
+    "text": "Zum Installieren oder Aktualisieren eines Moduls brauchen wir die aktuelle Liste."
+  },
+  "modules.not_ours": {
+    "source": "We didn't install this one, so we leave it alone. To replace it, run `dutchman module install {name} --force`. To remove it, run `dutchman module remove {name} --force`.",
+    "text": "Dieses Modul haben wir nicht installiert, deshalb lassen wir es in Ruhe. Zum Ersetzen führe `dutchman module install {name} --force` aus, zum Entfernen `dutchman module remove {name} --force`."
+  },
+  "modules.not_ours_remove": {
+    "source": "We didn't install this one, so we leave it alone. To remove it, run `dutchman module remove {name} --force`.",
+    "text": "Dieses Modul haben wir nicht installiert, deshalb lassen wir es in Ruhe. Zum Entfernen führe `dutchman module remove {name} --force` aus."
+  },
+  "modules.install": {
+    "source": "Install",
+    "text": "Installieren"
+  },
+  "modules.install_accessible": {
+    "source": "Install {name}",
+    "text": "{name} installieren"
+  },
+  "modules.update": {
+    "source": "Update",
+    "text": "Aktualisieren"
+  },
+  "modules.update_accessible": {
+    "source": "Update {name}",
+    "text": "{name} aktualisieren"
+  },
+  "modules.remove": {
+    "source": "Remove",
+    "text": "Entfernen"
+  },
+  "modules.remove_accessible": {
+    "source": "Remove {name}",
+    "text": "{name} entfernen"
+  },
+  "modules.unlisted_heading": {
+    "source": "Installed, and not on the list",
+    "text": "Installiert, aber nicht in der Liste"
+  },
+  "modules.unlisted_version": {
+    "source": "{name} {version}",
+    "text": "{name} {version}"
+  },
+  "modules.unlisted_no_version": {
+    "source": "{name} (we couldn't read its version)",
+    "text": "{name} (wir konnten die Version nicht lesen)"
+  },
+  "modules.electronics_note": {
+    "source": "The Electronics module updates itself, in the update rows above.",
+    "text": "Das Elektronikmodul aktualisiert sich selbst, in den Update-Zeilen weiter oben."
+  },
+  "modules.confirm_install_title": {
+    "source": "Install {name}?",
+    "text": "{name} installieren?"
+  },
+  "modules.confirm_update_title": {
+    "source": "Update {name}?",
+    "text": "{name} aktualisieren?"
+  },
+  "modules.confirm_remove_title": {
+    "source": "Remove {name}?",
+    "text": "{name} entfernen?"
+  },
+  "modules.fact_version": {
+    "source": "Version: {value}",
+    "text": "Version: {value}"
+  },
+  "modules.fact_made_by": {
+    "source": "Made by: {value}",
+    "text": "Erstellt von: {value}"
+  },
+  "modules.fact_repository": {
+    "source": "Repository: {value}",
+    "text": "Repository: {value}"
+  },
+  "modules.fact_license": {
+    "source": "License: {value}",
+    "text": "Lizenz: {value}"
+  },
+  "modules.fact_download": {
+    "source": "Download: {size} MB",
+    "text": "Download: {size} MB"
+  },
+  "modules.fact_replaces": {
+    "source": "This replaces the version you have ({version}).",
+    "text": "Das ersetzt die Version, die du hast ({version})."
+  },
+  "modules.before": {
+    "source": "Before you install:",
+    "text": "Bevor du installierst:"
+  },
+  "modules.warning_official": {
+    "source": "This is a full program. It can do anything you can do on this computer.",
+    "text": "Das ist ein vollständiges Programm. Es kann auf diesem Computer alles tun, was du auch tun kannst."
+  },
+  "modules.warning_other": {
+    "source": "This is a full program made by someone else. It can do anything you can do on this computer. We do not maintain it, and we have not done a security review of it.",
+    "text": "Das ist ein vollständiges Programm, das jemand anderes gemacht hat. Es kann auf diesem Computer alles tun, was du auch tun kannst. Wir pflegen es nicht, und wir haben es nicht auf Sicherheit geprüft."
+  },
+  "modules.remove_body": {
+    "source": "This deletes the program from your modules folder.",
+    "text": "Dadurch wird das Programm aus deinem Modulordner gelöscht."
+  },
+  "modules.cancel": {
+    "source": "Cancel",
+    "text": "Abbrechen"
+  },
+  "modules.checking": {
+    "source": "Checking {name}",
+    "text": "{name} wird geprüft"
+  },
+  "modules.installing": {
+    "source": "Installing {name}",
+    "text": "{name} wird installiert"
+  },
+  "modules.removing": {
+    "source": "Removing {name}",
+    "text": "{name} wird entfernt"
+  },
+  "modules.done_installed": {
+    "source": "Installed {name} {version}.",
+    "text": "{name} {version} wurde installiert."
+  },
+  "modules.done_updated": {
+    "source": "Updated {name} from {old} to {version}.",
+    "text": "{name} wurde von {old} auf {version} aktualisiert."
+  },
+  "modules.not_recorded": {
+    "source": "We couldn't save our record of it, so removing it later needs `dutchman module remove {name} --force`.",
+    "text": "Wir konnten unseren Vermerk dazu nicht speichern. Zum späteren Entfernen brauchst du `dutchman module remove {name} --force`."
+  },
+  "modules.done_removed": {
+    "source": "Removed {name}.",
+    "text": "{name} wurde entfernt."
+  },
+  "modules.done_current": {
+    "source": "{name} {installed} is already installed, and the list has {listed}. Nothing was changed.",
+    "text": "{name} {installed} ist schon installiert, und die Liste hat {listed}. Es wurde nichts geändert."
+  },
+  "modules.failed_install": {
+    "source": "{name} was not installed. {detail}",
+    "text": "{name} wurde nicht installiert. {detail}"
+  },
+  "modules.failed_remove": {
+    "source": "{name} was not removed. {detail}",
+    "text": "{name} wurde nicht entfernt. {detail}"
+  },
+  "modules.stopped": {
+    "source": "The work stopped unexpectedly.",
+    "text": "Die Arbeit wurde unerwartet beendet."
+  },
+  "modules.no_folder": {
+    "source": "We couldn't find your modules folder.",
+    "text": "Wir konnten deinen Modulordner nicht finden."
+  },
+  "modules.downloads_off_install": {
+    "source": "Downloads are turned off ({variable}), so we can't install or update a module.",
+    "text": "Downloads sind ausgeschaltet ({variable}), deshalb können wir kein Modul installieren oder aktualisieren."
+  },
+  "modules.reason_no_connection": {
+    "source": "We couldn't reach the server.",
+    "text": "Wir konnten den Server nicht erreichen."
+  },
+  "modules.reason_list_no_connection": {
+    "source": "We couldn't reach the server, and there is no saved copy of the list to use instead.",
+    "text": "Wir konnten den Server nicht erreichen, und es gibt keine gespeicherte Kopie der Liste, die wir stattdessen zeigen könnten."
+  },
+  "modules.reason_mismatch": {
+    "source": "The download is not what the list says, so we stopped before installing it.",
+    "text": "Der Download ist nicht das, was die Liste angibt, deshalb haben wir vor dem Installieren abgebrochen."
+  },
+  "modules.reason_changed": {
+    "source": "The program in your modules folder changed, so we left it alone.",
+    "text": "Das Programm in deinem Modulordner hat sich geändert, deshalb haben wir es in Ruhe gelassen."
+  },
+  "modules.detail_english": {
+    "source": "The program says, in English: {detail}",
+    "text": "Das Programm meldet auf Englisch: {detail}"
+  },
+  "modules.wait_busy": {
+    "source": "Wait until the current work is done.",
+    "text": "Warte, bis die aktuelle Arbeit fertig ist."
+  },
+  "modules.check_again_off": {
+    "source": "Downloads are turned off ({variable}), so we can't check again.",
+    "text": "Downloads sind ausgeschaltet ({variable}), deshalb können wir nicht erneut prüfen."
+  },
+  "modules.changed_remove": {
+    "source": "The program changed since we installed it, so we left it alone. To remove it anyway, run `dutchman module remove {name} --force`.",
+    "text": "Das Programm hat sich seit der Installation geändert, deshalb haben wir es in Ruhe gelassen. Zum Entfernen führe trotzdem `dutchman module remove {name} --force` aus."
   }
 }

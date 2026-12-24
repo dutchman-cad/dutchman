@@ -11,15 +11,12 @@ const LIMIT: f64 = 1e6;
 const MAX_COMPARISONS: usize = 1 << 20;
 
 const ITSELF: &str = "one of them touches or crosses itself";
-const TOUCHING: &str = "two of them touch or cross";
 const UNPROVED: &str = "whether one lies inside another is not proved for these curves";
 const TOO_MANY: &str = "they have too many curves to compare";
-const DEEP: &str = "they are nested more than one deep";
-const MIXED: &str = "one lies inside another, but no single loop surrounds all the others";
 
 /// Follow every use into its loop, as use positions and whether each runs backwards. `None`
 /// unless every end meets exactly one other end and the stated directions of a loop agree.
-fn chains(uses: &[(Value, P, P)]) -> Option<Vec<Vec<(usize, bool)>>> {
+pub(in super::super) fn chains(uses: &[(Value, P, P)]) -> Option<Vec<Vec<(usize, bool)>>> {
     // Two ends for each use, its start and then its end. The ends of a closed curve meet
     // each other.
     let ends: Vec<P> = uses.iter().flat_map(|(_, a, b)| [*a, *b]).collect();
@@ -75,15 +72,15 @@ fn chains(uses: &[(Value, P, P)]) -> Option<Vec<Vec<(usize, bool)>>> {
 }
 
 /// One curve of a loop: the used part of its carrier, and whether the loop runs it backwards.
-struct Piece {
-    row: Value,
-    curve: Curve,
-    back: bool,
-    low: P,
-    high: P,
+pub(super) struct Piece<'a> {
+    pub(super) row: Value,
+    pub(super) curve: Curve<'a>,
+    pub(super) back: bool,
+    pub(super) low: P,
+    pub(super) high: P,
 }
-impl Piece {
-    fn new(row: &Value, curve: Curve, walked_back: bool) -> Self {
+impl<'a> Piece<'a> {
+    pub(super) fn new(row: &Value, curve: Curve<'a>, walked_back: bool) -> Self {
         let (low, high) = match curve {
             Curve::Line(a, b) => ((a.0.min(b.0), a.1.min(b.1)), (a.0.max(b.0), a.1.max(b.1))),
             Curve::Round(c, r, ..)
@@ -92,6 +89,11 @@ impl Piece {
                 radii: (r, _),
                 ..
             }) => ((c.0 - r, c.1 - r), (c.0 + r, c.1 + r)),
+            // Nesting is not proved for splines: bounds without a limit are not measurable.
+            Curve::Spline(..) => (
+                (f64::NEG_INFINITY, f64::NEG_INFINITY),
+                (f64::INFINITY, f64::INFINITY),
+            ),
         };
         // The ends of a use stated as reversed are already swapped.
         let stated = row.get("reversed").and_then(Value::as_bool) == Some(true);
@@ -103,13 +105,21 @@ impl Piece {
             high,
         }
     }
-    fn ends(&self) -> (P, P) {
+    pub(super) fn ends(&self) -> (P, P) {
         let (a, b) = self.curve.bounds();
         if self.back {
             (self.curve.at(b), self.curve.at(a))
         } else {
             (self.curve.at(a), self.curve.at(b))
         }
+    }
+    /// The row of this piece with the direction the boundary runs along it.
+    pub(super) fn boundary_row(&self) -> Value {
+        let mut row = self.row.clone();
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("reversed".into(), json!(self.back));
+        }
+        row
     }
     fn measurable(&self) -> bool {
         [self.low.0, self.low.1, self.high.0, self.high.1]
@@ -141,6 +151,7 @@ impl Piece {
                 let d = e.local(p);
                 d.0.hypot(d.1) < 1.
             }
+            Curve::Spline(..) => return f64::NAN,
         };
         // From outside its carrier an arc turns as its chord does. From inside, a forward
         // arc always turns forward, so a chord seen backwards is a full turn short.
@@ -164,7 +175,7 @@ impl Piece {
         }
     }
     /// Twice the exact signed area between this piece and `origin`.
-    fn sweep(&self, origin: P) -> f64 {
+    pub(super) fn sweep(&self, origin: P) -> f64 {
         let (start, end) = self.ends();
         let chord = cross(sub(start, origin), sub(end, origin));
         let (a, b) = self.curve.bounds();
@@ -172,6 +183,7 @@ impl Piece {
             Curve::Line(..) => 0.,
             Curve::Round(_, r, ..) => r * r * ((b - a) - (b - a).sin()),
             Curve::Oval(e) => e.radii.0 * e.radii.1 * ((b - a) - (b - a).sin()),
+            Curve::Spline(..) => f64::NAN,
         };
         chord + if self.back { -bulge } else { bulge }
     }
@@ -180,14 +192,16 @@ impl Piece {
 /// Two curves in coordinates where both are lines or circles, the sketch tolerance there, and
 /// the ellipse whose coordinates these are. A distance there times the minor radius never
 /// exceeds the real distance, so curves farther apart than the tolerance there really are.
-fn chart(a: Curve, b: Curve) -> Option<(Curve, Curve, f64, Option<Ellipse>)> {
+fn chart<'a>(a: Curve<'a>, b: Curve<'a>) -> Option<(Curve<'a>, Curve<'a>, f64, Option<Ellipse>)> {
     let e = match (a, b) {
         (Curve::Oval(e), Curve::Oval(f)) if e.axis == f.axis && e.radii == f.radii => e,
         (Curve::Oval(e), Curve::Line(..)) | (Curve::Line(..), Curve::Oval(e)) => e,
-        (Curve::Oval(_), _) | (_, Curve::Oval(_)) => return None,
+        (Curve::Oval(_) | Curve::Spline(..), _) | (_, Curve::Oval(_) | Curve::Spline(..)) => {
+            return None
+        }
         _ => return Some((a, b, EPS, None)),
     };
-    let local = |curve: Curve| match curve {
+    let local = |curve: Curve<'a>| match curve {
         Curve::Line(p, q) => Curve::Line(e.local(p), e.local(q)),
         Curve::Oval(f) => Curve::Round(e.local(f.center), 1., f.start, f.end, false),
         round => round,
@@ -226,7 +240,7 @@ fn crossings(a: Curve, b: Curve) -> Option<Vec<P>> {
 }
 
 /// The distance from a point to a line or arc.
-fn distance(p: P, curve: Curve) -> f64 {
+pub(super) fn distance(p: P, curve: Curve) -> f64 {
     let to = |q: P| {
         let d = sub(p, q);
         d.0.hypot(d.1)
@@ -250,8 +264,8 @@ fn distance(p: P, curve: Curve) -> f64 {
                 to(curve.at(a)).min(to(curve.at(b)))
             }
         }
-        // `chart` leaves no ellipse; a distance of zero proves nothing apart.
-        Curve::Oval(_) => 0.,
+        // `chart` leaves no ellipse or spline; a distance of zero proves nothing apart.
+        Curve::Oval(_) | Curve::Spline(..) => 0.,
     }
 }
 
@@ -269,7 +283,7 @@ fn gap(a: Curve, b: Curve) -> f64 {
                     (-d.1, d.0)
                 }
                 Curve::Round(d, ..) => sub(d, c),
-                Curve::Oval(_) => return 0.,
+                Curve::Oval(_) | Curve::Spline(..) => return 0.,
             };
             let length = normal.0.hypot(normal.1);
             if length > 0. {
@@ -336,14 +350,14 @@ fn meet_only_at(a: Curve, b: Curve, shared: &[P]) -> Option<bool> {
 }
 
 /// Prove that no two curves of the loops meet, except where one loop runs from one to the next.
-fn prove_separate(rings: &[Vec<Piece>]) -> Result<(), &'static str> {
+fn prove_separate(rings: &[Vec<Piece>]) -> Result<(), String> {
     let pieces: Vec<(usize, usize, &Piece)> = rings
         .iter()
         .enumerate()
         .flat_map(|(i, ring)| ring.iter().enumerate().map(move |(j, piece)| (i, j, piece)))
         .collect();
     if pieces.iter().any(|(_, _, piece)| !piece.measurable()) {
-        return Err(UNPROVED);
+        return Err(UNPROVED.into());
     }
     let mut compared = 0usize;
     for (n, (ring, i, a)) in pieces.iter().enumerate() {
@@ -362,7 +376,7 @@ fn prove_separate(rings: &[Vec<Piece>]) -> Result<(), &'static str> {
             }
             compared += 1;
             if compared > MAX_COMPARISONS {
-                return Err(TOO_MANY);
+                return Err(TOO_MANY.into());
             }
             let proved = if shared.is_empty() {
                 apart(a.curve, b.curve)
@@ -371,9 +385,18 @@ fn prove_separate(rings: &[Vec<Piece>]) -> Result<(), &'static str> {
             };
             match proved {
                 Some(true) => {}
-                Some(false) if ring == other => return Err(ITSELF),
-                Some(false) => return Err(TOUCHING),
-                None => return Err(UNPROVED),
+                Some(false) if ring == other => return Err(ITSELF.into()),
+                Some(false) => {
+                    let (a, b) = (ring + 1, other + 1);
+                    return Err(format!("loops {a} and {b} touch or cross"));
+                }
+                None if ring == other => return Err(UNPROVED.into()),
+                None => {
+                    let (a, b) = (ring + 1, other + 1);
+                    return Err(format!(
+                        "whether loops {a} and {b} touch is not proved for these curves"
+                    ));
+                }
             }
         }
     }
@@ -381,14 +404,14 @@ fn prove_separate(rings: &[Vec<Piece>]) -> Result<(), &'static str> {
 }
 
 /// Whether `p`, which is not on the loop, is inside it: how often the loop turns around it.
-fn surrounds(ring: &[Piece], p: P) -> Option<bool> {
+pub(super) fn surrounds(ring: &[Piece], p: P) -> Option<bool> {
     let turns = ring.iter().map(|piece| piece.turn(p)).sum::<f64>() / TAU;
     let whole = turns.round();
     ((turns - whole).abs() <= 1e-3 && whole.abs() <= 1.).then_some(whole != 0.)
 }
 
-/// How many of the other loops each loop lies in. No loops meet, so one point settles a pair.
-fn depths(rings: &[Vec<Piece>]) -> Result<Vec<usize>, &'static str> {
+/// Which of the other loops each loop lies in. No loops meet, so one point settles a pair.
+fn containers(rings: &[Vec<Piece>]) -> Result<Vec<Vec<usize>>, String> {
     let bounds: Vec<(P, P)> = rings
         .iter()
         .map(|ring| {
@@ -410,20 +433,26 @@ fn depths(rings: &[Vec<Piece>]) -> Result<Vec<usize>, &'static str> {
     rings
         .iter()
         .enumerate()
-        .map(|(i, ring)| {
+        .map(|(i, ring)| -> Result<Vec<usize>, String> {
             let p = ring.first().ok_or(UNPROVED)?.ends().0;
-            let mut depth = 0;
+            let mut containers = Vec::new();
             for (j, (other, (low, high))) in rings.iter().zip(&bounds).enumerate() {
                 if i == j || p.0 < low.0 || p.0 > high.0 || p.1 < low.1 || p.1 > high.1 {
                     continue;
                 }
                 compared = compared.saturating_add(other.len());
                 if compared > MAX_COMPARISONS {
-                    return Err(TOO_MANY);
+                    return Err(TOO_MANY.into());
                 }
-                depth += usize::from(surrounds(other, p).ok_or(UNPROVED)?);
+                let inside = surrounds(other, p).ok_or_else(|| {
+                    let (a, b) = (i + 1, j + 1);
+                    format!("whether loop {a} lies inside loop {b} is not proved for these curves")
+                })?;
+                if inside {
+                    containers.push(j);
+                }
             }
-            Ok(depth)
+            Ok(containers)
         })
         .collect()
 }
@@ -460,40 +489,50 @@ fn directed(ring: &[Piece], hole: bool) -> Result<Value, &'static str> {
     Ok(json!(rows))
 }
 
-fn meaning(rings: &[Vec<Piece>]) -> Result<Loops, &'static str> {
+fn meaning(rings: &[Vec<Piece>]) -> Result<Loops, String> {
     prove_separate(rings)?;
-    let depths = depths(rings)?;
-    if depths.iter().any(|depth| *depth > 1) {
-        return Err(DEEP);
-    }
-    let outlines = depths.iter().filter(|depth| **depth == 0).count();
-    let mut outer = Vec::new();
-    let mut holes = Vec::new();
-    for (ring, depth) in rings.iter().zip(&depths) {
-        if *depth == 0 {
-            outer.push(directed(ring, false)?);
-        } else {
-            holes.push(directed(ring, true)?);
+    let containers = containers(rings)?;
+    let depths: Vec<usize> = containers.iter().map(Vec::len).collect();
+    let mut regions = Vec::new();
+    for (i, ring) in rings.iter().enumerate() {
+        let depth = *depths.get(i).ok_or(UNPROVED)?;
+        if depth % 2 != 0 {
+            continue;
         }
+        let mut holes = Vec::new();
+        for (j, child) in rings.iter().enumerate() {
+            // For disjoint Jordan curves the containers form a chain. The container
+            // one level above a loop is its unique direct parent.
+            if depths.get(j) == Some(&(depth + 1))
+                && containers
+                    .get(j)
+                    .is_some_and(|parents| parents.contains(&i))
+            {
+                holes.push(directed(child, true)?);
+            }
+        }
+        regions.push((directed(ring, false)?, holes));
     }
-    if holes.is_empty() {
-        return Ok(Loops::Several(outer));
+    if regions.iter().all(|(_, holes)| holes.is_empty()) {
+        return Ok(Loops::Several(
+            regions.into_iter().map(|(outer, _)| outer).collect(),
+        ));
     }
-    match (outlines, outer.pop()) {
-        (1, Some(outer)) => Ok(Loops::Holed { outer, holes }),
-        _ => Err(MIXED),
+    if regions.len() == 1 {
+        let (outer, holes) = regions.pop().ok_or(UNPROVED)?;
+        return Ok(Loops::Holed { outer, holes });
     }
+    Ok(Loops::Regions(regions))
 }
 
-/// Read a boundary whose uses form several closed loops. `None` when they do not, so the
-/// caller's own refusal stands. `spans` holds the used part of the carrier of each use.
-pub(super) fn read(
+/// The closed loops the uses form, when they form more than one. `spans` holds the used part of
+/// the carrier of each use. Whether the loops meet is not looked at.
+pub(super) fn rings<'a>(
     uses: &[(Value, P, P)],
-    spans: &[(Curve, Curve)],
-) -> Option<Result<Loops, String>> {
-    let chains = chains(uses).filter(|chains| chains.len() > 1)?;
-    let count = chains.len();
-    let rings = chains
+    spans: &[(Curve<'a>, Curve<'a>)],
+) -> Option<Vec<Vec<Piece<'a>>>> {
+    chains(uses)
+        .filter(|chains| chains.len() > 1)?
         .into_iter()
         .map(|steps| {
             let alone = steps.len() == 1;
@@ -503,14 +542,36 @@ pub(super) fn read(
                     let ((row, _, _), (_, curve)) = (uses.get(i)?, spans.get(i)?);
                     let (a, b) = curve.bounds();
                     // One curve closes a loop only by a full turn, not by having no length.
-                    if alone && (matches!(curve, Curve::Line(..)) || b - a <= PI) {
+                    let turned = match curve {
+                        Curve::Line(..) => false,
+                        Curve::Spline(..) => curve.closed(),
+                        _ => b - a > PI,
+                    };
+                    if alone && !turned {
                         return None;
                     }
                     Some(Piece::new(row, *curve, back))
                 })
                 .collect::<Option<Vec<_>>>()
         })
-        .collect::<Option<Vec<_>>>()?;
+        .collect()
+}
+
+/// Prove that no loop crosses or touches itself, as a bow tie does. Two loops may meet.
+pub(super) fn simple(rings: &[Vec<Piece>]) -> Result<(), String> {
+    rings
+        .iter()
+        .try_for_each(|ring| prove_separate(std::slice::from_ref(ring)))
+}
+
+/// Read a boundary whose uses form several closed loops. `None` when they do not, so the
+/// caller's own refusal stands. `spans` holds the used part of the carrier of each use.
+pub(super) fn read(
+    uses: &[(Value, P, P)],
+    spans: &[(Curve, Curve)],
+) -> Option<Result<Loops, String>> {
+    let rings = rings(uses, spans)?;
+    let count = rings.len();
     Some(meaning(&rings).map_err(|why| {
         format!(
             "its boundary is {count} separate closed loops, and {why}; this is not supported yet"
@@ -720,16 +781,35 @@ mod tests {
     }
 
     #[test]
-    fn nesting_that_is_not_one_outline_with_holes_is_refused() {
+    fn separate_loops_nested_regions_keep_direct_holes() {
         let disk = |name: &str, x: f64, r: f64| (name.to_owned(), circle((x, 0.), r));
-        refused(
-            vec![disk("a", 0., 3.), disk("b", 0., 1.), disk("c", 0., 2.)],
-            "nested more than one deep",
+        for second_hole in [false, true] {
+            let mut all = vec![disk("a", 0., 4.), disk("ah", 0., 2.), disk("b", 12., 4.)];
+            if second_hole {
+                all.push(disk("bh", 12., 1.));
+            }
+            let Loops::Regions(regions) = read_all(all).unwrap() else {
+                panic!("several regions")
+            };
+            assert_eq!(regions.len(), 2);
+            assert_eq!(regions[0].1.len(), 1);
+            assert_eq!(regions[1].1.len(), usize::from(second_hole));
+        }
+        let Loops::Regions(regions) = read_all(vec![
+            disk("a", 0., 6.),
+            disk("hole", 0., 4.),
+            disk("island", 0., 2.),
+        ])
+        .unwrap() else {
+            panic!("nested island")
+        };
+        assert_eq!(regions.len(), 2);
+        assert_eq!(
+            regions[0].1,
+            vec![json!([{"entity":"hole","reversed":true}])]
         );
-        refused(
-            vec![disk("a", 0., 3.), disk("b", 0., 1.), disk("c", 9., 2.)],
-            "no single loop surrounds all the others",
-        );
+        assert_eq!(regions[1].0, json!([{"entity":"island","reversed":false}]));
+        assert!(regions[1].1.is_empty());
     }
 
     #[test]

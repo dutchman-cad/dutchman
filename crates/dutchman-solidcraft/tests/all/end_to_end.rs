@@ -293,10 +293,73 @@ fn solidcraft_shows_every_face_of_each_cube() {
             .losses()
             .iter()
             .filter(|loss| loss.subject == "geometry")
+            // A file without a second statement of its shape says so; that is no fault.
+            .filter(|loss| loss.code.as_deref() != Some("geometry/shape-not-compared"))
             .map(ToString::to_string)
             .collect();
         assert!(geometry.is_empty(), "{file}: {geometry:?}");
     }
+}
+
+/// The cube is read whole, and its display mesh shows another body inside it or beside it.
+#[test]
+fn a_part_smaller_than_its_display_mesh_is_partial() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::{read, Format, Preview, Report, Writer};
+    let Some(cli) = std::env::var_os(dutchman_solidcraft::CLI_ENV).map(PathBuf::from) else {
+        eprintln!("skipped: set SOLIDCRAFT_CLI to open the designs in SolidCraft");
+        return;
+    };
+    let mut model = read(
+        Format::SolidWorksPart,
+        &fixture("solidworks_cube.sldprt"),
+        &mut Report::default(),
+    )
+    .unwrap();
+    let (mut low, mut high) = ([f64::MAX; 3], [f64::MIN; 3]);
+    for point in &model.ir.geometry.points {
+        let at = point.position().get();
+        for (axis, at) in [at.x, at.y, at.z].into_iter().enumerate() {
+            low[axis] = low[axis].min(at);
+            high[axis] = high[axis].max(at);
+        }
+    }
+    let side = high[0] - low[0];
+    let whole = Preview {
+        size: [side; 3],
+        area: 6.0 * side * side,
+        corners: [side; 3],
+        apart: 0.0,
+    };
+    let writer = SolidCraftWriter::new().verification(Verification::With(cli));
+    let mut said = |preview: Preview| {
+        model.preview = Some(preview);
+        let mut report = Report::default();
+        let mut bytes = Vec::new();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        assert!(!bytes.is_empty());
+        report.incomplete_message()
+    };
+    assert_eq!(said(whole), None);
+    let inside = said(Preview {
+        area: 7.5 * side * side,
+        ..whole
+    })
+    .unwrap();
+    assert!(
+        inside.contains("the preview in the file has an area of"),
+        "{inside}"
+    );
+    let beside = said(Preview {
+        size: [side, side, side * 4.0],
+        area: 12.0 * side * side,
+        ..whole
+    })
+    .unwrap();
+    assert!(
+        beside.contains("the preview in the file measures"),
+        "{beside}"
+    );
 }
 
 #[test]

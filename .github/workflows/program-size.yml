@@ -1,0 +1,76 @@
+name: Program size
+
+# Scratch branch only, never merged: the stripped size of a program built on dutchman-core, and of
+# the whole program, with the release profile and with the one for small programs.
+
+on:
+  push:
+    branches: [scratch/program-size]
+
+permissions:
+  contents: read
+
+jobs:
+  size:
+    name: ${{ matrix.what }}, ${{ matrix.profile }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        what: [nx, nx-solidworks-creo, all-formats, whole-program]
+        profile: [release, size]
+        include:
+          - { what: one-program-five-names, profile: release }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Fat link-time optimization of the whole program needs more memory than the machine has.
+      - name: More swap
+        run: |
+          sudo swapoff -a || true
+          sudo rm -f /mnt/swapfile
+          sudo fallocate -l 20G /mnt/swapfile && sudo chmod 600 /mnt/swapfile && sudo mkswap /mnt/swapfile >/dev/null && sudo swapon /mnt/swapfile || true
+      - name: Rust
+        run: rustup show active-toolchain || rustup toolchain install stable --profile minimal
+      - name: Libraries for the desktop app
+        if: matrix.what == 'one-program-five-names'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends pkg-config libx11-dev libxi-dev libxcursor-dev libxrandr-dev libxkbcommon-dev libwayland-dev libgl1-mesa-dev libegl1-mesa-dev > /dev/null
+      - name: Build
+        env:
+          WHAT: ${{ matrix.what }}
+          PROFILE: ${{ matrix.profile }}
+          CARGO_PROFILE_RELEASE_STRIP: "false"
+        run: |
+          set -euo pipefail
+          if [ "$PROFILE" = size ]; then
+            export CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 CARGO_PROFILE_RELEASE_PANIC=abort
+          fi
+          bin=dutchman-embed-read
+          case "$WHAT" in
+            nx) args=(-p dutchman-embed-read --features nx) ;;
+            nx-solidworks-creo) args=(-p dutchman-embed-read --features nx,solidworks,creo) ;;
+            all-formats) args=(-p dutchman-embed-read --features formats) ;;
+            whole-program) args=(-p dutchman --bin dutchman); bin=dutchman ;;
+            one-program-five-names) args=(-p dutchman-multicall --bin dutchman); bin=dutchman ;;
+          esac
+          start=$SECONDS
+          cargo build --release --locked "${args[@]}"
+          took=$((SECONDS - start))
+          f=target/release/$bin
+          strip -o /tmp/stripped "$f"
+          readers=$(nm -C "$f" | grep -oE 'cadmpeg_codec_[a-z0-9]+' | sort -u | tr '\n' ' ')
+          row="| $WHAT | $PROFILE | $(stat -c %s /tmp/stripped) | $(stat -c %s "$f") | $(gzip -9 -c /tmp/stripped | wc -c) | $took | 0.7 candidate d69740420d with the format switch fix | $readers |"
+          echo "SIZEROW $row"
+          { echo "| Program | Profile | Stripped bytes | With symbols | Gzip | Build seconds (only roughly comparable) | Commit | Readers |"; echo "| --- | --- | ---: | ---: | ---: | ---: | --- | --- |"; echo "$row"; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Largest parts
+        if: always()
+        env:
+          WHAT: ${{ matrix.what }}
+        run: |
+          case "$WHAT" in whole-program|one-program-five-names) f=target/release/dutchman ;; *) f=target/release/dutchman-embed-read ;; esac
+          python3 -I scratch/sizes.py "$f" . | head -40 || true

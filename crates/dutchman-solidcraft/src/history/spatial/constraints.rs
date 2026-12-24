@@ -260,11 +260,11 @@ fn map_limited(
                         .is_some_and(|entities| entities.len() > remaining));
             out.extend(mapped.into_iter().take(remaining));
         } else {
-            let kind = definition
-                .get("kind")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown")
-                .replace('_', " ");
+            let text = |key: &str| definition.get(key).and_then(Value::as_str);
+            let kind = match (text("kind"), text("native_kind")) {
+                (Some("native"), Some(native)) => format!("native {native}"),
+                (kind, _) => kind.unwrap_or("unknown").replace('_', " "),
+            };
             *dropped.entry(kind).or_default() += 1;
         }
     }
@@ -510,6 +510,21 @@ mod tests {
     }
 
     #[test]
+    fn fixed_relation_is_reported_without_moving_solved_geometry() {
+        let wire = json!({"spatial_sketch_constraints":[{
+            "sketch":"s","definition":{"kind":"fixed","entity":"line"}
+        }]});
+        let ctx = Context::testing(&wire);
+        let b = builder();
+        let before = b.wires.clone();
+        let mut report = Report::default();
+        assert!(map("s", "sketch", &b, &ctx, &mut report).is_empty());
+        assert_eq!(b.wires, before);
+        assert_eq!(report.losses().len(), 1);
+        assert!(report.losses()[0].detail.contains("fixed"));
+    }
+
+    #[test]
     fn unsupported_neutral_relations_are_reported_without_guessing_native_operands() {
         let wire = json!({"spatial_sketch_constraints":[{"sketch":"s","definition":{"kind":"native","native_kind":"Fixed","operands":[]}}]});
         let ctx = Context::testing(&wire);
@@ -517,5 +532,6 @@ mod tests {
         assert!(map("s", "sketch", &Builder::default(), &ctx, &mut report).is_empty());
         assert_eq!(report.losses().len(), 1);
         assert!(report.losses()[0].detail.contains("not supported yet"));
+        assert!(report.losses()[0].detail.contains("(native Fixed)"));
     }
 }

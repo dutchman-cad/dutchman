@@ -69,7 +69,7 @@
       "words": "reads geometry"
     },
     {
-      "converts": "placed parts and sub-assemblies, read from their files in the project",
+      "converts": "placed parts and sub-assemblies, read from their files in the project; mates that together fix a rigid, revolute, or slider joint",
       "extension": "sldasm",
       "extensions": [
         "sldasm"
@@ -166,7 +166,7 @@
       "words": "reads geometry"
     },
     {
-      "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
+      "converts": "geometry; sketches and extrusions as editable history where they map",
       "extension": "AD_PRT",
       "extensions": [
         "AD_PRT",
@@ -179,7 +179,7 @@
       "words": "reads geometry"
     },
     {
-      "converts": "placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet",
+      "converts": "placed components with their grounding, constraints as joints, and configurations, read from the part files beside the assembly; the parts' sketches and extrusions as editable history where they map",
       "extension": "AD_ASM",
       "extensions": [
         "AD_ASM"
@@ -231,7 +231,7 @@
       "words": "reads geometry"
     },
     {
-      "converts": "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet",
+      "converts": "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; fastened, revolute, and slider mates as joints",
       "extension": "onshape-bundle",
       "extensions": [
         "onshape-bundle",
@@ -389,7 +389,7 @@
       "words": "reads geometry"
     },
     {
-      "converts": "the bodies the file holds; component placements aren't read yet, so none are written",
+      "converts": "placed parts and sub-assemblies, read from their files beside the assembly or in the project; assembly relationships aren't supported yet, so no joints are written",
       "extension": "asm",
       "extensions": [
         "asm"

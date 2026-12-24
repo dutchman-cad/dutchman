@@ -187,6 +187,15 @@ pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> 
     if !(unchecked && report.get("ok").and_then(Value::as_bool) == Some(true)) {
         return None;
     }
+    // A rebuild script from a design with no finished shape: its reason already says that
+    // nothing was compared, and no STEP file beside the input would change that.
+    let not_compared = report
+        .pointer("/verification/reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| reason.contains(dutchman_freecad::NOT_COMPARED));
+    if not_compared {
+        return None;
+    }
     let message = match (checking_on(report), command_line) {
         (Some(false), true) => UNVERIFIED_MEANING_CLI,
         (Some(false), false) => UNVERIFIED_MEANING_APP,
@@ -233,19 +242,27 @@ fn kept_features_note(report: &Value) -> String {
         });
     // Only the check itself knows that it compared them. In an assembly it says so for one part,
     // which proves nothing about the others.
-    let compared = report
-        .pointer("/verification/reason")
-        .and_then(Value::as_str)
-        .is_some_and(|reason| reason.contains("the bodies they make match the ones"))
-        && report
-            .pointer("/history/parts")
-            .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty);
+    let one_part = report
+        .pointer("/history/parts")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty);
+    let says = |text: &str| {
+        one_part
+            && report
+                .pointer("/verification/reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains(text))
+    };
+    let compared = says("the bodies they make match the ones");
+    let finished = says("the bodies they make match the original's finished bodies");
     let found = match report.pointer("/history/unchecked").and_then(Value::as_u64) {
         // A report from an older version, which did not record it.
         None => "This report does not say whether they match the original.".to_owned(),
         Some(0) if compared => {
             "The bodies they build match the ones the original stores at that point.".to_owned()
+        }
+        Some(0) if finished => {
+            "The bodies they build match the original's finished bodies.".to_owned()
         }
         // Features re-applied to the final body, or a base feature: nothing was compared.
         Some(0) if builds => "They were not compared with the original.".to_owned(),
@@ -301,6 +318,10 @@ pub fn developer_detail(loss: &Value) -> bool {
         return false;
     }
     let code = loss.get("code").and_then(Value::as_str).unwrap_or("");
+    // A repaired edge is named by its number, and the person is told of it.
+    if code == "edge.check-failed" {
+        return false;
+    }
     let message = loss
         .get("message")
         .and_then(Value::as_str)
@@ -392,6 +413,9 @@ pub fn loss_line(loss: &Value, verbose: bool) -> (String, bool) {
     )
 }
 
+/// How many repaired edges the default text view names before it gives the count of the rest.
+const MAX_REPAIRED_EDGE_LINES: usize = 20;
+
 /// Compact visible losses for stderr while retaining every entry in JSON and logs.
 /// Appearance binding IDs identify individual faces, not different kinds of loss.
 pub fn loss_lines(losses: &[Value], verbose: bool) -> Vec<(String, bool)> {
@@ -432,6 +456,22 @@ pub fn loss_lines(losses: &[Value], verbose: bool) -> Vec<(String, bool)> {
             rows.push((loss, normalized, 1));
         }
     }
+    // Every repaired edge has its own row; past the first ones, their number says enough here.
+    let repaired =
+        |loss: &Value| loss.get("code").and_then(Value::as_str) == Some("edge.check-failed");
+    let mut repaired_edges = 0_usize;
+    rows.retain(|(loss, _, _)| {
+        repaired_edges += usize::from(repaired(loss));
+        !repaired(loss) || repaired_edges <= MAX_REPAIRED_EDGE_LINES
+    });
+    let more = repaired_edges.saturating_sub(MAX_REPAIRED_EDGE_LINES);
+    let more = (more > 0).then(|| {
+        let edges = if more == 1 { "edge was" } else { "edges were" };
+        (
+            format!("Degraded: {more} more {edges} repaired the same way; --json lists them all"),
+            true,
+        )
+    });
     rows.into_iter()
         .map(|(loss, message, count)| {
             if count == 1 {
@@ -453,6 +493,7 @@ pub fn loss_lines(losses: &[Value], verbose: bool) -> Vec<(String, bool)> {
                 (line, true)
             }
         })
+        .chain(more)
         .collect()
 }
 
@@ -731,6 +772,16 @@ pub fn ensure_reason(report: &mut Value) {
     let unplaced = unplaced_message(report);
     let missing = missing_links_message(report);
     let geometry = missing_geometry_message(report);
+    let edges = edge_gap_message(report);
+    let code = if geometry.is_some() {
+        "missing_geometry"
+    } else {
+        "edges_off_faces"
+    };
+    let geometry = [geometry, edges]
+        .into_iter()
+        .flatten()
+        .reduce(|said, more| format!("{said} {more}"));
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -778,7 +829,7 @@ pub fn ensure_reason(report: &mut Value) {
         if let Some(message) = geometry {
             fields.insert(
                 "reason".into(),
-                json!({"stage": "write", "kind": "incomplete", "code": "missing_geometry",
+                json!({"stage": "write", "kind": "incomplete", "code": code,
                        "message": message}),
             );
             return;
@@ -954,9 +1005,27 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                     "solids": part.solids,
                     "open_solids": part.open_solids,
                     "solids_without_volume": part.no_volume,
+                    "preview_size_mm": part.preview_size.map(|size| size.preview.mm()),
+                    "written_size_mm": part.preview_size.map(|size| size.written.mm()),
+                    "preview_area_mm2": part.preview_area.map(|area| area.preview.mm2()),
+                    "written_area_mm2": part.preview_area.map(|area| area.written.mm2()),
+                    "stated_area_mm2": part
+                        .preview_area
+                        .and_then(|area| area.stated)
+                        .map(|area| area.mm2()),
                     "bodies": part.bodies,
                     "bodies_missing": part.bodies_missing,
+                    "missing_bodies": part.missing_bodies.iter().map(|body| json!({
+                        "name": body.name,
+                        "reason": body.reason.map(|reason| reason.id()),
+                    })).collect::<Vec<_>>(),
                     "checked": !part.unchecked,
+                    "volume_differences": part.volumes.iter().map(|volume| json!({
+                        "body": volume.body,
+                        "written_mm3": volume.written,
+                        "source_mm3": volume.source,
+                        "source": volume.from.id(),
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -964,6 +1033,26 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             "missing_geometry".to_owned(),
             json!({"message": message, "parts": parts}),
         );
+    }
+    if !report.edge_gaps().is_empty() {
+        let bodies: Vec<Value> = report
+            .edge_gaps()
+            .iter()
+            .map(|gap| {
+                json!({
+                    "name": gap.name,
+                    "message": gap.message(),
+                    "edges": gap.edges,
+                    "largest_mm": gap.largest_mm,
+                    "partial": gap.needs_a_look,
+                })
+            })
+            .collect();
+        let mut field = json!({"bodies": bodies});
+        if let Some(message) = report.edge_gap_message() {
+            field["message"] = json!(message);
+        }
+        out.insert("edge_gaps".to_owned(), field);
     }
     if let Some(reason) = report.incomplete_message() {
         out.insert(
@@ -1062,12 +1151,25 @@ pub fn missing_geometry_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why a written design is incomplete: parts without a place, or missing geometry.
+/// The bodies whose edges lie far off their faces, in words.
+pub fn edge_gap_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/edge_gaps/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Why a written design is incomplete: parts without a place, missing geometry, or edges far
+/// off their faces.
 pub fn incomplete_message(report: &Value) -> Option<String> {
-    let said: Vec<String> = [unplaced_message(report), missing_geometry_message(report)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let said: Vec<String> = [
+        unplaced_message(report),
+        missing_geometry_message(report),
+        edge_gap_message(report),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
 
@@ -1249,6 +1351,7 @@ fn inferred_fields(inferred: &dutchman_core::Inferred) -> Value {
         "selection": match inferred.selection {
             dutchman_core::InferredSelection::ProfileRegion => "profile_region",
             dutchman_core::InferredSelection::Edges => "edges",
+            dutchman_core::InferredSelection::ShellDirection => "shell_direction",
         },
         "candidates": inferred.candidates,
         "matches": inferred.matches,
@@ -1259,6 +1362,15 @@ fn inferred_fields(inferred: &dutchman_core::Inferred) -> Value {
         // Whole nanometres, as millimeters.
         "deviation_mm": inferred.deviation_nm.map(|nm| nm as f64 / 1e6),
     })
+}
+
+/// The kind and values the source states for a feature with a pick that was not read.
+fn stated_fields(stated: &dutchman_core::design_history::StatedFeature) -> Value {
+    let mut fields = json!({"kind": stated.kind, "values": stated.values});
+    if let (true, Some(fields)) = (stated.truncated, fields.as_object_mut()) {
+        fields.insert("truncated".to_owned(), json!(true));
+    }
+    fields
 }
 
 fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
@@ -1279,6 +1391,7 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
                     FeatureStatus::NotNeeded => "not_needed",
                     FeatureStatus::LeftOut => "left_out",
                     FeatureStatus::Blocked => "blocked",
+                    FeatureStatus::Frozen => "frozen",
                 },
                 "reason": refusal.as_ref().map_or(feature.reason.as_deref(), |r| Some(r.text.as_str())),
                 "ordinal": feature.ordinal,
@@ -1316,6 +1429,9 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
             }
             if let (Some(inferred), Some(fields)) = (&feature.inferred, row.as_object_mut()) {
                 fields.insert("inferred".to_owned(), inferred_fields(inferred));
+            }
+            if let (Some(stated), Some(fields)) = (&feature.stated, row.as_object_mut()) {
+                fields.insert("stated".to_owned(), stated_fields(stated));
             }
             if let (Some(refusal), Some(fields)) = (&refusal, row.as_object_mut()) {
                 fields.insert("source".into(), json!("solidcraft"));
@@ -1440,7 +1556,7 @@ pub fn contents(
             if let Some(count) = counts.get_mut(verdict) {
                 *count = count.saturating_add(1);
             }
-            features.push(json!({
+            let mut row = json!({
                 "part": part.part,
                 "ordinal": feature.outcome.ordinal,
                 "kind": feature.outcome.kind,
@@ -1449,7 +1565,11 @@ pub fn contents(
                 "suppressed": feature.outcome.ordinal.is_some_and(|o| suppressed.contains(&o)),
                 "verdict": verdict,
                 "reason": reason,
-            }));
+            });
+            if let (Some(stated), Some(fields)) = (&feature.outcome.stated, row.as_object_mut()) {
+                fields.insert("stated".to_owned(), stated_fields(stated));
+            }
+            features.push(row);
         }
         parameters.extend(listed_parameters.into_iter().map(|parameter| {
             let value = match parameter.value {
@@ -1897,8 +2017,76 @@ pub fn solidcraft_line(report: &Value) -> Option<String> {
 /// SolidCraft's release download page, shared by desktop and CLI notices.
 pub const SOLIDCRAFT_DOWNLOAD: &str = "https://github.com/tangency-labs/solidcraft/releases";
 
+/// Where a person reads a report, which decides how they pick an older SolidCraft.
+#[derive(Clone, Copy)]
+pub enum Reader {
+    CommandLine,
+    Desktop,
+    Web,
+}
+
+/// Which SolidCraft the written file takes, in one line: the default target's release when no
+/// SolidCraft was found and none was picked; or, for a target older than 0.69, the first step
+/// that 0.69 would keep editable, when a step's reason says so.
+pub fn release_notice(report: &Value, reader: Reader) -> Option<String> {
+    solidcraft_line(report)?;
+    let target = report.pointer("/solidcraft/target")?.as_str()?;
+    if report
+        .pointer("/solidcraft/target_reason")
+        .and_then(Value::as_str)
+        == Some("no_cli")
+    {
+        let choose = match reader {
+            Reader::CommandLine => "add --solidcraft-version x.y.z (0.18.2 or newer)",
+            Reader::Desktop => "pick it in the Target SolidCraft selector",
+            Reader::Web => "enter it as Target SolidCraft version on the upload page",
+        };
+        return Some(format!(
+            "This file needs SolidCraft {target} or newer. For an older SolidCraft, {choose}."
+        ));
+    }
+    let named = dutchman_solidcraft::SolidCraftVersion::V0_69_0;
+    if report_target_version(target)? >= named {
+        return None;
+    }
+    let needs = format!("SolidCraft {} or newer", named.minor());
+    let step = report
+        .pointer("/history/features")?
+        .as_array()?
+        .iter()
+        .find(|step| {
+            step.get("reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains(&needs))
+        })?
+        .get("name")?
+        .as_str()?;
+    Some(format!("{needs} would keep the step \"{step}\" editable."))
+}
+
 /// A non-blocking notice using the same report values in the CLI and desktop.
 pub fn solidcraft_notice(report: &Value) -> Option<String> {
+    solidcraft_notice_for(report, Reader::CommandLine)
+}
+
+/// [`solidcraft_notice`], worded for where it is read.
+pub fn solidcraft_notice_for(report: &Value, reader: Reader) -> Option<String> {
+    let release = release_notice(report, reader);
+    match (version_notice(report), release) {
+        // The step says which history a newer SolidCraft keeps; the general line adds nothing.
+        (Some(_), Some(release))
+            if report.pointer("/solidcraft/status").and_then(Value::as_str)
+                == Some("older_loses_history") =>
+        {
+            Some(release)
+        }
+        (Some(general), Some(release)) => Some(format!("{general} {release}")),
+        (general, release) => general.or(release),
+    }
+}
+
+/// What is wrong, or could be better, about the installed SolidCraft.
+fn version_notice(report: &Value) -> Option<String> {
     solidcraft_line(report)?;
     if report
         .pointer("/solidcraft/target_reason")
@@ -2143,6 +2331,12 @@ mod tests {
         });
         let mut blocked = feature("fillet", FeatureStatus::Blocked);
         blocked.reason = Some("feature \"Fillet3\" failed: not supported yet: the blend is larger than the neighbouring faces (site 387)".into());
+        blocked.stated = Some(dutchman_core::design_history::StatedFeature {
+            kind: "fillet".into(),
+            reason: None,
+            values: BTreeMap::from([("sets.0.section.size.radius".into(), json!(2.0))]),
+            truncated: true,
+        });
         report.set_outcome(Outcome {
             mode: Mode::PartialHistory,
             check: Check::Partial("Synthetic stop".into()),
@@ -2165,14 +2359,41 @@ mod tests {
             edges_unread: 1,
             open_solids: 1,
             no_volume: 1,
+            preview_size: Some(dutchman_core::PreviewSize {
+                preview: dutchman_core::Size::from_mm([1.0, 2.0, 4.0]),
+                written: dutchman_core::Size::from_mm([1.0, 2.0, 3.0]),
+            }),
+            preview_area: Some(dutchman_core::PreviewArea {
+                preview: dutchman_core::Area::from_mm2(28.0),
+                written: dutchman_core::Area::from_mm2(22.0),
+                stated: Some(dutchman_core::Area::from_mm2(28.0)),
+            }),
             solids: 2,
             bodies_missing: 1,
             bodies: 3,
             unchecked: true,
+            volumes: vec![dutchman_core::VolumeDifference {
+                body: Some("Lid".into()),
+                written: 900.0,
+                source: 1000.0,
+                from: dutchman_core::ShapeSource::DisplayMesh,
+            }],
+            missing_bodies: vec![dutchman_core::MissingBody {
+                name: "Base".into(),
+                reason: Some(dutchman_core::MissingReason::NotClosed),
+            }],
+            source_file: None,
+            unprefixed: None,
         });
+        report.record_edge_gaps(vec![dutchman_core::EdgeGap {
+            name: "Test".into(),
+            edges: 3,
+            largest_mm: 0.36,
+            needs_a_look: true,
+        }]);
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
-        full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
+        full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.69.0".into()));
         full["choices"] = placement_choices(
             &crate::ConvertOptions::default(),
             crate::ConvertOptions::default().choices(),
@@ -2193,6 +2414,7 @@ mod tests {
                 path.as_str(),
                 "joints"
                     | "completeness.unplaced"
+                    | "history.features[].stated.values"
                     | "verification_checks"
                     | "verification_tolerances"
                     | "estimate"
@@ -2276,6 +2498,37 @@ mod tests {
     }
 
     #[test]
+    fn edges_off_their_faces_are_partial_only_when_large() {
+        let gap = |largest_mm, needs_a_look| dutchman_core::EdgeGap {
+            name: "Cover".into(),
+            edges: 4,
+            largest_mm,
+            needs_a_look,
+        };
+        let converted = |gap| {
+            let mut report = Report::default();
+            report.record_edge_gaps(vec![gap]);
+            Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report))
+        };
+        let noted = converted(gap(0.05, false));
+        assert_eq!(noted["ok"], true);
+        assert!(noted["edge_gaps"].get("message").is_none());
+        assert!(incomplete_message(&noted).is_none());
+
+        let mut partial = converted(gap(0.36, true));
+        ensure_reason(&mut partial);
+        assert_eq!(partial["ok"], false);
+        assert_eq!(partial["verification"]["status"], "partial");
+        assert_eq!(partial["reason"]["code"], "edges_off_faces");
+        assert_eq!(
+            partial["reason"]["message"],
+            partial["edge_gaps"]["message"]
+        );
+        let text = crate::present::outcome(&partial);
+        assert_eq!(text.matches("lie up to 0.36 mm off").count(), 1, "{text}");
+    }
+
+    #[test]
     fn placement_counts_accumulate_and_keep_fallbacks_separate() {
         use dutchman_core::{PartPositionCounts, PartPositions};
         let mut report = Report::default();
@@ -2327,7 +2580,7 @@ mod tests {
         let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
         let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
         let newer = format!("{major}.{}.0", minor + 1);
-        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
+        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.69 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
         let old_notice = |found| {
             format!("Found SolidCraft {found}, older than the supported range {range}. Install SolidCraft in that range and choose its solidcraft-cli.")
         };
@@ -2346,6 +2599,7 @@ mod tests {
             (Some("0.67.0"), "current", None),
             (Some("0.68.0"), "current", None),
             (Some("0.69.0"), "current", None),
+            (Some("0.70.0"), "current", None),
             (Some("0.17.9"), "too_old", Some(old_17.as_str())),
             (Some("0.18.1"), "too_old", Some(old_18.as_str())),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -2375,7 +2629,7 @@ mod tests {
         assert_eq!(report["solidcraft"]["status"], "older_than_target");
         assert!(solidcraft_notice(&report)
             .unwrap()
-            .contains("older than 0.60"));
+            .contains("older than 0.69"));
     }
 
     #[test]
@@ -2449,9 +2703,67 @@ mod tests {
     }
 
     #[test]
+    fn a_file_for_no_solidcraft_says_which_release_it_needs_once() {
+        let report = |found: Option<&str>, reason: &str| {
+            let mut solidcraft = solidcraft_values(None, found.map(str::to_owned));
+            solidcraft["target_reason"] = json!(reason);
+            json!({"solidcraft": solidcraft})
+        };
+        let [major, minor] = dutchman_solidcraft::DEFAULT_SOLIDCRAFT;
+        let needs = format!("This file needs SolidCraft {major}.{minor} or newer.");
+        for (reader, choose) in [
+            (Reader::CommandLine, "--solidcraft-version"),
+            (Reader::Desktop, "Target SolidCraft selector"),
+            (Reader::Web, "Target SolidCraft version"),
+        ] {
+            let notice = solidcraft_notice_for(&report(None, "no_cli"), reader).unwrap();
+            assert_eq!(notice.matches(&needs).count(), 1, "{notice}");
+            assert!(notice.contains(choose), "{notice}");
+            assert!(!notice.contains('\n'), "{notice}");
+        }
+        for (found, reason) in [
+            (Some("0.69.0"), "installed_or_cached"),
+            (None, "explicit"),
+            (Some("0.70.0"), "explicit"),
+        ] {
+            assert_eq!(
+                release_notice(&report(found, reason), Reader::CommandLine),
+                None
+            );
+        }
+        // A failed conversion wrote no file.
+        let mut failed = report(None, "no_cli");
+        failed["error"] = json!({"message": "cannot read"});
+        assert_eq!(solidcraft_notice(&failed), None);
+    }
+
+    #[test]
+    fn an_older_target_names_the_first_step_069_would_keep_editable() {
+        let older = |found: Option<&str>, reason: &str| {
+            json!({"solidcraft": solidcraft_values(Some("0.60.0".parse().unwrap()), found.map(str::to_owned)),
+                "history": {"features": [
+                    {"name": "Block", "status": "mapped", "reason": null},
+                    {"name": "Wall", "status": "blocked", "reason": reason},
+                    {"name": "Rim", "status": "blocked",
+                        "reason": "after the first blocking feature"}]}})
+        };
+        let reason = "no sheet; needs SolidCraft 0.69 or newer";
+        let named = "SolidCraft 0.69 or newer would keep the step \"Wall\" editable.";
+        assert_eq!(
+            solidcraft_notice(&older(None, reason)).as_deref(),
+            Some(named)
+        );
+        assert_eq!(
+            solidcraft_notice(&older(Some("0.60.0"), reason)).as_deref(),
+            Some(named)
+        );
+        assert_eq!(solidcraft_notice(&older(None, "not mapped yet")), None);
+    }
+
+    #[test]
     fn older_than_target_notice_reads_a_minor_target() {
         let report = json!({"solidcraft": {
-            "target": "0.60", "found": "0.52.0", "status": "older_than_target"
+            "target": "0.69", "found": "0.52.0", "status": "older_than_target"
         }});
         assert!(solidcraft_notice(&report).is_some(), "report={report}");
     }
@@ -2482,7 +2794,7 @@ mod tests {
             solidcraft_values(None, Some("0.26.0".into()))["target"],
             "0.26"
         );
-        assert_eq!(solidcraft_values(None, None)["target"], "0.60");
+        assert_eq!(solidcraft_values(None, None)["target"], "0.69");
         for to in [
             crate::OutputFormat::Freecad,
             crate::OutputFormat::Fcstd,
@@ -2591,6 +2903,7 @@ mod tests {
                 reapplied: false,
                 final_body: false,
                 inferred: None,
+                stated: None,
             }],
         });
         let fields = Value::Object(fields);
@@ -2915,6 +3228,22 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_unchecked_corner_is_marked_and_counts_as_no_rebuilt_step() {
+        let mut corner = feature("sheet_metal_corner", FeatureStatus::NotNeeded);
+        corner.body_unchecked = true;
+        let outcome = outcome_fields(&Outcome {
+            mode: Mode::PartialHistory,
+            check: Check::Partial("Synthetic stop".into()),
+            features: vec![corner],
+        });
+        let fields = &outcome["history"];
+        assert_eq!(fields["features"][0]["body_unchecked"], json!(true));
+        assert_eq!(fields["features"][0]["status"], json!("not_needed"));
+        assert_eq!(fields["unchecked"], json!(0));
+        assert_eq!(fields["rebuilt"], json!(0));
+    }
+
     fn feature(kind: &str, status: FeatureStatus) -> FeatureOutcome {
         FeatureOutcome {
             source_id: None,
@@ -2933,6 +3262,7 @@ mod tests {
             reapplied: false,
             final_body: false,
             inferred: None,
+            stated: None,
         }
     }
 
@@ -2959,6 +3289,45 @@ mod tests {
         assert!(fields
             .pointer("/history/features/1/selected_face_ids")
             .is_none());
+    }
+
+    #[test]
+    fn a_feature_with_an_unread_pick_reports_the_kind_and_values_it_states() {
+        let whole = feature("extrude", FeatureStatus::Mapped);
+        let mut stopped = feature("native", FeatureStatus::Blocked);
+        stopped.reason = Some("its edges are not resolved".to_owned());
+        stopped.stated = Some(dutchman_core::design_history::StatedFeature {
+            kind: "fillet".to_owned(),
+            reason: stopped.reason.clone(),
+            values: BTreeMap::from([
+                ("sets.0.edges".to_owned(), json!("unread")),
+                ("sets.0.section.size.radius".to_owned(), json!(2.0)),
+            ]),
+            truncated: false,
+        });
+        let mut cut = stopped.clone();
+        if let Some(stated) = &mut cut.stated {
+            stated.truncated = true;
+        }
+        let fields = Value::Object(outcome_fields(&Outcome {
+            mode: Mode::PartialHistory,
+            check: Check::Partial("stopped".to_owned()),
+            features: vec![whole, stopped, cut],
+        }));
+        let rows = &fields["history"]["features"];
+        // A feature read whole has the same fields as before.
+        assert!(rows[0].get("stated").is_none());
+        assert_eq!(rows[1]["kind"], "native");
+        assert_eq!(rows[1]["reason"], "its edges are not resolved");
+        let values = json!({"sets.0.edges": "unread", "sets.0.section.size.radius": 2.0});
+        assert_eq!(
+            rows[1]["stated"],
+            json!({"kind": "fillet", "values": values})
+        );
+        assert_eq!(
+            rows[2]["stated"],
+            json!({"kind": "fillet", "values": values, "truncated": true})
+        );
     }
 
     #[test]
@@ -3222,12 +3591,14 @@ mod compact_loss_tests {
             "value": {"kind": "number", "value": 7.0}
         }]);
         let model = Model {
-            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
             fidelity: None,
             name: "Block".into(),
             source_file: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
             assembly: None,
@@ -3254,6 +3625,7 @@ mod compact_loss_tests {
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    stated: None,
                     fillet_order_evidence: None,
                     blend_diagnostics: Vec::new(),
                 },
@@ -3285,7 +3657,7 @@ mod compact_loss_tests {
         fn assembly(parts: Vec<Model>) -> Assembly {
             Assembly {
                 own_part: None,
-                parts,
+                parts: parts.into(),
                 definitions: Vec::new(),
                 identities: Vec::new(),
                 placements: Vec::new(),
@@ -3330,7 +3702,7 @@ mod compact_loss_tests {
                     "native_options": {}, "source_settings": {}
                 }))
                 .collect::<Vec<_>>());
-            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
             model
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -3412,6 +3784,39 @@ mod compact_loss_tests {
                 "  width = 40.0 mm (40 mm) in \"Extrude1\"",
             ]
         );
+    }
+
+    #[test]
+    fn repaired_edges_past_twenty_are_counted_in_one_line() {
+        let edges = |count: usize| -> Vec<Value> {
+            (0..count)
+                .map(|edge| {
+                    json!({
+                        "level": "Degraded", "code": "edge.check-failed",
+                        "subject": format!("edge {edge}"),
+                        "message": "its curve on face 7 missed the edge's ends by 0.8 mm and was dropped; the edge's 3D curve is used (check geometry_consistency.pcurve-mapped-through-face-surface-misses)"
+                    })
+                })
+                .collect()
+        };
+        let lines = loss_lines(&edges(20), false);
+        assert_eq!(lines.len(), 20);
+        assert!(lines[7]
+            .0
+            .starts_with("Degraded: edge 7: its curve on face 7 missed the edge's ends by 0.8 mm"));
+        let mut losses = edges(23);
+        losses.push(json!({"level": "Info", "subject": "history", "message": "Another note."}));
+        let lines = loss_lines(&losses, false);
+        assert_eq!(lines.len(), 22);
+        assert_eq!(lines[20].0, "Info: history: Another note.");
+        assert_eq!(
+            lines[21].0,
+            "Degraded: 3 more edges were repaired the same way; --json lists them all"
+        );
+        assert!(loss_lines(&edges(21), false)[20]
+            .0
+            .starts_with("Degraded: 1 more edge was repaired"));
+        assert_eq!(loss_lines(&losses, true).len(), 24);
     }
 
     #[test]
@@ -3542,6 +3947,7 @@ mod output_link_tests {
                     reapplied: false,
                     final_body: false,
                     inferred: None,
+                    stated: None,
                 }],
             };
             let mut source = Report::default();
@@ -3689,6 +4095,10 @@ mod plain_note_tests {
         assert!(app.contains("STEP export of the same design"));
         let cli = unverified_history(&off, true).unwrap();
         assert!(cli.contains("--no-verify") && cli.contains("STEP export"));
+        // With nothing to compare with, the reason says so and there is no advice to add.
+        let alone = json!({"ok": true, "mode": "history", "verify": true, "verification":
+            {"status": "unverified", "reason": dutchman_freecad::NOT_COMPARED}});
+        assert!(unverified_history(&alone, true).is_none());
         // No status at all is unchecked too.
         let bare = json!({"ok": true, "mode": "history", "verify": false});
         assert!(unverified_history(&bare, false).is_some());
@@ -3771,6 +4181,14 @@ mod plain_note_tests {
         assert!(unverified_history(&compared, true)
             .unwrap()
             .contains("match the ones the original stores"));
+        let mut finished = compared.clone();
+        finished["verification"]["reason"] = json!(format!(
+            "{}; the bodies they make match the original's finished bodies",
+            replayed["verification"]["reason"].as_str().unwrap()
+        ));
+        assert!(unverified_history(&finished, true)
+            .unwrap()
+            .contains("match the original's finished bodies"));
         compared["history"]["parts"] = json!([{"name": "Bracket"}, {"name": "Rail"}]);
         assert!(!unverified_history(&compared, true)
             .unwrap()

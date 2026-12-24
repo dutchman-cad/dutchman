@@ -116,7 +116,7 @@ fn subset_guarded(model: &Model, arena: &str, ordinal: usize) -> Result<Model, S
         }
     }
     let mut subset = model.clone();
-    subset.ir = crate::ir_wire::from_value(document).map_err(|e| e.to_string())?;
+    *subset.ir = crate::ir_wire::from_value(document).map_err(|e| e.to_string())?;
     // Dependency closure need not retain the enclosing document root.
     subset.ir.fragment = true;
     subset.fidelity = None;
@@ -152,6 +152,7 @@ fn references(
 /// Local visitor for an archive member's ordinal, total, private name and decoded model.
 pub type MemberVisitor<'a> = dyn FnMut(usize, usize, &str, Result<Model, Error>) -> bool + 'a;
 
+#[cfg(feature = "fusion")]
 pub use crate::decode::repro_members as members;
 
 /// Structural specialization of parameter_domain. Uses the same carrier-domain query as
@@ -362,18 +363,21 @@ mod bundle_tests {
         )
         .unwrap()
         .ir
+        .into_inner()
     }
 
     #[test]
     fn body_subsets_are_fragments_without_the_document_root() {
         let model = Model {
-            ir: cube(),
+            ir: cube().into(),
             fidelity: None,
             name: "Synthetic".into(),
             source_file: None,
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         };

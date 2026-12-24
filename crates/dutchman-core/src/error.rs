@@ -136,6 +136,12 @@ fn not_supported(format: Format) -> String {
                  Dutchman's release builds convert them: {RELEASES}"
             )
         }
+        _ if format.missing_feature().is_some() => format!(
+            "{} files need a build of dutchman-core with the `{}` feature; Dutchman's release \
+             builds convert them: {RELEASES}",
+            format.name(),
+            format.missing_feature().unwrap_or_default()
+        ),
         _ if !format.reads_geometry() => format!("{}; reading geometry is not supported yet. Export a STEP file and convert that instead.", format.status()),
         _ => format!(
             "{} files are not supported yet. Export a STEP file for SolidCraft to open; \

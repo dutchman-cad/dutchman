@@ -70,6 +70,7 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 
 /// [`dutchman_core::ir_wire::from_value`] for a document whose history is stated as model rows.
 pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
+    dutchman_core::state_parts::unshare(&mut wire);
     restore_closed_profiles(&mut wire);
     resolve_native_consumed_bodies(&mut wire);
     states::qualify(&mut wire);
@@ -1411,10 +1412,16 @@ fn side_end(side: &Value) -> Option<Value> {
             };
             Some(json!({"kind":"to_point","value":resolved(point)}))
         }
-        Some("to_face") => Some(json!({"kind":"to_geometry","value":{
-            "target":extent_faces(&termination["face"])?,
-            "offset":{"kind":"translated","value":lit(termination.get("offset").cloned().unwrap_or_else(|| json!(0.0)))}
-        }})),
+        Some("to_face") => {
+            let mut limit = json!({"kind":"to_geometry","value":{
+                "target":extent_faces(&termination["face"])?,
+                "offset":{"kind":termination.get("offset_kind").and_then(Value::as_str).unwrap_or("translated"),"value":lit(termination.get("offset").cloned().unwrap_or_else(|| json!(0.0)))}
+            }});
+            if termination["extend"] == true {
+                limit["value"]["extend"] = lit(json!(true));
+            }
+            Some(limit)
+        }
         Some("to_shape") => Some(json!({"kind":"to_geometry","value":{
             "target":extent_faces(&termination["target"])?
         }})),
@@ -1511,6 +1518,7 @@ fn extrude(value: &Value) -> Option<Value> {
         "solid",
         "feature_input",
         "inner_wire_taper",
+        "draft_proof",
         "outside",
     ];
     if value
@@ -1534,7 +1542,7 @@ fn extrude(value: &Value) -> Option<Value> {
         "profile_plane" => json!({"kind": "profile_plane"}),
         "from_face" => {
             json!({"kind":"faces","value":{"faces":extent_faces(&value["start"]["face"])?,
-            "offset":lit(value["start"]["offset"].clone())}})
+            "offset":lit(value["start"].get("offset").cloned().unwrap_or_else(|| json!(0.0)))}})
         }
         // The model view states this along the sketch normal, the design along its direction.
         "offset_profile_plane" => {
@@ -1594,8 +1602,23 @@ fn extrude(value: &Value) -> Option<Value> {
         }
         if value["inner_wire_taper"] == "same_as_outer" {
             draft["holes"] = json!({"kind":"with_outer"});
+        } else if value["inner_wire_taper"] == "unstated" {
+            draft.as_object_mut()?.remove("holes");
         }
-        operation["value"]["draft"] = draft;
+        if value["draft_proof"] == "stored_result" {
+            // The reader keeps an unsettled angle as an option, with the source's own sign.
+            for (key, side) in [
+                ("f3d:TaperAngle", Some(first)),
+                ("f3d:Side2TaperAngle", second),
+            ] {
+                if let Some(angle) = side.and_then(|side| side["draft"].as_f64()) {
+                    operation["value"]["native_options"][key] =
+                        json!({"kind":"angle","value":lit(json!(angle))});
+                }
+            }
+        } else {
+            operation["value"]["draft"] = draft;
+        }
     }
     Some(operation)
 }
@@ -1828,6 +1851,7 @@ fn hole(value: &Value) -> Option<Value> {
         "infer_target_face",
         "infer_target_body",
         "prove_design_entry",
+        "both_sides",
     ];
     if value
         .as_object()?
@@ -2134,7 +2158,14 @@ fn hole(value: &Value) -> Option<Value> {
         out.insert("thread".to_owned(), Value::Object(spec));
     }
     out.insert("series".to_owned(), json!([]));
-    out.insert("native_options".to_owned(), json!({}));
+    // The row's `both_sides` is read from this option of the design's hole.
+    let options = match value.get("both_sides") {
+        None => json!({}),
+        Some(Value::Bool(true)) => json!({"solidedge:hole-side":
+            {"kind":"text","value":{"kind":"literal","value":"both"}}}),
+        Some(_) => return None,
+    };
+    out.insert("native_options".to_owned(), options);
     out.insert("source_settings".to_owned(), json!({}));
     Some(json!({"kind": "hole", "value": out}))
 }

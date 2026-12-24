@@ -149,13 +149,15 @@ fn a_surface_model_that_gains_nothing_stays_as_written_and_is_named() {
 
 fn cube_model() -> Model {
     Model {
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        preview: None,
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "Synthetic cube".to_owned(),
         source_file: None,
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     }

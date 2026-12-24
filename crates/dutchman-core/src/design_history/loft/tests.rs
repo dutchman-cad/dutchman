@@ -1,7 +1,9 @@
 use super::*;
+
 fn position(id: &str, side: &str) -> Value {
     json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
 }
+
 fn document() -> Value {
     let pick = |id| json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":id}}]}});
     let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
@@ -23,6 +25,10 @@ fn document() -> Value {
 }
 
 fn operand(doc: &Value) -> Result<Value, String> {
+    operand_with(doc, &[])
+}
+
+fn operand_with(doc: &Value, own: &[String]) -> Result<Value, String> {
     let design = &doc["design"];
     let sketches_rows: Vec<Value> = super::super::json::rows(design, "sketches")
         .cloned()
@@ -33,6 +39,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let projected = Sketches::new(design);
     let selections = Selections {
         input_after: None,
+        own,
         profile: &|_| Err("this document has no mapped profile".to_owned()),
         faces: &|_| Err("this document has no input topology".to_owned()),
         projected: &projected,
@@ -42,8 +49,34 @@ fn operand(doc: &Value) -> Result<Value, String> {
         consumer: 2,
     };
     let op = &design["features"][2]["definition"]["operation"]["value"];
-    normalize(op, &selections)
+    normalize(op, &selections, &Binder::new(design))
 }
+
+#[test]
+fn a_loft_takes_its_own_sketches_that_no_timeline_feature_carries() {
+    let mut doc = document();
+    for sketch in [0, 1] {
+        doc["design"]["sketches"][sketch]["owner"] = json!("loft");
+    }
+    let own = |doc: &Value| Plan::new(&doc["design"]).unwrap().owned.remove("loft");
+    assert_eq!(
+        own(&doc).unwrap(),
+        ["test:design:sketch#1", "test:design:sketch#2"]
+    );
+    assert!(operand_with(&doc, &own(&doc).unwrap()).is_ok());
+    // One carried by a timeline feature keeps the order check, and so does one it does not own.
+    let mut carried = doc.clone();
+    carried["design"]["features"][1]["definition"]["operation"]["value"] =
+        json!("test:design:sketch#2");
+    carried["design"]["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":"a"},{"kind":"feature","value":"loft"},
+        {"kind":"feature","value":"b"}]);
+    assert_eq!(own(&carried).unwrap(), ["test:design:sketch#1"]);
+    assert!(operand_with(&carried, &own(&carried).unwrap())
+        .unwrap_err()
+        .contains("not available before"));
+}
+
 #[test]
 fn projects_source_operands_and_refuses_unknown_settings() {
     let doc = document();
@@ -52,6 +85,56 @@ fn projects_source_operands_and_refuses_unknown_settings() {
     let mut doc = doc;
     doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
         json!({"unknown":true});
+    assert!(operand(&doc).is_err());
+}
+
+#[test]
+fn recorded_dependencies_do_not_stop_a_loft() {
+    let mut doc = document();
+    let plain = operand(&doc).unwrap();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"onshape:dependency_operation_ids":{"kind":"list","value":[]}});
+    assert_eq!(operand(&doc).unwrap(), plain);
+}
+
+#[test]
+fn a_solid_section_naming_one_sketch_edge_is_that_sketchs_outline() {
+    let mut doc = document();
+    let edge = json!({"kind":"profile","at":{"kind":"input"},"native":["test:property#Sections"],"picks":{"kind":"named","value":[
+        {"target":{"kind":"native","value":{"within":{"kind":"feature","value":"a"}}},
+         "native":{"codec":"fcstd","value":{"kind":"text","value":"Edge5"}}}]}});
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][1]["form"] = edge;
+    let row = operand(&doc).unwrap();
+    assert_eq!(
+        row["sections"][1],
+        json!({"kind":"profile","value":{"kind":"sketch","value":"test:design:sketch#1"}})
+    );
+    // A surface loft can run through the edge itself, so it keeps the stated selection.
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"]["kind"] =
+        json!("sheet");
+    assert!(operand(&doc).is_err());
+}
+
+#[test]
+fn a_loft_without_its_guide_list_is_refused() {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]
+        .as_object_mut()
+        .unwrap()
+        .remove("guides");
+    assert_eq!(operand(&doc).unwrap_err(), "loft guides are missing");
+}
+
+#[test]
+fn a_creo_recipe_setting_is_named_and_other_settings_are_refused() {
+    let mut doc = document();
+    let recipe = json!({"kind":"text","value":{"kind":"literal","value":"protblend"}});
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"creo:recipe": recipe});
+    let row = operand(&doc).unwrap();
+    assert_eq!(row["native_option_names"], json!(["creo:recipe"]));
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"]
+        ["creo:other"] = recipe;
     assert!(operand(&doc).is_err());
 }
 
@@ -155,6 +238,7 @@ fn named_native_regions_reuse_the_extrude_profile_proof() {
     };
     let selections = Selections {
         input_after: None,
+        own: &[],
         profile: &profile,
         faces: &|_| Err("no topology".into()),
         projected: &projected,
@@ -175,6 +259,67 @@ fn named_native_regions_reuse_the_extrude_profile_proof() {
     selection["picks"]["value"][0]["target"]["value"] = json!(sketch_id(1));
     selection["picks"]["value"][1]["context"] = json!({});
     assert!(selections.selection(&selection, false).is_err());
+}
+
+#[test]
+fn a_named_native_section_stays_native_but_a_context_stops() {
+    let profile = |_: &Value| -> Result<Value, String> { Err("no profile".into()) };
+    let projected_document = document();
+    let projected = crate::design_history::sketch::Sketches::new(&projected_document);
+    let selections = Selections {
+        own: &[],
+        input_after: None,
+        profile: &profile,
+        faces: &|_| Err("no topology".into()),
+        projected: &projected,
+        sketches: &BTreeMap::new(),
+        entities: &BTreeMap::new(),
+        positions: &BTreeMap::new(),
+        consumer: 1,
+    };
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}}}]}});
+    assert_eq!(
+        selections.selection(&selection, false).unwrap(),
+        json!({"kind":"native","value":"design native section"})
+    );
+    selection["picks"]["value"][0]["context"] = json!({});
+    assert!(selections.selection(&selection, false).is_err());
+}
+
+#[test]
+fn a_native_face_pick_is_a_loft_face_section() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"consumer","faces":["test:brep:face#1"]})];
+    let profile = |_: &Value| -> Result<Value, String> { Err("no profile".into()) };
+    let faces = |selection: &Value| {
+        crate::design_history::body::historical(Some(selection), "consumer", &plan)
+    };
+    let projected_document = document();
+    let projected = crate::design_history::sketch::Sketches::new(&projected_document);
+    let selections = Selections {
+        own: &[],
+        input_after: None,
+        profile: &profile,
+        faces: &faces,
+        projected: &projected,
+        sketches: &BTreeMap::new(),
+        entities: &BTreeMap::new(),
+        positions: &BTreeMap::new(),
+        consumer: 1,
+    };
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
+        "witness":{"curves":[],"point":{"x":0.0,"y":0.0,"z":0.0}},
+        "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+    let section = selections.selection(&selection, false).unwrap();
+    assert_eq!(section["kind"], "historical_faces");
+    assert_eq!(section["value"]["faces"], json!(["test:brep:face#1"]));
 }
 
 #[test]
@@ -226,13 +371,87 @@ fn unresolved_selection_kinds_have_distinct_stops() {
 }
 
 #[test]
-fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
+fn native_sketch_sections_use_the_shared_region_proof_before_faces() {
+    use super::super::tests::{feature_id, sketch_id, square_sketch};
+    let (sketch, entities) = square_sketch(1, 1);
+    let mut design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+            {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+        "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+            {"id":feature_id(2),"definition":{"operation":{"kind":"loft","value":{}}}}],
+        "sketches":[sketch],"sketch_entities":entities});
+    let selection = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{"within":{"kind":"sketch","value":sketch_id(1)}}},
+        "native":{"codec":"test","value":{"kind":"integer","value":7}}}]}});
+    let run = |design: &Value, selection: &Value| {
+        let plan = Plan::new(design).unwrap();
+        let projected = Sketches::new(design);
+        let profile = |s: &Value| {
+            let held = json!({"at":s.get("at"),"picks":s.get("picks")});
+            let normalized =
+                super::super::ops::native_sketch_profile(&held, &feature_id(2), &plan, &projected)?
+                    .unwrap();
+            Ok(projected.selected(&normalized, &sketch_id(1)))
+        };
+        let selections = Selections {
+            own: &[],
+            input_after: None,
+            profile: &profile,
+            faces: &|_| {
+                Ok(json!({"kind":"historical_faces","value":{"faces":[{
+                "surface":{"kind":"plane","origin":{"x":0.0,"y":0.0,"z":0.0},
+                    "normal":{"x":0.0,"y":0.0,"z":1.0}}}]}}))
+            },
+            projected: &projected,
+            sketches: &BTreeMap::new(),
+            entities: &BTreeMap::new(),
+            positions: &BTreeMap::new(),
+            consumer: 1,
+        };
+        selections.selection(selection, false)
+    };
+    assert_eq!(run(&design, &selection).unwrap()["kind"], "sketch_regions");
+    let mut with_face = selection.clone();
+    with_face["picks"]["value"][0]["resolved"] = json!([{"kind":"face"}]);
+    assert_eq!(
+        run(&design, &with_face).unwrap()["kind"],
+        "historical_faces"
+    );
+    let complete = design.clone();
+    design["sketch_entities"][0]["definition"] =
+        json!({"kind":"defined","value":{"form":{"kind":"text"}}});
+    assert!(run(&design, &selection).unwrap_err().contains("text"));
+    design = complete.clone();
+    design["sketch_entities"][0]["definition"] =
+        json!({"kind":"defined","value":{"form":{"kind":"line"}}});
+    assert!(run(&design, &selection)
+        .unwrap_err()
+        .contains("unread curves"));
+    design = complete;
+    design["sketch_entities"].as_array_mut().unwrap().pop();
+    assert!(run(&design, &selection)
+        .unwrap_err()
+        .contains("open curves"));
+    let circle = |id: &str, u: f64, radius: f64| {
+        json!({"id":id,"sketch":sketch_id(1),"construction":false,
+        "definition":{"kind":"free","value":{"kind":"circle","value":{"center":{"u":u,"v":0.0},"radius":radius}}}})
+    };
+    design["sketch_entities"] = json!([circle("a", 0.0, 2.0), circle("b", 8.0, 2.0)]);
+    assert!(run(&design, &selection)
+        .unwrap_err()
+        .contains("multiple possible regions"));
+    design["sketch_entities"] = json!([circle("a", 0.0, 2.0), circle("b", 0.0, 1.0)]);
+    assert!(run(&design, &selection).unwrap_err().contains("holes"));
+}
+
+#[test]
+fn unread_region_holes_contexts_and_unproven_faces_still_stop() {
     let mut doc = document();
     let form = &mut doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]
         ["form"];
     *form = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
-        {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[],"holes":[[]]}}}}]}});
-    assert!(operand(&doc).unwrap_err().contains("regions with holes"));
+        {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[]}}}}]}});
+    assert!(operand(&doc).unwrap_err().contains("no readable hole list"));
     doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
             {"target":{"kind":"sketch","value":"test:design:sketch#1"},"context":{}}]}});
     assert!(operand(&doc).unwrap_err().contains("selection contexts"));
@@ -242,4 +461,350 @@ fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
         operand(&doc).unwrap_err(),
         "this document has no input topology"
     );
+}
+
+#[test]
+fn loft_region_inner_loop_survives_projection() {
+    let mut doc = document();
+    doc["design"]["sketch_entities"] =
+        json!(
+            [1, 2].map(|i| crate::design_history::tests::typed_region_carrier(
+                "test:design:sketch#1",
+                &format!("test:design:sketch-entity#{i}"),
+                "circle",
+                json!({"center":{"u":0.,"v":0.},"radius":if i == 1 {5.} else {1.}})
+            ))
+        );
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1",
+                "region":{"outer":[{"entity":"test:design:sketch-entity#1"}],
+                "holes":[[{"entity":"test:design:sketch-entity#2"}]]}}}}]}});
+    let row = operand(&doc).unwrap();
+    assert_eq!(row["sections"][0]["value"]["kind"], "sketch_regions");
+    assert_eq!(
+        row["sections"][0]["value"]["value"]["regions"][0]["holes"],
+        json!([1])
+    );
+    // The same two circles stated as one boundary: the hole is only read, not stated.
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"]
+        ["picks"]["value"][0]["target"]["value"]["region"] = json!({
+        "outer":[{"entity":"test:design:sketch-entity#1"},{"entity":"test:design:sketch-entity#2"}],
+        "holes":[]});
+    assert_eq!(
+        operand(&doc).unwrap_err(),
+        "loft regions with holes are not supported yet"
+    );
+}
+
+#[test]
+fn a_loft_that_ends_at_its_sections_is_projected() {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["shape"] = json!({
+        "closed":{"kind":"literal","value":false},"relimit":{"kind":"literal","value":true}});
+    let row = operand(&doc).unwrap();
+    assert_eq!(row["closed"], false);
+    assert!(row.get("relimit").is_none());
+}
+
+#[test]
+fn each_remaining_loft_control_is_refused_by_name() {
+    let literal = |value: bool| json!({"kind":"literal","value":value});
+    for (pointer, value, reason) in [
+        (
+            "/shape",
+            json!({"relimit":literal(false)}),
+            "extended past its end sections",
+        ),
+        (
+            "/shape",
+            json!({"style":{"kind":"normal"}}),
+            "its loft shape style control (normal) is not supported yet",
+        ),
+        (
+            "/correspondence",
+            json!({}),
+            "its loft vertex correspondence control (empty) is not supported yet",
+        ),
+        (
+            "/sections/0/condition",
+            json!({"kind":"default"}),
+            "its loft section condition control (default) is not supported yet",
+        ),
+    ] {
+        let mut doc = document();
+        let op = &mut doc["design"]["features"][2]["definition"]["operation"]["value"];
+        match pointer {
+            "/shape" => op["shape"] = value,
+            "/correspondence" => op["correspondence"] = value,
+            _ => op["sections"][0]["condition"] = value,
+        }
+        let stated = operand(&doc).unwrap_err();
+        assert!(stated.contains(reason), "{stated}");
+    }
+}
+
+#[test]
+fn controls_that_ask_for_nothing_are_accepted() {
+    let off = json!({"kind":"literal","value":false});
+    let mut doc = document();
+    let op = &mut doc["design"]["features"][2]["definition"]["operation"]["value"];
+    op["sections"][0]["condition"] = json!({"kind":"free"});
+    op["sections"][0]["flip"] = off.clone();
+    op["sections"][0]["trim_support"] = off;
+    op["sections"][1]["condition"] = json!({"kind":"free"});
+    let row = operand(&doc).unwrap();
+    assert_eq!(row["sections"], operand(&document()).unwrap()["sections"]);
+    // A free end that names a support asks for something after all.
+    let mut supported = document();
+    supported["design"]["features"][2]["definition"]["operation"]["value"]["sections"][1]
+        ["condition"] = json!({"kind":"free","value":{"support":{"kind":"computed"}}});
+    assert!(operand(&supported)
+        .unwrap_err()
+        .contains("section condition control (free)"));
+    assert!(absent(
+        &json!({"condition":{"kind":"sharp"}}),
+        "point",
+        &["condition"]
+    )
+    .is_ok());
+    assert!(absent(&json!({"tangency":{"kind":"free"}}), "guide", &["tangency"]).is_ok());
+}
+
+#[test]
+fn a_refused_loft_control_states_its_value_kind() {
+    let on = json!({"kind":"literal","value":true});
+    for (part, key, value, reason) in [
+        (
+            "section",
+            "condition",
+            json!({"kind":"native","value":"synthetic:condition:2"}),
+            "section condition control (native synthetic:condition:2)",
+        ),
+        (
+            "section",
+            "condition",
+            json!({"kind":"normal_to_profile","value":{}}),
+            "section condition control (normal to profile)",
+        ),
+        ("section", "flip", on, "section flip control (true)"),
+        (
+            "point",
+            "condition",
+            json!({"kind":"tangent"}),
+            "point condition control (tangent)",
+        ),
+        (
+            "guide",
+            "influence",
+            json!("next_guide"),
+            "guide influence control (next guide)",
+        ),
+        (
+            "vertex",
+            "correspondence",
+            json!({"mode":{"kind":"arc_length"},"connectors":[]}),
+            "vertex correspondence control (arc length)",
+        ),
+        (
+            "shape",
+            "smoothing",
+            json!({"angle":{"kind":"parameter","value":"p"}}),
+            "shape smoothing control (angle)",
+        ),
+    ] {
+        let mut held = serde_json::Map::new();
+        held.insert(key.to_owned(), value);
+        let stated = absent(&Value::Object(held), part, &[key]).unwrap_err();
+        assert!(stated.contains(reason), "{stated}");
+    }
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
+        json!({"synthetic:setting":{}});
+    assert!(operand(&doc)
+        .unwrap_err()
+        .contains("source setting control (synthetic:setting)"));
+}
+
+#[test]
+fn only_a_default_section_condition_is_dropped() {
+    let mut operation = json!({"sections":[
+        {"condition":{"kind":"default"}},{"condition":{"kind":"free"}}]});
+    drop_default_conditions(&mut operation);
+    assert_eq!(
+        operation,
+        json!({"sections":[{},{"condition":{"kind":"free"}}]})
+    );
+}
+
+#[test]
+fn a_loft_stored_as_a_join_with_no_body_before_it_makes_the_first_one() {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["boolean"] = json!({
+        "kind":"apply","op":{"kind":"join"},
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    let design = &doc["design"];
+    let (row, _) = super::project(
+        &design["features"][2]["definition"]["operation"]["value"],
+        "loft",
+        &Plan::new(design).unwrap(),
+        &Sketches::new(design),
+        &super::super::parameters::Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["value"]["op"], "new_body");
+}
+
+fn with(path: &str, value: Value) -> Result<Value, String> {
+    let mut doc = document();
+    let loft = &mut doc["design"]["features"][2]["definition"]["operation"]["value"];
+    let (parent, key) = path.rsplit_once('/').expect("a path below the loft");
+    loft.pointer_mut(parent).expect("the parent is in the loft")[key] = value;
+    operand(&doc)
+}
+
+fn literal(state: bool) -> Value {
+    json!({"kind":"literal","value":state})
+}
+
+#[test]
+fn controls_that_state_the_plain_loft_are_accepted() {
+    let plain = operand(&document()).unwrap();
+    for (path, value) in [
+        ("/shape/relimit", literal(true)),
+        ("/shape/smoothing", json!({})),
+        ("/sections/0/flip", literal(false)),
+        ("/sections/0/trim_support", literal(false)),
+        ("/sections/1/condition", json!({"kind":"free"})),
+        ("/correspondence", json!({"connectors":[]})),
+    ] {
+        assert_eq!(with(path, value).as_ref(), Ok(&plain), "{path}");
+    }
+}
+
+#[test]
+fn a_loft_along_a_spine_is_refused() {
+    let refusal = with("/spine", json!({"kind":"computed"})).unwrap_err();
+    assert!(refusal.contains("spine control"), "{refusal}");
+}
+
+/// The thin wall the source states, in place of the solid body of `document`.
+fn thin(body: Value) -> Result<Value, String> {
+    let mut doc = document();
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"] = body;
+    let _: cadmpeg_ir::design::ops::swept::Loft = serde_json::from_value(
+        doc["design"]["features"][2]["definition"]["operation"]["value"].clone(),
+    )
+    .unwrap();
+    operand(&doc)
+}
+
+fn length(value: f64) -> Value {
+    json!({"kind":"literal","value":value})
+}
+
+fn one_side(side: &str) -> Value {
+    json!({"kind":"one_side","value":{"value":length(2.0),"side":{"kind":side}}})
+}
+
+#[test]
+fn a_thin_loft_keeps_its_wall() {
+    for (corners, radius) in [
+        (json!({"kind":"round","value":length(1.5)}), 1.5),
+        (json!({"kind":"sharp"}), 0.0),
+    ] {
+        for side in ["left", "right"] {
+            let row = thin(
+                json!({"kind":"thin","thickness":one_side(side),"corner_round":corners.clone()}),
+            )
+            .unwrap();
+            assert_eq!(row["solid"], true);
+            assert_eq!(row["op"], "new_body");
+            assert_eq!(
+                row["wall"],
+                json!({"thickness":2.0,"side":side,"inside_radius":radius})
+            );
+        }
+    }
+    // Unstated corners stay unstated, and a solid loft has no wall.
+    let row = thin(json!({"kind":"thin","thickness":one_side("left")})).unwrap();
+    assert_eq!(row["wall"], json!({"thickness":2.0,"side":"left"}));
+    assert!(operand(&document()).unwrap().get("wall").is_none());
+}
+
+#[test]
+fn a_thin_loft_without_one_stated_side_is_refused() {
+    for (thickness, reason) in [
+        (
+            json!({"kind":"symmetric","value":length(2.0)}),
+            "on both sides of the sections",
+        ),
+        (one_side("inside"), "not the left or right"),
+        (
+            json!({"kind":"one_side","value":{"value":length(2.0)}}),
+            "side of the thin loft's wall is not stated",
+        ),
+        (
+            json!({"kind":"one_side","value":{"side":{"kind":"left"}}}),
+            "wall thickness is not stated",
+        ),
+    ] {
+        let error = thin(json!({"kind":"thin","thickness":thickness})).unwrap_err();
+        assert!(error.contains(reason), "{reason}: {error}");
+    }
+}
+
+/// A lofted flange as the Solid Edge reader states it, after another one that made the part's
+/// only body: a join whose target is unread, a one-sided wall, round corners and two native
+/// options.
+#[test]
+fn a_lofted_flange_joins_the_only_body_before_it() {
+    let mut doc = document();
+    let mut flange = doc["design"]["features"][2]["definition"]["operation"]["value"].clone();
+    flange["output"] = json!({
+        "body":{"kind":"thin","thickness":one_side("right"),
+            "corner_round":{"kind":"round","value":length(3.0)}},
+        "boolean":{"kind":"apply","op":{"kind":"join"},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+    flange["native_options"] = json!({
+        "solidedge:neutral_factor":{"kind":"real","value":length(0.33)},
+        "solidedge:lofted_flange_option_code":{"kind":"integer","value":{"kind":"literal","value":57}}});
+    let literal = |state: bool| json!({"kind":"literal","value":state});
+    doc["design"]["features"][2]["suppressed"] = literal(false);
+    let mut first = doc["design"]["features"][2].clone();
+    first["id"] = json!("first");
+    first["definition"]["operation"]["value"] = flange.clone();
+    first["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"new_body"});
+    doc["design"]["features"][2]["definition"]["operation"]["value"] = flange.clone();
+    doc["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(first);
+    doc["design"]["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":"a"},{"kind":"feature","value":"b"},
+        {"kind":"feature","value":"first"},{"kind":"feature","value":"loft"}]);
+    doc["design"]["evaluations"] = json!([]);
+    for (index, sketch) in [(0, 1), (1, 2)] {
+        doc["design"]["features"][index]["definition"]["operation"]["value"] =
+            json!(format!("test:design:sketch#{sketch}"));
+    }
+    let settled = |doc: &Value| {
+        let plan = Plan::new(&doc["design"]).unwrap();
+        let mut doc = doc.clone();
+        let output =
+            &mut doc["design"]["features"][2]["definition"]["operation"]["value"]["output"];
+        *output = settle_sole_body(output, "loft", &plan);
+        operand(&doc)
+    };
+    let row = settled(&doc).unwrap();
+    assert_eq!(row["op"], "join");
+    assert_eq!(row["solid"], true);
+    assert_eq!(
+        row["wall"],
+        json!({"thickness":2.0,"side":"right","inside_radius":3.0})
+    );
+    assert_eq!(row["native_option_names"].as_array().map(Vec::len), Some(2));
+    // With no body before it, the unread target stays refused.
+    doc["design"]["features"][3]["suppressed"] = literal(true);
+    let refusal = settled(&doc).unwrap_err();
+    assert!(refusal.contains("combination targets"), "{refusal}");
 }

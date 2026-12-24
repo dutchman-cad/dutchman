@@ -310,13 +310,34 @@ impl Format {
         if self == Self::OpenScad {
             return Some("openscad");
         }
-        if self == Self::OnshapeBundle && !cfg!(feature = "onshape") {
-            return None;
-        }
-        if self == Self::FreeCadDocument && !cfg!(feature = "freecad") {
+        if self.missing_feature().is_some() {
             return None;
         }
         self.registry_id()
+    }
+
+    /// The `dutchman-core` feature that reads this format, when this build leaves it out.
+    pub fn missing_feature(self) -> Option<&'static str> {
+        let (feature, built) = match self.registry_id()? {
+            "f3d" => ("fusion", cfg!(feature = "fusion")),
+            "inventor" => ("inventor", cfg!(feature = "inventor")),
+            "sldprt" => ("solidworks", cfg!(feature = "solidworks")),
+            "fcstd" => ("freecad", cfg!(feature = "freecad")),
+            "solidedge" => ("solidedge", cfg!(feature = "solidedge")),
+            "catia" => ("catia", cfg!(feature = "catia")),
+            "creo" => ("creo", cfg!(feature = "creo")),
+            "nx" => ("nx", cfg!(feature = "nx")),
+            "pvz" => ("pvz", cfg!(feature = "pvz")),
+            "edrawings" => ("edrawings", cfg!(feature = "edrawings")),
+            "alibre" => ("alibre", cfg!(feature = "alibre")),
+            "rhino" => ("rhino", cfg!(feature = "rhino")),
+            "sat" => ("sat", cfg!(feature = "sat")),
+            "step" => ("step", cfg!(feature = "step")),
+            "onshape" => ("onshape", cfg!(feature = "onshape")),
+            // IGES is not converted in any build.
+            _ => return None,
+        };
+        (!built).then_some(feature)
     }
 
     /// Whether the geometry is read by an optional module, a separate program.

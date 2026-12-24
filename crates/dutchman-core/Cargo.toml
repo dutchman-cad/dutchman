@@ -12,11 +12,11 @@ publish = false
 sha2.workspace = true
 semver = "1"
 base64 = { version = "0.23", optional = true }
-flate2 = { version = "1", optional = true }
+flate2 = "1"
 dutchman-launcher.workspace = true
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 cadmpeg-core.workspace = true
-cadmpeg-codec-f3d.workspace = true
+cadmpeg-codec-f3d = { workspace = true, optional = true }
 cadmpeg-codec-onshape = { workspace = true, optional = true }
 cadmpeg-ir.workspace = true
 cadmpeg-measure.workspace = true
@@ -40,8 +40,8 @@ default = ["formats", "source-reader"]
 # Capability-based reader API for sandboxed front ends.
 source-reader = []
 formats = ["fusion", "inventor", "solidworks", "catia", "creo", "nx", "rhino", "step", "iges", "sat", "pvz", "solidedge", "edrawings", "alibre", "onshape"]
-onshape = ["step", "dep:cadmpeg-codec-onshape", "cadmpeg-registry/onshape", "dep:base64", "dep:flate2"]
-fusion = ["cadmpeg-registry/f3d"]
+onshape = ["step", "dep:cadmpeg-codec-onshape", "cadmpeg-registry/onshape", "dep:base64"]
+fusion = ["cadmpeg-registry/f3d", "dep:cadmpeg-codec-f3d"]
 inventor = ["cadmpeg-registry/inventor"]
 solidworks = ["cadmpeg-registry/sldprt"]
 catia = ["cadmpeg-registry/catia"]

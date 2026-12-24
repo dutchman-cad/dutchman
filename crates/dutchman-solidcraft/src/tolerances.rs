@@ -40,20 +40,35 @@ pub(crate) const STORED_EXACT: (f64, f64) = (0.5, 0.01);
 /// A body the source stores with a box over sampled points: the same two numbers.
 pub(crate) const STORED_SAMPLED: (f64, f64) = (1.0, 0.02);
 
-/// Two measurements of one replay, before and after a step: the most a body's volume may differ,
-/// as a share of it, and its box, in millimeters, when the step changed nothing. SolidCraft
-/// measures both the same way, so its mesh's error is in both alike.
-pub(crate) const STEP_IDLE: (f64, f64) = (1e-7, 1e-6);
-
-/// The share of a stored body's volume that a step has to change, beyond the errors stated for
-/// the volumes before and after it, to count as a change in the source.
-pub(crate) const STEP_CHANGE_RELATIVE: f64 = 1e-6;
+/// The relative difference at which two replays no longer hold the same solid. Both are measured
+/// by the same SolidCraft, so only rounding separates two measurements of one solid.
+pub(crate) const SAME_SOLID_RELATIVE: f64 = 1e-6;
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
 pub(crate) const NO_VOLUME_MM3: f64 = 1e-6;
 
+/// A flat-sided cavity, in millimeters across, that SolidCraft leaves out of a solid: too small
+/// to make or to see.
+pub(crate) const NO_CAVITY_MM: f64 = 1e-3;
+
+/// How far, in millimeters, edges must lie off their faces before the report mentions it:
+/// smaller gaps are ordinary modeling tolerance in the files converted.
+pub(crate) const EDGE_GAP_NOTE_MM: f64 = 0.01;
+
+/// How far, in millimeters, edges must lie off their faces before a body needs a look: a gap
+/// this large can be seen and measured on the part.
+pub(crate) const EDGE_GAP_PARTIAL_MM: f64 = 0.1;
+
+/// The share of a body's box diagonal such a gap must also pass, so the same distance on a
+/// large body, where it changes little, stays a note.
+pub(crate) const EDGE_GAP_PARTIAL_DIAGONAL: f64 = 2e-3;
+
 /// Fillet and chamfer input-edge proof: how far apart two positions may be, in millimeters.
 pub(crate) const EDGE_POSITION_MM: f64 = 1e-6;
+
+/// Fillet and chamfer input-edge proof: the most, in millimeters, that the source's own position
+/// tolerance may add for the ends it stores of an edge whose middle is proven.
+pub(crate) const EDGE_STORED_END_MM: f64 = 1e-5;
 
 /// Fillet and chamfer input-edge proof: how far from square or parallel two unit directions
 /// may be.
@@ -99,6 +114,19 @@ pub(crate) const CAP_AREA: (f64, f64) = (1.0, 0.03);
 /// Extrude end-cap proof: how far, in millimeters, a face's plane may be from the end plane.
 pub(crate) const CAP_PLANE_MM: f64 = 1e-4;
 
+/// Display mesh: the share of its own box diagonal by which a side of the mesh a source keeps
+/// for the screen may be longer than the written part's before geometry counts as missing, and
+/// at least [`POSITION_MIN_MM`]. The mesh lies on or inside the curves it follows, so a whole
+/// part is never clearly smaller; 1% leaves room for coarse screen meshes that step outside a
+/// hollow curve.
+pub(crate) const PREVIEW_SIZE_RELATIVE: f64 = 0.01;
+
+/// Display mesh: the share of its own area by which the mesh may exceed the written part's
+/// before geometry counts as missing. Chords make its area a little less than the exact one,
+/// so a whole part is never clearly below it; 2%, as for any curved face measured from a mesh
+/// ([`FACE_AREA_CURVED`]), covers SolidCraft measuring from a mesh of its own.
+pub(crate) const PREVIEW_AREA_RELATIVE: f64 = 0.02;
+
 /// The tolerances a history check uses, as report fields. Every number is a millimeter
 /// distance, a unitless share (a fraction of the size it applies to) or a radian angle, as
 /// its name says.
@@ -121,7 +149,7 @@ pub fn report() -> Value {
             "parameter_scale_floor": 1.0,
             "centroid_min_mm": POSITION_MIN_MM,
             "centroid_diagonal_relative": POSITION_DIAGONAL_RELATIVE,
-            "counts": "raw kernel counts are informational; available merged analytic face counts must match; edge counts are informational; free-form or mesh totals are not compared; analytic surface-kind counts must match when available, or meet source minimums when the source has free-form faces",
+            "counts": "raw kernel counts are informational; available merged analytic face counts must match, except that the pieces of a face split by a live step may stay apart when the raw counts are equal; edge counts are informational; free-form or mesh totals are not compared; analytic surface-kind counts must match when available, or meet source minimums when the source has free-form faces",
             "manifold": "not checked: no explicit evaluator result",
         },
         "stored_bodies": {
@@ -132,15 +160,13 @@ pub fn report() -> Value {
             "step_box": "both corners of each body's box, by the exact box numbers",
             "step_volume_relative": VOLUME_RELATIVE,
             "step_volume": "the measuring mesh's allowance applies where it is larger, and the error stated for the stored volume is added",
-            "step_idle_volume_relative": STEP_IDLE.0,
-            "step_idle_box_mm": STEP_IDLE.1,
-            "step_change_volume_relative": STEP_CHANGE_RELATIVE,
             "step_centroid": "the position numbers of `replay`, plus what the allowed difference in volume can shift the center of mass and the error stated for the stored one",
             "step_face_count": "counting adjacent pieces of one surface once; another count alone is no difference but leaves the step unconfirmed; not compared for a body with a face that is not a plane, cylinder, cone, or sphere",
         },
-        "import": {"no_volume_mm3": NO_VOLUME_MM3},
+        "import": {"no_volume_mm3": NO_VOLUME_MM3, "no_cavity_mm": NO_CAVITY_MM},
         "edge_proof": {
             "position_mm": EDGE_POSITION_MM,
+            "stored_end_mm": EDGE_STORED_END_MM,
             "direction": EDGE_DIRECTION,
             "blame_distance_mm": EDGE_BLAME_MM,
         },
@@ -158,6 +184,12 @@ pub fn report() -> Value {
             "area_min_mm2": CAP_AREA.0,
             "area_relative": CAP_AREA.1,
             "plane_mm": CAP_PLANE_MM,
+        },
+        "preview": {
+            "size_min_mm": POSITION_MIN_MM,
+            "size_diagonal_relative": PREVIEW_SIZE_RELATIVE,
+            "area_relative": PREVIEW_AREA_RELATIVE,
+            "corner_mm": dutchman_core::PREVIEW_CORNER_MM,
         },
     })
 }
@@ -179,13 +211,21 @@ mod tests {
         assert_eq!(AREA_RELATIVE, 1e-3);
         assert_eq!(STORED_EXACT, (0.5, 0.01));
         assert_eq!(STORED_SAMPLED, (1.0, 0.02));
-        assert_eq!(STEP_IDLE, (1e-7, 1e-6));
-        assert_eq!(STEP_CHANGE_RELATIVE, 1e-6);
         assert_eq!(NO_VOLUME_MM3, 1e-6);
+        assert_eq!(NO_CAVITY_MM, 1e-3);
+        assert_eq!(
+            (
+                EDGE_GAP_NOTE_MM,
+                EDGE_GAP_PARTIAL_MM,
+                EDGE_GAP_PARTIAL_DIAGONAL
+            ),
+            (0.01, 0.1, 2e-3)
+        );
         assert_eq!(
             (EDGE_POSITION_MM, EDGE_DIRECTION, EDGE_BLAME_MM),
             (1e-6, 1e-6, 0.01)
         );
+        assert_eq!(EDGE_STORED_END_MM, 1e-5);
         assert_eq!((FACE_POSITION_MM, FACE_DIRECTION), (1e-5, 1e-5));
         assert_eq!((FACE_AREA_STRAIGHT, FACE_AREA_CURVED), (1e-4, 0.02));
         assert_eq!((FACE_PLANE_MM, FACE_LINE_COVER), (1e-4, 1e-4));
@@ -223,13 +263,12 @@ mod tests {
             0.02
         );
         assert_eq!(report["stored_bodies"]["step_volume_relative"], 1e-4);
-        assert_eq!(report["stored_bodies"]["step_idle_volume_relative"], 1e-7);
-        assert_eq!(report["stored_bodies"]["step_idle_box_mm"], 1e-6);
-        assert_eq!(report["stored_bodies"]["step_change_volume_relative"], 1e-6);
         assert!(report["stored_bodies"]["step_face_count"].is_string());
         assert_eq!(report["edge_proof"]["position_mm"], 1e-6);
         assert_eq!(report["face_proof"]["area_relative_curved"], 0.02);
         assert_eq!(report["cap_proof"]["area_relative"], 0.03);
+        assert_eq!(report["preview"]["size_diagonal_relative"], 0.01);
+        assert_eq!(report["preview"]["area_relative"], 0.02);
     }
 
     fn outcome(mode: Mode, check: Check) -> Outcome {

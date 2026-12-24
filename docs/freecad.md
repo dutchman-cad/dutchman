@@ -77,9 +77,13 @@ container.
   axis direction, when the selected profile bounds prove one side of the axis (see
   [revolve coverage](guide.md)). Through-all holes omit their inactive drill point on every
   supported target. Blind and to-face entry recesses keep their point on SolidCraft 0.22.1
-  and newer. Thicknesses (shells), bounded entry recesses with drill points on older
-  targets, and unproven revolution sweep sides stop the history; the original geometry
-  stays visible, and the report names the first blocker.
+  and newer. Bounded entry recesses with drill points on older targets and unproven
+  revolution sweep sides stop the history; the original geometry stays visible, and the
+  report names the first blocker.
+  A Thickness in Skin mode with the Intersection join and Intersection off becomes a shell.
+  The Pipe and RectoVerso modes, the Arc join, and Intersection on stop the history.
+  `AllowMultiFace` on a pipe changes nothing when its profile is one face; with a profile
+  that is not proved to be one face, the pipe stops the history.
 
 Hidden container visibility takes precedence over a child's own shown flag, including
 nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.
@@ -90,11 +94,25 @@ features do not count as consumers. A used datum point or coordinate system need
 separate feature when the dependent sketch carries its resolved plane or a pattern carries
 resolved axes. Resolved datum constructions can carry earlier helpers in the same way.
 Other uses keep the history flattened with a specific placement reason.
-A simple binder over a resolved construction plane can likewise be carried in its attached
-sketches. A binder used by a later feature remains a blocker when its source geometry
-reference is not resolved; the report says `a binder used by a later feature is not mapped yet`.
-A linked copy in another modeling root keeps the earlier primary history as a partial
-history; the other root retains its original geometry.
+A binder over a datum plane can likewise be carried in its attached sketches: a
+`ShapeBinder` with Trace Support off, or a `SubShapeBinder` that is synchronized (or does not
+say) with Relative on, Fuse off, no offset, copy on change disabled, and no placement of its
+own. Other binders used by a later feature remain blockers, including a binder of a solid's
+face and a binder used as a profile; the report says
+`a binder used by a later feature is not mapped yet`.
+
+A second Body keeps its editable history when it is not moved and holds only sketches, such
+binders, and one Pad or other extrusion that starts it. Any other second Body keeps its original
+geometry, and the history of the first Body is kept as a partial history.
+
+A Body that starts with a copy of another object's shape (a base feature, as made from another
+Body, a part's stored solid, or a pattern) keeps its later steps. The copy comes over as an
+imported solid: the shape the document stores for that step, with its placement, not a live
+link to the source, and the report names the source. Copies of copies and several copies of
+one object each take their own stored shape. When later steps follow and the document keeps no
+single solid for the copy as it was before them, the step is refused and the original geometry
+stays. A copy does not lift the limit on separate Body timelines of one
+part: beyond the first, only a second Body as described above has its history rebuilt.
 
 MultiTransforms containing resolved mirrors require a target of SolidCraft 0.25 patch 1 or newer
 when a stage patterns or mirrors an earlier stage. Older targets report
@@ -133,7 +151,12 @@ Dutchman preserves those edges when it removes the hidden intermediate shapes. I
 straight edges and open circular arcs only when their midpoint identifies exactly one edge
 on SolidCraft's replay at that step, with matching ends and length. An ambiguous pick, a
 missing base shape or another unsupported curve stops the editable prefix, with the
-reason reported. When targeting SolidCraft 0.44.1 or newer, a closed circular rim
+reason reported. A picked face stands for its boundary edges, and `UseAllEdges` for every
+edge of the base shape. A seam, and an edge where planes or cylinders run on tangentially,
+is passed over, as there is nothing to blend. Each remaining edge needs the same proof. A
+face or base shape with an edge whose geometry isn't stored is refused, and so is
+`UseAllEdges` when the input holds several solid bodies or the base isn't the step just
+before. When targeting SolidCraft 0.44.1 or newer, a closed circular rim
 also maps if its seam, opposite midpoint, and tangent describe a circle, and rebuilt arc
 pieces cover that circle exactly once on one body. The proof compares plane, radius, and
 angular coverage rather than seam endpoints, then picks each rebuilt piece. An additional
@@ -194,14 +217,14 @@ Constant-radius AdditiveHelix and SubtractiveHelix features keep their sketch pr
 axis, pitch/height/turn law, handedness, reversed direction, and join/cut operation as
 sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose a target with
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
-The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.60). The rolling 14-day window is currently
-0.58–0.69. Targets before 0.25 patch 1 block the helix with
+The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.69). The rolling 14-day window is currently
+0.61–0.70. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
-Spreadsheet parameters follow the usual expression/value fallback. Conical helices and
-flat spirals are not supported yet: SolidCraft's sketch-profile coil has no cone angle or
-radial growth. Replay verification still applies, including fallback when a profile or
+Spreadsheet parameters follow the usual expression/value fallback. Conical helices are not
+supported yet: SolidCraft's sketch-profile coil has no cone angle or radial growth. Flat
+spirals map to sweeps on SolidCraft 0.69 or newer; see [history.md](history.md). Replay verification still applies, including fallback when a profile or
 Boolean operation cannot rebuild.
 
 ## Periodic sketch B-splines
@@ -254,6 +277,7 @@ link or vendor FreeCAD. Its interface references are the public
 [Part scripting](https://wiki.freecad.org/Part_scripting),
 [Pad](https://wiki.freecad.org/PartDesign_Pad),
 [Revolution](https://wiki.freecad.org/PartDesign_Revolution),
+[Additive helix](https://wiki.freecad.org/PartDesign_AdditiveHelix),
 [Linear pattern](https://wiki.freecad.org/PartDesign_LinearPattern),
 [Group](https://wiki.freecad.org/Std_Group) documentation, and the
 [public API reference](https://freecad.github.io/API/). No FreeCAD implementation source is
@@ -397,11 +421,17 @@ This output works independently of the `freecad` feature used to read `.FCStd` i
 The macro makes a Body for each placed part, preserving nested assembly placements. It
 uses Dutchman's existing history mapping and timeline order to rebuild planar sketches
 (lines, circles, arcs, ellipses, and supported B-splines), constraints, pads, and pockets,
-full-turn or symmetric revolves, unguided lofts, sweeps, simple holes, linear and circular
-feature patterns, spheres, tori, and coils. Numeric feature values are retained; a dimension
+revolves, unguided lofts, sweeps along a planar sketch, helices, simple holes, linear and
+circular feature patterns, spheres, tori, and coils. Numeric feature values are retained; a dimension
 driven by a parameter is built with that parameter's solved value. A parameter object keeps
 evaluated scalar values and source expressions as text; source expressions are never executed. Coils are rebuilt with Part geometry and stored as a feature, with
 numeric properties; editing those properties does not recompute the coil.
+
+A helix along a sketched profile becomes FreeCAD's own additive or subtractive helix, with the
+history's pitch, turns, handedness, and axis; a stated height is turned into turns or pitch.
+The sketch gives the radius and the start angle, because the profile starts where it is drawn.
+A tapered or spiral helix, or one whose pitch, turns, handedness, or axis isn't resolved, is
+left out and named in the report.
 
 When a later feature cannot be rebuilt, the macro keeps the longest mapped prefix and
 all mapped sketches in a hidden group named **Rebuilt history (partial)**. The embedded
@@ -411,18 +441,34 @@ kept as reference` (sketches count as features; suppressed and organizational fe
 not). Later body-building features are blocked, with their reasons; later mapped sketches
 remain hidden references. Partial histories are still experimental and unverified.
 
+A one-sided partial revolve keeps the side SolidCraft turns it to: FreeCAD follows the
+right-hand rule about the axis, so the macro's axis points whichever way makes a positive angle
+start toward the sketch normal.
+
 A part that ends as several bodies is rebuilt as one Body per body: a new-body feature opens a
 Body, a pattern goes to the body holding its features, a cut or hole to every body it removes
 material from, and any other feature to the first body it joins without leaving a separate solid.
 A feature that makes several bodies at once, or that fits no body, keeps the part as STEP.
 
 A part whose history cannot be rebuilt is kept as an embedded STEP solid or surface in a
-Body. Examples include unresolved source selections, intersect operations, fixed-orientation,
-guided, twisted, scaled, or binormal sweeps and lofts, lofts ending at a point, extrudes from
-or to a point or face or with taper, counterbored, countersunk, or face-ended holes, coils
-about an axis other than Z, hollow coils beside other bodies, two-direction patterns, and combines across bodies. The report gives one result per source feature, including the reason each feature
-was not rebuilt. `--import-only` keeps every part as STEP and leaves out joints.
+Body. Examples include:
+
+- Source selections that aren't resolved, profiles picked by a point inside them, and sketches
+  with text, conic curves, or a constraint the macro doesn't draw.
+- Intersect operations, and combines across bodies.
+- Extrudes with a thin wall, tapered pockets, extrudes from or to a point or face that the
+  source does not resolve, and counterbored, countersunk, or face-ended holes.
+- Sweeps along body edges or a 3D sketch; fixed-orientation, guided, twisted, scaled, or
+  binormal sweeps and lofts; lofts ending at a point; coils about an axis other than Z; and
+  hollow coils beside other bodies.
+- Patterns of bodies, along a path, in two directions, or centered on their original.
+
+A hole's thread label and the curves of a 3D sketch are left out of a part that is otherwise
+rebuilt, with a note. The report gives one result per source feature, including the reason
+each feature was not rebuilt. `--import-only` keeps every part as STEP and leaves out joints.
 Assemblies retain placements and rebuild supported joints as described below.
+A tapered pad keeps its profile at the drawn size on the sketch plane, so it rebuilds
+with its taper angle where the target SolidCraft release can write it.
 Pattern counts are limited to 10,000. Solid lines drawn corner to
 corner across a profile taken whole (a center rectangle's diagonals, when the source does
 not mark them construction) are left out of the padded profile, which is the same region.

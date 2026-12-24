@@ -5,6 +5,9 @@ use serde_json::{json, Value};
 
 use crate::ir_read::{Fallback, ReadView, ScopeRead, Source};
 
+mod mates;
+mod members;
+
 const MAX_ROWS: usize = 100_000;
 const MAX_PATH: usize = 64;
 /// Prefix of a connector refusal that leaves this one joint out, with the reason that follows,
@@ -44,6 +47,7 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
         }
         let features = index(scope.design.rows("features"))?;
         let occurrences = index(scope.model.rows("occurrences"))?;
+        let keys = members::Keys::new(view, scope.model.rows("product_definitions"), &occurrences);
         let configurations: Vec<&Value> = scope.design.rows("configurations").iter().collect();
         if let Some(reason) =
             crate::design_history::configuration::overridden(&configurations, record)
@@ -54,6 +58,7 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
             return Err("joint scope active_arrangements resolution is not supported yet".into());
         }
         let mut out = Vec::new();
+        let mut mates = mates::Mates::default();
         for timeline in order.rows {
             if timeline.positions.iter().any(|position| {
                 !matches!(
@@ -70,10 +75,23 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 }
                 let before = out.len();
                 let feature = features.get(id.as_str()).copied();
+                // What a mate leaves free depends on the other mates of its parts.
+                if let Some(mate) = feature.filter(|row| export && mates::is_mate(&id, row)) {
+                    mates.push(mate, &occurrences, &mut out);
+                    continue;
+                }
                 let read = feature
                     .ok_or_else(|| "a joint feature is absent".to_owned())
                     .and_then(|feature| {
-                        feature_rows(&id, feature, definition_id, &occurrences, export, &mut out)
+                        feature_rows(
+                            &id,
+                            feature,
+                            definition_id,
+                            &occurrences,
+                            &keys,
+                            export,
+                            &mut out,
+                        )
                     });
                 if let Err(reason) = read {
                     if !export {
@@ -91,6 +109,7 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 }
             }
         }
+        mates.finish(&occurrences, &mut out);
         if let Some(states) = record.get("occurrences").and_then(Value::as_object) {
             if states.len() > MAX_ROWS {
                 return Err("too many occurrence states".to_owned());
@@ -143,6 +162,7 @@ fn feature_rows(
     feature: &Value,
     definition_id: &str,
     occurrences: &BTreeMap<&str, &Value>,
+    keys: &members::Keys,
     export: bool,
     out: &mut Vec<Value>,
 ) -> Result<(), String> {
@@ -152,6 +172,17 @@ fn feature_rows(
     // Export reads mixed part and assembly timelines. Only these steps can hold parts
     // together; the history projection reads the others and reports their gaps.
     if export && !matches!(operation_kind, "joint" | "place" | "rigid_group") {
+        // A suppressed joint that can't be read holds nothing, so nothing is missing. Its
+        // stored state is the real one here: a configuration that overrides it never gets
+        // this far.
+        if operation_kind == "unresolved"
+            && feature
+                .pointer("/suppressed/value")
+                .and_then(Value::as_bool)
+                == Some(true)
+        {
+            return Ok(());
+        }
         out.extend(unread_feature(
             id,
             feature,
@@ -166,6 +197,7 @@ fn feature_rows(
             feature,
             owner.unwrap_or(definition_id),
             occurrences,
+            keys,
             out,
         )?;
         return Ok(());
@@ -347,6 +379,7 @@ fn rigid_group(
     feature: &Value,
     owner: &str,
     occurrences: &BTreeMap<&str, &Value>,
+    keys: &members::Keys,
     out: &mut Vec<Value>,
 ) -> Result<(), String> {
     let definition = field(feature, "definition")?;
@@ -366,11 +399,19 @@ fn rigid_group(
     };
     let mut connectors = Vec::new();
     let mut unread = definition.get("unstated").is_some_and(nonempty);
-    let (ordered, unplaced) =
-        rigid_members_in_locator_order(members, definition, owner, occurrences)?;
+    let Ordered {
+        members: ordered,
+        unplaced,
+        ambiguous,
+    } = rigid_members_in_locator_order(members, definition, owner, occurrences, keys)?;
     for member in ordered {
-        let member = match member {
-            RigidMember::Placed(member) => member,
+        let found;
+        let (member, stated) = match member {
+            RigidMember::Placed(member) => (member, rigid_member_frame(member, definition)?),
+            RigidMember::Found(path, frame) => {
+                found = path;
+                (&found, Some(frame))
+            }
             RigidMember::Root(frame) => {
                 match origin.as_ref() {
                     Some(origin) => connectors.push(json!({"frame":frame,
@@ -382,7 +423,7 @@ fn rigid_group(
         };
         match member_connector(member, origin.as_ref(), occurrences) {
             Some(mut connector) => {
-                if let Some(frame) = rigid_member_frame(member, definition)? {
+                if let Some(frame) = stated {
                     if let Some(fields) = connector.as_object_mut() {
                         fields.insert("frame".to_owned(), json!(frame));
                     }
@@ -396,7 +437,7 @@ fn rigid_group(
         out.push(json!({"id":id,"name":feature.get("name"),
             "frame_projection_error":"a rigid group member is not placed by the design"}));
     }
-    if out.len().saturating_add(unplaced) > MAX_ROWS {
+    if out.len().saturating_add(unplaced).saturating_add(ambiguous) > MAX_ROWS {
         return Err("too many joint rows".to_owned());
     }
     out.extend((0..unplaced).map(|number| {
@@ -404,6 +445,13 @@ fn rigid_group(
             &format!("{id}:unplaced:{number}"),
             feature.get("name"),
             "the design does not say which part this member of the rigid group is",
+        )
+    }));
+    out.extend((0..ambiguous).map(|number| {
+        left_out(
+            &format!("{id}:ambiguous:{number}"),
+            feature.get("name"),
+            "more than one part matches this member of the rigid group, so it isn't held",
         )
     }));
     let Some((first, rest)) = connectors.split_first() else {
@@ -431,6 +479,8 @@ fn rigid_group(
 /// One member of a rigid group, in the group's own order.
 enum RigidMember<'a> {
     Placed(&'a Value),
+    /// A member the design names only by keys, as a member path, with the group's frame in it.
+    Found(Value, [[f64; 4]; 3]),
     /// The root of the definition that owns the group, with the group's frame in it.
     Root([[f64; 4]; 3]),
 }
@@ -438,20 +488,33 @@ enum RigidMember<'a> {
 /// How a locator names the root component of a design, rather than a part placed in it.
 const ROOT_COMPONENT: &str = "00000000-0000-0000-0000-000000000000";
 
+/// A rigid group's members in order, and how many it names that can't be told.
+struct Ordered<'a> {
+    members: Vec<RigidMember<'a>>,
+    /// Locators that name neither a member, a part, nor the owning definition's root.
+    unplaced: usize,
+    /// Locators that more than one part matches.
+    ambiguous: usize,
+}
+
 /// Match native locator paths to typed members without treating the sorted set as order.
-/// Also returns how many locators name neither a member nor the owning definition's root.
 fn rigid_members_in_locator_order<'a>(
     members: &'a [Value],
     definition: &Value,
     owner: &str,
     occurrences: &BTreeMap<&str, &Value>,
-) -> Result<(Vec<RigidMember<'a>>, usize), String> {
-    let unordered = || members.iter().map(RigidMember::Placed).collect();
+    keys: &members::Keys,
+) -> Result<Ordered<'a>, String> {
+    let unordered = |unplaced| Ordered {
+        members: members.iter().map(RigidMember::Placed).collect(),
+        unplaced,
+        ambiguous: 0,
+    };
     let Some(options) = definition
         .pointer("/operation/value/native_options")
         .and_then(Value::as_object)
     else {
-        return Ok((unordered(), 0));
+        return Ok(unordered(0));
     };
     if options.len() > MAX_ROWS {
         return Err("too many rigid group options".into());
@@ -485,7 +548,7 @@ fn rigid_members_in_locator_order<'a>(
         })
         .count();
     if locators.is_empty() {
-        return Ok((unordered(), unplaced));
+        return Ok(unordered(unplaced));
     }
     // The root is an empty path, or named alone, or below the occurrence that places this definition.
     let names_root = |path: &str| {
@@ -522,6 +585,10 @@ fn rigid_members_in_locator_order<'a>(
         .collect();
     let mut ordered = Vec::new();
     let mut root_held = false;
+    let mut ambiguous = 0_usize;
+    let mut held = BTreeSet::new();
+    // Members found by their keys go last, so the joints the others already have don't change.
+    let mut by_keys = Vec::new();
     for (path, numbers) in locators.into_values() {
         if names_root(path) {
             // The same root may be stated by several locators, and as a member with an empty path.
@@ -531,14 +598,39 @@ fn rigid_members_in_locator_order<'a>(
                 root_held = true;
             }
         } else if let Some(member) = waiting.remove(path) {
-            ordered.push(RigidMember::Placed(member));
+            // A member already held through its keys needs no second joint.
+            if held.insert(path.to_owned()) {
+                ordered.push(RigidMember::Placed(member));
+            }
         } else {
-            unplaced = unplaced.saturating_add(1);
+            match keys.find(path, owner) {
+                members::Found::One(ids) => {
+                    let joined = ids.join("/");
+                    // A member the group also lists stays where the list has it.
+                    if !waiting.contains_key(joined.as_str()) && held.insert(joined) {
+                        let steps = ids
+                            .iter()
+                            .map(|id| json!({"occurrence":{"kind":"occurrence","value":id}}))
+                            .collect();
+                        by_keys.push(RigidMember::Found(
+                            Value::Array(steps),
+                            locator_frame(numbers)?,
+                        ));
+                    }
+                }
+                members::Found::Several => ambiguous = ambiguous.saturating_add(1),
+                members::Found::Nothing => unplaced = unplaced.saturating_add(1),
+            }
         }
     }
     // A member without a locator is still held where its occurrence places it.
     ordered.extend(waiting.into_values().map(RigidMember::Placed));
-    Ok((ordered, unplaced))
+    ordered.extend(by_keys);
+    Ok(Ordered {
+        members: ordered,
+        unplaced,
+        ambiguous,
+    })
 }
 
 /// The connector frame a native locator states, row by row.
@@ -901,12 +993,24 @@ fn connector_impl(
     }
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
+    // The source's own keys for the occurrences below the last one the document holds: the
+    // assembly looks each of them up among the placements.
+    let mut keys = Vec::new();
     for step in path {
         if step.get("configuration").is_some() {
             return Err("joint path configuration is not supported yet".to_owned());
         }
         let occurrence = field(step, "occurrence")?;
         if text(occurrence, "kind")? != "occurrence" {
+            match native_key(occurrence) {
+                Some(key) if export && !ids.is_empty() => {
+                    keys.push(key);
+                    continue;
+                }
+                _ => return Err(format!("{LEFT_OUT}it joins a component of another design")),
+            }
+        }
+        if !keys.is_empty() {
             return Err(format!("{LEFT_OUT}it joins a component of another design"));
         }
         let id = text(occurrence, "value")?;
@@ -923,11 +1027,24 @@ fn connector_impl(
     if !export && ids.len() > 1 {
         return Err("nested joint connector frame composition is not supported yet".to_owned());
     }
-    Ok(
-        json!({"frame":matrix,"operand":{"container":{"kind":"occurrence",
+    let mut connector = json!({"frame":matrix,"operand":{"container":{"kind":"occurrence",
         "occurrence":ids.first().ok_or("joint path is empty")?,
-        "occurrence_path":ids.iter().skip(1).collect::<Vec<_>>()},"subelements":[]}}),
-    )
+        "occurrence_path":ids.iter().skip(1).collect::<Vec<_>>()},"subelements":[]}});
+    if !keys.is_empty() {
+        if let Some(operand) = connector.get_mut("operand").and_then(Value::as_object_mut) {
+            operand.insert("native_keys".to_owned(), json!(keys));
+        }
+    }
+    Ok(connector)
+}
+
+/// The key a Fusion path step states for an occurrence the design doesn't hold.
+fn native_key(occurrence: &Value) -> Option<&str> {
+    let name = occurrence.get("value")?;
+    if name.get("codec")?.as_str()? != "f3d" || name.pointer("/value/kind")?.as_str()? != "text" {
+        return None;
+    }
+    name.pointer("/value/value")?.as_str()
 }
 
 #[cfg(test)]
@@ -1135,17 +1252,15 @@ fn export_joint(
             *slot(slot(&mut legacy, range)?, bound)? = json!(literal(field(value, "value")?)?);
         }
     }
-    let stated = joint.pointer("/alignment/kind").and_then(Value::as_str);
-    let alignment = stated.unwrap_or("opposed");
+    let alignment = joint
+        .pointer("/alignment/kind")
+        .and_then(Value::as_str)
+        .unwrap_or("opposed");
     if family == "insert" {
         *slot(&mut legacy, "sense")? = json!(alignment);
     }
     let mut row = json!({"id":id,"name":name,"suppressed":suppressed,"operands":{"kind":"pair",
         "value":{"connectors":connectors,"kind":legacy,"frame_sense":alignment}}});
-    // With `nearest`, the source itself leaves the facing open.
-    if !matches!(stated, Some("aligned" | "opposed" | "nearest")) {
-        *slot(&mut row, "facing_assumed")? = json!(true);
-    }
     if !written_notes.is_empty() {
         *slot(&mut row, "written_notes")? = json!(written_notes);
     }

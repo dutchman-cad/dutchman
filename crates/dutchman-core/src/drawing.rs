@@ -1225,13 +1225,15 @@ mod tests {
 
     fn model_of(drawings: Vec<Drawing>, pmi: Vec<PmiAnnotation>) -> Model {
         let mut model = Model {
-            ir: cadmpeg_ir::CadIr::empty(),
+            ir: cadmpeg_ir::CadIr::empty().into(),
             fidelity: None,
             name: "synthetic".to_owned(),
             source_file: None,
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         };

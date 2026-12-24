@@ -15,7 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use super::sketch::{number, P2};
 
@@ -334,7 +334,9 @@ pub(super) fn stray_curves(
         .filter(|entity| {
             !matches!(
                 entity.pointer("/geometry/kind").and_then(Value::as_str),
-                None | Some("point")
+                // A text can't be construction: a step that picks regions beside one takes a
+                // copy of the sketch without it (`profile::without_text`).
+                None | Some("point" | "text")
             )
         })
         .filter_map(|entity| entity.get("id").and_then(Value::as_str))
@@ -894,6 +896,16 @@ fn use_samples_at(
             )
         }
         "ellipse" => ellipse_samples(geometry, from, to),
+        "nurbs" => {
+            let (low, high) = (from.min(to), from.max(to));
+            let tolerance = super::sketch::SPLINE_CHORD / if refined { 10.0 } else { 1.0 };
+            let (mut points, _) =
+                super::sketch::spline_part(geometry.get("curve"), low, high, tolerance)?;
+            if to < from {
+                points.reverse();
+            }
+            Some(points)
+        }
         _ => None,
     }
 }
@@ -1115,8 +1127,10 @@ fn rings_under_readings(
 
 /// Sagitta of the actual sampled interval, rather than the full carrier's angular step.
 fn chord_error(geometry: &Value, sweep: f64, samples: usize) -> Option<f64> {
-    if !matches!(geometry.get("kind")?.as_str()?, "arc" | "circle") {
-        return Some(0.0);
+    match geometry.get("kind")?.as_str()? {
+        "arc" | "circle" => {}
+        "nurbs" => return Some(super::sketch::SPLINE_CHORD),
+        _ => return Some(0.0),
     }
     let radius = number(geometry.get("radius"))?;
     let segments = samples.checked_sub(1)?;
@@ -1140,6 +1154,10 @@ pub(super) fn boundary_error(entities: &[&Value]) -> Option<f64> {
                 let radius = number(geometry.get("major_radius"))?;
                 error = error
                     .max(radius * (1.0 - (std::f64::consts::PI / CIRCLE_SAMPLES as f64).cos()));
+                continue;
+            }
+            "nurbs" => {
+                error = error.max(super::sketch::SPLINE_CHORD);
                 continue;
             }
             _ => continue,
@@ -1168,7 +1186,21 @@ pub(super) fn trimmed_bounds(
             high = high.max(value);
         }
         let geometry = entity_named(entities, use_.get("entity")?.as_str()?)?.get("geometry")?;
-        if geometry.get("kind")?.as_str()? == "ellipse" {
+        if geometry.get("kind")?.as_str()? == "nurbs" {
+            // The chords cut the curve short. Its poles bound it, and `at` is linear.
+            let (from, to) = range(use_)?;
+            let (_, hull) = super::sketch::spline_part(
+                geometry.get("curve"),
+                from.min(to),
+                from.max(to),
+                super::sketch::SPLINE_CHORD,
+            )?;
+            for point in hull {
+                let value = at(point);
+                low = low.min(value);
+                high = high.max(value);
+            }
+        } else if geometry.get("kind")?.as_str()? == "ellipse" {
             let (center, [ax, ay], [bx, by]) = ellipse_axes(geometry)?;
             let [cx, cy] = center;
             let base = at(center);
@@ -1314,7 +1346,7 @@ pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -
     best.map(|(_, point)| point)
 }
 
-fn distance_to_edge(p: P2, a: P2, b: P2) -> f64 {
+pub(super) fn distance_to_edge(p: P2, a: P2, b: P2) -> f64 {
     let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
     let length = dx * dx + dy * dy;
     if length <= 0.0 {
@@ -1358,7 +1390,7 @@ fn on_boundary(p: P2, polygon: &[P2], tolerance: f64) -> bool {
 }
 
 /// Whether `p` is inside the polygon, by the even-odd rule.
-fn inside(p: P2, polygon: &[P2]) -> bool {
+pub(super) fn inside(p: P2, polygon: &[P2]) -> bool {
     edges(polygon)
         .filter(|(a, b)| {
             (a[1] > p[1]) != (b[1] > p[1])
@@ -1369,6 +1401,38 @@ fn inside(p: P2, polygon: &[P2]) -> bool {
         == 1
 }
 
+/// Whether two straight-sided closed outlines share some area while neither holds the other:
+/// one of them, cut where the other meets it, runs both inside and outside it. Outlines that
+/// only touch, and one within another, do not.
+pub(super) fn areas_overlap(a: &[P2], b: &[P2]) -> bool {
+    let straddles = |a: &[P2], b: &[P2]| {
+        let tolerance = tolerance(b);
+        let (mut within, mut outside) = (false, false);
+        for (p, q) in edges(a) {
+            let mut cuts = vec![0.0, 1.0];
+            cuts.extend(
+                edges(b).filter_map(|(r, s)| Some(intersection(p, q, r, s).ok().flatten()?.0)),
+            );
+            cuts.sort_by(f64::total_cmp);
+            for (from, to) in cuts.iter().zip(cuts.iter().skip(1)) {
+                if to - from <= EPS {
+                    continue;
+                }
+                let middle = along(p, q, (from + to) / 2.0);
+                if !on_boundary(middle, b, tolerance) {
+                    if inside(middle, b) {
+                        within = true;
+                    } else {
+                        outside = true;
+                    }
+                }
+            }
+        }
+        within && outside
+    };
+    straddles(a, b) || straddles(b, a)
+}
+
 /// A line arrangement is deliberately bounded: intersections and directed edges grow
 /// quadratically. Larger arrangements keep the existing refusal.
 pub(super) const MAX_LINES: usize = 128;
@@ -1376,6 +1440,12 @@ const MAX_SELECTION_DEPTH: usize = 64;
 const MAX_EDGES: usize = 16_384;
 const MAX_POINTS: usize = 2048;
 const EPS: f64 = 1e-8;
+/// The largest distance between two curve ends of one ring, in the sketch's unit (mm).
+const RING_JOIN: f64 = 1e-6;
+
+/// How far from both of its ends, as a share of its length, a line must be met to be crossed
+/// there: nearer, the two only touch.
+const BETWEEN_ENDS: f64 = 1e-6;
 
 struct Segment<'a> {
     id: &'a str,
@@ -1483,6 +1553,460 @@ pub(super) fn sampled_loop_ring(
 /// Whether a source loop has intersections beyond adjacent endpoints.
 pub(super) fn crossed_loop(members: &[Value], entities: &[&Value]) -> bool {
     polygon(members, entities).is_some_and(|ring| self_crossing(&ring))
+}
+
+/// How cadmpeg's SolidWorks reader names the curves of an outline it joins itself, point after
+/// point in the order the file stores the points. Curves the file states with their own ends
+/// are named otherwise.
+const JOINED_IN_STORED_ORDER: &str = ":sketch-entity#compact:";
+
+fn joined_in_stored_order(entity: &Value) -> bool {
+    entity
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.contains(JOINED_IN_STORED_ORDER))
+}
+
+/// Whether lines the reader joined in stored order cross between their ends. A file can store
+/// the corners of a rectangle in another order than its outline runs, which turns the rectangle
+/// into a bow tie. Lines that only touch, an end on another line included, are left alone, and
+/// so are crossing lines whose ends the file states: those were drawn that way. Construction
+/// counts too: a side joined to the wrong corner is wrong whatever it is drawn as.
+pub(super) fn corners_out_of_order(entities: &[&Value]) -> bool {
+    let lines: Vec<(P2, P2)> = entities
+        .iter()
+        .filter(|entity| joined_in_stored_order(entity))
+        .filter_map(|entity| {
+            let geometry = entity.get("geometry")?;
+            (geometry.get("kind")?.as_str()? == "line").then_some(())?;
+            Some((
+                super::sketch::p2(geometry.get("start"))?,
+                super::sketch::p2(geometry.get("end"))?,
+            ))
+        })
+        .take(MAX_EDGES)
+        .collect();
+    let between_ends = |t: f64| (BETWEEN_ENDS..=1.0 - BETWEEN_ENDS).contains(&t);
+    lines.iter().enumerate().any(|(index, &(a, b))| {
+        lines.iter().skip(index + 1).any(|&(c, d)| {
+            matches!(intersection(a, b, c, d), Ok(Some((t, s))) if between_ends(t) && between_ends(s))
+        })
+    })
+}
+
+/// The native kinds of SolidWorks relations that hold one line horizontal or vertical.
+const HORIZONTAL: &str = "sldprt:sketch-relation:4";
+const VERTICAL: &str = "sldprt:sketch-relation:5";
+
+/// A direction along a sketch axis, as a typed relation and as the reader's own kind names it.
+#[derive(Clone, Copy)]
+struct Direction {
+    typed: &'static str,
+    native: &'static str,
+}
+
+const ALONG_U: Direction = Direction {
+    typed: "horizontal",
+    native: HORIZONTAL,
+};
+const ALONG_V: Direction = Direction {
+    typed: "vertical",
+    native: VERTICAL,
+};
+
+/// A rectangle joined in stored order: which of its lines get other ends, and which side its
+/// loop then runs backwards.
+struct Restored {
+    sketch: String,
+    name: String,
+    moved: [(String, P2, P2); 2],
+    /// The only relation that may name a diagonal: the direction both diagonals get.
+    diagonals: Direction,
+    backwards: String,
+    /// The loop to state, for a sketch that states none.
+    unstated: Option<Vec<Value>>,
+}
+
+/// Puts the corners of rectangles the reader joined in stored order (see
+/// [`corners_out_of_order`]) back in the order their outline runs, and names those sketches.
+/// Nothing is guessed: the sketch must be one loop of exactly four such lines, two of them sides
+/// of one rectangle along the sketch axes and the other two its diagonals, and the file must
+/// hold exactly two lines horizontal and two vertical.
+///
+/// The two sides keep their names and ends, so whatever refers to them still means the same
+/// line. Which of the other two sides a diagonal's name belongs to is not known, so nothing may
+/// refer to a diagonal. Any other crossed outline is left as it is, and refused later.
+pub(super) fn restore_rectangles(document: &mut Value) -> Vec<String> {
+    let Some(model) = document.get("model") else {
+        return Vec::new();
+    };
+    let restored: Vec<Restored> = rows(model, "sketches")
+        .filter_map(|sketch| restored_rectangle(sketch, model))
+        .filter(|found| {
+            !found.moved.iter().any(|(id, ..)| {
+                ["model", "design", "geometry"]
+                    .iter()
+                    .filter_map(|part| document.get(part))
+                    .any(|part| refers_to(part, id, found.diagonals))
+            })
+        })
+        .collect();
+    let Some(model) = document.get_mut("model") else {
+        return Vec::new();
+    };
+    let mut names = Vec::with_capacity(restored.len());
+    for found in restored {
+        for (id, start, end) in found.moved {
+            if let Some(entity) = row_mut(model, "sketch_entities", &id) {
+                entity.insert(
+                    "geometry".to_owned(),
+                    json!({"kind": "line", "start": {"u": start[0], "v": start[1]},
+                        "end": {"u": end[0], "v": end[1]}}),
+                );
+                // The points it named were the ends of the line as it was joined.
+                entity.remove("endpoint_refs");
+            }
+        }
+        if let Some(sketch) = row_mut(model, "sketches", &found.sketch) {
+            if let Some(ring) = found.unstated {
+                sketch.insert("profiles".to_owned(), json!([ring]));
+            }
+            if let Some(profiles) = sketch.get_mut("profiles") {
+                run_backwards(profiles, &found.backwards);
+            }
+        }
+        names.push(found.name);
+    }
+    names
+}
+
+/// States the loops of a sketch that states none, where its curves are closed rings of lines,
+/// arcs and circles and one ring lies inside another. A feature that takes the whole sketch then
+/// names its holes, which the selector `all` would fill.
+pub(super) fn state_nested_loops(document: &mut Value) {
+    let Some(model) = document.get_mut("model") else {
+        return;
+    };
+    let found: Vec<(String, Vec<Value>)> = rows(model, "sketches")
+        .filter(|sketch| {
+            sketch
+                .get("profiles")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+        .filter_map(|sketch| {
+            let id = sketch.get("id")?.as_str()?;
+            let entities: Vec<&Value> = rows(model, "sketch_entities")
+                .filter(|entity| {
+                    entity.get("sketch").and_then(Value::as_str) == Some(id)
+                        && entity.get("construction").and_then(Value::as_bool) != Some(true)
+                })
+                .collect();
+            let rings = closed_rings(&entities)?;
+            let wanted: Vec<usize> = (0..rings.len()).collect();
+            nesting(&json!({ "profiles": &rings }), &entities, &wanted)?;
+            Some((id.to_owned(), rings))
+        })
+        .collect();
+    for (id, rings) in found {
+        if let Some(sketch) = row_mut(model, "sketches", &id) {
+            sketch.insert("profiles".to_owned(), Value::Array(rings));
+        }
+    }
+}
+
+/// The closed rings of the curves, or `None` where a curve is of another kind, an end is open, or
+/// more than two curves meet in one point.
+fn closed_rings(entities: &[&Value]) -> Option<Vec<Value>> {
+    let near = |a: P2, b: P2| (a[0] - b[0]).hypot(a[1] - b[1]) <= RING_JOIN;
+    let mut rings = Vec::new();
+    let mut open: BTreeMap<&str, [P2; 2]> = BTreeMap::new();
+    for entity in entities {
+        let geometry = entity.get("geometry")?;
+        let id = entity.get("id")?.as_str()?;
+        match geometry.get("kind")?.as_str()? {
+            "point" | "reference_line" => {}
+            "circle" => rings.push(json!([{"entity": id, "reversed": false}])),
+            "line" => {
+                let start = super::sketch::p2(geometry.get("start"))?;
+                let end = super::sketch::p2(geometry.get("end"))?;
+                open.insert(id, [start, end]);
+            }
+            "arc" => {
+                let [u, v] = super::sketch::p2(geometry.get("center"))?;
+                let radius = number(geometry.get("radius"))?;
+                let at = |angle: f64| [u + radius * angle.cos(), v + radius * angle.sin()];
+                let start = number(geometry.get("start_angle"))?;
+                let end = number(geometry.get("end_angle"))?;
+                open.insert(id, [at(start), at(end)]);
+            }
+            _ => return None,
+        }
+    }
+    while let Some((id, [start, mut at])) = open.pop_first() {
+        let mut ring = vec![json!({"entity": id, "reversed": false})];
+        while !near(at, start) {
+            let joined: Vec<(&str, bool, P2)> = open
+                .iter()
+                .filter_map(|(id, [a, b])| {
+                    if near(*a, at) {
+                        Some((*id, false, *b))
+                    } else if near(*b, at) {
+                        Some((*id, true, *a))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            let [(id, reversed, end)] = joined.as_slice() else {
+                return None;
+            };
+            open.remove(id);
+            ring.push(json!({"entity": id, "reversed": reversed}));
+            at = *end;
+        }
+        rings.push(Value::Array(ring));
+    }
+    (2..=MAX_LINES).contains(&rings.len()).then_some(rings)
+}
+
+fn rows<'a>(model: &'a Value, arena: &str) -> impl Iterator<Item = &'a Value> {
+    model
+        .get(arena)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+}
+
+fn row_mut<'a>(
+    model: &'a mut Value,
+    arena: &str,
+    id: &str,
+) -> Option<&'a mut serde_json::Map<String, Value>> {
+    model
+        .get_mut(arena)?
+        .as_array_mut()?
+        .iter_mut()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
+        .as_object_mut()
+}
+
+/// Reverses the use of `entity` in a profile loop.
+fn run_backwards(profiles: &mut Value, entity: &str) {
+    match profiles {
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| run_backwards(item, entity)),
+        Value::Object(fields) => {
+            if fields.get("entity").and_then(Value::as_str) == Some(entity) {
+                fields.insert("reversed".to_owned(), Value::Bool(true));
+            } else {
+                fields
+                    .values_mut()
+                    .for_each(|item| run_backwards(item, entity));
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether the constraint `row` states no more about the line `id` than that it runs `along`:
+/// typed or in the reader's own kind, as a model row (`definition`) or a design row (`relation`).
+fn states_direction(row: &Value, id: &str, along: Direction) -> bool {
+    let text = |at: &str| row.pointer(at).and_then(Value::as_str);
+    text("/definition/native_kind") == Some(along.native)
+        || text("/relation/value/kind") == Some(along.native)
+        || text("/definition/kind") == Some(along.typed) && text("/definition/entity") == Some(id)
+        // With a second operand it relates two points, not the line's own direction.
+        || text("/relation/kind") == Some(along.typed)
+            && text("/relation/value/a/value") == Some(id)
+            && row.pointer("/relation/value/b").is_none()
+}
+
+/// Whether anything in `part` names the sketch entity `id`, alone or inside a longer name, other
+/// than the entity's own row, the loops of the sketches, and a relation that only states the
+/// line runs `along`.
+fn refers_to(part: &Value, id: &str, along: Direction) -> bool {
+    let named = |text: &str| {
+        text.match_indices(id).any(|(at, _)| {
+            !text
+                .get(at + id.len()..)
+                .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+        })
+    };
+    fn any_text(value: &Value, named: &impl Fn(&str) -> bool) -> bool {
+        match value {
+            Value::String(text) => named(text),
+            Value::Array(items) => items.iter().any(|item| any_text(item, named)),
+            Value::Object(fields) => fields
+                .iter()
+                .any(|(key, item)| named(key) || any_text(item, named)),
+            _ => false,
+        }
+    }
+    let Some(arenas) = part.as_object() else {
+        return any_text(part, &named);
+    };
+    arenas.iter().any(|(arena, rows)| {
+        let (Some(rows), "sketch_entities" | "sketches" | "sketch_constraints") =
+            (rows.as_array(), arena.as_str())
+        else {
+            return any_text(rows, &named);
+        };
+        rows.iter().any(|row| {
+            let Some(fields) = row.as_object() else {
+                return any_text(row, &named);
+            };
+            if arena == "sketch_entities" && fields.get("id").and_then(Value::as_str) == Some(id) {
+                return false;
+            }
+            if arena == "sketch_constraints" && states_direction(row, id, along) {
+                return false;
+            }
+            fields.iter().any(|(key, item)| {
+                !(arena == "sketches" && matches!(key.as_str(), "profiles" | "loops"))
+                    && any_text(item, &named)
+            })
+        })
+    })
+}
+
+fn restored_rectangle(sketch: &Value, model: &Value) -> Option<Restored> {
+    let id = sketch.get("id")?.as_str()?;
+    let of_sketch = |row: &&Value| row.get("sketch").and_then(Value::as_str) == Some(id);
+    let entities: Vec<&Value> = rows(model, "sketch_entities").filter(of_sketch).collect();
+    let stated = loops(sketch);
+    // A design states no loop for a sketch of lines alone: follow the joined lines end to start.
+    let recovered = if stated.is_empty() {
+        let joined: Vec<&Value> = entities
+            .iter()
+            .copied()
+            .filter(|entity| joined_in_stored_order(entity))
+            .collect();
+        super::infer::line_rings::recover(&joined)
+    } else {
+        None
+    };
+    let rings = match &recovered {
+        Some(found) => loops(found),
+        None => stated,
+    };
+    let [ring] = *rings.as_slice() else {
+        return None;
+    };
+    let members: [&str; 4] = ring
+        .iter()
+        .map(|member| {
+            let forward = member.get("reversed").and_then(Value::as_bool) != Some(true);
+            member
+                .get("entity")
+                .and_then(Value::as_str)
+                .filter(|_| forward)
+        })
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()?;
+    let joined: Vec<&Value> = members
+        .iter()
+        .map(|member| entity_named(&entities, member))
+        .collect::<Option<_>>()?;
+    let solid = |entity: &&&Value| {
+        joined_in_stored_order(entity)
+            && entity.get("construction").and_then(Value::as_bool) != Some(true)
+    };
+    // The loop is all the reader joined in this sketch, and every side of it is solid.
+    if joined.iter().filter(solid).count() != 4
+        || entities
+            .iter()
+            .filter(|entity| joined_in_stored_order(entity))
+            .count()
+            != 4
+        || !corners_out_of_order(&joined)
+    {
+        return None;
+    }
+    // A relation its line satisfies arrives typed; one a diagonal breaks keeps its source kind.
+    let held = |typed: &str, native: &str| {
+        rows(model, "sketch_constraints")
+            .filter(of_sketch)
+            .filter_map(|row| row.get("definition"))
+            .filter(|definition| {
+                let kind = definition.get("kind").and_then(Value::as_str);
+                kind == Some(typed) && definition.get("entity").is_some()
+                    || definition.get("native_kind").and_then(Value::as_str) == Some(native)
+            })
+            .count()
+    };
+    if held(ALONG_U.typed, ALONG_U.native) != 2 || held(ALONG_V.typed, ALONG_V.native) != 2 {
+        return None;
+    }
+    let lines: [(&str, P2, P2); 4] = members
+        .iter()
+        .zip(&joined)
+        .map(|(member, entity)| {
+            Some((
+                *member,
+                super::sketch::p2(entity.pointer("/geometry/start"))?,
+                super::sketch::p2(entity.pointer("/geometry/end"))?,
+            ))
+        })
+        .collect::<Option<Vec<_>>>()?
+        .try_into()
+        .ok()?;
+    // Sides and diagonals take turns: the loop starts with either.
+    let [a, b, c, d] = lines;
+    let (side, from, other, to) = [(a, b, c, d), (b, c, d, a)]
+        .into_iter()
+        .find(|(side, from, other, to)| sides_of_one_rectangle(*side, *from, *other, *to))?;
+    // The loop ran side, diagonal, side, diagonal. With the second side run backwards, each
+    // diagonal keeps the corner it shares with the first side and ends at the second's other one.
+    Some(Restored {
+        sketch: id.to_owned(),
+        name: sketch
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(id)
+            .to_owned(),
+        moved: [
+            (from.0.to_owned(), side.2, other.2),
+            (to.0.to_owned(), other.1, side.1),
+        ],
+        backwards: other.0.to_owned(),
+        // The diagonals become the sides across the two that stay.
+        diagonals: if (side.1[1] - side.2[1]).abs() <= EPS {
+            ALONG_V
+        } else {
+            ALONG_U
+        },
+        unstated: recovered.is_some().then(|| {
+            members
+                .iter()
+                .map(|member| json!({"entity": member, "reversed": false}))
+                .collect()
+        }),
+    })
+}
+
+/// Whether, in the loop `side`, `from`, `other`, `to`, the first and third lines are opposite
+/// sides of a rectangle along the sketch axes and the other two its diagonals.
+fn sides_of_one_rectangle(
+    side: (&str, P2, P2),
+    from: (&str, P2, P2),
+    other: (&str, P2, P2),
+    to: (&str, P2, P2),
+) -> bool {
+    let same = |p: P2, q: P2| super::sketch::distance(p, q) <= EPS;
+    let level = |p: f64, q: f64| (p - q).abs() <= EPS;
+    let ([u0, v0], [u1, v1]) = (side.1, side.2);
+    // The second side runs the same way as the first, straight across from it.
+    let ([u2, v2], [u3, v3]) = (other.1, other.2);
+    let across = level(u0, u2) && level(u1, u3) && level(v0, v1) && level(v2, v3)
+        || level(v0, v2) && level(v1, v3) && level(u0, u1) && level(u2, u3);
+    across
+        && same(side.2, from.1)
+        && same(from.2, other.1)
+        && same(other.2, to.1)
+        && same(to.2, side.1)
 }
 
 /// Whether two closed rings cross or run along each other: some edge of one meets an edge of
@@ -2242,6 +2766,68 @@ pub(super) fn loop_regions(sketch: &Value, entities: &[&Value]) -> Option<Vec<Ve
     Some(regions)
 }
 
+/// Resolve point picks only in a complete, separated loop arrangement. A point on
+/// or near a sampled boundary cannot prove which side of the curve was selected.
+pub(super) fn point_regions(
+    sketch: &Value,
+    entities: &[&Value],
+    points: &[P2],
+) -> Option<Vec<Vec<usize>>> {
+    if points.is_empty() || points.len() > MAX_LINES {
+        return None;
+    }
+    let members: BTreeSet<&str> = loops(sketch)
+        .into_iter()
+        .flatten()
+        .filter_map(|member| member.get("entity").and_then(Value::as_str))
+        .collect();
+    if entities.iter().any(|entity| {
+        entity.get("construction").and_then(Value::as_bool) != Some(true)
+            && !matches!(
+                entity.pointer("/geometry/kind").and_then(Value::as_str),
+                Some("point" | "reference_line")
+            )
+            && !entity
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| members.contains(id))
+    }) {
+        return None;
+    }
+    let polygons = clear_loops(sketch, entities)?;
+    let regions = loop_regions(sketch, entities)?;
+    let mut selected: Vec<Vec<usize>> = Vec::new();
+    for &point in points {
+        if !point.iter().all(|v| v.is_finite())
+            || polygons
+                .iter()
+                .any(|ring| on_boundary(point, ring, tolerance(ring) * 10_000.0))
+        {
+            return None;
+        }
+        let matches = regions
+            .iter()
+            .filter(|region| {
+                region
+                    .first()
+                    .and_then(|i| polygons.get(*i))
+                    .is_some_and(|ring| inside(point, ring))
+                    && region
+                        .iter()
+                        .skip(1)
+                        .all(|i| polygons.get(*i).is_some_and(|ring| !inside(point, ring)))
+            })
+            .collect::<Vec<_>>();
+        let [region] = matches.as_slice() else {
+            return None;
+        };
+        if !selected.contains(region) {
+            selected.push((**region).clone());
+        }
+    }
+    Some(selected)
+}
+
 /// The area (mm squared) of the region the source loops `wanted` (indices into the sketch's
 /// profile table) bound under even-odd nesting: material minus the holes inside it. Arcs and
 /// circles are followed as fine polygons. `None` when a loop cannot be followed, crosses itself,
@@ -2401,18 +2987,11 @@ fn nesting_boundary(members: &[Value], entities: &[&Value]) -> Option<(Vec<P2>, 
     (ring.len() >= 3).then_some((ring, error + 2.0 * EPS, false))
 }
 
-/// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
-/// table) under even-odd nesting: a selected loop inside an odd number of other selected
-/// loops is a hole of the nearest one around it, one inside an even number is material. `None`
-/// when no selected loop lies inside another (nothing to nest), or when the loops touch,
-/// cross or cannot be followed, so no unique nesting tree exists.
-pub(super) fn nesting(
-    sketch: &Value,
-    entities: &[&Value],
-    wanted: &[usize],
-) -> Option<Vec<(usize, Vec<usize>)>> {
+/// For each of the loops `wanted`, the other wanted loops around it. `None` when the loops
+/// touch, cross or cannot be followed, so no unique nesting tree exists.
+fn containment(sketch: &Value, entities: &[&Value], wanted: &[usize]) -> Option<Vec<Vec<usize>>> {
     let loops = loops(sketch);
-    if wanted.len() < 2 || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
+    if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
         return None;
     }
     let boundaries = wanted
@@ -2425,6 +3004,16 @@ pub(super) fn nesting(
     {
         return None;
     }
+    surrounding(&boundaries)
+}
+
+/// Which of these sampled loops lie around each one, or `None` when two of them touch, cross
+/// or share a boundary. Each loop is as [`nesting_boundary`] gives it.
+fn surrounding(boundaries: &[(Vec<P2>, f64, bool)]) -> Option<Vec<Vec<usize>>> {
+    let polygons: Vec<&[P2]> = boundaries
+        .iter()
+        .map(|(ring, _, _)| ring.as_slice())
+        .collect();
     // The same conservative clearance as `single_region`: loops that touch, cross or share a
     // boundary supply no unique nesting tree.
     for (i, a) in polygons.iter().enumerate() {
@@ -2438,6 +3027,9 @@ pub(super) fn nesting(
             } else {
                 wide + first.1 + second.1
             };
+            if disjoint(a, b, clearance) {
+                continue;
+            }
             if edges(a).any(|(p, q)| {
                 on_boundary(p, b, clearance)
                     || edges(b)
@@ -2448,22 +3040,56 @@ pub(super) fn nesting(
             }
         }
     }
-    let around: Vec<Vec<usize>> = polygons
-        .iter()
-        .enumerate()
-        .map(|(i, ring)| {
-            let p = ring.first().copied();
-            polygons
-                .iter()
-                .enumerate()
-                .filter(|(j, other)| *j != i && p.is_some_and(|p| inside(p, other)))
-                .map(|(j, _)| j)
-                .collect()
-        })
-        .collect();
-    if around.iter().all(Vec::is_empty) {
-        return None;
-    }
+    Some(
+        polygons
+            .iter()
+            .enumerate()
+            .map(|(i, ring)| {
+                let p = ring.first().copied();
+                polygons
+                    .iter()
+                    .enumerate()
+                    .filter(|(j, other)| *j != i && p.is_some_and(|p| inside(p, other)))
+                    .map(|(j, _)| j)
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// Whether the sketch has profile loops and none of them lies inside, touches or crosses
+/// another.
+pub(super) fn apart(sketch: &Value, entities: &[&Value]) -> bool {
+    let wanted: Vec<usize> = (0..loops(sketch).len()).collect();
+    containment(sketch, entities, &wanted).is_some_and(|around| around.iter().all(Vec::is_empty))
+}
+
+/// The outer loops and holes of the source loops `wanted` (indices into the sketch's profile
+/// table) under even-odd nesting: a selected loop inside an odd number of other selected
+/// loops is a hole of the nearest one around it, one inside an even number is material. `None`
+/// when no selected loop lies inside another (nothing to nest), or when the loops touch,
+/// cross or cannot be followed, so no unique nesting tree exists.
+pub(super) fn nesting(
+    sketch: &Value,
+    entities: &[&Value],
+    wanted: &[usize],
+) -> Option<Vec<(usize, Vec<usize>)>> {
+    arrangement(sketch, entities, wanted)
+        .filter(|regions| regions.iter().any(|(_, holes)| !holes.is_empty()))
+}
+
+/// [`nesting`], also when no loop lies inside another: every loop is then its own region.
+pub(super) fn arrangement(
+    sketch: &Value,
+    entities: &[&Value],
+    wanted: &[usize],
+) -> Option<Vec<(usize, Vec<usize>)>> {
+    let around = containment(sketch, entities, wanted)?;
+    even_odd(&around, wanted)
+}
+
+/// Each loop that bounds material under even-odd nesting, with the loops directly inside it.
+fn even_odd(around: &[Vec<usize>], wanted: &[usize]) -> Option<Vec<(usize, Vec<usize>)>> {
     let mut out = Vec::new();
     for (i, containing) in around.iter().enumerate() {
         if containing.len() % 2 == 0 {
@@ -2479,18 +3105,740 @@ pub(super) fn nesting(
     Some(out)
 }
 
+/// What a sketch taken whole can hold, as its own solid curves show it.
+pub(super) enum Holes {
+    /// No hole: the curves bound one region at most, or loops none of which is inside another.
+    Solid,
+    /// Loops of which some are holes: the loops as a profile table, and each material loop
+    /// with its holes, as indices into that table.
+    Nested {
+        table: Vec<Vec<Value>>,
+        nesting: Vec<(usize, Vec<usize>)>,
+    },
+    /// The sketch can hold a hole, and its curves don't settle where: they touch, branch,
+    /// cross or can't be followed.
+    Unknown,
+}
+
+/// Ends within this (mm) are one vertex, as the sketch writer makes them one point.
+const JOINED: f64 = super::sketch::GAP;
+/// The most curves, and sampled points of them, that are followed.
+const MAX_CURVES: usize = 1024;
+const MAX_SAMPLED: usize = 32_768;
+
+struct Followed<'a> {
+    id: &'a str,
+    points: Vec<P2>,
+    /// How far the samples can lie from the curve, and whether that is only an arc's chords.
+    error: f64,
+    chords: bool,
+    /// The vertices at its ends; `None` for a closed curve.
+    ends: Option<(usize, usize)>,
+}
+
+fn follow(entity: &Value) -> Option<Followed<'_>> {
+    let id = entity.get("id")?.as_str()?;
+    let geometry = entity.get("geometry")?;
+    let kind = geometry.get("kind")?.as_str()?;
+    let (mut points, error, chords) = if kind == "nurbs" {
+        let (points, error) = super::sketch::spline_boundary(geometry.get("curve"))?;
+        (points, error, false)
+    } else {
+        let points = samples_at(entity, false)?;
+        let sweep = if kind == "arc" {
+            (number(geometry.get("end_angle"))? - number(geometry.get("start_angle"))?).abs()
+        } else {
+            std::f64::consts::TAU
+        };
+        let error = chord_error(geometry, sweep, points.len())?;
+        (points, error, kind != "ellipse")
+    };
+    if points
+        .iter()
+        .any(|point| point.iter().any(|value| !value.is_finite()))
+    {
+        return None;
+    }
+    points.dedup_by(|a, b| super::sketch::distance(*a, *b) <= EPS);
+    Some(Followed {
+        id,
+        points,
+        error,
+        chords,
+        ends: None,
+    })
+}
+
+/// The set a vertex belongs to.
+fn root(parents: &mut [usize], mut at: usize) -> usize {
+    while let Some(&parent) = parents.get(at) {
+        if parent == at {
+            break;
+        }
+        let above = parents.get(parent).copied().unwrap_or(parent);
+        if let Some(slot) = parents.get_mut(at) {
+            *slot = above;
+        }
+        at = above;
+    }
+    at
+}
+
+/// Joins two vertices' sets, or counts the region closed when they are one already.
+fn join(parents: &mut [usize], a: usize, b: usize, regions: &mut usize) {
+    let (a, b) = (root(parents, a), root(parents, b));
+    if a == b {
+        *regions += 1;
+    } else if let Some(slot) = parents.get_mut(a) {
+        *slot = b;
+    }
+}
+
+/// Where two followed curves meet other than at ends they share. `None` when they run along
+/// each other.
+fn crossings(a: &Followed<'_>, b: &Followed<'_>) -> Option<Vec<P2>> {
+    let mut found: Vec<P2> = Vec::new();
+    if disjoint(&a.points, &b.points, JOINED) {
+        return Some(found);
+    }
+    let ends = |curve: &Followed<'_>, point: P2| {
+        curve
+            .points
+            .first()
+            .into_iter()
+            .chain(curve.points.last())
+            .any(|&end| super::sketch::distance(end, point) <= JOINED)
+    };
+    for (p, q) in a.points.iter().zip(a.points.iter().skip(1)) {
+        for (r, s) in b.points.iter().zip(b.points.iter().skip(1)) {
+            let Some((t, _)) = intersection(*p, *q, *r, *s).ok()? else {
+                continue;
+            };
+            let point = along(*p, *q, t);
+            let shared = a.ends.is_some() && b.ends.is_some() && ends(a, point) && ends(b, point);
+            if !shared
+                && !found
+                    .iter()
+                    .any(|&other| super::sketch::distance(other, point) <= JOINED)
+            {
+                found.push(point);
+            }
+        }
+    }
+    Some(found)
+}
+
+/// What the solid curves `entities` of a sketch can hold when all of them are taken.
+pub(super) fn holes(entities: &[&Value]) -> Holes {
+    if entities.len() > MAX_CURVES {
+        return Holes::Unknown;
+    }
+    let mut curves = Vec::new();
+    let mut unread = 0usize;
+    let mut sampled = 0usize;
+    for entity in entities {
+        let Some(curve) = follow(entity) else {
+            unread += 1;
+            continue;
+        };
+        sampled = sampled.saturating_add(curve.points.len());
+        if sampled > MAX_SAMPLED {
+            return Holes::Unknown;
+        }
+        // A curve of no length bounds nothing.
+        if curve.points.first().is_some_and(|&first| {
+            curve
+                .points
+                .iter()
+                .any(|&point| super::sketch::distance(first, point) > JOINED)
+        }) {
+            curves.push(curve);
+        }
+    }
+    if unread > 0 {
+        // One curve alone can't be inside another.
+        return if unread == 1 && curves.is_empty() {
+            Holes::Solid
+        } else {
+            Holes::Unknown
+        };
+    }
+    let mut vertices: Vec<P2> = Vec::new();
+    let mut vertex = |point: P2| {
+        vertices
+            .iter()
+            .position(|&other| super::sketch::distance(other, point) <= JOINED)
+            .unwrap_or_else(|| {
+                vertices.push(point);
+                vertices.len() - 1
+            })
+    };
+    for curve in &mut curves {
+        let (Some(&first), Some(&last)) = (curve.points.first(), curve.points.last()) else {
+            return Holes::Unknown;
+        };
+        if super::sketch::distance(first, last) > JOINED {
+            curve.ends = Some((vertex(first), vertex(last)));
+        }
+    }
+    match read_nesting(&curves, vertices.len()) {
+        // Regions that all lie beside each other, however their curves meet, hold no hole.
+        Holes::Unknown if beside(&curves) => Holes::Solid,
+        read => read,
+    }
+}
+
+/// The most sampled segments [`beside`] takes apart.
+const MAX_SEGMENTS: usize = 4096;
+
+/// Whether every region the curves bound borders the outside along a curve and no curve ends
+/// buried among them, as for loops that touch but lie beside each other, or an outline cut up by
+/// dividing lines: none of those can be a hole. Curves are taken apart where they cross and
+/// where one ends on another, so each region is one the curves really bound.
+fn beside(curves: &[Followed<'_>]) -> bool {
+    let near = |a: P2, b: P2| super::sketch::distance(a, b) <= JOINED;
+    // A side two loops each draw in full is one line.
+    let mut unique: Vec<&Followed<'_>> = Vec::new();
+    for curve in curves {
+        let drawn = unique.iter().any(|other| {
+            other.points.len() == curve.points.len()
+                && (other
+                    .points
+                    .iter()
+                    .zip(&curve.points)
+                    .all(|(&a, &b)| near(a, b))
+                    || other
+                        .points
+                        .iter()
+                        .zip(curve.points.iter().rev())
+                        .all(|(&a, &b)| near(a, b)))
+        });
+        if !drawn {
+            unique.push(curve);
+        }
+    }
+    if unique.iter().map(|curve| curve.points.len()).sum::<usize>() > MAX_SEGMENTS {
+        return false;
+    }
+    let mut at: Vec<P2> = Vec::new();
+    let mut place = |point: P2| {
+        at.iter()
+            .position(|&other| near(other, point))
+            .unwrap_or_else(|| {
+                at.push(point);
+                at.len() - 1
+            })
+    };
+    let mut drawn: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut ends: Vec<usize> = Vec::new();
+    for curve in &unique {
+        let mut last: Option<usize> = None;
+        for &point in &curve.points {
+            let next = place(point);
+            if let Some(last) = last.filter(|&last| last != next) {
+                drawn.insert((last.min(next), last.max(next)));
+            }
+            last = Some(next);
+        }
+        if curve.ends.is_some() {
+            for &point in curve.points.first().into_iter().chain(curve.points.last()) {
+                ends.push(place(point));
+            }
+        }
+    }
+    let segments: Vec<(usize, usize, P2, P2)> = drawn
+        .into_iter()
+        .filter_map(|(a, b)| Some((a, b, *at.get(a)?, *at.get(b)?)))
+        .collect();
+    // Whether `r` and `s` lie on opposite sides of the line through `p` and `q`.
+    let straddles = |p: P2, q: P2, r: P2, s: P2| {
+        let along = subtract(q, p);
+        determinant(along, subtract(r, p)) * determinant(along, subtract(s, p)) < 0.0
+    };
+    // A vertex where two segments cross.
+    for (index, &(a, b, p, q)) in segments.iter().enumerate() {
+        for &(c, d, r, s) in segments.iter().skip(index + 1) {
+            if c == a || c == b || d == a || d == b {
+                continue;
+            }
+            if !(straddles(p, q, r, s) && straddles(r, s, p, q)) {
+                continue;
+            }
+            let across = subtract(s, r);
+            let turn = determinant(subtract(q, p), across);
+            let t = determinant(subtract(r, p), across) / turn;
+            if !t.is_finite() {
+                return false;
+            }
+            let point = along(p, q, t);
+            if !at.iter().any(|&other| near(other, point)) {
+                if at.len() >= 2 * MAX_SEGMENTS {
+                    return false;
+                }
+                at.push(point);
+            }
+        }
+    }
+    // Each segment in the pieces the vertices on it cut it into.
+    let mut pieces: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for &(a, b, p, q) in &segments {
+        let side = subtract(q, p);
+        let mut on: Vec<(f64, usize)> = at
+            .iter()
+            .enumerate()
+            .filter(|&(v, &point)| v != a && v != b && distance_to_edge(point, p, q) <= JOINED)
+            .map(|(v, &point)| {
+                let from = subtract(point, p);
+                (from[0] * side[0] + from[1] * side[1], v)
+            })
+            .collect();
+        on.sort_by(|first, second| first.0.total_cmp(&second.0));
+        let mut last = a;
+        for next in on.into_iter().map(|(_, v)| v).chain([b]) {
+            pieces.insert((last.min(next), last.max(next)));
+            last = next;
+        }
+        if pieces.len() > 2 * MAX_SEGMENTS {
+            return false;
+        }
+    }
+    let segments: Vec<(usize, usize)> = pieces.into_iter().collect();
+    // Walk round each region: from each segment, on along the next one clockwise.
+    let mut around: Vec<Vec<usize>> = vec![Vec::new(); at.len()];
+    for &(a, b) in &segments {
+        if let Some(next) = around.get_mut(a) {
+            next.push(b);
+        }
+        if let Some(next) = around.get_mut(b) {
+            next.push(a);
+        }
+    }
+    for (next, &from) in around.iter_mut().zip(&at) {
+        let angle = |to: usize| {
+            at.get(to)
+                .map_or(0.0, |p| (p[1] - from[1]).atan2(p[0] - from[0]))
+        };
+        next.sort_by(|&a, &b| angle(a).total_cmp(&angle(b)));
+    }
+    let mut walked: BTreeSet<(usize, usize)> = BTreeSet::new();
+    let mut regions: Vec<Vec<(usize, usize)>> = Vec::new();
+    let mut outside: BTreeSet<(usize, usize)> = BTreeSet::new();
+    for &(a, b) in &segments {
+        for (mut from, mut to) in [(a, b), (b, a)] {
+            let mut walk = Vec::new();
+            while walked.insert((from, to)) {
+                walk.push((from, to));
+                let Some(&next) = around.get(to).and_then(|next| {
+                    let back = next.iter().position(|&v| v == from)?;
+                    next.get((back + next.len() - 1) % next.len())
+                }) else {
+                    return false;
+                };
+                (from, to) = (to, next);
+            }
+            if walk.is_empty() {
+                continue;
+            }
+            let sides = walk
+                .iter()
+                .filter_map(|&(a, b)| Some((*at.get(a)?, *at.get(b)?)));
+            if signed_area(sides) > JOINED * JOINED {
+                regions.push(walk);
+            } else {
+                outside.extend(walk);
+            }
+        }
+    }
+    ends.iter()
+        .all(|&end| outside.iter().any(|&(a, _)| a == end))
+        && regions.iter().all(|region| {
+            let ring: Vec<P2> = region
+                .iter()
+                .filter_map(|&(a, _)| at.get(a).copied())
+                .collect();
+            region.iter().any(|&(a, b)| outside.contains(&(b, a)))
+                && at
+                    .iter()
+                    .enumerate()
+                    .all(|(v, &p)| region.iter().any(|&(a, _)| a == v) || !inside(p, &ring))
+        })
+}
+
+/// What the followed `curves`, with `count` end vertices, show as loops nested in loops.
+fn read_nesting(curves: &[Followed<'_>], count: usize) -> Holes {
+    // Count the regions the curves bound, as Euler's formula does: each link between parts
+    // already joined closes one.
+    let mut parents: Vec<usize> = (0..count + curves.len()).collect();
+    let mut regions = 0usize;
+    let own = |index: usize, curve: &Followed<'_>| curve.ends.map_or(count + index, |ends| ends.0);
+    for (index, curve) in curves.iter().enumerate() {
+        let from = own(index, curve);
+        let to = curve.ends.map_or(from, |ends| ends.1);
+        join(&mut parents, from, to, &mut regions);
+    }
+    let mut crossed = false;
+    for (i, a) in curves.iter().enumerate() {
+        for (j, b) in curves.iter().enumerate().skip(i + 1) {
+            let Some(found) = crossings(a, b) else {
+                return Holes::Unknown;
+            };
+            for _ in found {
+                crossed = true;
+                join(&mut parents, own(i, a), own(j, b), &mut regions);
+            }
+        }
+    }
+    if regions <= 1 {
+        return Holes::Solid;
+    }
+    if crossed {
+        return Holes::Unknown;
+    }
+    let (table, boundaries) = match simple_loops(curves, count) {
+        Some(loops) => loops,
+        None => return Holes::Unknown,
+    };
+    let Some(around) = surrounding(&boundaries) else {
+        return Holes::Unknown;
+    };
+    if around.iter().all(Vec::is_empty) {
+        return Holes::Solid;
+    }
+    let wanted: Vec<usize> = (0..table.len()).collect();
+    match even_odd(&around, &wanted) {
+        Some(nesting) => Holes::Nested { table, nesting },
+        None => Holes::Unknown,
+    }
+}
+
+/// A profile table and the sampled boundary of each of its loops.
+type SimpleLoops = (Vec<Vec<Value>>, Vec<(Vec<P2>, f64, bool)>);
+
+/// The closed loops of curves that meet only end to end. Open tails bound nothing and are left
+/// out. `None` when curves branch.
+fn simple_loops(curves: &[Followed<'_>], vertices: usize) -> Option<SimpleLoops> {
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); vertices];
+    for (index, curve) in curves.iter().enumerate() {
+        if let Some((a, b)) = curve.ends {
+            at.get_mut(a)?.push(index);
+            at.get_mut(b)?.push(index);
+        }
+    }
+    let mut used = vec![false; curves.len()];
+    let mut tails: Vec<usize> = (0..vertices)
+        .filter(|&v| at.get(v).is_some_and(|c| c.len() == 1))
+        .collect();
+    while let Some(tail) = tails.pop() {
+        let Some(&index) = at.get(tail).and_then(|c| c.first()) else {
+            continue;
+        };
+        *used.get_mut(index)? = true;
+        let (a, b) = curves.get(index)?.ends?;
+        for end in [a, b] {
+            let meeting = at.get_mut(end)?;
+            meeting.retain(|&other| other != index);
+            if meeting.len() == 1 {
+                tails.push(end);
+            }
+        }
+    }
+    if at.iter().any(|meeting| !matches!(meeting.len(), 0 | 2)) {
+        return None;
+    }
+    let mut table = Vec::new();
+    let mut boundaries = Vec::new();
+    for first in 0..curves.len() {
+        if *used.get(first)? {
+            continue;
+        }
+        let curve = curves.get(first)?;
+        let mut steps = vec![(first, false)];
+        *used.get_mut(first)? = true;
+        if let Some((start, mut end)) = curve.ends {
+            while end != start {
+                let next = at
+                    .get(end)?
+                    .iter()
+                    .copied()
+                    .find(|&other| used.get(other) == Some(&false))?;
+                let (a, b) = curves.get(next)?.ends?;
+                let reversed = a != end;
+                end = if reversed { a } else { b };
+                *used.get_mut(next)? = true;
+                steps.push((next, reversed));
+            }
+        }
+        let mut members = Vec::with_capacity(steps.len());
+        let mut ring: Vec<P2> = Vec::new();
+        let (mut error, mut chords) = (0.0_f64, true);
+        for (index, reversed) in steps {
+            let curve = curves.get(index)?;
+            members.push(serde_json::json!({"entity": curve.id, "reversed": reversed}));
+            if reversed {
+                ring.extend(curve.points.iter().rev());
+            } else {
+                ring.extend(curve.points.iter());
+            }
+            error = error.max(curve.error);
+            chords &= curve.chords;
+        }
+        ring.dedup_by(|a, b| super::sketch::distance(*a, *b) <= JOINED);
+        ring.pop();
+        if ring.len() < 3 || self_crossing(&ring) {
+            return None;
+        }
+        table.push(members);
+        boundaries.push((ring, if chords { error } else { error + 2.0 * EPS }, chords));
+    }
+    Some((table, boundaries))
+}
+
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use serde_json::json;
 
+    #[test]
+    fn a_circle_inside_an_unstated_outline_is_stated_as_its_hole() {
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id": id, "sketch": "s", "geometry": {"kind": "line",
+                "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+        };
+        let mut document = json!({"model": {"sketches": [{"id": "s", "profiles": []}],
+        "sketch_entities": [
+            line("a", [0.0, 0.0], [10.0, 0.0]),
+            line("b", [10.0, 0.0], [10.0, 10.0]),
+            line("c", [10.0, 10.0], [0.0, 10.0]),
+            line("d", [0.0, 0.0], [0.0, 10.0]),
+            {"id": "e", "sketch": "s", "geometry": {"kind": "circle",
+                "center": {"u": 5.0, "v": 5.0}, "radius": 2.0}},
+        ]}});
+        state_nested_loops(&mut document);
+        let rings = document["model"]["sketches"][0]["profiles"]
+            .as_array()
+            .unwrap();
+        assert_eq!(rings.len(), 2);
+        assert_eq!(rings[0], json!([{"entity": "e", "reversed": false}]));
+        assert_eq!(rings[1].as_array().unwrap().len(), 4);
+        assert_eq!(rings[1][3], json!({"entity": "d", "reversed": true}));
+    }
+
     use super::*;
+
+    /// The holes of closed polylines and circles (center, radius) taken as one sketch, after
+    /// `change` to its curves: `None` when unknown, else each material loop's number of holes.
+    fn held(
+        rings: &[&[[f64; 2]]],
+        circles: &[([f64; 2], f64)],
+        change: impl FnOnce(&mut Vec<(P2, P2)>),
+    ) -> Option<Vec<usize>> {
+        let mut lines: Vec<(P2, P2)> = rings
+            .iter()
+            .flat_map(|ring| ring.iter().zip(ring.iter().cycle().skip(1)))
+            .map(|(a, b)| (*a, *b))
+            .collect();
+        change(&mut lines);
+        let uv = |p: P2| json!({"u": p[0], "v": p[1]});
+        let geometry = lines
+            .iter()
+            .map(|&(a, b)| json!({"kind": "line", "start": uv(a), "end": uv(b)}))
+            .chain(circles.iter().map(
+                |&(center, radius)| json!({"kind": "circle", "center": uv(center), "radius": radius}),
+            ));
+        let entities: Vec<Value> = geometry
+            .enumerate()
+            .map(|(index, geometry)| json!({"id": format!("e{index}"), "geometry": geometry}))
+            .collect();
+        match holes(&entities.iter().collect::<Vec<_>>()) {
+            Holes::Solid => Some(Vec::new()),
+            Holes::Nested { nesting, .. } => {
+                Some(nesting.iter().map(|(_, holes)| holes.len()).collect())
+            }
+            Holes::Unknown => None,
+        }
+    }
+
+    #[test]
+    fn holes_are_read_from_the_curves_only_where_the_loops_are_clear() {
+        let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let beside = [[20.0, 0.0], [30.0, 0.0], [30.0, 10.0], [20.0, 10.0]];
+        let adjoining = [[10.0, 0.0], [20.0, 0.0], [20.0, 10.0], [10.0, 10.0]];
+        let one: &[([f64; 2], f64)] = &[([5.0, 5.0], 2.0)];
+        let solid = Some(Vec::new());
+        assert_eq!(held(&[&square], &[], |_| {}), solid);
+        assert_eq!(held(&[], one, |_| {}), solid);
+        assert_eq!(held(&[&square, &beside], &[], |_| {}), solid);
+        assert_eq!(held(&[&square], one, |_| {}), Some(vec![1]));
+        let two: &[([f64; 2], f64)] = &[([3.0, 5.0], 1.0), ([7.0, 5.0], 1.0)];
+        assert_eq!(held(&[&square], two, |_| {}), Some(vec![2]));
+        // An island in a hole is material again.
+        let island: &[([f64; 2], f64)] = &[([5.0, 5.0], 3.0), ([5.0, 5.0], 1.0)];
+        assert_eq!(held(&[&square], island, |_| {}), Some(vec![1, 0]));
+        // A loop that touches the one around it can still be a hole.
+        assert_eq!(held(&[&square], &[([2.0, 5.0], 2.0)], |_| {}), None);
+        let inner: &[([f64; 2], f64)] = &[([5.0, 5.0], 4.0), ([3.0, 5.0], 2.0)];
+        assert_eq!(held(&[], inner, |_| {}), None);
+        // Loops that touch beside each other can't, however their common side is drawn.
+        assert_eq!(held(&[&square, &adjoining], &[], |_| {}), solid);
+        assert_eq!(
+            held(&[&square], &[], |lines| lines.extend([
+                ([10.0, 0.0], [20.0, 0.0]),
+                ([20.0, 0.0], [20.0, 10.0]),
+                ([20.0, 10.0], [10.0, 10.0]),
+            ])),
+            solid
+        );
+        let touching: &[([f64; 2], f64)] = &[([0.0, 0.0], 2.0), ([4.0, 0.0], 2.0)];
+        assert_eq!(held(&[], touching, |_| {}), solid);
+        // An outline cut up by dividing lines holds neighbors only: the lines cross, or end
+        // partway along a side.
+        assert_eq!(
+            held(&[&square], &[], |lines| lines.extend([
+                ([0.0, 0.0], [10.0, 10.0]),
+                ([10.0, 0.0], [0.0, 10.0])
+            ])),
+            solid
+        );
+        assert_eq!(
+            held(&[&square], &[], |lines| lines
+                .push(([5.0, 0.0], [5.0, 10.0]))),
+            solid
+        );
+        // A divided outline does not clear a loop inside one of its parts.
+        assert_eq!(
+            held(&[&square], &[([2.5, 5.0], 1.0)], |lines| lines
+                .push(([5.0, 0.0], [5.0, 10.0]))),
+            None
+        );
+        assert_eq!(
+            held(
+                &[&square, &[[1.0, 1.0], [3.0, 1.0], [3.0, 3.0]]],
+                &[],
+                |lines| lines.extend([([0.0, 0.0], [10.0, 10.0]), ([10.0, 0.0], [0.0, 10.0])])
+            ),
+            None
+        );
+        // A loop inside, joined to the one around it by a line, is a hole no loops show.
+        let small = [[4.0, 4.0], [6.0, 4.0], [6.0, 6.0], [4.0, 6.0]];
+        assert_eq!(
+            held(&[&square, &small], &[], |lines| lines
+                .push(([0.0, 0.0], [4.0, 4.0]))),
+            None
+        );
+        // An open line bounds nothing; a line across the loops leaves them unknown.
+        assert_eq!(
+            held(&[&square], &[], |lines| lines
+                .push(([2.0, 2.0], [8.0, 8.0]))),
+            solid
+        );
+        assert_eq!(
+            held(&[&square], one, |lines| lines
+                .push(([2.0, 2.0], [3.0, 3.0]))),
+            Some(vec![1])
+        );
+        assert_eq!(
+            held(&[&square], one, |lines| lines
+                .push(([-1.0, 5.0], [11.0, 5.0]))),
+            None
+        );
+        // A gap the sketch writer closes leaves the loop closed.
+        assert_eq!(
+            held(&[&square], one, |lines| lines[0].0 = [5e-5, 0.0]),
+            Some(vec![1])
+        );
+    }
 
     /// The ring of a region's directed boundary uses, as the point pick reads it unpinched.
     fn trimmed_ring(uses: &[Value], entities: &[&Value]) -> Option<Vec<P2>> {
         sampled_trimmed_rings(&[uses], entities, false, &[])?
             .0
             .pop()
+    }
+
+    #[test]
+    fn a_rectangle_of_unequal_sides_gets_its_corners_back_and_keeps_its_two_sides() {
+        let id = |key: usize| format!("sldprt:model:sketch-entity#compact:9:1:{key}");
+        // Joined in stored order: 1 and 3 are diagonals, 2 is the top side and 4 the bottom one.
+        let corners = [[0.0, 0.0], [20.0, 30.0], [0.0, 30.0], [20.0, 0.0]];
+        let entities: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(row, (a, b))| {
+                json!({"id": id(row + 1), "sketch": "s", "construction": false, "geometry": {
+                    "kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+            })
+            .collect();
+        let relations: Vec<Value> = [HORIZONTAL, VERTICAL, VERTICAL, HORIZONTAL]
+            .iter()
+            .map(|kind| json!({"sketch": "s", "definition": {"native_kind": kind}}))
+            .collect();
+        let ring: Vec<Value> = (1..=4)
+            .map(|key| json!({"entity": id(key), "reversed": false}))
+            .collect();
+        // A sketch of lines alone arrives from the design with no loop stated.
+        for profiles in [json!([ring.clone()]), json!([])] {
+            let mut document = json!({"model": {
+                "sketches": [{"id": "s", "name": "Base", "profiles": profiles}],
+                "sketch_entities": entities.clone(), "sketch_constraints": relations.clone()}});
+            assert_eq!(restore_rectangles(&mut document), ["Base"]);
+            let model = &document["model"];
+            let ends = |row: usize| {
+                ["start", "end"].map(|end| {
+                    let at = &model["sketch_entities"][row]["geometry"][end];
+                    [&at["u"], &at["v"]].map(|value| value.as_f64().unwrap())
+                })
+            };
+            assert_eq!(ends(1), [[20.0, 30.0], [0.0, 30.0]]);
+            assert_eq!(ends(3), [[20.0, 0.0], [0.0, 0.0]]);
+            // One loop again: each line, run as the loop runs it, ends where the next one starts.
+            let run: Vec<[[f64; 2]; 2]> = (0..4)
+                .map(|row| {
+                    let [start, end] = ends(row);
+                    let used = &model["sketches"][0]["profiles"][0][row];
+                    if used["reversed"] == json!(true) {
+                        [end, start]
+                    } else {
+                        [start, end]
+                    }
+                })
+                .collect();
+            for (line, next) in run.iter().zip(run.iter().cycle().skip(1)) {
+                assert_eq!(line[1], next[0], "{run:?}");
+                assert!((line[0][0] == line[1][0]) != (line[0][1] == line[1][1]));
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_relation_in_its_new_direction_may_name_a_diagonal() {
+        let diagonal = "sldprt:model:sketch-entity#compact:9:1:1";
+        let model = |row: Value| json!({"sketch_constraints": [row]});
+        let rows = |along: Direction| {
+            [
+                json!({"definition": {"kind": along.typed, "entity": diagonal}}),
+                json!({"definition": {"native_kind": along.native, "operands": [diagonal]}}),
+                json!({"relation": {"kind": along.typed,
+                    "value": {"a": {"kind": "entity", "value": diagonal}}}}),
+                json!({"relation": {"kind": "native",
+                    "value": {"kind": along.native, "operands": [diagonal]}}}),
+            ]
+        };
+        for (fits, against) in [(ALONG_U, ALONG_V), (ALONG_V, ALONG_U)] {
+            for row in rows(fits) {
+                assert!(!refers_to(&model(row.clone()), diagonal, fits), "{row}");
+            }
+            for row in rows(against) {
+                assert!(refers_to(&model(row.clone()), diagonal, fits), "{row}");
+            }
+        }
+        let dimension = json!({"definition": {"kind": "distance", "entities": [diagonal]}});
+        assert!(refers_to(&model(dimension), diagonal, ALONG_V));
+        // A later step that names the edge the line made.
+        let step = json!({"features": [{"local_id": format!("sketch-entity:{diagonal}:role:10")}]});
+        assert!(refers_to(&step, diagonal, ALONG_V));
+        let other = "sldprt:model:sketch-entity#compact:9:1:2";
+        assert!(!refers_to(&step, other, ALONG_V));
     }
 
     #[test]
@@ -3212,5 +4560,38 @@ mod tests {
             };
             assert!((low - expected).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn a_trimmed_spline_bounds_a_region_with_its_used_part_only() {
+        // v = 2u - u² with its top at (1, 1); u is twice the parameter.
+        let hill = json!({"id":"hill","geometry":{"kind":"nurbs","curve":{"degree":2,
+            "periodic":false,"knots":[0.,0.,0.,1.,1.,1.],"poles":{"kind":"polynomial",
+            "points":[{"u":0.,"v":0.},{"u":1.,"v":2.},{"u":2.,"v":0.}]}}}});
+        let level = line("level", [-1.0, 0.75], [3.0, 0.75]);
+        let entities = vec![&hill, &level];
+        for (range, reversed) in [([0.25, 0.75], false), ([0.75, 0.25], true)] {
+            let uses = [
+                json!({"entity":"hill","parameter_range":range,"reversed":reversed}),
+                json!({"entity":"level","parameter_range":[0.375,0.625],"reversed":true}),
+            ];
+            for refined in [false, true] {
+                let (rings, error) =
+                    sampled_trimmed_rings(&[&uses], &entities, refined, &[false]).unwrap();
+                assert!(error < 1e-3);
+                // The cap above the level line: two thirds of its width times its height.
+                assert!((ring_area(&rings[0]) - 1.0 / 6.0).abs() < 1e-3);
+                let point = interior_point(&rings[0], &[], error).unwrap();
+                let top = 2.0 * point[0] - point[0] * point[0];
+                assert!(point[1] > 0.75 && point[1] < top);
+            }
+            let (low, high) = trimmed_bounds(&uses, &entities, |p| p[1]).unwrap();
+            assert!(low <= 0.75 && low > 0.7499 && high >= 1.0 && high < 1.0003);
+        }
+        let outside = [
+            json!({"entity":"hill","parameter_range":[0.25,1.5],"reversed":false}),
+            json!({"entity":"level","parameter_range":[0.375,0.625],"reversed":true}),
+        ];
+        assert!(sampled_trimmed_rings(&[&outside], &entities, false, &[false]).is_none());
     }
 }

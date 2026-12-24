@@ -15,8 +15,16 @@ const INFERRED: &str = "its profile region is inferred from the sketch selection
                         body check confirms it while converting";
 const WHOLE_SKETCH: &str = "it takes the whole of a sketch with several profiles; SolidCraft's \
                             check confirms the result while converting";
+const UNSIDED: &str = "the file does not state on which side of its sketch the sheet lies; \
+                       SolidCraft's check confirms the result while converting";
+const FLANGE_EDGE: &str = "its edge was not read from the file; it is found by comparing with \
+                           the original shape while converting";
 const BLEND: &str = "its input edges are found on SolidCraft's replay of the history before it, \
                      while converting";
+const NEXT_END: &str = "it ends at the next face and is written as a cut through everything; \
+                        SolidCraft's check confirms the result while converting";
+const SHELL_DIRECTION: &str = "its direction is not stated in the file; SolidCraft's check picks \
+                               it while converting";
 const PROFILE: &str = "its profile region is not checked against the source; SolidCraft's check \
                        of the converted history compares the result";
 
@@ -59,15 +67,28 @@ pub struct PartVerdicts<'a> {
     pub history: Option<String>,
 }
 
-/// Lists every feature whose profile region or blend edges would be inferred: each candidate is
-/// taken as matching, as the source body check would take a match, so later features map as a
-/// conversion maps them. Nothing is measured; the ids say which features were inferred.
+/// Lists every feature whose profile region, blend edges or shell direction would be inferred: each
+/// candidate is taken as matching, as the source body check would take a match, so later features
+/// map as a conversion maps them. Nothing is measured; the ids say which features were inferred.
 #[derive(Default)]
 struct AcceptEvery {
     inferred: Vec<u64>,
+    shells: Vec<u64>,
 }
 
 impl history::infer::Host for AcceptEvery {
+    fn assumes_match(&self) -> bool {
+        true
+    }
+
+    fn recorded_fit(
+        &mut self,
+        prefix: &history::History,
+        _: &dutchman_core::Model,
+    ) -> history::infer::Fit {
+        self.fit(prefix, None, false, false)
+    }
+
     fn fit(
         &mut self,
         prefix: &history::History,
@@ -75,13 +96,17 @@ impl history::infer::Host for AcceptEvery {
         _: bool,
         _: bool,
     ) -> history::infer::Fit {
-        if let Some(id) = prefix
-            .features
-            .last()
-            .and_then(|feature| feature.get("id"))
-            .and_then(Value::as_u64)
-        {
-            self.inferred.push(id);
+        let last = prefix.features.last();
+        let text = |key: &str| last.and_then(|f| f.get(key)).and_then(Value::as_str);
+        let id = last.and_then(|f| f.get("id")).and_then(Value::as_u64);
+        if text("type") == Some("shell") {
+            // Only one direction may match, so stand in for it with inward.
+            if text("direction") == Some("outside") {
+                return history::infer::Fit::Differs("planned as inward".to_owned());
+            }
+            self.shells.extend(id);
+        } else {
+            self.inferred.extend(id);
         }
         history::infer::Fit::Matches(history::infer::Measure {
             against: dutchman_core::InferredAgainst::OriginalShape,
@@ -188,7 +213,7 @@ impl SolidCraftWriter {
                 }
             }
             if let Ok(pruned) = dutchman_core::ir_wire::from_value(wire) {
-                ir = pruned;
+                *ir = pruned;
             }
         }
         let mut own = Model {
@@ -199,6 +224,8 @@ impl SolidCraftWriter {
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         };
@@ -226,7 +253,7 @@ impl SolidCraftWriter {
             &mut host,
             None,
         );
-        let inferred = host.inferred;
+        let (inferred, shells) = (host.inferred, host.shells);
         let mut checks: BTreeMap<usize, &'static str> = BTreeMap::new();
         if let Ok(history) = &mapping.result {
             for pending in &history.blends {
@@ -237,9 +264,28 @@ impl SolidCraftWriter {
                     checks.insert(row, WHOLE_SKETCH);
                 }
             }
+            for id in history.unsided.keys() {
+                if let Some(&row) = history.sources.get(id) {
+                    checks.insert(row, UNSIDED);
+                }
+            }
+            for id in history.next_ends.keys() {
+                if let Some(&row) = history.sources.get(id) {
+                    checks.insert(row, NEXT_END);
+                }
+            }
+            for id in &shells {
+                if let Some(&row) = history.sources.get(id) {
+                    checks.insert(row, SHELL_DIRECTION);
+                }
+            }
             for id in &inferred {
                 if let Some(&row) = history.sources.get(id) {
-                    checks.insert(row, INFERRED);
+                    let flange = history.features.iter().any(|feature| {
+                        feature.get("id").and_then(Value::as_u64) == Some(*id)
+                            && feature.get("type").and_then(Value::as_str) == Some("sheet_flange")
+                    });
+                    checks.insert(row, if flange { FLANGE_EDGE } else { INFERRED });
                 }
             }
         }
@@ -261,7 +307,7 @@ impl SolidCraftWriter {
                     {
                         Verdict::AfterBlocker
                     }
-                    FeatureStatus::Blocked => Verdict::NotSupported,
+                    FeatureStatus::Blocked | FeatureStatus::Frozen => Verdict::NotSupported,
                 };
                 FeatureVerdict { outcome, verdict }
             })
@@ -345,5 +391,74 @@ mod tests {
             ]
         );
         assert!(parts[0].features[2].outcome.reason.is_some());
+    }
+
+    #[test]
+    fn a_flat_sheet_without_a_stated_side_needs_the_check() {
+        use crate::testing::design::legacy;
+
+        let mut model = cube();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let sketch = "synthetic:model:sketch#plate";
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let entity = |i: usize| format!("synthetic:model:sketch-entity#side{i}");
+        let ring: Vec<_> = (0..4)
+            .map(|i| json!({"entity": entity(i), "reversed": false}))
+            .collect();
+        wire["model"]["sketches"] = json!([{"id": sketch, "placement": {"kind": "resolved",
+            "frame": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}},
+            "profiles": [ring]}]);
+        wire["model"]["sketch_entities"] = json!(corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(
+                |(i, (a, b))| json!({"id": entity(i), "sketch": sketch, "construction": false,
+                "geometry": {"kind": "line", "start": {"u": a[0], "v": a[1]},
+                    "end": {"u": b[0], "v": b[1]}}, "endpoint_refs": []})
+            )
+            .collect::<Vec<_>>());
+        wire["model"]["sketch_constraints"] = json!([]);
+        wire["model"]["parameters"] = json!([]);
+        wire["model"]["features"] = json!([
+            crate::testing::feature(
+                1,
+                0,
+                "Outline",
+                json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}})
+            ),
+            crate::testing::feature(
+                2,
+                1,
+                "Wall",
+                json!({"kind": "sheet_metal_base_flange", "value": {
+                    "profile": {"kind": "sketch_regions", "value": {"sketch": sketch}},
+                    "thickness": 2.0}})
+            ),
+        ]);
+        let ir = legacy::from_value(wire).unwrap();
+        // The older wire form reads an unstated side as forward; the design leaves it out.
+        let mut design = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        let wall = design["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["definition"]["operation"]["kind"] == "sheet_metal")
+            .unwrap();
+        wall["definition"]["operation"]["value"]["kind"]["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("side");
+        *model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+
+        let parts = SolidCraftWriter::new().verdicts(&model);
+        let wall = parts[0]
+            .features
+            .iter()
+            .find(|f| f.outcome.name.as_deref() == Some("Wall"))
+            .unwrap();
+        assert_eq!(wall.verdict, Verdict::NeedsCheck(UNSIDED));
     }
 }
