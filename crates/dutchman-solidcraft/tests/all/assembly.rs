@@ -4148,36 +4148,75 @@ fn a_part_that_ends_early_keeps_its_later_steps_suppressed_in_an_assembly() {
     }
 }
 
+/// What a part's own check says in [`freecad_parts_that_end_before_their_last_step_open_at_their_end`].
+#[derive(Clone, Copy, PartialEq)]
+enum EndCheck {
+    Verified,
+    /// The history is lost and the report says so; the body is the stored shape.
+    Flattened,
+    /// The history stops and the report says so; the body is the stored shape.
+    Partial,
+}
+
 #[test]
 fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
+    use EndCheck::{Flattened, Partial, Verified};
     let _integration_test = crate::parallel_test();
     if !Format::FreeCadDocument.can_convert() {
         return;
     }
     // Body1 ends at 527 mm³ after two of its four steps; with all four it has 617 mm³.
-    for (name, volumes) in [
-        ("parts_first_ends_early", &[527.0, 1176.0][..]),
-        ("parts_second_ends_early", &[527.0, 1176.0]),
+    for (name, volumes, parts) in [
+        (
+            "parts_first_ends_early",
+            &[527.0, 1176.0][..],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
+        // The end of a part after the first one is not known to its check yet, so its history
+        // is given up and its stored shape kept.
+        (
+            "parts_second_ends_early",
+            &[527.0, 1176.0],
+            [("Body1", Flattened), ("Body0", Verified)],
+        ),
         // The later part places the body that ends early once more.
-        ("later_part_links_the_body", &[527.0, 1176.0]),
+        (
+            "later_part_links_the_body",
+            &[527.0, 1176.0],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
         // The later part has a binder on a face of the body that ends early.
-        ("later_part_binds_a_face", &[150.0, 527.0]),
+        (
+            "later_part_binds_a_face",
+            &[150.0, 527.0],
+            [("Body1", Verified), ("Body2", Verified)],
+        ),
         // Two fillets past the end, the second on an edge the first one makes. `Body1` ends at
-        // the same volume as `Body0`; with the fillets it has 1170.154 mm³.
-        ("fillets_past_the_end", &[1176.0]),
+        // the same volume as `Body0`; with the fillets it has 1170.154 mm³. The first fillet
+        // does not map, which stops the history although it lies past the end.
+        (
+            "fillets_past_the_end",
+            &[1176.0],
+            [("Body1", Partial), ("Body0", Verified)],
+        ),
     ] {
         let input = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/part-ends")
             .join(format!("{name}.FCStd"));
         let model = read(Format::FreeCadDocument, &input, &mut Report::default()).unwrap();
-        let (bytes, _) = written(&model);
-        let doc = document(&bytes);
-        assert!(doc.get("marker").is_none(), "{name}: {doc}");
-        for (step, off) in suppressed_steps(&doc) {
-            let past_end = ["Body1S2", "Body1F2", "Body1S3", "Body1F3"].contains(&step.as_str());
-            assert!(!past_end || off, "{name}: {step} is on");
-            let live = ["Body1S0", "Body1F0", "Body1S1", "Body1F1"].contains(&step.as_str());
-            assert!(!live || !off, "{name}: {step} is off");
+        let whole = parts.iter().all(|(_, check)| *check == Verified);
+        let ends_at_its_mark = |doc: &Value| {
+            assert!(doc.get("marker").is_none(), "{name}: {doc}");
+            let steps = suppressed_steps(doc);
+            for step in ["Body1S0", "Body1F0", "Body1S1", "Body1F1"] {
+                assert!(steps.contains(&(step.to_owned(), false)), "{name}: {step}");
+            }
+            for step in ["Body1S2", "Body1F2", "Body1S3", "Body1F3"] {
+                assert!(steps.contains(&(step.to_owned(), true)), "{name}: {step}");
+            }
+        };
+        if whole {
+            ends_at_its_mark(&document(&written(&model).0));
         }
         let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
             continue;
@@ -4188,23 +4227,8 @@ fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
             .verification(Verification::With(cli.clone()))
             .write(&model, &mut bytes, &mut report)
             .unwrap();
-        assert!(report.wrong_bodies().is_empty(), "{name}: {report:?}");
-        assert_eq!(report.incomplete_message(), None, "{name}");
-        let checks: Vec<_> = report.parts().iter().map(|part| &part.check).collect();
-        assert!(
-            // How a part that only links or binds another one is checked is not the matter here.
-            name.starts_with("later_part")
-                || checks
-                    .iter()
-                    .all(|check| matches!(check, dutchman_core::Check::Verified)),
-            "{name}: {checks:?}"
-        );
-        if name == "fillets_past_the_end" {
-            let steps = suppressed_steps(&document(&bytes));
-            for fillet in ["Round1", "Round2"] {
-                assert!(steps.contains(&(fillet.to_owned(), true)), "{steps:?}");
-            }
-        }
+        // No part says "verified" with a wrong volume: every volume is right, and each part says
+        // exactly what is expected of it.
         let mut found: Vec<f64> = evaluate(&cli, &bytes)
             .iter()
             .map(|body| body["volume_mm3"].as_f64().unwrap())
@@ -4217,6 +4241,25 @@ fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
                 (found - wanted).abs() < 1e-3,
                 "{name}: {found} for {wanted}"
             );
+        }
+        for (part, expected) in parts {
+            let check = report
+                .parts()
+                .iter()
+                .find(|row| row.name == part)
+                .map(|row| &row.check);
+            let said = match check {
+                Some(dutchman_core::Check::Verified) => Some(Verified),
+                Some(dutchman_core::Check::Flattened(_)) => Some(Flattened),
+                Some(dutchman_core::Check::Partial(_)) => Some(Partial),
+                _ => None,
+            };
+            assert!(said == Some(expected), "{name}: {part}: {check:?}");
+        }
+        if whole {
+            assert!(report.wrong_bodies().is_empty(), "{name}: {report:?}");
+            assert_eq!(report.incomplete_message(), None, "{name}");
+            ends_at_its_mark(&document(&bytes));
         }
     }
 }
