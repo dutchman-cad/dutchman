@@ -116,18 +116,27 @@ fn captured_names(
         if !known || !proven {
             return Err("its generated body is not a captured earlier feature result".into());
         }
-        let matches: Vec<_> = ctx
+        const NONE: &str = "its generated body has no unique earlier name";
+        const SHARED: &str = "its generated body name is not unique";
+        if ctx
             .named_bodies
             .iter()
             .filter(|(id, _)| id == local)
-            .collect();
-        let [(_, name)] = matches.as_slice() else {
-            return Err("its generated body has no unique earlier name".into());
-        };
-        if ctx.body_name_shared(local, name) || names.iter().any(|(_, known)| known == name) {
-            return Err("its generated body name is not unique".into());
+            .count()
+            > 1
+        {
+            return Err(NONE.into());
         }
-        names.push((Some(local.to_owned()), name.clone()));
+        // The identity means what it meant where its producer's result lists it.
+        let name = match ctx.body_at(local, owner).ok_or(NONE)? {
+            Ok(name) => name.to_owned(),
+            Err(super::Unsure::Name) => return Err(SHARED.into()),
+            Err(unsure @ super::Unsure::Body) => return Err(unsure.selected().into()),
+        };
+        if names.iter().any(|(_, known)| *known == name) {
+            return Err(SHARED.into());
+        }
+        names.push((Some(local.to_owned()), name));
     }
     if names.is_empty() {
         return Err("it selects no generated bodies".into());
@@ -164,11 +173,17 @@ fn generated_names(
         // A decoded input identity can alias an already named final body.
         // Legacy whole-body naming needs no scoped-body feature, but still
         // requires the sole-result proof below and a globally unique name.
-        let named_alias = source.get("id").and_then(Value::as_str).is_some_and(|id| id.starts_with("onshape:"))
-            && ctx.row("features", feature).and_then(|row| row.get("outputs"))
-                .and_then(Value::as_array).is_some_and(|outputs| {
+        let named_alias = source
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("onshape:"))
+            && ctx
+                .row("features", feature)
+                .and_then(|producer| Some((producer, producer.get("outputs")?)))
+                .and_then(|(producer, outputs)| Some((producer, outputs.as_array()?)))
+                .is_some_and(|(producer, outputs)| {
                     matches!(outputs.as_slice(), [output] if output.as_str().is_some_and(|id| {
-                        ctx.named_bodies.iter().any(|(known, name)| known == id && !ctx.body_name_shared(id, name))
+                        matches!(ctx.body_at(id, producer), Some(Ok(_)))
                     }))
                 });
         let resolved = if let Some((_, name)) = ctx
@@ -309,6 +324,10 @@ fn made_bodies(
             return None;
         }
         let id = body.as_str()?;
+        // The first of two bodies can have no name, which leaves only the second's here.
+        if ctx.either_of_two(id, source) {
+            return None;
+        }
         let names: std::collections::BTreeSet<_> = ctx
             .generated_bodies
             .iter()
@@ -541,6 +560,10 @@ fn held_bodies_by_id(
             }
             (Some(id.to_owned()), named.ok()?.to_owned())
         } else {
+            // The first of two bodies can have no name, which leaves only the second's here.
+            if ctx.either_of_two(id, source) {
+                return None;
+            }
             let mut made = ctx
                 .generated_bodies
                 .iter()
@@ -1785,6 +1808,9 @@ fn body_by_id(source: &Value, selection: &Value, ctx: &Context) -> Option<String
             .iter()
             .all(|(id, _)| held.iter().any(|body| body.as_str() == Some(id)));
     let picked = selected_id(selection).filter(|_| matched)?;
+    if ctx.either_of_two(picked, source) {
+        return None;
+    }
     live.iter()
         .find(|(id, _)| *id == picked)
         .map(|(_, name)| (*name).to_owned())

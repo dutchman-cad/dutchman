@@ -1184,16 +1184,18 @@ fn prepare_sliced_history(
         part.ir.geometry.bodies.len() == 1 && matches!(checked, Some(verify::Outcome::Matches));
     if let Ok(history) = &mut mapping.result {
         // A name stated without a replay is measured before it is written.
-        if one_body && history.state_only_body() {
+        if one_body && history.only_unstated_body().is_some() {
             // A part's history holds its stored STEP text, so only this case copies it.
             let before = history.clone();
+            history.state_only_body();
             match measured_bodies(writer, part, history, step) {
-                Some(bodies) if history.replayed_bodies.is_some() => {
+                // With no bodies to take away again, a match is all there is to know.
+                Some(_) if history.replayed_bodies.is_none() => {}
+                Some(Some(bodies)) => {
                     history.replayed_bodies =
                         Some(bodies.into_iter().map(|(name, _)| name).collect());
                 }
-                Some(_) => {}
-                None => {
+                _ => {
                     *history = before;
                     one_body = false;
                 }
@@ -1250,22 +1252,25 @@ fn state_body_names(
     history: &mut history::History,
     step: &str,
 ) {
-    let replay = |history: &history::History| measured_bodies(writer, part, history, step);
+    let replay =
+        |history: &history::History| measured_bodies(writer, part, history, step).flatten();
     // What was stated is measured once more: the bodies to take away again are those this
     // replay gives, and none where it does not match.
     if history.state_automatic_names(replay) && history.replayed_bodies.is_some() {
         history.replayed_bodies = measured_bodies(writer, part, history, step)
+            .flatten()
             .map(|bodies| bodies.into_iter().map(|(name, _)| name).collect());
     }
 }
 
-/// The bodies of a replay of `history` that matches its part, by name. `None` where none does.
+/// The bodies of a replay of `history` that matches its part, by name. `None` where none does,
+/// and `Some(None)` where it matches without saying what its bodies are called.
 fn measured_bodies(
     writer: &SolidCraftWriter,
     part: &Model,
     history: &history::History,
     step: &str,
-) -> Option<history::automatic::NamedBodies> {
+) -> Option<Option<history::automatic::NamedBodies>> {
     if writer.memory_refusal().is_some() {
         return None;
     }
@@ -1283,8 +1288,8 @@ fn measured_bodies(
         .history_design(part, history, step, Live::History, false)
         .ok()?;
     match verify::replay_named(&counted, writer.timeout, &design) {
-        (verify::Outcome::Matches, Some(bodies), Some(names)) => {
-            Some(names.into_iter().zip(bodies).collect())
+        (verify::Outcome::Matches, Some(bodies), names) => {
+            Some(names.map(|names| names.into_iter().zip(bodies).collect()))
         }
         _ => None,
     }

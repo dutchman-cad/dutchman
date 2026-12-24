@@ -49776,7 +49776,12 @@ impl dutchman_solidcraft::SolidCraftEvaluator for NamelessBodies {
         timeout: std::time::Duration,
         kind: &str,
     ) -> Result<Value, String> {
-        let mut value = WholeDesignNumbers.evaluate(design, timeout, kind)?;
+        let mut value = dutchman_solidcraft::SolidCraftEvaluator::evaluate(
+            &WholeDesignNumbers,
+            design,
+            timeout,
+            kind,
+        )?;
         for body in value["bodies"].as_array_mut().unwrap() {
             body.as_object_mut().unwrap().remove("name");
         }
@@ -49790,7 +49795,13 @@ impl dutchman_solidcraft::SolidCraftEvaluator for NamelessBodies {
         timeout: std::time::Duration,
         kind: &str,
     ) -> Result<Vec<Value>, String> {
-        WholeDesignNumbers.run(design, commands, timeout, kind)
+        dutchman_solidcraft::SolidCraftEvaluator::run(
+            &WholeDesignNumbers,
+            design,
+            commands,
+            timeout,
+            kind,
+        )
     }
 }
 
@@ -49804,6 +49815,80 @@ fn unnamed_filleted_part() -> Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..blended
     }
+}
+
+/// [`NamelessBodies`] that refuses a design whose extrude states its body's name.
+#[derive(Debug)]
+struct RefusesStatedNames;
+
+impl dutchman_solidcraft::SolidCraftEvaluator for RefusesStatedNames {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        kind: &str,
+    ) -> Result<Value, String> {
+        let mut value = dutchman_solidcraft::SolidCraftEvaluator::evaluate(
+            &NamelessBodies,
+            design,
+            timeout,
+            kind,
+        )?;
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let stated = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "extrude" && f.get("body_names").is_some());
+        if stated {
+            value["timeline"] =
+                json!([{"id": 1, "name": "Extrude", "error": "Synthetic refusal of the name"}]);
+        }
+        Ok(value)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        kind: &str,
+    ) -> Result<Vec<Value>, String> {
+        dutchman_solidcraft::SolidCraftEvaluator::run(
+            &NamelessBodies,
+            design,
+            commands,
+            timeout,
+            kind,
+        )
+    }
+}
+
+#[test]
+fn a_name_whose_replay_fails_is_not_stated() {
+    let _integration_test = crate::parallel_test();
+    let mut model = assembly_of_histories();
+    let parts = &mut model.assembly.as_mut().unwrap().parts;
+    for at in 0..2 {
+        parts[at].ir = unnamed_filleted_part().ir;
+    }
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RefusesStatedNames));
+    let (document, report) = convert(&model, &writer);
+    let features = document["features"].as_array().unwrap();
+    assert!(
+        features
+            .iter()
+            .filter(|f| f["type"] == "extrude")
+            .all(|f| f.get("body_names").is_none()),
+        "{document}"
+    );
+    assert!(features.iter().all(|f| f["type"] != "fillet"), "{document}");
+    assert!(
+        format!("{report:?}").contains("works on a body that no step of its part names"),
+        "{report:?}"
+    );
 }
 
 #[test]

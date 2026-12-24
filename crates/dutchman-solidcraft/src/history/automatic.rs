@@ -201,15 +201,16 @@ impl History {
         None
     }
 
-    /// States the name of a part's only body without a replay. Where one step makes the body
-    /// and every other step only reshapes it, the one automatic name used can mean no other.
-    pub(crate) fn state_only_body(&mut self) -> bool {
+    /// The step that makes a part's only body, and the automatic name other steps use for it,
+    /// where that name can be stated without a replay: one step makes the body and every other
+    /// step only reshapes it, so the one automatic name used can mean no other.
+    pub(crate) fn only_unstated_body(&self) -> Option<(usize, String)> {
         let open = self.unstated_operands();
         let (Some(old), 1) = (open.first(), open.len()) else {
-            return false;
+            return None;
         };
         if self.stop.is_some() || !self.stated_bodies().is_empty() {
-            return false;
+            return None;
         }
         let mut producer = None;
         for (at, feature) in self.features.iter().enumerate() {
@@ -219,13 +220,18 @@ impl History {
             if producer.is_none() && unnamed_producer(feature) {
                 producer = Some(at);
             } else if producer.is_none() || !reshapes(feature) {
-                return false;
+                return None;
             }
         }
-        let Some(fields) = producer
-            .and_then(|at| self.features.get_mut(at))
-            .and_then(Value::as_object_mut)
-        else {
+        Some((producer?, old.clone()))
+    }
+
+    /// States the name of the body [`History::only_unstated_body`] finds, and whether it did.
+    pub(crate) fn state_only_body(&mut self) -> bool {
+        let Some((at, old)) = self.only_unstated_body() else {
+            return false;
+        };
+        let Some(fields) = self.features.get_mut(at).and_then(Value::as_object_mut) else {
             return false;
         };
         let new = "Body 1";
