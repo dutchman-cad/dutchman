@@ -6215,6 +6215,7 @@ mod tests {
             1,
             crate::PartPositions::LastShown,
             &mut report,
+            None,
         ) {
             Components::Assembly(assembly) => Some(assembly),
             _ => None,
@@ -6260,6 +6261,7 @@ mod tests {
             1,
             crate::PartPositions::LastShown,
             &mut report,
+            None,
         ) {
             Components::Assembly(assembly) => Some(assembly),
             _ => None,
@@ -6313,7 +6315,8 @@ mod tests {
                 &ExternalParts::new(),
                 1,
                 crate::PartPositions::LastShown,
-                &mut report
+                &mut report,
+                None
             ),
             Components::Assembly(_)
         ));
@@ -6361,7 +6364,8 @@ mod tests {
                 &ExternalParts::new(),
                 1,
                 crate::PartPositions::LastShown,
-                &mut report
+                &mut report,
+                None
             ),
             Components::Assembly(_)
         ));
@@ -6496,7 +6500,8 @@ mod tests {
                 &BTreeMap::new(),
                 1,
                 crate::PartPositions::LastShown,
-                &mut report
+                &mut report,
+                None
             ),
             Components::Assembly(_)
         ));
