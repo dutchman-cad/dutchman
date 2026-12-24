@@ -2042,9 +2042,33 @@ pub fn solidcraft_line(report: &Value) -> Option<String> {
         .and_then(Value::as_str)
         .map_or_else(
             || "none found".to_owned(),
-            |version| format!("found {version}"),
+            |version| {
+                if checked_with_newer(report, target, version) {
+                    format!("found {version}; checked with that version, not with {target}")
+                } else {
+                    format!("found {version}")
+                }
+            },
         );
     Some(format!("Target SolidCraft {target} ({found})"))
+}
+
+/// Whether the written file was checked, but by a SolidCraft of a newer minor than `target`.
+/// It can rebuild a step that the target can't, so its check says nothing about the target.
+fn checked_with_newer(report: &Value, target: &str, found: &str) -> bool {
+    let checked = report
+        .get("verification_checks")
+        .and_then(Value::as_array)
+        .is_some_and(|checks| !checks.is_empty());
+    let minor = |version: &str| {
+        let mut parts = version.split('.').map(str::parse::<u64>);
+        Some((parts.next()?.ok()?, parts.next()?.ok()?))
+    };
+    checked
+        && match (minor(found), minor(target)) {
+            (Some(found), Some(target)) => found > target,
+            _ => false,
+        }
 }
 
 /// SolidCraft's release download page, shared by desktop and CLI notices.
@@ -2832,6 +2856,33 @@ mod tests {
             "target": "0.69", "found": "0.52.0", "status": "older_than_target"
         }});
         assert!(solidcraft_notice(&report).is_some(), "report={report}");
+    }
+
+    #[test]
+    fn a_check_with_a_newer_solidcraft_than_the_target_is_said() {
+        for (found, checks, line) in [
+            (
+                "0.70.0",
+                json!([{"status": "complete"}]),
+                "Target SolidCraft 0.69 (found 0.70.0; checked with that version, not with 0.69)",
+            ),
+            (
+                "0.69.2",
+                json!([{"status": "complete"}]),
+                "Target SolidCraft 0.69 (found 0.69.2)",
+            ),
+            // Nothing was checked, so nothing is said about a check.
+            ("0.70.0", json!([]), "Target SolidCraft 0.69 (found 0.70.0)"),
+        ] {
+            let report = json!({
+                "solidcraft": solidcraft_values(
+                    Some("0.69.0".parse().unwrap()),
+                    Some(found.to_owned()),
+                ),
+                "verification_checks": checks,
+            });
+            assert_eq!(solidcraft_line(&report).as_deref(), Some(line));
+        }
     }
 
     #[test]

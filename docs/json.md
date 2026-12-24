@@ -787,6 +787,10 @@ and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verifi
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
 
+`verification_checks` come from the SolidCraft in `found`. When its minor is newer than `target`, it
+can rebuild a step that the target can't. The text output then says so: "Target SolidCraft 0.69
+(found 0.70.0; checked with that version, not with 0.69)".
+
 `solidcraft.status` compares the installed minor with 0.18 and `known_newest`:
 `newer` is above the newest minor, `too_old` is below the floor, and `none_found` has no readable
 installed version. Within the supported range, `older_loses_history` requires an older
