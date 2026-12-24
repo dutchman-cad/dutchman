@@ -17,6 +17,9 @@ const ALONG_NORMAL: f64 = 1.0 - 1e-9;
 pub(super) const OUTSIDE_RESULT: &str = "_outside_result";
 /// The outline of an estimated outside-cut region, in its sketch's frame.
 pub(crate) const OUTSIDE_BOUNDS: &str = "_outside_bounds";
+/// Why an open profile cut or join that ends at a plane at a slant to its sketch is refused.
+const OPEN_TO_SLANTED: &str = "an extrude to a plane at a slant to its sketch is not supported \
+    yet for a cut or join that reaches past its profile";
 /// The names of the bodies an outside cut states it changes.
 pub(crate) const OUTSIDE_TARGETS: &str = "_outside_targets";
 /// What the report says about how far a proven open profile cut reaches.
@@ -551,11 +554,9 @@ fn map_ends(
                 "the region its open profile is closed to cannot be measured against its \
                  slanted planes",
             )?;
-            Some(
-                ends.extent(&outline).map_err(|why| {
-                    format!("over the region its open profile is closed to, {why}")
-                })?,
-            )
+            ends.extent(&outline)
+                .map_err(|why| format!("over the region its open profile is closed to, {why}"))?;
+            return Err(OPEN_TO_SLANTED.to_owned());
         }
         Some(ends) => {
             let samples = super::profile::sweep_samples(reference, ctx)
@@ -5520,12 +5521,11 @@ mod open_cut_tests {
     }
 
     #[test]
-    fn an_open_cut_takes_a_slanted_end_that_keeps_its_side_over_the_closed_region() {
+    fn an_open_cut_to_a_slanted_plane_is_refused() {
         let model = open_cut_model();
         let mut ctx = Context::testing(&model);
-        let cut = mapped_open_cut(&mut ctx, &model, to_slanted(4.0, 0.25)).unwrap();
-        assert_eq!(cut["extent"]["to_ref"]["type"], "plane");
-        assert_eq!(cut[OUTSIDE_BOUNDS]["open_side"], "left");
+        let why = mapped_open_cut(&mut ctx, &model, to_slanted(4.0, 0.25)).unwrap_err();
+        assert_eq!(why, OPEN_TO_SLANTED);
         // z = 3 / 2 + x stays above the sketch along the drawn line, not out to x = -2.
         let mut ctx = Context::testing(&model);
         let why = mapped_open_cut(&mut ctx, &model, to_slanted(1.5, 1.0)).unwrap_err();

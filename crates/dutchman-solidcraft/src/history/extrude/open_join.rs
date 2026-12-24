@@ -742,18 +742,15 @@ mod tests {
     }
 
     #[test]
-    fn a_join_to_slanted_planes_closes_on_material_that_holds_every_height() {
-        // From the sketch to z = 4 + y / 4: heights up to 5 over the region.
-        let mapped = slanted_join(json!({"kind":"one_sided","side":at_plane(4.0, 0.25)})).unwrap();
-        assert_eq!(mapped["extent"]["to_ref"]["type"], "plane");
-        assert_eq!(mapped[OUTSIDE_RESULT], true);
-        // Between z = 1 - y / 4 and z = 4 + y / 4.
+    fn a_join_to_slanted_planes_inside_the_material_is_refused() {
+        // From the sketch to z = 4 + y / 4, and between z = 1 - y / 4 and z = 4 + y / 4.
+        let one = json!({"kind":"one_sided","side":at_plane(4.0, 0.25)});
         let between = json!({"kind":"two_sided","first":at_plane(4.0, 0.25),
             "second":at_plane(1.0, -0.25)});
-        assert_eq!(
-            slanted_join(between).unwrap()["extent"]["from_ref"]["type"],
-            "plane"
-        );
+        for extent in [one, between] {
+            let why = slanted_join(extent).unwrap_err();
+            assert_eq!(why, super::super::OPEN_TO_SLANTED);
+        }
     }
 
     #[test]
