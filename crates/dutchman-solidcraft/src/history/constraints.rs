@@ -234,6 +234,9 @@ pub(crate) fn place_patterns(
 ) {
     let mut carriers = BTreeMap::new();
     for pattern in std::mem::take(&mut builder.patterns) {
+        for note in pattern.notes {
+            report.push(Severity::Degraded, label, note);
+        }
         let rows = match builder.free_steps(constraints, &pattern.rows) {
             Ok(rows) => rows,
             Err(why) => {
@@ -250,17 +253,14 @@ pub(crate) fn place_patterns(
                     Severity::Degraded,
                     label,
                     format!(
-                        "the spacing of sketch pattern {} no longer follows its parameter: \
-                         {why}; its geometry is exact",
+                        "the live spacing of sketch pattern {} is left out: {why}; its geometry \
+                         is exact",
                         pattern.name
                     ),
                 );
                 continue;
             }
         };
-        for note in pattern.notes {
-            report.push(Severity::Degraded, label, note);
-        }
         for row in rows {
             let Some(mut constraint) = written_step(row, builder, &mut carriers) else {
                 continue;
@@ -945,6 +945,9 @@ impl Mapper<'_, '_> {
         let count = pattern.get("count")?.as_u64()?;
         let copies = copies(pattern)?;
         let about = self.position(center)?;
+        if let Some(turn) = self.whole_turn(stated) {
+            return self.whole_turns(pattern, &copies, center, turn / count as f64);
+        }
         let measured = self.drawn_turn(&copies, about);
         let spacing = self.spacing(stated, count, true, measured)?;
         let mut notes: Vec<String> = self
@@ -989,7 +992,61 @@ impl Mapper<'_, '_> {
         Some(self.step_through(rows, notes))
     }
 
-    /// The first point of the seed that the copy at `index` moves, and where it goes.
+    /// The angle a parameter gives a pattern in all, where that is a whole turn either way.
+    fn whole_turn(&self, stated: &Value) -> Option<f64> {
+        if stated.get("law")?.as_str()? != "span" {
+            return None;
+        }
+        let row = self
+            .ctx
+            .row("parameters", stated.get("parameter")?.as_str()?)?;
+        if row.pointer("/value/kind")?.as_str()? != "angle" {
+            return None;
+        }
+        let total = number(row.pointer("/value/value"))?;
+        let turned = stated.get("negated").and_then(Value::as_bool) == Some(true);
+        ((total.abs() - TAU).abs() <= ANGLE_TOLERANCE).then_some(if turned { -total } else { total })
+    }
+
+    /// Copies over a whole turn. The last copy is one step short of the seed there, but at the
+    /// end of any smaller angle, so no one share of the angle drives them: they keep the angles
+    /// they have.
+    fn whole_turns(
+        &mut self,
+        pattern: &Value,
+        copies: &Copies,
+        center: usize,
+        step: f64,
+    ) -> Option<Vec<Value>> {
+        let seed = copies.get(&[0_u64][..])?;
+        let mut out = Vec::new();
+        for (index, entities) in copies {
+            let [place] = index.as_slice() else {
+                return None;
+            };
+            if *place == 0 {
+                continue;
+            }
+            if entities.len() != seed.len() {
+                return None;
+            }
+            for (a, b) in seed.iter().zip(entities.iter()) {
+                let angle = step * *place as f64;
+                out.extend(self.copy_relation(a, b, Some(center), angle, [0.0, 0.0])?);
+            }
+        }
+        if let Some(note) = self.fixed_count(pattern, copies.len()) {
+            self.notes.push(note);
+        }
+        self.notes.push(format!(
+            "sketch pattern {} stays a whole turn: a parameter that drives the angle of a whole \
+             turn is not supported yet",
+            self.name
+        ));
+        Some(unique(out))
+    }
+
+    /// Each point of the seed and where the copy at `index` has it.
     fn drawn_pairs(&self, copies: &Copies, index: &[u64]) -> Option<Vec<(P2, P2)>> {
         let seed = copies.get(&vec![0; index.len()])?;
         let copy = copies.get(index)?;
@@ -3644,6 +3701,264 @@ mod tests {
         let (out, report) = run_on(&shapes, vec![pattern(5.0)], 0.0, "0.69.0");
         assert!(out.is_empty(), "{out:?}");
         assert_eq!(report.losses().len(), 1);
+    }
+
+    /// A sketch of `shapes` with the relations `rows`, whose patterns are written too. The
+    /// parameters are `gap` and `other` (mm), and `turn` (radians).
+    fn patterned(
+        shapes: &[Value],
+        rows: Vec<Value>,
+        [gap, other, turn]: [f64; 3],
+    ) -> (Vec<Value>, Report, Builder) {
+        let rows: Vec<Value> = rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, definition)| {
+                json!({"id": format!("f3d:model:sketch-constraint#{i}"), "sketch": SKETCH,
+                       "definition": definition})
+            })
+            .collect();
+        let model = json!({"sketch_constraints": rows, "parameters": [
+            {"id":"g", "value":{"kind":"length", "value":gap}},
+            {"id":"o", "value":{"kind":"length", "value":other}},
+            {"id":"t", "value":{"kind":"angle", "value":turn}}]});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.69.0".parse().unwrap();
+        for (id, name) in [("g", "gap"), ("o", "other"), ("t", "turn")] {
+            ctx.params.insert(id.to_owned(), name.to_owned());
+        }
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        for e in shapes {
+            builder.entity(e, &mut report).unwrap();
+        }
+        let mut out = map(SKETCH, "sketch", &ctx, &mut builder, &mut report);
+        place_patterns("sketch", &mut builder, &mut out, &mut report);
+        (out, report, builder)
+    }
+
+    fn held(key: &str) -> Value {
+        json!({"kind":"fixed", "entity":key})
+    }
+
+    /// The point at the center of circle `key`.
+    fn center_of(builder: &Builder, key: &str) -> usize {
+        match builder.shapes.get(key) {
+            Some(Shape::Curve(curve)) => curve.center.unwrap(),
+            _ => panic!("{key} is not a curve"),
+        }
+    }
+
+    /// That the circles settle at `wanted` once `parameter` is `value`.
+    fn settles(
+        builder: &Builder,
+        out: &[Value],
+        (parameter, value): (&str, f64),
+        wanted: &[(&str, P2)],
+    ) {
+        let settled = builder.settled(out, parameter, value).unwrap();
+        for (key, at) in wanted {
+            let point = settled[center_of(builder, key)];
+            assert!(
+                distance(point, *at) < 1e-6,
+                "{key}: {point:?}, wanted {at:?}"
+            );
+        }
+    }
+
+    fn direction(line: &str, count: u32, law: &str, value: Value, parameter: Value) -> Value {
+        json!({"line":line, "reversed":false, "count":count, "law":law, "value":value,
+            "parameter":parameter, "negated":false})
+    }
+
+    fn row_of_three() -> [Value; 4] {
+        [
+            line("rail", [0.0, -2.0], [5.0, -2.0]),
+            circle("seed", 3.0, 0.0, 1.0),
+            circle("c1", 7.0, 0.0, 1.0),
+            circle("c2", 11.0, 0.0, 1.0),
+        ]
+    }
+
+    fn row_pattern(direction: Value) -> Value {
+        json!({"kind":"linear_pattern", "directions":[direction], "seed":["seed"],
+            "instances":[{"index":[1],"entities":["c1"]}, {"index":[2],"entities":["c2"]}]})
+    }
+
+    #[test]
+    fn a_changed_pitch_moves_every_copy_along_its_line() {
+        let pattern = row_pattern(direction("rail", 3, "pitch", Value::Null, json!("g")));
+        let rows = vec![held("rail"), held("seed"), pattern];
+        let (out, report, builder) = patterned(&row_of_three(), rows, [4.0, 0.0, 0.0]);
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(
+            types(&out),
+            [
+                "pattern_radius",
+                "parallel",
+                "distance",
+                "pattern_radius",
+                "parallel",
+                "distance"
+            ]
+        );
+        for at in [2, 5] {
+            assert_eq!(out[at]["value"], 4.0);
+            assert_eq!(out[at]["param"], "gap");
+        }
+        assert_eq!(builder.repeated(&out), Some(0));
+        // As written, nothing moves.
+        let drawn = [("seed", [3.0, 0.0]), ("c1", [7.0, 0.0]), ("c2", [11.0, 0.0])];
+        settles(&builder, &out, ("gap", 4.0), &drawn);
+        let moved = [("seed", [3.0, 0.0]), ("c1", [9.5, 0.0]), ("c2", [16.0, 0.0])];
+        settles(&builder, &out, ("gap", 6.5), &moved);
+    }
+
+    #[test]
+    fn a_span_is_shared_by_the_steps_of_a_two_way_pattern() {
+        let mut shapes = vec![
+            line("rail", [0.0, -2.0], [5.0, -2.0]),
+            line("post", [-2.0, 0.0], [-2.0, 5.0]),
+            circle("seed", 3.0, 1.0, 1.0),
+        ];
+        let mut instances = Vec::new();
+        for (i, j) in [(0, 1), (1, 0), (1, 1), (2, 0), (2, 1)] {
+            let key = format!("c{i}{j}");
+            shapes.push(circle(
+                &key,
+                3.0 + 4.0 * f64::from(i),
+                1.0 + 5.0 * f64::from(j),
+                1.0,
+            ));
+            instances.push(json!({"index":[i, j], "entities":[key]}));
+        }
+        let mut across = direction("rail", 3, "span", Value::Null, json!("g"));
+        across["count_parameter"] = json!("n");
+        let up = direction("post", 2, "pitch", json!(5.0), Value::Null);
+        let pattern = json!({"kind":"linear_pattern", "directions":[across, up],
+            "seed":["seed"], "instances":instances});
+        let rows = vec![held("rail"), held("post"), held("seed"), pattern];
+        let (out, report, builder) = patterned(&shapes, rows, [8.0, 0.0, 0.0]);
+        // Only the count is lost.
+        assert_eq!(report.losses().len(), 1, "{:?}", report.losses());
+        let loss = &report.losses()[0].detail;
+        assert!(loss.contains("count") && loss.contains("stays at 3"), "{loss}");
+        let driven: Vec<&Value> = out.iter().filter(|c| c.get("step_of").is_some()).collect();
+        assert_eq!(driven.len(), 2);
+        assert_eq!(
+            driven[0]["step_of"],
+            json!({"param":"gap", "parts":2, "negative":false})
+        );
+        assert_eq!(driven[0]["value"], 4.0);
+        assert_eq!(builder.repeated(&out), Some(0));
+        let places = |step: f64| {
+            [
+                ("c01", [3.0, 6.0]),
+                ("c10", [3.0 + step, 1.0]),
+                ("c11", [3.0 + step, 6.0]),
+                ("c20", [3.0 + 2.0 * step, 1.0]),
+                ("c21", [3.0 + 2.0 * step, 6.0]),
+            ]
+        };
+        settles(&builder, &out, ("gap", 8.0), &places(4.0));
+        settles(&builder, &out, ("gap", 13.0), &places(6.5));
+    }
+
+    #[test]
+    fn a_changed_angle_turns_every_copy_about_its_center() {
+        let at = |angle: f64| [5.0 * angle.cos(), 5.0 * angle.sin()];
+        for negated in [false, true] {
+            let sign = if negated { -1.0 } else { 1.0 };
+            let [first, second] = [at(sign * 0.7), at(sign * 1.4)];
+            let shapes = [
+                circle("seed", 5.0, 0.0, 1.0),
+                circle("c1", first[0], first[1], 1.0),
+                circle("c2", second[0], second[1], 1.0),
+            ];
+            let pattern = |law: &str| {
+                json!({"kind":"circular_pattern", "pattern":{"center":{"kind":"origin"},
+                    "seed":["seed"], "count":3, "spacing":{"law":law, "value":null,
+                        "parameter":"t", "negated":negated},
+                    "instances":[{"index":[1],"entities":["c1"]},
+                        {"index":[2],"entities":["c2"]}]}})
+            };
+            for (law, parts, turn) in [("pitch", 1.0, 0.7), ("span", 2.0, 1.4)] {
+                let rows = vec![held("seed"), pattern(law)];
+                let (out, report, builder) = patterned(&shapes, rows, [0.0, 0.0, turn]);
+                assert!(report.losses().is_empty(), "{:?}", report.losses());
+                let angles = out.iter().filter(|c| c["type"] == "angle");
+                assert_eq!(angles.count(), 2);
+                assert_eq!(builder.repeated(&out), Some(0));
+                for step in [0.7, 1.0] {
+                    let wanted = [("c1", at(sign * step)), ("c2", at(sign * 2.0 * step))];
+                    settles(&builder, &out, ("turn", step * parts), &wanted);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_whole_turn_set_by_a_parameter_keeps_its_angles_and_says_so() {
+        let shapes = [
+            circle("seed", 3.0, 0.0, 1.0),
+            circle("copy", -3.0, 0.0, 1.0),
+        ];
+        let pattern = json!({"kind":"circular_pattern", "pattern":{"center":{"kind":"origin"},
+            "seed":["seed"], "count":2, "spacing":{"law":"span", "value":null,
+                "parameter":"t", "negated":false},
+            "instances":[{"index":[1],"entities":["copy"]}]}});
+        let (out, report, _) = patterned(&shapes, vec![pattern], [0.0, 0.0, TAU]);
+        assert_eq!(types(&out), ["pattern_radius", "pattern_point"]);
+        assert_eq!(report.losses().len(), 1);
+        assert!(report.losses()[0].detail.contains("whole turn"));
+    }
+
+    #[test]
+    fn a_pattern_whose_copies_are_dimensioned_gets_no_dimension_of_its_own() {
+        let pattern = row_pattern(direction("rail", 3, "pitch", Value::Null, json!("g")));
+        let own = json!({"kind":"distance_loci", "first":locus("center", "seed"),
+            "second":locus("center", "c2"), "parameter":"o"});
+        let rows = vec![held("rail"), held("seed"), own, pattern];
+        let (out, report, builder) = patterned(&row_of_three(), rows, [4.0, 8.0, 0.0]);
+        assert_eq!(types(&out), ["distance"]);
+        assert_eq!(out[0]["param"], "other");
+        assert_eq!(report.losses().len(), 1);
+        assert!(report.losses()[0].detail.contains("already hold its copies"));
+        // No construction line is left behind.
+        assert_eq!(builder.curve_count(), 4);
+    }
+
+    #[test]
+    fn a_pattern_repeats_nothing_an_arc_or_a_level_line_already_states() {
+        // A quarter arc and a line from its end, copied once.
+        let quarter = |key: &str, u: f64| {
+            entity(
+                key,
+                json!({"kind":"arc", "center":{"u":u, "v":0.0}, "radius":2.0,
+                    "start_angle":0.0, "end_angle":PI * 0.5}),
+            )
+        };
+        let shapes = [
+            line("rail", [0.0, -2.0], [5.0, -2.0]),
+            quarter("arc", 3.0),
+            line("top", [3.0, 2.0], [1.0, 2.0]),
+            quarter("arc1", 13.0),
+            line("top1", [13.0, 2.0], [11.0, 2.0]),
+        ];
+        let pattern = json!({"kind":"linear_pattern",
+            "directions":[direction("rail", 2, "pitch", Value::Null, json!("g"))],
+            "seed":["arc", "top"], "instances":[{"index":[1],"entities":["arc1", "top1"]}]});
+        let level = json!({"kind":"horizontal", "entity":"top1"});
+        let rows = vec![held("rail"), held("arc"), held("top"), level, pattern];
+        let (out, report, builder) = patterned(&shapes, rows, [10.0, 0.0, 0.0]);
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(builder.repeated(&out), Some(0));
+        settles(
+            &builder,
+            &out,
+            ("gap", 14.0),
+            &[("arc", [3.0, 0.0]), ("arc1", [17.0, 0.0])],
+        );
     }
 
     #[test]

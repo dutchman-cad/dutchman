@@ -2572,7 +2572,7 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 };
                 json!({"kind":"offset", "pairs":v.get("pairs")?, "parameter":parameter})
             }
-            "pattern" => pattern(v).unwrap_or_else(|| {
+            "pattern" => pattern(design, v).unwrap_or_else(|| {
                 let layout = v.get("layout").and_then(kind).unwrap_or("unstated");
                 json!({"kind":"native", "native_kind":format!("{layout} sketch pattern"),
                     "entities":[], "operands":[], "native_properties":{}})
@@ -2891,84 +2891,251 @@ fn mirror_axis(relation: &Value) -> Option<Value> {
     stated.then(|| json!({"kind":form, "value":name}))
 }
 
-/// A sketch pattern the writer can state: a full turn, or equal steps along one line, with a
-/// literal count and every instance present.
-fn pattern(relation: &Value) -> Option<Value> {
+/// A sketch pattern the writer can state: copies turned about a point, or in equal steps along
+/// one or two lines, with every instance present. Its count, spacing, span or angle can be a
+/// number or a parameter; a parameter is named, so that the writer can keep it live.
+fn pattern(design: &Value, relation: &Value) -> Option<Value> {
     let seeds = relation.get("seeds")?.as_array()?;
     let (layout, shape) = (
         relation.get("layout").and_then(kind)?,
         relation.pointer("/layout/value")?,
     );
-    let literal =
-        |quantity: &Value| (kind(quantity) == Some("literal")).then(|| payload(quantity).clone());
-    let (spacing, axis) = match layout {
-        "circular" if shape.get("sides").is_none() => (shape.get("spacing")?, None),
-        "linear" => {
-            let [axis] = shape.get("directions")?.as_array()?.as_slice() else {
-                return None;
-            };
-            if axis.get("sides").is_some() {
-                return None;
-            }
-            (axis.get("spacing")?, Some(axis))
-        }
+    let axes: Vec<&Value> = match layout {
+        "circular" => vec![shape],
+        "linear" => shape.get("directions")?.as_array()?.iter().collect(),
         _ => return None,
     };
-    if kind(spacing) != Some(if axis.is_some() { "pitch" } else { "fit" }) {
+    if !(1..=2).contains(&axes.len()) || axes.iter().any(|axis| axis.get("sides").is_some()) {
         return None;
     }
-    let count = literal(spacing.pointer("/value/count")?)?.as_u64()?;
-    let instances = relation.get("instances")?.as_array()?;
-    if !(2..=500).contains(&count) || u64::try_from(instances.len()).ok()? != count - 1 {
+    let placed = placed_copies(relation.get("instances")?, seeds.len(), axes.len())?;
+    let runs = axes
+        .iter()
+        .enumerate()
+        .map(|(at, axis)| pattern_run(design, axis.get("spacing")?, at, &placed))
+        .collect::<Option<Vec<_>>>()?;
+    let total = runs
+        .iter()
+        .try_fold(1_u64, |total, run| total.checked_mul(run.count))?;
+    // Every place holds one copy: they are all in range, and as many as there are places.
+    if total > 500
+        || u64::try_from(placed.len()).ok()? != total - 1
+        || placed.iter().any(|(place, _)| {
+            place
+                .iter()
+                .zip(&runs)
+                .any(|(at, run)| *at >= run.count)
+        })
+    {
         return None;
     }
-    let mut indices = BTreeSet::new();
-    let mut placed = Vec::new();
-    for instance in instances {
-        let [index] = instance.get("index")?.as_array()?.as_slice() else {
-            return None;
-        };
-        let index = index.as_u64().filter(|i| (1..count).contains(i))?;
-        let entities = instance.get("entities")?;
-        if !indices.insert(index)
-            || instance.get("suppressed").and_then(Value::as_bool) == Some(true)
-            || entities.as_array()?.len() != seeds.len()
-        {
-            return None;
-        }
-        placed.push((index, entities));
-    }
-    let Some(axis) = axis else {
+    let instances = |index: fn(&[u64]) -> Value| -> Vec<Value> {
+        placed
+            .iter()
+            .map(|(place, entities)| json!({"index":index(place), "entities":entities}))
+            .collect()
+    };
+    if layout == "circular" {
+        let [run] = runs.as_slice() else { return None };
         let center = shape.get("center")?;
         let center = match kind(center)? {
             "entity" => payload(center).clone(),
             "frame" if is_origin(center) => json!({"kind":"origin"}),
             _ => return None,
         };
-        let step = std::f64::consts::TAU / f64::from(u32::try_from(count).ok()?);
-        let instances = placed
+        let mut pattern = if let Some(step) = run.turn() {
+            let instances = placed
+                .iter()
+                .map(|(place, entities)| {
+                    let turns = f64::from(u32::try_from(*place.first()?).ok()?);
+                    Some(json!({"angle": step * turns, "entities": entities}))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            json!({"center":center, "seed":seeds, "instances":instances})
+        } else {
+            json!({"center":center, "seed":seeds, "count":run.count, "spacing":run.stated(),
+                "instances":instances(|place| json!(place))})
+        };
+        run.name_count(&mut pattern)?;
+        return Some(json!({"kind":"circular_pattern", "pattern":pattern}));
+    }
+    let mut directions = Vec::new();
+    for (axis, run) in axes.iter().zip(&runs) {
+        // Only a circle spreads its copies over a whole turn.
+        if run.law == "fit" {
+            return None;
+        }
+        let direction = axis.get("direction")?;
+        let line = direction.pointer("/value/line")?;
+        if kind(direction) != Some("along") || kind(line) != Some("entity") {
+            return None;
+        }
+        let mut row = run.stated();
+        let fields = row.as_object_mut()?;
+        fields.insert("line".into(), payload(line).clone());
+        let reversed = direction.pointer("/value/reversed").and_then(Value::as_bool) == Some(true);
+        fields.insert("reversed".into(), json!(reversed));
+        fields.insert("count".into(), json!(run.count));
+        run.name_count(&mut row)?;
+        directions.push(row);
+    }
+    // Equal steps of a fixed size along one line need no live spacing.
+    if let ([direction], [run]) = (directions.as_slice(), runs.as_slice()) {
+        if let (None, Some(pitch)) = (run.parameter, run.literal_step()) {
+            let mut pattern = json!({"kind":"linear_pattern", "line":direction.get("line")?,
+                "reversed":direction.get("reversed")?, "pitch":pitch, "seed":seeds,
+                "instances":instances(|place| json!(place.first()))});
+            run.name_count(&mut pattern)?;
+            return Some(pattern);
+        }
+    }
+    Some(json!({"kind":"linear_pattern", "directions":directions, "seed":seeds,
+        "instances":instances(|place| json!(place))}))
+}
+
+/// Each copy's entities by its place along every direction. `None` where a copy is suppressed,
+/// stated twice, or does not have one entity for each of the seed's.
+fn placed_copies(
+    instances: &Value,
+    seeds: usize,
+    directions: usize,
+) -> Option<Vec<(Vec<u64>, &Value)>> {
+    let mut seen = BTreeSet::new();
+    let mut placed = Vec::new();
+    for instance in instances.as_array()? {
+        let index = instance
+            .get("index")?
+            .as_array()?
             .iter()
-            .map(|(index, entities)| {
-                let turns = f64::from(u32::try_from(*index).ok()?);
-                Some(json!({"angle": step * turns, "entities": entities}))
-            })
+            .map(Value::as_u64)
             .collect::<Option<Vec<_>>>()?;
-        return Some(json!({"kind":"circular_pattern",
-            "pattern":{"center":center, "seed":seeds, "instances":instances}}));
+        let entities = instance.get("entities")?;
+        if index.len() != directions
+            || index.iter().all(|place| *place == 0)
+            || instance.get("suppressed").and_then(Value::as_bool) == Some(true)
+            || entities.as_array()?.len() != seeds
+            || !seen.insert(index.clone())
+        {
+            return None;
+        }
+        placed.push((index, entities));
+    }
+    Some(placed)
+}
+
+/// How a sketch pattern places its copies along one direction.
+struct PatternRun<'a> {
+    count: u64,
+    count_parameter: Option<&'a str>,
+    /// `pitch` from one copy to the next, `span` from the first to the last, or `fit` for a
+    /// whole turn.
+    law: &'a str,
+    /// The pitch or span, where the source states a number.
+    value: Option<f64>,
+    parameter: Option<&'a str>,
+    negated: bool,
+}
+
+fn pattern_run<'a>(
+    design: &Value,
+    spacing: &'a Value,
+    at: usize,
+    placed: &[(Vec<u64>, &Value)],
+) -> Option<PatternRun<'a>> {
+    let law = kind(spacing).filter(|law| matches!(*law, "pitch" | "span" | "fit"))?;
+    let stated = spacing.pointer("/value/count")?;
+    // The copies say how many there are; a stated count must agree with them.
+    let count = placed
+        .iter()
+        .filter_map(|(place, _)| place.get(at))
+        .max()?
+        .checked_add(1)?;
+    let (number, count_parameter) = match kind(stated)? {
+        "literal" => (Some(payload(stated).as_u64()?), None),
+        "parameter" => {
+            let id = payload(stated).as_str()?;
+            let row = rows(design, "parameters").find(|row| text(row, "id") == Some(id))?;
+            let number = match row.get("value") {
+                Some(value) => {
+                    let number = payload(value).as_f64()?;
+                    if (number - f64::from(u32::try_from(count).ok()?)).abs() > 1e-9 {
+                        return None;
+                    }
+                    Some(count)
+                }
+                None => None,
+            };
+            (number, Some(id))
+        }
+        _ => return None,
     };
-    let direction = axis.get("direction")?;
-    let line = direction.pointer("/value/line")?;
-    if kind(direction) != Some("along") || kind(line) != Some("entity") {
+    if count < 2 || number.is_some_and(|number| number != count) {
         return None;
     }
-    let pitch = literal(spacing.pointer("/value/pitch")?)?.as_f64()?;
-    let instances: Vec<Value> = placed
-        .iter()
-        .map(|(index, entities)| json!({"index":index, "entities":entities}))
-        .collect();
-    Some(json!({"kind":"linear_pattern", "line":payload(line),
-        "reversed": direction.pointer("/value/reversed").and_then(Value::as_bool) == Some(true),
-        "pitch":pitch, "seed":seeds, "instances":instances}))
+    let mut run = PatternRun {
+        count,
+        count_parameter,
+        law,
+        value: None,
+        parameter: None,
+        negated: false,
+    };
+    if law == "fit" {
+        return Some(run);
+    }
+    let size = spacing.pointer("/value")?.get(law)?;
+    match kind(size)? {
+        "literal" => run.value = Some(payload(size).as_f64().filter(|v| v.is_finite())?),
+        sign @ ("parameter" | "negated") => {
+            run.parameter = Some(bound(design, size)?);
+            run.negated = sign == "negated";
+        }
+        _ => return None,
+    }
+    Some(run)
+}
+
+impl PatternRun<'_> {
+    fn steps(&self) -> Option<f64> {
+        Some(f64::from(u32::try_from(self.count.checked_sub(1)?).ok()?))
+    }
+
+    /// The step between two copies, where the source states its size as a number.
+    fn literal_step(&self) -> Option<f64> {
+        match self.law {
+            "pitch" => self.value,
+            "span" => Some(self.value? / self.steps()?),
+            _ => None,
+        }
+    }
+
+    /// The angle between two copies about a center, where no parameter sets it. Over a whole
+    /// turn the last copy does not repeat the seed.
+    fn turn(&self) -> Option<f64> {
+        let turn = std::f64::consts::TAU;
+        match self.law {
+            "fit" => Some(turn / (self.steps()? + 1.0)),
+            "span" if (self.value?.abs() - turn).abs() <= 1e-9 => {
+                Some(self.value? / (self.steps()? + 1.0))
+            }
+            _ => self.literal_step(),
+        }
+    }
+
+    fn stated(&self) -> Value {
+        json!({"law":self.law, "value":self.value, "parameter":self.parameter,
+            "negated":self.negated})
+    }
+
+    /// Names the parameter that sets the count, so the writer can report that it is lost.
+    fn name_count(&self, pattern: &mut Value) -> Option<()> {
+        if let Some(id) = self.count_parameter {
+            pattern
+                .as_object_mut()?
+                .insert("count_parameter".into(), json!(id));
+        }
+        Some(())
+    }
 }
 
 #[cfg(test)]
@@ -3449,8 +3616,16 @@ mod curve_tests {
             circular(origin, fit.clone(), instances(4))["pattern"]["center"],
             json!({"kind":"origin"})
         );
+        // The copies say how many there are; the parameter that set it is named as lost.
         let driven = json!({"kind":"fit","value":{"count":{"kind":"parameter","value":"d"}}});
+        let counted = circular(entity_operand("hub"), driven.clone(), instances(2));
+        assert_eq!(counted["pattern"]["count_parameter"], "d");
+        assert_eq!(
+            counted["pattern"]["instances"][0]["angle"],
+            std::f64::consts::PI
+        );
         for refused in [
+            // The parameter is 2, and there are four.
             circular(entity_operand("hub"), driven, instances(4)),
             circular(entity_operand("hub"), fit.clone(), instances(3)),
         ] {
@@ -3472,7 +3647,66 @@ mod curve_tests {
                 "seed":["seed"],"instances":[
                     {"index":1,"entities":["copy1"]},{"index":2,"entities":["copy2"]}]})
         );
+        // Copies placed along one direction don't fill two.
         assert_eq!(linear(pitch, 2)["native_kind"], "linear sketch pattern");
+        // A span of 40 is two steps of 20.
+        let span = json!({"kind":"span","value":{"count":count(3),
+            "span":{"kind":"literal","value":40.0}}});
+        assert_eq!(linear(span, 1)["pitch"], 20.0);
+        // A whole turn has no meaning along a line.
+        assert_eq!(linear(fit, 1)["native_kind"], "linear sketch pattern");
+    }
+
+    #[test]
+    fn a_pattern_names_the_parameters_that_set_its_spacing() {
+        let bound = |form: &str| json!({"kind":form,"value":"d"});
+        let number = |value: f64| json!({"kind":"literal","value":value});
+        let count = |n: u32| json!({"kind":"literal","value":n});
+        let along = |line: &str, spacing: Value| {
+            json!({"direction":{"kind":"along",
+                "value":{"line":entity_operand(line),"reversed":false}},"spacing":spacing})
+        };
+        let grid = |places: &[[u32; 2]]| -> Value {
+            places
+                .iter()
+                .map(|place| json!({"index":place,"entities":["copy"]}))
+                .collect()
+        };
+        let linear = |instances: Value| {
+            relate(json!({"kind":"pattern","value":{"seeds":["seed"],
+                "layout":{"kind":"linear","value":{"directions":[
+                    along("rail", json!({"kind":"span","value":{"count":count(3),
+                        "span":bound("parameter")}})),
+                    along("post", json!({"kind":"pitch","value":{"count":bound("parameter"),
+                        "pitch":number(5.0)}}))]}},
+                "instances":instances}}))
+        };
+        let places = [[0, 1], [1, 0], [1, 1], [2, 0], [2, 1]];
+        let projected = linear(grid(&places));
+        assert_eq!(
+            projected["directions"],
+            json!([
+                {"line":"rail","reversed":false,"count":3,"law":"span","value":null,
+                    "parameter":"d","negated":false},
+                {"line":"post","reversed":false,"count":2,"law":"pitch","value":5.0,
+                    "parameter":null,"negated":false,"count_parameter":"d"}])
+        );
+        assert_eq!(projected["instances"][2]["index"], json!([1, 1]));
+        // A place with no copy.
+        assert_eq!(
+            linear(grid(&places[1..]))["native_kind"],
+            "linear sketch pattern"
+        );
+
+        let turned = relate(json!({"kind":"pattern","value":{"seeds":["seed"],
+            "layout":{"kind":"circular","value":{"center":entity_operand("hub"),
+                "spacing":{"kind":"pitch","value":{"count":count(3),"pitch":bound("negated")}}}},
+            "instances":[{"index":[1],"entities":["a"]},{"index":[2],"entities":["b"]}]}}));
+        assert_eq!(
+            turned["pattern"]["spacing"],
+            json!({"law":"pitch","value":null,"parameter":"d","negated":true})
+        );
+        assert_eq!(turned["pattern"]["count"], 3);
     }
 
     #[test]

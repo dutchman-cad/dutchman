@@ -830,6 +830,71 @@ pub(super) fn freedom(points: &[Value], curves: &[Value], constraints: &[Value])
     Some(free_columns(&mut rows, sketch.start.len()).len())
 }
 
+/// How many equations of `constraints` say nothing new, for tests of written sketches.
+#[cfg(test)]
+pub(super) fn repeated(points: &[Value], curves: &[Value], constraints: &[Value]) -> Option<usize> {
+    let sketch = Sketch::read(points, curves, false)?;
+    let mut stated = Driven::default();
+    for row in jacobian(&sketch, &[])? {
+        stated.add(row, None);
+    }
+    let mut repeated = 0;
+    for constraint in constraints {
+        for row in constraint_rows(&sketch, constraint)? {
+            if stated.add(row, None) != Adds::New {
+                repeated += 1;
+            }
+        }
+    }
+    Some(repeated)
+}
+
+/// Where the points of a written sketch settle once `parameter` has another `value`, by the
+/// smallest move that meets every constraint. Every other dimension keeps its number.
+#[cfg(test)]
+pub(super) fn settled(
+    points: &[Value],
+    curves: &[Value],
+    constraints: &[Value],
+    parameter: &str,
+    value: f64,
+) -> Option<Vec<[f64; 2]>> {
+    let mut sketch = Sketch::read(points, curves, false)?;
+    let name = String::from("right side");
+    for _ in 0..60 {
+        let mut system = Driven {
+            names: vec![name.clone()],
+            held: Vec::new(),
+        };
+        for row in jacobian(&sketch, &[])? {
+            system.add(row, None);
+        }
+        for constraint in constraints {
+            let follows = response(&sketch, constraint).filter(|(name, _)| name == parameter);
+            let measured = residuals(&sketch, constraint, &sketch.start)?;
+            let rows = constraint_rows(&sketch, constraint)?;
+            for (row, measured) in rows.into_iter().zip(measured) {
+                let wanted = match (&follows, constraint.get("value").and_then(Value::as_f64)) {
+                    (Some((_, factor)), _) => factor * value,
+                    (None, Some(stated)) => stated,
+                    (None, None) => 0.0,
+                };
+                system.add(row, Some(&(name.clone(), wanted - measured)));
+            }
+        }
+        for (row, right) in &system.held {
+            for (at, along) in sketch.start.iter_mut().zip(row) {
+                *at += along * right[0];
+            }
+        }
+    }
+    Some(
+        (0..points.len())
+            .map(|p| point(&sketch.start, p))
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

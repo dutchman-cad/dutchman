@@ -1019,6 +1019,23 @@ impl Builder {
         self.positions.len() - 1
     }
 
+    /// How many equations of `constraints` say nothing new about this sketch.
+    #[cfg(test)]
+    pub(crate) fn repeated(&self, constraints: &[Value]) -> Option<usize> {
+        super::dof::repeated(&self.points, &self.curves, constraints)
+    }
+
+    /// Where the points of this sketch settle once `parameter` has another `value`.
+    #[cfg(test)]
+    pub(crate) fn settled(
+        &self,
+        constraints: &[Value],
+        parameter: &str,
+        value: f64,
+    ) -> Option<Vec<P2>> {
+        super::dof::settled(&self.points, &self.curves, constraints, parameter, value)
+    }
+
     /// The steps of a sketch pattern that `constraints` leave free, with nothing written yet.
     pub(crate) fn free_steps(
         &self,

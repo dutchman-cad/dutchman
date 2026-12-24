@@ -2027,6 +2027,63 @@ mod map_tests {
         assert_eq!(names, ["diameter", "radius", "diameter_half_2"]);
     }
 
+    #[test]
+    fn the_steps_of_a_pattern_share_one_part_of_its_span() {
+        let wire = json!({"parameters": []});
+        let ctx = super::super::Context::testing(&wire);
+        let step = |param: &str, parts: u32, negative: bool| {
+            json!({"param": param, "parts": parts, "negative": negative})
+        };
+        let mut history = super::super::History {
+            params: vec![
+                json!({"name": "span", "expr": "40 mm", "unit": "mm", "model": false}),
+                json!({"name": "turn", "expr": "90 deg", "unit": "deg", "model": false}),
+            ],
+            features: vec![json!({"sketch": {"constraints": [
+                {"type": "distance", "p": 1, "q": 2, "value": 10.0, "step_of": step("span", 4, false)},
+                {"type": "distance", "p": 2, "q": 3, "value": 10.0, "step_of": step("span", 4, false)},
+                {"type": "distance", "p": 3, "q": 4, "value": 40.0, "step_of": step("span", 1, true)},
+                {"type": "angle", "a": 0, "b": 1, "value": 0.5, "step_of": step("turn", 3, false)},
+                {"type": "distance", "p": 1, "q": 5, "value": 2.0, "step_of": step("gone", 2, false)}
+            ]}})],
+            ..Default::default()
+        };
+        unsigned_dimensions(&mut history, &ctx);
+        let added: Vec<(&str, &str, &str)> = history.params[2..]
+            .iter()
+            .map(|p| {
+                (
+                    p["name"].as_str().unwrap(),
+                    p["expr"].as_str().unwrap(),
+                    p["unit"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            added,
+            [
+                ("span_step", "(span) / 4", "mm"),
+                ("span_step_2", "-(span)", "mm"),
+                ("turn_step", "(turn) / 3", "deg"),
+            ]
+        );
+        let constraints = history.features[0]["sketch"]["constraints"]
+            .as_array()
+            .unwrap();
+        let linked: Vec<Option<&str>> = constraints.iter().map(|c| c["param"].as_str()).collect();
+        assert_eq!(
+            linked,
+            [
+                Some("span_step"),
+                Some("span_step"),
+                Some("span_step_2"),
+                Some("turn_step"),
+                None
+            ]
+        );
+        assert!(constraints.iter().all(|c| c.get("step_of").is_none()));
+    }
+
     fn quoted_run(rows: Vec<Value>) -> (Vec<Value>, Report) {
         let model = with(cube(), json!([]), Value::Array(rows));
         let mut report = Report::default();
