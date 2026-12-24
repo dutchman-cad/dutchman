@@ -14050,6 +14050,39 @@ fn a_base_feature_imports_its_body_as_the_state_right_after_it_holds_it() {
 }
 
 #[test]
+fn a_base_feature_does_not_import_another_body_that_its_state_holds_beside_its_own() {
+    let _integration_test = crate::parallel_test();
+    // The state holds the cube as it ends, and 60 mm away a body that no step accounts for.
+    let model = based_cube_with_states_after(&[0.0]);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let state = wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "test:design:evaluation#after-base0")
+        .unwrap();
+    let records = &mut state["content"]["delta"]["records"];
+    let text = records.to_string();
+    let mut other: Value =
+        serde_json::from_str(&text.replace("synthetic:cube:", "synthetic:source:")).unwrap();
+    resize(&mut other, 1.0, 60.0);
+    for (arena, rows) in other.as_object().unwrap() {
+        if let (Some(all), Some(rows)) = (records[arena].as_array_mut(), rows.as_array()) {
+            all.extend(rows.iter().cloned());
+        }
+    }
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    };
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    assert_eq!(
+        first_import_bounds(&model, &writer),
+        [[[0.0, 0.0, 0.0], [10.0, 10.0, 10.0]]]
+    );
+}
+
+#[test]
 fn a_base_feature_with_two_different_states_right_after_it_is_refused() {
     let _integration_test = crate::parallel_test();
     let (_, report) = convert(

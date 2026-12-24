@@ -1458,6 +1458,19 @@ impl<'a> StateIndex<'a> {
             })
     }
 
+    /// Whether the stored state that shows `other` holds `body` too, under its own id: then
+    /// `other` is not that body.
+    pub fn beside(&self, other: &StateBody, body: &str) -> bool {
+        other.id != body
+            && self
+                .evaluations
+                .ids
+                .get(other.evaluation.as_str())
+                .filter(|evaluation| matches!(&evaluation.of, Evaluated::State(_)))
+                .and_then(|evaluation| self.resolve(evaluation))
+                .is_some_and(|state| !state.faces(body).is_empty())
+    }
+
     /// Whether the states before `feature` can hold `body` although nothing had made it yet.
     pub fn may_hold_early(&self, feature: &str, body: &str) -> bool {
         self.doubts.inherits(body) || self.doubts.unborn(feature, body)

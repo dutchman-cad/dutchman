@@ -937,7 +937,9 @@ fn stored_bodies(feature: &Value, ids: &[&str], alone: bool, ctx: &Context) -> V
             let own = |nests: &[StoredBody]| {
                 let mut own = nests.iter().filter(|nest| {
                     if alone {
+                        // The source of a cut can stand beside the body that came of it.
                         nest.state_of.as_deref().is_none_or(|of| of == *body)
+                            && !states.beside(nest, body)
                     } else {
                         nest.id == *body
                     }
