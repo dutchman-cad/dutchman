@@ -4156,13 +4156,19 @@ impl SolidCraftWriter {
         if self.stop_unverified_holes(model, &mut mapping, checked.as_ref(), stored, step) {
             checked = None;
         }
-        if !matches!(
-            checked,
-            Some(verify::Outcome::Matches | verify::Outcome::Differs(_))
-        ) && mapping.result.as_ref().is_ok_and(|h| h.stop.is_none())
+        // Matching bodies don't prove an assumed step when the check says it could not confirm
+        // them. A history that differs is judged step by step below.
+        let judged = match &checked {
+            Some(verify::Outcome::Matches) => !matches!(note, Some(Err(_))),
+            Some(verify::Outcome::Differs(_)) => true,
+            _ => false,
+        };
+        if !judged
+            && mapping.result.as_ref().is_ok_and(|h| h.stop.is_none())
             && unproven_assumption_stop(&mut mapping, None)
         {
             checked = None;
+            note = None;
         }
         self.measure_states(&mut mapping, checked.as_ref(), stored, model);
         let whole = WholeSketches::of(&mapping);
