@@ -7792,6 +7792,72 @@ fn each_sketch_sits_under_the_part_that_owns_it_and_a_consumed_one_stays_shown()
         .is_none_or(Vec::is_empty)));
 }
 
+/// [`assembly_of_histories`] as a design with a component of its own, `First`, that inserts the
+/// design `Bolt` of the same archive. Both were read with it, and their ids differ only by the
+/// member key.
+fn design_with_an_inserted_design() -> Model {
+    let mut model = assembly_of_histories();
+    let mut parts = std::mem::take(&mut model.assembly.as_mut().unwrap().parts);
+    let wire = serde_json::to_value(&parts[1].ir).unwrap().to_string();
+    let wire: Value = serde_json::from_str(&wire.replace("f3d:model:", "f3d:bolt@model:")).unwrap();
+    parts[1].ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    parts[1].name = "Bolt".to_owned();
+    model.source_file = Some("pair.f3z".to_owned());
+    for part in &mut parts {
+        part.ir.fragment = true;
+        part.source_file.clone_from(&model.source_file);
+        model
+            .ir
+            .design
+            .features
+            .extend(part.ir.design.features.iter().cloned());
+    }
+    model.assembly.as_mut().unwrap().parts = parts;
+    model
+}
+
+#[test]
+fn a_component_gets_the_losses_that_name_its_own_steps() {
+    let _integration_test = crate::parallel_test();
+    let model = design_with_an_inserted_design();
+    let code = "f3d/feature.extrude-wall-thickness-native";
+    let own = "feature f3d:model:feature#2: its wall thickness stays native.";
+    let inserted = "xref Bolt: feature f3d:bolt@model:feature#2: its wall thickness stays native.";
+    for (losses, stopped) in [
+        (&[][..], [false, false]),
+        (&[own][..], [true, false]),
+        (&[inserted][..], [false, true]),
+        (&[own, inserted][..], [true, true]),
+    ] {
+        for threads in [1, 2] {
+            let mut report = Report::default();
+            for detail in losses {
+                report.push_coded(Severity::Degraded, code, code, *detail);
+            }
+            let writer = SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .sketches(false)
+                .threads(threads);
+            let (_, report) = convert_reporting(&model, &writer, report);
+            let extrudes: Vec<_> = report
+                .outcome()
+                .unwrap()
+                .features
+                .iter()
+                .filter(|feature| feature.kind == "extrude")
+                .collect();
+            assert_eq!(extrudes.len(), 2, "{losses:?}");
+            for (extrude, stopped) in extrudes.iter().zip(stopped) {
+                let undecoded = extrude
+                    .reason
+                    .as_deref()
+                    .is_some_and(|why| why.contains("its wall thickness is not decoded yet"));
+                assert_eq!(undecoded, stopped, "{losses:?}: {extrude:?}");
+            }
+        }
+    }
+}
+
 #[test]
 fn parts_keep_their_histories_inside_an_assembly() {
     let _integration_test = crate::parallel_test();

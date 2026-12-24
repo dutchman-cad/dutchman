@@ -28,6 +28,7 @@ use serde_json::Value;
 
 use super::qualified::{history_of, Assumed, At as AssumedAt, Qualifiers};
 use super::StateIndex;
+use crate::assembly::part_losses::PartLosses;
 use crate::{Loss, Model};
 
 /// Ceilings against a hostile file, for a whole design: the records one state may hold, the
@@ -102,6 +103,8 @@ pub struct StoredStep {
 /// and shared by all its components.
 pub struct DesignStates<'a> {
     design: &'a Model,
+    /// What the reader reported, by the part it is about.
+    losses: PartLosses,
     qualifiers: Qualifiers,
     limits: Limits,
     measured: OnceLock<Measured>,
@@ -153,10 +156,25 @@ impl<'a> DesignStates<'a> {
     pub fn new(design: &'a Model, losses: &[Loss], top: bool) -> Self {
         Self {
             design,
+            losses: if top {
+                PartLosses::new(design, losses)
+            } else {
+                PartLosses::default()
+            },
             qualifiers: Qualifiers::read(losses, &design.ir, &design.name, top),
             limits: LIMITS,
             measured: OnceLock::new(),
         }
+    }
+
+    /// The losses the reader reported about `part`, a slice of the design: those that name one of
+    /// its steps or sketches, and those that can be about no other part. None for a part read
+    /// from a file of its own, or cut from one.
+    pub fn losses_of(&self, part: &Model) -> Vec<Loss> {
+        if !part.ir.fragment || part.source_file != self.design.source_file {
+            return Vec::new();
+        }
+        self.losses.of(part)
     }
 
     /// The bodies of `part` the source stores after `feature`. `part` is the design or a slice
