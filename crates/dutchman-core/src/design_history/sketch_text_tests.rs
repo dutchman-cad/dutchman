@@ -179,7 +179,9 @@ fn a_step_takes_letters_only_when_they_are_all_its_sketch_draws() {
     assert!(whole(&mixed)
         .unwrap_err()
         .contains("together with other curves"));
-    assert!(select(&mixed).unwrap_err().contains("not everything"));
+    assert!(select(&mixed)
+        .unwrap_err()
+        .contains("together with other curves"));
 
     for (key, value, why) in [
         ("width_factor", literal(0.8), "width scaling"),

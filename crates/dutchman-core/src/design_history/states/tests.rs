@@ -480,7 +480,7 @@ fn a_step_after_a_base_feature_with_no_stored_state_binds_nothing() {
             feature(
                 1,
                 "Base",
-                crate::design_history::tests::native("BaseFeature"),
+                crate::design_history::tests::native("f3d:BaseFeature"),
             ),
             feature(2, "Block", extrude(1, Some(blind(5.0)), new_body())),
         ],
@@ -3924,11 +3924,16 @@ fn the_bodies_each_step_changes_are_found_from_states_composed_at_most_twice() {
         assert!(done.composed.len() > super::KEPT_STATES, "{stored:?}");
         // Once for what each step made, and once for where a sketch of another part lies.
         assert!(done.composed.values().all(|n| *n <= 2), "{stored:?}");
-        assert_eq!(
-            *expected.get_or_insert_with(|| reasons.clone()),
-            reasons,
-            "{stored:?}"
-        );
+        assert_eq!(reasons.len(), steps.len(), "{stored:?}");
+        // A state stored whole is no difference around one step, so it shows less than a state
+        // stored as a change. Both orders of changes show the same.
+        if stored != Stored::Whole {
+            assert_eq!(
+                *expected.get_or_insert_with(|| reasons.clone()),
+                reasons,
+                "{stored:?}"
+            );
+        }
     }
 }
 
@@ -4187,7 +4192,10 @@ fn a_missing_or_unchanged_result_shows_no_pieces() {
 #[test]
 fn a_paste_of_an_input_body_projects_as_a_copying_move_with_the_copy_as_its_output() {
     let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, &both(earlier))]);
+    let geometry = both(&elsewhere(&ir));
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    // The finished model holds the body and its copy.
+    wire["geometry"] = geometry;
     wire["design"]["features"][1]["definition"]["operation"] = json!({"kind":"extract","value":{
         "source":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
             {"target":{"kind":"native","value":{}},

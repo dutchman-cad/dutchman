@@ -74,6 +74,30 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    // A datum is a start plane, not a bounded entry face. It goes to the row's `start` as it
+    // is, and the rest of the hole is mapped as one that states no start.
+    let datum = stated_datum(operation);
+    let mut undatumed = None;
+    if let Some(datum) = datum {
+        let source = datum
+            .pointer("/value/feature")
+            .and_then(Value::as_str)
+            .ok_or("its hole start datum has no feature identity")?;
+        if !plan
+            .positions
+            .get(source)
+            .zip(plan.positions.get(feature))
+            .is_some_and(|(before, current)| before < current)
+        {
+            return Err("its hole start datum is not an earlier resolved plane".into());
+        }
+        let mut operands = operation.clone();
+        if let Some(fields) = operands.as_object_mut() {
+            fields.remove("start");
+        }
+        undatumed = Some(operands);
+    }
+    let operation = undatumed.as_ref().unwrap_or(operation);
     refuse_stated(operation, HOLE_KEYS, &[("series", "a series of stages")])?;
     // Recover an explicitly unread target only with unique input-body or
     // rebuilt entry-face proof, never by selecting every input body.
@@ -248,6 +272,13 @@ pub(super) fn project(
     }
     if let Some(face) = face {
         row.insert("face".to_owned(), face?);
+    }
+    if let Some((datum, source)) =
+        datum.and_then(|datum| Some((datum, datum.pointer("/value/feature")?.as_str()?)))
+    {
+        // Before the extent: a depth to a plane counts from this datum.
+        row.insert(ROW_DATUM.to_owned(), datum.clone());
+        dependencies.push(source.to_owned());
     }
 
     // The Creo reader takes a placed hole's direction from the sign of its stored axis,
@@ -869,6 +900,28 @@ fn centers(centers: Option<&Value>) -> Result<Option<&'static str>, String> {
     })
 }
 
+/// The key of a projected hole row that holds the datum plane the hole starts on. Its `face`
+/// holds only a face. The SolidCraft writer reads the same key.
+const ROW_DATUM: &str = "start";
+
+/// The datum plane a hole operation starts on, when its start is that one pick and nothing else.
+fn stated_datum(operation: &Value) -> Option<&Value> {
+    let start = operation.get("start")?;
+    if start.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || start.get("native").is_some()
+        || start.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return None;
+    }
+    let [pick] = start.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    pick.as_object()
+        .filter(|fields| fields.len() == 1)?
+        .get("target")
+        .filter(|target| kind(target) == Some("datum"))
+}
+
 /// The face a hole starts on: faces of the final geometry the pick resolved to, else faces of
 /// the feature's own input topology.
 fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
@@ -880,26 +933,6 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     }
     if plan.input_topologies.len() > 10_000 {
         return Err("its input topology exceeds the face resolution limit".to_owned());
-    }
-    // A datum is a start plane, not a bounded entry face. Preserve its identity
-    // so the writer intersects directed placements with the earlier plane.
-    if let Some([pick]) = selection
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .map(Vec::as_slice)
-    {
-        if let Some(target) = pick
-            .get("target")
-            .filter(|target| kind(target) == Some("datum"))
-        {
-            if pick
-                .as_object()
-                .is_some_and(|fields| fields.keys().all(|key| key == "target"))
-                && selection.get("native").is_none()
-            {
-                return Ok(target.clone());
-            }
-        }
     }
     refuse_disagreement(selection)?;
     if let Some(faces) = resolved_faces(selection) {
@@ -1387,7 +1420,7 @@ fn plane_depth(
                 .to_owned(),
         );
     }
-    let datum = row.get("face").filter(|face| kind(face) == Some("datum"));
+    let datum = row.get(ROW_DATUM);
     let starts: Vec<[f64; 3]> = match (kind(positions), datum) {
         (Some("placed"), Some(datum)) => {
             let (on, normal) = start_datum(datum, plan)?;

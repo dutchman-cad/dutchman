@@ -1496,9 +1496,15 @@ mod tests {
                 "bodies": [], "occurrences": [], "instance_bodies": []}),
             );
         // The component stands 40 mm up from the design's origin.
-        wire["model"]["occurrences"] = json!([{"id": "test:model:occurrence#1", "ordinal": 0,
-            "prototype": {"kind": "local", "definition": PART}, "parent": {"kind": "root"},
-            "scale": [1, 1, 1], "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,40]]}]);
+        const USED: &str = "test:model:occurrence#1";
+        wire["model"]["occurrences"] = json!([{"id": USED, "prototype": PART, "overrides": [],
+            "transform": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 40.0]]}]);
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|definition| definition["id"] == "test:design:product-definition#1")
+            .unwrap()["occurrences"] = json!([USED]);
         let text = wire
             .to_string()
             .replace("test:design:feature#", "f3d:design:feature#");

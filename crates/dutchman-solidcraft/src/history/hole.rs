@@ -638,18 +638,13 @@ pub(super) fn first_face_note(feature: &Value, ctx: &Context) -> String {
 /// A datum supplies the start plane only when no entry face was selected.
 fn datum_start(definition: &Value, ctx: &Context) -> Result<Value, String> {
     let mut out = definition.clone();
-    let is_datum = |value: &Value| value.get("kind").and_then(Value::as_str) == Some("datum");
-    if definition
-        .get("face")
-        .is_some_and(|face| !face.is_null() && !is_datum(face))
-    {
+    if definition.get("face").is_some_and(|face| !face.is_null()) {
         return Ok(out);
     }
     let Some(target) = definition
         .get("start")
-        .or_else(|| definition.get("face"))
         .map(|start| start.get("target").unwrap_or(start))
-        .filter(|start| is_datum(start))
+        .filter(|start| start.get("kind").and_then(Value::as_str) == Some("datum"))
     else {
         return Ok(out);
     };
@@ -664,7 +659,6 @@ fn datum_start(definition: &Value, ctx: &Context) -> Result<Value, String> {
         .ok_or("its hole start datum is not an earlier resolved plane")?;
     if let Some(fields) = out.as_object_mut() {
         fields.remove("face");
-        // Keep the datum marker when the design projection supplied it as a face.
         // Placement uses this marker to select the gated directed side control.
         fields.insert(
             "start".to_owned(),
@@ -3524,6 +3518,22 @@ mod tests {
     }
 
     #[test]
+    fn a_hole_from_a_datum_off_its_position_ends_at_its_depth_from_the_datum() {
+        // The datum is at z = 13. Its projected row states it under `start`, as dutchman-core
+        // does, and the depth counts from it, wherever on the axis the position stands.
+        for z in [15.0, 13.0, 10.0] {
+            let row = json!({
+                "start": {"kind": "datum", "value": {"feature": "plane"}},
+                "placements": [{"kind": "directed", "position": {"x": 3.0, "y": 4.0, "z": z},
+                    "direction": {"x": 0.0, "y": 0.0, "z": -1.0}}],
+            });
+            let mapped = on_datum(row, "0.60.0").0.unwrap();
+            assert!(mapped.get("depth").is_none(), "{mapped}");
+            assert_eq!(mapped["to"], json!([3.0, 4.0, 7.0]), "{z}");
+        }
+    }
+
+    #[test]
     fn a_stepped_hole_from_a_datum_waits_for_proof_of_its_entry_face() {
         for kind in [
             json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0}),
@@ -3569,13 +3579,6 @@ mod tests {
         .unwrap();
         assert_eq!(mapped["position"], json!([3.0, 4.0, 13.0]));
         assert_eq!(mapped["direction"], json!([0.0, 0.0, -1.0]));
-        let mut projected = definition.clone();
-        projected["face"] = projected["start"].take();
-        projected.as_object_mut().unwrap().remove("start");
-        let normalized = datum_start(&projected, &ctx).unwrap();
-        assert_eq!(normalized["start"]["kind"], "datum");
-        assert_eq!(normalized["placements"][0]["position"]["z"], 13.0);
-        assert!(normalized.get("face").is_none());
         definition["start"]["feature"] = json!("missing");
         assert!(datum_start(&definition, &ctx)
             .unwrap_err()

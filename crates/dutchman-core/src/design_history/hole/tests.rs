@@ -1775,7 +1775,7 @@ fn a_hole_from_a_datum_to_a_plane_measures_its_depth_from_the_datum() {
         for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
             let (row, report) = from_datum_to_plane(&[[5.0, 5.0, z]], normal);
             assert_eq!(row["kind"], "hole", "{report:?}");
-            assert_eq!(row["value"]["face"]["kind"], "datum");
+            assert_eq!(row["value"]["start"]["kind"], "datum");
             assert_eq!(
                 row["value"]["extent"],
                 json!({"kind": "blind", "length": 6.0})
