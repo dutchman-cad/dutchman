@@ -1050,80 +1050,6 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
     }
 }
 
-/// A loft through two sections that pick `holes` in one sketch region each.
-fn ring_loft(holes: &Value) -> Value {
-    let section = |n: u32| {
-        json!({"form": {"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named",
-            "value": [{"target": {"kind": "sketch_region", "value": {"sketch": sketch_id(n),
-                "region": {"outer": [{"entity": "test:design:sketch-entity#outer"}],
-                    "holes": holes}}}}]}}})
-    };
-    json!({"kind": "loft", "value": {"sections": [section(1), section(2)], "cross": [],
-        "guides": [], "shape": {}, "output": {"body": {"kind": "solid"},
-            "boolean": {"kind": "new_body"}}, "native_options": {}, "source_settings": {}}})
-}
-
-#[test]
-fn a_loft_fills_its_rings_only_where_its_stored_solid_has_no_hole_in_a_flat_face() {
-    let ring = json!([[{"entity": "test:design:sketch-entity#inner"}]]);
-    // What the state after the loft holds, the holes of the sections, and whether it is proven.
-    type Change = fn(&mut Value, &mut Value);
-    let cases: [(Change, Value, bool); 6] = [
-        (|_, _| {}, ring.clone(), true),
-        // No section has a hole, so there is nothing to prove.
-        (|_, _| {}, json!([]), false),
-        // The hole goes through: a flat end has a second loop.
-        (
-            |records, _| {
-                let other = records["loops"][1]["id"].clone();
-                let first = records["loops"][0]["id"].clone();
-                records["faces"][0]["loops"] =
-                    json!({"kind": "unspecified", "loops": [first, other]});
-            },
-            ring.clone(),
-            false,
-        ),
-        // A boundary that is stated only in part can lack the hole's loop.
-        (
-            |records, _| {
-                let first = records["loops"][0]["id"].clone();
-                records["faces"][0]["loops"] =
-                    json!({"kind": "partial_unspecified", "loops": [first]});
-            },
-            ring.clone(),
-            false,
-        ),
-        (
-            |_, evaluation| evaluation["status"] = json!("stale"),
-            ring.clone(),
-            false,
-        ),
-        (
-            |_, evaluation| evaluation["of"]["value"]["value"]["value"] = json!(feature_id(2)),
-            ring,
-            false,
-        ),
-    ];
-    for (n, (change, holes, proven)) in cases.into_iter().enumerate() {
-        let ir = history(|earlier, _| {
-            let mut records = earlier.clone();
-            let mut stored = state(1, 1, &json!({}));
-            change(&mut records, &mut stored);
-            stored["content"]["delta"]["records"] = records;
-            vec![stored]
-        });
-        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-        wire["design"]["features"][0]["definition"]["operation"] = ring_loft(&holes);
-        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
-        plan.collect_filled_lofts(&super::StateIndex::new(&ir));
-        assert_eq!(
-            plan.filled_lofts.contains(&feature_id(1)),
-            proven,
-            "case {n}"
-        );
-    }
-}
-
 /// A cube feature, `between` members that leave the bodies as they are, then a cut. The state
 /// after the cube is stored; the cut is the last feature.
 fn input_after_of_cut_after(between: Vec<Value>) -> Option<String> {
@@ -4282,4 +4208,46 @@ fn a_combine_into_a_new_component_is_projected_and_reported() {
         .collect();
     assert_eq!(noted.len(), 1, "{report:?}");
     assert_eq!(noted[0].subject, "Mix");
+}
+
+#[test]
+fn results_read_ahead_match_direct_reads_and_resolve_no_state_again() {
+    let ir = history(|earlier, nothing| {
+        // A captured tool result that names a body without a face for it.
+        let mut named = nothing.clone();
+        named["bodies"] = json!([earlier["bodies"][0].clone()]);
+        named["bodies"][0]["id"] = json!("synthetic:tool:body#0");
+        let mut tool = state(3, 2, &named);
+        tool["of"] = json!({"kind": "tool", "value": feature_id(2)});
+        vec![state(1, 1, earlier), state(2, 2, nothing), tool]
+    });
+    let direct = super::StateIndex::new(&ir);
+    let ahead = super::StateIndex::new(&ir);
+    let features = [feature_id(1), feature_id(2)];
+    work();
+    let read = features
+        .each_ref()
+        .map(|id| crate::design_history::state_pass::step(&ahead, id, false));
+    let composed = work().composed;
+    assert_eq!(composed.len(), 3);
+    assert!(composed.values().all(|times| *times == 1), "{composed:?}");
+    for (id, (step, bodies)) in features.iter().zip(&read) {
+        let identities = direct.identity_results(id);
+        let made: Vec<String> = direct.made_by(id).into_iter().map(|body| body.id).collect();
+        let finals = direct.final_outputs(id);
+        assert_eq!(step.final_outputs, finals);
+        if identities.is_empty() || finals.is_empty() {
+            assert_eq!(step.made, made);
+        }
+        assert_eq!(
+            bodies,
+            if identities.is_empty() {
+                &made
+            } else {
+                &identities
+            }
+        );
+    }
+    assert_eq!(read[0].0.made.len(), 1);
+    assert_eq!(read[1].1, ["synthetic:tool:body#0"]);
 }

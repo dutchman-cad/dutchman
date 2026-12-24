@@ -28,7 +28,7 @@ fn sheet(ir: &CadIr, z: f64) -> Value {
         plane["normal"]["z"] == 1.0
     });
     let top = top.unwrap()["id"].clone();
-    retain(&mut records, "surfaces", "id", &[top.clone()]);
+    retain(&mut records, "surfaces", "id", std::slice::from_ref(&top));
     retain(&mut records, "faces", "surface", &[top]);
     let faces = ids(&records["faces"], "id");
     retain(&mut records, "loops", "face", &faces);

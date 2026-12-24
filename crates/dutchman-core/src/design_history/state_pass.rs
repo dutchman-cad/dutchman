@@ -689,7 +689,7 @@ fn pinned_rows(
 }
 
 /// What the states say of the step `id`, and the bodies of its result.
-fn step(index: &StateIndex<'_>, id: &str, may_be_empty: bool) -> (Step, Vec<String>) {
+pub(super) fn step(index: &StateIndex<'_>, id: &str, may_be_empty: bool) -> (Step, Vec<String>) {
     let unchanged = may_be_empty && index.unchanged(id);
     let final_outputs = index.final_outputs(id);
     let named_outputs = if final_outputs.is_empty() {

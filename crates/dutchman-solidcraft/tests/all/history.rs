@@ -41162,7 +41162,7 @@ fn the_body_at_the_marker_is_the_one_the_replay_is_checked_against() {
 }
 
 #[test]
-fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
+fn selected_region_union_keeps_adjacent_rectangles_and_refuses_overlapping_circles() {
     for circles in [false, true] {
         let mut model = cube_with_history(2.0, whole_sketch(), None);
         let mut wire = unshared_value(&model.ir).unwrap();
@@ -41209,6 +41209,15 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
         );
+        // The two discs share area, and a point for each names one region of it: the lens would
+        // be left out. Only a stored body could show what was taken, and there is none.
+        if circles {
+            assert!(
+                history_line(&report).contains("its selected profile loops overlap each other"),
+                "{report:?}"
+            );
+            continue;
+        }
         assert!(
             history_line(&report).starts_with("2 of 2 features rebuilt"),
             "{report:?}"
@@ -41343,22 +41352,16 @@ fn picked_loops_inside_overlapping_ones_need_a_stored_body_when_only_listed() {
         ring(5, [6.0, 3.0], [8.0, 6.0]),
         ring(9, [1.0, 1.0], [2.0, 1.0]),
     ];
-    for regions in [false, true] {
-        let (_, report) = convert(
-            &picked_loops_history(&rings, regions),
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
-        let line = history_line(&report);
-        if regions {
-            // Each region says that it has no hole.
-            assert!(line.starts_with("2 of 2 features rebuilt"), "{line}");
-        } else {
-            assert!(
-                line.contains("its sketch doesn't say which of its loops are holes"),
-                "{line}"
-            );
-        }
-    }
+    // Regions that state no hole reach the writer as this same list, so they are no case of their own.
+    let (_, report) = convert(
+        &picked_loops_history(&rings, false),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let line = history_line(&report);
+    assert!(
+        line.contains("its sketch doesn't say which of its loops are holes"),
+        "{line}"
+    );
 }
 
 #[test]
@@ -45971,7 +45974,12 @@ fn an_unstated_shell_that_does_not_map_keeps_its_own_reason() {
             })),
     );
     let outcome = report.outcome().unwrap();
-    let shell = outcome.features.iter().find(|f| f.kind == "shell").unwrap();
+    // A step the model cannot state is a native row, so it is found by its name.
+    let shell = outcome
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Face extrude"))
+        .unwrap();
     assert_eq!(
         shell.reason.as_deref(),
         Some("its shell thickness is not resolved"),
@@ -49889,7 +49897,10 @@ fn each_part_and_its_copies_fillet_their_own_unnamed_body() {
 fn a_single_part_keeps_its_unnamed_body() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamelessBodies));
-    let (document, report) = convert(&unnamed_filleted_part(), &writer);
+    // The source names no body: a name it stores would go to the body of its one extrude.
+    let mut model = unnamed_filleted_part();
+    model.ir.geometry.bodies[0].name = None;
+    let (document, report) = convert(&model, &writer);
     let features = document["features"].as_array().unwrap();
     let extrude = features.iter().find(|f| f["type"] == "extrude").unwrap();
     assert!(extrude.get("body_names").is_none(), "{extrude}");

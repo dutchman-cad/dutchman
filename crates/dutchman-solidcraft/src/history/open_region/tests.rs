@@ -100,7 +100,7 @@ mod round {
     #[test]
     fn an_arc_and_a_line_are_refused_when_the_circle_stays_in_the_body_box() {
         // The line ends where the arc starts, and the circle comes back to that point.
-        let rows = [line([-1.0, 2.0], [2.0, 0.0], 0).row, half_turn()];
+        let rows = [line([3.0, 1.0], [2.0, 0.0], 0).row, half_turn()];
         let body = [[-4.0, -4.0], [4.0, 4.0]];
         let why =
             super::super::enclose(&rows, BOX, Some(Clear::boxed(body)), Some("left")).unwrap_err();
@@ -108,6 +108,9 @@ mod round {
         // Without a measured body the arc runs on straight, and the region is not final.
         let closed = super::super::enclose(&rows, BOX, None, Some("left"));
         assert!(closed.is_ok_and(|closed| closed.sized));
+        // A line that crosses the arc closes no region, measured body or not.
+        let crossing = [line([-1.0, 2.0], [2.0, 0.0], 0).row, half_turn()];
+        assert!(super::super::enclose(&crossing, BOX, None, Some("left")).is_err());
     }
 }
 /// The area `enclose` leaves inside its one closed loop.

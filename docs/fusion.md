@@ -877,13 +877,6 @@ written at the projected origin with a note to check its placement. A sketch mov
 own origin. This rule is for Fusion only: a sketch of any other source keeps the origin that the
 source states.
 
-## Lofts between ring-shaped profiles
-
-Fusion can loft between two rings along their outer outlines alone, so the lofted solid has no hole.
-The body that the design stores right after the loft decides. A new-body loft that is not closed is
-rebuilt along the outer outlines when that body is one solid with no hole in any flat face. Without
-that proof the loft keeps the holes of its sections, under the conditions for loft sections with holes.
-
 ## A design whose timeline did not decode
 
 A design that carries no feature history converts as an import, and the report says "the design

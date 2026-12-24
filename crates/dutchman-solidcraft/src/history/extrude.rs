@@ -5485,9 +5485,9 @@ mod open_cut_tests {
     fn to_slanted(height: f64, slope: f64) -> Value {
         let length = f64::hypot(slope, 1.0);
         json!({"kind":"one_sided","side":{"termination":{"kind":"to_plane","plane":{
-            "origin":[0.0,0.0,height],
-            "normal":[-slope / length,0.0,1.0 / length],
-            "u_axis":[1.0 / length,0.0,slope / length]}}}})
+            "origin":{"x":0.0,"y":0.0,"z":height},
+            "normal":{"x":-slope / length,"y":0.0,"z":1.0 / length},
+            "u_axis":{"x":1.0 / length,"y":0.0,"z":slope / length}}}}})
     }
 
     #[test]
