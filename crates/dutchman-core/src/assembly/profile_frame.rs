@@ -393,7 +393,7 @@ fn symmetric_ends(operation: &Value, design: &Design) -> Option<Ends> {
 }
 
 /// Whether a revolve turns by a full circle from its sketch.
-fn turns_fully(operation: &Value, design: &Design) -> bool {
+pub(super) fn turns_fully(operation: &Value, design: &Design) -> bool {
     let end = operation.pointer("/span/end");
     let amount = end
         .filter(|end| end.get("kind").and_then(Value::as_str) == Some("amount"))
