@@ -2558,7 +2558,8 @@ impl SolidCraftWriter {
                     Self::stop_geometry_difference(mapping, difference);
                     continue;
                 }
-                if unsided_stop(mapping, None) {
+                if unproven_assumption_stop(mapping, walked.as_ref()) || unsided_stop(mapping, None)
+                {
                     continue;
                 }
                 if stop_unproven_holes(mapping, walked.as_ref()) {
@@ -2571,7 +2572,9 @@ impl SolidCraftWriter {
             let cli = match &cli {
                 Ok(cli) => cli,
                 Err(why) => {
-                    if unsided_stop(mapping, None) {
+                    if unproven_assumption_stop(mapping, walked.as_ref())
+                        || unsided_stop(mapping, None)
+                    {
                         continue;
                     }
                     if stop_unproven_holes(mapping, walked.as_ref()) {
@@ -2603,7 +2606,8 @@ impl SolidCraftWriter {
                     Self::stop_geometry_difference(mapping, difference);
                     continue;
                 }
-                if unsided_stop(mapping, None) {
+                if unproven_assumption_stop(mapping, walked.as_ref()) || unsided_stop(mapping, None)
+                {
                     continue;
                 }
                 if stop_unproven_holes(mapping, walked.as_ref()) {
@@ -2821,7 +2825,9 @@ impl SolidCraftWriter {
                         Self::stop_geometry_difference(mapping, difference);
                         continue;
                     }
-                    if unsided_stop(mapping, None) {
+                    if unproven_assumption_stop(mapping, walked.as_ref())
+                        || unsided_stop(mapping, None)
+                    {
                         continue;
                     }
                     if stop_unproven_holes(mapping, walked.as_ref().or(own.as_ref())) {
@@ -4135,6 +4141,14 @@ impl SolidCraftWriter {
         if self.stop_unverified_holes(model, &mut mapping, checked.as_ref(), stored, step) {
             checked = None;
         }
+        if !matches!(
+            checked,
+            Some(verify::Outcome::Matches | verify::Outcome::Differs(_))
+        ) && mapping.result.as_ref().is_ok_and(|h| h.stop.is_none())
+            && unproven_assumption_stop(&mut mapping, None)
+        {
+            checked = None;
+        }
         self.measure_states(&mut mapping, checked.as_ref(), stored, model);
         let whole = WholeSketches::of(&mapping);
         let partial = if let Some(verify::Outcome::Differs(why)) = &checked {
@@ -5081,6 +5095,24 @@ fn has_body_edit(history: &history::History) -> bool {
             Some("sketch" | "import")
         )
     })
+}
+
+/// Cuts the history before its first feature written on an assumption ([`history::History::assumed`])
+/// that no stored state, in `walk`, proves: for a history nothing else could check. False when
+/// it has none.
+fn unproven_assumption_stop(mapping: &mut history::Mapping, walk: Option<&StateWalk>) -> bool {
+    let nothing = Default::default();
+    let confirmed = walk.map_or(&nothing, |walk| &walk.confirmed);
+    let Some((source, why)) = mapping
+        .result
+        .as_ref()
+        .ok()
+        .and_then(|history| history.first_assumed(confirmed))
+    else {
+        return false;
+    };
+    history::shorten(mapping, source, why);
+    true
 }
 
 /// Shortens `mapping` before the first flat sheet whose side `replayed` does not prove.
