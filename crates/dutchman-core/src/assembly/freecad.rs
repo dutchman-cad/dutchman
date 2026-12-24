@@ -476,6 +476,98 @@ fn select_shape(
     Ok((selected, placement))
 }
 
+/// Takes the document's own copy of each Body out of the root when a link in a FreeCAD Assembly
+/// places that Body, so it is placed once. Returns how many it took out.
+///
+/// The original stays when its link, or an assembly around the link, is suppressed, hidden or
+/// can't be placed, and when the Body holds placed children of its own.
+fn place_linked_bodies_once(
+    model: &mut cadmpeg_ir::document::Model,
+    types: &BTreeMap<&str, &str>,
+) -> usize {
+    use cadmpeg_ir::ids::ProductDefinitionId;
+    use cadmpeg_ir::products::Storage;
+
+    let is = |object: Option<&str>, kind: &str| {
+        object.and_then(|object| types.get(object)).copied() == Some(kind)
+    };
+    let bodies: BTreeMap<&ProductDefinitionId, &str> = model
+        .product_definitions
+        .iter()
+        .filter(|definition| definition.occurrences.is_empty())
+        .filter_map(|definition| Some((&definition.id, definition.native_ref.as_ref()?.as_str())))
+        .filter(|(_, object)| is(Some(object), "PartDesign::Body"))
+        .collect();
+    let rows: BTreeMap<_, _> = model.occurrences.iter().map(|row| (&row.id, row)).collect();
+    let definitions: BTreeMap<_, _> = model
+        .product_definitions
+        .iter()
+        .map(|definition| (&definition.id, definition))
+        .collect();
+    let shows = |row: &cadmpeg_ir::products::Occurrence| {
+        row.suppressed != Some(true)
+            && row.visible != Some(false)
+            // An override can hide what the row holds, so its links prove nothing.
+            && row.overrides.is_empty()
+            && row
+                .transform
+                .is_some_and(|at| crate::placement::rigid(&at.affine_rows()).is_ok())
+    };
+    // The definitions a person sees: placed from the root through rows that are all shown.
+    let mut shown: BTreeSet<&ProductDefinitionId> = BTreeSet::new();
+    let mut open: Vec<_> = model
+        .product_definitions
+        .iter()
+        .filter(|definition| matches!(definition.storage, Storage::File { .. }))
+        .collect();
+    while let Some(definition) = open.pop() {
+        if shown.insert(&definition.id) {
+            open.extend(
+                definition
+                    .occurrences
+                    .iter()
+                    .filter_map(|id| rows.get(id))
+                    .filter(|row| shows(row))
+                    .filter_map(|row| definitions.get(&row.prototype)),
+            );
+        }
+    }
+    let placed: BTreeSet<&ProductDefinitionId> = model
+        .product_definitions
+        .iter()
+        .filter(|definition| {
+            shown.contains(&definition.id)
+                && is(definition.native_ref.as_deref(), "Assembly::AssemblyObject")
+        })
+        .flat_map(|definition| &definition.occurrences)
+        .filter_map(|id| rows.get(id))
+        .filter(|row| is(row.native_ref.as_deref(), "App::Link") && shows(row))
+        .map(|row| &row.prototype)
+        .filter(|prototype| bodies.contains_key(prototype))
+        .collect();
+    let originals: BTreeSet<_> = model
+        .product_definitions
+        .iter()
+        .filter(|definition| matches!(definition.storage, Storage::File { .. }))
+        .flat_map(|definition| &definition.occurrences)
+        .filter(|id| {
+            rows.get(id).is_some_and(|row| {
+                placed.contains(&row.prototype)
+                    && row.native_ref.as_deref() == bodies.get(&row.prototype).copied()
+            })
+        })
+        .cloned()
+        .collect();
+    if originals.is_empty() {
+        return 0;
+    }
+    for definition in &mut model.product_definitions {
+        definition.occurrences.retain(|id| !originals.contains(id));
+    }
+    model.occurrences.retain(|row| !originals.contains(&row.id));
+    originals.len()
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
@@ -569,105 +661,4 @@ mod tests {
         assert_eq!(selected.placements[0].transform[0][3], 2.0);
         assert_eq!(selected.parts[0].ir.geometry.bodies.len(), 1);
     }
-}
-
-/// Takes the document's own copy of each Body out of the root when a link in a FreeCAD Assembly
-/// places that Body, so it is placed once. Returns how many it took out.
-///
-/// The original stays when its link, or an assembly around the link, is suppressed, hidden or
-/// can't be placed, and when the Body holds placed children of its own.
-fn place_linked_bodies_once(
-    model: &mut cadmpeg_ir::document::Model,
-    types: &BTreeMap<&str, &str>,
-) -> usize {
-    use cadmpeg_ir::ids::ProductDefinitionId;
-    use cadmpeg_ir::products::Storage;
-
-    let is = |object: Option<&str>, kind: &str| {
-        object.and_then(|object| types.get(object)).copied() == Some(kind)
-    };
-    let bodies: BTreeMap<&ProductDefinitionId, &str> = model
-        .product_definitions
-        .iter()
-        .filter(|definition| definition.occurrences.is_empty())
-        .filter_map(|definition| Some((&definition.id, definition.native_ref.as_ref()?.as_str())))
-        .filter(|(_, object)| is(Some(object), "PartDesign::Body"))
-        .collect();
-    let rows: BTreeMap<_, _> = model.occurrences.iter().map(|row| (&row.id, row)).collect();
-    let definitions: BTreeMap<_, _> = model
-        .product_definitions
-        .iter()
-        .map(|definition| (&definition.id, definition))
-        .collect();
-    let shows = |row: &cadmpeg_ir::products::Occurrence| {
-        row.suppressed != Some(true)
-            && row.visible != Some(false)
-            // An override can hide what the row holds, so its links prove nothing.
-            && row.overrides.is_empty()
-            && row
-                .transform
-                .is_some_and(|at| crate::placement::rigid(&at.affine_rows()).is_ok())
-    };
-    // The definitions a person sees: placed from the root through rows that are all shown.
-    let mut shown: BTreeSet<&ProductDefinitionId> = BTreeSet::new();
-    let mut open: Vec<_> = model
-        .product_definitions
-        .iter()
-        .filter(|definition| matches!(definition.storage, Storage::File { .. }))
-        .collect();
-    while let Some(definition) = open.pop() {
-        if shown.insert(&definition.id) {
-            open.extend(
-                definition
-                    .occurrences
-                    .iter()
-                    .filter_map(|id| rows.get(id))
-                    .filter(|row| shows(row))
-                    .filter_map(|row| definitions.get(&row.prototype)),
-            );
-        }
-    }
-    let placed: BTreeSet<&ProductDefinitionId> = model
-        .product_definitions
-        .iter()
-        .filter(|definition| {
-            shown.contains(&definition.id)
-                && is(
-                    definition.native_ref.as_ref().map(|object| object.as_str()),
-                    "Assembly::AssemblyObject",
-                )
-        })
-        .flat_map(|definition| &definition.occurrences)
-        .filter_map(|id| rows.get(id))
-        .filter(|row| {
-            is(
-                row.native_ref.as_ref().map(|object| object.as_str()),
-                "App::Link",
-            ) && shows(row)
-        })
-        .map(|row| &row.prototype)
-        .filter(|prototype| bodies.contains_key(prototype))
-        .collect();
-    let originals: BTreeSet<_> = model
-        .product_definitions
-        .iter()
-        .filter(|definition| matches!(definition.storage, Storage::File { .. }))
-        .flat_map(|definition| &definition.occurrences)
-        .filter(|id| {
-            rows.get(id).is_some_and(|row| {
-                placed.contains(&row.prototype)
-                    && row.native_ref.as_ref().map(|object| object.as_str())
-                        == bodies.get(&row.prototype).copied()
-            })
-        })
-        .cloned()
-        .collect();
-    if originals.is_empty() {
-        return 0;
-    }
-    for definition in &mut model.product_definitions {
-        definition.occurrences.retain(|id| !originals.contains(id));
-    }
-    model.occurrences.retain(|row| !originals.contains(&row.id));
-    originals.len()
 }
