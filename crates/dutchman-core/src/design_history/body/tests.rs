@@ -1655,6 +1655,37 @@ fn face_edits_accept_a_source_record_beside_a_proven_input_face() {
 }
 
 #[test]
+fn a_deleted_face_of_an_earlier_identity_is_found_by_its_plane() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let plane =
+        |x: i32, z: i32| json!({"kind":"plane","origin":{"x":x,"y":0,"z":z},"normal":{"x":0,"y":0,"z":1}});
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "faces":["b/low","b/left","b/right"],"face_geometry":[
+            {"face":"b/low","surface":plane(0, 0),"reversed":false},
+            {"face":"b/left","surface":plane(0, 7),"reversed":false},
+            {"face":"b/right","surface":plane(0, 7),"reversed":false}]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let delete = |surface: Value| {
+        let operation = json!({"kind":"delete_faces","value":{
+            "faces":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},
+                "native":{"codec":"synthetic","value":{"kind":"integers","value":[7]}},
+                "resolved":[{"kind":"face","value":"b/earlier"}],
+                "witness":{"surface":surface}}]}},
+            "heal":{"kind":"open"},"native_options":{},"source_settings":{}}});
+        project(&operation, "consumer", &plan, &sketches, &binder).map(|(row, _)| row)
+    };
+    let row = delete(plane(30, 0)).unwrap();
+    assert_eq!(row["value"]["faces"]["value"]["faces"], json!(["b/low"]));
+    assert_eq!(row["value"]["heal"], json!(false));
+    let refused = delete(plane(30, 7)).unwrap_err();
+    assert!(refused.contains("left and right"), "{refused}");
+}
+
+#[test]
 fn face_picks_bind_by_identity_beside_a_source_name_and_witness() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}], "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
     let mut plan = Plan::new(&design).unwrap();

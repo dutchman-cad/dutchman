@@ -338,6 +338,47 @@ pub(super) fn unsampled_face_on(state: &Value, surface: &Value) -> bool {
         })
 }
 
+/// The input faces on the one surface `pick` states, for a pick whose identity, if it has one, is
+/// of another state. `None` when the pick states anything else about its face, when its identity
+/// is an input face, or when a face the state could not sample lies on that surface too.
+pub(super) fn faces_on<'a>(pick: &Value, state: &'a Value) -> Option<Vec<&'a str>> {
+    if !comparable(pick) || in_sketch(pick) {
+        return None;
+    }
+    let identities = match pick.get("resolved").filter(|rows| !rows.is_null()) {
+        Some(rows) => rows.as_array()?.as_slice(),
+        None => &[],
+    };
+    if identities
+        .iter()
+        .any(|row| kind(row) != Some("face") || held(row, state, Some("face")).is_some())
+    {
+        return None;
+    }
+    let witness = pick.get("witness")?;
+    let surface = only_surface(witness)?;
+    if unsampled_face_on(state, surface) {
+        return None;
+    }
+    let rows = state
+        .get("face_geometry")?
+        .as_array()
+        .filter(|rows| rows.len() <= 10_000)?;
+    let mut faces = Vec::new();
+    for row in rows {
+        let agrees = row
+            .get("surface")
+            .is_some_and(|surface| face_agrees(witness, surface) == Some(true));
+        if !agrees {
+            continue;
+        }
+        let member = json!({"kind": "face", "value": row.get("face")?});
+        held(&member, state, Some("face"))?;
+        faces.push(row.get("face")?.as_str()?);
+    }
+    Some(faces)
+}
+
 /// One plane can state any of its points as its origin, and either side as its normal.
 /// Other surfaces compare only when both sides state the same fields.
 fn face_agrees(witness: &Value, surface: &Value) -> Option<bool> {

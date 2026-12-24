@@ -102,6 +102,11 @@ Shell, Draft, Offset Face, Move Face, Replace Face, and Delete Face steps accept
 the design states together with its source record. The face must be resolved in the step's input state, or be the only face there on
 the stated surface; otherwise the step stops with that reason.
 
+An earlier step that splits or merges a face can leave a Delete Face pick with a face the input
+state no longer has. When the pick states only the plane of its face, the face is found again if
+exactly as many input faces lie on that plane as picks state it. When more do, the step stops and
+the reason names two of them.
+
 The reader also retains more box, Pipe, unequal-wall Shell, and UnStitch definitions in
 neutral history. These still need the operands and feature forms Dutchman supports;
 UnStitch remains a blocker, with the final shape preserved. A box maps when its frame lies along the model axes (cadmpeg places a box by its minimum corner); one turned off them stays a blocker, since SolidCraft's box is axis-aligned.
