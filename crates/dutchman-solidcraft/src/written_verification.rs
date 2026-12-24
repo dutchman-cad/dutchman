@@ -179,7 +179,7 @@ impl SolidCraftWriter {
                     unconfirmed = Some(format!(
                         "SolidCraft took {:.0} s to open it while it was built, and the opening \
                          that would show it may take {:.0} s, so it was not started",
-                        built.took.as_secs_f64(),
+                        built.took.as_secs_f64().ceil(),
                         opening_limit(allowance).as_secs_f64()
                     ));
                     from_build = true;
