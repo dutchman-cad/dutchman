@@ -1816,7 +1816,10 @@ mod tests {
                 .iter()
                 .map(|loss| (loss.severity, loss.detail.as_str()))
                 .collect();
-            let expected: Vec<_> = said.map(|said| (Severity::Info, said)).into_iter().collect();
+            let expected: Vec<_> = said
+                .map(|said| (Severity::Info, said))
+                .into_iter()
+                .collect();
             assert_eq!(notes, expected);
             assert_eq!(report.incomplete_message(), None);
         }
