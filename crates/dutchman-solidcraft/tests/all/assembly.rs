@@ -2122,6 +2122,41 @@ fn freecad_external_body_links_replay_at_the_recipe_volumes_and_bounds() {
 }
 
 #[test]
+fn a_joint_on_a_mirrored_part_is_left_out_by_name() {
+    let _integration_test = crate::parallel_test();
+    let mut model = placed_twice();
+    let assembly = model.assembly.as_mut().unwrap();
+    // The second cube is placed by a reflection across the YZ plane.
+    assembly.placements[1].transform[0][0] = -1.0;
+    for label in [Some("joint \"Hinge\"".to_owned()), None] {
+        assembly.joints.push(dutchman_core::Joint {
+            label,
+            conflicting: false,
+            as_built_group: false,
+            a: vec![0],
+            b: vec![1],
+            frame_a: dutchman_core::placement::IDENTITY,
+            frame_b: dutchman_core::placement::IDENTITY,
+            suppressed: false,
+            motion: dutchman_core::Motion::Rigid,
+            flip: true,
+        });
+    }
+    let (_, report) = written(&model);
+    let notes: Vec<&str> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.subject == "joints")
+        .map(|loss| loss.detail.as_str())
+        .collect();
+    let why = "it is left out: it touches a mirrored component; its stored placement is retained";
+    assert_eq!(
+        notes,
+        [format!("joint \"Hinge\": {why}"), format!("joint 2: {why}")]
+    );
+}
+
+#[test]
 fn sketch_and_joint_choices_leave_only_geometry_at_stored_placements() {
     let _integration_test = crate::parallel_test();
     let mut model = with_sketches();
