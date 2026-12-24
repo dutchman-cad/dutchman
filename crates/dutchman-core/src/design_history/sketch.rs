@@ -131,6 +131,11 @@ impl<'a> Sketches<'a> {
         vector(self.placement(sketch).pointer("/frame/normal")?)
     }
 
+    pub(super) fn origin(&self, id: &str) -> Option<[f64; 3]> {
+        let sketch = self.sketches.get(id)?;
+        vector(self.placement(sketch).pointer("/frame/origin")?)
+    }
+
     /// The sketch a sketch entity belongs to.
     pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
         let row = self.entity(entity)?;

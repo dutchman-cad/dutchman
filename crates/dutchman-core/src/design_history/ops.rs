@@ -1391,6 +1391,33 @@ fn extrude(
         }
     }
     if let Some(span) = operation.get("span") {
+        let has_vertex = ["start", "end"]
+            .iter()
+            .any(|key| span.get(key).is_some_and(|v| kind(v) == Some("to_point")));
+        let projected;
+        let span = if has_vertex {
+            if operation.get("draft").is_some()
+                || operation.get("origin") != Some(&json!({"kind":"profile_plane"}))
+            {
+                return Err("its limit construction is not supported yet".into());
+            }
+            let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
+            let (mapped, _) = extent::vertex_span(
+                span,
+                sketches
+                    .origin(sketch)
+                    .ok_or("its profile plane is not resolved")?,
+                sketches
+                    .normal(sketch)
+                    .ok_or("its profile normal is not resolved")?,
+                reversed.ok_or("its direction is not stated")?,
+            )?;
+            projected = mapped;
+            row.insert("source_vertex_limit".into(), json!(true));
+            &projected
+        } else {
+            span
+        };
         let (extent, against) = extent::extrude_selected(span, binder, |selection| {
             extent::faces(Some(selection), feature, plan)
         })?;

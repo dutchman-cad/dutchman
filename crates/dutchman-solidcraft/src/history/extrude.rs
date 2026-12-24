@@ -19,6 +19,8 @@ pub(crate) const OUTSIDE_TARGETS: &str = "_outside_targets";
 const OUTSIDE_PROFILES: &str = "_outside_profiles";
 
 pub(super) const SHAPE_RESULT: &str = "_shape_result";
+/// The second half of a split extrude, which carries the result check of the first.
+pub(super) const SPLIT_RESULT: &str = "_split_result";
 
 /// A face on an imported base needs a result proof as well as an input-face proof.
 pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
@@ -121,14 +123,17 @@ pub(crate) fn map(
         .get(&sketch_id)
         .cloned()
         .ok_or("its sketch is not an earlier mapped sketch")?;
+    // Each half of a split extrude maps on its own, with its own region.
+    let forward = forward(definition.get("direction"), sketch.normal)?;
+    if split_extent(definition, forward)
+        && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
+    {
+        return map_split(feature, definition, ctx, preceding);
+    }
     let mut sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let mut outside_proof = false;
     let mut outside_bounds = None;
-    if definition.get("outside").is_some_and(|value| {
-        !value.is_null()
-            && value != &json!(false)
-            && value != &json!({"kind":"literal","value":false})
-    }) {
+    if cuts_outside(definition) {
         if definition.get("outside") != Some(&json!(true))
             && definition.get("outside") != Some(&json!({"kind":"literal","value":true}))
         {
@@ -165,12 +170,6 @@ pub(crate) fn map(
         outside_bounds = bounds;
         // `all` would take the profile's own islands too; the nesting keeps them.
         profiles = selection.unwrap_or_else(|| json!({"type":"all"}));
-    }
-    let forward = forward(definition.get("direction"), sketch.normal)?;
-    if split_extent(definition, forward)
-        && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
-    {
-        return map_split(feature, definition, ctx, preceding);
     }
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
@@ -226,6 +225,11 @@ pub(crate) fn map(
                 .and_then(Value::as_array)
                 .is_some_and(|faces| faces.len() > 1)
         {
+            // The end is proven only over the drawn profile. The region of such a cut
+            // reaches past it, where another face can come first.
+            if cuts_outside(definition) {
+                return Err("a cut outside a profile that ends at the next face or at several faces is not supported yet: the end is not proven for the whole cut region".to_owned());
+            }
             if face_profile
                 || number(definition.pointer("/extent/side/draft"))
                     .is_some_and(|draft| draft != 0.0)
@@ -605,23 +609,7 @@ pub(crate) fn map(
             }
             fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
         }
-        ctx.blends.push(super::blend::Pending {
-            feature: 0,
-            outcome: 0,
-            subject: String::new(),
-            edges: Vec::new(),
-            named_edges: Vec::new(),
-            carriers: Vec::new(),
-            angle_chamfer: false,
-            curvature: false,
-            square_faces: false,
-            unequal: None,
-            face: None,
-            extra: None,
-            trimmed: false,
-            path: false,
-            chain: false,
-        });
+        ctx.blends.push(result_only());
     }
     if reduced {
         if let Some(fields) = out.as_object_mut() {
@@ -660,8 +648,19 @@ fn split_extent(definition: &Value, forward: bool) -> bool {
     let second = definition
         .pointer("/extent/second/termination/kind")
         .and_then(Value::as_str);
-    (first != Some("blind") && second != Some("blind"))
+    first == Some("through_next")
+        || second == Some("through_next")
+        || (first != Some("blind") && second != Some("blind"))
         || (if forward { second } else { first }) == Some("through_all")
+}
+
+/// Whether the extrude cuts a region closed by a helper boundary around the body.
+fn cuts_outside(definition: &Value) -> bool {
+    definition.get("outside").is_some_and(|value| {
+        !value.is_null()
+            && value != &json!(false)
+            && value != &json!({"kind":"literal","value":false})
+    })
 }
 
 /// A union of opposite sweeps distributes over join and cut, but not intersection:
@@ -720,7 +719,9 @@ fn map_split(
     }
     // SplitTwoSidedExtrude targets all have scoped body selection.
     let earlier_bodies = ctx.builds;
+    let earlier_proofs = ctx.blends.len();
     let mut a = map(feature, &first, ctx, preceding)?;
+    let first_proofs = earlier_proofs..ctx.blends.len();
     if op == "new_body" && earlier_bodies && a.get("body_names").is_none() {
         return Err("a two-sided non-blind new-body extrude cannot resolve its first side's body for the second side to join".to_owned());
     }
@@ -731,7 +732,9 @@ fn map_split(
             .insert("op".to_owned(), json!("join"));
     }
     let mut b = map(feature, &second, ctx, preceding)?;
-    if let Some(fields) = b.as_object_mut() {
+    // Each half's region is checked, and enlarged when needed, against its own input body,
+    // so the halves of such a cut never share one.
+    if let Some(fields) = b.as_object_mut().filter(|_| !cuts_outside(definition)) {
         for key in ["sketch", "profiles"] {
             if let Some(value) = a.get(key) {
                 fields.insert(key.to_owned(), value.clone());
@@ -749,24 +752,124 @@ fn map_split(
         let label = name(feature).unwrap_or("Extrude");
         fields.insert("name".to_owned(), json!(format!("{label} (first side)")));
     }
+    let first_next = definition
+        .pointer("/extent/first/termination/kind")
+        .and_then(Value::as_str)
+        == Some("through_next");
+    if cuts_outside(definition) || first_next {
+        prove_first_side(&mut a, &mut b, ctx, first_proofs);
+    }
     // The final feature keeps the source name and body identity. Face selections use
     // geometric points on that body, so both halves remain available to later picks.
     ctx.extra.push(a);
     Ok(b)
 }
 
-/// With just one body producer and no intervening operation, Through All cuts that
-/// body's geometry regardless of whether the source supplied a persistent body name.
-fn sole_unnamed_seed(preceding: &[Value]) -> bool {
-    let mut producers = preceding
-        .iter()
-        .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"));
-    let Some(seed) = producers.next() else {
-        return false;
+/// Proves the first half of a split extrude on the body before it, not on the body it leaves.
+/// The source states a result only after both halves: the second half carries that check.
+fn prove_first_side(
+    a: &mut Value,
+    b: &mut Value,
+    ctx: &mut Context,
+    proofs: std::ops::Range<usize>,
+) {
+    let at = ctx.extra.len();
+    for pending in ctx
+        .blends
+        .iter_mut()
+        .skip(proofs.start)
+        .take(proofs.len())
+        .filter(|pending| pending.extra.is_none())
+    {
+        pending.extra = Some(at);
+    }
+    let (Some(first), Some(second)) = (a.as_object_mut(), b.as_object_mut()) else {
+        return;
     };
-    producers.next().is_none()
-        && seed.get("type").and_then(Value::as_str) == Some("extrude")
-        && seed.get("operation").and_then(Value::as_str) == Some("new_body")
+    if first.contains_key(OUTSIDE_RESULT) {
+        // No result is recorded between the halves: the region must hold the input body.
+        first.insert(SHAPE_RESULT.to_owned(), Value::Bool(false));
+    } else if first.remove(SHAPE_RESULT).is_some() && !second.contains_key(SHAPE_RESULT) {
+        second.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
+        second.insert(SPLIT_RESULT.to_owned(), Value::Bool(true));
+        ctx.blends.push(result_only());
+    }
+}
+
+/// A pending proof with no input edge or face: only the feature's result is checked.
+fn result_only() -> super::blend::Pending {
+    super::blend::Pending {
+        feature: 0,
+        outcome: 0,
+        subject: String::new(),
+        edges: Vec::new(),
+        named_edges: Vec::new(),
+        carriers: Vec::new(),
+        angle_chamfer: false,
+        curvature: false,
+        square_faces: false,
+        unequal: None,
+        face: None,
+        extra: None,
+        trimmed: false,
+        path: false,
+        chain: false,
+    }
+}
+
+/// Prove that every written solid operation acts on the sole original seed.
+/// Datums are resolved separately and add no written timeline feature.
+fn sole_unnamed_seed(preceding: &[Value]) -> bool {
+    let mut seeded = false;
+    for (index, feature) in preceding.iter().enumerate() {
+        match feature.get("type").and_then(Value::as_str) {
+            Some("sketch") => continue,
+            Some("extrude" | "revolve") => match feature.get("operation").and_then(Value::as_str) {
+                Some("new_body") if !seeded => seeded = true,
+                Some("join" | "cut" | "intersect") if seeded => {}
+                _ => return false,
+            },
+            Some("hole" | "fillet" | "chamfer") if seeded => {}
+            Some("pattern" | "mirror") if seeded => {
+                // Body patterns and patterns of a new-body feature add bodies.
+                if feature.get("bodies").is_some() {
+                    return false;
+                }
+                let Some(seeds) = feature.get("features").and_then(Value::as_array) else {
+                    return false;
+                };
+                if seeds.is_empty()
+                    || !seeds.iter().all(|seed| {
+                        let Some(name) = seed.as_str() else {
+                            return false;
+                        };
+                        let mut matches = preceding.iter().take(index).filter(|candidate| {
+                            candidate.get("name").and_then(Value::as_str) == Some(name)
+                        });
+                        let Some(candidate) = matches.next() else {
+                            return false;
+                        };
+                        matches.next().is_none() && repeat_preserves_body(candidate)
+                    })
+                {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+    }
+    seeded
+}
+
+fn repeat_preserves_body(feature: &Value) -> bool {
+    match feature.get("type").and_then(Value::as_str) {
+        Some("hole") => true,
+        Some("extrude" | "revolve") => matches!(
+            feature.get("operation").and_then(Value::as_str),
+            Some("join" | "cut")
+        ),
+        _ => false,
+    }
 }
 
 fn coincident_face_start(definition: &Value) -> bool {
@@ -1459,13 +1562,57 @@ mod tests {
     }
 
     #[test]
-    fn unnamed_seed_requires_one_unmodified_body_producer() {
-        let seed = json!({"type":"extrude", "operation":"new_body"});
-        let sketch = json!({"type":"sketch"});
-        assert!(sole_unnamed_seed(&[sketch.clone(), seed.clone(), sketch]));
-        assert!(!sole_unnamed_seed(&[]));
+    fn unnamed_seed_accepts_only_body_preserving_histories() {
+        let seed = json!({"type":"extrude", "operation":"new_body", "name":"Seed"});
+        let join = json!({"type":"extrude", "operation":"join", "name":"Join"});
+        let cut = json!({"type":"extrude", "operation":"cut", "name":"Cut"});
+        assert!(sole_unnamed_seed(&[
+            seed.clone(),
+            join.clone(),
+            cut.clone()
+        ]));
+        for kind in ["pattern", "mirror"] {
+            let repeat = json!({"type":kind, "features":["Cut"]});
+            assert!(sole_unnamed_seed(&[
+                seed.clone(),
+                cut.clone(),
+                repeat,
+                cut.clone()
+            ]));
+            assert!(!sole_unnamed_seed(&[
+                seed.clone(),
+                json!({"type":kind, "features":["Seed"]})
+            ]));
+            assert!(!sole_unnamed_seed(&[
+                seed.clone(),
+                cut.clone(),
+                json!({"type":kind, "features":["Cut"], "bodies":["Body"]})
+            ]));
+        }
+        for kind in ["fillet", "chamfer", "hole", "sketch"] {
+            assert!(sole_unnamed_seed(&[
+                seed.clone(),
+                json!({"type":kind}),
+                cut.clone()
+            ]));
+        }
+        assert!(sole_unnamed_seed(&[
+            json!({"type":"revolve", "operation":"new_body"}),
+            join.clone()
+        ]));
+        assert!(!sole_unnamed_seed(&[join, seed.clone()]));
         assert!(!sole_unnamed_seed(&[seed.clone(), seed.clone()]));
-        assert!(!sole_unnamed_seed(&[seed, json!({"type":"remove"})]));
+        for kind in [
+            "unknown",
+            "remove",
+            "move",
+            "copy",
+            "import",
+            "surface_extrude",
+        ] {
+            assert!(!sole_unnamed_seed(&[seed.clone(), json!({"type":kind})]));
+        }
+        assert!(!sole_unnamed_seed(&[]));
     }
 
     #[test]
@@ -1523,7 +1670,13 @@ mod tests {
         let blind = blind(3.0);
         let all = json!({"termination":{"kind":"through_all"}});
         let object = json!({"termination":{"kind":"to_face"}});
+        let next = json!({"termination":{"kind":"through_next"}});
         for (first, second, positive, negative) in [
+            (&next, &next, true, true),
+            (&next, &blind, true, true),
+            (&blind, &next, true, true),
+            (&next, &all, true, true),
+            (&all, &next, true, true),
             (&blind, &blind, false, false),
             (&all, &blind, false, true),
             (&blind, &all, true, false),
@@ -1721,6 +1874,24 @@ fn enclose_outside(
     Ok(id)
 }
 
+/// Opposite corners of a box around a sketch curve; nothing for other geometry.
+fn curve_extent(entity: &Value) -> Vec<[f64; 2]> {
+    let geometry = entity.get("geometry").unwrap_or(&Value::Null);
+    let point = |key: &str| super::sketch::p2(geometry.get(key));
+    let radius = match geometry.get("kind").and_then(Value::as_str) {
+        Some("line") => return ["start", "end"].into_iter().filter_map(point).collect(),
+        Some("arc" | "circle") => number(geometry.get("radius")),
+        Some("ellipse") => number(geometry.get("major_radius"))
+            .zip(number(geometry.get("minor_radius")))
+            .map(|(a, b)| a.max(b)),
+        _ => None,
+    };
+    match (point("center"), radius) {
+        (Some([u, v]), Some(r)) => vec![[u - r, v - r], [u + r, v + r]],
+        _ => Vec::new(),
+    }
+}
+
 fn enclosed_sketch(
     id: u64,
     frame: ([f64; 3], [f64; 3], [f64; 3]),
@@ -1752,6 +1923,14 @@ fn enclosed_sketch(
         let delta = [px - ox, py - oy, pz - oz];
         let u = dot(delta, x);
         let v = dot(delta, y);
+        low_u = low_u.min(u);
+        high_u = high_u.max(u);
+        low_v = low_v.min(v);
+        high_v = high_v.max(v);
+    }
+    // A profile can reach past the measured bodies; a boundary across it would close
+    // another region.
+    for [u, v] in profile_entities.iter().flat_map(curve_extent) {
         low_u = low_u.min(u);
         high_u = high_u.max(u);
         low_v = low_v.min(v);
@@ -2057,5 +2236,165 @@ mod measured_outside_tests {
         let before = history.features.clone();
         assert!(rebuild_outside(&mut history, 1, &[oversized]).is_err());
         assert_eq!(history.features, before);
+    }
+}
+
+#[cfg(test)]
+mod split_side_tests {
+    use super::*;
+
+    /// A circle profile after a step whose bounds are unknown, so an outside cut gets an
+    /// estimated region that needs a result check.
+    fn outside_cut_model() -> Value {
+        json!({"sketches":[{"id":"profile","placement":{"kind":"resolved","frame":{"origin":{"x":0.0,"y":0.0,"z":0.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0},"normal":{"x":0.0,"y":0.0,"z":1.0}}}}],
+            "sketch_entities":[
+                {"id":"hole","sketch":"profile","geometry":{"kind":"circle","center":{"u":0.0,"v":0.0},"radius":1.0}}
+            ],
+            "feature_input_topologies":[{"id":"input","input_of":"cut","faces":["near","far"]}],
+            "features":[{"id":"base","ordinal":0,"definition":{"kind":"operation","value":{"kind":"loft","value":{}}}}]})
+    }
+
+    fn mapped_outside_cut(
+        ctx: &mut Context,
+        model: &Value,
+        extent: Value,
+    ) -> Result<Value, String> {
+        let entities = model["sketch_entities"].as_array().unwrap();
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let (_, mapped) = super::super::sketch::synthesized(1, "Profile", frame, entities).unwrap();
+        ctx.sketches.insert("profile".into(), mapped);
+        let definition = json!({"profile":{"kind":"sketch","value":"profile"},"op":"cut","outside":true,"solid":true,
+            "start":{"kind":"profile_plane"},"direction":{"kind":"profile_normal"},"extent":extent});
+        let seed = json!({"type":"extrude","operation":"new_body","name":"Seed"});
+        map(
+            &json!({"id":"cut","name":"Cut","ordinal":1}),
+            &definition,
+            ctx,
+            &[seed],
+        )
+    }
+
+    #[test]
+    fn an_outside_cut_to_the_next_face_is_refused_beyond_its_drawn_profile() {
+        let model = outside_cut_model();
+        let mut ctx = Context::testing(&model);
+        let extent = json!({"kind":"one_sided","side":{"termination":{"kind":"through_next"}}});
+        let why = mapped_outside_cut(&mut ctx, &model, extent).unwrap_err();
+        assert!(why.contains("whole cut region"), "{why}");
+    }
+
+    #[test]
+    fn both_halves_of_a_two_sided_outside_cut_are_proven_on_their_own_region() {
+        let model = outside_cut_model();
+        let mut ctx = Context::testing(&model);
+        let extent = json!({"kind":"two_sided",
+            "first":{"termination":{"kind":"blind","length":2.0}},
+            "second":{"termination":{"kind":"through_all"}}});
+        let second = mapped_outside_cut(&mut ctx, &model, extent).unwrap();
+        let first = ctx.extra.last().unwrap().clone();
+        assert_eq!(first["type"], "extrude");
+        assert_ne!(first["sketch"], second["sketch"]);
+        let regions: Vec<_> = ctx
+            .extra
+            .iter()
+            .filter(|row| row["type"] == "sketch")
+            .map(|row| row["id"].clone())
+            .collect();
+        assert_eq!(
+            regions,
+            vec![first["sketch"].clone(), second["sketch"].clone()]
+        );
+
+        // Place the rows and their proofs as the history mapper does.
+        let mut features = ctx.extra.clone();
+        features.push(second.clone());
+        let main = features.len() - 1;
+        let mut blends = std::mem::take(&mut ctx.blends);
+        for pending in &mut blends {
+            pending.feature = pending.extra.unwrap_or(main);
+        }
+        let mut mapping = super::super::Mapping {
+            notes: Default::default(),
+            result: Ok(super::super::History {
+                features,
+                blends,
+                ..Default::default()
+            }),
+            features: Vec::new(),
+            references: Default::default(),
+            keep_sketches: true,
+        };
+        let mut checked = Vec::new();
+        super::super::prove_blends(
+            &mut mapping,
+            |_, _, _| Err("no replay is needed".to_owned()),
+            |_, _| super::super::infer::Fit::Unknown,
+            |history, id, last, outside| {
+                let row = history.features.iter().find(|row| row["id"] == id).unwrap();
+                assert!(row.get(OUTSIDE_BOUNDS).is_some());
+                checked.push((json!(id), last, outside));
+                Ok(super::super::infer::Fit::Matches(
+                    super::super::infer::Measure {
+                        against: dutchman_core::InferredAgainst::StoredBodies,
+                        deviation: None,
+                    },
+                ))
+            },
+        );
+        assert_eq!(
+            checked,
+            vec![
+                (first["id"].clone(), false, true),
+                (second["id"].clone(), true, true)
+            ]
+        );
+        for row in &mapping.result.unwrap().features {
+            let fields = row.as_object().unwrap();
+            assert!(fields.keys().all(|key| !key.starts_with('_')), "{row}");
+        }
+    }
+
+    #[test]
+    fn the_first_side_to_the_next_face_is_proven_before_it_and_checked_after_both() {
+        let wire = Value::Null;
+        let mut ctx = Context::testing(&wire);
+        ctx.blends.push(result_only());
+        let mut first = json!({"type":"extrude", SHAPE_RESULT:true});
+        let mut second = json!({"type":"extrude"});
+        prove_first_side(&mut first, &mut second, &mut ctx, 0..1);
+        assert_eq!(ctx.blends[0].extra, Some(0));
+        assert!(first.get(SHAPE_RESULT).is_none());
+        assert_eq!(second[SHAPE_RESULT], true);
+        assert_eq!(second[SPLIT_RESULT], true);
+        assert_eq!(ctx.blends.len(), 2);
+        assert_eq!(ctx.blends[1].extra, None);
+    }
+
+    #[test]
+    fn a_rebuilt_region_still_holds_a_profile_that_reaches_past_the_body() {
+        let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let entities = vec![
+            json!({"id":"wide","geometry":{"kind":"circle","center":{"u":0.0,"v":0.0},"radius":30.0}}),
+        ];
+        let original =
+            enclosed_sketch(1, frame, entities, vec![[-2.0; 3], [2.0; 3]], 0.01, None).unwrap();
+        let cut = json!({"id":2,"sketch":1, OUTSIDE_BOUNDS:original[OUTSIDE_BOUNDS]});
+        let mut history = super::super::History {
+            features: vec![original, cut],
+            ..Default::default()
+        };
+        // Longer than the first boundary, and narrower than the profile.
+        let body = crate::verify::Placed {
+            center: Some([0.0; 3]),
+            lengths: Some([10.0, 100.0, 10.0]),
+            size: None,
+            volume: None,
+            faces: None,
+        };
+        rebuild_outside(&mut history, 1, &[body]).unwrap();
+        let bounds = &history.features[1][OUTSIDE_BOUNDS];
+        assert!(bounds["low"][0].as_f64().unwrap() < -30.0, "{bounds}");
+        assert!(bounds["high"][0].as_f64().unwrap() > 30.0, "{bounds}");
+        assert!(bounds["high"][1].as_f64().unwrap() > 50.0, "{bounds}");
     }
 }

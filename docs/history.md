@@ -562,6 +562,17 @@ A cut or intersection that comes before any feature builds a body has nothing to
 not mapped: the report says so ("it cuts or intersects a body, and no earlier feature in the
 history builds one") instead of SolidCraft refusing the history when it replays it.
 
+A through-all cut can also follow joins, cuts, holes, fillets, chamfers, and patterns
+or mirrors of joins, cuts, or holes, as long as the history has one original solid
+body. It is not rebuilt after a second new body, a pattern of whole bodies, or a step
+that Dutchman cannot follow.
+
+An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
+with both. A pattern of such an extrude that makes a new body is not supported yet. A cut
+outside a profile that runs to both sides checks each half on its own region and its own
+input body. A cut outside a profile that ends at the next face is not rebuilt: the first
+face is proven only over the drawn profile.
+
 A selection that takes several separate regions of a sketch can arrive as one loop that crosses
 itself (four openings around two crossing ribs given as one loop that follows both diagonals).
 That is not mapped yet, and the report says its profile is several selected regions merged into
@@ -1039,3 +1050,9 @@ No command we write changed.
 SolidCraft 0.69.0 folds its design format and still opens earlier designs, including our
 format 23 designs. We keep the default target at 0.60, the 0.18.2 floor, and every
 writer gate. No command we write changed.
+
+An extrusion that ends at a vertex becomes a fixed length, measured from the
+profile plane to the stored point, and the report says so. It is not rebuilt
+when the point lies on the profile plane or on the other side of it, when the
+limit names more than one point, or when the limit has an offset or a taper. An
+extrusion can run to the next face on one side or on both.

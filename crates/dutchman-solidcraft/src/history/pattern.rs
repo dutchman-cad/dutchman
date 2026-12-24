@@ -57,6 +57,9 @@ pub(crate) fn map(
                     return Err("patterns of a coil of hollow section are not supported yet: SolidCraft builds it from two features, and copies of the second one would not cut the copies of the first".to_owned());
                 }
                 if let Some(group) = ctx.pattern_features.get(id) {
+                    if splits_a_new_body(group, preceding) {
+                        return Err("patterns of a two-sided extrude that makes a new body are not supported yet: its second side would join the original body".to_owned());
+                    }
                     features.extend(group.iter().cloned());
                 } else {
                     features.push(name.clone());
@@ -179,6 +182,20 @@ pub(crate) fn map(
         }
     }
     Ok(out)
+}
+
+/// Whether `group` holds the two halves of a split extrude whose first makes a new body.
+fn splits_a_new_body(group: &[String], preceding: &[Value]) -> bool {
+    let row = |name: Option<&String>| {
+        preceding
+            .iter()
+            .find(|row| row.get("name").and_then(Value::as_str) == name.map(String::as_str))
+    };
+    let field = |row: Option<&Value>, key: &str, value: &str| {
+        row.and_then(|row| row.get(key)).and_then(Value::as_str) == Some(value)
+    };
+    field(row(group.first()), "operation", "new_body")
+        && field(row(group.last()), "type", "extrude")
 }
 
 /// Each stage adds copies of the whole instance set produced so far. A pattern feature
@@ -714,6 +731,38 @@ mod tests {
             assert_eq!(preceding, vec![json!({"name": "Earlier"})]);
             assert!(ctx.pattern_features.is_empty());
             assert!(!ctx.builds);
+        }
+    }
+
+    #[test]
+    fn a_pattern_of_a_split_extrude_repeats_both_halves() {
+        let wire = Value::Null;
+        let definition = json!({"seeds": [{"kind": "feature", "value": "slot"}],
+            "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "spacing": 20.0, "count": 3, "omitted_instances": [], "symmetric": false}});
+        let halves = ["Slot (first side)".to_owned(), "Slot".to_owned()];
+        for (operations, accepted) in [(["cut", "cut"], true), (["new_body", "join"], false)] {
+            let mut ctx = Context::testing(&wire);
+            ctx.feature_names.insert("slot".into(), "Slot".into());
+            ctx.pattern_features.insert("slot".into(), halves.to_vec());
+            let mut preceding: Vec<Value> = halves
+                .iter()
+                .zip(operations)
+                .map(|(name, operation)| {
+                    json!({"type": "extrude", "name": name, "operation": operation})
+                })
+                .collect();
+            let feature = json!({"id": "copies", "name": "Copies"});
+            let mapped = map(&feature, &definition, &mut ctx, &mut preceding);
+            if accepted {
+                assert_eq!(mapped.unwrap()["features"], json!(halves));
+            } else {
+                let why = mapped.unwrap_err();
+                assert!(
+                    why.contains("two-sided extrude that makes a new body"),
+                    "{why}"
+                );
+            }
         }
     }
 

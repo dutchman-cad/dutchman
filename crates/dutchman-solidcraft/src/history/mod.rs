@@ -2613,6 +2613,21 @@ fn map_into(
                     if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
                         ctx.feature_ids.insert(id.to_owned(), output);
                     }
+                    // A split extrude is two features; a later pattern repeats both.
+                    if mapped.get("type").and_then(Value::as_str) == Some("extrude") {
+                        let mut halves: Vec<String> = extras
+                            .iter()
+                            .filter_map(|index| history.features.get(*index))
+                            .filter(|extra| {
+                                extra.get("type").and_then(Value::as_str) == Some("extrude")
+                            })
+                            .filter_map(|extra| extra.get("name")?.as_str().map(str::to_owned))
+                            .collect();
+                        if !halves.is_empty() {
+                            halves.push(name.clone());
+                            ctx.pattern_features.insert(id.to_owned(), halves);
+                        }
+                    }
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
                 let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
@@ -3292,11 +3307,18 @@ pub(crate) fn prove_blends(
     let mut first = None;
     let mut inserted = 0usize;
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
-        let outside = history
-            .features
-            .get(pending.feature.saturating_add(inserted))
-            .is_some_and(|feature| feature.get(extrude::OUTSIDE_RESULT).is_some());
-        let proven = if outside {
+        let marked = |key: &str| {
+            history
+                .features
+                .get(pending.feature.saturating_add(inserted))
+                .is_some_and(|feature| feature.get(key).is_some())
+        };
+        // A face proof of a marked feature leaves the result check to the pending made for it.
+        let result_marked = marked(extrude::OUTSIDE_RESULT) || marked(extrude::SPLIT_RESULT);
+        let result_only = result_marked && pending.result_only();
+        let outside = result_only && marked(extrude::OUTSIDE_RESULT);
+        let result_waits = result_marked && !result_only;
+        let proven = if result_only {
             if marker.is_some() {
                 step = step.saturating_add(1);
             }
@@ -3568,12 +3590,16 @@ pub(crate) fn prove_blends(
         let at = pending.feature.saturating_add(inserted);
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(revolve::FACE_SIDE);
-            fields.remove(extrude::OUTSIDE_RESULT);
+            if !result_waits {
+                fields.remove(extrude::OUTSIDE_RESULT);
+                fields.remove(extrude::SPLIT_RESULT);
+            }
         }
         let shape_result = history
             .features
             .get_mut(at)
             .and_then(Value::as_object_mut)
+            .filter(|_| !result_waits)
             .and_then(|fields| fields.remove(extrude::SHAPE_RESULT))
             .and_then(|v| v.as_bool());
         if admitted {
@@ -3613,7 +3639,12 @@ pub(crate) fn prove_blends(
                 }
             }
         }
-        if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
+        if let Some(fields) = history
+            .features
+            .get_mut(at)
+            .and_then(Value::as_object_mut)
+            .filter(|_| !result_waits)
+        {
             fields.remove(extrude::OUTSIDE_BOUNDS);
             fields.remove(extrude::OUTSIDE_TARGETS);
         }

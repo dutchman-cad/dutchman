@@ -33734,6 +33734,25 @@ fn design_extrude_offset_without_direction_keeps_the_original_body() {
 }
 
 #[test]
+fn a_pattern_of_a_split_new_body_is_refused_by_name() {
+    let _integration_test = crate::parallel_test();
+    let mut model = patterned(json!({"kind": "linear",
+        "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 30.0, "count": 2,
+        "omitted_instances": [], "symmetric": false}));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    feature_row(&mut wire, "f3d:model:feature#2")["definition"]["value"]["value"]["extent"] = json!({
+        "kind": "two_sided", "first": {"termination": {"kind": "blind", "length": 2.0}},
+        "second": {"termination": {"kind": "through_all"}}});
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(&model, &two_sided_split_writer());
+    assert!(
+        history_line(&report).contains("two-sided extrude that makes a new body"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
 fn native_helpers_keep_rectangle_circle_and_divided_rectangle_extrudes_mapped() {
     let _integration_test = crate::parallel_test();
     for outline in ["rectangle", "circle", "divided"] {
