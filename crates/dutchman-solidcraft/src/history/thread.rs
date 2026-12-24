@@ -743,17 +743,17 @@ fn picked_on_rim(face: &Value, ctx: &Context) -> bool {
         return false;
     }
     let middle = || {
-        let state = ctx.row(
+        let state = ctx.whole(ctx.row(
             "feature_input_topologies",
             face.pointer("/value/state")?.as_str()?,
-        )?;
+        )?);
         let id = face.pointer("/value/faces")?.as_array()?.first()?;
         let row = state
             .get("face_geometry")?
             .as_array()?
             .iter()
             .find(|row| row.get("face") == Some(id))?;
-        wall_middle(state, id, row.get("surface")?)
+        wall_middle(&state, id, row.get("surface")?)
     };
     middle().is_none()
 }
@@ -1814,37 +1814,49 @@ mod tests {
                 0.0,
             ),
         ] {
-            let mut model = model();
-            model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+            for shared in [false, true] {
+                let mut model = model();
+                model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
                 "edge_geometry": edges, "face_geometry": [{"face": "old", "reversed": false,
                     "surface": {"kind": "cylinder", "radius": 5.0,
                         "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
                         "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
                         "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}]}]);
-            let mut d = definition();
-            d["face"] =
-                json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
-            d["designation"] = json!("M10x1.5");
-            d["diameter"] = json!(10.0);
-            d["pitch"] = json!(1.5);
-            d["major_diameter"] = json!(9.85);
-            let mut ctx = Context::testing(&model);
-            ctx.target_version = "0.54.1".parse().unwrap();
-            ctx.named_bodies
-                .push(("body".to_owned(), "Body".to_owned()));
-            let out = map(
-                &json!({"id": "thread"}),
-                &d,
-                &mut ctx,
-                &mut Report::default(),
-            )
-            .unwrap();
-            assert_eq!(ctx.extra.len(), 1);
-            assert_eq!(ctx.extra[0]["faces"][0], json!([5.0, 0.0, height]));
-            assert_eq!(ctx.extra[0]["distance"], "-0.075 mm");
-            assert!((out["face"][2].as_f64().unwrap() - height).abs() < 1e-9);
-            // Only a pick that may lie on the rim waits for a comparison.
-            assert_eq!(ctx.input_resizes.is_empty(), height > 0.0);
+                // A state can name its rows by their place in the model's shared list.
+                if shared {
+                    let state = &mut model["feature_input_topologies"][0];
+                    let mut rows = state["edge_geometry"].as_array().unwrap().clone();
+                    let parts: Vec<_> = (0..rows.len()).collect();
+                    rows.push(state["face_geometry"][0].clone());
+                    state["edge_geometry"] = json!({"parts": parts});
+                    state["face_geometry"] = json!({"parts": [rows.len() - 1]});
+                    model[dutchman_core::state_parts::ARENA] = json!(rows);
+                }
+                let mut d = definition();
+                d["face"] =
+                    json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+                d["designation"] = json!("M10x1.5");
+                d["diameter"] = json!(10.0);
+                d["pitch"] = json!(1.5);
+                d["major_diameter"] = json!(9.85);
+                let mut ctx = Context::testing(&model);
+                ctx.target_version = "0.54.1".parse().unwrap();
+                ctx.named_bodies
+                    .push(("body".to_owned(), "Body".to_owned()));
+                let out = map(
+                    &json!({"id": "thread"}),
+                    &d,
+                    &mut ctx,
+                    &mut Report::default(),
+                )
+                .unwrap();
+                assert_eq!(ctx.extra.len(), 1);
+                assert_eq!(ctx.extra[0]["faces"][0], json!([5.0, 0.0, height]));
+                assert_eq!(ctx.extra[0]["distance"], "-0.075 mm");
+                assert!((out["face"][2].as_f64().unwrap() - height).abs() < 1e-9);
+                // Only a pick that may lie on the rim waits for a comparison.
+                assert_eq!(ctx.input_resizes.is_empty(), height > 0.0);
+            }
         }
     }
 
