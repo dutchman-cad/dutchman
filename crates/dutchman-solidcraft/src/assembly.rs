@@ -1642,8 +1642,8 @@ impl Builder<'_> {
             if suppressed == Some(true) {
                 continue;
             }
-            let written = if self.writer.resolved_version() < crate::SolidCraftVersion::V0_60_0 {
-                Err("a mirrored occurrence needs SolidCraft 0.60 or newer")
+            let written = if self.writer.resolved_version() < crate::SolidCraftVersion::V0_69_0 {
+                Err("a mirrored occurrence needs SolidCraft 0.69 or newer")
             } else {
                 self.mirror_relations(model, assembly, top, joints, &followers, mirror)
             };

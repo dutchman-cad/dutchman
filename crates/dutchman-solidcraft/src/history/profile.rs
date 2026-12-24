@@ -3541,9 +3541,9 @@ mod tests {
         assert!(x > 0.0 && x < 20.0 && y > 0.0 && y < 20.0, "{x} {y}");
         assert!((x - 16.0).hypot(y - 10.0) > 4.0, "{x} {y}");
         assert!((x - 4.0).hypot(y - 10.0) > 4.0, "{x} {y}");
-        for older in ["0.53.0", "0.59.0"] {
+        for older in ["0.53.0", "0.60.0", "0.67.1"] {
             let why = picked_for(&curves, &around, &[], older).unwrap_err();
-            assert!(why.contains("choose SolidCraft 0.60 or newer"), "{why}");
+            assert!(why.contains("choose SolidCraft 0.69 or newer"), "{why}");
         }
     }
 

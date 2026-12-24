@@ -41,8 +41,8 @@ pub(crate) fn map(
     // A hole to both sides settles the sides of its pair itself.
     let side_unproven = definition.get("both_sides").is_none()
         && side_unproven(feature, points.as_ref(), direction, ctx);
-    if side_unproven && ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
-        return Err("a hole drilled along its sketch normal, with no proven material side, needs SolidCraft 0.60 or newer".to_owned());
+    if side_unproven && ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err("a hole drilled along its sketch normal, with no proven material side, needs SolidCraft 0.69 or newer".to_owned());
     }
     let infers_body = definition.get("infer_target_body").and_then(Value::as_bool) == Some(true);
     if infers_body {

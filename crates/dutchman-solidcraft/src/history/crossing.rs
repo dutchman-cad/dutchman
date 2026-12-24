@@ -1038,7 +1038,7 @@ impl Unsettled {
             }
             Self::NoArea => "the boundary encloses no area",
             Self::OldTarget => {
-                "choose SolidCraft 0.60 or newer as the target to select a region with this boundary"
+                "choose SolidCraft 0.69 or newer as the target to select a region with this boundary"
             }
             Self::Charts => "its arcs can be read in two ways that give different regions",
             Self::NoPoint => {
