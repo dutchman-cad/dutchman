@@ -169,7 +169,7 @@ fn step_name(step: &Value) -> Option<&str> {
 }
 
 /// The names of the steps `step` repeats.
-fn repeated(step: &Value) -> impl Iterator<Item = &str> {
+pub(crate) fn repeated(step: &Value) -> impl Iterator<Item = &str> {
     references(step)
         .into_iter()
         .filter_map(|reference| match reference {
