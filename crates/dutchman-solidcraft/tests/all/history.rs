@@ -18258,6 +18258,26 @@ fn displaced_draft_requires_a_source_checkpoint() {
     assert!(history_line(&report).contains("stored source result edge checkpoint"));
 }
 
+/// A SolidCraft that gives no answer in time.
+#[derive(Debug)]
+struct OutOfTime;
+
+impl dutchman_solidcraft::SolidCraftEvaluator for OutOfTime {
+    fn evaluate(&self, _: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+        Err("timed out".to_owned())
+    }
+
+    fn run(
+        &self,
+        _: &[u8],
+        _: &[Value],
+        _: std::time::Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        Err("timed out".to_owned())
+    }
+}
+
 /// An untapered join that starts at the top face and runs back into the block, with no result
 /// stored after it.
 fn reversed_face_start(change: impl FnOnce(&mut Value)) -> Model {
@@ -18281,6 +18301,12 @@ fn a_reversed_face_start_without_a_stored_result_stays_only_where_the_finished_s
         (checked(10.0), None),
         (checked(12.0), Some("replay differs")),
         (trim_extent_writer(), Some("could not confirm its start")),
+        (
+            trim_extent_writer()
+                .replay(Verification::Auto)
+                .evaluator(std::sync::Arc::new(OutOfTime)),
+            Some("could not confirm its start"),
+        ),
     ] {
         let kept = refusal.is_none();
         let (document, report) = convert(&model, &writer);
