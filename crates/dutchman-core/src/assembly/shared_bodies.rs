@@ -171,15 +171,16 @@ mod tests {
         };
         let mut connected = 0;
         for _ in 0..400 {
-            let states: Vec<State> = (0..1 + next(5))
+            let states: Vec<State> = (0..1 + next(6))
                 .map(|_| {
-                    let bodies: BTreeSet<String> =
-                        (0..next(4)).map(|_| format!("body{}", next(8))).collect();
+                    let bodies: BTreeSet<String> = (0..1 + next(4))
+                        .map(|_| format!("body{}", next(6)))
+                        .collect();
                     let mut owned = BTreeMap::new();
                     for (level, above) in [("shell", "body"), ("face", "shell"), ("loop", "face")] {
-                        for _ in 0..next(6) {
+                        for _ in 0..2 + next(6) {
                             // Some owners are not in the state.
-                            let owner = format!("{above}{}", next(9));
+                            let owner = format!("{above}{}", next(7));
                             owned.insert((level, format!("{level}{}", next(12))), owner);
                         }
                     }
