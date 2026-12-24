@@ -473,9 +473,9 @@ impl BodyTargets {
     }
 }
 
-/// Marks each sweep of an extrude row as changing every body before it.
+/// Marks each sweep of an extrude or revolve row as changing every body before it.
 fn mark_every_body(row: &mut Value) {
-    if kind(row) != Some("extrude") {
+    if !matches!(kind(row), Some("extrude" | "revolve")) {
         return;
     }
     let Some(value) = row.get_mut("value").and_then(Value::as_object_mut) else {

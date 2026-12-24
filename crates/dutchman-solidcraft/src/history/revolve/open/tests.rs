@@ -333,6 +333,64 @@ fn a_full_and_a_partial_turn_map_with_a_region_sketch() {
 }
 
 #[test]
+fn an_open_cut_takes_every_piece_only_where_the_source_states_or_proves_one_body() {
+    let entities = lines(&[[5.0, 8.0], [5.0, 12.0]]);
+    let mark = crate::verify::ONE_SOURCE_BODY;
+    let all = json!({"kind":"all"});
+    let unread = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+    let seed = json!({"type":"extrude","operation":"new_body","name":"Seed"});
+    let copies = json!({"type":"mirror","features":["Seed"]});
+    let one = [seed.clone(), copies];
+    let two = [seed.clone(), seed];
+    for (targets, bodies, preceding, version, marked) in [
+        // Stated: how the bodies came to be does not matter.
+        (&all, 2, &two, "0.69.0", true),
+        (&all, 2, &two, "0.68.0", false),
+        // Not stated: one final body, and every step before works on the first one.
+        (&unread, 1, &one, "0.69.0", true),
+        (&unread, 1, &one, "0.68.0", false),
+        (&unread, 1, &two, "0.69.0", false),
+        (&unread, 2, &one, "0.69.0", false),
+    ] {
+        let id = "solidedge:model:feature#2";
+        let mut model = model(&entities);
+        model["bodies"] = (0..bodies)
+            .map(|n| json!({"id":format!("body{n}")}))
+            .collect();
+        let design = json!({"features":[{"id":id,"definition":{"operation":{
+            "kind":"revolve","value":{"output":{"boolean":{"kind":"apply",
+                "op":{"kind":"cut"},"targets":targets}}}}}}]});
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        ctx.target_version = version.parse().unwrap();
+        let (_, sketch) = synthesized(1, "Profile", FRAME, &entities).unwrap();
+        ctx.sketches.insert("profile".into(), sketch);
+        ctx.builds = true;
+        let definition = json!({"op":"cut","open_side":"left","construction":{
+            "kind":"resolved","value":{"profile":{"kind":"sketch","value":"profile"},
+            "solid":true,"axis":{"origin":{"x":0.0,"y":0.0,"z":0.0},
+                "direction":{"x":1.0,"y":0.0,"z":0.0}},
+            "extent":{"kind":"one_sided","termination":{"kind":"angle","angle":TAU}}}}});
+        let feature = json!({"id":id,"ordinal":5});
+        let mut cut = map(&feature, &definition, &mut ctx).unwrap();
+        extrude::mark_one_source_body(&feature, &mut cut, &ctx, preceding);
+        let bounds = &cut[extrude::OUTSIDE_BOUNDS];
+        let case = format!("{targets} {bodies} {version}");
+        assert_eq!(bounds.get(mark).is_some(), marked, "{case}");
+        let piece = |x: f64| crate::verify::Placed {
+            center: Some([x, 0.0, 0.0]),
+            lengths: Some([2.0, 2.0 * RADIUS, 2.0 * RADIUS]),
+            size: None,
+            volume: None,
+            faces: None,
+        };
+        let pieces = [piece(4.0), piece(12.0)];
+        let proof = crate::verify::outside_contained(bounds, None, Some(&pieces), None);
+        assert_eq!(proof.is_ok(), marked, "{case}: {proof:?}");
+    }
+}
+
+#[test]
 fn the_helper_region_holds_the_measured_body() {
     let (result, _) = revolve(&lines(&[[5.0, 8.0], [5.0, 12.0]]), "cut", "left", TAU, true);
     let axis = result.unwrap()[extrude::OUTSIDE_BOUNDS]["axis"].clone();

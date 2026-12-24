@@ -187,7 +187,11 @@ fn sweeps(
         let earlier_rows = ctx.extra.len();
         let mut sweep = match family {
             "extrude" => extrude::map(&source, definition, ctx, &prefix)?,
-            "revolve" => revolve::map(&source, definition, ctx)?,
+            "revolve" => {
+                let mut turned = revolve::map(&source, definition, ctx)?;
+                extrude::mark_one_source_body(&source, &mut turned, ctx, &prefix);
+                turned
+            }
             _ => return Err(malformed.into()),
         };
         // The other half of a sweep to both sides names its sketch too.

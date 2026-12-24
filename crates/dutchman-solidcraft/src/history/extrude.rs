@@ -1184,14 +1184,10 @@ fn map_ends(
         );
     }
     let operation = first_body(operation(definition.get("op"))?, ctx);
-    // A Solid Edge part that ends as one body keeps every copy of its first protrusion in that
-    // body, so a cut through every body cuts the source's one.
-    let one_body = feature
-        .get("id")
-        .and_then(Value::as_str)
-        .is_some_and(|id| id.starts_with("solidedge:"))
-        && ctx.arena("bodies").len() == 1;
-    let sole_unnamed_seed = |preceding: &[Value]| unnamed_seed(preceding, one_body);
+    let one_body = one_design_body(feature, ctx);
+    let target = ctx.target_version;
+    let sole_unnamed_seed = |preceding: &[Value]| one_seed(preceding, one_body, target);
+    let every_body = operation == "cut" && takes_every_body(feature, definition, ctx);
     if operation == "cut"
         && extent.get("through_all").and_then(Value::as_bool) == Some(true)
         && ctx.named_bodies.is_empty()
@@ -1210,7 +1206,10 @@ fn map_ends(
             let results = ctx.arena("feature_result_topologies");
             let targets_only =
                 results.iter().all(only_names_a_target) && sole_unnamed_seed(preceding);
-            sole_target_cut(targets_only, results.is_empty(), ctx.target_version)?;
+            // A cut that states all bodies needs no name for them, only a body to cut.
+            if !(every_body && ctx.builds) {
+                sole_target_cut(targets_only, results.is_empty(), ctx.target_version)?;
+            }
         }
     }
     let end = end_of_sweep(definition, &extent, &sketch, start_height, forward)
@@ -1376,10 +1375,11 @@ fn map_ends(
                 fields.insert(OUTSIDE_TARGETS.to_owned(), json!(targets));
             }
             if let Some(mut bounds) = outside_bounds {
-                // The copies of the first protrusion are parts of the source's one body.
+                // A stated "all bodies" takes every piece. Without it, the copies and the pieces
+                // of the first protrusion are parts of the source's one body.
                 if open_side.is_some() && operation == "cut" {
                     if let Some(region) = bounds.as_object_mut() {
-                        if one_body && sole_unnamed_seed(preceding) {
+                        if every_body || one_body && sole_unnamed_seed(preceding) {
                             region.insert(crate::verify::ONE_SOURCE_BODY.to_owned(), json!(true));
                         }
                         if let Some((low, high)) = span {
@@ -1555,6 +1555,81 @@ pub(super) fn stored_targets(
     }
     let selection = json!({"kind": "bodies", "value": ids});
     super::modify::body_names(feature, &selection, ctx).map(Some)
+}
+
+/// Whether the part ends as one body. A Solid Edge part keeps every copy and every piece of its
+/// first protrusion in that body, so a cut through every body cuts the source's one.
+fn one_design_body(feature: &Value, ctx: &Context) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("solidedge:"))
+        && ctx.arena("bodies").len() == 1
+}
+
+/// Whether every body before the step comes from the first one. From SolidCraft 0.69 on, a part
+/// that ends as one body may have left it in pieces by any step that changes a body in place.
+fn one_seed(preceding: &[Value], one_body: bool, target: crate::SolidCraftVersion) -> bool {
+    if one_body && target >= crate::SolidCraftVersion::V0_69_0 {
+        follows_seed(preceding, Follow::Pieces)
+    } else {
+        unnamed_seed(preceding, one_body)
+    }
+}
+
+/// Marks the open cut of a revolve whose input bodies are all pieces of the source's one body,
+/// as an extrude marks its own.
+pub(super) fn mark_one_source_body(
+    feature: &Value,
+    cut: &mut Value,
+    ctx: &Context,
+    preceding: &[Value],
+) {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0
+        || cut.get("operation").and_then(Value::as_str) != Some("cut")
+        || !one_design_body(feature, ctx)
+        || !one_seed(preceding, true, ctx.target_version)
+    {
+        return;
+    }
+    if let Some(region) = cut
+        .get_mut(OUTSIDE_BOUNDS)
+        .and_then(Value::as_object_mut)
+        .filter(|region| region.contains_key("open_side"))
+    {
+        region.insert(crate::verify::ONE_SOURCE_BODY.to_owned(), json!(true));
+    }
+}
+
+/// Whether the source states that the step changes every body before it: its design record
+/// says "all", or the projection proved that its list names each of them. A record without a
+/// target says neither. Needs SolidCraft 0.69 or newer, as earlier targets keep their history.
+pub(super) fn takes_every_body(feature: &Value, definition: &Value, ctx: &Context) -> bool {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return false;
+    }
+    if definition.get("every_input_body").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let mut records = ctx
+        .design
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|record| record.get("id").and_then(Value::as_str) == Some(id));
+    let (Some(record), None) = (records.next(), records.next()) else {
+        return false;
+    };
+    record
+        .pointer("/definition/operation/value/output/boolean")
+        .is_some_and(|boolean| {
+            boolean.get("kind").and_then(Value::as_str) == Some("apply")
+                && boolean.pointer("/targets/kind").and_then(Value::as_str) == Some("all")
+        })
 }
 
 /// Whether a target pick names a body in a form [`stored_targets`] resolves: a body generated
@@ -1905,19 +1980,49 @@ pub(super) fn result_only() -> super::blend::Pending {
 /// Datums are resolved separately and add no written timeline feature. With `one_body`, the
 /// source keeps the copies of that seed in its one body, so repeating the seed is allowed.
 fn unnamed_seed(preceding: &[Value], one_body: bool) -> bool {
+    follows_seed(
+        preceding,
+        if one_body {
+            Follow::Copies
+        } else {
+            Follow::Seed
+        },
+    )
+}
+
+/// Which steps after the first body [`follows_seed`] takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Follow {
+    /// Steps that leave one body, whatever the source states.
+    Seed,
+    /// Also copies of the seed: the source ends as one body.
+    Copies,
+    /// Also every step that changes the source's one body in place or adds to it, and copies of
+    /// copies. What it leaves may be several separate pieces.
+    Pieces,
+}
+
+/// Whether every written step works on the body that the first solid step makes. A second new
+/// body, a pattern of whole bodies and a step of any other kind say no.
+fn follows_seed(preceding: &[Value], follow: Follow) -> bool {
+    let pieces = follow == Follow::Pieces;
     let mut seeded = false;
     for (index, feature) in preceding.iter().enumerate() {
         match feature.get("type").and_then(Value::as_str) {
             Some("sketch") => continue,
-            Some("extrude" | "revolve") => match feature.get("operation").and_then(Value::as_str) {
-                Some("new_body") if !seeded => seeded = true,
-                Some("join" | "cut" | "intersect") if seeded => {}
-                _ => return false,
-            },
+            Some(kind) if sweeps(kind, pieces) => {
+                match feature.get("operation").and_then(Value::as_str) {
+                    Some("new_body") if !seeded => seeded = true,
+                    Some("join" | "cut" | "intersect") if seeded => {}
+                    _ => return false,
+                }
+            }
             // A sheet-metal base or contour flange always makes a body of its own, so it
             // states no operation.
             Some("sheet_base" | "sheet_contour") if !seeded => seeded = true,
             Some("hole" | "fillet" | "chamfer") if seeded => {}
+            Some("shell" | "draft" | "offset_face" | "thread" | "sheet_flange")
+                if seeded && pieces => {}
             Some("pattern" | "mirror") if seeded => {
                 // Body patterns and patterns of a new-body feature add bodies.
                 if feature.get("bodies").is_some() {
@@ -1938,8 +2043,8 @@ fn unnamed_seed(preceding: &[Value], one_body: bool) -> bool {
                             return false;
                         };
                         matches.next().is_none()
-                            && (repeat_preserves_body(candidate)
-                                || one_body && opens_body(candidate))
+                            && (repeat_preserves_body(candidate, pieces)
+                                || follow != Follow::Seed && opens_body(candidate, pieces))
                     })
                 {
                     return false;
@@ -1951,18 +2056,26 @@ fn unnamed_seed(preceding: &[Value], one_body: bool) -> bool {
     seeded
 }
 
-fn opens_body(feature: &Value) -> bool {
-    matches!(
-        feature.get("type").and_then(Value::as_str),
-        Some("extrude" | "revolve")
-    ) && feature.get("operation").and_then(Value::as_str) == Some("new_body")
+/// Whether a feature of this type makes, joins or cuts a body by its `operation`.
+fn sweeps(kind: &str, pieces: bool) -> bool {
+    matches!(kind, "extrude" | "revolve") || pieces && matches!(kind, "sweep" | "loft" | "coil")
 }
 
-fn repeat_preserves_body(feature: &Value) -> bool {
+fn opens_body(feature: &Value, pieces: bool) -> bool {
+    feature
+        .get("type")
+        .and_then(Value::as_str)
+        .is_some_and(|kind| sweeps(kind, pieces))
+        && feature.get("operation").and_then(Value::as_str) == Some("new_body")
+}
+
+fn repeat_preserves_body(feature: &Value, pieces: bool) -> bool {
     match feature.get("type").and_then(Value::as_str) {
         // A blend repeated on other edges changes the bodies that hold them and makes none.
         Some("hole" | "fillet" | "chamfer") => true,
-        Some("extrude" | "revolve") => matches!(
+        // An earlier repeat was checked when the walk passed it: its copies are pieces too.
+        Some("pattern" | "mirror") => pieces,
+        Some(kind) if sweeps(kind, pieces) => matches!(
             feature.get("operation").and_then(Value::as_str),
             Some("join" | "cut")
         ),
@@ -3648,6 +3761,48 @@ mod tests {
         let repeated = [seed, json!({"type":"pattern", "features":["Seed"]})];
         assert!(super::unnamed_seed(&repeated, true));
         assert!(!sole_unnamed_seed(&repeated));
+    }
+
+    #[test]
+    fn steps_on_the_one_source_body_may_leave_it_in_pieces() {
+        let pieces = |steps: &[Value]| follows_seed(steps, Follow::Pieces);
+        let seed = json!({"type":"extrude", "operation":"new_body", "name":"Seed"});
+        let cut = json!({"type":"extrude", "operation":"cut", "name":"Cut"});
+        let copies = json!({"type":"pattern", "features":["Seed"], "name":"Copies"});
+        let copies_again = json!({"type":"mirror", "features":["Copies"], "name":"Again"});
+        for step in [
+            cut.clone(),
+            copies.clone(),
+            json!({"type":"sweep", "operation":"join"}),
+            json!({"type":"loft", "operation":"cut"}),
+            json!({"type":"coil", "operation":"cut"}),
+            json!({"type":"shell"}),
+            json!({"type":"draft"}),
+            json!({"type":"offset_face"}),
+            json!({"type":"thread"}),
+            json!({"type":"sheet_flange"}),
+        ] {
+            assert!(pieces(&[seed.clone(), step.clone()]), "{step}");
+            assert!(!pieces(&[step.clone(), seed.clone()]), "{step}");
+        }
+        // Copies of copies are pieces of the same body.
+        let repeated = [seed.clone(), copies.clone(), copies_again.clone()];
+        assert!(pieces(&repeated));
+        assert!(!super::unnamed_seed(&repeated, true));
+        assert!(!super::unnamed_seed(&repeated, false));
+        // A step that may make a body of its own, or that copies whole bodies, proves nothing.
+        for step in [
+            seed.clone(),
+            json!({"type":"sweep", "operation":"new_body"}),
+            json!({"type":"sweep"}),
+            json!({"type":"sheet_contour"}),
+            json!({"type":"import"}),
+            json!({"type":"mirror", "bodies":["Body"], "features":["Seed"]}),
+            json!({"type":"pattern", "features":["Unknown"]}),
+            json!({"type":"pattern", "features":[]}),
+        ] {
+            assert!(!pieces(&[seed.clone(), step.clone()]), "{step}");
+        }
     }
 
     #[test]
@@ -5381,6 +5536,137 @@ mod open_cut_tests {
                 "{id}"
             );
         }
+    }
+
+    /// The design record of the step `cut`, with the targets of its Boolean.
+    fn cut_record(targets: Option<Value>) -> Value {
+        let mut boolean = json!({"kind":"apply","op":{"kind":"cut"}});
+        if let Some(targets) = targets {
+            boolean["targets"] = targets;
+        }
+        json!({"features":[{"id":"cut","definition":{"operation":{
+            "kind":"extrude","value":{"output":{"boolean":boolean}}}}}]})
+    }
+
+    fn unread() -> Value {
+        json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}})
+    }
+
+    #[test]
+    fn an_open_cut_that_states_all_bodies_takes_every_piece() {
+        let model = open_cut_model();
+        let extent =
+            json!({"kind":"one_sided","side":{"termination":{"kind":"blind","length":4.0}}});
+        for (targets, version, marked) in [
+            (Some(json!({"kind":"all"})), "0.69.0", true),
+            (Some(json!({"kind":"all"})), "0.68.0", false),
+            (Some(unread()), "0.69.0", false),
+            (None, "0.69.0", false),
+        ] {
+            let design = cut_record(targets.clone());
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.target_version = version.parse().unwrap();
+            let cut = mapped_open_cut(&mut ctx, &model, extent.clone()).unwrap();
+            let bounds = &cut[OUTSIDE_BOUNDS];
+            assert_eq!(
+                bounds.get(crate::verify::ONE_SOURCE_BODY).is_some(),
+                marked,
+                "{targets:?} {version}"
+            );
+            // SolidCraft cuts every body when the written step lists none.
+            assert!(cut.get("targets").is_none());
+            assert!(cut.get(OUTSIDE_TARGETS).is_none());
+            // Two pieces that the line crosses: only a stated target settles them.
+            let piece = |x: f64| crate::verify::Placed {
+                center: Some([x, 0.0, 0.0]),
+                lengths: Some([0.5, 1.0, 1.0]),
+                size: None,
+                volume: None,
+                faces: None,
+            };
+            let proof = crate::verify::outside_contained(
+                bounds,
+                None,
+                Some(&[piece(-0.5), piece(0.5)]),
+                None,
+            );
+            assert_eq!(proof.is_ok(), marked, "{targets:?} {version}: {proof:?}");
+            if !marked {
+                assert_eq!(proof.unwrap_err(), crate::verify::OPEN_CUT_TARGET);
+            }
+        }
+    }
+
+    #[test]
+    fn a_through_all_cut_that_states_all_bodies_needs_no_named_body() {
+        let corners = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let entities: Vec<Value> = (0..4)
+            .map(|k| {
+                let (a, b) = (corners[k], corners[(k + 1) % 4]);
+                json!({"id":format!("line{k}"),"sketch":"closed","geometry":{"kind":"line",
+                    "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
+            })
+            .collect();
+        let model = json!({"sketches":[{"id":"closed","placement":{"kind":"resolved","frame":{
+                "origin":{"x":0.0,"y":0.0,"z":0.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0},
+                "normal":{"x":0.0,"y":0.0,"z":1.0}}}}],
+            "sketch_entities":entities,"features":[]});
+        // Two bodies of their own, so nothing but the stated target says what is cut.
+        let body = |name: &str| json!({"type":"extrude","operation":"new_body","name":name});
+        let preceding = [body("First"), body("Second")];
+        let cut = |targets: Option<Value>, builds: bool| {
+            let design = cut_record(targets);
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.target_version = "0.69.0".parse().unwrap();
+            ctx.builds = builds;
+            let id = ctx.id();
+            let frame = ([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            let (_, mapped) =
+                super::super::sketch::synthesized(id, "Closed", frame, &entities).unwrap();
+            ctx.sketches.insert("closed".into(), mapped);
+            map(
+                &json!({"id":"cut","name":"Cut","ordinal":3}),
+                &json!({"profile":{"kind":"sketch","value":"closed"},"op":"cut","solid":true,
+                    "start":{"kind":"profile_plane"},"direction":{"kind":"profile_normal"},
+                    "extent":{"kind":"one_sided","side":{"termination":{"kind":"through_all"},"draft":0.0}}}),
+                &mut ctx,
+                &preceding,
+            )
+        };
+        let written = cut(Some(json!({"kind":"all"})), true).unwrap();
+        assert_eq!(written["operation"], "cut");
+        assert_eq!(written["extent"]["through_all"], true);
+        assert!(written.get("targets").is_none());
+        for (targets, builds) in [
+            (None, true),
+            (Some(unread()), true),
+            (Some(json!({"kind":"all"})), false),
+        ] {
+            let why = cut(targets.clone(), builds).unwrap_err();
+            assert!(why.contains("no earlier named body"), "{targets:?}: {why}");
+        }
+    }
+
+    #[test]
+    fn a_proven_list_of_every_body_counts_as_all_bodies() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.69.0".parse().unwrap();
+        let step = json!({"id":"cut"});
+        assert!(takes_every_body(
+            &step,
+            &json!({"every_input_body":true}),
+            &ctx
+        ));
+        assert!(!takes_every_body(&step, &json!({}), &ctx));
+        ctx.target_version = "0.68.0".parse().unwrap();
+        assert!(!takes_every_body(
+            &step,
+            &json!({"every_input_body":true}),
+            &ctx
+        ));
     }
 
     #[test]

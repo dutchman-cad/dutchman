@@ -307,6 +307,8 @@ fn a_revolve_takes_every_body_but_not_some() {
     let (rows, report) = run(&[1, 2]);
     no_stops(&report);
     assert_eq!(operands(&rows, 3)["op"], "cut");
+    // The writer must know that the list was proven to be every body.
+    assert_eq!(operands(&rows, 3)["every_input_body"], true);
     let reason = stop(&run(&[1]).1, 3).unwrap();
     assert!(reason.contains("only for extrudes and sweeps"), "{reason}");
 }

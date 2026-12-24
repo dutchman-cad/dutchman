@@ -352,8 +352,14 @@ pub(super) fn map(
             }
         })?;
         let mut bounds = region_bounds(frame, line, size, &entities, side);
-        if let Some(fields) = bounds.as_object_mut().filter(|_| closed.sized) {
-            fields.insert(extrude::UNMEASURED.to_owned(), json!(true));
+        if let Some(fields) = bounds.as_object_mut() {
+            if closed.sized {
+                fields.insert(extrude::UNMEASURED.to_owned(), json!(true));
+            }
+            // The source states that the cut takes every body, so it takes every piece.
+            if extrude::takes_every_body(feature, definition, ctx) {
+                fields.insert(crate::verify::ONE_SOURCE_BODY.to_owned(), json!(true));
+            }
         }
         (closed.rows, Some(bounds), false)
     } else {

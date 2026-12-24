@@ -876,6 +876,20 @@ second new body, a pattern of whole bodies, or a step that Dutchman cannot follo
 An open profile cut of such a part that states no target takes from every one of those
 copies its region meets.
 
+One body in the source can be several separate pieces, which SolidCraft counts as bodies of their
+own. For SolidCraft 0.69 or newer, a cut takes all of them in two cases:
+
+- The file states that the cut takes all bodies, or its list names every one. This holds for
+  open and closed profiles, extrudes, revolves, and holes, with any number of bodies before it.
+- The file states no target, but it is a Solid Edge part that ends as one body, and every step
+  before the cut works on the first body. Such a step is a join, cut, or intersection by an
+  extrude, revolve, sweep, loft, or coil, a hole, fillet, chamfer, shell, draft, thread, moved
+  face, or edge flange, or a pattern or mirror of the first body, of a join, cut, hole, or blend,
+  or of another pattern.
+
+After a second new body, a pattern of whole bodies, an import, or a second base or contour flange,
+an open profile cut without a stated target follows the next rule.
+
 An open profile cut that states no target, with several bodies before it, is otherwise written
 only when its sweep can reach exactly one of them. A body is out of reach when its box lies
 wholly before or past the sweep (a blind, symmetric, or one-sided through-all sweep without
@@ -1926,9 +1940,10 @@ check as an outside cut. A cut that runs to both sides checks each half on its o
 and its own input body. An open profile cut, or a cut outside a profile, that ends at the next
 face is always written as through all and needs the comparison in
 [Cuts to the next face](#cuts-to-the-next-face): a stored body before the
-cut proves the first face only over the drawn profile. Where the file stores no result for the step, a cut that names no
-target body is refused when several bodies exist before it. Ambiguous chains retain the
-original geometry with a reason.
+cut proves the first face only over the drawn profile. Where the file stores no result for the
+step, an open profile cut that states no target is refused when it can meet several bodies, unless
+the file proves that they are pieces of one body. A cut that states all bodies takes each of them.
+Ambiguous chains retain the original geometry with a reason.
 
 An extension can leave the body and meet a second part of it, such as the other leg of a U.
 The file does not say whether the cut stops at the first exit. Dutchman compares the edges of

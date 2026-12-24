@@ -7370,6 +7370,7 @@ fn map_feature(
         },
         Some("revolve") => {
             let mut mapped = revolve::map(feature, definition, ctx)?;
+            extrude::mark_one_source_body(feature, &mut mapped, ctx, preceding);
             note_earlier_removal(feature, &mut mapped, report);
             Ok(Mapped::Feature(mapped))
         }
