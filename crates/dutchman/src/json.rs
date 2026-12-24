@@ -2230,6 +2230,7 @@ mod tests {
             bodies: 3,
             unchecked: true,
         });
+        report.record_wrong_bodies(vec!["Test".into()]);
         report.record_failed_steps(vec![FailedStep {
             name: "Test".into(),
             reason: "Synthetic reason".into(),
