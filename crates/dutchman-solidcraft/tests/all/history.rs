@@ -49766,6 +49766,7 @@ fn a_piece_that_makes_no_solid_stops_the_history_with_its_reason() {
 
 /// [`WholeDesignNumbers`] that does not say what its evaluated bodies are called, so no replay
 /// can tell which feature made which body.
+#[derive(Debug)]
 struct NamelessBodies;
 
 impl dutchman_solidcraft::SolidCraftEvaluator for NamelessBodies {
