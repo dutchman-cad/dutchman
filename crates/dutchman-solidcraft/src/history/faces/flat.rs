@@ -168,14 +168,14 @@ fn middle(boundary: &Boundary, height: f64) -> Option<Uv> {
             .then(|| a[0] + (b[0] - a[0]) * (height - a[1]) / (b[1] - a[1]))
     };
     let mut crossings: Vec<f64> = boundary.pieces.iter().filter_map(crossing).collect();
-    if crossings.len() % 2 != 0 {
+    crossings.sort_by(f64::total_cmp);
+    let (ways, rest) = crossings.as_chunks::<2>();
+    if !rest.is_empty() {
         return None;
     }
-    crossings.sort_by(f64::total_cmp);
-    let ways = crossings.chunks_exact(2).filter_map(|way| {
-        let &[from, to] = way else { return None };
-        Some((to - from, f64::midpoint(from, to)))
-    });
+    let ways = ways
+        .iter()
+        .map(|&[from, to]| (to - from, f64::midpoint(from, to)));
     let longest = ways.max_by(|a, b| a.0.total_cmp(&b.0))?;
     Some([longest.1, height])
 }
