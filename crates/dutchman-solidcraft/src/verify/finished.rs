@@ -168,6 +168,7 @@ mod tests {
                 unmeasured: false,
                 closed: Some(true),
                 faces: Some(6),
+                kernel_faces: None,
                 area: Some(600.0),
                 size: Some(300.0_f64.sqrt()),
                 center: Some([x + 5.0, 5.0, 5.0]),
