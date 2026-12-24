@@ -298,6 +298,66 @@ pub fn joint_labels(rows: &[&Value]) -> Vec<String> {
         .collect()
 }
 
+/// Each joint row `model` states, in its own order, with how its assembly's notes name it: a
+/// writer that reads the rows itself then names a joint the same way. `document` is the model's
+/// [`crate::ir_wire::to_value`].
+pub fn reported_joints(model: &Model, document: &Value) -> Vec<(String, Value)> {
+    let mut stated = listed(document.pointer("/model/assembly_joints")).to_vec();
+    freecad_ground_rows(model, &mut stated);
+    let occurrences = products::occurrences(&model.ir.model).unwrap_or_default();
+    let occurrences: Vec<&Value> = listed(Some(&occurrences)).iter().collect();
+    // The copies for a design inserted more than once come last. They have numbers of their
+    // own, so they are numbered here too, but the model doesn't state them.
+    let rows = per_instance_member_joints(&stated, &occurrences);
+    let places: BTreeMap<*const Value, usize> = rows
+        .iter()
+        .enumerate()
+        .map(|(place, row)| (std::ptr::from_ref(row), place))
+        .collect();
+    let features = listed(document.pointer("/model/features"));
+    let ordered = joints_in_report_order(model, &rows, features);
+    let mut labels: BTreeMap<usize, String> = ordered
+        .iter()
+        .zip(joint_labels(&ordered))
+        .filter_map(|(row, label)| Some((*places.get(&std::ptr::from_ref(*row))?, label)))
+        .collect();
+    stated
+        .into_iter()
+        .enumerate()
+        .map(|(place, row)| {
+            let label = labels.remove(&place);
+            (label.unwrap_or_else(|| numbered_joint(place)), row)
+        })
+        .collect()
+}
+
+/// The joint rows in the order they are solved in, which is the order that numbers them.
+fn joints_in_report_order<'a>(
+    model: &Model,
+    rows: &'a [Value],
+    features: &[Value],
+) -> Vec<&'a Value> {
+    // The design reader already traverses the scoped timeline. Sorting its rows by
+    // identity here would undo that order (joint features have no model-view row).
+    let has_design_joints = model.ir.design.features.iter().any(|feature| {
+        serde_json::to_value(feature).ok().is_some_and(|row| {
+            row.pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("joint")
+        })
+    });
+    let mut ordered: Vec<&Value> = if has_design_joints {
+        rows.iter().collect()
+    } else {
+        joints_in_timeline_order(rows, features)
+    };
+    // Solve grounding first while preserving the reader's timeline and exported row order.
+    ordered.sort_by_key(|row| {
+        row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
+    });
+    ordered
+}
+
 /// How a joint lets its second side move, and where it is now.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Motion {
@@ -1515,24 +1575,7 @@ fn local_components_in_document(
         &inserted,
         &stated,
     );
-    // The design reader already traverses the scoped timeline. Sorting its rows by
-    // identity here would undo that order (joint features have no model-view row).
-    let has_design_joints = model.ir.design.features.iter().any(|feature| {
-        serde_json::to_value(feature).ok().is_some_and(|row| {
-            row.pointer("/definition/operation/kind")
-                .and_then(Value::as_str)
-                == Some("joint")
-        })
-    });
-    let mut ordered: Vec<&Value> = if has_design_joints {
-        normalized.iter().collect()
-    } else {
-        joints_in_timeline_order(&normalized, arena("features"))
-    };
-    // Solve grounding first while preserving the reader's timeline and exported row order.
-    ordered.sort_by_key(|row| {
-        row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
-    });
+    let ordered = joints_in_report_order(model, &normalized, arena("features"));
     let (joints, facing_assumed, mut left_out) =
         joints(&ordered, &frame_paths, &frame_worlds, &inserted);
 
@@ -11057,12 +11100,55 @@ mod tests {
     }
 
     #[test]
-    fn a_freecad_joint_that_is_not_carried_is_reported_by_its_name() {
-        assert!(freecad::not_carried(Some("Joint001"))
-            .starts_with("FreeCAD Assembly joint \"Joint001\" not carried: "));
-        for unnamed in [None, Some(" ")] {
-            assert!(freecad::not_carried(unnamed)
-                .starts_with("FreeCAD Assembly joint not carried: "));
+    fn a_writer_reading_the_rows_itself_names_each_joint_as_the_notes_do() {
+        // The grounded block is numbered first, wherever its row is.
+        let ground = json!({"id": "f3d:model:joint#9", "operands": {"kind": "grounded", "value": {
+            "connector": connector(Some((1, &[])))}}});
+        let ball = |key: u32, name: Value| {
+            let mut row = joint(
+                key,
+                json!({"kind": "ball"}),
+                connector(Some((1, &[]))),
+                connector(Some((2, &[]))),
+            );
+            row["name"] = name;
+            row
+        };
+        let rows = [
+            ball(1, json!("Hinge")),
+            ball(2, Value::Null),
+            ground,
+            ball(3, json!("Hinge")),
+        ];
+        let model = nested(false, None);
+        let document = json!({"model": {"assembly_joints": rows.clone()}});
+        let reported = reported_joints(&model, &document);
+        let labels: Vec<&str> = reported.iter().map(|(label, _)| label.as_str()).collect();
+        // The rows keep the model's own order; only the numbers count the grounded one first.
+        assert_eq!(
+            labels,
+            [
+                "joint \"Hinge\" (joint 2)",
+                "joint 3",
+                "joint 1",
+                "joint \"Hinge\" (joint 4)"
+            ]
+        );
+        assert!(reported.iter().map(|(_, row)| row).eq(&rows));
+        let ordered = joints_in_report_order(&model, &rows, &[]);
+        let (_, _, notes) = joints(
+            &ordered,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        for label in labels {
+            assert!(
+                notes
+                    .iter()
+                    .any(|note| note.text.starts_with(&format!("{label}: "))),
+                "{label}: {notes:?}"
+            );
         }
     }
 

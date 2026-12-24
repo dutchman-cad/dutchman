@@ -80,18 +80,8 @@ pub(crate) fn finish(
         // occurrence correspondence is required, not guessed.
         let wire = dutchman_core::ir_wire::to_value(&model.ir)
             .map_err(|error| Error::Encode(error.to_string()))?;
-        let raw = wire
-            .pointer("/model/assembly_joints")
-            .and_then(Value::as_array);
-        let raw = raw.map_or(&[][..], Vec::as_slice);
         let paths = direct_paths(&wire, assembly);
-        // Core numbers a design's joints with its grounded parts first.
-        let mut raw: Vec<&Value> = raw.iter().collect();
-        raw.sort_by_key(|row| {
-            row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
-        });
-        let labels = dutchman_core::joint_labels(&raw);
-        for (row, label) in raw.into_iter().zip(&labels) {
+        for (label, row) in &dutchman_core::reported_joints(model, &wire) {
             let definition = row.pointer("/operands/value/kind");
             let family = definition
                 .and_then(|kind| kind.get("kind"))

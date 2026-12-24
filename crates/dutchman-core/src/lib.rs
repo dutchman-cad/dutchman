@@ -81,8 +81,8 @@ pub mod repro;
 use std::path::Path;
 
 pub use assembly::{
-    frame_aligned, joint_labels, local_assembly, local_assembly_with_positions, Assembly, Joint,
-    JointNote, LeftOut, Motion, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
+    frame_aligned, joint_labels, local_assembly, local_assembly_with_positions, reported_joints,
+    Assembly, Joint, JointNote, LeftOut, Motion, Placement, MAX_DEPTH, MAX_PARTS, MAX_PLACEMENTS,
 };
 pub use error::{CheckFacts, Error, FILE_DID_NOT_CONVERT, RELEASES};
 pub use format::Format;
