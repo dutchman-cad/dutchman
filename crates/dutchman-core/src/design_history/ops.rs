@@ -1,5 +1,6 @@
 //! The operations projected: extrusions and revolutions of whole sketches, blends, and (in `hole`) holes and threads.
 
+use cadmpeg_ir::design::feature::TimelineMarker;
 use serde_json::{json, Map, Value};
 
 use super::json::{kind, literal, payload, text, vector, xyz};
@@ -20,6 +21,34 @@ pub(super) fn is_imported_solid(stored: &Value) -> bool {
     )
 }
 
+/// What the source states a native step does, where it is something that changes no body. The
+/// native kind is no such statement: a step of a known kind without a marker has none.
+pub(super) fn timeline_marker(operation: &Value) -> Option<TimelineMarker> {
+    if kind(operation) != Some("native") {
+        return None;
+    }
+    serde_json::from_value(payload(operation).get("marker")?.clone()).ok()
+}
+
+/// The row a marked step stands as, `None` where it gets no row. Every marker is listed, so that
+/// a new one needs a decision here before it passes.
+fn marker_row(marker: TimelineMarker) -> Option<&'static str> {
+    match marker {
+        TimelineMarker::ReferenceImage => Some("reference_image"),
+        TimelineMarker::ComponentCreation => Some("insert_component"),
+        // Which component it fixes isn't stated here, so the row is no joint.
+        TimelineMarker::Grounding => Some("tree_node"),
+        // A snapshot of poses; the final ones are in the assembly.
+        TimelineMarker::PositionCapture => None,
+    }
+}
+
+/// Whether a step can't change a body, suppressed or not: a sketch, a datum, or a native step
+/// whose marker says so.
+fn leaves_bodies(operation: &Value) -> bool {
+    matches!(kind(operation), Some("sketch" | "datum")) || timeline_marker(operation).is_some()
+}
+
 pub(super) fn project(
     operation: &Value,
     feature: &str,
@@ -35,6 +64,9 @@ pub(super) fn project(
             .and_then(Value::as_str)
             .unwrap_or("this feature failed the source model's checks")
             .to_owned());
+    }
+    if let Some(row) = timeline_marker(operation).and_then(marker_row) {
+        return Ok((json!({"kind": row, "value": {}}), Vec::new()));
     }
     match kind(operation) {
         Some("curve") => Err(curve_refusal(payload(operation))),
@@ -647,15 +679,13 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
 pub(super) const OTHER_COMPONENTS: &str =
     "its target body isn't stated in the file, and a body of another component could be the target";
 
-/// Whether all steps that can build a body belong to one component. A sketch or datum
-/// of another component builds none, so it does not hide whose the saved bodies are.
+/// Whether all steps that can build a body belong to one component. A sketch, datum, or marked
+/// step of another component builds none, so it does not hide whose the saved bodies are.
 pub(super) fn one_component_builds(plan: &Plan) -> bool {
-    let mut builders = plan.owners.iter().filter(|(id, _)| {
-        !matches!(
-            step_operation(id, plan).and_then(kind),
-            Some("sketch" | "datum")
-        )
-    });
+    let mut builders = plan
+        .owners
+        .iter()
+        .filter(|(id, _)| !step_operation(id, plan).is_some_and(leaves_bodies));
     let first = builders.next().map(|(_, owner)| owner);
     builders.all(|(_, owner)| Some(owner) == first)
 }
@@ -737,8 +767,11 @@ fn later_steps_keep_pieces(position: usize, holes_only: bool, plan: &Plan) -> bo
             let Some(operation) = step_operation(id, plan) else {
                 return false;
             };
+            if leaves_bodies(operation) {
+                return true;
+            }
             match kind(operation) {
-                Some("sketch" | "datum" | "fillet" | "chamfer") => true,
+                Some("fillet" | "chamfer") => true,
                 Some("hole") => {
                     holes_only
                         || plan
@@ -783,8 +816,7 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
     };
     for (id, _) in steps {
         let operation = step_operation(id, plan)?;
-        // Sketches and datums cannot add a body, suppressed or not.
-        if matches!(kind(operation), Some("sketch" | "datum")) {
+        if leaves_bodies(operation) {
             continue;
         }
         if super::suppressed(plan.features.get(id)?).ok()?? {
@@ -894,13 +926,7 @@ pub(super) fn extrude_op(
     let earlier_body = plan.positions.iter().any(|(id, earlier)| {
         earlier < position
             && plan.owners.get(id) == plan.owners.get(feature)
-            && !matches!(
-                plan.features
-                    .get(id)
-                    .and_then(|f| f.pointer("/definition/operation"))
-                    .and_then(kind),
-                Some("sketch" | "datum")
-            )
+            && !step_operation(id, plan).is_some_and(leaves_bodies)
     });
     let cached_body = plan.input_topologies.iter().any(|state| {
         state.get("input_of").and_then(Value::as_str) == Some(feature)
@@ -3868,6 +3894,39 @@ mod timeline_body_tests {
         extrude(json!({"kind":"new_body"}))
     }
 
+    fn grounding() -> Value {
+        step(json!({"kind":"native","value":{"kind":"f3d:Ground","marker":"grounding"}}))
+    }
+
+    #[test]
+    fn a_marked_step_counts_as_no_builder_and_adds_no_body() {
+        let mut design = plan(vec![block(), grounding()]);
+        assert!(sole_body_without_state("hole", &design));
+        // The assembly grounds the component, which builds nothing itself.
+        design
+            .owners
+            .insert("step1".to_owned(), Some("assembly".to_owned()));
+        assert!(sole_body_without_state("hole", &design));
+        let unmarked = step(json!({"kind":"native","value":{"kind":"f3d:Ground"}}));
+        assert!(!sole_body_without_state(
+            "hole",
+            &plan(vec![block(), unmarked])
+        ));
+    }
+
+    #[test]
+    fn an_unread_join_after_only_a_marked_step_starts_the_body() {
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"unread"}}}});
+        assert_eq!(
+            extrude_op(&output, "hole", &plan(vec![grounding()])),
+            Ok("new_body")
+        );
+        let unmarked = step(json!({"kind":"native","value":{"kind":"f3d:Ground"}}));
+        assert!(extrude_op(&output, "hole", &plan(vec![unmarked])).is_err());
+    }
+
     #[test]
     fn a_stored_state_and_the_saved_bodies_decide_over_the_timeline() {
         let mut one = plan(vec![block()]);
@@ -3923,6 +3982,7 @@ mod timeline_body_tests {
             let later = step(json!({ "kind": kind }));
             assert!(behind(vec![block(), apply("cut")], later), "{kind}");
         }
+        assert!(behind(vec![block(), apply("cut")], grounding()));
         // A later hole can remove a piece that a cut or join left. Holes alone are assumed
         // not to leave a piece that another hole removes.
         let hole = || step(json!({"kind":"hole","value":{}}));

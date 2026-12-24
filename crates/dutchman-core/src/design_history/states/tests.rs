@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::{consumed_by, input_topology, made_by, topology};
 use crate::design_history::tests::{
-    blind, construction, cut, datum, design_only, extrude, feature, feature_id, new_body,
+    blind, construction, cut, datum, design_only, extrude, feature, feature_id, native, new_body,
     sketch_id, square_sketch, xyz,
 };
 
@@ -801,6 +801,20 @@ fn input_after_skips_a_sketch_between_the_feature_and_the_consumer() {
 fn input_after_skips_planes_and_sketches_between_the_feature_and_the_consumer() {
     assert_eq!(
         input_after_of_cut_after(vec![plane_feature(2), sketch_feature(3)]),
+        Some(feature_id(1))
+    );
+}
+
+#[test]
+fn input_after_skips_a_native_step_only_where_its_marker_says_it_changes_no_body() {
+    let mut ground = native("f3d:Ground");
+    assert_eq!(
+        input_after_of_cut_after(vec![feature(2, "Ground", ground.clone())]),
+        Some(feature_id(2))
+    );
+    ground["value"]["marker"] = json!("grounding");
+    assert_eq!(
+        input_after_of_cut_after(vec![feature(2, "Ground", ground)]),
         Some(feature_id(1))
     );
 }

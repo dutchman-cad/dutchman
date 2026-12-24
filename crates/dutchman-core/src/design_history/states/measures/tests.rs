@@ -430,6 +430,18 @@ fn occurrences_that_move_later_leave_the_bodies_of_a_component_alone() {
 }
 
 #[test]
+fn a_marked_item_of_any_kind_gives_no_body_to_a_component() {
+    let mut item = native("f3d:Something new");
+    item["value"]["marker"] = json!("grounding");
+    let (whole, part) = component(item, &[3]);
+    let step = states(&whole, &[POSES])
+        .after(&part, &feature_id(2))
+        .unwrap();
+    assert_eq!(ids(&step), [PART_BODY]);
+    assert!(step.complete);
+}
+
+#[test]
 fn a_body_moved_into_a_component_counts_only_where_the_part_built_it() {
     // cadmpeg gives the body its final owner at every step, and no loss says so by itself.
     for kind in ["f3d:BodyToComponent", "f3d:Paste", "f3d:Something new"] {

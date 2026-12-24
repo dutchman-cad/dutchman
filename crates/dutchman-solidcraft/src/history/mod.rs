@@ -6173,6 +6173,59 @@ mod tests {
     }
 
     #[test]
+    fn a_grounding_between_two_extrudes_keeps_both() {
+        let block = |n: u32, name: &str, sketch: u32| {
+            design::feature(
+                n,
+                name,
+                design::extrude(
+                    sketch,
+                    Some(
+                        json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":1.0}}}),
+                    ),
+                    json!({"kind":"new_body"}),
+                ),
+            )
+        };
+        for marked in [true, false] {
+            let mut ground = design::native(2, "Ground", "f3d:Ground");
+            if marked {
+                ground["definition"]["operation"]["value"]["marker"] = json!("grounding");
+            }
+            let model = design::with_design(
+                cube(),
+                vec![block(1, "First", 1), ground, block(3, "Second", 2)],
+                vec![
+                    design::square_sketch(1, 1, 1.0),
+                    design::square_sketch(2, 3, 1.0),
+                ],
+                Vec::new(),
+            );
+            let mapping = map(
+                &model,
+                &mut Report::default(),
+                crate::SolidCraftVersion::default(),
+            );
+            let status = |name: &str| {
+                mapping
+                    .features
+                    .iter()
+                    .find(|f| f.name.as_deref() == Some(name) && f.kind != "sketch")
+                    .unwrap()
+                    .status
+            };
+            assert_eq!(status("First"), FeatureStatus::Mapped);
+            let (ground, second) = if marked {
+                (FeatureStatus::NotNeeded, FeatureStatus::Mapped)
+            } else {
+                (FeatureStatus::Blocked, FeatureStatus::Blocked)
+            };
+            assert_eq!(status("Ground"), ground);
+            assert_eq!(status("Second"), second);
+        }
+    }
+
+    #[test]
     fn unordered_modeling_group_keeps_the_built_prefix() {
         let mut model = design::with_design(
             cube(),
