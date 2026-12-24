@@ -17623,7 +17623,7 @@ fn split_object_and_through_all_keep_their_ends() {
     let (_, report) = convert(&model("intersect"), &two_sided_split_writer());
     assert!(
         history_line(&report).contains(
-            "a two-sided intersection whose ends one extrude cannot hold needs SolidCraft 0.69"
+            "whose sweeps one extrude cannot hold needs SolidCraft 0.69"
         ),
         "{}",
         history_line(&report)

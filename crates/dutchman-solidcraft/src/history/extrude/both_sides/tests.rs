@@ -230,7 +230,9 @@ fn a_reduced_end_is_checked_on_the_last_step() {
     let mut ctx = context(&model, &[("block", "Block")]);
     let mut a = json!({(SHAPE_RESULT):true});
     let mut b = json!({(BASE_FACE_LENGTH):4.0});
-    let marks = Marks::take([&mut a, &mut b]);
+    let mut marks = Marks::default();
+    marks.take(&mut a);
+    marks.take(&mut b);
     assert_eq!((a, b), (json!({}), json!({})));
     let mut last = json!({});
     marks.put(&mut last, &mut ctx);

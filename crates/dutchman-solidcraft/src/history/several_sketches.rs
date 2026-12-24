@@ -167,6 +167,15 @@ fn sweeps(
     }
     let family = operation_kind(feature).ok_or(malformed)?;
     let mut recipes = recipes(feature, ctx)?;
+    let intersects = |recipe: &Value| {
+        recipe.pointer("/value/op").and_then(Value::as_str) == Some("intersect")
+    };
+    if family == "extrude" && recipes.iter().any(intersects) {
+        // Each intersection in turn would keep only what the one before it left.
+        let last = extrude::intersect_several(feature, &recipes, ctx, preceding)?;
+        report.push(Severity::Info, describe(feature), AREAS_ADDED);
+        return Ok(last);
+    }
     // Written as through all, the cuts give one result in any order.
     let to_next = family == "extrude" && next_end::group_as_through_all(&mut recipes, ctx)?;
     let label = name(feature).unwrap_or("Sweep");
@@ -190,10 +199,6 @@ fn sweeps(
             "revolve" => revolve::map(&source, definition, ctx)?,
             _ => return Err(malformed.into()),
         };
-        // Each intersection would keep only what the one before it left.
-        if sweep.get("type").and_then(Value::as_str) == Some("combine") {
-            return Err("an intersection of several sketches to both sides is not supported yet: one intersection for each sketch would keep only their common part".into());
-        }
         // The other half of a sweep to both sides names its sketch too.
         for half in ctx.extra.iter_mut().skip(earlier_rows) {
             if half.get("type").and_then(Value::as_str) == Some("extrude") {
@@ -410,6 +415,66 @@ mod tests {
 
     fn map_quietly(step: &Value, ctx: &mut Context) -> Result<Value, String> {
         map(step, ctx, &mut Report::default(), &[])
+    }
+
+    #[test]
+    fn an_intersection_takes_all_sketches_as_one_tool() {
+        let model = model();
+        let mut ctx = context(&model);
+        ctx.builds = true;
+        ctx.named_bodies = vec![("block".into(), "Block".into())];
+        let step = sweep(["intersect", "intersect"]);
+        let last = map_quietly(&step, &mut ctx).unwrap();
+        let [a, b] = &ctx.extra[..] else {
+            panic!("one sweep for each sketch: {:?}", ctx.extra);
+        };
+        assert_eq!(a["name"], "Ribs (sketch 1)");
+        assert_eq!(a["operation"], "new_body");
+        assert_eq!(a["body_names"], json!(["Ribs tool"]));
+        assert_eq!(b["name"], "Ribs (sketch 2)");
+        assert_eq!(b["operation"], "join");
+        assert_eq!(b["targets"], json!(["Ribs tool"]));
+        assert_ne!(a["sketch"], b["sketch"]);
+        assert_eq!(last["name"], "Ribs");
+        assert_eq!(last["type"], "combine");
+        assert_eq!(last["target"], "Block");
+        assert_eq!(last["tools"], json!(["Ribs tool"]));
+
+        // Two bodies, and nothing says which of them it takes.
+        let mut ctx = context(&model);
+        ctx.builds = true;
+        ctx.named_bodies = vec![
+            ("block".into(), "Block".into()),
+            ("other".into(), "Other".into()),
+        ];
+        let why = map_quietly(&step, &mut ctx).unwrap_err();
+        assert!(why.contains("does not prove which"), "{why}");
+    }
+
+    #[test]
+    fn a_sketch_swept_to_both_sides_joins_only_the_tool() {
+        let model = model();
+        let mut ctx = context(&model);
+        ctx.builds = true;
+        ctx.named_bodies = vec![("block".into(), "Block".into())];
+        let through = json!({"termination":{"kind":"through_all"}});
+        let both = json!({"kind":"two_sided","first":through,"second":through});
+        map_quietly(&next_step(&both, "intersect"), &mut ctx).unwrap();
+        let names: Vec<_> = ctx.extra.iter().map(|row| row["name"].clone()).collect();
+        assert_eq!(
+            names,
+            [
+                "Ribs (sketch 1, first side)",
+                "Ribs (sketch 1)",
+                "Ribs (sketch 2, first side)",
+                "Ribs (sketch 2)",
+            ]
+        );
+        assert_eq!(ctx.extra[0]["operation"], "new_body");
+        for row in &ctx.extra[1..] {
+            assert_eq!(row["operation"], "join", "{row}");
+            assert_eq!(row["targets"], json!(["Ribs tool"]), "{row}");
+        }
     }
 
     #[test]

@@ -1,10 +1,10 @@
-//! An intersection that runs to both sides of its sketch where one SolidCraft extrude cannot
-//! hold both ends.
+//! An intersection that takes more than one SolidCraft extrude: one that runs to both sides of its
+//! sketch with ends that one extrude cannot hold, or one with several sketches as its profile.
 //!
-//! Two intersections in a row would keep only what both sweeps share, which is the sketch plane.
-//! So the two sweeps first make one body of their own: a new body, and a join to it. A Combine
-//! then intersects each target with that body, and the last one uses it up. All of these steps
-//! belong to the one source feature.
+//! Two intersections in a row would keep only what both sweeps share, which for two sides is the
+//! sketch plane. So the sweeps first make one body of their own: a new body, and joins to it. A
+//! Combine then intersects each target with that body, and the last one uses it up. All of these
+//! steps belong to the one source feature.
 
 use serde_json::{json, Value};
 
@@ -18,10 +18,10 @@ use super::{
 /// Names the body a half makes, or joins, in place of a body of the source. Never written.
 pub(super) const TOOL_BODY: &str = "_tool_body";
 
-const NEWER: &str = "a two-sided intersection whose ends one extrude cannot hold needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable";
+const NEWER: &str = "an intersection to both sides, or of several sketches, whose sweeps one extrude cannot hold needs SolidCraft 0.69 or newer; choose a newer target to keep this feature editable";
 const NOTHING_BEFORE: &str =
-    "a two-sided intersection is not supported yet here: no step before it makes a body to intersect";
-const UNPROVEN: &str = "a two-sided intersection is not supported yet here: the file does not prove which of the bodies before it are intersected";
+    "an intersection of several sweeps is not supported yet here: no step before it makes a body to intersect";
+const UNPROVEN: &str = "an intersection of several sweeps is not supported yet here: the file does not prove which of the bodies before it are intersected";
 const MALFORMED: &str = "its extrude definition is malformed";
 
 pub(super) fn map(
@@ -30,58 +30,88 @@ pub(super) fn map(
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Result<Value, String> {
+    let targets = admitted(feature, definition, ctx)?;
+    let (first, second) = one_sided_halves(definition)?;
+    let part = |definition: Value, title: &str| Part {
+        source: feature.clone(),
+        definition,
+        title: title.to_owned(),
+    };
+    let parts = [part(first, "first side"), part(second, "second side")];
+    build(feature, &parts, true, &targets, ctx, preceding)
+}
+
+/// Maps an intersection whose profile is several whole sketches: `recipes` holds the extrude
+/// recipe of each. The bodies keep what lies in any of the sweeps, so one intersection after the
+/// other would be wrong here too.
+pub(in crate::history) fn several(
+    feature: &Value,
+    recipes: &[Value],
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Value, String> {
+    let mut parts = Vec::with_capacity(recipes.len());
+    for (index, recipe) in recipes.iter().enumerate() {
+        let definition = recipe.get("value").ok_or(MALFORMED)?;
+        refuse_unproven_forms(definition)?;
+        if definition.get("op").and_then(Value::as_str) != Some("intersect") {
+            return Err(MALFORMED.to_owned());
+        }
+        let mut source = feature.clone();
+        *source.pointer_mut("/definition/value").ok_or(MALFORMED)? = recipe.clone();
+        parts.push(Part {
+            source,
+            definition: definition.clone(),
+            title: format!("sketch {}", index.saturating_add(1)),
+        });
+    }
+    let first = parts.first().ok_or(MALFORMED)?;
+    let targets = admitted(feature, &first.definition, ctx)?;
+    build(feature, &parts, false, &targets, ctx, preceding)
+}
+
+/// The names of the target bodies, when the target release and the form are supported.
+fn admitted(feature: &Value, definition: &Value, ctx: &Context) -> Result<Vec<String>, String> {
     if !crate::VersionGate::TwoSidedIntersection.supported(ctx.target_version) {
         return Err(NEWER.to_owned());
     }
     refuse_unproven_forms(definition)?;
-    let targets = targets(feature, definition, ctx)?;
-    let (mut first, mut second) = one_sided_halves(definition)?;
+    targets(feature, definition, ctx)
+}
+
+/// One of the sweeps that make the tool.
+struct Part {
+    /// The source feature, with the recipe of this sweep as its operation.
+    source: Value,
+    definition: Value,
+    /// What tells its step from the others, in its name.
+    title: String,
+}
+
+/// Writes the sweeps `parts` as one tool body, and an intersection of each target with it. The
+/// last step is returned; the others go to `ctx.extra`. `one_sketch` says that all parts sweep
+/// the same profile.
+fn build(
+    feature: &Value,
+    parts: &[Part],
+    one_sketch: bool,
+    targets: &[String],
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Value, String> {
     let label = name(feature).unwrap_or("Extrude").to_owned();
     let tool = tool_name(&label, ctx);
-    for (half, op) in [(&mut first, "new_body"), (&mut second, "join")] {
-        let fields = half.as_object_mut().ok_or(MALFORMED)?;
-        fields.insert("op".to_owned(), json!(op));
-        // The source's targets are those of the intersection, not of the sweeps.
-        fields.remove("targets");
-        fields.remove("scoped_targets");
-        fields.insert("every_input_body".to_owned(), json!(true));
-    }
-    first
-        .as_object_mut()
-        .ok_or(MALFORMED)?
-        .insert(TOOL_BODY.to_owned(), json!(tool));
-
     // The tool is no body of the source: no check of a body the source stores applies to it, and
     // a later step cannot name its end faces.
     let sole = std::mem::replace(&mut ctx.sole_builder, false);
     let exact = ctx.profile_exact;
-    let swept = sweeps(feature, &first, &second, ctx, preceding);
+    let swept = sweep_tool(parts, one_sketch, (&label, &tool), ctx, preceding);
     ctx.sole_builder = sole;
     ctx.profile_exact = exact;
     if let Some(id) = feature.get("id").and_then(Value::as_str) {
         ctx.swept.remove(id);
     }
-    let Sweeps {
-        first: mut a,
-        second: mut b,
-        middle,
-        proofs,
-    } = swept?;
-    share_profile(&a, &mut b, ctx);
-    let marks = Marks::take([&mut a, &mut b]);
-    for (half, side) in [(&mut a, "first side"), (&mut b, "second side")] {
-        let fields = half.as_object_mut().ok_or(MALFORMED)?;
-        fields.insert("name".to_owned(), json!(format!("{label} ({side})")));
-    }
-    b.as_object_mut()
-        .ok_or(MALFORMED)?
-        .insert("targets".to_owned(), json!([tool]));
-    // Each end is found on the bodies before its own sweep. Before the last step the tool's own
-    // end faces lie on the faces they were found by.
-    prove_next_extra(ctx, proofs.start..middle);
-    ctx.extra.push(a);
-    prove_next_extra(ctx, middle..proofs.end);
-    ctx.extra.push(b);
+    let marks = swept?;
 
     let (last, others) = targets.split_last().ok_or(UNPROVEN)?;
     for (index, target) in others.iter().enumerate() {
@@ -93,6 +123,73 @@ pub(super) fn map(
     let mut out = intersection(ctx, title, &label, last, &tool, false);
     marks.put(&mut out, ctx);
     Ok(out)
+}
+
+/// Writes the sweeps to `ctx.extra`: the first makes the body `tool`, the others join it.
+fn sweep_tool(
+    parts: &[Part],
+    one_sketch: bool,
+    (label, tool): (&str, &str),
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Marks, String> {
+    let mut marks = Marks::default();
+    let mut drawn: Option<Value> = None;
+    for (index, part) in parts.iter().enumerate() {
+        let title = &part.title;
+        let mut definition = part.definition.clone();
+        let fields = definition.as_object_mut().ok_or(MALFORMED)?;
+        let op = if index == 0 { "new_body" } else { "join" };
+        fields.insert("op".to_owned(), json!(op));
+        fields.insert(TOOL_BODY.to_owned(), json!(tool));
+        // The source's targets are those of the intersection, not of the sweeps.
+        fields.remove("targets");
+        fields.remove("scoped_targets");
+        fields.insert("every_input_body".to_owned(), json!(true));
+
+        let rows = ctx.extra.len();
+        let proofs = ctx.blends.len();
+        let walls = ctx.terminal_faces.len();
+        let mut sweep = super::map(&part.source, &definition, ctx, preceding)?;
+        // One sketch swept to both sides may itself take two extrudes.
+        for half in ctx.extra.iter_mut().skip(rows) {
+            if half.get("type").and_then(Value::as_str) == Some("extrude") {
+                marks.take(half);
+                into_tool(half, tool);
+                if let Some(fields) = half.as_object_mut() {
+                    let name = format!("{label} ({title}, first side)");
+                    fields.insert("name".to_owned(), json!(name));
+                }
+            }
+        }
+        if let Some(first) = drawn.as_ref().filter(|_| one_sketch) {
+            share_profile(first, &mut sweep, ctx);
+        }
+        marks.take(&mut sweep);
+        into_tool(&mut sweep, tool);
+        sweep
+            .as_object_mut()
+            .ok_or(MALFORMED)?
+            .insert("name".to_owned(), json!(format!("{label} ({title})")));
+        // Each end is found on the bodies before its own sweep. Before the last step the tool's
+        // own end faces lie on the faces they were found by.
+        queue_walls(ctx, walls);
+        let proofs = proofs..ctx.blends.len();
+        prove_next_extra(ctx, proofs);
+        drawn.get_or_insert_with(|| sweep.clone());
+        ctx.extra.push(sweep);
+    }
+    Ok(marks)
+}
+
+/// Makes a sweep that joins a body join the tool, and no other body it meets.
+fn into_tool(sweep: &mut Value, tool: &str) {
+    if sweep.get("operation").and_then(Value::as_str) != Some("join") {
+        return;
+    }
+    if let Some(fields) = sweep.as_object_mut() {
+        fields.insert("targets".to_owned(), json!([tool]));
+    }
 }
 
 /// Whether the step written as `name` for the source feature `id` is the last step of such an
@@ -115,7 +212,7 @@ pub(in crate::history) fn makes_own_tool(
 fn refuse_unproven_forms(definition: &Value) -> Result<(), String> {
     if cuts_a_region(definition) {
         return Err(
-            "a two-sided intersection with an open profile or with everything outside its profile is not supported yet"
+            "an intersection of several sweeps with an open profile or with everything outside its profile is not supported yet"
                 .to_owned(),
         );
     }
@@ -126,11 +223,11 @@ fn refuse_unproven_forms(definition: &Value) -> Result<(), String> {
         .and_then(Value::as_str);
     if matches!(profile, Some("historical_faces" | "carrier_face")) {
         return Err(
-            "a two-sided intersection of a body face, with an end that is not a set distance, is not supported yet"
+            "an intersection of several sweeps of a body face is not supported yet"
                 .to_owned(),
         );
     }
-    let to_next = ["first", "second"].iter().any(|side| {
+    let to_next = ["side", "first", "second"].iter().any(|side| {
         definition
             .pointer(&format!("/extent/{side}/termination/kind"))
             .and_then(Value::as_str)
@@ -138,7 +235,8 @@ fn refuse_unproven_forms(definition: &Value) -> Result<(), String> {
     });
     if to_next {
         return Err(
-            "a two-sided intersection that ends at the next face is not supported yet".to_owned(),
+            "an intersection of several sweeps is not supported yet when it ends at the next face"
+                .to_owned(),
         );
     }
     Ok(())
@@ -248,37 +346,6 @@ fn tool_name(label: &str, ctx: &Context) -> String {
         .unwrap_or(base)
 }
 
-/// The two sweeps, and where their proofs lie in `Context::blends`.
-struct Sweeps {
-    first: Value,
-    second: Value,
-    /// Where the proofs of the second sweep begin.
-    middle: usize,
-    proofs: std::ops::Range<usize>,
-}
-
-fn sweeps(
-    feature: &Value,
-    first: &Value,
-    second: &Value,
-    ctx: &mut Context,
-    preceding: &[Value],
-) -> Result<Sweeps, String> {
-    let start = ctx.blends.len();
-    let walls = ctx.terminal_faces.len();
-    let first = super::map(feature, first, ctx, preceding)?;
-    queue_walls(ctx, walls);
-    let middle = ctx.blends.len();
-    let second = super::map(feature, second, ctx, preceding)?;
-    queue_walls(ctx, walls);
-    Ok(Sweeps {
-        first,
-        second,
-        middle,
-        proofs: start..ctx.blends.len(),
-    })
-}
-
 /// Queues the end face proofs from `from` on now. Left alone, they would all go to the last step.
 fn queue_walls(ctx: &mut Context, from: usize) {
     let walls = ctx.terminal_faces.split_off(from);
@@ -291,6 +358,7 @@ fn queue_walls(ctx: &mut Context, from: usize) {
 
 /// What the sweeps leave to check on the result. The source stores one only after the whole
 /// feature, so the last step carries it.
+#[derive(Default)]
 struct Marks {
     shape: bool,
     curved_offset: Option<Value>,
@@ -298,19 +366,17 @@ struct Marks {
 }
 
 impl Marks {
-    fn take(halves: [&mut Value; 2]) -> Self {
-        let mut marks = Marks {
-            shape: false,
-            curved_offset: None,
-            samples: None,
+    /// Moves the marks of `sweep` here.
+    fn take(&mut self, sweep: &mut Value) {
+        let Some(fields) = sweep.as_object_mut() else {
+            return;
         };
-        for fields in halves.into_iter().filter_map(Value::as_object_mut) {
-            fields.remove(BASE_FACE_LENGTH);
-            marks.shape |= fields.remove(SHAPE_RESULT).is_some();
-            marks.curved_offset = fields.remove(CURVED_OFFSET_RESULT).or(marks.curved_offset);
-            marks.samples = fields.remove(RESULT_SAMPLES).or(marks.samples);
-        }
-        marks
+        fields.remove(BASE_FACE_LENGTH);
+        self.shape |= fields.remove(SHAPE_RESULT).is_some();
+        self.curved_offset = fields
+            .remove(CURVED_OFFSET_RESULT)
+            .or(self.curved_offset.take());
+        self.samples = fields.remove(RESULT_SAMPLES).or(self.samples.take());
     }
 
     fn put(self, step: &mut Value, ctx: &mut Context) {

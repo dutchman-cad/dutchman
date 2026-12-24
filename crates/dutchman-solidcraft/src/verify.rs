@@ -710,8 +710,9 @@ pub enum VersionGate {
     MultiSideTaper,
     /// Two-sided extrudes with two non-blind ends, written as two one-sided extrudes.
     SplitTwoSidedExtrude,
-    /// Two-sided intersections with two non-blind ends: both sweeps make one tool body, and a
-    /// Combine keeps what each target shares with it. SolidCraft had all of these steps longer;
+    /// Intersections of several sweeps, for two sides with two non-blind ends or for several
+    /// sketches: the sweeps make one tool body, and a Combine keeps what each target shares with
+    /// it. SolidCraft had all of these steps longer;
     /// the gate starts at the default target, which is inside the support window. Older targets
     /// keep the original geometry.
     TwoSidedIntersection,

@@ -1478,8 +1478,8 @@ one source feature:
 Only the bodies the source names are intersected. When it names none, the one body before the
 step is taken, or every body if the source says so. If the targets are not proven, the history
 stops there with that reason. Older targets keep the original geometry and name the release.
-Ends at the next face, open and outside profiles, body-face profiles, several sketches in one
-step, and patterns or mirrors of such an intersection are not supported yet.
+Ends at the next face, open and outside profiles, body-face profiles, and patterns or mirrors
+of such an intersection are not supported yet.
 
 For drafts, older targets keep the original geometry and report that draft on a symmetric
 or two-sided extrude is not supported yet. Same-side drafted extents and inner
@@ -1873,8 +1873,12 @@ one sweep for each sketch. They share the depth parameters, and the report count
 one source feature that they come from. Their areas are added together, also where one sketch
 lies inside another, and the report says so. The last sweep keeps the source name. A new body
 becomes one new body that the later sweeps join. A pattern or a mirror of the source feature
-repeats all of its sweeps, except when the feature makes a new body: that is not supported
-yet.
+repeats all of its sweeps, except when the feature makes a new body or intersects: that is not
+supported yet.
+
+An extrude that intersects takes its sweeps together: they make one tool body, and each target
+body keeps what it shares with it. The steps, the rules for the target bodies and the release
+are those of an intersection to both sides of one sketch, described above.
 
 The sketches must lie in one plane with the same normal, and an extrude needs a blind,
 symmetric, or through-all end. A cut can also end at the next face on one side or on both. Each
@@ -1886,7 +1890,7 @@ step stops the history when a cut meets no material, when two cuts remove the sa
 
 The history also stops there, with the reason, for:
 
-- an intersection, a thin or sheet result, a taper, a join to the next face, or an end at an
+- a revolve that intersects, a thin or sheet result, a taper, a join to the next face, or an end at an
   object;
 - whole sketches picked together with regions or curves;
 - a cut of everything outside a profile, because one cut for each sketch would also remove the

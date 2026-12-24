@@ -11,7 +11,7 @@ mod offset_end;
 pub(super) mod open_join;
 mod planes;
 
-pub(super) use both_sides::makes_own_tool;
+pub(super) use both_sides::{makes_own_tool, several as intersect_several};
 
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
@@ -1268,7 +1268,7 @@ fn map_ends(
     };
     // The body of a tool is not one of the source's: it takes none of their names or colors.
     let body_names = match definition.get(both_sides::TOOL_BODY).and_then(Value::as_str) {
-        Some(tool) => Some(vec![tool.to_owned()]),
+        Some(tool) => (operation == "new_body").then(|| vec![tool.to_owned()]),
         None => body_names(feature, ctx, operation),
     };
     if !surface && !face_profile && thin.is_none() {

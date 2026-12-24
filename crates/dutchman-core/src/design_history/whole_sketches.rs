@@ -107,10 +107,12 @@ fn sweeps(
         };
         let value = row.get_mut("value").ok_or("its sweep recipe is missing")?;
         let op = value.get("op").and_then(Value::as_str);
-        // The intersection with each sweep in turn is not the intersection with all of them.
-        if !matches!(op, Some("join" | "cut" | "new_body")) {
+        // The intersection with each sweep in turn is not the intersection with all of them. The
+        // writer makes one body of an extrude's sweeps first; it has no such steps for a revolve.
+        if !matches!(op, Some("join" | "cut" | "new_body")) && !(extrude && op == Some("intersect"))
+        {
             return Err(
-                "an intersection or an unread operation with several sketches is not supported yet"
+                "a revolve that intersects or an unread operation with several sketches is not supported yet"
                     .into(),
             );
         }
@@ -118,7 +120,7 @@ fn sweeps(
         let extent = value.get("extent").filter(|_| extrude);
         if extent.is_some_and(ends_next) {
             if op != Some("cut") {
-                return Err("a join or a new body from several sketches that ends at the next face is not supported yet; only a cut is".into());
+                return Err("a join, an intersection or a new body from several sketches that ends at the next face is not supported yet; only a cut is".into());
             }
         } else if extrude && !extent.is_some_and(independent) {
             return Err("sweeps of several sketches need a blind, symmetric, or through-all extent, or for a cut the next face; other ends are not supported yet".into());
@@ -239,6 +241,7 @@ mod tests {
             (new_body(), ["new_body", "join"]),
             (apply("join"), ["join", "join"]),
             (apply("cut"), ["cut", "cut"]),
+            (apply("intersect"), ["intersect", "intersect"]),
         ] {
             for span in [
                 blind(3.0),
@@ -335,12 +338,9 @@ mod tests {
             assert!(why.contains(reason), "{why}");
         };
         let block = || extrude(1, Some(blind(3.0)), new_body());
-        refused(
-            extrude(1, Some(blind(3.0)), apply("intersect")),
-            &both,
-            0.0,
-            "intersection",
-        );
+        let mut turned = revolve(1, blind(std::f64::consts::TAU));
+        turned["value"]["output"]["boolean"] = apply("intersect");
+        refused(turned, &both, 0.0, "a revolve that intersects");
         refused(block(), &both, 1.0, "not in one plane");
         let mut mixed = both.to_vec();
         mixed.push(
@@ -350,7 +350,7 @@ mod tests {
         let next = json!({"kind":"next"});
         let span =
             |start: &Value, end: &Value| Some(json!({"kind":"between","start":start,"end":end}));
-        for boolean in [new_body(), apply("join")] {
+        for boolean in [new_body(), apply("join"), apply("intersect")] {
             refused(
                 extrude(1, span(&next, &next), boolean),
                 &both,
