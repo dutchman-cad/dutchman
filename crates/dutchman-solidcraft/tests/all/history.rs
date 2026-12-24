@@ -48699,6 +48699,72 @@ fn inventor_sheet_cuts_stay_editable_and_allow_later_features() {
     }
 }
 
+/// The plate with a cut, a corner of two attachment edges, and a later cut. The Inventor reader
+/// records the corner's edges, form and gap as options, whether or not it reads the corner as
+/// leaving the body as it was.
+fn inventor_corner_between_cuts(unchanged: bool) -> Model {
+    let mut model = inventor_sheet_cut(Some(0.75), true, false, false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let fact = |value: &str| json!({"kind": "text", "value": {"kind": "literal", "value": value}});
+    let facts = json!({
+        "inventor:corner_attachment_edge_sources": fact("3,7"),
+        "inventor:corner_form": fact("8:3"),
+        "inventor:corner_gap_mm": fact("2")});
+    let operation = if unchanged {
+        json!({"kind": "sheet_metal", "value": {
+            "kind": {"kind": "unchanged_corner", "value": {"bend": "se:design:feature#1"}},
+            "native_options": facts, "source_settings": {}}})
+    } else {
+        json!({"kind": "native", "value": {"kind": "inventor:SheetMetalCorner",
+            "native_options": facts, "source_settings": {}}})
+    };
+    let corner = design_feature(4, "Corner", operation);
+    let member = json!({"kind": "feature", "value": corner["id"]});
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(corner);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(2, member);
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+/// Fails when the options of an unchanged corner stop the history.
+#[test]
+fn an_unchanged_inventor_corner_of_two_edges_lets_the_next_step_follow() {
+    use dutchman_core::FeatureStatus::{Blocked, Mapped, NotNeeded};
+    let _integration_test = crate::parallel_test();
+    // A corner that is not read as unchanged can change the shape, so the history stops at it.
+    for (unchanged, expected) in [
+        (true, [Mapped, NotNeeded, Mapped]),
+        (false, [Mapped, Blocked, Blocked]),
+    ] {
+        let (document, report) = convert(
+            &inventor_corner_between_cuts(unchanged),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let outcome = report.outcome().unwrap();
+        let steps = ["Cut", "Corner", "Later cut"].map(|name| {
+            let row = outcome
+                .features
+                .iter()
+                .find(|row| row.name.as_deref() == Some(name));
+            row.unwrap().status
+        });
+        assert_eq!(steps, expected, "{}", history_line(&report));
+        let cuts = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["operation"] == "cut" && f["suppressed"] != true)
+            .count();
+        assert_eq!(cuts, if unchanged { 2 } else { 1 }, "{report:?}");
+    }
+}
+
 /// Each option that is on is one loss on the Cut, and the written design stays the same.
 #[test]
 fn inventor_sheet_cut_options_are_reported_and_change_no_geometry() {

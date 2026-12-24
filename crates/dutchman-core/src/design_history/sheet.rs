@@ -45,7 +45,8 @@ pub(super) fn project(
     if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("corner_seam") {
         return Ok((closed_corner(sheet, binder)?, Vec::new()));
     }
-    let (governed, inherited_unread) = governed(sheet, feature, plan, binder)?;
+    let (mut governed, inherited_unread) = governed(sheet, feature, plan, binder)?;
+    drop_corner_facts(&mut governed);
     let sheet = &governed;
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !defers_options(sheet) {
@@ -162,6 +163,20 @@ pub(super) fn checked_attachment_options(sheet: &Value) -> Result<Value, String>
         options.clear();
     }
     Ok(checked)
+}
+
+// An unchanged corner changes no shape and becomes no SolidCraft feature, so what the source
+// records about its form and names has nothing to set. Any other option is still refused.
+fn drop_corner_facts(sheet: &mut Value) {
+    if sheet.pointer("/kind/kind").and_then(Value::as_str) != Some("unchanged_corner") {
+        return;
+    }
+    if let Some(options) = sheet
+        .get_mut("native_options")
+        .and_then(Value::as_object_mut)
+    {
+        options.retain(|name, _| !name.starts_with("inventor:corner_"));
+    }
 }
 
 /// `sheet` with the rule that governs it (`governing_sheet`), and whether applying that rule
