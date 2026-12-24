@@ -413,8 +413,13 @@ fn unsized_but_dimensioned(entity: &Value, ctx: &Context) -> Option<String> {
                 Some("radius" | "diameter")
             ) && definition.get("entity") == Some(id)
         })
-        .filter_map(|definition| definition.get("parameter")?.as_str())
-        .filter_map(|parameter| number(ctx.row("parameters", parameter)?.pointer("/value/value")))
+        // A dimension without a parameter can state its number itself.
+        .filter_map(
+            |definition| match definition.get("parameter").and_then(Value::as_str) {
+                Some(id) => number(ctx.row("parameters", id)?.pointer("/value/value")),
+                None => number(definition.get("stated")),
+            },
+        )
         .find(|size| *size > 0.0)?;
     Some(format!(
         "a sketch circle has no radius, but its dimension is {size} mm; repair the circle before converting"
@@ -2429,7 +2434,11 @@ mod tests {
         let sized = json!({"kind": "diameter", "entity": "ring", "parameter": "size"});
         let why = zero_circle_sketch(true, &sized).unwrap_err();
         assert!(why.contains("ring") && why.contains("6 mm"), "{why}");
-        for constraint in [&free, &sized] {
+        // A dimension can state its number itself, without a parameter.
+        let stated = json!({"kind": "radius", "entity": "ring", "parameter": null, "stated": 3.0});
+        let why = zero_circle_sketch(true, &stated).unwrap_err();
+        assert!(why.contains("ring") && why.contains("3 mm"), "{why}");
+        for constraint in [&free, &sized, &stated] {
             let why = zero_circle_sketch(false, constraint).unwrap_err();
             assert!(why.contains("repair the circle"), "{why}");
         }
