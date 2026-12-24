@@ -23,6 +23,7 @@ use cadmpeg_ir::design::evaluation::{
 use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
 use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
+use cadmpeg_ir::design::ops::sheet_metal::SheetMetalKind;
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
@@ -211,8 +212,8 @@ struct Place<'a> {
     after: Position,
     /// The nearest feature before this one in its own container whose end state is this
     /// feature's input state: the members between that feature and this one (sketches,
-    /// datums, spreadsheets, new components, suppressed steps) leave the bodies as they are. `None` when the walk back reaches the
-    /// start of the container or a nested container.
+    /// datums, spreadsheets, and steps without a stored result that leave every body) change no
+    /// body. `None` when the walk back reaches the start of the container or a nested container.
     input_after: Option<FeatureId>,
 }
 
@@ -342,7 +343,7 @@ impl<'a> OutputIndex<'a> {
                             | FeatureOperation::Datum(_)
                     ) || (!stored.contains(feature.id.as_str())
                         && (feature.suppressed == Some(Dimension::Literal(true))
-                            || starts_a_component(&feature.definition.operation))))
+                            || leaves_every_body(&feature.definition.operation))))
             })
             .map(|feature| feature.id.as_str())
             .collect();
@@ -3356,11 +3357,16 @@ pub fn made_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
     StateIndex::new(ir).made_by(feature)
 }
 
-/// Whether `operation` is Fusion's New Component item, which starts an empty component. A
-/// component made from bodies is an item of another type.
-fn starts_a_component(operation: &FeatureOperation) -> bool {
+/// Whether `operation` leaves every body as it is: a sheet metal rule and a flat pattern, which
+/// SolidWorks puts before the first wall, and Fusion's New Component item, which starts an empty
+/// component. A component made from bodies is an item of another type.
+fn leaves_every_body(operation: &FeatureOperation) -> bool {
     match operation {
         FeatureOperation::Native { kind, .. } => kind.as_str() == "f3d:NewComponent",
+        FeatureOperation::SheetMetal(sheet) => matches!(
+            sheet.kind,
+            SheetMetalKind::ApplyRule { .. } | SheetMetalKind::FlatPattern { .. }
+        ),
         FeatureOperation::Place(place) => serde_json::to_value(place).is_ok_and(|place| {
             place
                 .pointer("/source_settings/f3d:item_kind/value/value")

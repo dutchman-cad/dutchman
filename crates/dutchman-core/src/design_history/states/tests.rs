@@ -1168,8 +1168,20 @@ fn input_after_skips_only_steps_without_a_state_that_cannot_change_a_body() {
         step["suppressed"] = json!({"kind": "literal", "value": suppressed});
         step
     };
+    let sheet = |kind: Value| {
+        feature(
+            2,
+            "Sheet",
+            json!({"kind": "sheet_metal", "value": {"kind": kind, "native_options": {},
+                "source_settings": {}}}),
+        )
+    };
+    let flat = json!({"kind": "flat_pattern", "value": {}});
+    let rule = json!({"kind": "apply_rule", "value": {"rule": "test:design:sheet-metal-rule#1"}});
     let base = Some(feature_id(1));
     for idle in [
+        sheet(flat),
+        sheet(rule),
         placed("NewComponent"),
         item("f3d:NewComponent"),
         solid(true),
