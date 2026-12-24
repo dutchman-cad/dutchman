@@ -4368,6 +4368,9 @@ fn a_missing_or_unchanged_result_shows_no_pieces() {
     assert!(why.contains("not in the state before"), "{why}");
 }
 
+/// A name and the edit it stands for.
+type Edited<'a> = (&'a str, &'a dyn Fn(&mut Value));
+
 #[test]
 fn only_two_equal_stored_states_prove_that_a_step_changes_nothing() {
     let changes_nothing = |ir: &CadIr| super::StateIndex::new(ir).changes_nothing(&feature_id(2));
@@ -4380,7 +4383,7 @@ fn only_two_equal_stored_states_prove_that_a_step_changes_nothing() {
     };
     assert!(changes_nothing(&beside(&|_| {})));
     let records = "/content/delta/records";
-    let cases: [(&str, &dyn Fn(&mut Value)); 6] = [
+    let cases: [Edited; 6] = [
         ("one more face", &|after| {
             bore_into(after.pointer_mut(records).unwrap(), "earlier");
         }),
