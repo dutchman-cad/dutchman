@@ -4138,10 +4138,11 @@ impl SolidCraftWriter {
                     mapping.result = Err(why);
                 }
             }
+            self.prove_blends(model, &mut mapping, step, progress)?;
+            // After the proofs, which replay the steps past the end too.
             if part {
                 mapping.switch_off_past_end();
             }
-            self.prove_blends(model, &mut mapping, step, progress)?;
             (mapping, notes)
         };
         if checked.is_none()

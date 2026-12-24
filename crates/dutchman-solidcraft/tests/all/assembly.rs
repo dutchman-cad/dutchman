@@ -4162,6 +4162,9 @@ fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
         ("later_part_links_the_body", &[527.0, 1176.0]),
         // The later part has a binder on a face of the body that ends early.
         ("later_part_binds_a_face", &[150.0, 527.0]),
+        // Two fillets past the end, the second on an edge the first one makes. `Body1` ends at
+        // the same volume as `Body0`; with the fillets it has 1170.154 mm³.
+        ("fillets_past_the_end", &[1176.0]),
     ] {
         let input = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures/part-ends")
@@ -4187,6 +4190,21 @@ fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
             .unwrap();
         assert!(report.wrong_bodies().is_empty(), "{name}: {report:?}");
         assert_eq!(report.incomplete_message(), None, "{name}");
+        let checks: Vec<_> = report.parts().iter().map(|part| &part.check).collect();
+        assert!(
+            // How a part that only links or binds another one is checked is not the matter here.
+            name.starts_with("later_part")
+                || checks
+                    .iter()
+                    .all(|check| matches!(check, dutchman_core::Check::Verified)),
+            "{name}: {checks:?}"
+        );
+        if name == "fillets_past_the_end" {
+            let steps = suppressed_steps(&document(&bytes));
+            for fillet in ["Round1", "Round2"] {
+                assert!(steps.contains(&(fillet.to_owned(), true)), "{steps:?}");
+            }
+        }
         let mut found: Vec<f64> = evaluate(&cli, &bytes)
             .iter()
             .map(|body| body["volume_mm3"].as_f64().unwrap())

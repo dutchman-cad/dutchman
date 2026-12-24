@@ -2704,7 +2704,16 @@ impl Mapping {
         let Some(marker) = history.timeline_marker() else {
             return;
         };
+        let sources = &history.sources;
         for feature in history.features.iter_mut().skip(marker) {
+            // A sketch kept without a step of its own has no row that could say it is off.
+            let has_row = feature
+                .get("id")
+                .and_then(Value::as_u64)
+                .is_some_and(|id| sources.contains_key(&id));
+            if !has_row {
+                continue;
+            }
             if let Some(fields) = feature.as_object_mut() {
                 fields.insert("suppressed".to_owned(), Value::Bool(true));
             }
@@ -4991,6 +5000,11 @@ fn split_blend(
                     }
                 })
                 .collect();
+        }
+    }
+    if let Some(marker) = history.marker.as_mut() {
+        if at < *marker {
+            *marker = marker.saturating_add(last);
         }
     }
     history.features.splice(at..at.saturating_add(1), features);
@@ -8681,6 +8695,31 @@ mod tests {
                     assert!(!noted);
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_split_blend_stays_on_its_side_of_the_rollback_bar() {
+        // The chamfer is step 1: the last one before the bar, then the first one past it.
+        for (marker, live) in [(2, 3), (1, 1)] {
+            let mut history = History {
+                features: vec![
+                    json!({"id": 1, "name": "Block", "type": "extrude"}),
+                    json!({"id": 2, "name": "Edge", "type": "chamfer"}),
+                    json!({"id": 3, "name": "Later", "type": "fillet"}),
+                ],
+                next_id: 4,
+                sources: BTreeMap::from([(1, 0), (2, 1), (3, 2)]),
+                marker: Some(marker),
+                ..History::default()
+            };
+            let selections = ["First", "Second"].map(|body| blend::Selection {
+                body: body.to_owned(),
+                points: vec![[0.0; 3]],
+            });
+            split_blend(&mut history, 1, 1, selections.into()).unwrap();
+            assert_eq!(history.features.len(), 4);
+            assert_eq!(history.timeline_marker(), Some(live));
         }
     }
 

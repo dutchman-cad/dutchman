@@ -687,18 +687,20 @@ mod tests {
             json!({"id": 5, "name": "Late", "type": "fillet"}),
         ]);
         let history = mapping.result.as_mut().unwrap();
+        // A sketch kept without a step of its own has no row.
+        history.features.push(sketch(6));
         history.marker = Some(2);
         history.end_row = Some(2);
         settle(&mut mapping);
         mapping.switch_off_past_end();
         let history = mapping.result.as_ref().unwrap();
-        assert_eq!(ids(history), [1, 4, 2, 3, 5]);
+        assert_eq!(ids(history), [1, 4, 2, 3, 5, 6]);
         let off: Vec<bool> = history
             .features
             .iter()
             .map(|step| step.get("suppressed") == Some(&json!(true)))
             .collect();
-        assert_eq!(off, [false, false, false, true, true]);
+        assert_eq!(off, [false, false, false, true, true, false]);
         let rows: Vec<_> = mapping.features.iter().map(|row| row.status).collect();
         use FeatureStatus::{Mapped, NotNeeded};
         assert_eq!(rows, [Mapped, Mapped, NotNeeded, Mapped, NotNeeded]);

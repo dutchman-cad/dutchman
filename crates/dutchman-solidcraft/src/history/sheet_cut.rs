@@ -220,6 +220,16 @@ fn insert(history: &mut History, at: usize, cut: &Value, mut feature: Value) -> 
     if let Some(row) = row {
         history.sources.insert(id, row);
     }
+    // What a step before the source's rollback bar needs lies before the bar with it.
+    if let Some(marker) = history.marker {
+        let own = history
+            .features
+            .iter()
+            .position(|step| step.get("id") == cut.get("id"))?;
+        if own < marker {
+            history.marker = marker.checked_add(1);
+        }
+    }
     history.features.insert(at, feature);
     Some(())
 }
@@ -285,6 +295,22 @@ mod tests {
             ]
         );
         assert_eq!(flat.history.features[4]["refold"], json!(true));
+    }
+
+    #[test]
+    fn steps_put_around_a_cut_stay_on_its_side_of_the_end() {
+        let later = json!({"id": 4, "name": "Later", "type": "fillet"});
+        // The cut is step 2: the last one before the end, then the first one past it.
+        for (marker, live) in [(3, 5), (2, 2)] {
+            let mut history = history(std::slice::from_ref(&later));
+            history.marker = Some(marker);
+            for fallback in candidates(&history, WHY, false) {
+                let history = fallback.history;
+                assert_eq!(history.features.len(), 6);
+                assert_eq!(history.marker, Some(live));
+                assert_eq!(history.features[5]["name"], "Later");
+            }
+        }
     }
 
     #[test]
