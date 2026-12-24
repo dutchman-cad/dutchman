@@ -2451,7 +2451,7 @@ fn bound<'a>(design: &Value, quantity: &'a Value) -> Option<&'a str> {
 fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
     let roles = loci::Roles::new(design);
     let mut projected_rows: Vec<Value> = rows(design, "sketch_constraints").filter_map(|row| {
-        let sketch = text(row, "sketch")?;
+        let sketch = roles.sketch_of(row)?;
         if !sketches.iter().any(|s| text(s, "id") == Some(sketch)) { return None; }
         let relation = row.get("relation")?;
         let v = payload(relation);
@@ -2757,7 +2757,7 @@ fn constraints_base(design: &Value, sketches: &[Value]) -> Vec<Value> {
     // A same-plane, whole-curve derivation whose exact solved geometry agrees
     // is the editable projected-copy relation the sketch writer can retain.
     for entity in rows(design, "sketch_entities") {
-        let Some(sketch) = text(entity, "sketch") else {
+        let Some(sketch) = roles.sketch_of(entity) else {
             continue;
         };
         if !sketches.iter().any(|s| text(s, "id") == Some(sketch)) {
@@ -2992,6 +2992,49 @@ mod curve_tests {
             .is_none());
         assert_eq!(normalized("x%253Ay"), "x%3Ay");
         assert_eq!(normalized("x%Q0%"), "x%Q0%");
+    }
+
+    #[test]
+    fn a_constraint_finds_its_sketch_by_a_decoded_identity() {
+        let point = |id: &str, role: &str, u: f64| {
+            json!({"id":id,"sketch":"x:sketch#A:B","construction":true,
+                "roles":[{"of":"l","role":{"kind":role}}],
+                "definition":{"kind":"free","value":{"kind":"point","value":{"u":u,"v":0.0}}}})
+        };
+        let design = json!({"sketches":[{"id":"x:sketch#A%3AB"}],
+            "sketch_entities":[
+                {"id":"l","sketch":"x:sketch#A:B","construction":false,"definition":{"kind":"free",
+                    "value":{"kind":"line","value":{"start":{"u":0.0,"v":0.0},"end":{"u":4.0,"v":0.0}}}}},
+                point("p", "start", 0.0), point("q", "end", 4.0)],
+            "sketch_constraints":[
+                {"id":"level","sketch":"x:sketch#A:B","relation":{"kind":"horizontal",
+                    "value":{"a":{"kind":"entity","value":"l"}}}},
+                {"id":"ends","sketch":"x:sketch#A:B","relation":{"kind":"coincident","value":{
+                    "a":{"kind":"entity","value":"p"},"b":{"kind":"entity","value":"q"}}}}]});
+        let (sketch, entities, _) = Sketches::new(&design).build("x:sketch#A%3AB").unwrap();
+        assert_eq!(entities.len(), 3);
+        let projected = constraints(&design, std::slice::from_ref(&sketch));
+        assert_eq!(projected.len(), 2);
+        for row in &projected {
+            assert_eq!(row["sketch"], sketch["id"]);
+        }
+        assert_eq!(
+            projected[0]["definition"],
+            json!({"kind":"horizontal","entity":"l"})
+        );
+        // The points are read as the ends of their line, so their own sketch was found too.
+        assert_eq!(
+            projected[1]["definition"],
+            json!({"kind":"coincident_loci","loci":[
+                {"kind":"start","value":"l"},{"kind":"end","value":"l"}]})
+        );
+        // A spelling two sketches share names neither.
+        let mut shared = design.clone();
+        shared["sketches"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"x:sketch#A%3aB"}));
+        assert!(constraints(&shared, &[sketch]).is_empty());
     }
 
     #[test]

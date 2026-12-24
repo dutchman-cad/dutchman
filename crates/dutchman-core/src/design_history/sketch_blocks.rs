@@ -89,7 +89,12 @@ pub(super) fn expand(
     }
     let mut entities = Vec::new();
     let mut constraints = super::constraints_base(design, &[json!({"id":block})]);
-    for relation in rows(design, "sketch_constraints").filter(|r| text(r, "sketch") == Some(block))
+    let sketch_of = |row: &Value| {
+        let stated = text(row, "sketch")?;
+        Some(sketches.resolve(stated).unwrap_or(stated).to_owned())
+    };
+    for relation in
+        rows(design, "sketch_constraints").filter(|r| sketch_of(r).as_deref() == Some(block))
     {
         if !constraints
             .iter()
@@ -203,7 +208,7 @@ pub(super) fn expand(
     let members = nested_blocks(sketches, block);
     if moved
         && rows(design, "sketch_constraints")
-            .filter(|r| text(r, "sketch").is_some_and(|sketch| members.contains(sketch)))
+            .filter(|r| sketch_of(r).is_some_and(|sketch| members.contains(sketch.as_str())))
             .filter_map(|r| r.get("relation"))
             .any(|relation| {
                 // An angle to an axis is measured from its direction, which a half turn reverses.
@@ -762,6 +767,27 @@ mod tests {
             .build("host")
             .unwrap_err()
             .contains("outside it"));
+    }
+
+    #[test]
+    fn a_blocks_constraint_is_checked_under_another_spelling_of_its_sketch() {
+        let mut design = design();
+        design["sketches"][1]["id"] = json!("x:block#A%3AB");
+        design["sketch_entities"][0]["definition"]["value"]["form"]["value"]["block"] =
+            json!("x:block#A%3AB");
+        for member in [2, 3] {
+            design["sketch_entities"][member]["sketch"] = json!("x:block#A%3AB");
+        }
+        design["sketch_constraints"][0]["sketch"] = json!("x:block#A:B");
+        assert!(Sketches::new(&design).build("host").is_ok());
+        let constraints = super::super::constraints(&design, &[json!({"id":"host"})]);
+        assert_eq!(constraints.len(), 1);
+        design["sketch_constraints"][0]["relation"]["value"]["b"] =
+            json!({"kind":"frame","value":"origin"});
+        assert!(Sketches::new(&design)
+            .build("host")
+            .unwrap_err()
+            .contains("moves it off"));
     }
 
     #[test]
