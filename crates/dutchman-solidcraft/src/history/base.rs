@@ -1365,11 +1365,10 @@ pub(super) fn import_consumed(
     require_history_version(ctx)?;
     // A body an earlier feature (a Base Feature) made and this split consumes was imported when
     // that feature mapped: the split works on that body, which is not imported a second time.
-    let made = ctx
-        .named_bodies
-        .iter()
-        .find(|(known, _)| *known == nest.id)
-        .map(|(_, body)| body.clone());
+    let made = match ctx.body_at(&nest.id, feature) {
+        Some(named) => Some(named.map_err(super::Unsure::selected)?.to_owned()),
+        None => None,
+    };
     if let Some(body) = made {
         if !target.is_empty() {
             ctx.named_bodies.push((target.to_owned(), body.clone()));

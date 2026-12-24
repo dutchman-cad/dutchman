@@ -958,6 +958,27 @@ fn rename_equations(feature: &mut Map<String, Value>, renamed: &BTreeMap<String,
     }
 }
 
+/// Why the body a step selects by identity has no certain name.
+#[derive(Clone, Copy)]
+enum Unsure {
+    /// Another body has its name too.
+    Name,
+    /// The identity is that of either of two bodies, which are joined later.
+    Body,
+}
+
+impl Unsure {
+    /// Why a step that selects the body is refused.
+    fn selected(self) -> &'static str {
+        match self {
+            Unsure::Name => "its body name is not unique",
+            Unsure::Body => {
+                "it selects one of two bodies that are joined later, and which is not certain"
+            }
+        }
+    }
+}
+
 impl History {
     /// The timeline marker to write: the rollback position when features of the history lie
     /// past it, `None` when the marker would sit at the end.
@@ -2260,6 +2281,20 @@ impl<'a> Context<'a> {
                 .filter(|at| at > made)
                 .collect();
             joins.is_empty() || joins.iter().any(|at| *at >= until)
+        })
+    }
+
+    /// The name of the body with the identity `id` as `source`, a step, selects it, or why it
+    /// could be another body's. None when no earlier step named it. Every step that finds the
+    /// body it works on by identity asks this, so that none leaves a question out.
+    fn body_at(&self, id: &str, source: &Value) -> Option<Result<&str, Unsure>> {
+        let (_, name) = self.named_bodies.iter().find(|(known, _)| known == id)?;
+        Some(if self.body_name_shared(id, name) {
+            Err(Unsure::Name)
+        } else if self.either_of_two(id, source) {
+            Err(Unsure::Body)
+        } else {
+            Ok(name)
         })
     }
 

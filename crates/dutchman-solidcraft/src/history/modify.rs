@@ -59,25 +59,15 @@ fn bodies(
     let mut names = Vec::new();
     for value in members(selection)? {
         let id = value.as_str().ok_or("its body reference is malformed")?;
-        let (_, name) = ctx
-            .named_bodies
-            .iter()
-            .find(|(known, _)| known == id)
+        let name = ctx
+            .body_at(id, source)
             .ok_or(if ctx.removed_bodies.contains(id) {
                 "it selects a body that an earlier step removed"
             } else {
                 "it selects a body that an earlier feature has not named"
-            })?;
-        if ctx.body_name_shared(id, name) {
-            return Err("its body name is not unique".to_owned());
-        }
-        if ctx.either_of_two(id, source) {
-            return Err(
-                "it selects one of two bodies that are joined later, and which is not certain"
-                    .to_owned(),
-            );
-        }
-        names.push((Some(id.to_owned()), name.clone()));
+            })?
+            .map_err(super::Unsure::selected)?;
+        names.push((Some(id.to_owned()), name.to_owned()));
     }
     if names.is_empty() {
         return Err("it selects no bodies".to_owned());
@@ -250,7 +240,7 @@ pub(super) fn input_state_body(
             if let Ok(named) = bodies(source, &direct, ctx) {
                 return Ok(named);
             }
-            if let Some(named) = held_bodies_by_id(selected, ctx) {
+            if let Some(named) = held_bodies_by_id(source, selected, ctx) {
                 return Ok(named);
             }
         }
@@ -537,16 +527,19 @@ fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
 /// The names of bodies an input state holds under the ids their producers' results list: a body
 /// a later step consumes has no other name. An id two producers list, or a name two ids share,
 /// leaves the whole selection unresolved.
-fn held_bodies_by_id(selected: &[Value], ctx: &Context) -> Option<Vec<(Option<String>, String)>> {
+fn held_bodies_by_id(
+    source: &Value,
+    selected: &[Value],
+    ctx: &Context,
+) -> Option<Vec<(Option<String>, String)>> {
     let mut found: Vec<(Option<String>, String)> = Vec::new();
     for body in selected {
         let id = body.as_str()?;
-        let mut named = ctx.named_bodies.iter().filter(|(known, _)| known == id);
-        let one = if let Some((_, name)) = named.next() {
-            if named.next().is_some() || ctx.body_name_shared(id, name) {
+        let one = if let Some(named) = ctx.body_at(id, source) {
+            if ctx.named_bodies.iter().filter(|(k, _)| k == id).count() > 1 {
                 return None;
             }
-            (Some(id.to_owned()), name.clone())
+            (Some(id.to_owned()), named.ok()?.to_owned())
         } else {
             let mut made = ctx
                 .generated_bodies
@@ -1857,11 +1850,9 @@ fn stored_target(
     else {
         return Err("splitting several bodies at once is not supported yet".to_owned());
     };
-    if let Some((_, name)) = ctx.named_bodies.iter().find(|(known, _)| known == id) {
-        if ctx.body_name_shared(id, name) {
-            return Err("its body name is not unique".to_owned());
-        }
-        return Ok((id.clone(), name.clone()));
+    if let Some(named) = ctx.body_at(id, source) {
+        let name = named.map_err(super::Unsure::selected)?;
+        return Ok((id.clone(), name.to_owned()));
     }
     match body_names(source, selection, ctx)?.as_slice() {
         [name] => Ok((id.clone(), name.clone())),

@@ -1183,9 +1183,10 @@ fn prepare_sliced_history(
     let mut one_body =
         part.ir.geometry.bodies.len() == 1 && matches!(checked, Some(verify::Outcome::Matches));
     if let Ok(history) = &mut mapping.result {
-        let before = history.clone();
         // A name stated without a replay is measured before it is written.
         if one_body && history.state_only_body() {
+            // A part's history holds its stored STEP text, so only this case copies it.
+            let before = history.clone();
             match measured_bodies(writer, part, history, step) {
                 Some(bodies) if history.replayed_bodies.is_some() => {
                     history.replayed_bodies =
