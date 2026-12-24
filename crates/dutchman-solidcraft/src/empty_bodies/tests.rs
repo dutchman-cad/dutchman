@@ -446,15 +446,46 @@ fn solidcraft_shows_every_face_of_the_rewritten_body() {
     assert_eq!(after["bodies"][0]["faces"], 3, "{after}");
 }
 
-/// A cube, a one-face solid and a faceless one in one import, and a part that is only faceless.
-fn assembly_with_empty_bodies() -> Vec<u8> {
+/// The STEP text of a cube, a one-face solid and a faceless one.
+fn three_solids() -> String {
     let text = two_solids(true);
     let data = text.rfind("ENDSEC;").unwrap();
-    let three = format!(
+    format!(
         "{}#900003 = CLOSED_SHELL('',());\n#900004 = MANIFOLD_SOLID_BREP('Gap',#900003);\n{}",
         &text[..data],
         &text[data..]
-    );
+    )
+}
+
+#[test]
+fn a_body_left_out_of_one_import_stays_in_another_of_the_same_text() {
+    let mut container = Container::new(three_solids().as_bytes()).unwrap();
+    let blob = container.step_blob().to_owned();
+    let original = json!({"id": 2, "type": "import", "name": "Original", "component": 1,
+        "file": "part.step", "step": "", "step_blob": blob, "suppressed": true});
+    let design = container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "Box", "units": "mm", "next_id": 3,
+            "params": [], "components": [{"id": 1, "name": "Box", "parent": 0}],
+            "features": [
+                {"id": 1, "type": "import", "name": "Base", "component": 1, "file": "base.step",
+                    "step": "", "step_blob": blob, "body_names": ["Cube", "Shim", "Gap"],
+                    "suppressed": false},
+                original]}),
+        )
+        .unwrap();
+    let (written, _) = without_solidcraft(&design);
+    let (doc, items) = design_of(&written.unwrap());
+    assert_eq!(doc["features"][0]["body_names"], json!(["Cube", "Shim"]));
+    assert_ne!(doc["features"][0]["step_blob"], json!(blob));
+    assert_eq!(doc["features"][1], original);
+    // Two items of the repaired import, and still all three of the original.
+    assert_eq!(items.len(), 5);
+}
+
+/// A cube, a one-face solid and a faceless one in one import, and a part that is only faceless.
+fn assembly_with_empty_bodies() -> Vec<u8> {
+    let three = three_solids();
     let empty = "ISO-10303-21;\nDATA;\n#1 = CLOSED_SHELL('',());\n\
 #2 = MANIFOLD_SOLID_BREP('Lid',#1);\nENDSEC;\nEND-ISO-10303-21;\n";
     let mut container = Container::empty();
