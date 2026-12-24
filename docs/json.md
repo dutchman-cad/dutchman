@@ -2942,8 +2942,9 @@ equivalence; earlier source-comparison evidence remains available. At most 100,0
 feature verification rows are listed; any omitted rows count as not checked and the
 report names the work limit. The finished file is opened as a whole first, then the steps are
 checked in batches, with a time limit of their own. When the time for the opening runs out, the
-steps are still checked. `status` is then `incomplete`, `reason` says that it isn't confirmed that
-the design opens whole, and an `Info` loss has the code `verification/opening-not-confirmed`.
+steps with saved output IDs are still checked, if SolidCraft can check them in batches. `status` is
+then `incomplete`, `reason` says that it isn't confirmed that the design opens whole, and an `Info`
+loss has the code `verification/opening-not-confirmed`.
 Completed checkpoint batches remain checked if a later batch reaches a limit. No verification
 result rewrites this finished archive.
 
@@ -2958,10 +2959,10 @@ empty at the start and goes with the conversion, so a design doesn't open from w
 left there. The checks don't use a folder that you name in `SOLIDCRAFT_IMPORT_CACHE_DIR`. SolidCraft
 as a Flatpak can't see the folder; there the whole file is always opened anew.
 
-An interrupted check also gives an `Info` loss with the code `verification/incomplete` and the
-subject `verification`, whose message is the `reason`. The features it didn't reach stay
-`not_checked`: they are neither verified nor found to differ. `unchecked_steps` has their number,
-and the summary says it, such as "37 of 120 steps not checked: time limit." `ok` and the exit code
+A check that is interrupted before its last step also gives an `Info` loss with the code
+`verification/incomplete` and the subject `verification`, whose message says why. The features it
+didn't reach stay `not_checked`: they are neither verified nor found to differ. `unchecked_steps` has
+their number, and the summary says it, such as "37 of 120 steps not checked: time limit." `ok` and the exit code
 don't change for it: the design may well be right.
 
 The loss code `body.check-failed` has stage `project` and severity `dropped`.
