@@ -14,7 +14,7 @@ fn row(id: &str, definition: &str, transform: Placement3x4) -> Value {
     json!({"id": id, "prototype": definition, "transform": transform})
 }
 
-/// What the second insertion of the hand states differently about its finger.
+/// What one insertion of the hand states differently about its finger.
 fn finger_override(field: &str, value: Value) -> Value {
     let mut entry = json!({"path": [{"occurrence": {"kind": "occurrence", "value": FINGER}}]});
     entry[field] = value;
@@ -25,17 +25,28 @@ fn finger_override(field: &str, value: Value) -> Value {
 /// and again, turned, at y = 200. `second` overrides the second insertion. With `nested`, both
 /// insertions are inside another inserted design, at x = 1000. `joint` is the hand's own.
 fn hands(second: Option<Value>, nested: bool, joint: Value) -> Model {
+    overridden_hands([None, second], nested, joint)
+}
+
+/// [`hands`] with what each of the two insertions overrides.
+fn overridden_hands(overrides: [Option<Value>; 2], nested: bool, joint: Value) -> Model {
     let (part, mut wire) = nested_wire(false, None);
     let file = wire["source"].clone();
     let insertion = |key: u32, transform: Placement3x4| {
         row(&format!("f3d:model:occurrence#{key}"), HAND, transform)
     };
-    let mut turned = insertion(2, at([0.0, 200.0, 0.0], 1.0));
-    if let Some(overrides) = second {
-        turned["overrides"] = overrides;
-    }
-    let mut rows = vec![
+    let mut insertions = [
         insertion(1, at([100.0, 0.0, 0.0], 0.0)),
+        insertion(2, at([0.0, 200.0, 0.0], 1.0)),
+    ];
+    for (insertion, overrides) in insertions.iter_mut().zip(overrides) {
+        if let Some(overrides) = overrides {
+            insertion["overrides"] = overrides;
+        }
+    }
+    let [straight, turned] = insertions;
+    let mut rows = vec![
+        straight,
         turned,
         row(PALM, BLOCK, IDENTITY),
         row(FINGER, BLOCK, at([5.0, 0.0, -7.0], 0.0)),
@@ -176,6 +187,47 @@ fn a_copy_without_one_of_the_parts_leaves_the_joint_out_there() {
     let model = hands(Some(without), false, finger_joint("slider"));
     let (assembly, notes) = local_components(&model).unwrap().unwrap();
     assert_holds(&assembly, &[(first(), -7.0)]);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(notes[0].contains("a copy of its component"), "{notes:?}");
+}
+
+#[test]
+fn a_first_copy_without_one_of_the_parts_does_not_join_the_next_copys() {
+    // The finger's own id is then the one in the second copy.
+    for nested in [false, true] {
+        let without = finger_override("suppressed", json!(true));
+        let model = overridden_hands([Some(without), None], nested, finger_joint("slider"));
+        let (assembly, notes) = local_components(&model).unwrap().unwrap();
+        let hand = if nested {
+            compose(&at([1000.0, 0.0, 0.0], 0.0), &second())
+        } else {
+            second()
+        };
+        assert_holds(&assembly, &[(hand, -7.0)]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("a copy of its component"), "{notes:?}");
+    }
+}
+
+#[test]
+fn a_first_copy_without_a_part_is_not_held_to_the_documents_origin() {
+    // The hand's own origin and its finger: the first copy holds no finger.
+    let origin = json!({"operand": {"container": {"kind": "root"}, "object": "part",
+        "subelements": []}, "frame": at([5.0, 0.0, -7.0], 0.0)});
+    let row = joint(
+        1,
+        json!({"kind": "fixed"}),
+        origin,
+        side(FINGER, facing(IDENTITY)),
+    );
+    let without = finger_override("suppressed", json!(true));
+    let model = overridden_hands([Some(without), None], false, row);
+    let (assembly, notes) = local_components(&model).unwrap().unwrap();
+    assert_eq!(assembly.joints.len(), 1, "{:?}", assembly.joints);
+    let joint = &assembly.joints[0];
+    assert!(joint.b.starts_with(&joint.a) && !joint.a.is_empty());
+    let hand = world_at(&assembly, &joint.a).unwrap();
+    assert!(near(&hand, &second()), "{hand:?}");
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("a copy of its component"), "{notes:?}");
 }
