@@ -2477,6 +2477,25 @@ fn a_freecad_root_that_only_extrudes_a_new_body_keeps_its_history() {
 }
 
 #[test]
+fn a_side_root_that_ends_early_names_its_later_steps_and_keeps_the_other_history() {
+    let mut wire = independent_modeling_roots();
+    let whole = super::timeline::order(&wire["design"]).unwrap();
+    let last = whole.members.last().unwrap().clone();
+    let side = wire["design"]["containers"][1]["value"]
+        .as_object_mut()
+        .unwrap();
+    side.insert(
+        "rollback".to_owned(),
+        json!({"kind": "before", "value": {"kind": "feature", "value": last}}),
+    );
+    let order = super::timeline::order(&wire["design"]).unwrap();
+    assert_eq!(order.members, whole.members);
+    assert!(order.refusals[&last].contains("comes after the step where"));
+    assert!(!order.refusals.contains_key(&order.members[0]));
+    assert!(order.rolled_back.is_empty());
+}
+
+#[test]
 fn a_rollback_in_a_later_scope_counts_from_the_members_before_it() {
     let mut design = ordered_with(
         json!([{"kind": "feature", "value": "base"}]),

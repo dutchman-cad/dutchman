@@ -191,17 +191,18 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                 let mut root_members = vec![flat.members.get(first..).unwrap_or_default().to_vec()];
                 for id in timelines.into_iter().filter(|id| *id != only) {
                     let start = flat.members.len();
-                    if timeline(&containers, id, 0, &mut flat)?.is_some() {
-                        return Err(format!("the side root {id} is rolled back"));
-                    }
+                    let bar = timeline(&containers, id, 0, &mut flat)?;
                     let members = flat.members.get(start..).unwrap_or_default().to_vec();
                     if modelling.contains(&id) {
-                        let replayed = builds_one_new_body(
-                            containers.get(id).copied(),
-                            &members,
-                            &features,
-                            &plane_binders,
-                        );
+                        // The one timeline built here has no bar inside it, so a body that
+                        // ends before its last step keeps its finished shape as imported.
+                        let replayed = bar.is_none()
+                            && builds_one_new_body(
+                                containers.get(id).copied(),
+                                &members,
+                                &features,
+                                &plane_binders,
+                            );
                         for member in members.iter().filter(|_| !replayed) {
                             if features.get(member.as_str()).is_some_and(|feature| {
                                 independent_group_feature(feature)
@@ -214,6 +215,16 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                             ));
                         }
                         root_members.push(members);
+                    }
+                    for member in flat.members.iter().skip(bar.unwrap_or(flat.members.len())) {
+                        if !features
+                            .get(member.as_str())
+                            .is_some_and(|feature| independent_group_feature(feature))
+                        {
+                            flat.refusals.insert(member.clone(), format!(
+                                "it comes after the step where {id} ends in the source, so it is not part of the finished shape"
+                            ));
+                        }
                     }
                 }
                 // Root listing order is not a modeling order. No recipe may read a
