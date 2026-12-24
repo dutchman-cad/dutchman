@@ -5,3 +5,5 @@
   match.
 - A Fusion component's own joints are kept in each of its placements, also when the placements
   hold their parts at different angles or distances.
+- A Fusion joint between a part and the origin of the component it is in no longer pulls the part
+  to the design's origin.

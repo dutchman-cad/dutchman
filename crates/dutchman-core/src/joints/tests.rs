@@ -1076,3 +1076,51 @@ fn a_joint_follows_every_key_down_to_the_part() {
         "it joins a part inside another component, and no part there has the key the file gives"
     );
 }
+
+#[test]
+fn a_part_below_the_root_component_of_an_inserted_design_is_found() {
+    let root = "f3d:model:occurrence#root-1";
+    let mut wire = joint_inside("two", "ARM-KEY", &["one", "two"], &[("arm", "ARM-KEY")]);
+    wire["model"]["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":root,"prototype":"inner"}));
+    wire["model"]["product_definitions"][1]["occurrences"] = json!([root]);
+    wire["model"]["product_definitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"inner","storage":{"kind":"embedded"},"occurrences":["arm"]}));
+    assert_eq!(
+        only_row(wire)["operands"]["value"]["connectors"][1]["operand"]["container"],
+        json!({"kind":"occurrence","occurrence":"two","occurrence_path":["arm"]})
+    );
+}
+
+#[test]
+fn a_joint_to_its_own_components_origin_names_that_component() {
+    // One side has no context, so it is in the component whose joint it is.
+    let origin_of = |owner: Option<&str>, prototype: &str| {
+        let mut value = joint(json!({"kind":"rigid"}));
+        value["connectors"][1]["inputs"][0]["reference"]["value"]["picks"]["value"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("context");
+        let mut step = feature("own", value);
+        if let Some(owner) = owner {
+            step["component"] = json!(owner);
+        }
+        let mut wire = document(vec![step]);
+        wire["model"]["occurrences"] = json!([{"id":"a"},{"id":"b","prototype":prototype}]);
+        let row = only_row(wire);
+        let side = |index: usize| row["operands"]["value"]["connectors"][index]["operand"].clone();
+        assert!(side(0).get(ORIGIN_OF).is_none(), "{row}");
+        assert_eq!(side(1)["container"], json!({"kind":"root"}));
+        side(1).get(ORIGIN_OF).cloned()
+    };
+    assert_eq!(origin_of(Some("unit"), "unit"), Some(json!("unit")));
+    // A design inserted into this one states its joints in a scope of its own.
+    assert_eq!(origin_of(None, "assembly"), Some(json!("assembly")));
+    // The design itself is placed nowhere.
+    assert_eq!(origin_of(None, "unit"), None);
+    assert_eq!(origin_of(Some("root"), "unit"), None);
+}

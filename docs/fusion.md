@@ -965,6 +965,9 @@ transform, and each component as a product definition.
   hold its parts in different positions, each is a component of its own in the SolidCraft design,
   and the component's own joints are written in every one whose parts already meet there, each at
   its own angle or distance; where they don't meet, the joint is left out and the report says so.
+  A component's joint between a part in it and its own origin holds the part in that component,
+  wherever the component is placed. When the part and the origin don't meet where the file has
+  them, the joint is left out, the part stays there, and the report says so.
   A component empty in its source becomes an empty SolidCraft component, so the joints to it are
   kept. A joint to a part inside a component that
   isn't written, such as a linked design whose file is missing, holds the whole component where the

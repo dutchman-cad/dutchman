@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use crate::ir_read::{Fallback, ReadView, ScopeRead, Source};
 
 mod inside;
+pub(crate) use inside::ORIGIN_OF;
 
 const MAX_ROWS: usize = 100_000;
 const MAX_PATH: usize = 64;
@@ -88,7 +89,17 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                                 .resolve(feature, &keyed)
                         });
                         let feature = found.as_ref().unwrap_or(feature);
-                        feature_rows(&id, feature, definition_id, &occurrences, export, &mut out)
+                        feature_rows(&id, feature, definition_id, &occurrences, export, &mut out)?;
+                        if let Some(rows) = out.get_mut(before..).filter(|_| export) {
+                            let owner = feature.get("component").and_then(Value::as_str);
+                            inside::mark_own_origins(
+                                feature,
+                                owner.unwrap_or(definition_id),
+                                &occurrences,
+                                rows,
+                            );
+                        }
+                        Ok(())
                     });
                 if let Err(reason) = read {
                     if !export {

@@ -11,6 +11,10 @@ use serde_json::{json, Value};
 
 use super::{ReadView, MAX_PATH, MAX_ROWS};
 
+/// The field of a joint row's operand that names the component whose origin it is, when the
+/// joint is that component's own.
+pub(crate) const ORIGIN_OF: &str = "origin_of";
+
 /// The field of a native step that says why no part was found for it.
 pub(super) const UNMATCHED: &str = "unmatched";
 
@@ -75,31 +79,56 @@ impl<'a> Parts<'a> {
 
     /// The part with `key` inside the component that `holder` places.
     fn find(&self, holder: &str, key: &str) -> Found<'a> {
-        let definition = self
-            .occurrences
-            .get(holder)
-            .and_then(|row| row.get("prototype"))
-            .and_then(Value::as_str)
-            .and_then(|id| self.definitions.get(id))
-            .copied();
-        let Some(definition) = definition else {
+        let Some(definition) = self.placed_by(holder) else {
             return Found::Elsewhere;
         };
         if definition.pointer("/storage/kind").and_then(Value::as_str) == Some("external") {
             return Found::Elsewhere;
         }
-        let mut named = definition
-            .get("occurrences")
-            .and_then(Value::as_array)
+        let mut named = self
+            .held(definition)
             .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
             .filter(|id| self.names(id, key));
         match (named.next(), named.next()) {
             (Some(id), None) => Found::One(id),
             (Some(_), Some(_)) => Found::Several,
             (None, _) => Found::Nothing,
         }
+    }
+
+    /// The component an occurrence places.
+    fn placed_by(&self, occurrence: &str) -> Option<&'a Value> {
+        self.occurrences
+            .get(occurrence)
+            .and_then(|row| row.get("prototype"))
+            .and_then(Value::as_str)
+            .and_then(|id| self.definitions.get(id))
+            .copied()
+    }
+
+    /// The occurrences a component holds. A path never names the root component of an inserted
+    /// design, so what that one holds counts as the design's.
+    fn held(&self, definition: &'a Value) -> Vec<&'a str> {
+        let mut out = Vec::new();
+        let mut open = vec![definition];
+        for _ in 0..MAX_PATH {
+            let Some(at) = open.pop() else {
+                break;
+            };
+            for id in at
+                .get("occurrences")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+            {
+                match self.placed_by(id).filter(|_| is_root(id)) {
+                    Some(root) => open.push(root),
+                    None => out.push(id),
+                }
+            }
+        }
+        out
     }
 
     /// Whether `key` is the last segment of an occurrence's identity or its native key, as
@@ -160,6 +189,13 @@ impl<'a> Parts<'a> {
     }
 }
 
+/// Whether an occurrence is the one cadmpeg gives the root component of a design.
+fn is_root(occurrence: &str) -> bool {
+    occurrence.split_once('#').is_some_and(|(_, key)| {
+        key.starts_with("root-") || (key.starts_with("stream") && key.contains(":root-"))
+    })
+}
+
 /// The occurrence a step names.
 fn occurrence(step: &Value) -> Option<&str> {
     let named = step.get("occurrence")?;
@@ -182,11 +218,11 @@ fn native_key(step: &Value) -> Option<&str> {
     name.pointer("/value/value")?.as_str()
 }
 
-/// Where a joint or placement feature states a path with a native key in it, as pointers into
-/// the feature. Most features have none.
-pub(super) fn keyed_paths(feature: &Value) -> Vec<String> {
+/// Where a joint or placement feature states its joints, as pointers into the feature, in the
+/// order of the rows they give.
+fn stated_joints(feature: &Value) -> Vec<String> {
     let operation = "/definition/operation";
-    let joints = match feature
+    match feature
         .pointer(&format!("{operation}/kind"))
         .and_then(Value::as_str)
     {
@@ -201,17 +237,62 @@ pub(super) fn keyed_paths(feature: &Value) -> Vec<String> {
                 .map(|number| format!("{constraints}/{number}"))
                 .collect()
         }
-        _ => return Vec::new(),
-    };
-    joints
+        _ => Vec::new(),
+    }
+}
+
+/// Where the joint at `joint` states what one of its sides picks.
+fn pick_of(joint: &str, side: usize) -> String {
+    format!("{joint}/connectors/{side}/inputs/0/reference/value/picks/value/0")
+}
+
+/// Marks each side of `rows`, the rows `feature` gave, that is the origin of `owner`, the
+/// component whose joint it is. cadmpeg states no path for a pick in the owning component
+/// itself, as for one in the design. A component the design places nowhere is the design.
+pub(super) fn mark_own_origins(
+    feature: &Value,
+    owner: &str,
+    occurrences: &BTreeMap<&str, &Value>,
+    rows: &mut [Value],
+) {
+    let joints = stated_joints(feature);
+    if joints.is_empty()
+        || !occurrences
+            .values()
+            .any(|row| row.get("prototype").and_then(Value::as_str) == Some(owner))
+    {
+        return;
+    }
+    for (joint, row) in joints.iter().zip(rows) {
+        for side in [0, 1] {
+            let own = feature.pointer(&pick_of(joint, side)).is_some_and(|pick| {
+                match pick.get("context") {
+                    None | Some(Value::Null) => true,
+                    Some(context) => {
+                        context.get("kind").and_then(Value::as_str) == Some("occurrence")
+                            && context
+                                .get("value")
+                                .and_then(Value::as_array)
+                                .is_some_and(Vec::is_empty)
+                    }
+                }
+            });
+            let operand = row
+                .pointer_mut(&format!("/operands/value/connectors/{side}/operand"))
+                .and_then(Value::as_object_mut);
+            if let (true, Some(operand)) = (own, operand) {
+                operand.insert(ORIGIN_OF.to_owned(), json!(owner));
+            }
+        }
+    }
+}
+
+/// Where a joint or placement feature states a path with a native key in it, as pointers into
+/// the feature. Most features have none.
+pub(super) fn keyed_paths(feature: &Value) -> Vec<String> {
+    stated_joints(feature)
         .iter()
-        .flat_map(|joint| {
-            [0, 1].map(|side| {
-                format!(
-                    "{joint}/connectors/{side}/inputs/0/reference/value/picks/value/0/context/value"
-                )
-            })
-        })
+        .flat_map(|joint| [0, 1].map(|side| format!("{}/context/value", pick_of(joint, side))))
         .filter(|pointer| {
             feature
                 .pointer(pointer)

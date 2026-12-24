@@ -1455,10 +1455,35 @@ fn local_components_in_document(
     let (frame_paths, frame_worlds) = with_joint_aliases(&aliases, &tree.paths, &worlds);
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
-    let member_joints = per_instance_member_joints(&source_joints, &occurrences);
     let all: Vec<&Value> = all.iter().collect();
     // A placement that doesn't read was refused with its part.
     let stated = Stated::read(&all, world_placements(&all).unwrap_or_default());
+    // Whether a joint's parts meet as it says where the file has them; none when it can't be
+    // read.
+    let meets = |row: &Value| {
+        let framed = joint_container_frames(
+            std::slice::from_ref(row),
+            &aliases,
+            &frame_paths,
+            &frame_worlds,
+            &inserted,
+            &stated,
+        );
+        let (read, ..) = joint(framed.first()?, &frame_paths, &frame_worlds, &inserted).ok()?;
+        let world = |path: &[usize]| {
+            if path.is_empty() {
+                return Some(IDENTITY);
+            }
+            frame_paths
+                .iter()
+                .find(|(_, located)| located.own == path)
+                .and_then(|(id, _)| frame_worlds.get(id))
+                .copied()
+        };
+        Some(as_built(&world(&read.a)?, &world(&read.b)?, &read).is_some())
+    };
+    hold_own_origins(&mut source_joints, &occurrences, &worlds, meets);
+    let member_joints = per_instance_member_joints(&source_joints, &occurrences);
     let normalized = joint_container_frames(
         &member_joints,
         &aliases,
@@ -1499,6 +1524,8 @@ fn local_components_in_document(
     for row in &elsewhere_rows {
         match joint(row, &frame_paths, &frame_worlds, &inserted) {
             Ok((own, ..)) => elsewhere.push(own),
+            // A placement without the part has nothing to hold.
+            Err(reason) if reason == NOT_PLACED => {}
             // A joint that can't be read where the file states it has its note there.
             Err(reason) => {
                 let read_where_stated = normalized.iter().any(|stated| {
@@ -1794,6 +1821,10 @@ const ONE_PLACEMENT: &str =
 /// Why a component's own joint isn't written in one of its other placements.
 const APART: &str = "a joint of a component placed more than once is left out in one placement, \
      where its parts don't meet as the joint says; they stay where the file has them";
+
+/// Why a component's joint to its own origin is left out.
+const OFF_ITS_ORIGIN: &str = "it joins a part to the origin of the component the part is in, \
+     and they don't meet there as the joint says; the part stays where the file has it";
 
 /// Where the design has its occurrences, with those that aren't written, such as a linked
 /// design whose file is missing.
@@ -3482,6 +3513,83 @@ fn per_instance_member_joints(joints: &[Value], occurrences: &[&Value]) -> Vec<V
     out
 }
 
+/// Takes a component's joint between a part in it and its own origin to the placement that holds
+/// that part. The joint readers state such an origin as the design's, which it is only while the
+/// component stands at the design's origin: anywhere else the part would be pulled there.
+///
+/// Which space the file states the origin in isn't taken for granted: `meets` says whether a
+/// row's parts meet where the file has them. The joint goes to the component when they do there,
+/// stays as it was read when they meet at the design's origin instead, and is left out, with the
+/// reason, when they meet at neither.
+fn hold_own_origins(
+    joints: &mut [Value],
+    occurrences: &[&Value],
+    worlds: &BTreeMap<&str, Placement3x4>,
+    meets: impl Fn(&Value) -> Option<bool>,
+) {
+    let by_id: BTreeMap<&str, &Value> = occurrences
+        .iter()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, *row)))
+        .collect();
+    let mut placed: BTreeMap<&str, usize> = BTreeMap::new();
+    for component in occurrences
+        .iter()
+        .filter_map(|row| row.pointer("/prototype/definition")?.as_str())
+    {
+        *placed.entry(component).or_default() += 1;
+    }
+    // The side that is an origin, the occurrence that holds the part on the other one, and
+    // whether its component is placed more than once.
+    let origin = |row: &Value| -> Option<(usize, String, bool)> {
+        let operand =
+            |side: usize| row.pointer(&format!("/operands/value/connectors/{side}/operand"));
+        let owner = |side: usize| operand(side)?.get(crate::joints::ORIGIN_OF)?.as_str();
+        let (side, other, owner) = match (owner(0), owner(1)) {
+            (Some(owner), None) => (0, 1, owner),
+            (None, Some(owner)) => (1, 0, owner),
+            _ => return None,
+        };
+        let part = operand(other)?.pointer("/container/occurrence")?.as_str()?;
+        let holder = by_id.get(part)?.pointer("/parent/occurrence")?.as_str()?;
+        let component = by_id.get(holder)?.pointer("/prototype/definition")?;
+        let again = placed.get(owner).is_some_and(|times| *times > 1);
+        (component.as_str() == Some(owner)).then(|| (side, holder.to_owned(), again))
+    };
+    for row in joints {
+        let Some((side, holder, again)) = origin(row) else {
+            continue;
+        };
+        // A component placed once at the design's origin has the same one. The joint of one
+        // placed again is never the design's, or it would hold a whole copy to the design.
+        let at_origin = worlds
+            .get(holder.as_str())
+            .is_none_or(|world| same(world, &IDENTITY));
+        if at_origin && !again {
+            continue;
+        }
+        let mut within = row.clone();
+        let container =
+            within.pointer_mut(&format!("/operands/value/connectors/{side}/operand/container"));
+        let Some(container) = container else {
+            continue;
+        };
+        *container = serde_json::json!({"kind": "occurrence", "occurrence": holder,
+            "occurrence_path": []});
+        match meets(&within) {
+            Some(true) => *row = within,
+            Some(false) if meets(row) != Some(true) => {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert(
+                        "frame_projection_error".to_owned(),
+                        Value::from(OFF_ITS_ORIGIN),
+                    );
+                }
+            }
+            _ => (),
+        }
+    }
+}
+
 /// A Fusion component's own joints, as rows for its other placements. The file states such a
 /// joint once, from inside the component, and it holds in every placement. Placements that hold
 /// their parts alike are one component in the output, which the stated row already joins, so
@@ -3518,21 +3626,28 @@ fn own_joints_elsewhere(
         else {
             continue;
         };
-        // Both sides start inside one component, so it is that component's own joint.
-        let Some(holder) = holder_of
-            .get(a)
-            .filter(|holder| a.starts_with("f3d:") && holder_of.get(b) == Some(*holder))
-        else {
+        if !a.starts_with("f3d:") {
             continue;
+        }
+        // Both sides start inside one component, or one is the component itself, so it is that
+        // component's own joint.
+        let holder = match (holder_of.get(a), holder_of.get(b)) {
+            (Some(of_a), Some(of_b)) if of_a == of_b => *of_a,
+            (Some(of_a), _) if *of_a == b => b,
+            (_, Some(of_b)) if *of_b == a => a,
+            _ => continue,
         };
         let others = component_of
             .get(holder)
             .and_then(|component| placements.get(component))
             .into_iter()
             .flatten()
-            .filter(|other| *other != holder);
+            .filter(|other| **other != holder);
         for other in others {
             let there = |id: &str| {
+                if id == holder {
+                    return Some(*other);
+                }
                 let uses = products::Uses::of(id);
                 let mut found = held.get(other).into_iter().flatten().filter(|child| {
                     uses.include(child)
@@ -8940,6 +9055,171 @@ mod tests {
         assert_eq!(joints.len(), 1);
         assert_eq!(joints[0].a, [0, 1]);
         assert!(near(&arm, &at([1005.0, 0.0, 10.0], 0.0)), "{arm:?}");
+    }
+
+    #[test]
+    fn two_joints_between_the_same_parts_are_both_kept_in_every_placement() {
+        let side = |key: &str, at: Placement3x4| {
+            json!({"operand": {"container": {"kind": "occurrence",
+                    "occurrence": format!("f3d:model:occurrence#{key}"), "occurrence_path": []},
+                    "object": key, "subelements": []},
+                "frame": at, "detached": false})
+        };
+        let hinge = |number: u32| {
+            joint(
+                number,
+                json!({"kind": "revolute", "angle": 0.0}),
+                side("arm", facing(IDENTITY)),
+                side("base", IDENTITY),
+            )
+        };
+        let own = |second: Value, arm: Placement3x4| {
+            let model = with_joints(two_frames_with_arms(arm), json!([hinge(1), second]));
+            let (assembly, notes) = local_components(&model).unwrap().unwrap();
+            let sides: Vec<_> = assembly
+                .joints
+                .iter()
+                .map(|joint| (joint.a.clone(), joint.suppressed))
+                .collect();
+            (sides, notes)
+        };
+        let turned = at([0.0, 0.0, 10.0], 0.5);
+        let (sides, notes) = own(hinge(2), turned);
+        assert_eq!(
+            sides,
+            [
+                (vec![0, 1], false),
+                (vec![0, 1], false),
+                (vec![1, 1], false),
+                (vec![1, 1], false)
+            ]
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // One the file suppresses holds nothing, so it stays suppressed where it can't meet,
+        // and only the active one is left out there.
+        let mut suppressed = hinge(2);
+        suppressed["suppressed"] = json!(true);
+        let (sides, notes) = own(suppressed, at([5.0, 0.0, 10.0], 0.0));
+        assert_eq!(
+            sides,
+            [
+                (vec![0, 1], false),
+                (vec![0, 1], true),
+                (vec![1, 1], true)
+            ]
+        );
+        assert_eq!(notes, [APART]);
+    }
+
+    /// The joints and notes of [`two_frames_with_arms`] with the first frame at `first`, when the
+    /// frame states a hinge between its arm and its own origin, `origin` being where in the frame
+    /// the file has that side. With `once`, the frame is placed only there.
+    fn hinged_to_its_origin(
+        first: Placement3x4,
+        second_arm: Placement3x4,
+        origin: Placement3x4,
+        once: bool,
+    ) -> (Assembly, Vec<String>) {
+        let mut wire = crate::ir_wire::to_value(&two_frames_with_arms(second_arm).ir).unwrap();
+        let rows = wire["model"]["occurrences"].as_array_mut().unwrap();
+        for row in rows.iter_mut() {
+            if row["id"] == "f3d:model:occurrence#one" {
+                row["transform"] = json!(first);
+            }
+        }
+        if once {
+            rows.retain(|row| row["id"] != "f3d:model:occurrence#two");
+            for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+                if definition["id"] == "synthetic:fixture:definition#file" {
+                    definition["occurrences"] = json!(["f3d:model:occurrence#one"]);
+                }
+            }
+        }
+        let part = two_frames_with_arms(second_arm);
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..part
+        };
+        let mut own = connector(None);
+        own["frame"] = json!(origin);
+        let arm = json!({"operand": {"container": {"kind": "occurrence",
+                "occurrence": "f3d:model:occurrence#arm", "occurrence_path": []},
+                "object": "arm", "subelements": []},
+            "frame": facing(IDENTITY), "detached": false});
+        let mut model = with_joints(
+            model,
+            json!([joint(
+                1,
+                json!({"kind": "revolute", "angle": 0.0}),
+                arm,
+                own
+            )]),
+        );
+        let mut design = serde_json::to_value(&model.ir.design).unwrap();
+        let mut owned = 0;
+        for feature in design["features"].as_array_mut().unwrap() {
+            if feature["definition"]["operation"]["kind"] == "joint" {
+                feature["component"] = json!("f3d:model:component#frame");
+                owned += 1;
+            }
+        }
+        assert_eq!(owned, 1);
+        model.ir.design = serde_json::from_value(design).unwrap();
+        local_components(&model).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_components_joint_to_its_own_origin_holds_its_part_in_the_component() {
+        let arm = at([0.0, 0.0, 10.0], 0.0);
+        let away = at([300.0, 0.0, 0.0], 0.0);
+        let sides = |assembly: &Assembly| -> Vec<_> {
+            assembly
+                .joints
+                .iter()
+                .map(|joint| (joint.a.clone(), joint.b.clone()))
+                .collect()
+        };
+        // Placed once, away from the design's origin: the arm isn't pulled there.
+        let (assembly, notes) = hinged_to_its_origin(away, arm, IDENTITY, true);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(sides(&assembly), [(vec![0, 1], vec![0])]);
+        let world = world_at(&assembly, &[0, 1]).unwrap();
+        assert!(near(&world, &at([300.0, 0.0, 10.0], 0.0)), "{world:?}");
+        // At the design's origin it is the design's, as before.
+        let (assembly, notes) = hinged_to_its_origin(IDENTITY, arm, IDENTITY, true);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(sides(&assembly), [(vec![0, 1], vec![])]);
+        // Placed twice, its arms at different angles: each placement has the joint at its own.
+        let turned = at([0.0, 0.0, 10.0], 0.5);
+        let (assembly, notes) = hinged_to_its_origin(IDENTITY, turned, IDENTITY, false);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(
+            sides(&assembly),
+            [(vec![0, 1], vec![0]), (vec![1, 1], vec![1])]
+        );
+        for (index, (x, turn)) in [(0.0, 0.0), (1000.0, 0.5)].into_iter().enumerate() {
+            let world = world_at(&assembly, &[index, 1]).unwrap();
+            assert!(near(&world, &at([x, 0.0, 10.0], turn)), "{world:?}");
+        }
+    }
+
+    #[test]
+    fn a_components_joint_to_its_own_origin_goes_where_its_parts_meet() {
+        let arm = at([0.0, 0.0, 10.0], 0.0);
+        let away = at([300.0, 0.0, 0.0], 0.0);
+        // The file has the origin in the design's space: the joint stays as it was read.
+        let (assembly, notes) = hinged_to_its_origin(away, arm, away, true);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(assembly.joints[0].b, Vec::<usize>::new());
+        let world = world_at(&assembly, &[0, 1]).unwrap();
+        assert!(near(&world, &at([300.0, 0.0, 10.0], 0.0)), "{world:?}");
+        // They meet in neither: nothing moves, and the report says so.
+        let (assembly, notes) =
+            hinged_to_its_origin(away, arm, at([40.0, 0.0, 0.0], 0.0), true);
+        assert!(assembly.joints.is_empty());
+        assert_eq!(notes, [format!("joint 1: {OFF_ITS_ORIGIN}")]);
+        let world = world_at(&assembly, &[0, 1]).unwrap();
+        assert!(near(&world, &at([300.0, 0.0, 10.0], 0.0)), "{world:?}");
     }
 
     #[test]
