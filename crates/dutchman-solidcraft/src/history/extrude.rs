@@ -71,6 +71,10 @@ const PLANE_END: &str = "_plane_end";
 /// Why an end whose offset the source states without its side stops.
 const UNSETTLED_SIDE: &str = "the file does not state which side of its end object the offset runs to, and the stored result does not prove one, so it is not supported yet";
 
+/// Why a join written without its target list can't stay unless the finished shape confirms it.
+pub(super) const UNLISTED_TARGET: &str = "it joins a copy a pattern made, which has no name to \
+    select it by, and the finished shape doesn't confirm that it meets no other body";
+
 /// Resolve a scoped Boolean only through bodies already written by the history.
 pub(super) fn boolean_targets(
     feature: &Value,
@@ -1257,9 +1261,18 @@ fn map_ends(
                 return Err("an extrude that combines with only some bodies needs SolidCraft 0.69 or newer to name them; kept the final geometry".to_owned());
             }
             // One Boolean has one target list: the typed one, else the projected one.
-            match targets {
-                Some(typed) => Some(typed),
-                None => scoped_targets?,
+            match (targets, scoped_targets) {
+                (Some(typed), _) => Some(typed),
+                (None, Err(_))
+                    if operation == "join"
+                        && definition.get("targets").is_some_and(|selection| {
+                            super::modify::picks_a_pattern_copy(feature, selection, ctx)
+                        }) =>
+                {
+                    ctx.unlisted_target = true;
+                    None
+                }
+                (None, scoped) => scoped?,
             }
         }
     };
