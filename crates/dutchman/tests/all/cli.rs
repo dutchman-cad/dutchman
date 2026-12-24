@@ -3469,10 +3469,10 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         .iter()
         .map(|[code, value]| (*code, *value))
         .collect();
-    // The title is a line of text, the note one text of two lines, and the dimension's text
-    // is in its block.
-    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 1);
-    assert_eq!(pairs.iter().filter(|p| **p == ("0", "MTEXT")).count(), 2);
+    // The title is a line of text, and so is the dimension's text in its block. The note is one
+    // text of two lines.
+    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 2);
+    assert_eq!(pairs.iter().filter(|p| **p == ("0", "MTEXT")).count(), 1);
     assert_eq!(
         pairs.iter().filter(|p| **p == ("0", "DIMENSION")).count(),
         1

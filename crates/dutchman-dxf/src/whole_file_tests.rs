@@ -154,6 +154,20 @@ fn a_page_without_entities_or_size_is_a_whole_file() {
 }
 
 #[test]
+#[should_panic(expected = "a dimension without its drawing")]
+fn the_check_notices_a_dimension_without_lines() {
+    let mut document = every_entity();
+    for (_, entity) in &mut document.entities {
+        if let Entity::Dimension(dimension) = entity {
+            dimension
+                .drawing
+                .retain(|part| matches!(part, Entity::Text { .. }));
+        }
+    }
+    check(&document.encode().unwrap());
+}
+
+#[test]
 #[should_panic(expected = "a record outside every section")]
 fn the_check_notices_a_missing_section() {
     let text = String::from_utf8(every_entity().encode().unwrap()).unwrap();

@@ -8,8 +8,8 @@ use cadmpeg_ir::pmi::{
     DimensionDisplay, FitZone, LimitsAndFits, MeasuredAlong, PmiDimension, PmiDimensionKind,
 };
 
-use crate::entities::{Dimension, Entity, Measure};
-use crate::text::{paragraph, room, stacked};
+use crate::entities::{Align, Dimension, Entity, Measure};
+use crate::text::{lines, paragraph, room, stacked, LINE_SPACING};
 
 /// The length of an arrow, in millimeters of the page.
 pub(crate) const ARROW: f64 = 2.5;
@@ -74,20 +74,36 @@ impl Label {
         text
     }
 
-    /// The room the text takes on the page.
-    fn room(&self, height: f64) -> [f64; 2] {
+    /// The text without DXF's own coding: unequal deviations stand beside each other.
+    fn plain(&self) -> String {
         let mut text = self.main.clone();
         if let Some([upper, lower]) = self.deviations {
-            let (upper, lower) = (signed(upper), signed(lower));
-            let longer = if upper.len() > lower.len() {
-                upper
+            if upper == -lower {
+                text.push_str(&format!(" ±{}", plain_number(upper.abs())));
             } else {
-                lower
-            };
-            text.push(' ');
-            text.push_str(&longer);
+                text.push_str(&format!(" {}/{}", signed(upper), signed(lower)));
+            }
         }
-        room(&text, height)
+        text
+    }
+
+    /// The text as single lines around `center`, which every reader of DXF shows.
+    fn drawn(&self, center: [f64; 2], height: f64) -> Vec<Entity> {
+        let text = self.plain();
+        let [x, y] = center;
+        let count = lines(&text).count() as f64;
+        let first = y + (count - 1.0) / 2.0 * LINE_SPACING * height - height / 2.0;
+        lines(&text)
+            .enumerate()
+            .filter(|(_, line)| !line.is_empty())
+            .map(|(index, line)| Entity::Text {
+                position: [x, first - index as f64 * LINE_SPACING * height],
+                height,
+                rotation: 0.0,
+                align: Align::Center,
+                text: line.to_owned(),
+            })
+            .collect()
     }
 }
 
@@ -248,7 +264,7 @@ pub(crate) fn drawn(
     };
     let mut pen = Pen {
         text_at: layout.text_at,
-        half: label.room(height).map(|side| side / 2.0),
+        half: room(&label.plain(), height).map(|side| side / 2.0),
         drawing: Vec::new(),
     };
     let measure = match layout.kind? {
@@ -260,13 +276,7 @@ pub(crate) fn drawn(
         Kind::Angle => return None,
     };
     let text = label.coded();
-    pen.drawing.push(Entity::Paragraph {
-        position: layout.text_at,
-        height,
-        rotation: 0.0,
-        attachment: 5,
-        text: text.clone(),
-    });
+    pen.drawing.extend(label.drawn(layout.text_at, height));
     Some(Dimension {
         measure,
         text,
@@ -697,6 +707,46 @@ mod tests {
             ]
         );
         assert_eq!(arrow_tips(&drawn), [[35.0, 160.0], [95.0, 160.0]]);
+    }
+
+    #[test]
+    fn the_text_of_the_drawing_is_plain_single_lines_around_its_place() {
+        let texts = |label: &Label| {
+            let drawn: Vec<_> = label
+                .drawn([10.0, 20.0], 3.0)
+                .into_iter()
+                .map(|entity| match entity {
+                    Entity::Text {
+                        position,
+                        align: Align::Center,
+                        text,
+                        ..
+                    } => (position, text),
+                    other => panic!("a centered line was expected: {other:?}"),
+                })
+                .collect();
+            drawn
+        };
+        let with = |deviations| Label {
+            main: "⌀30".into(),
+            deviations: Some(deviations),
+        };
+        // Its middle is at 20, so a line 3 mm high stands on 18.5.
+        assert_eq!(
+            texts(&with([0.2, -0.1])),
+            [([10.0, 18.5], "⌀30 +0.2/-0.1".to_owned())]
+        );
+        assert_eq!(
+            texts(&with([0.1, -0.1])),
+            [([10.0, 18.5], "⌀30 ±0.1".to_owned())]
+        );
+        assert_eq!(
+            texts(&shown("a\n\nb")),
+            [
+                ([10.0, 23.5], "a".to_owned()),
+                ([10.0, 13.5], "b".to_owned())
+            ]
+        );
     }
 
     #[test]

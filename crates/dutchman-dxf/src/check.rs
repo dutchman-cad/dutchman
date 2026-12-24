@@ -293,14 +293,29 @@ pub fn check(bytes: &[u8]) -> (Vec<Record>, BTreeMap<String, Vec<Record>>) {
             assert!(dimension_styles.contains(&record.text(3).unwrap().to_ascii_lowercase()));
             let block = record.text(2).unwrap();
             assert!(dimension_blocks.insert(block), "{block} is used twice");
+            // A program that does not work a dimension out itself shows its block, so the block
+            // must hold the lines and arrows too.
+            for kind in ["LINE", "SOLID"] {
+                assert!(
+                    blocks[block].iter().any(|part| part.kind == kind),
+                    "a dimension without its drawing"
+                );
+            }
+            // The block shows the dimension's text as plain lines, around the place that the
+            // dimension states for it.
             let shown: Vec<_> = blocks[block]
                 .iter()
-                .filter(|part| part.kind == "MTEXT")
+                .filter(|part| part.kind == "TEXT")
                 .collect();
-            // The block shows the dimension's text, where the dimension says it is.
-            assert_eq!(shown.len(), 1);
-            assert_eq!(shown[0].text(1), record.text(1));
-            assert_eq!(shown[0].point(10), record.point(11));
+            assert!(!shown.is_empty(), "a dimension without its text");
+            let text: Vec<_> = shown.iter().filter_map(|part| part.text(1)).collect();
+            let stated = record.text(1).unwrap();
+            let stated = stated.replace("{\\H0.7x;\\S", "").replace("^ ", "/");
+            assert_eq!(text.join("\\P"), stated.replace(";}", ""));
+            let [x, y] = record.point(11);
+            let (first, last) = (shown[0].point(11), shown[shown.len() - 1].point(11));
+            let middle = (first[1] + last[1] + shown[0].number(40)) / 2.0;
+            assert!((first[0] - x).abs() < 1e-9 && (middle - y).abs() < 1e-9);
         }
     }
     let own_blocks = blocks.keys().filter(|name| name.starts_with("*D")).count();

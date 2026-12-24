@@ -409,7 +409,15 @@ fn pages_from_records(
                             |layout| dimensions::drawn(layout, &label, value, height),
                         );
                         written_dimensions += 1;
-                        if let Some(entity) = drawn {
+                        if let Some(Drawn::Lines(entities)) = drawn {
+                            lined_dimensions += 1;
+                            document.entities.extend(
+                                entities
+                                    .into_iter()
+                                    .map(|entity| ("DIMENSIONS".to_owned(), entity)),
+                            );
+                            notes.push(Severity::Degraded, subject, "written as loose lines, arrows, and text, because a DXF dimension cannot hold its text of more than 250 characters; the source's line spacing, arrow style, and font family, and its link to the model's edges, are not carried");
+                        } else if let Some(Drawn::Dimension(entity)) = drawn {
                             lined_dimensions += 1;
                             document.entities.push(("DIMENSIONS".into(), entity));
                             notes.push(Severity::Degraded, subject, "written as a DXF dimension, with lines and arrows generated from its reference points; the source's line spacing, arrow style, and font family, and its link to the model's edges, are not carried");
@@ -428,7 +436,7 @@ fn pages_from_records(
                                     text,
                                 },
                             ));
-                            notes.push(Severity::Degraded, subject, "dimension is text only: its reference points or a supported linear or radial kind are not available, or its text is longer than 250 characters, so no lines or arrows are written; font family and its link to the model's edges are not carried");
+                            notes.push(Severity::Degraded, subject, "dimension is text only: its reference points or a supported linear or radial kind are not available, so no lines or arrows are written; font family and its link to the model's edges are not carried");
                         }
                     } else {
                         omitted_dimensions += 1;
@@ -619,8 +627,16 @@ fn host_scale(arena: &Arena<'_>, page: &Drawing, presentation: &Presentation) ->
         .unwrap_or(1.0)
 }
 
-/// The dimension entity `draw` makes of the display's reference points once they are on the
-/// page, when the file can hold it.
+/// What a dimension with lines is written as.
+enum Drawn {
+    /// A DIMENSION, whose block holds its lines, arrows, and text.
+    Dimension(Entity),
+    /// The same lines, arrows, and text by themselves, where the file cannot hold a DIMENSION.
+    Lines(Vec<Entity>),
+}
+
+/// What `draw` makes of the display's reference points once they are on the page, when the file
+/// can hold it.
 fn draw_dimension(
     display: &DimensionDisplay,
     kind: Option<dimensions::Kind>,
@@ -628,7 +644,7 @@ fn draw_dimension(
     scale: f64,
     text_at: [f64; 2],
     draw: impl FnOnce(&dimensions::Layout<'_>) -> Option<entities::Dimension>,
-) -> Option<Entity> {
+) -> Option<Drawn> {
     let on_page = |[x, y]: [f64; 2]| frame.apply([x * scale, y * scale]);
     let anchors: Vec<_> = display.anchors.iter().map(|at| on_page(at.get())).collect();
     let layout = dimensions::Layout {
@@ -644,9 +660,17 @@ fn draw_dimension(
         }),
         model_per_page: 1.0 / scale,
     };
-    draw(&layout)
-        .map(|dimension| Entity::Dimension(Box::new(dimension)))
-        .filter(Entity::fits)
+    let dimension = draw(&layout)?;
+    if !dimension.drawing.iter().all(Entity::fits) {
+        return None;
+    }
+    let lines = dimension.drawing.clone();
+    let entity = Entity::Dimension(Box::new(dimension));
+    Some(if entity.fits() {
+        Drawn::Dimension(entity)
+    } else {
+        Drawn::Lines(lines)
+    })
 }
 
 /// DXF's number for the point a text is placed from: 1 to 9, by rows from the top left. A text
@@ -1153,7 +1177,7 @@ mod tests {
     }
 
     #[test]
-    fn a_replacement_text_too_long_for_a_dimension_is_kept_as_text() {
+    fn a_dimension_whose_text_is_too_long_keeps_its_lines_and_text() {
         let mut model = model();
         dimension(
             &mut model,
@@ -1166,8 +1190,18 @@ mod tests {
             shown.text = Some("Two lines\n".repeat(40));
         }
         let pages = pages_of(&model);
-        assert_eq!(pages[0].dimension_representation, "text_only");
-        check::check(&pages[0].bytes);
+        assert_eq!(pages[0].dimension_representation, "lines_and_text");
+        let (entities, _) = check::check(&pages[0].bytes);
+        let count = |kind: &str| {
+            entities
+                .iter()
+                .filter(|e| e.kind == kind && e.text(8) == Some("DIMENSIONS"))
+                .count()
+        };
+        assert_eq!(count("DIMENSION"), 0);
+        // The text covers the dimension line, so only the extension lines are sure to show.
+        assert!(count("LINE") >= 2);
+        assert_eq!((count("SOLID"), count("TEXT")), (2, 40));
     }
 
     #[test]

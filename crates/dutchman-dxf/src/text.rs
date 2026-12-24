@@ -8,6 +8,9 @@ const TOLERANCE_HEIGHT: f64 = 0.7;
 /// font is not measured.
 const CHARACTER_WIDTH: f64 = 0.8;
 
+/// From one line of a text to the next, as a share of its height.
+pub(crate) const LINE_SPACING: f64 = 5.0 / 3.0;
+
 /// One line of text in ASCII. The diameter sign has its own control code; any other character
 /// outside printable ASCII, and any that DXF reads as a control code, is written by its number.
 pub(crate) fn escaped(text: &str) -> String {
@@ -54,7 +57,7 @@ pub(crate) fn room(text: &str, height: f64) -> [f64; 2] {
     let count = lines(text).count();
     [
         longest as f64 * height * CHARACTER_WIDTH,
-        height * (1.0 + (count.saturating_sub(1)) as f64 * 5.0 / 3.0),
+        height * (1.0 + (count.saturating_sub(1)) as f64 * LINE_SPACING),
     ]
 }
 
