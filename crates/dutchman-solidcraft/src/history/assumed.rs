@@ -4,6 +4,28 @@
 //! mapped, but the reading is no evidence: the bodies the source stores after the step, after a
 //! later one, or at the end have to match the replay ([`super::late_join`]). Else the history
 //! stops at it. Assumed picks of a profile or a face are checked by [`super::base::assumed_pick`].
+//!
+//! Only readings that cadmpeg 0.7.12 did not give count here. Where it left the step unread, the
+//! history stopped before too, so a stop loses nothing. A loss about a reading that was always
+//! given, with or without a word, changes nothing. These are:
+//!
+//! - `feature.extrude-opposed-normal-assumed`, `feature.extrude-target-candidate-assumed`,
+//!   `feature.extrude-wall-block-unparsed`, `feature.extrude-start-offset-direction-assumed`
+//! - `feature.profile-transition-region-assumed`, `feature.profile-coincident-*-assumed`
+//! - `feature.hole-edge-fraction-assumed` (the hole's own point is stated as before) and
+//!   `feature.hole-through-all-assumed`
+//! - `feature.sphere-*-assumed`, `feature.box-*-assumed`, `feature.cylinder-bodies-unparsed`,
+//!   `feature.torus-local-frame-assumed`, `feature.torus-placement-frame-assumed`,
+//!   `feature.torus-position-assumed`
+//! - `feature.selection-sketch-or-body-assumed`, `feature.loft-merge-flag-assumed` (it parts
+//!   faces only), `feature.fillet-run-flag-unread`, `history.edge-first-name-assumed`,
+//!   `history.edge-selection-updated-edge-assumed`
+//! - `feature.sheet-metal-settings-*-assumed`, which name a record and no step
+//!
+//! `feature.sheet-metal-rule-relief-assumed` is left out for another reason: no relief of a
+//! Fusion rule is built, and the options such a rule keeps already make the sheet need the
+//! complete replay (`unread_sheet_options`). Threads are written without cutting the body, so
+//! no comparison can show what was assumed of one.
 
 use dutchman_core::Loss;
 use serde_json::Value;
@@ -17,91 +39,137 @@ const PLACE: &str = "where it stands";
 const FACE_END: &str = "at which face it ends";
 const PATH: &str = "how its copies are spaced";
 const BEND: &str = "the bend values of its sheet";
-const EDGE: &str = "which edge it uses";
 
-/// Losses that name the step they are about, by its id or by the id of its source record, and
-/// what the decoder assumed.
-///
-/// Left out, because the loss changes nothing a body could show or leaves the step unread:
-/// `feature.fillet-set-flag-assumed` (both readings give one solid),
-/// `feature.base-feature-state-body-assumed` (the body is taken from the stored state itself),
-/// and those of threads, which are written without cutting the body.
-const NAMED: [(&str, &str); 38] = [
-    ("/feature.profile-lengthened-line-assumed", REGION),
-    ("/feature.profile-parts-outline-assumed", REGION),
-    ("/feature.profile-transition-region-assumed", REGION),
-    ("/feature.profile-coincident-direction-assumed", REGION),
-    ("/feature.profile-coincident-circle-piece-assumed", REGION),
-    ("/feature.extrude-profile-member-assumed", REGION),
-    ("/feature.extrude-direction-by-caps-assumed", DIRECTION),
-    ("/feature.extrude-opposed-normal-assumed", DIRECTION),
-    ("/feature.extrude-target-direction-assumed", DIRECTION),
-    ("/feature.revolve-axis-sense-assumed", DIRECTION),
-    ("/feature.direction-frame-assumed", DIRECTION),
+/// A loss about a step, with what decides whether its reading is a new one.
+struct Said<'a> {
+    detail: &'a str,
+    /// The step's operation, as the design states it.
+    operation: &'a Value,
+    /// The step can meet more than one body.
+    several: bool,
+}
+
+type IsNew = fn(&Said) -> bool;
+
+const ALWAYS: IsNew = |_| true;
+
+/// Losses that name the step they are about, by its id or by the id of its source record, what
+/// the decoder assumed, and when that reading is a new one.
+const NAMED: [(&str, &str, IsNew); 24] = [
+    ("/feature.profile-lengthened-line-assumed", REGION, ALWAYS),
+    ("/feature.profile-parts-outline-assumed", REGION, ALWAYS),
+    ("/feature.extrude-profile-member-assumed", REGION, ALWAYS),
+    (
+        "/feature.extrude-direction-by-caps-assumed",
+        DIRECTION,
+        ALWAYS,
+    ),
+    // The stored reversal gave the direction before as well.
+    (
+        "/feature.extrude-target-direction-assumed",
+        DIRECTION,
+        |said| !said.detail.contains("by its stored direction reversal"),
+    ),
+    ("/feature.revolve-axis-sense-assumed", DIRECTION, ALWAYS),
+    // The others state the stored numbers, as before.
+    ("/feature.direction-frame-assumed", DIRECTION, |said| {
+        said.detail.contains("is taken from the frame")
+    }),
     (
         "/feature.extrude-same-side-shape-assumed",
         "how its taper or its wall runs",
+        ALWAYS,
     ),
-    ("/feature.extrude-tool-taper-assumed", "which way it tapers"),
     (
-        "/feature.extrude-wall-block-unparsed",
-        "that it has no thin wall",
+        "/feature.extrude-tool-taper-assumed",
+        "which way it tapers",
+        ALWAYS,
     ),
-    ("/feature.extrude-opaque-distance-word-assumed", END),
-    ("/feature.extrude-side-control-assumed", END),
-    ("/feature.extrude-shape-target-ordinal-assumed", END),
+    // One-sided and two-sided distances beside such a word were read before. A symmetric
+    // distance, and a thin wall behind the word, were not.
+    (
+        "/feature.extrude-opaque-distance-word-assumed",
+        END,
+        |said| {
+            said.detail.contains("thin-wall block")
+                || said
+                    .operation
+                    .pointer("/value/span/kind")
+                    .and_then(Value::as_str)
+                    == Some("symmetric")
+        },
+    ),
+    ("/feature.extrude-side-control-assumed", END, ALWAYS),
+    ("/feature.extrude-shape-target-ordinal-assumed", END, ALWAYS),
+    // SolidCraft ends at the nearest place where nothing is stated.
     (
         "/feature.extrude-target-word-assumed",
         "at which place of its target it ends",
+        |said| said.detail.contains("farthest place"),
     ),
     // Without the feature's name this code is about the pick of an operand.
-    (base::OWN_NAME_ASSUMED, FACE_END),
-    ("/feature.hole-edge-fraction-assumed", PLACE),
+    (base::OWN_NAME_ASSUMED, FACE_END, ALWAYS),
+    // The one body of a part is drilled with or without its name.
     (
         "/feature.hole-participant-body-unverified",
         "which bodies it drills",
+        |said| said.several,
     ),
-    ("/feature.cylinder-local-frame-assumed", PLACE),
-    ("/feature.cylinder-bodies-unparsed", "which body it changes"),
-    ("/feature.torus-local-frame-assumed", PLACE),
-    ("/feature.torus-placement-flags-assumed", PLACE),
-    ("/feature.torus-placement-frame-assumed", PLACE),
-    ("/feature.torus-position-assumed", "its diameter"),
+    // Any other cylinder with a support frame carries this code too, and was read before.
+    ("/feature.cylinder-local-frame-assumed", PLACE, |said| {
+        said.detail.contains("inferred-axis bytes are nonzero")
+    }),
+    ("/feature.torus-placement-flags-assumed", PLACE, ALWAYS),
     (
         "/feature.consumed-body-slot-assumed",
         "which of its picks no longer exist",
-    ),
-    (
-        "/feature.selection-sketch-or-body-assumed",
-        "whether it picks a sketch or a part of a body",
+        ALWAYS,
     ),
     (
         "/feature.sweep-rail-turn-assumed",
         "how its section turns along the rail",
+        ALWAYS,
     ),
+    // Free ends are what a loft without a stated condition has.
     (
         "/feature.loft-end-condition-assumed",
         "how its ends leave their sections",
+        |said| conditioned(said.operation),
     ),
     (
-        "/feature.loft-merge-flag-assumed",
-        "whether it merges tangent faces",
+        "/feature.rib-wall-control-assumed",
+        "how its wall grows",
+        ALWAYS,
     ),
-    ("/feature.rib-wall-control-assumed", "how its wall grows"),
+    ("/feature.path-pattern-settings-frame-assumed", PATH, ALWAYS),
     (
-        "/feature.fillet-run-flag-unread",
-        "that a setting of it changes nothing",
+        "/feature.path-pattern-start-placement-assumed",
+        PATH,
+        ALWAYS,
     ),
-    ("/feature.path-pattern-settings-frame-assumed", PATH),
-    ("/feature.path-pattern-start-placement-assumed", PATH),
-    ("/feature.contour-rule-radius-assumed", BEND),
-    ("/feature.bend-line-owner-order-assumed", BEND),
+    ("/feature.contour-rule-radius-assumed", BEND, ALWAYS),
 ];
+
+/// Whether a section of a loft states how the loft leaves it, other than freely.
+fn conditioned(operation: &Value) -> bool {
+    operation
+        .pointer("/value/sections")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|section| section.pointer("/value/condition"))
+        .any(|condition| {
+            !condition.is_null()
+                && !matches!(
+                    condition.get("kind").and_then(Value::as_str),
+                    Some("free" | "default" | "sharp")
+                )
+        })
+}
 
 /// Losses that name a record of the source and no step. Any step that can hold such a record
 /// counts as read on the assumption.
 fn unnamed(operation: &Value, losses: &[Loss]) -> Option<&'static str> {
-    let lost = |suffix: &str| losses.iter().any(|loss| coded(loss, suffix));
     match operation.get("kind").and_then(Value::as_str)? {
         "extrude" => {
             let at_object = ["start", "end"].iter().any(|side| {
@@ -110,30 +178,24 @@ fn unnamed(operation: &Value, losses: &[Loss]) -> Option<&'static str> {
                     .and_then(Value::as_str)
                     == Some("to_geometry")
             });
-            let assumed = lost("/feature.extrude-target-candidate-assumed")
-                || losses.iter().any(base::own_name_of_an_end);
-            (at_object && assumed).then_some(FACE_END)
+            (at_object && losses.iter().any(base::own_name_of_an_end)).then_some(FACE_END)
         }
-        "sweep" | "loft" => (lost("/history.edge-first-name-assumed")
-            && base::named_picks(operation, "edge"))
-        .then_some(EDGE),
-        "pattern" => (lost("/geometry.body-link-length-assumed")
+        "pattern" => (losses
+            .iter()
+            .any(|loss| coded(loss, "/geometry.body-link-length-assumed"))
             && base::named_picks(operation, "body"))
         .then_some("which body it repeats"),
+        // The thickness of a newer rule was read from the same place before.
         "sheet_metal" => {
-            if lost("/history.edge-selection-updated-edge-assumed")
-                && base::named_picks(operation, "edge")
-            {
-                return Some(EDGE);
-            }
-            [
-                "/feature.sheet-metal-rule-values-assumed",
-                "/feature.sheet-metal-settings-mask-order-assumed",
-                "/feature.sheet-metal-settings-slot-role-assumed",
-            ]
-            .iter()
-            .any(|suffix| lost(suffix))
-            .then_some(BEND)
+            let rule = operation.pointer("/value/kind/value/rule")?.as_str()?;
+            losses
+                .iter()
+                .any(|loss| {
+                    coded(loss, "/feature.sheet-metal-rule-values-assumed")
+                        && loss.detail.starts_with("Each of the bend radius")
+                        && names(loss, rule)
+                })
+                .then_some(BEND)
         }
         _ => None,
     }
@@ -145,29 +207,69 @@ fn coded(loss: &Loss, suffix: &str) -> bool {
         .is_some_and(|code| code.starts_with("f3d/") && code.ends_with(suffix))
 }
 
-/// What the decoder assumed to read `feature`, or `None` when it reports nothing of it.
-pub(super) fn reading(feature: &Value, design: &Value, losses: &[Loss]) -> Option<&'static str> {
+/// Whether `loss` holds `id` as a word. cadmpeg puts the insertion into every id of an inserted
+/// design, in its texts as in the model, so two designs never share one.
+fn names(loss: &Loss, id: &str) -> bool {
+    loss.subject == id
+        || loss
+            .detail
+            .split_whitespace()
+            .any(|word| word.trim_end_matches(|c: char| c.is_ascii_punctuation()) == id)
+}
+
+/// The design's own row of `feature`.
+fn stated<'a>(feature: &Value, design: &'a Value) -> Option<&'a Value> {
     let id = feature.get("id").and_then(Value::as_str)?;
-    let row = design
+    design
         .get("features")?
         .as_array()?
         .iter()
-        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?;
-    let record = row.get("native_ref").and_then(Value::as_str);
-    let names = |loss: &Loss| {
-        loss.subject == id
-            || loss
-                .detail
-                .split_whitespace()
-                .map(|word| word.trim_end_matches(|c: char| c.is_ascii_punctuation()))
-                .any(|word| word == id || Some(word) == record)
-    };
-    let own: Vec<&Loss> = losses.iter().filter(|loss| names(loss)).collect();
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+}
+
+/// Whether `loss` names the step `row`, by its id or by the id of its source record.
+fn about(loss: &Loss, row: &Value) -> bool {
+    ["id", "native_ref"]
+        .iter()
+        .filter_map(|key| row.get(*key).and_then(Value::as_str))
+        .any(|id| names(loss, id))
+}
+
+/// What the decoder newly assumed to read `feature`, or `None` when it reports nothing of it.
+/// `several`: the step can meet more than one body.
+pub(super) fn reading(
+    feature: &Value,
+    design: &Value,
+    losses: &[Loss],
+    several: bool,
+) -> Option<&'static str> {
+    let row = stated(feature, design)?;
+    let operation = row.pointer("/definition/operation")?;
+    let own: Vec<&Loss> = losses.iter().filter(|loss| about(loss, row)).collect();
     NAMED
         .iter()
-        .find(|(suffix, _)| own.iter().any(|loss| coded(loss, suffix)))
-        .map(|(_, what)| *what)
-        .or_else(|| unnamed(row.pointer("/definition/operation")?, losses))
+        .find(|(suffix, _, is_new)| {
+            own.iter().any(|loss| {
+                coded(loss, suffix)
+                    && is_new(&Said {
+                        detail: &loss.detail,
+                        operation,
+                        several,
+                    })
+            })
+        })
+        .map(|(_, what, _)| *what)
+        .or_else(|| unnamed(operation, losses))
+}
+
+/// Whether the decoder took the component of `feature` from its place in the file or from the
+/// bodies it changes, because the file names none.
+pub(super) fn owner(feature: &Value, design: &Value, losses: &[Loss]) -> bool {
+    stated(feature, design).is_some_and(|row| {
+        losses
+            .iter()
+            .any(|loss| coded(loss, "/scope.owner-position-assumed") && about(loss, row))
+    })
 }
 
 #[cfg(test)]

@@ -3797,13 +3797,22 @@ fn map_into(
                         }
                     }
                     // An imported result is the source's own and rests on no reading.
-                    let reading = assumed::reading(feature, ctx.design, source_losses)
+                    let several = ctx.unnamed_bodies || ctx.named_bodies.len() > 1;
+                    let reading = assumed::reading(feature, ctx.design, source_losses, several)
                         .filter(|_| frozen.is_none() && !imported_body);
                     if let Some((reading, id)) =
                         reading.zip(fields.get("id").and_then(Value::as_u64))
                     {
                         let late = late_join::Late::assumed(&describe(feature), reading);
                         history.late_joins.insert(id, late);
+                    }
+                    if assumed::owner(feature, ctx.design, source_losses) {
+                        report.push_coded(
+                            Severity::Info,
+                            describe(feature),
+                            "history/step-component-assumed",
+                            "the file doesn't say which component this step belongs to; it was put in this one by its place in the file or by the bodies it changes",
+                        );
                     }
                     for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
                         if fields.contains_key(key) {
@@ -4915,6 +4924,21 @@ pub(crate) fn prove_blends(
     late_join::prove(mapping, &mut result);
 }
 
+/// A mapping of `history` whose step `id` waits for a comparison, as one read on an assumption.
+#[cfg(test)]
+pub(crate) fn assumed_step(mut history: History, id: u64, reading: &'static str) -> Mapping {
+    let late = late_join::Late::assumed(&format!("step {id}"), reading);
+    history.late_joins.insert(id, late);
+    Mapping {
+        notes: Report::default(),
+        result: Ok(history),
+        features: Vec::new(),
+        references: History::default(),
+        keep_sketches: false,
+        withdrawn: Vec::new(),
+    }
+}
+
 /// What the result of one step is compared for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ResultCheck {
@@ -4924,6 +4948,9 @@ pub(crate) enum ResultCheck {
     /// box of its body as it was, so this needs the volume of every body. Holds the least volume
     /// that lies between the two places.
     Place(f64),
+    /// What a step the decoder read on an assumption leaves: the number, box and volume of every
+    /// body. All such checks of a part share one allowance of time.
+    Reading,
     /// That an outside cut leaves nothing beyond its region.
     Outside,
     /// That a cut to the next face, written as through all, cut nothing behind that face.
@@ -5554,7 +5581,8 @@ fn prove_blend_inputs(
                 .and_then(|f| f.get("id"))
                 .and_then(Value::as_u64)
             {
-                let late = late_join::Late::new(&pending.subject, place);
+                let late = late_join::Late::new(&pending.subject, place)
+                    .after(history.late_joins.get(&id));
                 history.late_joins.insert(id, late);
             }
         }
@@ -5571,7 +5599,8 @@ fn prove_blend_inputs(
                     place.is_some() && !final_result && history.volumes_after(*id).is_none()
                 });
                 if let Some(id) = late {
-                    let late = late_join::Late::new(&pending.subject, place);
+                    let late = late_join::Late::new(&pending.subject, place)
+                        .after(history.late_joins.get(&id));
                     history.late_joins.insert(id, late);
                 }
                 let fit = id

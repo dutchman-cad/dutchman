@@ -882,6 +882,7 @@ impl SolidCraftWriter {
         mapping: &mut history::Mapping,
         step: &str,
         progress: Option<&dutchman_core::Progress<'_>>,
+        readings: &ReadingClock,
     ) -> Result<(), Error> {
         let remaining = self.timeout;
         let work = work::Budget::calls(self.timeout, "blend proofs");
@@ -906,6 +907,16 @@ impl SolidCraftWriter {
             }
             if check == history::ResultCheck::NextWitness {
                 return self.next_witness(model, history, id, step);
+            }
+            if check == history::ResultCheck::Reading {
+                return self.reading_fit(
+                    model,
+                    history,
+                    (id, final_state),
+                    step,
+                    progress,
+                    readings,
+                );
             }
             if next_cut && final_state {
                 return self.finished_fit(model, history, step, progress);
@@ -1247,6 +1258,45 @@ impl SolidCraftWriter {
         verify::volume_shows(cli, self.timeout, &design, volume)
     }
 
+    /// Whether the replay leaves what the source holds after the feature `id`, or, with
+    /// `final_state`, at the end: every body with its box and volume. `readings` bounds all such
+    /// comparisons of a part together.
+    fn reading_fit(
+        &self,
+        model: &Model,
+        history: &history::History,
+        (id, final_state): (u64, bool),
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        readings: &ReadingClock,
+    ) -> Result<history::infer::Fit, String> {
+        let cli = self
+            .selected_evaluator(&self.verification)
+            .map_err(|_| "result verification is unavailable".to_owned())?;
+        let left = || readings.borrow_mut().left();
+        let spent = || {
+            Ok(history::infer::Fit::Exhausted(
+                "the time for confirming the steps the file doesn't state for certain ran out"
+                    .to_owned(),
+            ))
+        };
+        let time = left();
+        if time.is_zero() {
+            return spent();
+        }
+        let mut writer = self.clone();
+        writer.timeout = self.timeout.min(time);
+        let fit = if final_state {
+            writer.finished_fit(model, history, step, progress)
+        } else {
+            writer.place_fit(model, history, id, step, cli.as_ref())
+        };
+        if fit.is_err() && left().is_zero() {
+            return spent();
+        }
+        fit
+    }
+
     /// Whether the replay through the feature `id` leaves the material the source stores after it.
     /// Every body needs its volume on both sides: a pocket of another depth keeps the box.
     fn place_fit(
@@ -1317,6 +1367,7 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            readings: Default::default(),
         };
         Ok(measuring.extent_fit(
             prefix.as_ref().unwrap_or(history),
@@ -3308,7 +3359,7 @@ impl SolidCraftWriter {
                 mapping.result = Err(why);
             }
         }
-        self.prove_blends(model, &mut mapping, step, progress)?;
+        self.prove_blends(model, &mut mapping, step, progress, &host.readings)?;
         let Ok(history) = &mapping.result else {
             return Ok(None);
         };
@@ -3466,6 +3517,9 @@ impl SolidCraftWriter {
             rejected: None,
             choices: Default::default(),
             clock: Default::default(),
+            readings: std::cell::RefCell::new(history::infer::whole_sketch::Clock::of(
+                self.timeout,
+            )),
         };
         let Some((mut built, mut rejected)) =
             self.build_history_once(&mut host, None, losses, part, evaluator)?
@@ -3513,7 +3567,8 @@ impl SolidCraftWriter {
         let (model, step, stored, progress) = (host.model, host.step, host.stored, host.progress);
         let mut checks = Report::default();
         let wanted = retry.as_ref().map(|step| step.feature.clone());
-        let linked = self.try_linked_copies(model, step, progress, stored, losses)?;
+        let linked =
+            self.try_linked_copies(model, step, progress, stored, losses, &host.readings)?;
         let mut checked = None;
         let (mut mapping, mut notes) = if let linked_copy::Trial::Confirmed(confirmed) = linked {
             checked = Some(verify::Outcome::Matches);
@@ -3540,7 +3595,7 @@ impl SolidCraftWriter {
                     mapping.result = Err(why);
                 }
             }
-            self.prove_blends(model, &mut mapping, step, progress)?;
+            self.prove_blends(model, &mut mapping, step, progress, &host.readings)?;
             (mapping, notes)
         };
         if let (None, Ok(history)) = (&checked, &mut mapping.result) {
@@ -3837,7 +3892,13 @@ pub(crate) struct Measuring<'a, 'p> {
     choices: std::collections::BTreeMap<String, history::infer::whole_sketch::Choice>,
     /// The time that measuring them has left.
     clock: history::infer::whole_sketch::Clock,
+    /// The time that confirming steps read on an assumption has left, in every pass over the
+    /// part.
+    readings: ReadingClock,
 }
+
+/// The one allowance of time for confirming the steps of a part read on an assumption.
+type ReadingClock = std::cell::RefCell<history::infer::whole_sketch::Clock>;
 
 impl history::infer::Host for Measuring<'_, '_> {
     fn retry(&mut self, feature: &str) -> Option<history::infer::whole_sketch::Retry> {

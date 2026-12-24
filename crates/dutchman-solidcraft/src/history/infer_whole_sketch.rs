@@ -39,6 +39,14 @@ impl Default for Clock {
 }
 
 impl Clock {
+    /// A clock of `budget`, not started yet.
+    pub(crate) fn of(budget: Duration) -> Self {
+        Self {
+            budget,
+            since: None,
+        }
+    }
+
     /// The time left, starting the clock when this is the first call.
     pub(crate) fn left(&mut self) -> Duration {
         let since = *self.since.get_or_insert_with(Instant::now);

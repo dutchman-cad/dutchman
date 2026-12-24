@@ -42,6 +42,7 @@ impl SolidCraftWriter {
         progress: Option<&Progress<'_>>,
         stored: &DesignStates<'_>,
         source_losses: &[Loss],
+        readings: &crate::ReadingClock,
     ) -> Result<Trial, Error> {
         let found = |copy: &LinkedCopy| matches!(copy, LinkedCopy::Found(_));
         if !model.linked_copies.values().any(found) {
@@ -69,6 +70,7 @@ impl SolidCraftWriter {
                 rejected: None,
                 choices: Default::default(),
                 clock: Default::default(),
+                readings: Default::default(),
             },
             progress,
             source_losses,
@@ -82,7 +84,7 @@ impl SolidCraftWriter {
         if let Some(why) = unfinished(&mapping) {
             return Ok(Trial::Refused(why));
         }
-        self.prove_blends(model, &mut mapping, step, progress)?;
+        self.prove_blends(model, &mut mapping, step, progress, readings)?;
         if let Some(why) = unfinished(&mapping) {
             return Ok(Trial::Refused(why));
         }

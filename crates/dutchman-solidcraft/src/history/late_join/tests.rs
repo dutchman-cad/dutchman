@@ -208,11 +208,11 @@ fn assumed(stored: &[u64], assumed: &[u64]) -> Mapping {
 #[test]
 fn an_assumed_reading_is_compared_after_its_own_step_first() {
     let mut own = assumed(&[2, 3], &[2]);
-    assert_eq!(proven(&mut own, None), [(2, false, ResultCheck::Shape)]);
+    assert_eq!(proven(&mut own, None), [(2, false, ResultCheck::Reading)]);
     let mut later = assumed(&[3], &[2]);
-    assert_eq!(proven(&mut later, None), [(3, false, ResultCheck::Shape)]);
+    assert_eq!(proven(&mut later, None), [(3, false, ResultCheck::Reading)]);
     let mut end = assumed(&[], &[2]);
-    assert_eq!(proven(&mut end, None), [(5, true, ResultCheck::NextCut)]);
+    assert_eq!(proven(&mut end, None), [(5, true, ResultCheck::Reading)]);
     for mapping in [own, later, end] {
         assert_eq!(names(&mapping), ["Base", "Rib", "Slot", "Lip", "Round"]);
     }
@@ -234,25 +234,85 @@ fn an_assumed_reading_that_nothing_confirms_stops_the_history() {
     history.stored_bodies.get_mut(&2).unwrap()[0].volume = None;
     assert_eq!(
         proven(&mut unmeasured, None),
-        [(5, true, ResultCheck::NextCut)]
+        [(5, true, ResultCheck::Reading)]
     );
     let mut offline = assumed(&[2], &[2]);
     prove(&mut offline, &mut |_, _, _, _| Ok(Fit::Unknown));
     assert_eq!(names(&offline), ["Base"]);
 }
 
+/// A history of `count` steps with stored bodies, all read on an assumption. Every comparison
+/// from the step `wrong` on fails, or all time is spent after `left` comparisons.
+fn many(count: u64, wrong: u64, left: usize) -> (Mapping, Vec<u64>) {
+    let mut mapping = assumed(&[], &[]);
+    let history = mapping.result.as_mut().unwrap();
+    let body = StoredBody {
+        lengths: None,
+        center: [0.0; 3],
+        exact: true,
+        volume: Some(1.0),
+        faces: None,
+    };
+    history.features.clear();
+    history.sources.clear();
+    for id in 1..=count {
+        let feature = json!({"id":id, "type":"extrude", "name":format!("Step {id}")});
+        history.features.push(feature);
+        history.sources.insert(id, usize::try_from(id).unwrap() - 1);
+        history.stored_bodies.insert(id, vec![body]);
+        let late = Late::assumed(&format!("step {id}"), "where it ends");
+        history.late_joins.insert(id, late);
+    }
+    mapping.features = (0..count).map(|_| row("extrude")).collect();
+    let mut asked = Vec::new();
+    prove(&mut mapping, &mut |_, id, _, _| {
+        asked.push(id);
+        if asked.len() > left {
+            Ok(Fit::Exhausted("no time is left".to_owned()))
+        } else if id >= wrong {
+            differs()
+        } else {
+            matches()
+        }
+    });
+    (mapping, asked)
+}
+
 #[test]
-fn many_assumed_readings_share_a_few_comparisons() {
-    let steps: Vec<u64> = (1..=20).collect();
-    let joins: BTreeMap<u64, Late> = steps
-        .iter()
-        .map(|id| (*id, Late::assumed("a step", "where it ends")))
-        .collect();
-    let shared = readings(&joins, &steps);
-    assert_eq!(shared.len(), 20);
-    assert!(shared.iter().all(|(id, from)| from >= id));
-    let compared: std::collections::BTreeSet<u64> = shared.into_values().collect();
-    assert!(compared.len() <= READINGS && compared.contains(&20));
-    let few = readings(&joins, &steps[..3]);
-    assert_eq!(few, BTreeMap::from([(1, 1), (2, 2), (3, 3)]));
+fn many_assumed_readings_share_a_few_comparisons_until_one_fails() {
+    let (whole, asked) = many(40, 41, usize::MAX);
+    assert_eq!(names(&whole).len(), 40);
+    assert_eq!(asked, [5, 10, 15, 20, 25, 30, 35, 40]);
+    // Halving finds the one step that is wrong, wherever it stands in its group.
+    for wrong in 2..=40 {
+        let (mapping, asked) = many(40, wrong, usize::MAX);
+        let kept = usize::try_from(wrong).unwrap() - 1;
+        assert_eq!(names(&mapping).len(), kept, "{wrong}");
+        assert!(asked.len() <= READINGS + 3, "{wrong}: {asked:?}");
+    }
+    // When the time runs out, the steps confirmed so far stay.
+    let (mapping, _) = many(40, 14, 3);
+    assert_eq!(names(&mapping).len(), 10);
+}
+
+#[test]
+fn a_join_or_a_place_that_was_also_assumed_says_both() {
+    let reading = Late::assumed("step 2", "in which direction it runs");
+    let join = Late::new("step 2", None).after(Some(&reading));
+    let place = Late::new("step 2", Some(("its place is not proven", 5.0))).after(Some(&reading));
+    for (late, own, check) in [
+        (join, UNPROVEN, ResultCheck::Reading),
+        (place, "its place is not proven", ResultCheck::Place(5.0)),
+    ] {
+        let mut mapping = assumed(&[3], &[]);
+        mapping.result.as_mut().unwrap().late_joins = BTreeMap::from([(2, late)]);
+        assert_eq!(proven(&mut mapping, Some(3)), [(3, false, check)]);
+        let why = mapping.features[1].reason.as_deref().unwrap();
+        assert!(why.starts_with(own), "{why}");
+        assert!(why.contains("in which direction it runs"), "{why}");
+    }
+    assert_eq!(
+        Late::new("step 2", None).after(None),
+        Late::new("step 2", None)
+    );
 }
