@@ -119,10 +119,13 @@ expected to have a volume.
     face, with the heal setting kept. A torus, and a sphere inside one circle, are refused. A
     delete-face selection cadmpeg leaves native is reported as such and stops the history there;
   - body translations and axis-angle rotations on SolidCraft 0.45 or newer, including
-    explicit pivots, when selected bodies have proven earlier names. A move that makes one
-    copy of one body keeps the original and names the copy, so later features can use it.
-    Several copies and unresolved body selections or motion retain the original final
-    geometry;
+    explicit pivots, when selected bodies have proven earlier names. A move that copies
+    bodies keeps the originals and names each copy, so later features can use it. Several
+    copies, and copies of several bodies, need stored bodies that show which copy belongs to
+    which body. A motion the source leaves open is read from the bodies stored right before
+    and right after the step, and a body stored only as the design ends is taken back by later
+    moves that state their motion. Unresolved body selections, and copies or motions the
+    stored bodies do not show, retain the original final geometry;
   - move face, as SolidCraft's offset face: planar faces cadmpeg resolves in the feature's own
     input topology and moves along their normal, each written as a point inside the face with
     the signed distance. For SolidCraft 0.45 or newer, the selection also names the unique

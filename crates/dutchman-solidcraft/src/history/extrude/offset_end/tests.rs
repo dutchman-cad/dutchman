@@ -73,7 +73,8 @@ fn the_offset_runs_past_the_copied_face_or_stops_short_of_it() {
         (8.0, 1.0, -1.0),
         (8.0, -1.0, 1.0),
     ] {
-        let (point, offset) = side(&Value::Null, &end_from(radius, 3.0), &ctx, [travel, 0.0, 0.0]).unwrap();
+        let end = end_from(radius, 3.0);
+        let (point, offset) = side(&Value::Null, &end, &ctx, [travel, 0.0, 0.0]).unwrap();
         let half = radius * std::f64::consts::FRAC_1_SQRT_2;
         assert!((point[0] - half).abs() < 1e-9 && (point[1] - half).abs() < 1e-9);
         assert_eq!(offset, sign * 3.0);

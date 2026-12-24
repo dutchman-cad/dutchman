@@ -364,14 +364,30 @@ and axis-angle rotations, including explicit pivots and moves stored as one fixe
 matrix, when every selected body has
 a proven earlier name; in a design state that holds several bodies, a moved body is the
 one earlier named body whose creating feature affected exactly its history slot. CADIR supplies millimeters and radians; the writer never
-infers a transform from final geometry. Unresolved body selections, unresolved
-point-to-point motion, several copies, and copies of several bodies in one move remain
-blockers; a move that copies one body keeps the original and names the copy. A matrix that
+infers a transform from final geometry. Unresolved body selections remain blockers. A matrix that
 scales, shears, or mirrors, and one that disagrees with the result the source stores beside it,
-are blockers too. Bodies
-available only as final geometry also require a captured pre-move body: a pasted or base body
-that a later move shifts is imported as the source stored it right before that move. Older
+are blockers too. Older
 targets keep the original final geometry with a named version refusal.
+
+- **Copies.** A move that copies one body keeps the original and names the copy. A move that
+  makes several copies, or copies several bodies, becomes one copying move for each copy: copy
+  *n* is its body moved *n* times. The bodies stored right before and right after the step have
+  to show each copy, by all of its vertices and surfaces, and each new body has to be one of the
+  copies. Two equal copies in one place, a copy that is somewhere else, and a step without
+  stored bodies are blockers.
+- **From one point to another.** Two stated points give the translation. When a point is not
+  stated, the motion is read from the bodies stored right before and right after the step. Every
+  vertex and surface of every moved body has to agree with it, and with the result the source
+  states, if it states one. The report says so with `history/move-read-from-states`.
+- **A body stored only as the design ends.** A pasted or base body that a later move shifts is
+  imported as the source stored it right before that move. When the source stores no such body
+  and only moves with a stated motion changed it later, those motions are taken back from the
+  finished body, and the report says so with `history/body-taken-back`. A blend or any other
+  later change of the body, a step that does not say which bodies it changes, and a step before
+  the last move that uses a finished face, edge, or vertex are blockers.
+- **Later picks.** A later step finds a moved body and its copies by name, at their new place. A
+  face the source states only as the design ends is not used by an extrude that comes before a
+  move of its body.
 
 A face extrusion on an imported base needs a matching source result as well as a
 proved input face. Matching a boundary and its outward side cannot establish that
@@ -418,7 +434,7 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 |---|---|
 | The design's B-rep, with body transforms applied. | Converts it: restated as STEP, written as SolidCraft's import. |
 | A design saved while Fusion was offline, which records no cloud lineage. | Reads it like any other design. |
-| A Base Feature that holds a stored solid (no recipe), typed as a base body. | Writes it as a SolidCraft Import at its place in the timeline; later features keep their history. When cadmpeg keeps the Base Feature's own body (a history body, as it stood when the Base Feature ended, kept when a later feature changes it), that body is imported and the later features rebuild on it; the replay right after it is compared with the bodies the source stores there. When the file stores several bodies for one Base Feature, only a stored state that belongs to its own body is used; a state of another body never stands in for it. If no later active feature changes the body, its final stored geometry is imported at the Base Feature's position. Otherwise cadmpeg gives a base body only as the design ends: later joins and cuts on it re-apply without changing the shape, so they are kept but counted as re-applied, not rebuilt; a Base Feature whose body any other later feature changes (a Move, a blend, a deleted face) is refused, naming that feature. We require a unique stored state of each body for this replay; several matching states of one body are not supported yet, unless the Base Feature's own captured result settles which one it is. For a Base Feature that holds several bodies, see [history](history.md). When it is unavailable, the refusal explains that we need the body from the end of the Base Feature. A Base Feature proven to hold no bodies is not needed. |
+| A Base Feature that holds a stored solid (no recipe), typed as a base body. | Writes it as a SolidCraft Import at its place in the timeline; later features keep their history. When cadmpeg keeps the Base Feature's own body (a history body, as it stood when the Base Feature ended, kept when a later feature changes it), that body is imported and the later features rebuild on it; the replay right after it is compared with the bodies the source stores there. When the file stores several bodies for one Base Feature, only a stored state that belongs to its own body is used; a state of another body never stands in for it. If no later active feature changes the body, its final stored geometry is imported at the Base Feature's position. Otherwise cadmpeg gives a base body only as the design ends: later joins and cuts on it re-apply without changing the shape, so they are kept but counted as re-applied, not rebuilt; a Base Feature whose body only later Moves change is imported where it stood before them, when each Move states its motion; one whose body any other later feature changes (a blend, a deleted face) is refused, naming that feature. We require a unique stored state of each body for this replay; several matching states of one body are not supported yet, unless the Base Feature's own captured result settles which one it is. For a Base Feature that holds several bodies, see [history](history.md). When it is unavailable, the refusal explains that we need the body from the end of the Base Feature. A Base Feature proven to hold no bodies is not needed. |
 | A Copy/Paste Bodies that pastes copies into another component (`insert_bodies`). | Writes the copies as a SolidCraft Import at the paste's place in the timeline, using their final bodies. Later joins and cuts re-apply without changing the shape and are counted as re-applied; other later changes are refused, naming the feature. |
 | A thin extrude with a decoded typed wall definition. | On SolidCraft 0.44 and newer, writes a thin-wall Extrude with its symmetric, one-sided, or two-sided wall thickness. Supported spans, starts, and joins come from that typed record. Unsupported options and unresolved selections still stop the history with a named reason; older targets keep the final geometry. |
 | A thin extrude whose wall thickness is still undecoded (its loss `f3d/feature.extrude-wall-thickness-native` names the extrude). | Stops the history at that extrude with "its wall thickness is not decoded yet, so this thin extrude is not supported yet", keeping the final geometry. |

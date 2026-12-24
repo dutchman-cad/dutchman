@@ -813,9 +813,13 @@ with a body move; it does not trigger a general history-loss notice for older ta
 Dutchman keeps resolved translations
 and axis-angle rotations, including explicit pivots, when every selected body has
 a proven earlier name. CADIR supplies millimeters and radians; the writer never
-infers a transform from final geometry. Unresolved body selections, unresolved
-point-to-point motion, and copied body result identities remain blockers. Bodies
-available only as final geometry also require a captured pre-move body. Older
+infers a transform from final geometry. Each copy a move makes becomes a copying move
+of its own; several copies, or copies of several bodies, need stored bodies before and
+after the step that show which copy belongs to which body. The same stored bodies give
+the motion of a move between points that are not stated (`history/move-read-from-states`).
+A body stored only as the design ends is imported where it stood before later moves, when
+only moves with a stated motion changed it (`history/body-taken-back`). Unresolved body
+selections, and copies or motions the stored bodies do not show, remain blockers. Older
 targets keep the original final geometry with a named version refusal.
 
 Shells require removed faces from their own historical input topology, a resolved
