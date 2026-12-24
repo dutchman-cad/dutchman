@@ -6,3 +6,5 @@
   as OpenSCAD does. Convert scripts like that again.
 - OpenSCAD scripts: `PI` is its number, and variables from an `include`d file count. A name
   without a value now stops with its line instead of building a shape of 1 mm.
+- OpenSCAD scripts: `linear_extrude` without a height is 100 mm high, as in OpenSCAD, and
+  `translate(-v)` moves by a list `v`.
