@@ -142,6 +142,23 @@ fn run_with(
     project(operation, SPLIT, &plan, &Sketches::new(design))
 }
 
+/// [`run_with`] for a design of another source.
+fn run_elsewhere(operation: &Value) -> Result<(Value, Vec<String>), String> {
+    let other = |value: &Value| -> Value {
+        serde_json::from_str(&value.to_string().replace("onshape:model:", "test:design:")).unwrap()
+    };
+    let design = other(&design());
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![other(&state())];
+    plan.input_topologies[0]["faces"] = json!(["top", "round", "wall-face"]);
+    project(
+        &other(operation),
+        "test:design:feature#9",
+        &plan,
+        &Sketches::new(&design),
+    )
+}
+
 fn run(operation: &Value) -> Result<(Value, Vec<String>), String> {
     run_with(operation, &design(), |_| {})
 }
@@ -342,20 +359,43 @@ fn an_incomplete_split_still_stops_the_history_with_the_note() {
 }
 
 #[test]
-fn a_split_of_a_face_stops() {
-    let faces = |plan: &mut Plan| {
-        plan.input_topologies[0]["faces"] = json!(["top", "round", "wall-face"]);
-    };
+fn a_split_of_a_face_partitions_it_and_keeps_its_body_whole() {
     let of = |tools: Value, target: &str, kept: Value| {
         let mut operation = split(tools, kept);
         operation["value"]["mode"]["targets"] = picks(open(), target);
         operation
     };
     let as_faces = json!({"kind": "all", "value": {"form": "faces"}});
-    for kept in [all(), as_faces] {
-        let why = run_with(&of(datum_tool(), "TOP", kept), &design(), faces).unwrap_err();
-        assert_eq!(why, "splitting faces is not supported yet");
+    let expected = |tool: Value| {
+        json!({"kind": "split_face", "value": {
+            "targets": {"kind": "historical", "value": {"state": "before", "faces": ["top"], "native": "design input faces"}},
+            "tool": tool,
+            "method": {"kind": "surface_intersection", "extend": true}, "pieces": "all",
+        }})
+    };
+    let plane = json!({"kind": "plane", "value": {"plane": "test:design:feature#3"}});
+    // The source's own words decide; without them, what the pick names.
+    for kept in [all(), as_faces.clone()] {
+        let operation = of(datum_tool(), "TOP", kept);
+        let (row, dependencies) = run_elsewhere(&operation).unwrap();
+        assert_eq!(row, expected(plane.clone()));
+        assert_eq!(dependencies, ["test:design:feature#3"]);
+        let why = run_with(&operation, &design(), |plan| {
+            plan.input_topologies[0]["faces"] = json!(["top", "round", "wall-face"]);
+        })
+        .unwrap_err();
+        assert!(why.contains("not supported yet for Onshape"), "{why}");
     }
+    // A tool or a target that is not matched is handed on, never replaced by the body.
+    let (row, _) = run_elsewhere(&of(wall_tool("off"), "TOP", as_faces.clone())).unwrap();
+    assert_eq!(row["value"]["tool"], json!({"kind": "unresolved"}));
+    let (row, _) = run_elsewhere(&of(datum_tool(), "GONE", as_faces)).unwrap();
+    assert_eq!(row["kind"], "split_face");
+    assert_eq!(row["value"]["targets"], json!({"kind": "unresolved"}));
+    let one_side = of(datum_tool(), "TOP", side(false));
+    assert!(run_elsewhere(&one_side)
+        .unwrap_err()
+        .contains("one side of split faces"));
 }
 
 #[test]

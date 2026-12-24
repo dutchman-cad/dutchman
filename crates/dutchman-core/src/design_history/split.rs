@@ -4,7 +4,7 @@
 //! step, and can keep one side only. The kept side is carried as a direction in model space,
 //! so the writer never has to know which way the source's tool was oriented.
 
-use super::body::{combine_selection, earlier_results, input_bodies};
+use super::body::{combine_selection, earlier_results, historical, input_bodies};
 use super::json::{kind, literal, payload, text, vector, xyz};
 use super::ops::{refuse_stated, stated};
 use super::{sketch::Sketches, Plan};
@@ -76,7 +76,13 @@ pub(super) fn project(
     let state = input_state(feature, plan)?;
     let state = state.as_deref();
     if cuts_faces(mode, state) {
-        return Err("splitting faces is not supported yet".into());
+        if feature.starts_with("onshape:") {
+            return Err("splitting faces is not supported yet for Onshape".into());
+        }
+        if consumed {
+            return Err("splitting faces by a surface it uses up is not supported yet".into());
+        }
+        return face_split(mode, feature, plan, sketches, state);
     }
     match mode.get("method").and_then(kind) {
         Some("intersect") => {}
@@ -124,6 +130,43 @@ fn cuts_faces(mode: &Value, state: Option<&Value>) -> bool {
                 held(pick, state, "body").is_none() && held(pick, state, "face").is_some()
             })
     })
+}
+
+/// A split of faces. It changes no volume, so targets or a tool that can't be used are handed
+/// on as such: the writer leaves the step out with its reason and the history goes on.
+fn face_split(
+    mode: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    state: Option<&Value>,
+) -> Projection {
+    if kept(mode.get("kept"), "faces")?.is_some() {
+        return Err("keeping one side of split faces is not supported yet".into());
+    }
+    let targets = historical(mode.get("targets"), feature, plan)
+        .unwrap_or_else(|_| json!({"kind": "unresolved"}));
+    let tools = mode.get("tools").unwrap_or(&Value::Null);
+    let (tool, dependencies, whole) = match tool(Some(tools), feature, plan, sketches, state) {
+        Ok(tool) if kind(&tool.row) == Some("plane") => (tool.row, tool.dependencies, true),
+        // A picked face cuts along its whole plane only where the source extends it.
+        Ok(tool) if kind(&tool.row) == Some("frame") => (
+            json!({"kind": "plane", "value": {"frame": payload(&tool.row)}}),
+            tool.dependencies,
+            kind(tools) == Some("plane") || tools.get("extend").and_then(kind) == Some("extended"),
+        ),
+        _ => (json!({"kind": "unresolved"}), Vec::new(), true),
+    };
+    let method = match mode.get("method").and_then(kind) {
+        Some("intersect") => json!({"kind": "surface_intersection", "extend": whole}),
+        _ => json!({"kind": "projection"}),
+    };
+    Ok((
+        json!({"kind": "split_face", "value": {
+            "targets": targets, "tool": tool, "method": method, "pieces": "all",
+        }}),
+        dependencies,
+    ))
 }
 
 /// `None` keeps every piece, in the stated `form`. `Some(false)` keeps the side the tool's normal points to and
@@ -186,7 +229,7 @@ fn one_pick<'a>(
 
 /// The body or face of the stored state that a pick names, by its resolved identity or by the
 /// source's own id for it.
-fn held<'a>(pick: &'a Value, state: &'a Value, what: &str) -> Option<&'a str> {
+pub(super) fn held<'a>(pick: &'a Value, state: &'a Value, what: &str) -> Option<&'a str> {
     if let Some(resolved) = pick.get("resolved").and_then(Value::as_array) {
         let [entity] = resolved.as_slice() else {
             return None;
@@ -361,25 +404,31 @@ fn constructed_plane(
         .and_then(frame)
 }
 
-/// The datum or origin plane a pick names, `None` when it names something else.
-fn plane_pick(pick: &Value, feature: &str, plan: &Plan) -> Result<Option<Tool>, String> {
-    let target = pick.get("target").unwrap_or(&Value::Null);
-    let id = match kind(target) {
-        Some("datum") => {
-            if payload(target).get("part").is_some_and(stated) {
-                return Err("splitting by one part of a datum is not supported yet".into());
-            }
-            text(payload(target), "feature")
-        }
-        Some("feature" | "feature_result") => payload(target).as_str(),
-        Some("native") => target
+/// The step a pick's target names, which can be a datum.
+pub(super) fn named_datum(target: &Value) -> Option<&str> {
+    match kind(target)? {
+        "datum" => text(payload(target), "feature"),
+        "feature" | "feature_result" => payload(target).as_str(),
+        "native" => target
             .pointer("/value/within")
             .filter(|within| kind(within) == Some("feature"))
             .and_then(|within| payload(within).as_str()),
-        Some("principal") => return principal(payload(target)).map(Some),
         _ => None,
-    };
-    let Some((id, row)) = id.and_then(|id| Some((id, plan.features.get(id)?))) else {
+    }
+}
+
+/// The datum or origin plane a pick names, `None` when it names something else.
+fn plane_pick(pick: &Value, feature: &str, plan: &Plan) -> Result<Option<Tool>, String> {
+    let target = pick.get("target").unwrap_or(&Value::Null);
+    match kind(target) {
+        Some("datum") if payload(target).get("part").is_some_and(stated) => {
+            return Err("splitting by one part of a datum is not supported yet".into());
+        }
+        Some("principal") => return principal(payload(target)).map(Some),
+        _ => {}
+    }
+    let Some((id, row)) = named_datum(target).and_then(|id| Some((id, plan.features.get(id)?)))
+    else {
         return Ok(None);
     };
     if row
