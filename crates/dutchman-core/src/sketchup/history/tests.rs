@@ -3,7 +3,8 @@ use std::f64::consts::{PI, TAU};
 
 use cadmpeg_ir::design::container::{Container, Rollback};
 use cadmpeg_ir::design::feature::FeatureOperation;
-use cadmpeg_ir::design::refs::{Member, Position};
+use cadmpeg_ir::design::names::TopoName;
+use cadmpeg_ir::design::refs::{EntityRef, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Design;
 use cadmpeg_ir::topology::BodyKind;
@@ -315,19 +316,20 @@ fn extrusions(ir: &CadIr) -> Vec<(String, f64, f64)> {
             })
             .sum::<f64>()
     };
-    let steps = rows.iter().map(|row| &row["definition"]["value"]);
-    // The design's own rows say which sketch belongs to which extrusion, in the same order. Those
-    // of drawn lines belong to none.
+    // The design's own rows say which sketch belongs to which extrusion. Those of drawn lines
+    // belong to none.
     let mut sketches = design(ir, "sketches");
     sketches.retain(|row| row["id"].as_str().unwrap().starts_with("skp:design:"));
-    let made: Vec<_> = steps
-        .filter(|step| step["kind"] == "extrude")
-        .map(|step| &step["value"])
+    let made: Vec<_> = rows
+        .iter()
+        .filter(|row| row["definition"]["value"]["kind"] == "extrude")
         .collect();
     assert_eq!(made.len(), sketches.len());
     made.iter()
-        .zip(&sketches)
-        .map(|(step, sketch)| {
+        .map(|row| {
+            let step = &row["definition"]["value"]["value"];
+            let sketch = sketches.iter().find(|sketch| sketch["owner"] == row["id"]);
+            let sketch = sketch.unwrap();
             let depth = &step["extent"]["side"]["termination"]["length"];
             (
                 step["op"].as_str().unwrap().to_owned(),
@@ -402,14 +404,75 @@ fn a_step_is_joined_to_the_block_under_it() {
     let steps = [step("new_body", 0.0, 10.0), step("join", 10.0, 8.0)];
     assert_eq!(extrusions(&ir), steps);
     assert_eq!(curves(&ir), [8, 0, 0]);
-    // The second step names the body of the first, so that it can't join another one.
+    // The second step joins every body there is, as writers can't read a named one without a stored
+    // state before the step.
     let features = design(&ir, "features");
     let output = |at: usize| &features[at]["definition"]["operation"]["value"]["output"]["boolean"];
     assert_eq!(output(0), &json!({"kind": "new_body"}));
-    assert_eq!(
-        output(1)["targets"]["picks"]["value"][0]["target"]["value"]["value"]["feature"],
-        features[0]["id"]
+    let joined = json!({"kind": "apply", "op": {"kind": "join"}, "targets": {"kind": "all"}});
+    assert_eq!(output(1), &joined);
+}
+
+/// A block of 40 x 30 x 10 mm with a smaller one on it, `along` X from the origin.
+fn two_levels(along: f64) -> Body {
+    let base = rectangle([along, 0.0], [along + 40.0, 30.0]);
+    let upper = rectangle([along + 5.0, 5.0], [along + 20.0, 25.0]);
+    let body = stack(&base, &[(upper.clone(), 18.0)]);
+    let slabs = levels(vec![
+        level([0.0, 10.0], &[base]),
+        level([10.0, 18.0], &[upper]),
+    ]);
+    with(slabs, body)
+}
+
+#[test]
+fn a_body_with_levels_comes_before_the_others_of_its_part() {
+    // The two bodies share a side, so a join after both are there would make them one.
+    let beside = solid(
+        block(&rectangle([40.0, 0.0], [60.0, 30.0]), 7.0),
+        Vec::new(),
     );
+    let mut document = document(simple(beside));
+    document.parts[0].bodies.push(two_levels(0.0));
+    let (ir, report) = asked(&document);
+    let steps = [
+        step("new_body", 0.0, 10.0),
+        step("join", 10.0, 8.0),
+        step("new_body", 0.0, 7.0),
+    ];
+    assert_eq!(extrusions(&ir), steps);
+    assert_eq!(notes(&report, HISTORY_WORKED_OUT), 1);
+
+    // Each stored body is still named after the step that makes it.
+    let makers = |at: usize| {
+        let body = EntityRef::Body(ir.model.product_definitions[0].bodies[at].clone());
+        match &ir.design.names.entries()[&body].name {
+            Some(TopoName::Generated { feature, .. }) => feature.as_str().to_owned(),
+            _ => panic!("the body has a maker"),
+        }
+    };
+    let [Container::Ordered { members, .. }] = ir.design.containers.as_slice() else {
+        panic!("the part has one timeline");
+    };
+    let is = |at: usize, maker: String| match &members[at] {
+        Member::Feature(feature) => feature.as_str() == maker,
+        _ => false,
+    };
+    assert!(is(2, makers(0)));
+    assert!(is(0, makers(1)));
+}
+
+#[test]
+fn a_part_with_two_bodies_with_levels_keeps_its_shape() {
+    let mut document = document(two_levels(0.0));
+    document.parts[0].bodies.push(two_levels(40.0));
+    let without = build(&document, &mut Report::default()).unwrap();
+    let (ir, plain, report) = asked_with_plain(&document);
+    assert!(plain.is_none());
+    assert_eq!(ir.design, without.design);
+    assert_eq!(ir.geometry, without.geometry);
+    assert_eq!(notes(&report, HISTORY_WORKED_OUT), 0);
+    assert_eq!(notes(&report, HISTORY_LEFT_OUT), 1);
 }
 
 /// A block with two towers of the same height, and their outlines.
@@ -688,6 +751,16 @@ fn a_rounded_corner_is_an_arc_between_its_lines() {
         .collect();
     assert_eq!(arcs.len(), 1);
     assert!((arcs[0] - PI / 2.0).abs() < 1e-9);
+
+    // The writers find the ring closed.
+    let (ir, _) = asked(&document(with(slabs.clone(), body.clone())));
+    assert_eq!(extrusions(&ir), [step("new_body", 0.0, 10.0)]);
+    assert_eq!(curves(&ir), [4, 1, 0]);
+
+    // They would not with this gap between the arc and its lines, though it is within what makes
+    // two corners one.
+    slabs.levels[0].outlines[0].arcs[0].radius += 3e-7;
+    assert!(steps::plan(&body, &slabs, &firsts(&body)).is_none());
 }
 
 #[test]
