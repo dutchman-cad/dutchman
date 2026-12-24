@@ -241,6 +241,9 @@ pub(crate) struct History {
     /// source feature. Each is kept only when the source's bodies prove its copies
     /// ([`History::unproven_copies`]).
     pub(crate) copies_unknown: BTreeMap<u64, String>,
+    /// Those of [`Self::copies_unknown`] that the source rebuilds instance by instance (Adjust),
+    /// by source feature id. Unproven, such a pattern stops the history before it.
+    pub(crate) copies_adjusted: BTreeSet<String>,
     /// Ids of thin walls whose side at a region's holes the source does not settle. Each is
     /// kept only when the source's bodies prove the result, like `holes_unknown`.
     pub(crate) wall_sides_unknown: BTreeSet<u64>,
@@ -2038,6 +2041,8 @@ pub(crate) struct Context<'a> {
     /// Set by the feature being mapped, to its source id: it is a pattern kept only where its
     /// copies are proven.
     copies_unknown: Option<String>,
+    /// Whether that pattern is one the source rebuilds instance by instance (Adjust).
+    copies_adjusted: bool,
     /// Set by the feature being mapped: its thin wall's side around a hole needs proof.
     wall_sides_unknown: bool,
     /// Whether the feature just mapped joins a body that has no name, so that its targets are
@@ -2205,6 +2210,7 @@ impl<'a> Context<'a> {
             overlap_unknown: false,
             copies: infer::Copies::default(),
             copies_unknown: None,
+            copies_adjusted: false,
             wall_sides_unknown: false,
             unlisted_target: false,
             curved_end: false,
@@ -4420,6 +4426,7 @@ fn map_into(
         let holes_unknown = std::mem::take(&mut ctx.holes_unknown);
         let overlap_unknown = std::mem::take(&mut ctx.overlap_unknown);
         let copies_unknown = ctx.copies_unknown.take();
+        let copies_adjusted = std::mem::take(&mut ctx.copies_adjusted);
         let wall_sides_unknown = std::mem::take(&mut ctx.wall_sides_unknown);
         let unlisted_target = std::mem::take(&mut ctx.unlisted_target);
         let profiles_measured = std::mem::take(&mut ctx.profiles_measured);
@@ -4457,6 +4464,9 @@ fn map_into(
                 if Some(id) == last_emitted {
                     if let Some(source) = &copies_unknown {
                         history.copies_unknown.insert(id, source.clone());
+                        if copies_adjusted {
+                            history.copies_adjusted.insert(source.clone());
+                        }
                     }
                     if let Some(mut centers) = out.last().and_then(|outcome| {
                         compared_state(outcome, feature).or_else(|| {

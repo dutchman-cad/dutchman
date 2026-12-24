@@ -635,5 +635,7 @@ fn an_adjusted_pattern_without_a_stored_result_stays_only_where_the_finished_sha
             stopped.reason.contains("Adjust re-evaluates each instance"),
             "{stopped:?}"
         );
+        // The steps before the pattern stay as if it had never been written.
+        assert_eq!(stopped.block, Some(1), "{stopped:?}");
     }
 }

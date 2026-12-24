@@ -860,6 +860,7 @@ mod history_tests {
             holes_unknown: Default::default(),
             overlap_unknown: Default::default(),
             copies_unknown: Default::default(),
+            copies_adjusted: Default::default(),
             wall_sides_unknown: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),

@@ -4140,6 +4140,11 @@ impl SolidCraftWriter {
             }
         }
         let unproven = self.unproven_copies(model, &mut mapping, checked.as_ref(), stored, step);
+        let adjusted = mapping
+            .result
+            .as_ref()
+            .map(|history| history.copies_adjusted.clone())
+            .unwrap_or_default();
         // Taken before the checks below cut the history.
         let written = body_rows(&mapping);
         if self.stop_unverified_holes(model, &mut mapping, checked.as_ref(), stored, step) {
@@ -4183,7 +4188,7 @@ impl SolidCraftWriter {
                 history::infer::Host::stored(host, feature).is_some()
             })
         });
-        let refutable = refutable_patterns(&mapping, &written, unproven);
+        let refutable = refutable_patterns(&mapping, &written, unproven, &adjusted);
         Ok(Some((
             BuiltHistory {
                 mapping,
@@ -4376,15 +4381,15 @@ fn body_rows(mapping: &history::Mapping) -> Vec<usize> {
 /// rows written before the checks cut the history, and `mapping` what is left. A pattern that
 /// is still there must not stay one, and where the history was cut at it, its stored result may
 /// stand in. Where an earlier step was cut, the difference may be that step's: the history then
-/// stands as the checks left it.
+/// stands as the checks left it. A pattern of `adjusted` stops the history before it unless its
+/// copies are proven, whatever the checks cut: the steps before it are then checked alone.
 fn refutable_patterns(
     mapping: &history::Mapping,
     written: &[usize],
     unproven: Vec<(String, bool)>,
+    adjusted: &std::collections::BTreeSet<String>,
 ) -> Vec<(usize, String, bool)> {
-    if mapping.result.is_err() {
-        return Vec::new();
-    }
+    let stands = mapping.result.is_ok();
     let cut = written.iter().copied().find(|row| {
         mapping
             .features
@@ -4405,7 +4410,8 @@ fn refutable_patterns(
                 .features
                 .get(row)
                 .is_some_and(|outcome| outcome.status == FeatureStatus::Mapped);
-            (kept || cut == Some(row)).then_some((row, feature, may_import))
+            (stands && (kept || cut == Some(row)) || adjusted.contains(&feature))
+                .then_some((row, feature, may_import))
         })
         .collect()
 }

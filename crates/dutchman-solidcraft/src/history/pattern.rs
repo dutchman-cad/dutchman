@@ -204,6 +204,7 @@ pub(super) fn adjusted(
     }
     let mapped = attempt(feature, definition, ctx, preceding, true).map_err(|_| refused)?;
     ctx.copies_unknown = feature.get("id").and_then(Value::as_str).map(str::to_owned);
+    ctx.copies_adjusted = true;
     report.push(
         Severity::Info,
         super::describe(feature),
