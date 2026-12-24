@@ -26468,9 +26468,9 @@ fn a_history_of_sketches_alone_does_not_compute_the_stored_body_to_check_them() 
     let (document, report) = convert(&reference_sketch_history(), &cli.writer());
     assert_reference_sketches(&document, 2);
     let runs = cli.runs();
-    // The import check, which also serves the opening check, then the picture and the finished
-    // file. No run of its own rolls back to the sketches.
-    assert_eq!(run_kinds(&runs), ["run", "render", "run"]);
+    // The import check, which also serves the opening check and, as the picture leaves these
+    // bytes as they are, the finished file. No run of its own rolls back to the sketches.
+    assert_eq!(run_kinds(&runs), ["run", "render"]);
     let sketch = ("sketch".to_owned(), false);
     for run in &runs {
         assert_eq!(
@@ -26483,6 +26483,7 @@ fn a_history_of_sketches_alone_does_not_compute_the_stored_body_to_check_them() 
     assert_eq!(saved["kind"], "saved_design_replay");
     assert_eq!(saved["status"], "complete");
     assert_eq!(saved["checked"], 2);
+    assert_eq!(saved["opening"], "from_build");
     let check = &report.outcome().unwrap().check;
     assert!(matches!(check, Check::Flattened(_)), "{check:?}");
 }
@@ -26498,12 +26499,13 @@ fn a_partial_history_with_an_extrude_keeps_every_check() {
     // Comparing the kept steps with states the source stores is a run of its own, made or not
     // by what the fixture stores. It is the only rollback with the import suppressed.
     runs.retain(|run| !run.rolls || run.features.contains(&("import".to_owned(), false)));
-    // The kept steps, the import, the written design, the picture, then the finished file as a
-    // whole and step by step.
-    assert_eq!(
-        run_kinds(&runs),
-        ["run", "run", "run", "render", "run", "roll"]
-    );
+    // The kept steps, the import, the written design, the picture, then the finished file step
+    // by step. It holds the bytes of the written design, whose answer counts for it as a whole.
+    assert_eq!(run_kinds(&runs), ["run", "run", "run", "render", "roll"]);
+    let saved = report.verification_checks().last().unwrap();
+    assert_eq!(saved["kind"], "saved_design_replay");
+    assert_eq!(saved["status"], "complete");
+    assert_eq!(saved["opening"], "from_build");
     let live = |run: usize, kind: &str| {
         let mut features = runs[run].features.iter();
         features.any(|(name, suppressed)| name == kind && !suppressed)
@@ -26511,7 +26513,7 @@ fn a_partial_history_with_an_extrude_keeps_every_check() {
     let holds = |run: usize, kind: &str| runs[run].features.iter().any(|(name, _)| name == kind);
     assert!(live(0, "extrude") && holds(0, "import") && !live(0, "import"));
     assert!(live(1, "import") && holds(1, "extrude") && !live(1, "extrude"));
-    for run in 2..6 {
+    for run in 2..5 {
         assert!(live(run, "extrude") && live(run, "remove") && live(run, "import"));
     }
 }
@@ -26541,10 +26543,11 @@ fn a_sketch_that_fails_beside_the_imported_shape_is_dropped_with_its_reason() {
     assert_eq!(dropped.status, dutchman_core::FeatureStatus::Blocked);
     let why = dropped.reason.as_deref().unwrap();
     assert!(why.contains("Synthetic refusal"), "{why}");
-    assert_eq!(
-        run_kinds(&cli.runs()),
-        ["run", "run", "run", "render", "run"]
-    );
+    // The last opening is the one of the repaired design, and its answer counts for the file.
+    assert_eq!(run_kinds(&cli.runs()), ["run", "run", "run", "render"]);
+    let saved = report.verification_checks().last().unwrap();
+    assert_eq!(saved["status"], "complete");
+    assert_eq!(saved["opening"], "from_build");
 }
 
 fn naming_writer(name: Option<&'static str>) -> SolidCraftWriter {

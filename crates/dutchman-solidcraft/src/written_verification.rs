@@ -114,6 +114,8 @@ impl SolidCraftWriter {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
             }
+            // A check without time left stays unfinished, also when an answer is at hand.
+            let time = remaining(allowance, started)?;
             let known = cli.answers_alike().then(|| opening.of(bytes)).flatten();
             let result = match known {
                 Some(answer) => {
@@ -121,11 +123,7 @@ impl SolidCraftWriter {
                     answer
                 }
                 None => cli
-                    .measure(
-                        bytes,
-                        remaining(allowance, started)?,
-                        "saved design opening",
-                    )
+                    .measure(bytes, time, "saved design opening")
                     .map_err(|why| limit_reason(why, started.elapsed()))?,
             };
             failed = failed_steps(&result);
