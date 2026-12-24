@@ -347,7 +347,11 @@ Each part is compared with its component's finished shape, and its history ends 
 cannot be rebuilt, where that shape comes in from STEP. Without finished shapes, every step has to
 be rebuilt. The assembly is compared with the design's volume, box, and center of mass. A step
 that works on another component's bodies or features is refused, and so are mirrored and scaled
-components. A multi-component macro writes no result file.
+components.
+
+The macro writes one result file for the whole design. It lists the steps of every component, and
+gives the volume, area, box, center of mass, bodies, and faces of the placed parts together. If
+the macro stops, the steps it did not come to are listed as `not_run`, and there are no measures.
 
 ### Questions for the first run
 
@@ -371,7 +375,8 @@ The rest:
   `UnfixComponent`, with `CreateTransform`'s numbers read as the part's X, Y, and Z axes and then
   its origin in meters; whether `FixComponent` fixes the selected one; whether
   `CreateMassProperty2` of an assembly covers every component; and whether `LoadFile4` while
-  several parts are open leaves the current part usable.
+  several parts are open leaves the current part usable. The result file also relies on
+  `IBody2::GetMassProperties` giving the center of mass first and the area fifth.
 
 - Whether `IFeatureManager::InsertDeleteBody2(False)` deletes the selected body rather than
   keeping it (removed bodies, offset tools, boundary fills, and parting drafts).

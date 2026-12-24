@@ -276,8 +276,8 @@ impl SolidWorksWriter {
             })
             .collect();
         let stem = file_stem(name);
-        let written =
-            assembly::build(&components, whole, &stem, &values, &equations).map_err(refused)?;
+        let written = assembly::build(&components, whole, (name, &stem), &values, &equations)
+            .map_err(refused)?;
         let mut features = Vec::new();
         let (mut stopped, mut rebuilt) = (false, false);
         for ((part, finished), laid) in parts.iter().zip(&written.laid) {

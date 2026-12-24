@@ -104,3 +104,37 @@ fn a_step_that_reaches_into_another_component_is_refused() {
     let (script, _) = written(&design(reach), Some(&shapes), None).unwrap();
     assert!(script.contains("Err.Raise vbObjectError + 513, \"Dutchman\", StopReason"));
 }
+
+#[test]
+fn the_result_file_lists_the_steps_of_every_component() {
+    let shapes = (finished(523.0), finished(33.0));
+    let (script, _) = written(&design(""), Some(&shapes), None).unwrap();
+    assert_eq!(script.matches("' DUTCHMAN_SCRIPT_ID\n").count(), 1);
+    assert_eq!(script.matches("Private Sub WriteResult(").count(), 1);
+    assert_eq!(script.matches("    StepRow 0, \"").count(), 2);
+    for (component, id) in [(1, 1), (2, 2)] {
+        let rows = script
+            .split_once(&format!("\nPrivate Sub Rows{component}()\n"))
+            .and_then(|(_, rest)| rest.split_once("End Sub\n"))
+            .unwrap()
+            .0;
+        assert!(
+            rows.contains(&format!("    StepRow 0, \"{id}\"\n")),
+            "{rows}"
+        );
+        // Listed once its steps are over: when they finish, or when the finished shape is in.
+        assert_eq!(
+            script.matches(&format!("\n    Rows{component}\n")).count(),
+            2
+        );
+        // A macro that stops lists the components it did not come to.
+        assert!(script.contains(&format!(
+            "    If Listed < {component} Then Rows{component}\n"
+        )));
+    }
+    assert!(script.contains("    BuildAssembly\n    WriteResult True\n"));
+    assert!(script.contains("    RestRows\n    WriteResult False\n"));
+    // Without finished shapes there is no second way for a component to end.
+    let (script, _) = written(&design(""), None, None).unwrap();
+    assert_eq!(script.matches("\n    Rows1\n").count(), 1);
+}

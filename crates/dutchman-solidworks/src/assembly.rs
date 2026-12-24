@@ -50,6 +50,7 @@ pub(crate) struct Main<'a> {
     /// For each component, the rotation by columns and the translation in meters of each place.
     places: Vec<Vec<[f64; 12]>>,
     whole: Option<&'a Finished>,
+    design: &'a str,
     stem: &'a str,
     /// Sketch constraints left out.
     skipped: usize,
@@ -150,12 +151,13 @@ fn place(part: &SavedPart) -> Result<Vec<[f64; 12]>, String> {
         .collect()
 }
 
-/// Writes the macro that builds `components` and puts them in an assembly named for `stem`.
+/// Writes the macro that builds the `components` of `design` and puts them in an assembly named
+/// for `stem`.
 /// `whole` is the finished shape of the design.
 pub(crate) fn build<'a>(
     components: &'a [Component<'a>],
     whole: Option<&'a Finished>,
-    stem: &'a str,
+    (design, stem): (&'a str, &'a str),
     values: &BTreeMap<String, String>,
     equations: &Equations,
 ) -> Result<Assembled, String> {
@@ -248,6 +250,7 @@ pub(crate) fn build<'a>(
         laid: &laid,
         places,
         whole,
+        design,
         stem,
         skipped: state.skipped,
     };
@@ -284,23 +287,29 @@ impl Main<'_> {
         out.push_str(
             "Dim Assembly As Object\nDim Summary As String\nDim StepFile As String\nDim StepName As String\nDim StopReason As String\nDim Rebuilt As Long\nDim BoxLow(2) As Double\nDim BoxHigh(2) As Double\nDim Inserted As Long\nDim VolumeSum As Double\n",
         );
+        // What the result file needs beside those.
+        out.push_str(
+            "Dim StepTitle As String\nDim ResultSteps As String\nDim Listed As Long\nDim FellBack As Boolean\nDim AreaSum As Double\nDim FaceSum As Long\nDim Moment(2) As Double\n",
+        );
         out.push_str(history::TOLERANCES);
+        let _ = writeln!(out, "Const SKIPPED_CONSTRAINTS As Long = {}", self.skipped);
     }
 
     /// `main`, the procedure of each component, and the assembly's.
     pub(crate) fn procedures(&self, globals: bool) -> Result<String, String> {
         let mut out = String::from(
-            "\nSub main()\n    Set swApp = Application.SldWorks\n    On Error GoTo Halted\n    If MacroFolder() = \"\" Then Fail \"save the macro in a folder of its own, and run it from there\"\n",
+            "\nSub main()\n    Dim Why As String\n    Set swApp = Application.SldWorks\n    Rebuilt = -1\n    On Error GoTo Halted\n    If MacroFolder() = \"\" Then Fail \"save the macro in a folder of its own, and run it from there\"\n",
         );
         for number in 1..=self.components.len() {
             let _ = writeln!(out, "    Component{number}");
         }
         out.push_str(
-            "    BuildAssembly\n    If Dropped > 0 Then Summary = Summary & vbCrLf & Dropped & \" sketch relations, dimensions, or equations could not be added.\"\n    MsgBox Summary, vbInformation\n    Exit Sub\nHalted:\n    MsgBox \"Dutchman's rebuild stopped: \" & Err.Description & \". The files saved before it are kept.\", vbExclamation\nEnd Sub\n",
+            "    BuildAssembly\n    WriteResult True\n    If Dropped > 0 Then Summary = Summary & vbCrLf & Dropped & \" sketch relations, dimensions, or equations could not be added.\"\n    MsgBox Summary, vbInformation\n    Exit Sub\nHalted:\n    Why = Err.Description\n    RestRows\n    WriteResult False\n    MsgBox \"Dutchman's rebuild stopped: \" & Why & \". The files saved before it are kept.\", vbExclamation\nEnd Sub\n",
         );
         for (index, (component, laid)) in self.components.iter().zip(self.laid).enumerate() {
             self.component(&mut out, index + 1, component, laid, globals)?;
         }
+        self.rows(&mut out);
         let mut lines = Vec::new();
         for (index, places) in self.places.iter().enumerate() {
             for numbers in places {
@@ -350,6 +359,32 @@ impl Main<'_> {
         Ok(out)
     }
 
+    /// The rows of the result file: a procedure for each component, called when its steps are
+    /// over, and one for the components a stopped macro did not come to.
+    fn rows(&self, out: &mut String) {
+        let mut rest = String::from("\nPrivate Sub RestRows()\n");
+        for (index, laid) in self.laid.iter().enumerate() {
+            let number = index + 1;
+            let mut lines = vec![format!("    Listed = {number}\n")];
+            if !laid.listed.is_empty() {
+                lines.push(
+                    "    If ResultSteps <> \"\" Then ResultSteps = ResultSteps & \",\" & vbCrLf\n"
+                        .to_owned(),
+                );
+            }
+            lines.extend(history::step_rows(&laid.listed));
+            // The next component has not begun.
+            lines.push("    Rebuilt = -1\n".to_owned());
+            history::procedure(out, &format!("Rows{number}"), lines);
+            let _ = writeln!(rest, "    If Listed < {number} Then Rows{number}");
+        }
+        out.push_str(&rest);
+        out.push_str("End Sub\n");
+        out.push_str(RESULT_HEAD);
+        out.push_str(&string_variable("Design", self.design));
+        out.push_str(RESULT_TAIL);
+    }
+
     fn component(
         &self,
         out: &mut String,
@@ -384,6 +419,7 @@ impl Main<'_> {
         out.push_str(&string_variable("Title", &component.stem));
         // The part is built: a check or a save that fails must not replace it.
         out.push_str("    FinishPart\n    On Error GoTo 0\n");
+        let _ = writeln!(out, "    Rows{number}");
         if let Some(finished) = component.finished {
             let _ = writeln!(
                 out,
@@ -406,7 +442,7 @@ impl Main<'_> {
                 out.push_str(&string_variable("Title", &component.stem));
                 let _ = write!(
                     out,
-                    "    If Not ImportFinished(MacroFolder() & StepFile) Then Fail Title & \": the history ends before \" & StepName & \" (\" & StopReason & \"), and the finished shape could not be read from \" & StepFile\n    Summary = Summary & Title & \": the history ends before \" & StepName & \" (\" & StopReason & \"); its finished shape was brought in.\" & vbCrLf\n    FinishPart\n    CheckPart Title, {}, {}, {}\n    SavePart {number}, Title\nEnd Sub\n",
+                    "    If Not ImportFinished(MacroFolder() & StepFile) Then Fail Title & \": the history ends before \" & StepName & \" (\" & StopReason & \"), and the finished shape could not be read from \" & StepFile\n    Summary = Summary & Title & \": the history ends before \" & StepName & \" (\" & StopReason & \"); its finished shape was brought in.\" & vbCrLf\n    FellBack = True\n    Rows{number}\n    FinishPart\n    CheckPart Title, {}, {}, {}\n    SavePart {number}, Title\nEnd Sub\n",
                     measures(finished)?,
                     decimal(finished.area_mm2),
                     finished.bodies
@@ -545,7 +581,14 @@ Private Sub AddPlaced(ByVal Index As Long, ByVal Stands As Variant)
         Dim Properties As Variant
         Properties = Bodies(I).GetMassProperties(1#)
         VolumeSum = VolumeSum + Properties(3) * 1000000000#
+        AreaSum = AreaSum + Properties(4) * 1000000#
+        FaceSum = FaceSum + UBound(Bodies(I).GetFaces()) + 1
         For K = 0 To 2
+            Reach = Stands(9 + K)
+            For J = 0 To 2
+                Reach = Reach + Properties(J) * Stands(3 * J + K)
+            Next J
+            Moment(K) = Moment(K) + 1000 * Reach * Properties(3) * 1000000000#
             For Side = -1 To 1 Step 2
                 ' The world's direction K, as the part's own axes see it.
                 Bodies(I).GetExtremePoint Side * Stands(K), Side * Stands(3 + K), Side * Stands(6 + K), P(0), P(1), P(2)
@@ -590,6 +633,38 @@ Private Sub SaveAssembly(ByVal Stem As String)
     Path = FreeName(Stem, ".SLDASM")
     SaveDocument Assembly, Path
     Summary = Summary & "Saved " & Path
+End Sub
+"#;
+
+/// The result file of a macro with several components. Unverified: `IBody2::GetMassProperties`
+/// giving the center of mass first and the area fifth.
+const RESULT_HEAD: &str = r#"
+' The result for unattended runs: dutchman.rebuild-result/1, beside the macro. The measures are
+' those of the placed parts together.
+Private Sub WriteResult(ByVal Complete As Boolean)
+    On Error Resume Next
+    Dim Design As String
+"#;
+
+const RESULT_TAIL: &str = r#"    Dim Sizes As String
+    Sizes = """volume_mm3"":null,""area_mm2"":null,""bbox_mm"":null,""center_mm"":null,""bodies"":null,""faces"":null"
+    If Complete And VolumeSum > 0 Then
+        Sizes = """volume_mm3"":" & JsonNumber(VolumeSum) & ",""area_mm2"":" & JsonNumber(AreaSum)
+        Sizes = Sizes & ",""bbox_mm"":[" & JsonPoint(BoxLow(0), BoxLow(1), BoxLow(2)) & "," & JsonPoint(BoxHigh(0), BoxHigh(1), BoxHigh(2)) & "]"
+        Sizes = Sizes & ",""center_mm"":" & JsonPoint(Moment(0) / VolumeSum, Moment(1) / VolumeSum, Moment(2) / VolumeSum)
+        Sizes = Sizes & ",""bodies"":" & Inserted & ",""faces"":" & FaceSum
+    End If
+    Dim Channel As Integer
+    Channel = FreeFile
+    Open swApp.GetCurrentMacroPathName() & "-result.json" For Output As #Channel
+    Print #Channel, "{""schema"":""dutchman.rebuild-result/1"",""target"":""solidworks"","
+    Print #Channel, """design"":" & JsonText(Design) & ",""script_id"":""" & SCRIPT_ID & ""","
+    Print #Channel, """steps"":["
+    Print #Channel, ResultSteps
+    Print #Channel, "],""finished_shape"":" & IIf(FellBack, "true", "false") & ","
+    Print #Channel, Sizes & ","
+    Print #Channel, """dropped_constraints"":" & (Dropped + SKIPPED_CONSTRAINTS) & "}"
+    Close #Channel
 End Sub
 "#;
 

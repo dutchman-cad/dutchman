@@ -694,6 +694,7 @@ fn assemble(
     } else if let Some(components) = components {
         // Errors reach the handler of the component's procedure.
         components.declarations(&mut out);
+        id_at = Some(out.len());
         out.push_str(
             &PRELUDE
                 .replacen(history::FAIL_STOPS, history::FAIL_RAISES, 1)
@@ -760,6 +761,7 @@ fn assemble(
         (helpers.remove, bodies::REMOVE_PRELUDE),
         (rescue.is_some(), history::PRELUDE),
         (components.is_some(), history::step_prelude()),
+        (components.is_some(), history::rows_prelude()),
         (helpers.scoped, multi::SCOPE_PRELUDE),
         (helpers.keep_names, multi::KEEP_NAMES_PRELUDE),
         (helpers.common_with, multi::COMMON_WITH_PRELUDE),

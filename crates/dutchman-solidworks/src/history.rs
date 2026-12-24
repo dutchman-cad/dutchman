@@ -100,6 +100,28 @@ pub(crate) fn step_prelude() -> &'static str {
         .map_or(PRELUDE, |(steps, _)| steps)
 }
 
+/// The procedures of `PRELUDE` that write JSON values and the rows of a result file.
+pub(crate) fn rows_prelude() -> &'static str {
+    let from = PRELUDE.find("\n' A JSON number").unwrap_or_default();
+    let to = PRELUDE
+        .find("\nPrivate Function CenterJson")
+        .unwrap_or(PRELUDE.len());
+    PRELUDE.get(from..to).unwrap_or_default()
+}
+
+/// The lines of the procedure that lists `steps` in the result file.
+pub(crate) fn step_rows(steps: &[Step]) -> Vec<String> {
+    let mut rows = Vec::new();
+    for (number, step) in steps.iter().enumerate() {
+        let id = step
+            .id
+            .map_or_else(|| "null".to_owned(), |id| id.to_string());
+        rows.push(string_variable("StepTitle", &step.name));
+        rows.push(format!("    StepRow {number}, \"{id}\"\n"));
+    }
+    rows
+}
+
 /// The lines that run a history's steps, each checked where SolidCraft measured it, up to the
 /// step it stops at.
 pub(crate) fn step_lines(
@@ -197,13 +219,7 @@ pub(crate) fn main_sub(plan: &Plan<'_>, rescue: &Rescue<'_>) -> String {
         );
     }
     let mut rows = vec![string_variable("DesignName", rescue.design)];
-    for (number, step) in plan.steps.iter().enumerate() {
-        let id = step
-            .id
-            .map_or_else(|| "null".to_owned(), |id| id.to_string());
-        rows.push(string_variable("StepTitle", &step.name));
-        rows.push(format!("    StepRow {number}, \"{id}\"\n"));
-    }
+    rows.extend(step_rows(plan.steps));
     procedure(&mut out, "StepRows", rows);
     out
 }
