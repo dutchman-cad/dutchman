@@ -3079,8 +3079,8 @@ fn freecad_f13a_maps_its_helix_and_keeps_the_original_for_its_tilted_ends() {
         &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
     );
     // FreeCAD cuts the ends square to the wire, which climbs at 4.55 degrees; a SolidCraft coil
-    // cuts them in a plane through its axis. That is up to 0.08 mm at the 1 mm wire's edge, and
-    // only the area tells, because what one end lacks the other has.
+    // cuts them in a plane through its axis. That is up to 0.08 mm at the edge of a wire of 1 mm
+    // radius. At each end one half gains what the other loses, so only the area tells.
     assert_eq!(report.outcome().unwrap().mode, Mode::Import, "{report:?}");
     assert!(
         history_line(&report).contains("a body's area is "),

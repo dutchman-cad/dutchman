@@ -196,6 +196,10 @@ flat spirals are not supported yet: SolidCraft's sketch-profile coil has no cone
 radial growth. Replay verification still applies, including fallback when a profile or
 Boolean operation cannot rebuild.
 
+FreeCAD cuts the ends of the wire square to its path, and SolidCraft's coil cuts them along the
+axis. Where such an end shows, as on a spring, the final check finds that difference and the
+design keeps its original geometry.
+
 ## Periodic sketch B-splines
 
 Uniform periodic (closed) sketch B-splines map exactly when CADIR supplies the full knot
