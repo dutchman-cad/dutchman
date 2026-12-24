@@ -1,58 +1,77 @@
 # SolidWorks rebuild macro volunteer checks
 
-The experimental macro writer remains off by default. This developer checklist covers
-what it writes; it does not enable a new public output option.
+The experimental macro writer remains off by default. No one has run its macros in
+SolidWorks yet, so every result helps, including a macro that stops.
 
-The writer accepts sketches on origin, offset, and custom planes, with their relations,
-dimensions, and parameters as global variables; extrusions of all or selected closed
-regions (blind, symmetric, two-sided, through-all cuts, taper, start offsets, and up to a
-face); revolves through a full turn, symmetric, one way, or two ways; boxes, cylinders,
-spheres, tori, and combined bodies; constant fillets, equal-distance chamfers, shells,
-and neutral-plane drafts; plain, drilled, counterbored, and countersunk holes written as
-cuts; rectangular and circular patterns; and mirrors. Faces that hold sketches, thread
-geometry, variable fillets, other chamfer forms, thin extrusions, chosen extrude targets,
-shells that open tangent faces, path patterns, lofts, sweeps, and other feature families
-remain not supported yet. A refusal names the feature, and the setting where one setting
-is the reason.
+There are two sets. Start with the first; the second is for whoever wants to check more.
 
-Some saved settings change what is written. "All" profiles fill a loop inside another, so
-only outer boundaries are drawn for the feature; "drawn material" keeps every contour. A
-through-all cut goes to the side its saved distance points. A chamfer or fillet with
-tangent chain off keeps to the picked edges. SolidCraft moves a hole's start along its axis
-onto the first face; the macro does not, so it stops where the saved start is on no face.
-For holes at sketch points, SolidCraft picks the side that has material, whatever the saved
-direction says. The macro reads that side from the flat face at each start while it runs, and
-stops where a start has material on both sides or on neither, or where the holes of one step
-would drill opposite ways. Outlines that share a side are extruded as one outline; branching sketches with
-arcs are not supported yet.
-A pattern reads back which way SolidWorks made its axis and turns itself to match.
+1. **Five ready-made macros** in [`solidworks-macros/`](solidworks-macros/). Each writes a
+   result file and compares the part with the design by itself.
+2. **Sixteen test macros** in `crates/dutchman-solidworks/tests/golden/`. Fifteen of them
+   write no file, so you read the values off in SolidWorks.
 
-For a saved design with its finished shape, the history ends at the first step the writer
-cannot write, or that fails while the macro runs. The macro then brings in the finished
-shape from the STEP file beside it and names the step. The partial bodies are deleted or
+## First: the five ready-made macros
+
+Run them in this order. If `block.swb` stops, the others will most likely stop for the same
+reason, so report that one first.
+
+| Macro | What it checks | Volume (mm³) | Result file |
+| --- | --- | --- | --- |
+| `block.swb` | A sketch and one extrusion | 4800.0000 | `block.swb-result.json` |
+| `revolve.swb` | A full turn around an axis | 942.4778 | `revolve.swb-result.json` |
+| `hole.swb` | A hole through a block | 11717.2567 | `hole.swb-result.json` |
+| `fillet.swb` | Rounded edges | 11922.7433 | `fillet.swb-result.json` |
+| `pattern.swb` | A pin repeated in a circle | 12376.9911 | `pattern.swb-result.json` |
+
+1. Download the whole `solidworks-macros` folder. Each macro needs the `.step` file that its
+   third line names, in the same folder.
+2. In SolidWorks, set a default part template (Tools > Options > Default Templates). Without
+   one, the macro stops with a run-time error and writes no result file.
+3. Choose Tools > Macro > Run and pick `block.swb`.
+4. Read the message. It says whether the history was rebuilt and whether volume, area, and
+   box match the design.
+5. Send the result file, your SolidWorks version, and the text of any error. Look through the
+   file for names you don't want to share first.
+
+[The folder's own page](solidworks-macros/README.md) also lists the areas, sizes, and face
+counts, and what to do if a macro does not start.
+
+### The result file
+
+The file is written beside the macro. Its name is the macro's whole file name, with its
+ending, plus `-result.json`. A macro pasted into a new VBA macro and saved as `block.swp`
+therefore writes `block.swp-result.json`.
+
+It is in the form `dutchman.rebuild-result/1`: the design's name, `script_id` (SHA-256 of the
+macro without its `DUTCHMAN_SCRIPT_ID` line), every step with its id, name, outcome, and
+reason, whether the finished shape was brought in, the measured volume, area, box, center of
+mass, body count, and face count, and the number of dropped constraints. The macro writes no
+other file and reads only the STEP file. If the folder cannot be written to, no file appears
+and the message still does.
+
+### When a step fails
+
+In these five macros, the history ends at the first step that fails while the macro runs, or
+that the writer could not write. The macro then brings in the finished shape from the STEP
+file beside it and names the step. The partial bodies are deleted or
 hidden only after the STEP bodies are in the part; if the file cannot be read, the macro
 says so and keeps them.
 
-After each step that SolidCraft measured, the macro compares the body count, the volume
+After each step the design has measures for, the macro compares the body count, the volume
 (within 1e-6, relative), and the box (within 0.001 mm), and treats a difference as that
 step failing.
 
-It writes `<macro>-result.json` beside itself, in the form `dutchman.rebuild-result/1`:
-the design's name, `script_id` (SHA-256 of the macro without its `DUTCHMAN_SCRIPT_ID`
-line), every step with its id, name, outcome, and reason, whether the finished shape was
-brought in, the measured volume, area, box, center of mass, body count, and face count,
-and the number of dropped constraints. The macro writes no other file and reads only the
-STEP file. Please attach the result file to a report.
-
-A relation or dimension that SolidWorks refuses, or that moves the sketch, is undone and
-counted; it never stops the macro. Relations are still written for every sketch that has
-them, which is acceptable while this output is off by default. Macros for sketches without
-constraints contain none of this code.
+## Then: the test macros
 
 The plain-text macros in `crates/dutchman-solidworks/tests/golden/` are synthetic,
 authored in Rust tests, with no SolidWorks input file or vendor code. Their text tests
 check generation without SolidWorks. Runtime geometry is **unverified** until volunteers
 run them; no SolidWorks installation is available to the authors.
+
+Only `partial.swb` writes a result file, `partial.swb-result.json`, and brings in a finished
+shape. The other fifteen write no file, do not compare their result, and say nothing when
+they finish, except for a count of dropped relations or dimensions if there are any. If a
+step fails, they stop with a message that names it and keep the features before it.
 
 In SolidWorks, set a default part template, then run each `.swb` using Tools > Macro > Run.
 If that SolidWorks version cannot run text macros directly, paste the text into a new VBA
@@ -166,11 +185,11 @@ Construction planes, 3D sketches, and construction axes the macros add are not c
 `partial.swb` stops at a step the writer does not write; put a STEP file of a
 20 × 10 × 4 mm box beside it under the name its second comment line gives.
 
-Calls these macros use that our other SolidWorks macros have not run, or whose arguments
-the authors could not check, are **unverified**; report any mismatch against them:
+Calls these macros use whose arguments the authors could not check are **unverified**;
+report any mismatch against them:
 
 - First to settle: `FeatureExtrusion2` and `FeatureCut3`, which every extrusion and cut
-  uses. Our other macros have run `FeatureExtrusion3` and `FeatureCut4` instead.
+  uses.
 - `IFace2.Normal` as the outward normal that settles which way a sketch-point hole drills,
   and drawing and cutting such a hole the other way (check that a plate pulled up from the
   holes' sketch gets them).
@@ -189,3 +208,33 @@ the authors could not check, are **unverified**; report any mismatch against the
 - `GetCurrentMacroPathName`, `LoadFile4`, `CreateFeatureFromBody3`,
   `InsertDeleteBody2`, `IMassProperty2::SurfaceArea` and `CenterOfMass`, and
   `IBody2::GetExtremePoint`.
+
+## What the writer covers
+
+The writer accepts sketches on origin, offset, and custom planes, with their relations,
+dimensions, and parameters as global variables; extrusions of all or selected closed
+regions (blind, symmetric, two-sided, through-all cuts, taper, start offsets, and up to a
+face); revolves through a full turn, symmetric, one way, or two ways; boxes, cylinders,
+spheres, tori, and combined bodies; constant fillets, equal-distance chamfers, shells,
+and neutral-plane drafts; plain, drilled, counterbored, and countersunk holes written as
+cuts; rectangular and circular patterns; and mirrors. Faces that hold sketches, thread
+geometry, variable fillets, other chamfer forms, thin extrusions, chosen extrude targets,
+shells that open tangent faces, path patterns, lofts, sweeps, and other feature families
+remain not supported yet. A refusal names the feature, and the setting where one setting
+is the reason.
+
+Some saved settings change what is written. "All" profiles fill a loop inside another, so
+only outer boundaries are drawn for the feature; "drawn material" keeps every contour. A
+through-all cut goes to the side its saved distance points. A chamfer or fillet with
+tangent chain off keeps to the picked edges. The design moves a hole's start along its axis
+onto the first face; the macro does not, so it stops where the saved start is on no face.
+For holes at sketch points, the design uses the side that has material, whatever the saved
+direction says. The macro reads that side from the flat face at each start while it runs, and
+stops where a start has material on both sides or on neither, or where the holes of one step
+would drill opposite ways. Outlines that share a side are extruded as one outline; branching
+sketches with arcs are not supported yet. A pattern reads back which way SolidWorks made its axis and turns itself to match.
+
+A relation or dimension that SolidWorks refuses, or that moves the sketch, is undone and
+counted; it never stops the macro. Relations are still written for every sketch that has
+them, which is acceptable while this output is off by default. Macros for sketches without
+constraints contain none of this code.

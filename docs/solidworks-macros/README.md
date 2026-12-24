@@ -32,7 +32,8 @@ and run it. Please mention that extra step.
 
 ## Report
 
-Each macro writes `<macro>-result.json` beside itself. It says which steps were rebuilt, why
+Each macro writes a result file beside itself, named after the whole macro file:
+`block.swb` writes `block.swb-result.json`. It says which steps were rebuilt, why
 one failed, and what SolidWorks measured. Send that file with:
 
 - your SolidWorks version, and
