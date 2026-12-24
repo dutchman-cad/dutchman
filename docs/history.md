@@ -971,7 +971,8 @@ SolidCraft 0.69 or newer and take up to 256 points. A reference point without a 
 sketches, and skipped instances stop the history there with a reason that names them.
 
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
-and rational quadratic Béziers as editable conics. Equal-weight rational splines become
+and rational quadratic Béziers as editable conics. A loop with one of them counts like any other
+when a step takes the whole sketch: Dutchman sees what lies inside it and keeps that as a hole. Equal-weight rational splines become
 polynomial control splines. Unclamped non-periodic and periodic (closed) polynomial B-splines keep their exact shape
 through endpoint knot insertion, becoming clamped control splines with a shared seam point for periodic curves.
 Weighted periodic splines with unequal weights are not supported yet because SolidCraft

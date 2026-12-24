@@ -1827,6 +1827,59 @@ fn conic(geometry: &Value) -> Result<(P2, P2, P2, f64), String> {
     Ok((start, apex, end, rho))
 }
 
+/// A bounded parabola or hyperbola, or a weighted spline that is one conic, as chords and the
+/// most they leave it: what [`spline_boundary`] gives for other splines.
+pub(super) fn conic_boundary(geometry: &Value) -> Option<(Vec<P2>, f64)> {
+    let (start, apex, end, rho) = match geometry.get("kind")?.as_str()? {
+        "parabola" | "hyperbola" => conic(geometry).ok()?,
+        "nurbs" => rational_conic(geometry.get("curve"))?,
+        _ => return None,
+    };
+    let mut pending = vec![([start, apex, end], rho / (1.0 - rho), 0_u32)];
+    let mut points = vec![start];
+    let mut error = 0.0_f64;
+    while let Some(([a, q, b], weight, depth)) = pending.pop() {
+        // With a positive weight the arc lies in the triangle of its poles.
+        let bound = off_chord(q, a, b);
+        if bound <= SPLINE_CHORD {
+            points.push(b);
+            error = error.max(bound);
+            if points.len() > 2048 {
+                return None;
+            }
+            continue;
+        }
+        if depth >= 20 {
+            return None;
+        }
+        // Halving a conic in its standard form gives two exact ones.
+        let near = |p: P2| {
+            [
+                (p[0] + weight * q[0]) / (1.0 + weight),
+                (p[1] + weight * q[1]) / (1.0 + weight),
+            ]
+        };
+        let (left, right) = (near(a), near(b));
+        let middle = [(left[0] + right[0]) / 2.0, (left[1] + right[1]) / 2.0];
+        let weight = ((1.0 + weight) / 2.0).sqrt();
+        pending.push(([middle, right, b], weight, depth + 1));
+        pending.push(([a, left, middle], weight, depth + 1));
+    }
+    Some((points, error + 2.0 * COINCIDENT))
+}
+
+/// How far `point` lies from the segment between `a` and `b`.
+fn off_chord(point: P2, a: P2, b: P2) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let length2 = dx * dx + dy * dy;
+    let t = if length2 > 0.0 {
+        (((point[0] - a[0]) * dx + (point[1] - a[1]) * dy) / length2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    distance(point, [a[0] + t * dx, a[1] + t * dy])
+}
+
 /// SolidCraft's highest spline degree.
 const MAX_DEGREE: u64 = 9;
 

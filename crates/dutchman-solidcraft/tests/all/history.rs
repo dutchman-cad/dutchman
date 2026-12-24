@@ -40893,7 +40893,8 @@ fn two_sided_cube(height: f64, spacing: Option<f64>, change: impl FnOnce(&mut Va
         .unwrap();
     sketch["placement"]["frame"]["origin"]["z"] = json!(height);
     if let Some(spacing) = spacing {
-        model["features"].as_array_mut().unwrap().push(json!({"id": "f3d:model:feature#5", "ordinal": 4, "name": "Copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "f3d:model:feature#4"}], "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": spacing, "count": 2, "omitted_instances": [], "symmetric": false}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+        // The hole goes through whatever is there, so the pattern states that it copies the result.
+        model["features"].as_array_mut().unwrap().push(json!({"id": "f3d:model:feature#5", "ordinal": 4, "name": "Copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "f3d:model:feature#4"}], "method": {"kind": "identical"}, "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": spacing, "count": 2, "omitted_instances": [], "symmetric": false}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     }
     Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),

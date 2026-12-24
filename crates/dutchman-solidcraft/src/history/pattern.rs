@@ -1344,7 +1344,10 @@ mod tests {
         let (code, detail) =
             copies_unproven(&json!({"compute": "unstated", "compute_reason": reason})).unwrap();
         assert_eq!(code, "history/pattern-compute-unknown-imported");
-        assert!(detail.contains("compute option isn't known"), "{detail}");
+        assert!(
+            detail.contains("compute option for this pattern isn't known"),
+            "{detail}"
+        );
         assert!(detail.contains(reason), "{detail}");
         assert!(copies_unproven(&json!({})).is_none());
     }
