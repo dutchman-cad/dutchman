@@ -477,6 +477,13 @@ fn resolved_targets(picked: &Value, row: &Value, ctx: &Context) -> Option<(&'sta
     }
     let mut bodies = BTreeSet::new();
     for pick in picks {
+        // The body of another occurrence, or one the reader does not vouch for.
+        if ["context", "domain", "resolution"]
+            .iter()
+            .any(|field| pick.get(field).is_some_and(|stated| !stated.is_null()))
+        {
+            return None;
+        }
         let [body] = pick.get("resolved")?.as_array()?.as_slice() else {
             return None;
         };
@@ -491,7 +498,8 @@ fn resolved_targets(picked: &Value, row: &Value, ctx: &Context) -> Option<(&'sta
     let mut states = ctx
         .arena("feature_input_topologies")
         .iter()
-        .filter(|state| state.get("input_of") == Some(id));
+        // A state one pick was made in is not the step's input.
+        .filter(|state| state.get("input_of") == Some(id) && state.get("selection_at").is_none());
     let state = states.next()?;
     if states.next().is_some() {
         return None;
@@ -1041,8 +1049,10 @@ mod tests {
 
     #[test]
     fn native_targets_count_where_the_reader_resolved_them_to_input_bodies() {
-        let run = |held: &[&str], picked: &[&[&str]]| {
-            let picks: Vec<Value> = picked
+        let pinned = json!({"id":"synthetic:pinned","input_of":"synthetic:feature",
+            "selection_at":"after:synthetic:earlier","bodies":["one"]});
+        let run_with = |held: &[&str], picked: &[&[&str]], rows: &[Value], mark: Option<&str>| {
+            let mut picks: Vec<Value> = picked
                 .iter()
                 .map(|bodies| {
                     let bodies: Vec<Value> = bodies
@@ -1052,12 +1062,20 @@ mod tests {
                     json!({"target":{"kind":"native","value":{}},"resolved":bodies})
                 })
                 .collect();
+            if let Some(field) = mark {
+                picks[0][field] = json!("unresolved");
+            }
             let mut op = operation();
             op["output"]["boolean"]["targets"] = json!({"kind":"selected",
                 "at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
             let mut model = model();
-            model["feature_input_topologies"] =
-                json!([{"id":"synthetic:before","input_of":"synthetic:feature","bodies":held}]);
+            let mut states = rows.to_vec();
+            if !held.is_empty() {
+                states.push(
+                    json!({"id":"synthetic:before","input_of":"synthetic:feature","bodies":held}),
+                );
+            }
+            model["feature_input_topologies"] = Value::Array(states);
             let design = design_with(&op);
             let mut ctx = Context::new(&model);
             ctx.design = &design;
@@ -1065,6 +1083,7 @@ mod tests {
             typed_extrusion(&op, &json!({"id":"synthetic:feature"}), &ctx)
                 .map(|typed| typed.definition)
         };
+        let run = |held: &[&str], picked: &[&[&str]]| run_with(held, picked, &[], None);
         // Every body of the state is the Boolean without a list.
         let all = run(&["one"], &[&["one"]]).unwrap();
         assert_eq!(all["every_input_body"], true);
@@ -1076,6 +1095,16 @@ mod tests {
             some["targets"],
             json!({"kind":"historical","value":{"state":"synthetic:before","bodies":["two"]}})
         );
+        // The state of another pick is not the input state, beside it or alone.
+        let rows = std::slice::from_ref(&pinned);
+        let beside = run_with(&["one", "two"], &[&["one"]], rows, None).unwrap();
+        assert_eq!(beside["targets"]["value"]["state"], "synthetic:before");
+        assert!(run_with(&[], &[&["one"]], rows, None).is_err());
+        // A pick through an occurrence, or one the reader does not vouch for.
+        for field in ["context", "domain", "resolution"] {
+            let why = run_with(&["one"], &[&["one"]], &[], Some(field)).unwrap_err();
+            assert_eq!(why, refusal("boolean targets"), "{field}");
+        }
         // A body the state does not hold, one picked twice, and picks without one body.
         let refused: [(&[&str], &[&[&str]]); 5] = [
             (&["one"], &[&["two"]]),
