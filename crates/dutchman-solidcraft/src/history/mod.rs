@@ -380,6 +380,15 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
     }
 }
 
+/// Whether a step makes one body of two.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Joins {
+    Stated,
+    /// It can, and its row does not say whether it did.
+    Unsaid,
+    No,
+}
+
 /// Why the body a step selects by identity has no certain name.
 #[derive(Clone, Copy)]
 enum Unsure {
@@ -1350,6 +1359,55 @@ impl<'a> Context<'a> {
             })
     }
 
+    /// Whether the step in `row` can make one body of two. The places are those the mappers
+    /// read a step's Boolean from; the thin walls of an extrude say it in their design record.
+    fn joins(&self, row: &Value) -> Joins {
+        let operation = operation(row);
+        let thin = self
+            .design
+            .get("features")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .find(|record| record.get("id").is_some() && record.get("id") == row.get("id"))
+            .and_then(|record| {
+                record.pointer("/definition/operation/value/output/boolean/op/kind")
+            });
+        let said: Vec<&str> = [
+            "/op",
+            "/shape/op",
+            "/result/operation",
+            "/output/boolean/op/kind",
+            "/operation",
+        ]
+        .iter()
+        .filter_map(|at| operation.pointer(at))
+        .chain(thin)
+        .filter_map(Value::as_str)
+        .collect();
+        if said.contains(&"join") {
+            return Joins::Stated;
+        }
+        if said.contains(&"unresolved") {
+            return Joins::Unsaid;
+        }
+        let unsaid = match operation_kind(row) {
+            // A pattern repeats joins, or merges a mirrored body, without saying so.
+            Some("pattern" | "knit_surface" | "sew_bodies" | "sheet_metal_bend") => true,
+            Some("filled_surface") => {
+                operation.get("merge_result").and_then(Value::as_bool) != Some(false)
+            }
+            Some("boundary_fill") => operation.get("operation").is_none(),
+            Some("thicken") => operation.get("result").is_none(),
+            _ => false,
+        };
+        if unsaid {
+            Joins::Unsaid
+        } else {
+            Joins::No
+        }
+    }
+
     /// Whether the body identity `id`, as `source` selects it, can mean either of two bodies:
     /// after the second is made and before a join has made one of them.
     fn either_of_two(&self, id: &str, source: &Value) -> bool {
@@ -1364,23 +1422,25 @@ impl<'a> Context<'a> {
             };
             // A join of one of the two with something else outputs the identity too, while
             // they are still apart, so it is certain only past the last join that does.
-            let joins: Vec<u64> = self
-                .arena("features")
-                .iter()
-                .filter(|row| {
-                    row.get("suppressed").and_then(Value::as_bool) != Some(true)
-                        && operation(row).get("op").and_then(Value::as_str) == Some("join")
-                        && row
-                            .get("outputs")
-                            .and_then(Value::as_array)
-                            .is_some_and(|outputs| {
-                                outputs.iter().any(|out| out.as_str() == Some(id))
-                            })
-                })
-                .filter_map(ordinal)
-                .filter(|at| at > made)
-                .collect();
-            joins.is_empty() || joins.iter().any(|at| *at >= until)
+            let mut stated = false;
+            let mut apart = false;
+            for row in self.arena("features") {
+                let Some(at) = ordinal(row).filter(|at| at > made) else {
+                    continue;
+                };
+                if row.get("suppressed").and_then(Value::as_bool) == Some(true)
+                    || !row
+                        .get("outputs")
+                        .and_then(Value::as_array)
+                        .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(id)))
+                {
+                    continue;
+                }
+                let joins = self.joins(row);
+                stated |= joins == Joins::Stated;
+                apart |= joins != Joins::No && at >= until;
+            }
+            !stated || apart
         })
     }
 
@@ -3907,6 +3967,56 @@ mod tests {
 
     use super::*;
     use crate::testing::{cube, feature, with};
+
+    #[test]
+    fn a_selection_before_the_last_join_of_any_kind_is_not_certain() {
+        let extrude = |op: &str| json!({"kind": "extrude", "value": {"op": op}});
+        let row = |id: &str, ordinal: u64, definition: Value| {
+            json!({"id": id, "ordinal": ordinal, "outputs": ["x"],
+                "definition": {"kind": "operation", "value": definition}})
+        };
+        let thin = json!({"features": [{"id": "last", "definition": {"operation": {"value": {
+            "output": {"boolean": {"op": {"kind": "join"}}}}}}}]});
+        let cases = [
+            (
+                json!({"kind": "sweep", "value": {"shape": {"op": "join"}}}),
+                Value::Null,
+            ),
+            (
+                json!({"kind": "coil", "value": {"result": {"operation": "join"}}}),
+                Value::Null,
+            ),
+            (json!({"kind": "pattern", "value": {}}), Value::Null),
+            (extrude("new_body"), thin),
+            (extrude("join"), Value::Null),
+        ];
+        for (last, design) in cases {
+            let model = json!({
+                "bodies": [{"id": "x", "name": "Main"}],
+                "features": [
+                    row("a", 1, extrude("new_body")),
+                    row("b", 2, extrude("new_body")),
+                    row("first", 3, extrude("join")),
+                    row("last", 5, last.clone()),
+                ],
+            });
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            for at in 0..2 {
+                extrude::body_names(&model["features"][at], &mut ctx, "new_body").unwrap();
+            }
+            let selection = json!({"kind": "bodies", "value": ["x"]});
+            let selected = |ordinal: u64| {
+                modify::body_names(
+                    &json!({"id": "by-name", "ordinal": ordinal}),
+                    &selection,
+                    &ctx,
+                )
+            };
+            assert!(selected(4).is_err(), "{last}");
+            assert_eq!(selected(6), Ok(vec!["Main".to_owned()]), "{last}");
+        }
+    }
 
     #[test]
     fn two_bodies_joined_later_keep_their_own_names_and_neither_is_picked_silently() {

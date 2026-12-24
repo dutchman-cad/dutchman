@@ -542,6 +542,14 @@ pub(super) fn import_consumed(
         };
         if let Some(body) = made {
             if !target.is_empty() {
+                // A second split finds the body under this id too: it is not another body.
+                if ctx
+                    .named_bodies
+                    .iter()
+                    .any(|(id, name)| id != target && *name == body)
+                {
+                    ctx.body_aliases.insert(target.to_owned());
+                }
                 ctx.named_bodies.push((target.to_owned(), body.clone()));
             }
             return Ok(Some(body));
@@ -1029,5 +1037,59 @@ mod tests {
         ]});
         let ctx = Context::testing(&model);
         assert!(later_changes(&base(1), &["body#1"], &ctx).is_empty());
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod second_id_tests {
+    use dutchman_core::Model;
+    use serde_json::{json, Value};
+
+    use super::super::Context;
+    use super::import_consumed;
+
+    #[test]
+    fn a_split_target_naming_a_consumed_body_is_a_second_id_of_it() {
+        let cube = crate::testing::cube();
+        let mut wire = dutchman_core::ir_wire::to_value(&cube.ir).unwrap();
+        let mut topology = serde_json::Map::new();
+        for arena in [
+            "regions", "shells", "faces", "loops", "coedges", "edges", "vertices", "surfaces",
+            "curves", "pcurves", "points",
+        ] {
+            if !wire["geometry"][arena].is_null() {
+                topology.insert(arena.to_owned(), wire["geometry"][arena].clone());
+            }
+        }
+        topology.insert("body".to_owned(), wire["geometry"]["bodies"][0].clone());
+        // Ids of its own, with the references between them kept.
+        let topology: Value =
+            serde_json::from_str(&serde_json::to_string(&topology).unwrap().replace('#', "#9"))
+                .unwrap();
+        let held = topology["body"]["id"].as_str().unwrap().to_owned();
+        wire["model"]["history_bodies"] = json!([{
+            "id": "synthetic:history-body:nest#h0",
+            "consumed_by": "f3d:model:feature#4",
+            "produced_by": "f3d:model:feature#1",
+            "state": {"ordinal": 3, "identifier": 7},
+            "topology": topology,
+        }]);
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+            ..cube
+        };
+        let split = json!({"id": "f3d:model:feature#4", "ordinal": 4});
+        let rows = json!({});
+        let mut ctx = Context::testing(&rows);
+        ctx.source = Some(&model);
+        ctx.named_bodies.push((held.clone(), "Block".to_owned()));
+        assert_eq!(
+            import_consumed(&split, "target", &mut ctx),
+            Ok(Some("Block".to_owned()))
+        );
+        for id in ["target", held.as_str()] {
+            assert!(matches!(ctx.body_at(id, &split), Some(Ok("Block"))), "{id}");
+        }
     }
 }

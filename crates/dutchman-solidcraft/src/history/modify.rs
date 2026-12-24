@@ -1077,3 +1077,43 @@ mod tests {
         assert!(ctx.generated_bodies.is_empty());
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod captured_tests {
+    use dutchman_core::Model;
+    use serde_json::json;
+
+    use super::super::Context;
+    use super::captured_names;
+
+    #[test]
+    fn a_captured_result_that_can_mean_either_of_two_bodies_picks_neither() {
+        let cube = crate::testing::cube();
+        let mut wire = dutchman_core::ir_wire::to_value(&cube.ir).unwrap();
+        let body = wire["geometry"]["bodies"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        wire["model"]["feature_result_topologies"] = json!([{
+            "id": "synthetic:history-result:state#0", "output_of": "f3d:model:feature#3",
+            "members": [{"kind": "body", "id": body}]}]);
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+            ..cube
+        };
+        let bindings = json!([{"id": body, "name": "Block"}]).to_string();
+        let rows = json!({"features": [{"id": "f3d:model:feature#3", "ordinal": 3,
+            "source_properties": {"historical_bodies": bindings}}]});
+        let mut ctx = Context::testing(&rows);
+        ctx.source = Some(&model);
+        ctx.feature_names
+            .insert("f3d:model:feature#3".to_owned(), "Edit".to_owned());
+        ctx.named_bodies.push((body.clone(), "Block".to_owned()));
+        let selection = json!({"kind": "generated", "value": {"bodies": [
+            {"feature": "f3d:model:feature#3", "local_id": body}]}});
+        assert!(captured_names(&selection, &ctx).is_ok());
+        ctx.shared_ids.push((body.clone(), 2));
+        assert!(captured_names(&selection, &ctx).is_err());
+    }
+}
