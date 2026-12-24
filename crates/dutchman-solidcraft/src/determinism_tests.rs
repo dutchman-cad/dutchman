@@ -522,13 +522,20 @@ fn an_opening_answers_only_for_its_own_bytes_and_only_once() {
 #[test]
 fn the_picture_changes_nothing_of_an_answer_for_the_same_design() {
     let answer = || serde_json::json!({"bodies": []});
+    let built = |same| {
+        Some(written_verification::Built {
+            answer: answer(),
+            same,
+            took: Duration::ZERO,
+        })
+    };
     let last = written_verification::LastOpening::default();
     last.keep(b"design", answer());
     last.picture_added(b"design", b"pictured");
-    assert_eq!(last.of(b"pictured"), Some((answer(), false)));
+    assert_eq!(last.of(b"pictured"), built(false));
     last.keep(b"design", answer());
     last.picture_added(b"design", b"pictured");
-    assert_eq!(last.of(b"design"), Some((answer(), true)));
+    assert_eq!(last.of(b"design"), built(true));
     // The picture of another design, and one from before the last answer, say nothing.
     last.keep(b"design", answer());
     last.picture_added(b"other", b"pictured");
@@ -682,6 +689,136 @@ fn a_design_with_its_picture_is_opened_by_the_check_of_its_steps() {
         built.picture_added(b"design", b"pictured");
         writer.verify_written(&model, b"pictured", &built, &mut report, None);
         assert_eq!(host.given("saved design opening").len(), openings);
+    }
+}
+
+#[test]
+fn a_design_that_opened_too_slowly_while_built_is_not_opened_again_for_another_computer() {
+    let model = many_steps();
+    let allowance = Duration::from_secs(120);
+    // This opening may take 60 s.
+    for (seconds, openings) in [(1, 1), (60, 1), (61, 0)] {
+        let host = OpensElsewhere::new(false, Elsewhere::Same);
+        let writer = SolidCraftWriter::new()
+            .evaluator(host.clone())
+            .opening_timeout(allowance);
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        let before = host.given("saved design opening").len();
+        let steps = host.given("saved design checkpoints").len();
+        let built = written_verification::LastOpening::default();
+        // The last opening finds its bodies in the store, so the slow one before it counts.
+        built.took(Duration::from_secs(seconds));
+        built.took(Duration::from_millis(100));
+        built.keep(
+            &bytes,
+            serde_json::json!({"bodies": [{"name": "Body"}], "timeline": []}),
+        );
+        writer.verify_written(&model, &bytes, &built, &mut report, None);
+        let opened = host.given("saved design opening").len() - before;
+        assert_eq!(opened, openings, "{seconds} s");
+        // The steps are checked in both cases.
+        assert!(host.given("saved design checkpoints").len() > steps);
+        let evidence = report.verification_checks().last().unwrap();
+        assert_eq!(evidence["not_checked"], 0, "{evidence}");
+        if openings == 1 {
+            assert_eq!(evidence["opening"], "own");
+            assert_eq!(evidence["status"], "complete");
+        } else {
+            assert_eq!(evidence["opening"], "not_confirmed");
+            let why = evidence["reason"].as_str().unwrap();
+            assert!(
+                why.contains("opens the same on another computer")
+                    && why.contains("while it was built, SolidCraft took up to 61 s to open it")
+                    && why.contains("may take 60 s, so it was not started")
+                    && why.contains("its steps were checked as they open here"),
+                "{why}"
+            );
+            assert!(!matches!(report.outcome().unwrap().check, Check::Verified));
+        }
+    }
+}
+
+/// Takes long for the first opening only.
+#[derive(Debug)]
+struct SlowOnce(std::sync::atomic::AtomicBool);
+impl SolidCraftEvaluator for SlowOnce {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        if !self.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        Ok(serde_json::json!({
+            "bodies": [{"volume_mm3": 1000.0, "area_mm2": 600.0, "faces": 6,
+                "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+            "timeline": [],
+            "total": {"faces": 6}
+        }))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("synthetic host has no script transport".to_owned())
+    }
+}
+
+#[test]
+fn the_longest_opening_counts_over_every_opening_check_of_a_conversion() {
+    let design = |id: u64| {
+        crate::container::Container::empty()
+            .finish(&serde_json::json!({"features": [{"id": id, "type": "extrude", "name": "A"}]}))
+            .unwrap()
+    };
+    let writer = SolidCraftWriter::new().evaluator(Arc::new(SlowOnce(false.into())));
+    let mut last = Vec::new();
+    for id in [1, 2] {
+        last = writer
+            .check_opening(design(id), &mut Report::default(), None)
+            .unwrap();
+    }
+    let built = writer.last_opening.of(&last).unwrap();
+    assert!(built.took >= Duration::from_millis(300), "{:?}", built.took);
+}
+
+/// Takes longer for the first opening of the build than the last one of the check may take.
+#[derive(Debug)]
+struct SlowBuild(Arc<OpensElsewhere>, std::sync::atomic::AtomicBool);
+impl SolidCraftEvaluator for SlowBuild {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn answers_alike(&self, _: &[u8]) -> bool {
+        false
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        if label == "opening" && !self.1.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(2200));
+        }
+        self.0.evaluate(design, timeout, label)
+    }
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.0.run(design, commands, timeout, label)
+    }
+}
+
+#[test]
+fn a_slow_design_takes_no_opening_from_the_next_one_of_the_same_writer() {
+    let model = many_steps();
+    let host = OpensElsewhere::new(false, Elsewhere::Same);
+    let writer = SolidCraftWriter::new()
+        .evaluator(Arc::new(SlowBuild(host.clone(), false.into())))
+        .opening_timeout(Duration::from_secs(4));
+    // The last opening may take 2 s here.
+    for (openings, said) in [(0, "not_confirmed"), (1, "own")] {
+        let mut report = Report::default();
+        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        assert_eq!(host.given("saved design opening").len(), openings);
+        let evidence = report.verification_checks().last().unwrap();
+        assert_eq!(evidence["opening"], said, "{evidence}");
     }
 }
 

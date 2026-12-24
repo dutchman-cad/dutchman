@@ -2634,6 +2634,7 @@ impl Builder<'_> {
             &mut self.written_params,
             &mut self.params,
         );
+        history::base::share_text(&mut history.features, &part.name);
     }
 
     fn remember_sketch_outputs(&mut self, history: &history::History) {

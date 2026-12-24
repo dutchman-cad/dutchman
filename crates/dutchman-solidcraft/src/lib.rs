@@ -839,6 +839,7 @@ impl SolidCraftWriter {
         };
         let mut history = history.clone();
         history.preserve_import_names();
+        history::base::share_text(&mut history.features, &model.name);
         history::base::store(&mut history.features, &mut design)?;
         let mut doc: Value = document::history_design(
             model,
@@ -5663,6 +5664,15 @@ impl SolidCraftWriter {
         (filled.and_then(|filled| filled.bytes), opened)
     }
 
+    /// What SolidCraft opens of the whole written design. The opening check of the same bytes
+    /// takes this answer over, so its time counts as that of the build's opening.
+    fn opened(&self, cli: &dyn SolidCraftEvaluator, design: &[u8]) -> Option<verify::Opened> {
+        let started = dutchman_core::time::Instant::now();
+        let opened = verify::opened(cli, self.timeout, design);
+        self.last_opening.took(started.elapsed());
+        opened
+    }
+
     /// Measures an imported part again when refused bodies were left out of it: until then the
     /// failed import counted as all of its bodies.
     fn count_after_refusals(
@@ -5684,9 +5694,7 @@ impl SolidCraftWriter {
         {
             return;
         }
-        if let Some(opened) =
-            evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
-        {
+        if let Some(opened) = evaluator.and_then(|cli| self.opened(cli.as_ref(), design)) {
             missing::opened_without(model, &opened, &left_out, report);
             missing::note_open_surfaces(Some(&opened), report);
         }
@@ -5704,9 +5712,7 @@ impl SolidCraftWriter {
         if self.memory_refusal().is_some() {
             return;
         }
-        if let Some(opened) =
-            evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
-        {
+        if let Some(opened) = evaluator.and_then(|cli| self.opened(cli.as_ref(), design)) {
             missing::opened(model, &opened, report);
             missing::note_open_surfaces(Some(&opened), report);
             self.compare_shape(model, Some(&opened), report);
@@ -6396,7 +6402,7 @@ impl SolidCraftWriter {
                         // The written design shows the same bodies, and is opened anyway.
                         let opened = final_evaluator
                             .as_ref()
-                            .and_then(|cli| verify::opened(cli.as_ref(), self.timeout, &written));
+                            .and_then(|cli| self.opened(cli.as_ref(), &written));
                         match &opened {
                             Some(opened) => missing::opened(model, opened, report),
                             None => missing::unchecked(model, report),

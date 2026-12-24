@@ -70,7 +70,9 @@ impl SolidCraftWriter {
                 return Ok(bytes);
             }
             let started = dutchman_core::time::Instant::now();
-            let result = match cli.measure(&bytes, remaining, "opening") {
+            let measured = cli.measure(&bytes, remaining, "opening");
+            self.last_opening.took(started.elapsed());
+            let result = match measured {
                 Ok(result) => result,
                 Err(why) => {
                     let why = crate::evaluator::in_own_words(why, started.elapsed());

@@ -13119,6 +13119,85 @@ fn based_cube() -> Model {
     model
 }
 
+/// `based_cube` with `name` as the source's name for its one body.
+fn based_cube_of_body(name: &str) -> Model {
+    let mut model = based_cube();
+    let mut wire = unshared_value(&model.ir).unwrap();
+    wire["geometry"]["bodies"][0]["name"] = json!(name);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+/// The STEP text of the import `feature` names, from the written design `bytes`.
+fn imported_text(bytes: &[u8], feature: &Value) -> String {
+    let mut text = String::new();
+    ZipArchive::new(Cursor::new(bytes))
+        .unwrap()
+        .by_name(feature["step_blob"].as_str().unwrap())
+        .unwrap()
+        .read_to_string(&mut text)
+        .unwrap();
+    text
+}
+
+#[test]
+fn a_named_stored_body_and_the_original_share_one_text() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = based_cube_of_body("Block");
+    let (document, _) = convert(&model, &writer);
+    let imports: Vec<&Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "import")
+        .collect();
+    let [base, original] = imports.as_slice() else {
+        panic!("{imports:?}");
+    };
+    // SolidCraft computes an imported body once for each text.
+    assert_eq!(base["step_blob"], original["step_blob"]);
+    // The design still calls the step and its body what the source does.
+    assert_eq!(base["name"], "Base Feature 1");
+    assert_eq!(base["body_names"], json!(["Block"]));
+    let (bytes, _) = written_with(&model, &writer);
+    let text = imported_text(&bytes, original);
+    assert!(
+        text.contains(&format!("'{}'", model.name)),
+        "{}",
+        model.name
+    );
+    assert!(!text.contains("Base Feature 1"));
+}
+
+#[test]
+fn a_named_stored_body_of_an_assembly_part_has_the_parts_own_text() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let mut model = assembly_of_histories();
+    let assembly = model.assembly.as_mut().unwrap();
+    for part in assembly.parts.iter_mut() {
+        *part = Model {
+            name: part.name.clone(),
+            source_file: part.source_file.clone(),
+            ..based_cube_of_body("Block")
+        };
+    }
+    let (document, _) = convert(&model, &writer);
+    let (bytes, _) = written_with(&model, &writer);
+    let bases: Vec<&Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "import" && feature.get("body_names").is_some())
+        .collect();
+    for (part, name) in ["First", "Second"].into_iter().enumerate() {
+        let text = imported_text(&bytes, bases[part]);
+        assert!(text.contains(&format!("'{name}'")), "{name}");
+        assert!(!text.contains("Base Feature 1"), "{name}");
+    }
+}
+
 /// Synthetic stored geometry uses the same cube body as the base-feature tests.
 fn stored_cube(with_hole: bool) -> Model {
     let mut model = holed_cube(4.0, |_| {});

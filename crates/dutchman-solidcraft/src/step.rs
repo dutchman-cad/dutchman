@@ -798,6 +798,20 @@ fn component_product_name(text: String, design: &str) -> String {
     name_unnamed_product(text, design)
 }
 
+/// `text`, a restatement of one component, as it reads when the component is named `design`. The
+/// writer gives the name to the product and to the header.
+pub(crate) fn renamed_component(text: String, design: &str) -> String {
+    let before = import_name(&text);
+    let text = component_product_name(text, design);
+    let header = |name: String| format!("FILE_NAME('{}',", name.replace('\'', "''"));
+    match before.zip(import_name(&text)) {
+        Some((before, after)) if before != after => {
+            text.replacen(&header(before), &header(after), 1)
+        }
+        _ => text,
+    }
+}
+
 /// The closed shells of written STEP text in which some edge is not used by exactly two
 /// oriented edges of the shell's faces, and how many edges that is in all.
 fn open_closed_shells(text: &str) -> (usize, usize) {
