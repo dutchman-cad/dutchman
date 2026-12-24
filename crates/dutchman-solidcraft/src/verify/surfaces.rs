@@ -85,21 +85,43 @@ impl Shape {
     }
 }
 
-/// The surfaces of `faces`, and whether any face lies on another kind of surface.
-fn surfaces(faces: &[ReplayedFace]) -> (Vec<Surface>, bool) {
+/// One face as SolidCraft lists it.
+#[derive(Clone, Debug)]
+struct Face {
+    face: ReplayedFace,
+    /// Whether it may hold a plane or a cylinder that the other body states as such: a
+    /// free-form face, not a cone, sphere, or torus.
+    free_form: bool,
+}
+
+impl Face {
+    fn of(row: &Value) -> Option<Self> {
+        let face = replayed_face(row).ok()?;
+        let kind = row.get("surface_type").and_then(Value::as_str);
+        let free_form = face.normal.is_none()
+            && face.cylinder.is_none()
+            && !matches!(kind, Some("cone" | "sphere" | "torus"));
+        Some(Self { face, free_form })
+    }
+}
+
+/// The planes and cylinders of `faces`, and whether any face is free-form.
+fn surfaces(faces: &[Face]) -> (Vec<Surface>, bool) {
     let mut found: Vec<Surface> = Vec::new();
-    let mut other = false;
-    for face in faces {
+    let mut free_form = false;
+    for Face {
+        face,
+        free_form: free,
+    } in faces
+    {
+        free_form |= free;
         let shape = match (face.normal, face.cylinder) {
             (Some(normal), _) => Shape::Plane {
                 normal,
                 point: face.point,
             },
             (None, Some(cylinder)) => Shape::Cylinder(cylinder),
-            (None, None) => {
-                other = true;
-                continue;
-            }
+            (None, None) => continue,
         };
         match found.iter_mut().find(|surface| surface.shape.same(&shape)) {
             Some(surface) => surface.area += face.area,
@@ -109,31 +131,35 @@ fn surfaces(faces: &[ReplayedFace]) -> (Vec<Surface>, bool) {
             }),
         }
     }
-    (found, other)
+    (found, free_form)
 }
 
 /// How one surface of a body differs from the other body's: what the source has, and what the
-/// replay has in its place.
-fn difference(source: &[ReplayedFace], written: &[ReplayedFace]) -> Option<(String, String)> {
-    let ((source, source_other), (written, written_other)) = (surfaces(source), surfaces(written));
+/// replay has in its place. A body with free-form faces can hold part of the other's plane or
+/// cylinder in them, so what it lacks there says nothing; what it has beyond the other does.
+fn difference(source: &[Face], written: &[Face]) -> Option<(String, String)> {
+    let ((source, source_free), (written, written_free)) = (surfaces(source), surfaces(written));
     for want in &source {
         let Some(got) = written.iter().find(|got| got.shape.same(&want.shape)) else {
-            // A surface the replay stores as free-form can't be told from a missing one.
-            if written_other {
+            if written_free {
                 continue;
             }
             return Some((want.shape.describe(), "none".to_owned()));
         };
-        let allowed = SURFACE_AREA.1 * want.area.max(got.area);
-        if (want.area - got.area).abs() > allowed.max(SURFACE_AREA.0) {
+        let allowed = (SURFACE_AREA.1 * want.area.max(got.area)).max(SURFACE_AREA.0);
+        let less_in_free_form = if got.area < want.area {
+            written_free
+        } else {
+            source_free
+        };
+        if (want.area - got.area).abs() > allowed && !less_in_free_form {
             return Some((
                 format!("{:.3} mm² on {}", want.area, want.shape.describe()),
                 format!("{:.3} mm²", got.area),
             ));
         }
     }
-    // A source's free-form face may replay as a plane or a cylinder, so extras then say nothing.
-    if source_other {
+    if source_free {
         return None;
     }
     written
@@ -142,37 +168,66 @@ fn difference(source: &[ReplayedFace], written: &[ReplayedFace]) -> Option<(Stri
         .map(|got| ("none".to_owned(), got.shape.describe()))
 }
 
-/// The faces of each of `names` in `design`, in one SolidCraft run.
+/// The faces of each of `names` in `design`, in one SolidCraft run; a body's are `Err` when
+/// they can't be read.
 fn faces(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     timeout: Duration,
     design: &[u8],
     names: &[&str],
     label: &str,
-) -> Option<Vec<Vec<ReplayedFace>>> {
+) -> Vec<Result<Vec<Face>, &'static str>> {
     let script: Vec<Value> = names
         .iter()
         .map(|name| json!({"command": "model.faces", "params": {"body": name}}))
         .collect();
-    let results = cli.run(design, &script, timeout, label).ok()?;
-    if results.len() != script.len() {
-        return None;
-    }
+    let failed = "SolidCraft did not list the faces";
+    let Some(results) = cli
+        .run(design, &script, timeout, label)
+        .ok()
+        .filter(|results| results.len() == script.len())
+    else {
+        return names.iter().map(|_| Err(failed)).collect();
+    };
     results
         .iter()
-        .map(|result| {
-            let rows = result.get("faces")?.as_array()?;
-            if rows.len() > MAX_FACES {
-                return None;
+        .zip(names)
+        .map(|(result, name)| {
+            if result
+                .get("body")
+                .and_then(Value::as_str)
+                .is_some_and(|body| body != *name)
+            {
+                return Err("SolidCraft listed the faces of another body");
             }
-            rows.iter().map(|row| replayed_face(row).ok()).collect()
+            let rows = result
+                .get("faces")
+                .and_then(Value::as_array)
+                .ok_or(failed)?;
+            if rows.len() > MAX_FACES {
+                return Err("the body has too many faces to compare");
+            }
+            rows.iter().map(|row| Face::of(row).ok_or(failed)).collect()
         })
         .collect()
 }
 
-/// Adds a `surfaces` check to each body pair of `evidence` that SolidCraft measured exactly on
-/// both sides, and says how the first that differs does. A body whose faces can't be read is
-/// left `not_checked`, which changes no verdict.
+/// The name of body `index` of `eval`, when no other body of it has the same one: SolidCraft is
+/// asked for a body's faces by name.
+fn own_name(eval: &Eval, index: &Value) -> Option<String> {
+    let index = usize::try_from(index.as_u64()?).ok()?;
+    let bodies = eval.raw.get("bodies")?.as_array()?;
+    let name = bodies.get(index)?.get("name")?.as_str()?;
+    let shared = bodies
+        .iter()
+        .filter(|body| body.get("name").and_then(Value::as_str) == Some(name))
+        .count();
+    (!name.is_empty() && shared == 1).then(|| name.to_owned())
+}
+
+/// Adds a `surfaces` check to every body pair of `evidence`, and says how the first that differs
+/// does. A pair whose surfaces can't be compared is `not_checked` with the reason, which changes
+/// no verdict.
 pub(super) fn check(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     timeout: Duration,
@@ -181,52 +236,62 @@ pub(super) fn check(
     written: &Eval,
     evidence: &mut Value,
 ) -> Option<String> {
-    let name = |eval: &Eval, index: &Value| -> Option<String> {
-        let index = usize::try_from(index.as_u64()?).ok()?;
-        let body = eval.raw.get("bodies")?.as_array()?.get(index)?;
-        Some(body.get("name")?.as_str()?.to_owned())
-    };
     let bodies = evidence.get_mut("bodies")?.as_array_mut()?;
-    let pairs: Vec<(usize, String, String)> = bodies
-        .iter()
-        .enumerate()
-        .filter(|(_, body)| body.get("measured").and_then(Value::as_str) == Some("exact"))
-        .filter_map(|(at, body)| {
-            Some((
-                at,
-                name(source, body.get("source_index")?)?,
-                name(written, body.get("written_index")?)?,
-            ))
-        })
-        .take(MAX_BODIES)
-        .collect();
-    if pairs.is_empty() {
-        return None;
-    }
-    let (history, original) = designs;
-    let names: Vec<&str> = pairs.iter().map(|(_, name, _)| name.as_str()).collect();
-    let want = faces(cli, timeout, original, &names, "original-faces")?;
-    let names: Vec<&str> = pairs.iter().map(|(_, _, name)| name.as_str()).collect();
-    let got = faces(cli, timeout, history, &names, "history-faces")?;
-    let mut first = None;
-    for ((at, _, _), (want, got)) in pairs.iter().zip(want.iter().zip(&got)) {
-        let check = match difference(want, got) {
-            Some((source, written)) => {
-                if first.is_none() {
-                    first = Some(format!(
-                        "a body's surfaces differ: the original has {source}, the replay {written}"
-                    ));
-                }
-                json!({"status": "fail", "source": source, "written": written})
+    let mut pairs = Vec::new();
+    let mut checks = Vec::new();
+    let not_checked = |reason: &str| json!({"status": "not_checked", "reason": reason});
+    for (at, body) in bodies.iter().enumerate() {
+        let names = body
+            .get("source_index")
+            .and_then(|index| own_name(source, index))
+            .zip(
+                body.get("written_index")
+                    .and_then(|index| own_name(written, index)),
+            );
+        match names {
+            _ if body.get("measured").and_then(Value::as_str) != Some("exact") => {
+                checks.push((at, not_checked("a body was measured from a mesh")));
             }
-            None => json!({"status": "pass"}),
-        };
-        if let Some(checks) = bodies
-            .get_mut(*at)
+            None => checks.push((at, not_checked("the body has no name of its own"))),
+            Some(_) if pairs.len() == MAX_BODIES => {
+                checks.push((at, not_checked("more bodies than are compared")));
+            }
+            Some((source, written)) => pairs.push((at, source, written)),
+        }
+    }
+    let mut first = None;
+    if !pairs.is_empty() {
+        let (history, original) = designs;
+        let names: Vec<&str> = pairs.iter().map(|(_, name, _)| name.as_str()).collect();
+        let want = faces(cli, timeout, original, &names, "original-faces");
+        let names: Vec<&str> = pairs.iter().map(|(_, _, name)| name.as_str()).collect();
+        let got = faces(cli, timeout, history, &names, "history-faces");
+        for ((at, _, _), (want, got)) in pairs.iter().zip(want.into_iter().zip(got)) {
+            let check = match (want, got) {
+                (Err(reason), _) | (_, Err(reason)) => not_checked(reason),
+                (Ok(want), Ok(got)) => match difference(&want, &got) {
+                    Some((source, written)) => {
+                        if first.is_none() {
+                            first = Some(format!(
+                                "a body's surfaces differ: the original has {source}, the replay \
+                                 {written}"
+                            ));
+                        }
+                        json!({"status": "fail", "source": source, "written": written})
+                    }
+                    None => json!({"status": "pass"}),
+                },
+            };
+            checks.push((*at, check));
+        }
+    }
+    for (at, check) in checks {
+        if let Some(of_body) = bodies
+            .get_mut(at)
             .and_then(|body| body.get_mut("checks"))
             .and_then(Value::as_object_mut)
         {
-            checks.insert("surfaces".to_owned(), check);
+            of_body.insert("surfaces".to_owned(), check);
         }
     }
     first
@@ -236,18 +301,25 @@ pub(super) fn check(
 mod tests {
     use super::*;
 
-    fn plane(z: f64, up: f64, area: f64) -> ReplayedFace {
-        ReplayedFace {
+    fn face(face: ReplayedFace) -> Face {
+        Face {
+            face,
+            free_form: false,
+        }
+    }
+
+    fn plane(z: f64, up: f64, area: f64) -> Face {
+        face(ReplayedFace {
             name: String::new(),
             area,
             normal: Some([0.0, 0.0, up]),
             cylinder: None,
             point: [1.0, 2.0, z],
-        }
+        })
     }
 
-    fn bore(radius: f64, x: f64, along: f64, area: f64) -> ReplayedFace {
-        ReplayedFace {
+    fn bore(radius: f64, x: f64, along: f64, area: f64) -> Face {
+        face(ReplayedFace {
             name: String::new(),
             area,
             normal: None,
@@ -257,7 +329,7 @@ mod tests {
                 radius,
             }),
             point: [x + radius, 40.0, 7.0],
-        }
+        })
     }
 
     #[test]
@@ -286,14 +358,27 @@ mod tests {
     }
 
     #[test]
-    fn a_free_form_face_leaves_what_it_could_stand_for_alone() {
-        let spline = ReplayedFace {
-            normal: None,
-            ..plane(0.0, 1.0, 5.0)
-        };
+    fn a_free_form_face_excuses_only_what_it_could_hold() {
+        let mut spline = plane(0.0, 1.0, 5.0);
+        spline.face.normal = None;
+        spline.free_form = true;
         let flat = [plane(5.0, 1.0, 10.0)];
-        let free = std::slice::from_ref(&spline);
-        assert_eq!(difference(free, &flat), None);
-        assert_eq!(difference(&flat, free), None);
+        let with_spline = [plane(5.0, 1.0, 5.0), spline.clone()];
+        // Part of the plane may be in the free-form face, on either side.
+        assert_eq!(difference(&with_spline, &flat), None);
+        assert_eq!(difference(&flat, &with_spline), None);
+        // It excuses nothing that its own side has beyond the other.
+        let beyond = [plane(5.0, 1.0, 5.0), plane(2.0, 1.0, 1.0), spline];
+        assert!(difference(&flat, &beyond).is_some());
+    }
+
+    #[test]
+    fn a_body_that_shares_its_name_is_not_asked_for_by_it() {
+        let eval = parse(
+            &json!({"bodies": [{"name": "A"}, {"name": "A"}, {"name": "B"}], "timeline": []}),
+        )
+        .ok();
+        let name = |at: u64| eval.as_ref().and_then(|eval| own_name(eval, &json!(at)));
+        assert_eq!((name(0), name(2)), (None, Some("B".to_owned())));
     }
 }
