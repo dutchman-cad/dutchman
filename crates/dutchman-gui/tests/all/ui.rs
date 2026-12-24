@@ -860,13 +860,15 @@ fn addin_install_screenshots() {
     let installed = || State::Installed {
         version: Some(version.into()),
     };
-    let cases: Vec<(
-        &str,
+    /// Its picture's name, each program's state, the busy one, what was done, and what it shows.
+    type Case = (
+        &'static str,
         Vec<(Program, State)>,
         Option<Program>,
         Vec<(Program, Outcome)>,
-        &str,
-    )> = vec![
+        &'static str,
+    );
+    let cases: Vec<Case> = vec![
         (
             "1-not-installed",
             vec![
