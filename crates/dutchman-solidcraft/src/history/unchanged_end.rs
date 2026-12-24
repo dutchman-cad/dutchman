@@ -235,7 +235,7 @@ mod tests {
             .into_iter()
             .map(|n| {
                 json!({"id": format!("f3d:design:feature#{n}"), "source_properties": {},
-                    "definition": {"operation": {"kind": kind, "value": {}}}})
+                    "definition": {"kind": "operation", "value": {"kind": kind, "value": {}}}})
             })
             .collect();
         let mut model = json!({"features": rows});
