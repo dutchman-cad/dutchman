@@ -660,9 +660,14 @@ Reference sketches are mapped from the sketch, feature, and parameter data alone
 conversion: on the Voron V1.8 that takes the peak from 11.0 GB to 8.7 GB, with the same output.
 
 The axis of a revolve moves with the sketch it is a line of. An origin axis, edge, or face of the
-part stays where it is. When a sketch the revolve uses moves, the history stops at the revolve if
-the design doesn't state whose coordinates the axis is in, or if the profile and the axis move
-differently and the revolve is neither a full turn nor symmetric.
+part stays where it is. Where the profile and the axis move differently, the profile's side of the
+axis still gives the direction of a part turn. The history stops at a revolve when:
+
+- the design doesn't state whose coordinates its axis is in, or the axis is a line of a sketch that
+  couldn't be brought in;
+- the stored result shows the revolve in place, but a sketch it uses is somewhere else by now;
+- it is a part turn that goes further to one side than to the other, its profile and axis move
+  differently, and the profile doesn't lie on one side of the axis.
 
 ## Sketch text
 
