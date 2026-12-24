@@ -32416,34 +32416,57 @@ fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
     assert!((got[0] - expected).abs() / expected < 1e-3, "{got:?}");
 }
 
-/// SolidCraft cuts a counterbore from the face the hole enters: right when the datum lies on
-/// that face, too deep when it stands above it.
+/// SolidCraft cuts a counterbore or countersink from the face the hole enters: right when the
+/// datum lies on that face, too deep when it stands above it. Only a replay of the history
+/// shows the face; the made-up model's own shape is still the undrilled cube, so nothing is
+/// compared with it.
 #[test]
 fn a_counterbore_from_a_datum_needs_the_datum_on_its_entry_face() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = datum_hole_cli() else { return };
-    let counterbore = |hole: &mut Value| {
-        hole["shape"]["construction"]["value"]["kind"] =
-            json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0});
-    };
-    let (bytes, report) = written(&solidworks_datum_model(false, 10.0, counterbore));
-    assert!(
-        history_line(&report).starts_with("4 of 4 features rebuilt"),
-        "{}",
-        history_line(&report)
-    );
-    let got = volumes(&cli, &bytes);
-    let expected = 6000.0 - std::f64::consts::PI * (4.0 * 7.0 + (16.0 - 4.0) * 2.0);
-    assert_eq!(got.len(), 1);
-    assert!((got[0] - expected).abs() / expected < 1e-3, "{got:?}");
+    let writer = replaying(&cli).target_version(Some(
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+    ));
+    let pi = std::f64::consts::PI;
+    // What each recess cuts beside the bore of radius 2: a ring 2 deep, and a 90 degree cone
+    // from radius 4 down to the bore.
+    for (kind, recess) in [
+        (
+            json!({"kind": "counterbore", "diameter": 8.0, "depth": 2.0}),
+            pi * (16.0 - 4.0) * 2.0,
+        ),
+        (
+            json!({"kind": "countersink", "diameter": 8.0, "angle": pi / 2.0}),
+            pi * 2.0 * ((16.0 + 8.0 + 4.0) / 3.0 - 4.0),
+        ),
+    ] {
+        let shaped = |height: f64| {
+            solidworks_datum_model(false, height, |hole| {
+                hole["shape"]["construction"]["value"]["kind"] = kind.clone();
+            })
+        };
+        let (bytes, report) = written_with(&shaped(10.0), &writer);
+        assert!(
+            history_line(&report).starts_with("4 of 4 features rebuilt"),
+            "{kind}: {}",
+            history_line(&report)
+        );
+        let got = volumes(&cli, &bytes);
+        let expected = 6000.0 - pi * 4.0 * 7.0 - recess;
+        assert_eq!(got.len(), 1, "{kind}");
+        assert!(
+            (got[0] - expected).abs() / expected < 1e-3,
+            "{kind}: {got:?}, expected {expected}"
+        );
 
-    let (_, report) = written(&solidworks_datum_model(false, 13.0, counterbore));
-    assert!(
-        hole_reason(&report)
-            .is_some_and(|reason| reason.contains("not proven to lie on the face it enters")),
-        "{}",
-        history_line(&report)
-    );
+        let (_, report) = written_with(&shaped(13.0), &writer);
+        assert!(
+            hole_reason(&report)
+                .is_some_and(|reason| reason.contains("not proven to lie on the face it enters")),
+            "{kind}: {}",
+            history_line(&report)
+        );
+    }
 }
 
 /// Holes that start on a datum keep their end position from SolidCraft 0.60 on.
