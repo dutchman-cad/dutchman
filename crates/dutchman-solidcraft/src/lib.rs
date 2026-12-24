@@ -5127,9 +5127,43 @@ impl SolidCraftWriter {
 }
 
 impl SolidCraftWriter {
+    /// The design of a mesh-only model with its timeline and what writing it reported, or why
+    /// the timeline would show something the source does not hold.
+    fn mesh_timeline(
+        &self,
+        model: &Model,
+        history: &history::History,
+        bodies: &[mesh::MeshBody],
+    ) -> Result<Result<(Vec<u8>, Report), String>, Error> {
+        if let Some(step) = history.first_solid_step() {
+            return Ok(Err(format!(
+                "step \"{step}\" builds a solid and the design holds none to compare it with"
+            )));
+        }
+        let mut named = std::collections::BTreeSet::new();
+        if !history::mesh_step_sources(model)
+            .into_iter()
+            .all(|id| named.insert(id))
+        {
+            return Ok(Err("a mesh is in more than one mesh import step".to_owned()));
+        }
+        mesh::check_range(bodies)?;
+        let mut written = Report::default();
+        let stand_up = self.should_stand_up();
+        let bytes =
+            self.history_design_report(model, history, "", Live::Whole, stand_up, &mut written)?;
+        let bytes = mesh::add_to_container(&bytes, model, bodies, stand_up, &mut written)?;
+        if !mesh::shows_each_once(&bytes, bodies)? {
+            return Ok(Err(
+                "the timeline does not show each of the source's mesh bodies once".to_owned(),
+            ));
+        }
+        Ok(Ok((bytes, written)))
+    }
+
     /// Writes a design whose bodies are all meshes. Its timeline is written when every step of
-    /// the design maps and a mesh import is among them. Otherwise the meshes are written alone,
-    /// and each step that does not map is named.
+    /// the design maps, a mesh import is among them and [`Self::mesh_timeline`] takes it.
+    /// Otherwise the meshes are written alone, and each step that does not map is named.
     fn write_mesh_design(
         &self,
         model: &Model,
@@ -5177,36 +5211,25 @@ impl SolidCraftWriter {
                         None if !imports_mesh => {
                             Some("its history has no mesh import step".to_owned())
                         }
-                        None => {
-                            mesh::check_range(&bodies)?;
-                            report.append(notes);
-                            report_sketches(&features, report);
-                            report.push(Severity::Info, HISTORY, self.history_summary(&history));
-                            let bytes = self.history_design_report(
-                                model,
-                                &history,
-                                "",
-                                Live::Whole,
-                                self.should_stand_up(),
-                                report,
-                            )?;
-                            let bytes = mesh::add_to_container(
-                                &bytes,
-                                model,
-                                &bodies,
-                                self.should_stand_up(),
-                                report,
-                            )?;
-                            report.set_outcome(Outcome {
-                                mode: Mode::History,
-                                check: Check::NotApplicable(format!(
-                                    "{NO_SOLID}; there is no solid to compare"
-                                )),
-                                features,
-                            });
-                            let bytes = self.check_opening(bytes, report, evaluator)?;
-                            return Ok(self.with_thumbnail(bytes, report));
-                        }
+                        None => match self.mesh_timeline(model, &history, &bodies)? {
+                            Err(reason) => Some(reason),
+                            Ok((bytes, written)) => {
+                                report.append(notes);
+                                report_sketches(&features, report);
+                                let summary = self.history_summary(&history);
+                                report.push(Severity::Info, HISTORY, summary);
+                                report.append(written);
+                                report.set_outcome(Outcome {
+                                    mode: Mode::History,
+                                    check: Check::NotApplicable(format!(
+                                        "{NO_SOLID}; there is no solid to compare"
+                                    )),
+                                    features,
+                                });
+                                let bytes = self.check_opening(bytes, report, evaluator)?;
+                                return Ok(self.with_thumbnail(bytes, report));
+                            }
+                        },
                     }
                 }
             };

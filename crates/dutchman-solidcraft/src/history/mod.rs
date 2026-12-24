@@ -957,6 +957,24 @@ impl History {
         self.features.iter().all(keeps_bodies)
     }
 
+    /// The name, or else the type, of the first unsuppressed step that can leave a solid or a
+    /// surface. A mesh import leaves neither.
+    pub(crate) fn first_solid_step(&self) -> Option<&str> {
+        self.features
+            .iter()
+            .find(|feature| {
+                feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                    && feature.get("type").and_then(Value::as_str) != Some("mesh_import")
+                    && !keeps_bodies(feature)
+            })
+            .and_then(|feature| {
+                feature
+                    .get("name")
+                    .or_else(|| feature.get("type"))
+                    .and_then(Value::as_str)
+            })
+    }
+
     /// What the source features after this history's last body-building feature can do to its
     /// extent, when none of them can build beyond it: `Some(true)` when they only remove
     /// material, `Some(false)` when some round edges. `None` when a later feature may build,
@@ -3072,6 +3090,27 @@ pub(crate) fn rolled_back_features(model: &Model) -> BTreeSet<String> {
                 == Some("true")
         })
         .filter_map(|feature| feature.get("id")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The meshes the unsuppressed mesh import steps name, once for each time they are named.
+pub(crate) fn mesh_step_sources(model: &Model) -> Vec<String> {
+    model
+        .ir
+        .feature_rows()
+        .iter()
+        .filter(|feature| {
+            operation_kind(feature) == Some("mesh_import")
+                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        })
+        .flat_map(|feature| {
+            operation(feature)
+                .pointer("/tessellations/value")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+        })
         .collect()
 }
 

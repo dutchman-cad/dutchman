@@ -415,6 +415,44 @@ fn stow(doc: &mut Value) -> Result<Vec<(String, Vec<u8>)>, Error> {
     Ok(parts)
 }
 
+/// What tells a mesh of a document apart, beside its numbers.
+fn identity(mesh: &Value) -> [Value; 2] {
+    ["name", "color"].map(|key| mesh.get(key).cloned().unwrap_or(Value::Null))
+}
+
+/// The [`identity`] the mesh of `body` has.
+fn expected_identity(body: &MeshBody) -> [Value; 2] {
+    [json!(body.name), json!(body.color)]
+}
+
+/// Whether the design in `bytes` shows each of `bodies` once and no other mesh.
+pub(crate) fn shows_each_once(bytes: &[u8], bodies: &[MeshBody]) -> Result<bool, Error> {
+    let encode = |err: &dyn std::fmt::Display| {
+        Error::Encode(format!("cannot read the design's meshes: {err}"))
+    };
+    let mut source = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| encode(&e))?;
+    let file = source.by_name("document.json").map_err(|e| encode(&e))?;
+    let doc: Value =
+        serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| encode(&e))?;
+    let mut shown: Vec<String> = doc
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("mesh_import"))
+        .filter_map(|feature| feature.get("meshes").and_then(Value::as_array))
+        .flatten()
+        .map(|mesh| json!([identity(mesh), mesh.get("mesh_blob")]).to_string())
+        .collect();
+    let mut expected: Vec<String> = bodies
+        .iter()
+        .map(|body| json!([expected_identity(body), blob(body).0]).to_string())
+        .collect();
+    shown.sort_unstable();
+    expected.sort_unstable();
+    Ok(shown == expected)
+}
+
 /// A finished design container with `bodies` added to its document. Every other part of the
 /// container is copied as it is.
 pub(crate) fn add_to_container(
@@ -449,23 +487,38 @@ pub(crate) fn add_to_container(
         .flatten()
         .cloned()
         .collect();
+    let parts: Vec<String> = bodies.iter().map(|body| blob(body).0).collect();
+    let mut found = vec![false; bodies.len()];
+    // Exact matches first: a body must not take the step of another with the same shape but a
+    // different name, color or shading.
+    for exact in [true, false] {
+        for ((body, part), found) in bodies.iter().zip(&parts).zip(&mut found) {
+            if *found {
+                continue;
+            }
+            let position = retained.iter().position(|mesh| {
+                let in_part = mesh.get("mesh_blob").and_then(Value::as_str) == Some(part.as_str());
+                let same_shape = in_part
+                    || (mesh.get("positions") == Some(&json!(body.positions))
+                        && mesh.get("triangles") == Some(&json!(body.triangles)));
+                same_shape
+                    && (!exact
+                        || (identity(mesh) == expected_identity(body)
+                            && (in_part
+                                || mesh.get("corner_normals")
+                                    == Some(&json!(body.corner_normals)))))
+            });
+            if let Some(index) = position {
+                retained.remove(index);
+                *found = true;
+            }
+        }
+    }
     let remaining: Vec<MeshBody> = bodies
         .iter()
-        .filter(|body| {
-            let part = blob(body).0;
-            let found = retained.iter().position(|mesh| {
-                mesh.get("mesh_blob").and_then(Value::as_str) == Some(part.as_str())
-                    || (mesh.get("positions") == Some(&json!(body.positions))
-                        && mesh.get("triangles") == Some(&json!(body.triangles)))
-            });
-            if let Some(index) = found {
-                retained.remove(index);
-                false
-            } else {
-                true
-            }
-        })
-        .cloned()
+        .zip(&found)
+        .filter(|(_, found)| !**found)
+        .map(|(body, _)| body.clone())
         .collect();
     if !remaining.is_empty() {
         add_to_design(&mut doc, model, &remaining, stand_up, report)?;
@@ -687,8 +740,8 @@ mod tests {
         )
     }
 
-    /// The written document, its mesh parts by name, and the report.
-    fn written(model: &Model) -> (Value, Vec<String>, Report) {
+    /// The written document, its mesh parts by name with their bytes, and the report.
+    fn written(model: &Model) -> (Value, Vec<(String, Vec<u8>)>, Report) {
         use dutchman_core::Writer;
         let mut out = Vec::new();
         let mut report = Report::default();
@@ -696,10 +749,18 @@ mod tests {
             .write(model, &mut out, &mut report)
             .unwrap();
         let mut zip = zip::ZipArchive::new(Cursor::new(out)).unwrap();
-        let parts = zip
+        let names: Vec<String> = zip
             .file_names()
             .filter(|name| name.ends_with(".mesh"))
             .map(str::to_owned)
+            .collect();
+        let parts = names
+            .into_iter()
+            .map(|name| {
+                let mut bytes = Vec::new();
+                zip.by_name(&name).unwrap().read_to_end(&mut bytes).unwrap();
+                (name, bytes)
+            })
             .collect();
         let doc = serde_json::from_reader(zip.by_name("document.json").unwrap()).unwrap();
         (doc, parts, report)
@@ -708,7 +769,7 @@ mod tests {
     #[test]
     fn a_mesh_only_design_keeps_its_mesh_import_step_and_one_copy_of_the_mesh() {
         let model = mesh_design(vec![mesh_step()]);
-        let expected = blob(&bodies(&model, SolidCraftVersion::default())[0]).0;
+        let (expected, bytes) = blob(&bodies(&model, SolidCraftVersion::default())[0]);
         let (doc, parts, report) = written(&model);
         let features = doc["features"].as_array().unwrap();
         assert_eq!(features.len(), 1);
@@ -719,7 +780,7 @@ mod tests {
         for key in ["positions", "triangles", "corner_normals"] {
             assert_eq!(features[0]["meshes"][0][key], json!([]), "{key}");
         }
-        assert_eq!(parts, vec![expected]);
+        assert_eq!(parts, vec![(expected, bytes)]);
         assert!(!report
             .losses()
             .iter()
@@ -744,6 +805,80 @@ mod tests {
             .losses()
             .iter()
             .any(|row| row.to_string().contains("step \"Later\" not mapped: ")));
+    }
+
+    fn reports(report: &Report, text: &str) -> bool {
+        report
+            .losses()
+            .iter()
+            .any(|row| row.to_string().contains(text))
+    }
+
+    #[test]
+    fn a_mapped_solid_step_keeps_a_mesh_only_design_out_of_the_timeline() {
+        use crate::testing::design;
+        let profile = design::feature(
+            1,
+            "Profile",
+            json!({"kind": "sketch", "value": {"sketch":
+                {"kind": "planar", "sketch": design::sketch_id(1)}}}),
+        );
+        let block = design::feature(
+            2,
+            "Block",
+            design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+        );
+        let model = design::with_design(
+            model(vec![tetrahedron("test:model:tessellation#mesh")]),
+            vec![mesh_step(), profile, block],
+            vec![design::square_sketch(1, 1, 10.0)],
+            Vec::new(),
+        );
+        let (doc, parts, report) = written(&model);
+        let features = doc["features"].as_array().unwrap();
+        assert_eq!(features.len(), 1);
+        assert_eq!(features[0]["type"], "mesh_import");
+        assert_eq!(parts.len(), 1);
+        assert!(reports(&report, "step \"Block\" builds a solid"));
+    }
+
+    #[test]
+    fn two_steps_naming_one_mesh_import_it_once() {
+        let mut again = mesh_step();
+        again["id"] = json!("test:design:feature#2");
+        again["name"] = json!("Again");
+        let (doc, parts, report) = written(&mesh_design(vec![mesh_step(), again]));
+        let features = doc["features"].as_array().unwrap();
+        assert_eq!(features.len(), 1);
+        assert_eq!(features[0]["meshes"].as_array().unwrap().len(), 1);
+        assert_eq!(parts.len(), 1);
+        assert!(reports(
+            &report,
+            "a mesh is in more than one mesh import step"
+        ));
+    }
+
+    #[test]
+    fn two_equal_mesh_bodies_both_stay_visible() {
+        let mut model = mesh_design(vec![mesh_step()]);
+        // The step names the second body.
+        model
+            .ir
+            .model
+            .tessellations
+            .insert(0, tetrahedron("test:model:tessellation#copy"));
+        let (doc, parts, _) = written(&model);
+        let mut names: Vec<&str> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "mesh_import")
+            .flat_map(|feature| feature["meshes"].as_array().unwrap())
+            .map(|mesh| mesh["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Mesh 1", "Mesh 2"]);
+        assert_eq!(parts.len(), 1);
     }
 
     #[test]
