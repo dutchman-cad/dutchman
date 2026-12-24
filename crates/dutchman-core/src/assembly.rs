@@ -8932,10 +8932,24 @@ mod tests {
                         .unwrap();
                     let text = row.to_string().replace(PASTED_INTO, THIRD);
                     let mut third: Value = serde_json::from_str(&text).unwrap();
+                    let placed = row["id"].clone();
                     if arena == "occurrences" {
-                        third["id"] = json!(format!("{}-third", row["id"].as_str().unwrap()));
+                        third["id"] = json!(format!("{}-third", placed.as_str().unwrap()));
                     }
+                    let id = third["id"].clone();
                     rows.push(third);
+                    if arena == "occurrences" {
+                        for part in typed["model"]["product_definitions"]
+                            .as_array_mut()
+                            .unwrap()
+                        {
+                            if let Some(held) = part["occurrences"].as_array_mut() {
+                                if held.contains(&placed) {
+                                    held.push(id.clone());
+                                }
+                            }
+                        }
+                    }
                 }
             }
             typed["geometry"] = records(ends);
@@ -9137,6 +9151,7 @@ mod tests {
 
     #[test]
     fn a_cut_body_leaves_its_part_and_is_a_stored_body_where_it_lands() {
+        use crate::design_history::tests as design;
         let gone = "synthetic:gone:body#0";
         let unread = json!({"at": {"kind": "input"}, "picks": {"kind": "unread"}});
         let before: Owned = &[("cube", BLOCK), ("gone", BLOCK)];
@@ -9148,13 +9163,22 @@ mod tests {
             // The states alone show that the body goes, and that none does.
             (None, moved, removes, true),
             (None, copied, none, true),
-            // The step says that the body goes, and the states still hold it.
+            // The step says that the body goes, and the state after it still holds it. The
+            // finished design does not.
             (Some(body_pick(gone)), copied, refuses, false),
             // Neither the step nor the states say which body goes: Block is not stopped for it.
             (Some(unread), copied, none, false),
         ] {
-            let steps = vec![block_step(), cut_step(source)];
-            let states = &[(1, before), (2, after)];
+            let mut steps = vec![block_step(), cut_step(source)];
+            let mut states = vec![(1, before), (2, after)];
+            if leaves == refuses {
+                let later = design::native("f3d:Fillet");
+                let mut later = design::feature(3, "Later", later);
+                later["component"] = json!(PASTED_INTO);
+                steps.push(later);
+                states.push((3, moved));
+            }
+            let states = states.as_slice();
             let [from, to] = Pasting { steps, states }.slices().map(Option::unwrap);
             let left = step_in(&from, 2);
             let kind = left
@@ -9238,16 +9262,16 @@ mod tests {
             (&[(2, made), (3, both), (4, after)][..], false),
         ] {
             let extrude = design::extrude(3, Some(design::blind(5.0)), design::new_body());
-            let [block, _] = Pasting {
-                steps: vec![
-                    block_step(),
-                    design::feature(2, "Fillet", design::native("f3d:Fillet")),
-                    design::feature(3, "Second", extrude),
-                    stores(4, PASTED_INTO, &["one", "two"]),
-                ],
-                states,
+            let mut steps = vec![
+                block_step(),
+                design::feature(2, "Fillet", design::native("f3d:Fillet")),
+                design::feature(3, "Second", extrude),
+            ];
+            for step in &mut steps {
+                step["component"] = json!(BLOCK);
             }
-            .slices();
+            steps.push(stores(4, PASTED_INTO, &["one", "two"]));
+            let [block, _] = Pasting { steps, states }.slices();
             let (operation, row) = step_in(&block.unwrap(), 4).unwrap();
             if known {
                 assert_eq!(operation["kind"], "delete_bodies", "{operation}");

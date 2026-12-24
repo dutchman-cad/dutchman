@@ -33508,6 +33508,131 @@ fn step<'a>(document: &'a Value, name: &str) -> &'a Value {
         .unwrap()
 }
 
+/// `model` with a state stored after each step `n` of `states`: copies of its cube, each as
+/// (name, place along X). The one called `cube` is the body the design ends with.
+fn with_cubes_after(model: &Model, states: &[(u32, &[(&str, f64)])]) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let geometry = wire["geometry"].clone();
+    let copy = |name: &str, x: f64| -> Value {
+        let own = format!("synthetic:{name}:");
+        let text = geometry.to_string().replace("synthetic:cube:", &own);
+        let mut copy = serde_json::from_str(&text).unwrap();
+        resize(&mut copy, 1.0, x);
+        copy
+    };
+    let rows = states.iter().map(|(n, held)| {
+        let mut delta =
+            serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+        for (name, _) in *held {
+            delta["owners"][format!("synthetic:{name}:body#0")] = scope.clone();
+        }
+        delta["records"] = held
+            .iter()
+            .map(|(name, x)| copy(name, *x))
+            .reduce(|mut all, more| {
+                for (arena, rows) in more.as_object().unwrap() {
+                    if let (Some(all), Some(rows)) = (all[arena].as_array_mut(), rows.as_array()) {
+                        all.extend(rows.iter().cloned());
+                    }
+                }
+                all
+            })
+            .unwrap();
+        json!({"id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature",
+                "value": format!("se:design:feature#{n}")}}},
+            "content": {"base": {"kind": "empty"}, "delta": delta}})
+    });
+    wire["design"]["evaluations"] = rows.collect();
+    // Only cadmpeg's Fusion steps are read as pastes.
+    let text = wire
+        .to_string()
+        .replace("se:design:feature#", "f3d:design:feature#");
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&text).unwrap().into(),
+        ..model.clone()
+    }
+}
+
+#[test]
+fn a_body_put_back_in_its_place_is_counted_as_not_needed() {
+    let _integration_test = crate::parallel_test();
+    let paste = json!({"kind": "stored", "value": {"bodies": ["synthetic:cube:body#0"],
+        "tessellations": [], "origin": {"kind": "base"}, "native_options": {},
+        "source_settings": {}}});
+    let model = design_squares(
+        vec![
+            design_step(1, 10.0, json!({"kind": "new_body"})),
+            design_feature(2, "Paste", paste),
+        ],
+        &[(1, [0.0, 0.0])],
+    );
+    let model = with_cubes_after(
+        &model,
+        &[(1, &[("source", 0.0)][..]), (2, &[("cube", 0.0)][..])],
+    );
+    let (document, report) = projected(model);
+    assert_eq!(
+        types(&document),
+        [
+            ("sketch".to_owned(), false),
+            ("extrude".to_owned(), false),
+            ("import".to_owned(), true),
+        ],
+        "{}",
+        history_line(&report)
+    );
+    let features = &report.outcome().unwrap().features;
+    let paste = features
+        .iter()
+        .find(|row| row.name.as_deref() == Some("Paste"))
+        .unwrap();
+    assert_eq!(paste.status, dutchman_core::FeatureStatus::NotNeeded);
+    assert_eq!(
+        paste.reason.as_deref(),
+        Some("it cuts a body and pastes it back where it was, which changes no shape")
+    );
+}
+
+#[test]
+fn a_body_that_leaves_the_part_is_removed_and_the_others_stay() {
+    let _integration_test = crate::parallel_test();
+    // The step that takes the second block out, as the part it leaves states it.
+    let leaves = json!({"kind": "delete_bodies", "value": {
+        "bodies": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+            {"target": {"kind": "native", "value": {}},
+                "resolved": [{"kind": "body", "value": "synthetic:second:body#0"}]}]}},
+        "retain": "delete_selected", "native_options": {}, "source_settings": {}}});
+    let model = design_squares(
+        vec![
+            design_step(1, 10.0, json!({"kind": "new_body"})),
+            design_step(2, 10.0, json!({"kind": "new_body"})),
+            design_feature(3, "Leaves", leaves),
+        ],
+        &[(1, [0.0, 0.0]), (2, [12.0, 0.0])],
+    );
+    let both: &[(&str, f64)] = &[("cube", 0.0), ("second", 12.0)];
+    let states = [(1, &both[..1]), (2, both), (3, &both[..1])];
+    let model = with_cubes_after(&model, &states);
+    let (document, report) = projected(model.clone());
+    let removes: Vec<Value> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "remove")
+        .map(|feature| feature["bodies"].clone())
+        .collect();
+    let named = step(&document, "Step 2")["body_names"].clone();
+    assert_eq!(removes, [named], "{}", history_line(&report));
+    assert_ne!(removes[0], step(&document, "Step 1")["body_names"]);
+    if let Some(cli) = solidcraft() {
+        let left = volumes(&cli, &written(&model).0);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!((left[0] - 1000.0).abs() < 1e-6, "{left:?}");
+    }
+}
+
 #[test]
 fn a_cut_of_some_bodies_names_the_body_that_its_step_made() {
     let _integration_test = crate::parallel_test();
@@ -37258,66 +37383,6 @@ fn body_rotation(pivot: [f64; 3], angle: f64) -> Value {
     let [x, y, z] = pivot;
     json!({"origin": {"x": x, "y": y, "z": z},
         "direction": {"x": 0.0, "y": 0.0, "z": 1.0}, "angle": angle})
-}
-
-#[test]
-fn a_body_put_back_in_its_place_is_counted_as_not_needed() {
-    let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
-    let (plain, _) = convert(&cube_with_history(10.0, first_profile(), None), &writer);
-    let mut back = body_move([0.0; 3], None);
-    back["value"]["goes_on_as"] = json!("synthetic:pasted:body#0");
-    let (document, report) = convert(&modifying(back), &writer);
-    assert_eq!(types(&document), types(&plain), "{}", history_line(&report));
-    let features = &report.outcome().unwrap().features;
-    let spare: Vec<_> = features
-        .iter()
-        .filter(|row| row.status == dutchman_core::FeatureStatus::NotNeeded)
-        .collect();
-    assert_eq!(spare.len(), 1, "{report:?}");
-    assert_eq!(
-        spare[0].reason.as_deref(),
-        Some("it cuts a body and pastes it back where it was, which changes no shape")
-    );
-}
-
-#[test]
-fn a_body_that_leaves_the_part_is_removed_and_the_others_stay() {
-    let _integration_test = crate::parallel_test();
-    // The step that takes the second block out, as the part it leaves states it.
-    let mut model = modifying(json!({"kind": "delete_body", "value": {
-        "mode": "delete_selected", "bodies": {"kind": "generated", "value": {"native": "n",
-            "bodies": [{"feature": "f3d:model:feature#4",
-                "local_id": "synthetic:second:body#1"}]}}}}));
-    let mut wire = unshared_value(&model.ir).unwrap();
-    let mut second = wire["model"]["features"][1].clone();
-    second["id"] = json!("f3d:model:feature#4");
-    second["ordinal"] = json!(2);
-    second["name"] = json!("Second block");
-    second["outputs"] = json!([]);
-    let features = wire["model"]["features"].as_array_mut().unwrap();
-    features[2]["ordinal"] = json!(3);
-    features.insert(2, second);
-    wire["model"]["feature_result_topologies"] = json!([{
-        "id": "synthetic:history-result:state#4", "output_of": "f3d:model:feature#4",
-        "members": [{"kind": "body", "id": "synthetic:second:body#1"}]}]);
-    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
-    let (document, report) = convert(&model, &writer);
-    let features = document["features"].as_array().unwrap();
-    let removes: Vec<&Value> = features.iter().filter(|f| f["type"] == "remove").collect();
-    assert_eq!(removes.len(), 1, "{}", history_line(&report));
-    assert_eq!(
-        removes[0]["bodies"],
-        step(&document, "Second block")["body_names"]
-    );
-    assert_ne!(removes[0]["bodies"], features[1]["body_names"]);
-    assert!(history_line(&report).starts_with("4 of 4"), "{report:?}");
-    if let Some(cli) = solidcraft() {
-        let left = volumes(&cli, &written(&model).0);
-        assert_eq!(left.len(), 1, "{left:?}");
-        assert!((left[0] - 1000.0).abs() < 1e-6, "{left:?}");
-    }
 }
 
 #[test]
