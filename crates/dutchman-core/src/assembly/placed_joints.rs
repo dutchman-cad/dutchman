@@ -56,8 +56,11 @@ pub(super) fn per_placement(document: &mut Value) {
             } else {
                 match tree.rebased(&row, placement) {
                     Some(copy) => copy,
-                    // The first placement is the one the row already names.
-                    None if number == 0 => row.clone(),
+                    // The first placement is the one the row already names, unless a part is
+                    // missing there: its id then belongs to the next copy that holds it.
+                    None if number == 0 && (!several || tree.names_only(&row, placement)) => {
+                        row.clone()
+                    }
                     None => left_out(&row, NOT_CERTAIN),
                 }
             };
@@ -331,6 +334,42 @@ impl Tree {
         }
         let one = found.pop()?;
         found.is_empty().then_some(one)
+    }
+
+    /// Whether the occurrence `id` is `placement`, what holds its contents, or inside either.
+    fn within(&self, id: &str, placement: &str) -> bool {
+        let holder = self.holder(placement);
+        let mut at = Some(id);
+        for _ in 0..=super::MAX_DEPTH {
+            let Some((id, node)) = at.and_then(|id| self.nodes.get_key_value(id)) else {
+                return false;
+            };
+            // The document itself holds everything placed in it.
+            if holder.is_none_or(|holder| holder == id) || id == placement {
+                return true;
+            }
+            at = node.parent.as_deref();
+        }
+        false
+    }
+
+    /// Whether every occurrence `row` names, by the ids it states, is in `placement`.
+    fn names_only(&self, row: &Value, placement: &str) -> bool {
+        ["connector", "connectors/0", "connectors/1"]
+            .iter()
+            .filter_map(|side| row.pointer(&format!("/operands/value/{side}/operand/container")))
+            .all(
+                |container| match container.get("kind").and_then(Value::as_str) {
+                    // As stated, this is the origin of the document, not of a copy in it.
+                    Some("root") => self.holder(placement).is_none(),
+                    Some("occurrence") => container
+                        .get("occurrence")
+                        .into_iter()
+                        .chain(super::listed(container.get("occurrence_path")))
+                        .all(|id| id.as_str().is_some_and(|id| self.within(id, placement))),
+                    _ => true,
+                },
+            )
     }
 
     /// `row` with the occurrences of `placement`, or `None` when one of them can't be told.

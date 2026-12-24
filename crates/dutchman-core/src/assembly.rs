@@ -8916,6 +8916,59 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_of_the_whole_design_counts_when_it_names_the_planes_component() {
+        use crate::design_history::tests as design;
+        let file = "synthetic:fixture:definition#file";
+        // Block is occurrence 0 and splits by the plane of Layout, occurrence 1.
+        for (key, taken) in [(0, true), (1, false)] {
+            let model = split_by_another_plane(false, 0, None);
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            let named = format!("f3d:model:occurrence#{key}");
+            let place: Placement3x4 = wire["model"]["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == named.as_str())
+                .map(|row| serde_json::from_value(row["transform"].clone()).unwrap())
+                .unwrap();
+            wire["model"]["assembly_joints"] = json!([joint(
+                1,
+                json!({"kind": "fixed"}),
+                json!({"operand": {"container": {"kind": "occurrence", "occurrence": named,
+                    "occurrence_path": []}, "object": "part", "subelements": []},
+                    "frame": IDENTITY}),
+                json!({"operand": {"container": {"kind": "root"}, "object": "part",
+                    "subelements": []}, "frame": facing(place)}),
+            )]);
+            crate::test_products::joints::legacy_joints_to_design(
+                &mut wire,
+                file,
+                "synthetic:design:container#file",
+            );
+            let model = Model {
+                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
+                ..model
+            };
+            let histories = crate::design_history::histories(&model.ir.design).unwrap();
+            assert_eq!(histories.len(), 3);
+            let (wire, _) = block_of(&model);
+            let plane = row_of(&wire["design"]["features"], &design::feature_id(2));
+            assert_eq!(plane.is_some(), taken, "occurrence {key}");
+            let split = &row_of(&wire["model"]["features"], &design::feature_id(1)).unwrap()
+                ["definition"]["value"];
+            if taken {
+                assert_eq!(split["kind"], "split_body", "{split}");
+            } else {
+                let reason = split["value"]["projection_reason"].as_str().unwrap();
+                assert!(
+                    reason.contains("can have moved after this step"),
+                    "{reason}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_carried_sketch_keeps_dimensions_only_when_they_need_nothing_else() {
         use crate::design_history::tests as design;
         let (model, _) = with_layout_sketch(0);
@@ -11988,6 +12041,48 @@ mod tests {
                 .iter()
                 .any(|loss| loss.detail.contains("occurrence is left out")));
         }
+    }
+
+    #[test]
+    fn a_fusion_component_with_unstated_contents_stays_as_an_empty_one() {
+        let (part, mut wire) = nested_wire(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 100.0),
+                placed(1, "block", inside(0), 0.0),
+                placed(2, "lost", root(), 25.0),
+            ])),
+        );
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"id": "f3d:model:component#lost", "kind": "part", "label": "Lost",
+                "bodies": [], "bom_properties": {}, "unstated": "members"}),
+            );
+        let model = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..part
+        };
+        let mut report = Report::default();
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::Smart,
+            &mut report,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(assembly.left_out.is_empty(), "{:?}", assembly.left_out);
+        assert_eq!(assembly.placements.len(), 2);
+        let lost = &assembly.placements[1];
+        assert_eq!(assembly.parts[lost.part].name, "Lost");
+        assert_eq!(lost.transform[0][3], 25.0);
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("part studio")));
     }
 
     /// cadmpeg's example cube, owned by component `Block`, placed twice inside a `Frame`

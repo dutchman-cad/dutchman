@@ -333,15 +333,21 @@ pub(super) const UNSTATED: &str = "placement_unstated";
 /// the component, but what it holds is not stated, and it holds no bodies, parts or children.
 pub(super) const UNRESOLVED_REFERENCE: &str = "reference_unresolved";
 
-/// Whether a definition is a reference the decoder left unresolved: its members are marked
-/// unstated and it holds nothing the assembly could place.
+/// Whether a definition is an Onshape reference the decoder left unresolved: its members are
+/// marked unstated and it holds nothing the assembly could place. In another format the mark
+/// alone doesn't say that a file is missing, so its component stays, empty.
 fn is_unresolved_reference(definition: &Value) -> bool {
     let empty = |key: &str| {
         definition
             .get(key)
             .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty) || value.is_null())
     };
-    definition.get("unstated").and_then(Value::as_str) == Some("members")
+    let onshape = definition
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("onshape:"));
+    onshape
+        && definition.get("unstated").and_then(Value::as_str) == Some("members")
         && empty("bodies")
         && empty("occurrences")
         && empty("representations")
@@ -864,6 +870,29 @@ mod tests {
         ]});
         model["occurrences"][0]["representation"] = json!("x");
         project(&mut model).unwrap();
+    }
+
+    #[test]
+    fn only_an_unstated_onshape_definition_is_an_unresolved_reference() {
+        for (part, unresolved) in [
+            ("onshape:model:product-definition#lost", true),
+            ("f3d:model:component#lost", false),
+            ("sldprt:assembly:model#lost", false),
+        ] {
+            let mut model = json!({"product_definitions":[
+                {"id":"root", "storage":{"kind":"file", "document":{}}, "occurrences":["a"]},
+                {"id":part, "storage":{"kind":"embedded"}, "unstated":"members",
+                 "bodies":[], "occurrences":[]}
+            ], "occurrences":[{"id":"a", "prototype":part, "transform":IDENTITY}]});
+            project(&mut model).unwrap();
+            let row = &model["occurrences"][0];
+            assert_eq!(row["prototype"]["definition"], part);
+            assert_eq!(
+                row.get(UNRESOLVED_REFERENCE).is_some(),
+                unresolved,
+                "{part}"
+            );
+        }
     }
 
     #[test]

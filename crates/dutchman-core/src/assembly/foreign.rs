@@ -23,8 +23,9 @@ pub(super) struct Lookup {
     /// The datum features, and the sketch each sketch feature builds.
     datums: BTreeSet<String>,
     built: BTreeMap<String, String>,
-    /// The steps that can move components: joints and captured positions.
-    movers: BTreeSet<String>,
+    /// The steps that can move components, joints and captured positions, each with the
+    /// occurrences it names.
+    movers: BTreeMap<String, BTreeSet<String>>,
     /// The occurrences for which a stored state states another place than the design's own.
     posed: BTreeSet<String>,
 }
@@ -52,13 +53,25 @@ impl Lookup {
                 .collect(),
             datums: BTreeSet::new(),
             built: BTreeMap::new(),
-            movers: BTreeSet::new(),
+            movers: BTreeMap::new(),
             posed: BTreeSet::new(),
         };
+        let occurrences: BTreeSet<&str> = ir
+            .model
+            .occurrences
+            .iter()
+            .map(|occurrence| occurrence.id.as_str())
+            .collect();
         for feature in &ir.design.features {
             let id = feature.id.as_str().to_owned();
             let row = serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
             let text = |path: &str| row.pointer(path).and_then(Value::as_str);
+            let named = || {
+                let mut ids = Vec::new();
+                strings(&row, &mut ids);
+                ids.retain(|id| occurrences.contains(id));
+                ids.into_iter().map(str::to_owned).collect()
+            };
             match text("/operation/kind") {
                 Some("datum") => {
                     lookup.datums.insert(id);
@@ -69,13 +82,13 @@ impl Lookup {
                     }
                 }
                 Some("joint") => {
-                    lookup.movers.insert(id);
+                    lookup.movers.insert(id, named());
                 }
                 Some("native") if text("/operation/value/kind") == Some("f3d:Position") => {
-                    lookup.movers.insert(id);
+                    lookup.movers.insert(id, named());
                 }
                 Some("unresolved") if text("/operation/value/family") == Some("joint") => {
-                    lookup.movers.insert(id);
+                    lookup.movers.insert(id, named());
                 }
                 _ => {}
             }
@@ -145,9 +158,16 @@ impl Lookup {
     }
 
     /// Whether components can have been somewhere else when `step` ran than they are at the end:
-    /// a joint or a captured position follows it, or stands in the other history that holds
-    /// `datum`, whose order against this one is not stated.
-    fn moved_since(&self, histories: &[ScopeHistory], step: &str, datum: &str) -> bool {
+    /// a joint or a captured position follows it, stands in the other history that holds
+    /// `datum`, or stands in a further one and names an occurrence of `carriers`, those that
+    /// carry the datum but not the part. The order of other histories against this one is not
+    /// stated.
+    fn moved_since(
+        &self,
+        histories: &[ScopeHistory],
+        (step, datum): (&str, &str),
+        carriers: &BTreeSet<String>,
+    ) -> bool {
         let holds = |history: &&ScopeHistory, id: &str| history.members.iter().any(|m| m == id);
         let own = histories.iter().find(|history| holds(history, step));
         let after = own.is_none_or(|history| {
@@ -155,15 +175,20 @@ impl Lookup {
                 .members
                 .iter()
                 .skip_while(|id| *id != step)
-                .any(|id| self.movers.contains(id))
+                .any(|id| self.movers.contains_key(id))
         });
-        let other = histories
-            .iter()
-            .filter(|history| own.is_none_or(|own| own.definition != history.definition))
-            .find(|history| holds(history, datum));
         after
-            || other
-                .is_some_and(|history| history.members.iter().any(|id| self.movers.contains(id)))
+            || histories
+                .iter()
+                .filter(|history| own.is_none_or(|own| own.definition != history.definition))
+                .any(|history| {
+                    let datums = holds(&history, datum);
+                    history
+                        .members
+                        .iter()
+                        .filter_map(|id| self.movers.get(id))
+                        .any(|named| datums || !named.is_disjoint(carriers))
+                })
     }
 
     /// How a datum of the component `there` moves into the coordinates of `here`, for `step`.
@@ -197,14 +222,20 @@ impl Lookup {
         if super::poses::close(&from, &to) {
             return Ok(IDENTITY);
         }
-        let chain: BTreeSet<&str> = [here.0, there.0]
-            .into_iter()
-            .flatten()
-            .flat_map(|id| chain(occurrences, id))
-            .filter_map(|row| row.get("id").and_then(Value::as_str))
+        let around = |id: Option<&str>| -> BTreeSet<&str> {
+            id.into_iter()
+                .flat_map(|id| chain(occurrences, id))
+                .filter_map(|row| row.get("id").and_then(Value::as_str))
+                .collect()
+        };
+        let (part, datums) = (around(here.0), around(there.0));
+        // What holds both moves them together. A joint names an occurrence as the source does.
+        let carriers = datums
+            .difference(&part)
+            .map(|id| super::products::source_occurrence_id(id).into_owned())
             .collect();
-        if self.moved_since(histories, step, datum)
-            || chain.iter().any(|id| self.posed.contains(*id))
+        if self.moved_since(histories, (step, datum), &carriers)
+            || part.union(&datums).any(|id| self.posed.contains(*id))
         {
             return Err(
                 "the components can have moved after this step, and the design doesn't state where they were"
