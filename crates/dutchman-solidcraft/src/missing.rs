@@ -629,12 +629,24 @@ mod tests {
             report.push_coded_at(Stage::Project, Severity::Degraded, GEOMETRY, code, detail);
         };
         let given_up = "decode/record.undecoded";
-        note(given_up, "record creo:visibgeom:face#273 given up: no loops");
-        note(given_up, "record creo:visibgeom:face#273 given up: no carrier");
+        note(
+            given_up,
+            "record creo:visibgeom:face#273 given up: no loops",
+        );
+        note(
+            given_up,
+            "record creo:visibgeom:face#273 given up: no carrier",
+        );
         note(given_up, "record creo:visibgeom:face#56 given up: no loops");
         // Neither another kind of record nor another code is a face.
-        note(given_up, "record creo:visibgeom:curve#7 given up: no carrier");
-        note("creo/other", "record creo:visibgeom:face#8 given up: no loops");
+        note(
+            given_up,
+            "record creo:visibgeom:curve#7 given up: no carrier",
+        );
+        note(
+            "creo/other",
+            "record creo:visibgeom:face#8 given up: no loops",
+        );
         note(
             "creo/geometry.brep-compact-frame-component-unresolved",
             "source component has unresolved faces [56, 65]; its admitted face set is incomplete",
@@ -665,7 +677,10 @@ mod tests {
                 .iter()
                 .map(|loss| (loss.severity, loss.detail.as_str()))
                 .collect();
-            let expected: Vec<_> = said.map(|said| (Severity::Info, said)).into_iter().collect();
+            let expected: Vec<_> = said
+                .map(|said| (Severity::Info, said))
+                .into_iter()
+                .collect();
             assert_eq!(notes, expected);
             assert_eq!(report.incomplete_message(), None);
         }

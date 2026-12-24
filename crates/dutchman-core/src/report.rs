@@ -1042,6 +1042,19 @@ impl Report {
         });
     }
 
+    /// Takes back one loss recorded with [`Report::push`], for something that turned out not
+    /// to be written.
+    pub fn withdraw(&mut self, subject: &str, detail: &str) {
+        let detail = crate::counted_text(detail);
+        if let Some(at) = self
+            .losses
+            .iter()
+            .position(|loss| loss.subject == subject && loss.detail == detail)
+        {
+            self.losses.remove(at);
+        }
+    }
+
     /// Records cadmpeg's loss notes from reading a file, each under its loss code: at the
     /// decode stage when the code says the source could not be read, else at projection.
     pub fn extend_from_cadmpeg<'a>(&mut self, notes: impl IntoIterator<Item = &'a LossNote>) {
