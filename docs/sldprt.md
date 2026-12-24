@@ -77,6 +77,10 @@ contributes no shape and consumes no appearance target. Empty exterior or void r
 therefore do not discard the editable history. Other shape-count mismatches leave the explicit appearance targets unbound while
 keeping the base geometry and history; colors must never shift onto different bodies.
 
+A part that starts with an imported body stores that body only as the design ends. If a later
+feature changed it, or may have, the history stops at the import and names that feature. The
+finished shape is kept.
+
 Offset datum planes retain their resolved reference frame and signed distance for later
 plane consumers. A missing support does not block history when every consumer is a sketch
 with its own resolved placement. A consumer needing a missing frame still stops history.

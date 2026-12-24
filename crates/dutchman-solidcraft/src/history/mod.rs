@@ -5360,6 +5360,62 @@ mod tests {
     }
 
     #[test]
+    fn stored_geometry_already_holding_a_later_feature_is_refused() {
+        let stored = |id: &str| json!({"id": id, "ordinal": 0, "name": "Imported1", "outputs": ["synthetic:cube:body#0"], "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}});
+        let row = |id: u64, kind: &str, op: &str, outputs: Value| json!({"id": format!("f#{id}"), "ordinal": id, "name": format!("Step {id}"), "outputs": outputs, "definition": {"kind": "operation", "value": {"kind": kind, "value": {"op": op}}}});
+        let own = || json!(["synthetic:cube:body#0"]);
+        let refusal_of = |id: &str, later: Vec<Value>| {
+            let stored = stored(id);
+            let model = with(cube(), json!([]), json!([]));
+            let mut features = vec![stored.clone()];
+            features.extend(later);
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["model"]["features"] = json!(features);
+            let mut ctx = Context::new(&wire["model"]).with_geometry(&wire["geometry"]);
+            ctx.source = Some(&model);
+            map_feature(&stored, &mut ctx, &mut Report::default(), &mut Vec::new()).err()
+        };
+        let refusal = |later: Vec<Value>| refusal_of("sldprt:model:feature#1", later);
+        // Nothing later, or nothing later that touches this body: it is the imported one.
+        assert_eq!(refusal(vec![]), None);
+        assert_eq!(
+            refusal(vec![
+                row(2, "sketch", "", json!([])),
+                row(3, "cosmetic_thread", "", json!([])),
+                row(4, "extrude", "new_body", json!([])),
+                row(5, "extrude", "join", json!(["synthetic:other:body#0"])),
+            ]),
+            None
+        );
+        let mut off = row(2, "extrude", "cut", own());
+        off["suppressed"] = json!(true);
+        assert_eq!(refusal(vec![off]), None);
+        // A cut whose face is on the body is in it: a second cut would remove nothing.
+        let why = refusal(vec![
+            row(2, "sketch", "", json!([])),
+            row(3, "extrude", "cut", own()),
+        ])
+        .unwrap();
+        assert!(
+            why.contains("it holds the later feature \"Step 3\" already"),
+            "{why}"
+        );
+        // A step that names no body may be in it too, and the first such step is named.
+        let why = refusal(vec![
+            row(4, "extrude", "cut", own()),
+            row(3, "hole", "", json!([])),
+        ])
+        .unwrap();
+        assert!(
+            why.contains("it may hold the later feature \"Step 3\" already"),
+            "{why}"
+        );
+        // Other formats leave a feature's bodies out for other reasons.
+        assert_eq!(refusal_of("f#1", vec![row(3, "hole", "", json!([]))]), None);
+        assert!(refusal_of("f#1", vec![row(3, "extrude", "cut", own())]).is_some());
+    }
+
+    #[test]
     fn stored_geometry_without_outputs_is_reported_not_guessed() {
         assert_eq!(stored_outputs(json!([])).unwrap_err(), "it holds no bodies");
     }

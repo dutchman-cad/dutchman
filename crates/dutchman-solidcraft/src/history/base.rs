@@ -632,6 +632,43 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
     rows
 }
 
+/// The first active feature after the stored geometry `feature` whose result is in its bodies
+/// `ids` already, and whether that is only possible, not stated. The source keeps such a body
+/// only as the design ends. In a SolidWorks part a later feature names the bodies its
+/// surviving faces lie on, so one that names none may have changed any of them.
+fn contained_change<'a>(
+    feature: &Value,
+    ids: &[&str],
+    ctx: &Context<'a>,
+) -> Option<(&'a Value, bool)> {
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let start = ordinal(feature)?;
+    let changes = later_changes(feature, ids, ctx);
+    let stated = changes.first().map(|row| (*row, false));
+    let solidworks = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("sldprt:"));
+    let possible = ctx
+        .arena("features")
+        .iter()
+        .filter(|_| solidworks)
+        .filter(|row| ordinal(row).is_some_and(|at| at > start))
+        .filter(|row| super::growth_of(row) != super::Growth::Inert)
+        .filter(|row| super::operation(row).get("op").and_then(Value::as_str) != Some("new_body"))
+        .filter(|row| {
+            row.get("outputs")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+        .min_by_key(|row| ordinal(row))
+        .map(|row| (row, true));
+    stated
+        .into_iter()
+        .chain(possible)
+        .min_by_key(|(row, _)| ordinal(row))
+}
+
 /// Stored geometry names its retained bodies in the feature's outputs, not its operation.
 pub(super) fn stored(
     feature: &Value,
@@ -643,6 +680,17 @@ pub(super) fn stored(
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    if let (false, Some((change, possible))) =
+        (ids.is_empty(), contained_change(feature, &ids, ctx))
+    {
+        return Err(format!(
+            "its body is stored only as the design ends, and {} the later feature \"{}\" already; \
+             replaying that feature needs the body as it was imported, which this file does not \
+             give yet",
+            if possible { "it may hold" } else { "it holds" },
+            name(change).unwrap_or("?")
+        ));
+    }
     let mapped = import(feature, &ids, ctx)?;
     report.push(Severity::Info, describe(feature), STORED_SOLID);
     Ok(mapped)
