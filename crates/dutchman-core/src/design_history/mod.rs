@@ -211,6 +211,11 @@ pub(crate) struct ScopeHistory {
     pub ended: BTreeSet<String>,
 }
 
+/// Whether `feature` builds nothing in a body: a sketch, a spreadsheet or a node of the tree.
+pub(crate) fn builds_no_body(feature: &cadmpeg_ir::design::feature::Feature) -> bool {
+    serde_json::to_value(feature).is_ok_and(|row| timeline::independent_group_feature(&row))
+}
+
 /// The history of every scope of `design`, scope by scope in the design's own order, or `None`
 /// when the design states no history it can order.
 pub(crate) fn histories(design: &cadmpeg_ir::document::Design) -> Option<Vec<ScopeHistory>> {

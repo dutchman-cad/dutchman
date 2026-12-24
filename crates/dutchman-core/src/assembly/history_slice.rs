@@ -181,6 +181,38 @@ pub(super) fn refuse(
     Ok(())
 }
 
+/// Why a step past the end of its body is refused where no bar can leave it out.
+const PAST_END: &str =
+    "the source ends this body before this step, and a later step of the same part builds on";
+
+/// The step the bar of a slice goes before, `None` for the end of its timeline. A part can be made
+/// of a root that ends early beside the main one: its bar goes before the first step past that
+/// end. The steps of `aside` build nothing in a body, so one of them may come after the bar; an
+/// earlier step that reads it still gets it. `Err` names the steps past the end that a bar can't
+/// leave out, because a step that builds comes after them.
+fn bar<'a>(
+    members: &[&'a str],
+    history: &crate::design_history::ScopeHistory,
+    aside: &BTreeSet<String>,
+) -> Result<Option<&'a str>, Vec<&'a str>> {
+    if let Some(id) = members.iter().find(|id| history.rolled_back.contains(**id)) {
+        return Ok(Some(*id));
+    }
+    let mut past = members
+        .iter()
+        .copied()
+        .skip_while(|id| !history.ended.contains(*id));
+    let first = past.next();
+    if past.any(|id| !history.ended.contains(id) && !aside.contains(id)) {
+        return Err(members
+            .iter()
+            .copied()
+            .filter(|id| history.ended.contains(*id) && !aside.contains(*id))
+            .collect());
+    }
+    Ok(first)
+}
+
 /// The identity of the timeline a slice writes.
 const TIMELINE: &str = "dutchman:slice:container#timeline";
 
@@ -258,6 +290,7 @@ pub(super) fn retain(
     let others = histories
         .iter()
         .filter(|history| history.definition != primary.definition);
+    let mut past_end = BTreeMap::new();
     let members: Vec<&str> = written
         .iter()
         .map(String::as_str)
@@ -269,24 +302,25 @@ pub(super) fn retain(
                 .filter(|id| kept.contains(id)),
         )
         .collect();
-    // A part can be made of a root that ends early beside the main one. Its bar only goes in
-    // where nothing the source builds comes after it in this slice.
-    let built = members
+    let aside: BTreeSet<String> = slice
+        .features
         .iter()
-        .rposition(|id| !primary.ended.contains(*id) && !primary.rolled_back.contains(*id))
-        .map_or(0, |last| last + 1);
-    let rollback = members
-        .iter()
-        .find(|id| primary.rolled_back.contains(**id))
-        .or_else(|| members.get(built))
-        .map_or_else(
-            || json!({"kind": "end"}),
-            |id| json!({"kind": "before", "value": {"kind": "feature", "value": id}}),
-        );
+        .filter(|feature| crate::design_history::builds_no_body(feature))
+        .map(|feature| feature.id.as_str().to_owned())
+        .collect();
+    let bar = bar(&members, primary, &aside).unwrap_or_else(|running| {
+        past_end.extend(running.into_iter().map(|id| (id.to_owned(), PAST_END)));
+        None
+    });
+    let rollback = bar.map_or_else(
+        || json!({"kind": "end"}),
+        |id| json!({"kind": "before", "value": {"kind": "feature", "value": id}}),
+    );
     let timeline = json!({"kind": "ordered", "value": {
         "id": TIMELINE, "kind": "timeline",
         "members": members.iter().map(|id| json!({"kind": "feature", "value": id})).collect::<Vec<_>>(),
         "folders": [], "rollback": rollback}});
+    refuse(slice, &past_end)?;
     let container = serde_json::from_value(timeline).map_err(|err| err.to_string())?;
     let root = serde_json::from_value(json!(TIMELINE)).map_err(|err| err.to_string())?;
     let mut scope: DesignScope = design
@@ -371,4 +405,33 @@ fn move_plane(sketch: &mut Value, by: &Placement3x4) -> Option<()> {
         object.insert(key.to_owned(), value);
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_goes_before_the_first_step_past_the_end() {
+        let set = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        let history = |ended: &[&str], rolled_back: &[&str]| crate::design_history::ScopeHistory {
+            definition: "part".to_owned(),
+            members: Vec::new(),
+            rolled_back: set(rolled_back),
+            ended: set(ended),
+        };
+        let aside: BTreeSet<String> = set(&["Past sketch", "Outside"]);
+        let early = history(&["Past sketch", "Past pad"], &[]);
+        assert_eq!(bar(&["Pad"], &early, &aside), Ok(None));
+        let ends = ["Pad", "Past sketch", "Past pad"];
+        assert_eq!(bar(&ends, &early, &aside), Ok(Some("Past sketch")));
+        // A sketch outside every body is listed last and builds nothing.
+        let outside = ["Pad", "Past sketch", "Past pad", "Outside"];
+        assert_eq!(bar(&outside, &early, &aside), Ok(Some("Past sketch")));
+        // A step that builds can't be behind the bar, so the ended step may not run either.
+        let live = ["Pad", "Past sketch", "Past pad", "Live pad"];
+        assert_eq!(bar(&live, &early, &aside), Err(vec!["Past pad"]));
+        let main = history(&[], &["Past sketch", "Past pad"]);
+        assert_eq!(bar(&ends, &main, &aside), Ok(Some("Past sketch")));
+    }
 }

@@ -112,14 +112,15 @@ history and its stored shape disagree.
 
 ## Parts that end before their last step
 
-`part-ends/` holds five assemblies drawn for this repository in FreeCAD 1.1.4 with a script.
-They are dedicated to the public domain under CC0-1.0. In the first four, `Body1` has four pads (500, 527,
+`part-ends/` holds six assemblies drawn for this repository in FreeCAD 1.1.4 with a script.
+They are dedicated to the public domain under CC0-1.0. In the first five, `Body1` has four pads (500, 527,
 581 and 617 mm³ after each) and its Tip is the second one, so its finished volume is 527 mm³.
 
 | File | What else it holds |
 |---|---|
 | `parts_first_ends_early.FCStd` | A part after it with `Body0`, 1176 mm³ |
 | `parts_second_ends_early.FCStd` | The same `Body0` in a part before it |
+| `mixed_part_live_then_early.FCStd` | `Body0` before `Body1` in the same part, and `Body2`, 1176 mm³, in a part after it |
 | `later_part_links_the_body.FCStd` | A later part that links `Body1` 30 mm away, with `Body0` |
 | `later_part_binds_a_face.FCStd` | A later part with a SubShapeBinder on a face of `Body1` and `Body2`, 150 mm³ |
 | `fillets_past_the_end.FCStd` | Two parts of 1176 mm³; `Body1` has two fillets after its Tip, the second on an edge of the first |

@@ -4175,6 +4175,12 @@ fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
             &[527.0, 1176.0],
             [("Body1", Verified), ("Body0", Verified)],
         ),
+        // The first part has two bodies, and the second of them ends early.
+        (
+            "mixed_part_live_then_early",
+            &[527.0, 1176.0],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
         // The later part places the body that ends early once more.
         (
             "later_part_links_the_body",
