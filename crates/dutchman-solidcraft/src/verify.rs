@@ -3036,6 +3036,13 @@ struct Measured {
     exact_centroid: Option<[f64; 3]>,
 }
 
+impl Measured {
+    /// Whether it encloses a volume: SolidCraft gives an open body none.
+    fn is_solid(&self) -> bool {
+        self.closed.unwrap_or(self.volume != 0.0)
+    }
+}
+
 /// One design as SolidCraft evaluated it.
 struct Eval {
     raw: Value,

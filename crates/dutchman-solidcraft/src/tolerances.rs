@@ -18,6 +18,11 @@ pub(crate) const EXACT_MEASURE_RELATIVE: f64 = 1e-5;
 /// larger box diagonal.
 pub(crate) const EXACT_CENTROID: (f64, f64) = (1e-3, 1e-5);
 
+/// Two measurements of one replay, before and after a step: the most a body's volume may differ,
+/// as a share of it, and its box, in millimeters, when the step changed nothing. SolidCraft
+/// measures both the same way, so its mesh's error is in both alike.
+pub(crate) const STEP_IDLE: (f64, f64) = (1e-7, 1e-6);
+
 /// Surfaces of two exactly measured bodies: how far apart, in millimeters, two planes or
 /// cylinders may be, or two radii, and still be one surface.
 pub(crate) const SURFACE_POSITION_MM: f64 = POSITION_MIN_MM;
