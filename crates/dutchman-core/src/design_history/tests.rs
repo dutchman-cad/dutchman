@@ -2493,6 +2493,10 @@ fn a_side_root_that_ends_early_names_its_later_steps_and_keeps_the_other_history
     assert!(order.refusals[&last].contains("comes after the step where"));
     assert!(!order.refusals.contains_key(&order.members[0]));
     assert!(order.rolled_back.is_empty());
+    // A part made of that root alone still learns where it ends.
+    let ended: Vec<&String> = order.scopes.iter().flat_map(|scope| &scope.ended).collect();
+    assert_eq!(ended, [&last]);
+    assert!(whole.scopes.iter().all(|scope| scope.ended.is_empty()));
 }
 
 #[test]

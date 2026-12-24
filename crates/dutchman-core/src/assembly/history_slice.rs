@@ -269,9 +269,16 @@ pub(super) fn retain(
                 .filter(|id| kept.contains(id)),
         )
         .collect();
+    // A part can be made of a root that ends early beside the main one. Its bar only goes in
+    // where nothing the source builds comes after it in this slice.
+    let built = members
+        .iter()
+        .rposition(|id| !primary.ended.contains(*id) && !primary.rolled_back.contains(*id))
+        .map_or(0, |last| last + 1);
     let rollback = members
         .iter()
         .find(|id| primary.rolled_back.contains(**id))
+        .or_else(|| members.get(built))
         .map_or_else(
             || json!({"kind": "end"}),
             |id| json!({"kind": "before", "value": {"kind": "feature", "value": id}}),

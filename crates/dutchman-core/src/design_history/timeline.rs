@@ -28,6 +28,9 @@ pub(super) struct ScopeOrder {
     pub definition: String,
     pub members: Vec<String>,
     pub rolled_back: BTreeSet<String>,
+    /// The members past the end of a further root, which ends before its last step. The one
+    /// timeline built from all roots has no bar there, but a part made of that root alone has.
+    pub ended: BTreeSet<String>,
 }
 
 // Sketch owners, spreadsheets and explicit structural nodes build no body geometry. Their
@@ -120,6 +123,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
             .map_or(&[][..], Vec::as_slice);
         let first = flat.members.len();
         let mut rolled_back = BTreeSet::new();
+        let mut ended = BTreeSet::new();
         match roots {
             [] if several => {}
             [root] => {
@@ -217,6 +221,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                         root_members.push(members);
                     }
                     for member in flat.members.iter().skip(bar.unwrap_or(flat.members.len())) {
+                        ended.insert(member.clone());
                         if !features
                             .get(member.as_str())
                             .is_some_and(|feature| independent_group_feature(feature))
@@ -301,6 +306,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
             definition,
             members: flat.members.get(first..).unwrap_or_default().to_vec(),
             rolled_back,
+            ended,
         });
     }
     order.members = flat.members;

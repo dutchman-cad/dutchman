@@ -207,6 +207,8 @@ pub(crate) struct ScopeHistory {
     pub members: Vec<String>,
     /// The members the source rolled back.
     pub rolled_back: BTreeSet<String>,
+    /// The members past the end of a further root that ends before its last step.
+    pub ended: BTreeSet<String>,
 }
 
 /// The history of every scope of `design`, scope by scope in the design's own order, or `None`
@@ -227,6 +229,7 @@ pub(crate) fn histories(design: &cadmpeg_ir::document::Design) -> Option<Vec<Sco
                 definition: scope.definition,
                 members: scope.members,
                 rolled_back: scope.rolled_back,
+                ended: scope.ended,
             })
             .collect(),
     )

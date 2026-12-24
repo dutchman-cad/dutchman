@@ -4152,15 +4152,13 @@ fn a_part_that_ends_early_keeps_its_later_steps_suppressed_in_an_assembly() {
 #[derive(Clone, Copy, PartialEq)]
 enum EndCheck {
     Verified,
-    /// The history is lost and the report says so; the body is the stored shape.
-    Flattened,
     /// The history stops and the report says so; the body is the stored shape.
     Partial,
 }
 
 #[test]
 fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
-    use EndCheck::{Flattened, Partial, Verified};
+    use EndCheck::{Partial, Verified};
     let _integration_test = crate::parallel_test();
     if !Format::FreeCadDocument.can_convert() {
         return;
@@ -4172,12 +4170,10 @@ fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
             &[527.0, 1176.0][..],
             [("Body1", Verified), ("Body0", Verified)],
         ),
-        // The end of a part after the first one is not known to its check yet, so its history
-        // is given up and its stored shape kept.
         (
             "parts_second_ends_early",
             &[527.0, 1176.0],
-            [("Body1", Flattened), ("Body0", Verified)],
+            [("Body1", Verified), ("Body0", Verified)],
         ),
         // The later part places the body that ends early once more.
         (
@@ -4215,8 +4211,9 @@ fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
                 assert!(steps.contains(&(step.to_owned(), true)), "{name}: {step}");
             }
         };
+        let unchecked = written(&model).0;
         if whole {
-            ends_at_its_mark(&document(&written(&model).0));
+            ends_at_its_mark(&document(&unchecked));
         }
         let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
             continue;
@@ -4229,18 +4226,21 @@ fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
             .unwrap();
         // No part says "verified" with a wrong volume: every volume is right, and each part says
         // exactly what is expected of it.
-        let mut found: Vec<f64> = evaluate(&cli, &bytes)
-            .iter()
-            .map(|body| body["volume_mm3"].as_f64().unwrap())
-            .collect();
-        found.sort_by(f64::total_cmp);
-        found.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
-        assert_eq!(found.len(), volumes.len(), "{name}: {found:?}");
-        for (found, wanted) in found.iter().zip(volumes) {
-            assert!(
-                (found - wanted).abs() < 1e-3,
-                "{name}: {found} for {wanted}"
-            );
+        // The same holds without the check, where nothing else would notice a wrong shape.
+        for (how, design) in [("checked", &bytes), ("unchecked", &unchecked)] {
+            let mut found: Vec<f64> = evaluate(&cli, design)
+                .iter()
+                .map(|body| body["volume_mm3"].as_f64().unwrap())
+                .collect();
+            found.sort_by(f64::total_cmp);
+            found.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+            assert_eq!(found.len(), volumes.len(), "{name}, {how}: {found:?}");
+            for (found, wanted) in found.iter().zip(volumes) {
+                assert!(
+                    (found - wanted).abs() < 1e-3,
+                    "{name}, {how}: {found} for {wanted}"
+                );
+            }
         }
         for (part, expected) in parts {
             let check = report
@@ -4250,7 +4250,6 @@ fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
                 .map(|row| &row.check);
             let said = match check {
                 Some(dutchman_core::Check::Verified) => Some(Verified),
-                Some(dutchman_core::Check::Flattened(_)) => Some(Flattened),
                 Some(dutchman_core::Check::Partial(_)) => Some(Partial),
                 _ => None,
             };
