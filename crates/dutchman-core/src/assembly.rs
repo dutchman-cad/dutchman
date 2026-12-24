@@ -5144,26 +5144,17 @@ fn slice(
             .filter_map(Value::as_str)
             .any(|id| bodies.contains(&id))
     };
-    let root_definitions: BTreeSet<&str> = wire
-        .get("product_definitions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|row| {
-            row.pointer("/storage/kind").and_then(Value::as_str) == Some("file")
-                && row.pointer("/storage/source").is_none()
-        })
-        .filter_map(|row| row.get("id").and_then(Value::as_str))
-        .collect();
+    let root_definitions = &slices.definitions.roots;
     fn product_definition<'a>(
         row: &'a Value,
         roots: &BTreeSet<&str>,
-        followers: &BTreeMap<&'a str, &'a str>,
+        followers: &'a BTreeMap<String, String>,
     ) -> Option<&'a str> {
         let follows = row
             .get("id")
             .and_then(Value::as_str)
-            .and_then(|id| followers.get(id).copied());
+            .and_then(|id| followers.get(id))
+            .map(String::as_str);
         if follows.is_some() {
             return follows;
         }
@@ -5184,109 +5175,37 @@ fn slice(
     // (see `products::file_containers`). cadmpeg leaves the history of the document root
     // unowned. That history has exactly one owner: the folded root's slice when that slice
     // exists (the root holds bodies), else the loose slice, as before.
-    let folds_root = |id: &str| {
-        id.starts_with("f3d:model:component#")
-            && root_definitions.contains(serde_json::json!([id, "file"]).to_string().as_str())
-    };
-    let folded_root = matches!(owner, HistoryOwner::Definition(id) if folds_root(id));
-    let root_slice_exists = wire
-        .get("product_definitions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .any(|row| {
-            row.get("id")
-                .and_then(Value::as_str)
-                .is_some_and(folds_root)
-                && row
-                    .get("bodies")
-                    .and_then(Value::as_array)
-                    .is_some_and(|bodies| !bodies.is_empty())
-        });
+    let folded_root =
+        matches!(owner, HistoryOwner::Definition(id) if slices.definitions.folds_root(id));
+    let root_slice_exists = slices.definitions.root_has_bodies;
     // A component without bodies of its own becomes no part, so no slice would hold the steps it
     // owns. Such a step belongs to the one part holding every body it built, when both
     // components have the same place: its sketches and planes are then in that part's coordinates.
-    let bodiless: BTreeSet<&str> = wire
-        .get("product_definitions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|row| {
-            row.get("bodies")
-                .and_then(Value::as_array)
-                .is_none_or(Vec::is_empty)
-        })
-        .filter_map(|row| row.get("id").and_then(Value::as_str))
-        .collect();
+    let bodiless = &slices.definitions.bodiless;
     let occurrences = wire
         .get("occurrences")
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
     let state_index = history.then(|| slices.states(&model.ir)).transpose()?;
+    let timeline = state_index
+        .map(|states| slices.timeline(&model.ir, states))
+        .transpose()?;
+    let none = BTreeMap::new();
     let histories = if history {
-        crate::design_history::histories(&model.ir.design).unwrap_or_default()
+        slices.histories(&model.ir).unwrap_or_default()
     } else {
-        Vec::new()
+        &[]
     };
-    let mut scopes: BTreeMap<String, &str> = histories
-        .iter()
-        .flat_map(|history| {
-            history
-                .members
-                .iter()
-                .map(|id| (id.clone(), history.definition.as_str()))
-        })
-        .collect();
-    if history {
-        for sketch in &model.ir.design.sketches {
-            if let Some(scope) = scopes.get(sketch.owner.as_str()).copied() {
-                scopes
-                    .entry(crate::design_history::synthetic(
-                        sketch.owner.as_str(),
-                        sketch.id.as_str(),
-                    ))
-                    .or_insert(scope);
-            }
-        }
-    }
-    let mut body_owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for part in wire
-        .get("product_definitions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(id) = part.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        for body in part
-            .get("bodies")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            body_owners.entry(body).or_default().insert(id);
-        }
-    }
-    let followers = match state_index {
-        Some(states) => base_followers(
-            &model.ir,
-            slices,
-            &histories,
-            &states.feature_bodies,
-            &body_owners,
-            &root_definitions,
-        )?,
-        None => BTreeMap::new(),
-    };
+    let scopes = timeline.map_or(&none, |timeline| &timeline.scopes);
+    let followers = timeline.map_or(&none, |timeline| &timeline.followers);
+    let body_owners = &slices.definitions.body_owners;
     let owned = |row: &Value| match owner {
         HistoryOwner::Definition(_) => {
-            let owner = product_definition(row, &root_definitions, &followers);
+            let owner = product_definition(row, root_definitions, followers);
             owner == definition || (folded_root && owner.is_none())
         }
         HistoryOwner::Root => {
-            let owner = product_definition(row, &root_definitions, &followers);
+            let owner = product_definition(row, root_definitions, followers);
             owner == definition && !(owner.is_none() && root_slice_exists)
         }
         HistoryOwner::Unknown => false,
@@ -5296,29 +5215,28 @@ fn slice(
     let feature_owner = |row: &Value| {
         row.get("id")
             .and_then(Value::as_str)
-            .and_then(|id| followers.get(id).copied())
+            .and_then(|id| followers.get(id))
+            .map(String::as_str)
             .or_else(|| row.get("product_definition").and_then(Value::as_str))
             .or_else(|| {
                 row.get("id")
                     .and_then(Value::as_str)
-                    .and_then(|id| scopes.get(id).copied())
+                    .and_then(|id| scopes.get(id))
+                    .map(String::as_str)
             })
             .map(str::to_owned)
     };
     // A document, or the definition a timeline builds, that nothing places is the world itself.
-    let documents: BTreeSet<&str> = histories
-        .iter()
-        .map(|history| history.definition.as_str())
-        .chain(root_definitions.iter().copied())
-        .collect();
     let world = |id: &str| {
-        let placed = occurrences
-            .iter()
-            .any(|row| definition_key(row) == Some(id));
-        if !placed && documents.contains(id) {
+        let (placed, world) = slices.world(id);
+        let document = || {
+            root_definitions.contains(id)
+                || histories.iter().any(|history| history.definition == id)
+        };
+        if !placed && document() {
             return Some(IDENTITY);
         }
-        single_world(occurrences, Some(id))
+        world
     };
     let here_world = match frame_of {
         HistoryOwner::Definition(id) => world(id),
@@ -5328,8 +5246,18 @@ fn slice(
     // Where this part's component sits in the component `owner` that holds it, for a part with
     // more than one place in the world: a design inserted twice holds its components the same way
     // each time.
+    let poses_inside: std::cell::RefCell<BTreeMap<String, Option<Placement3x4>>> =
+        std::cell::RefCell::default();
     let inside = |owner: &str| match frame_of {
-        HistoryOwner::Definition(id) if here_world.is_none() => pose_inside(occurrences, id, owner),
+        HistoryOwner::Definition(id) if here_world.is_none() => {
+            // Asked for each row of `owner`.
+            let known = poses_inside.borrow().get(owner).copied();
+            known.unwrap_or_else(|| {
+                let pose = pose_inside(occurrences, id, owner);
+                poses_inside.borrow_mut().insert(owner.to_owned(), pose);
+                pose
+            })
+        }
         _ => None,
     };
     // Whether a component without bodies, at the same place as this part, owns the row.
@@ -5413,7 +5341,7 @@ fn slice(
     let unproven = |row: &Value| {
         definition.is_some()
             && !beside(row)
-            && product_definition(row, &root_definitions, &followers).is_none()
+            && product_definition(row, root_definitions, followers).is_none()
             && feature_owner(row).is_some_and(|owner| {
                 Some(owner.as_str()) != definition && bodiless.contains(owner.as_str())
             })
@@ -5431,7 +5359,7 @@ fn slice(
         if unproven(row) {
             return true;
         }
-        if let Some(owner) = product_definition(row, &root_definitions, &followers) {
+        if let Some(owner) = product_definition(row, root_definitions, followers) {
             return Some(owner) != definition;
         }
         // A root sketch has no ownership field: repeated parts must resolve its instance
@@ -5568,6 +5496,17 @@ fn slice(
             keep.insert(id, ());
         }
     }
+    // The design's own statement of each step: one that isn't projected names its sketches only
+    // there.
+    let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> =
+        if history && !bodies.is_empty() {
+            let features = model.ir.design.features.iter();
+            features
+                .map(|feature| (feature.id.as_str(), feature))
+                .collect()
+        } else {
+            BTreeMap::new()
+        };
     // A sketch another component builds that a feature of this one uses (designing in the
     // context of an assembly): carry its sketch feature in, with the sketch's plane moved from
     // that component's coordinates into this one's. Repeated using components need a unique
@@ -5593,14 +5532,6 @@ fn slice(
         // show different ones.
         let mut shown: BTreeMap<&str, Option<Placement3x4>> = BTreeMap::new();
         let lookup = slices.lookup(&model.ir)?;
-        // A step that isn't projected names its sketches only in the design.
-        let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = model
-            .ir
-            .design
-            .features
-            .iter()
-            .map(|feature| (feature.id.as_str(), feature))
-            .collect();
         for id in keep.keys() {
             let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
                 continue;
@@ -5626,9 +5557,7 @@ fn slice(
                 for datum in needs.datums {
                     // The earliest step decides: components can have moved after any of them.
                     let rank = |step: &str| {
-                        histories
-                            .iter()
-                            .find_map(|history| history.members.iter().position(|m| m == step))
+                        timeline.and_then(|timeline| timeline.ranks.get(step).copied())
                     };
                     let first = datums.entry(datum).or_insert_with(|| (*id).to_owned());
                     if rank(id) < rank(first) {
@@ -5868,7 +5797,7 @@ fn slice(
                     None => (here, there.and_then(world)),
                 };
                 lookup.movement(
-                    &histories,
+                    histories,
                     occurrences,
                     (step, datum),
                     (here_id, to),
@@ -5915,7 +5844,7 @@ fn slice(
                 continue;
             };
             for body in changed.iter().filter(|body| ours.contains(body.as_str())) {
-                held.insert((*scope, body.as_str()));
+                held.insert((scope.as_str(), body.as_str()));
             }
         }
         let features = wire.get("features").and_then(Value::as_array);
@@ -5930,8 +5859,8 @@ fn slice(
             let kind = row
                 .pointer("/definition/value/kind")
                 .and_then(Value::as_str);
-            let owned_elsewhere = product_definition(row, &root_definitions, &followers)
-                .is_some_and(|owner| owner != *scope && !bodiless.contains(owner));
+            let owned_elsewhere = product_definition(row, root_definitions, followers)
+                .is_some_and(|owner| owner != scope.as_str() && !bodiless.contains(owner));
             if keep.contains_key(id)
                 || owned_elsewhere
                 || matches!(
@@ -5942,7 +5871,7 @@ fn slice(
                 || row.pointer("/source_properties/rolled_back").is_some()
                 || !changed
                     .iter()
-                    .any(|body| held.contains(&(*scope, body.as_str())))
+                    .any(|body| held.contains(&(scope.as_str(), body.as_str())))
             {
                 continue;
             }
@@ -6014,22 +5943,15 @@ fn slice(
         (definition, frame_of, state_index)
     {
         if !saved_edges_only && !bodies.is_empty() {
-            let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = model
-                .ir
-                .design
-                .features
-                .iter()
-                .map(|feature| (feature.id.as_str(), feature))
-                .collect();
             let part = visiting::Part {
                 bodies,
                 definition,
                 frame,
                 here: here_world,
                 occurrences,
-                body_owners: &body_owners,
+                body_owners,
                 binders: &binders,
-                histories: &histories,
+                histories,
                 states,
                 feature_owner: &feature_owner,
                 world: &world,

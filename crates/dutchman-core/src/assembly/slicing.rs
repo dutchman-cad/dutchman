@@ -2,11 +2,13 @@
 //! the document's JSON view, history from the projection kept with the model.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
 
+use crate::design_history::ScopeHistory;
+use crate::placement::Placement3x4;
 use crate::{History, ModelIr};
 
 /// The arena of history bodies: bodies only an earlier history state holds.
@@ -158,7 +160,130 @@ pub(super) struct Refused {
     pub why: String,
 }
 
+/// What the product definitions of a design say together, read once for all its slices.
+pub(super) struct Definitions<'a> {
+    /// The definitions that are the design's own document.
+    pub roots: BTreeSet<&'a str>,
+    /// The definitions without bodies.
+    pub bodiless: BTreeSet<&'a str>,
+    /// The definitions that list each body.
+    pub body_owners: BTreeMap<&'a str, BTreeSet<&'a str>>,
+    /// Whether the document's root component is a part of its own ([`Self::folds_root`]) and
+    /// holds bodies.
+    pub root_has_bodies: bool,
+}
+
+impl<'a> Definitions<'a> {
+    fn of(document: &'a Value) -> Self {
+        let mut found = Self {
+            roots: BTreeSet::new(),
+            bodiless: BTreeSet::new(),
+            body_owners: BTreeMap::new(),
+            root_has_bodies: false,
+        };
+        let rows = document
+            .pointer("/model/product_definitions")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        for row in rows {
+            let Some(id) = row.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            if row.pointer("/storage/kind").and_then(Value::as_str) == Some("file")
+                && row.pointer("/storage/source").is_none()
+            {
+                found.roots.insert(id);
+            }
+            let bodies = row
+                .get("bodies")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            if bodies.is_empty() {
+                found.bodiless.insert(id);
+            }
+            for body in bodies.iter().filter_map(Value::as_str) {
+                found.body_owners.entry(body).or_default().insert(id);
+            }
+        }
+        // After every document is known.
+        found.root_has_bodies = rows.iter().any(|row| {
+            row.get("bodies")
+                .and_then(Value::as_array)
+                .is_some_and(|bodies| !bodies.is_empty())
+                && row
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| found.folds_root(id))
+        });
+        found
+    }
+
+    /// Whether `id` is the root component of a Fusion document, folded into a part, with its
+    /// document beside it.
+    pub fn folds_root(&self, id: &str) -> bool {
+        id.starts_with("f3d:model:component#")
+            && self
+                .roots
+                .contains(serde_json::json!([id, "file"]).to_string().as_str())
+    }
+}
+
+/// What the histories of a design say of its steps, read once for all its slices.
+pub(super) struct Timeline {
+    /// The definition whose history holds each step.
+    pub scopes: BTreeMap<String, String>,
+    /// Where each step stands in the first history that holds it.
+    pub ranks: HashMap<String, usize>,
+    /// The steps that follow a base feature's body into its component, with that component.
+    pub followers: BTreeMap<String, String>,
+}
+
+impl Timeline {
+    fn read(
+        ir: &cadmpeg_ir::CadIr,
+        slices: &Index<'_>,
+        states: &super::stored_states::Index,
+    ) -> Result<Self, String> {
+        let histories = slices.histories(ir).unwrap_or_default();
+        let mut scopes = BTreeMap::new();
+        let mut ranks = HashMap::new();
+        for history in histories {
+            for (rank, id) in history.members.iter().enumerate() {
+                scopes.insert(id.clone(), history.definition.clone());
+                ranks.entry(id.clone()).or_insert(rank);
+            }
+        }
+        for sketch in &ir.design.sketches {
+            if let Some(scope) = scopes.get(sketch.owner.as_str()).cloned() {
+                scopes
+                    .entry(crate::design_history::synthetic(
+                        sketch.owner.as_str(),
+                        sketch.id.as_str(),
+                    ))
+                    .or_insert(scope);
+            }
+        }
+        let followers = super::base_followers(
+            ir,
+            slices,
+            histories,
+            &states.feature_bodies,
+            &slices.definitions.body_owners,
+            &slices.definitions.roots,
+        )?
+        .into_iter()
+        .map(|(step, component)| (step.to_owned(), component.to_owned()))
+        .collect();
+        Ok(Self {
+            scopes,
+            ranks,
+            followers,
+        })
+    }
+}
+
 pub(super) struct Index<'a> {
+    pub definitions: Definitions<'a>,
     pub document: &'a Value,
     /// A model holding only the entries the topology rows share, for reading a row whole.
     shared: Value,
@@ -175,6 +300,12 @@ pub(super) struct Index<'a> {
     states: std::sync::OnceLock<Result<super::stored_states::Index, String>>,
     /// What the references of the design's steps are looked up in, read when a slice asks.
     lookup: std::sync::OnceLock<Result<super::foreign::Lookup, String>>,
+    /// The design's histories, read when a slice asks.
+    histories: std::sync::OnceLock<Option<Vec<ScopeHistory>>>,
+    /// What they say of its steps, read when a slice asks.
+    timeline: std::sync::OnceLock<Result<Timeline, String>>,
+    /// Whether anything places a definition, and where its one instance is, by its id.
+    worlds: std::sync::Mutex<HashMap<String, (bool, Option<Placement3x4>)>>,
     /// What the report says of sketches taken over from another component.
     pub notes: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// The components whose history could not be sliced out and which came across as geometry
@@ -212,6 +343,7 @@ impl<'a> Index<'a> {
             }
         }
         Self {
+            definitions: Definitions::of(document),
             document,
             shared: Value::Null,
             rows: BTreeMap::new(),
@@ -220,6 +352,9 @@ impl<'a> Index<'a> {
             nests: BTreeMap::new(),
             states: std::sync::OnceLock::new(),
             lookup: std::sync::OnceLock::new(),
+            histories: std::sync::OnceLock::new(),
+            timeline: std::sync::OnceLock::new(),
+            worlds: std::sync::Mutex::default(),
             notes: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             refused: std::sync::Mutex::new(Vec::new()),
             declined: std::sync::Mutex::new(BTreeSet::new()),
@@ -245,6 +380,49 @@ impl<'a> Index<'a> {
             .get_or_init(|| super::foreign::Lookup::new(ir))
             .as_ref()
             .map_err(Clone::clone)
+    }
+
+    /// The histories of `ir`, the document this index was made from. `None` when it states none
+    /// that can be ordered.
+    pub fn histories(&self, ir: &cadmpeg_ir::CadIr) -> Option<&[ScopeHistory]> {
+        self.histories
+            .get_or_init(|| crate::design_history::histories(&ir.design))
+            .as_deref()
+    }
+
+    /// What the histories of `ir`, the document this index was made from, say with its `states`.
+    pub fn timeline(
+        &self,
+        ir: &cadmpeg_ir::CadIr,
+        states: &super::stored_states::Index,
+    ) -> Result<&Timeline, String> {
+        self.timeline
+            .get_or_init(|| Timeline::read(ir, self, states))
+            .as_ref()
+            .map_err(Clone::clone)
+    }
+
+    /// Whether an occurrence places the definition `id`, and where it is when it has one place
+    /// in the world.
+    pub fn world(&self, id: &str) -> (bool, Option<Placement3x4>) {
+        if let Ok(known) = self.worlds.lock() {
+            if let Some(world) = known.get(id) {
+                return *world;
+            }
+        }
+        let occurrences = self
+            .document
+            .pointer("/model/occurrences")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let placed = occurrences
+            .iter()
+            .any(|row| super::definition_key(row) == Some(id));
+        let world = (placed, super::single_world(occurrences, Some(id)));
+        if let Ok(mut known) = self.worlds.lock() {
+            known.insert(id.to_owned(), world);
+        }
+        world
     }
 
     pub fn decline(&self, definition: &str, step: &str, why: &'static str) {
@@ -339,5 +517,70 @@ impl<'a> Index<'a> {
             }
             self.rows.insert(id.to_owned(), Entry { arena, row });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use serde_json::{json, Value};
+
+    use super::Index;
+
+    fn placed(id: &str, definition: &str, parent: Option<&str>, x: f64) -> Value {
+        json!({"id": id, "prototype": {"kind": "local", "definition": definition},
+            "parent": parent.map_or_else(
+                || json!({"kind": "root"}),
+                |parent| json!({"kind": "occurrence", "occurrence": parent}),
+            ),
+            "transform": [[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]})
+    }
+
+    #[test]
+    fn a_definition_has_the_world_of_its_only_place() {
+        let document = json!({"model": {"occurrences": [
+            placed("o#1", "outer", None, 5.0),
+            placed("o#2", "inner", Some("o#1"), 2.0),
+            placed("o#3", "twice", None, 0.0),
+            placed("o#4", "twice", None, 1.0),
+        ]}, "geometry": {}});
+        let index = Index::value(&document).unwrap();
+        // The second time from what the first one found.
+        for _ in 0..2 {
+            let (used, world) = index.world("inner");
+            assert!(used);
+            assert_eq!(world.unwrap()[0][3], 7.0);
+            assert_eq!(index.world("twice"), (true, None));
+            assert_eq!(index.world("nowhere"), (false, None));
+        }
+    }
+
+    #[test]
+    fn the_definitions_of_a_design_are_read_together() {
+        let root = "f3d:model:component#root";
+        let file = json!([root, "file"]).to_string();
+        let definitions = |bodies: Value| {
+            json!({"model": {"product_definitions": [
+                {"id": root, "storage": {"kind": "embedded"}, "bodies": bodies},
+                {"id": file, "storage": {"kind": "file"}},
+                {"id": "linked", "storage": {"kind": "file", "source": {}}, "bodies": ["b", "c"]},
+                {"id": "part", "storage": {"kind": "embedded"}, "bodies": ["c"]},
+            ]}, "geometry": {}})
+        };
+        let document = definitions(json!(["a"]));
+        let found = Index::value(&document).unwrap().definitions;
+        assert!(found.roots.iter().eq([&file.as_str()]));
+        assert!(found.bodiless.iter().eq([&file.as_str()]));
+        assert_eq!(found.body_owners["c"].len(), 2);
+        assert_eq!(found.body_owners["a"].len(), 1);
+        assert!(found.root_has_bodies);
+        let empty = definitions(json!([]));
+        assert!(
+            !Index::value(&empty)
+                .unwrap()
+                .definitions
+                .root_has_bodies
+        );
     }
 }

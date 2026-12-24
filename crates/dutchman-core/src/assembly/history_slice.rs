@@ -15,6 +15,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 use crate::placement::Placement3x4;
+use crate::text_values::each_text;
 
 /// Keep parameter bindings from the design itself even when the projected parameter table
 /// declines a scope. Parameter IDs are opaque: stream paths and member qualifiers remain part
@@ -22,6 +23,10 @@ use crate::placement::Placement3x4;
 pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), String> {
     if source.parameters.len() > 100_000 {
         return Err("the design has too many parameter records".into());
+    }
+    if source.parameters.is_empty() {
+        slice.parameters.clear();
+        return Ok(());
     }
     let parameters: BTreeMap<_, _> = source
         .parameters
@@ -33,21 +38,18 @@ pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), Stri
         .iter()
         .map(|parameter| parameter.id.as_str().to_owned())
         .collect();
-    let mut pending = vec![serde_json::to_value(&*slice).map_err(|err| err.to_string())?];
-    while let Some(value) = pending.pop() {
-        match value {
-            Value::String(id) => {
-                if let Some(parameter) = parameters.get(id.as_str()) {
-                    if kept.insert(id) {
-                        pending
-                            .push(serde_json::to_value(parameter).map_err(|err| err.to_string())?);
-                    }
-                }
+    let mut pending = Vec::new();
+    let mut name = |id: &str, pending: &mut Vec<_>| {
+        if let Some(parameter) = parameters.get(id) {
+            if !kept.contains(id) {
+                kept.insert(id.to_owned());
+                pending.push(*parameter);
             }
-            Value::Array(values) => pending.extend(values),
-            Value::Object(values) => pending.extend(values.into_values()),
-            _ => {}
         }
+    };
+    each_text(&*slice, &mut |id| name(id, &mut pending)).map_err(|err| err.to_string())?;
+    while let Some(parameter) = pending.pop() {
+        each_text(parameter, &mut |id| name(id, &mut pending)).map_err(|err| err.to_string())?;
     }
     slice.parameters = source
         .parameters
@@ -124,7 +126,7 @@ pub(super) fn retain(
     let kept: BTreeSet<&str> = slice.features.iter().map(|f| f.id.as_str()).collect();
     // The history the source states. A source history the design layer does not state completely
     // leaves the slice without one, as before.
-    let Some(histories) = crate::design_history::histories(design) else {
+    let Some(histories) = slices.histories(source) else {
         return if carried.is_empty() {
             Ok(())
         } else {

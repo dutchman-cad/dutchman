@@ -352,7 +352,9 @@ the reference sketches use them instead of projecting again. The document can be
 through `DerefMut`, which drops the kept rows, so they always belong to the document as it is; the
 next reader projects the changed one. Rows are shared or handed over, not copied: the slicer borrows
 them, the history mapper takes them, and a design split into components keeps only the arenas its
-sketches need. A part that waits while an assembly's other files are read keeps none, and is
+sketches need. What the slices of one design have in common (its histories, which component holds
+which step and body, and where each component is) is read once and kept in the slicer's index
+(`assembly/slicing.rs`). A part that waits while an assembly's other files are read keeps none, and is
 projected again when it is mapped.
 
 A stored state is the whole model after a step, composed from the state it was stored as a change
