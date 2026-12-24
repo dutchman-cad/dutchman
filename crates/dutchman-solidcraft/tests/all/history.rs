@@ -10193,6 +10193,10 @@ fn assembly_of_histories() -> Model {
 /// A plate that a second extrude makes of two strips of its sketch, one of which the source
 /// also keeps as a hidden body. `strips`: the bodies the first extrude's stored result holds.
 fn strips_joined_to_a_plate(strips: &[&str], hidden_strip: bool) -> Model {
+    strips_and_a_second_extrude(strips, hidden_strip, "join")
+}
+
+fn strips_and_a_second_extrude(strips: &[&str], hidden_strip: bool, op: &str) -> Model {
     const STRIP: &str = "synthetic:strip:body#0";
     let mut wire = cube_wire_with_history(10.0, first_profile(), None);
     if hidden_strip {
@@ -10236,7 +10240,7 @@ fn strips_joined_to_a_plate(strips: &[&str], hidden_strip: bool) -> Model {
     plate["ordinal"] = json!(2);
     plate["name"] = json!("Plate");
     plate["outputs"] = json!([]);
-    plate["definition"]["value"]["value"]["op"] = json!("join");
+    plate["definition"]["value"]["value"]["op"] = json!(op);
     rows.push(plate);
     let members: Vec<Value> = strips
         .iter()
@@ -10256,6 +10260,36 @@ const STATED_STRIPS: [&[&str]; 3] = [
     &["synthetic:cube:body#0"],
 ];
 
+/// A cut through the middle leaves two bodies, and no step or stored result says so. That is
+/// no reason to doubt the steps: they stay the visible model, as without a second body.
+#[test]
+fn a_cut_that_parts_a_body_is_not_called_short_of_bodies() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = strips_and_a_second_extrude(&["STRIP"], true, "cut");
+    let (document, report) = convert(&model, &writer);
+    let line = history_line(&report);
+    assert!(!line.contains("the source ends with"), "{line}");
+    assert_eq!(
+        types(&document),
+        [
+            ("sketch".to_owned(), false),
+            ("extrude".to_owned(), false),
+            ("extrude".to_owned(), false),
+            ("import".to_owned(), true)
+        ]
+    );
+}
+
+/// Whether the first step left more than one body for the plate to take in, which it need not.
+fn ends_short(strips: &[&str]) -> &'static str {
+    if strips == ["STRIP"] {
+        "the source ends with 2 bodies, but the rebuilt steps end with 1"
+    } else {
+        "the source ends with 2 bodies, but the rebuilt steps may end with only 1"
+    }
+}
+
 #[test]
 fn a_join_that_ends_with_fewer_bodies_leaves_the_unchecked_original_visible() {
     let _integration_test = crate::parallel_test();
@@ -10264,8 +10298,7 @@ fn a_join_that_ends_with_fewer_bodies_leaves_the_unchecked_original_visible() {
         let (document, report) = convert(&strips_joined_to_a_plate(strips, true), &writer);
         let line = history_line(&report);
         assert!(
-            line.contains("the source ends with 2 bodies, but the rebuilt steps end with 1")
-                && line.contains("kept hidden beside the original"),
+            line.contains(ends_short(strips)) && line.contains("kept hidden beside the original"),
             "{line}"
         );
         // Every step stays editable; the source's own shape is what shows.
@@ -10316,9 +10349,10 @@ fn an_assembly_part_that_ends_with_fewer_bodies_keeps_its_original_visible() {
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
         );
-        assert!(report.losses().iter().any(|note| note
-            .detail
-            .contains("the source ends with 2 bodies, but the rebuilt steps end with 1")));
+        assert!(report
+            .losses()
+            .iter()
+            .any(|note| note.detail.contains(ends_short(strips))));
         let features = document["features"].as_array().unwrap();
         let plate = features.iter().find(|f| f["name"] == "Plate").unwrap();
         assert_eq!(plate["suppressed"], true);

@@ -21,25 +21,29 @@ pub(super) struct End {
 }
 
 /// Steps that change bodies or build none, and never add one.
-const KEEPS_COUNT: [&str; 18] = [
+const KEEPS_COUNT: [&str; 10] = [
     "sketch",
     "fillet",
     "chamfer",
-    "hole",
-    "thread",
-    "shell",
-    "draft",
-    "emboss",
     "move",
-    "offset_face",
-    "transform_face",
-    "delete_face",
     "split_face",
     "sheet_flange",
     "sheet_fold",
     "sheet_unfold",
     "sheet_corner_join",
     "datum_plane",
+];
+
+/// Steps that take material away or move faces, and so can part a body in two.
+const CAN_PART: [&str; 8] = [
+    "hole",
+    "thread",
+    "shell",
+    "draft",
+    "emboss",
+    "offset_face",
+    "transform_face",
+    "delete_face",
 ];
 
 fn names<'a>(feature: &'a Value, key: &str) -> Option<Vec<&'a str>> {
@@ -51,15 +55,29 @@ fn names<'a>(feature: &'a Value, key: &str) -> Option<Vec<&'a str>> {
     (!names.is_empty()).then_some(names)
 }
 
+/// The bodies each stored result of `step` lists.
+fn stored_bodies<'a>(step: &str, ctx: &Context<'a>) -> Vec<Vec<&'a str>> {
+    ctx.arena("feature_result_topologies")
+        .iter()
+        .filter(|state| state.get("output_of").and_then(Value::as_str) == Some(step))
+        .map(|state| {
+            state
+                .get("members")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
+                .filter_map(|member| member.get("id").and_then(Value::as_str))
+                .collect()
+        })
+        .collect()
+}
+
 /// The bodies the source says `step` made: the final ones bound to it, which nothing changes
 /// later, and those its one stored result lists beside them.
 fn stated_bodies<'a>(step: &str, ctx: &Context<'a>) -> Vec<&'a str> {
-    let mut states = ctx
-        .arena("feature_result_topologies")
-        .iter()
-        .filter(|state| state.get("output_of").and_then(Value::as_str) == Some(step));
-    let state = states.next();
-    if states.next().is_some() {
+    let stored = stored_bodies(step, ctx);
+    if stored.len() > 1 {
         return Vec::new();
     }
     let mut made: Vec<&str> = ctx
@@ -70,14 +88,7 @@ fn stated_bodies<'a>(step: &str, ctx: &Context<'a>) -> Vec<&'a str> {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let listed = state
-        .and_then(|state| state.get("members"))
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
-        .filter_map(|member| member.get("id").and_then(Value::as_str));
-    for id in listed {
+    for id in stored.into_iter().flatten() {
         if !made.contains(&id) {
             made.push(id);
         }
@@ -109,15 +120,27 @@ pub(super) fn read<'a, 's>(
             })
         })
         .collect();
-    // A step that makes bodies without names: what its stored result holds stands for them.
+    // A step that makes bodies without a name for each: those its stored result lists beyond
+    // the named ones stand for the rest.
     let unnamed = |feature: &Value| -> Vec<&'a str> {
-        let makes = feature.get("operation").and_then(Value::as_str) == Some("new_body")
-            && names(feature, "body_names").is_none();
-        makes
-            .then(|| step_of(feature))
-            .flatten()
+        if feature.get("operation").and_then(Value::as_str) != Some("new_body") {
+            return Vec::new();
+        }
+        let made = names(feature, "body_names").unwrap_or_default();
+        let stated = step_of(feature)
             .map(|step| stated_bodies(step, ctx))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        let more = stated.len().saturating_sub(made.len());
+        let named = |id: &str| {
+            ctx.named_bodies
+                .iter()
+                .any(|(known, name)| known == id && made.contains(&name.as_str()))
+        };
+        stated
+            .into_iter()
+            .filter(|id| !named(id))
+            .take(more)
+            .collect()
     };
     let mut bound: BTreeSet<&str> = ctx
         .named_bodies
@@ -163,6 +186,26 @@ pub(super) fn read<'a, 's>(
     let mut live: BTreeSet<&str> = BTreeSet::new();
     let mut joined: BTreeSet<&str> = BTreeSet::new();
     let mut counted = true;
+    // Whether the count rests on a join that need not have met every body it could.
+    let mut assumed = false;
+    // Only the source's stored result shows that a step which can part a body left one.
+    let leaves_one = |feature: &Value| {
+        step_of(feature).is_some_and(
+            |step| matches!(stored_bodies(step, ctx).as_slice(), [bodies] if bodies.len() == 1),
+        )
+    };
+    // Copies of a step that makes a body are bodies too.
+    let repeats_a_body = |feature: &Value| {
+        names(feature, "features").is_some_and(|seeds| {
+            seeds.iter().any(|seed| {
+                !features.iter().any(|made| {
+                    made.get("name").and_then(Value::as_str) == Some(*seed)
+                        && made.get("operation").and_then(Value::as_str) != Some("new_body")
+                        && made.get("body_names").is_none()
+                })
+            })
+        })
+    };
     for feature in features {
         if feature.get("suppressed").and_then(Value::as_bool) == Some(true) {
             continue;
@@ -182,7 +225,9 @@ pub(super) fn read<'a, 's>(
             },
             ("combine", operation) => {
                 let target = names(feature, "target");
-                if operation != Some("cut") && operation != Some("intersect") {
+                if operation == Some("cut") || operation == Some("intersect") {
+                    counted &= leaves_one(feature);
+                } else {
                     joined.extend(target.iter().flatten());
                 }
                 match names(feature, "tools") {
@@ -203,24 +248,35 @@ pub(super) fn read<'a, 's>(
                 joined.extend(&targets);
                 if merges {
                     for gone in targets.iter().skip(1) {
-                        live.remove(gone);
+                        assumed |= live.remove(gone);
                     }
                 } else if listed.is_none() && live.iter().any(|name| !hidden.contains(name)) {
                     // The source still ends with every one of these bodies. It left the ones
                     // it hides out of the join, and SolidCraft joins every body the new solid
                     // meets where no target is named.
+                    let before = live.len();
                     live.retain(|name| !hidden.contains(name));
+                    assumed |= live.len() < before;
                 }
             }
-            (_, Some("cut" | "intersect")) => {}
+            (_, Some("cut" | "intersect")) => counted &= leaves_one(feature),
             (kind, None) if made.is_none() && KEEPS_COUNT.contains(&kind) => {}
-            // Copies that join the bodies they repeat, and copies of a step, add no body.
+            (kind, None) if made.is_none() && CAN_PART.contains(&kind) => {
+                counted &= leaves_one(feature);
+            }
+            // Copies can also stand apart from the body they are added to.
             ("pattern" | "mirror", None)
                 if made.is_none()
                     && (feature.get("bodies").is_none()
-                        || feature.get("combine").and_then(Value::as_bool) == Some(true)) => {}
+                        || feature.get("combine").and_then(Value::as_bool) == Some(true)) =>
+            {
+                counted &= leaves_one(feature) && !repeats_a_body(feature);
+            }
             _ => match made {
-                Some(made) => live.extend(made),
+                Some(made) => {
+                    live.extend(made);
+                    live.extend(unnamed(feature));
+                }
                 None => {
                     let made = unnamed(feature);
                     counted &= !made.is_empty();
@@ -231,8 +287,13 @@ pub(super) fn read<'a, 's>(
     }
     let short = (counted && live.len() < finals.len()).then(|| {
         format!(
-            "the source ends with {}, but the rebuilt steps end with {}",
+            "the source ends with {}, but the rebuilt steps {} {}",
             crate::count(finals.len(), "body", "bodies"),
+            if assumed {
+                "may end with only"
+            } else {
+                "end with"
+            },
             live.len()
         )
     });
@@ -372,5 +433,106 @@ mod tests {
         }
         let kept = json!({"type": "combine", "target": "A", "tools": ["B"], "keep_tools": true});
         assert_eq!(end(&model, &named, &[strips(), kept]).short, None);
+    }
+
+    /// Reads steps whose names are the ids of their source steps too.
+    fn end_with_states(model: &Value, features: &[Value]) -> End {
+        let mut ctx = Context::testing(model);
+        ctx.named_bodies = vec![("a".to_owned(), "A".to_owned())];
+        let ids: Vec<(Value, String)> = features
+            .iter()
+            .filter_map(|step| Some((step.clone(), step.get("name")?.as_str()?.to_owned())))
+            .collect();
+        read(
+            features,
+            |feature| {
+                ids.iter()
+                    .find(|(step, _)| step == feature)
+                    .map(|(_, id)| id.as_str())
+            },
+            &ctx,
+        )
+    }
+
+    #[test]
+    fn a_step_that_can_part_a_body_counts_only_with_its_stored_result() {
+        let block = json!({"name": "Block", "type": "extrude", "operation": "new_body",
+            "body_names": ["A"]});
+        for step in [
+            json!({"name": "S", "type": "extrude", "operation": "cut"}),
+            json!({"name": "S", "type": "extrude", "operation": "intersect"}),
+            json!({"name": "S", "type": "hole"}),
+            json!({"name": "S", "type": "shell"}),
+            json!({"name": "S", "type": "emboss"}),
+            json!({"name": "S", "type": "delete_face"}),
+            json!({"name": "S", "type": "pattern", "bodies": ["A"], "combine": true}),
+        ] {
+            let steps = [block.clone(), step.clone()];
+            let bodies = [body("a", true), body("b", true)];
+            let mut model = json!({"bodies": bodies});
+            // Both pieces are the source's two bodies.
+            assert_eq!(end_with_states(&model, &steps).short, None, "{step}");
+            let state = |ids: &[&str]| {
+                let members: Vec<Value> = ids
+                    .iter()
+                    .map(|id| json!({"kind": "body", "id": id}))
+                    .collect();
+                json!({"output_of": "S", "members": members})
+            };
+            model["feature_result_topologies"] = json!([state(&["a", "b"])]);
+            assert_eq!(end_with_states(&model, &steps).short, None, "{step}");
+            // The source shows that this step left one body.
+            model["feature_result_topologies"] = json!([state(&["a"])]);
+            assert_eq!(
+                end_with_states(&model, &steps).short.as_deref(),
+                Some("the source ends with 2 bodies, but the rebuilt steps end with 1"),
+                "{step}"
+            );
+            model["feature_result_topologies"] = json!([state(&["a"]), state(&["a"])]);
+            assert_eq!(end_with_states(&model, &steps).short, None, "{step}");
+        }
+        let model = json!({"bodies": [body("a", true), body("b", true)]});
+        let parted = json!({"name": "S", "type": "combine", "operation": "cut", "target": "A",
+            "tools": ["B"]});
+        assert_eq!(
+            end_with_states(&model, &[strips(), parted.clone()]).short,
+            None
+        );
+    }
+
+    #[test]
+    fn copies_of_a_step_that_makes_a_body_are_bodies() {
+        let mut model = json!({"bodies": [body("a", true), body("b", true), body("c", true)]});
+        let block = json!({"name": "Block", "type": "extrude", "operation": "new_body",
+            "body_names": ["A"]});
+        for kind in ["pattern", "mirror"] {
+            for seed in ["Block", "Not there"] {
+                let copies = json!({"name": "S", "type": kind, "features": [seed]});
+                let steps = [block.clone(), copies];
+                model["feature_result_topologies"] = json!([]);
+                assert_eq!(end_with_states(&model, &steps).short, None);
+                model["feature_result_topologies"] =
+                    json!([{"output_of": "S", "members": [{"kind": "body", "id": "a"}]}]);
+                assert_eq!(end_with_states(&model, &steps).short, None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_the_stored_result_lists_counts_without_a_name() {
+        let block = json!({"name": "Block", "type": "extrude", "operation": "new_body",
+            "body_names": ["A"]});
+        let join = json!({"name": "Join", "type": "extrude", "operation": "join"});
+        let mut model = json!({"bodies": [body("a", false), body("b", true)]});
+        model["feature_result_topologies"] = json!([{"output_of": "Block", "members": [
+            {"kind": "body", "id": "a"}, {"kind": "body", "id": "gone"}]}]);
+        assert_eq!(
+            end_with_states(&model, std::slice::from_ref(&block)).short,
+            None
+        );
+        assert_eq!(
+            end_with_states(&model, &[block, join]).short.as_deref(),
+            Some("the source ends with 2 bodies, but the rebuilt steps may end with only 1")
+        );
     }
 }

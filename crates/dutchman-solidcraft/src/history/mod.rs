@@ -4790,13 +4790,13 @@ fn map_into(
     );
     let (hidden, shown) = hidden_bodies(&ctx, &end.unclear);
     history.hidden_bodies = hidden;
-    // A part that ends before its last step holds other bodies than the source's final ones.
     for step in &ctx.untold_steps {
         let step = ctx
             .row("features", step)
             .map_or(crate::HISTORY.to_owned(), describe);
         report.push(Severity::Info, step, UNTOLD_BODIES);
     }
+    // A part that ends before its last step holds other bodies than the source's final ones.
     if history.stop.is_none() && history.marker.is_none() {
         history.short_of_bodies = end.short;
         if !shown.is_empty() {
