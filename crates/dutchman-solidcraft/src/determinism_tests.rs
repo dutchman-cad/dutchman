@@ -513,6 +513,169 @@ fn an_opening_answers_only_for_its_own_bytes_and_only_once() {
     assert_eq!(last.of(b"design"), None);
 }
 
+#[test]
+fn the_picture_changes_nothing_of_an_answer_for_the_same_design() {
+    let answer = || serde_json::json!({"bodies": []});
+    let last = written_verification::LastOpening::default();
+    last.keep(b"design", answer());
+    last.picture_added(b"design", b"pictured");
+    assert_eq!(last.of(b"pictured"), Some((answer(), false)));
+    last.keep(b"design", answer());
+    last.picture_added(b"design", b"pictured");
+    assert_eq!(last.of(b"design"), Some((answer(), true)));
+    // The picture of another design, and one from before the last answer, say nothing.
+    last.keep(b"design", answer());
+    last.picture_added(b"other", b"pictured");
+    assert_eq!(last.of(b"pictured"), None);
+}
+
+/// What another computer sees when it opens the finished design.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Elsewhere {
+    TooSlow,
+    Same,
+    Empty,
+}
+
+/// Opens every design whole while it is built, and answers about single steps. It notes the
+/// time it was given for each check of the finished design.
+#[derive(Debug)]
+struct OpensElsewhere {
+    alike: bool,
+    elsewhere: Elsewhere,
+    given: std::sync::Mutex<Vec<(String, Duration)>>,
+}
+impl OpensElsewhere {
+    fn new(alike: bool, elsewhere: Elsewhere) -> Arc<Self> {
+        Arc::new(Self {
+            alike,
+            elsewhere,
+            given: std::sync::Mutex::default(),
+        })
+    }
+    fn given(&self, label: &str) -> Vec<Duration> {
+        let given = self.given.lock().unwrap();
+        let rows = given.iter().filter(|(asked, _)| asked == label);
+        rows.map(|(_, time)| *time).collect()
+    }
+}
+impl SolidCraftEvaluator for OpensElsewhere {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn answers_alike(&self, _: &[u8]) -> bool {
+        self.alike
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        if label == "saved design opening" {
+            let mut given = self.given.lock().unwrap();
+            given.push((label.to_owned(), timeout));
+            match self.elsewhere {
+                Elsewhere::TooSlow => {
+                    std::thread::sleep(timeout);
+                    return Err("SolidCraft timed out".to_owned());
+                }
+                Elsewhere::Empty => return Ok(serde_json::json!({"bodies":[],"timeline":[]})),
+                Elsewhere::Same => {}
+            }
+        }
+        historical_profiles::tests::Measurement {
+            tie: true,
+            unavailable: false,
+        }
+        .evaluate(design, timeout, label)
+    }
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if label != "saved design checkpoints" {
+            return Err("no construction scripts expected".to_owned());
+        }
+        let mut given = self.given.lock().unwrap();
+        given.push((label.to_owned(), timeout));
+        let answer = serde_json::json!({"bodies":[],"timeline":[]});
+        Ok(vec![answer; commands.len()])
+    }
+}
+
+#[test]
+fn an_opening_for_another_computer_takes_no_time_from_the_check_of_the_steps() {
+    let model = historical_profiles::tests::model();
+    let allowance = Duration::from_secs(4);
+    let mut written = Vec::new();
+    for elsewhere in [Elsewhere::Same, Elsewhere::TooSlow, Elsewhere::Empty] {
+        let host = OpensElsewhere::new(false, elsewhere);
+        let writer = SolidCraftWriter::new()
+            .evaluator(host.clone())
+            .opening_timeout(allowance);
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        written.push(bytes);
+        let opening = host.given("saved design opening");
+        assert!(
+            opening.len() == 1 && opening[0] * 4 <= allowance,
+            "{opening:?}"
+        );
+        // With one shared time, an opening that ran out would have left less than this.
+        let steps = host.given("saved design checkpoints");
+        assert!(steps[0] * 8 > allowance * 7, "{elsewhere:?}: {steps:?}");
+
+        let evidence = report.verification_checks().last().unwrap();
+        assert_eq!(evidence["not_checked"], 0, "{evidence}");
+        assert!(evidence["checked"].as_u64().unwrap() > 0);
+        assert_eq!(report.unchecked_steps(), None);
+        assert!(report.failed_steps().is_empty());
+        let slow = elsewhere == Elsewhere::TooSlow;
+        let (opening, status) = if slow {
+            ("not_confirmed", "incomplete")
+        } else {
+            ("own", "complete")
+        };
+        assert_eq!(evidence["opening"], opening);
+        assert_eq!(evidence["status"], status);
+        let code = Some("verification/opening-not-confirmed");
+        let mut losses = report.losses().iter();
+        assert_eq!(losses.any(|loss| loss.code.as_deref() == code), slow);
+        if slow {
+            let why = evidence["reason"].as_str().unwrap();
+            assert!(
+                why.contains("opens the same on another computer")
+                    && why.contains("SolidCraft ran out of time after "),
+                "{why}"
+            );
+            assert!(!matches!(report.outcome().unwrap().check, Check::Verified));
+        }
+        let empty = report
+            .missing_geometry_message()
+            .is_some_and(|said| said.contains("opens without any body"));
+        assert_eq!(empty, elsewhere == Elsewhere::Empty);
+    }
+    assert!(written.iter().all(|bytes| bytes == &written[0]));
+}
+
+#[test]
+fn a_design_with_its_picture_is_opened_by_the_check_of_its_steps() {
+    let model = historical_profiles::tests::model();
+    let host = OpensElsewhere::new(true, Elsewhere::Same);
+    let writer = SolidCraftWriter::new().evaluator(host.clone());
+    let mut report = Report::default();
+    writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+    assert!(host.given("saved design opening").is_empty());
+    let built = written_verification::LastOpening::default();
+    // Without a step to check, nothing else would open the file as it is given out.
+    for (mut report, openings) in [(report, 0), (Report::default(), 1)] {
+        built.keep(b"design", serde_json::json!({"bodies":[],"timeline":[]}));
+        built.picture_added(b"design", b"pictured");
+        writer.verify_written(&model, b"pictured", &built, &mut report, None);
+        assert_eq!(host.given("saved design opening").len(), openings);
+    }
+}
+
 /// SolidCraft's own check refuses an imported body on its first opening only: by then the body
 /// is in the store, and the next opening takes it from there.
 #[cfg(unix)]
