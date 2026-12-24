@@ -247,6 +247,10 @@ pub(crate) struct Doubts {
     lingering: BTreeSet<String>,
     /// A loss about such bodies did not read: any body can be meant.
     unread: bool,
+    /// The bodies whose component the reader only assumed.
+    owners: BTreeSet<String>,
+    /// Any body can be one of those.
+    owners_unsure: bool,
 }
 
 impl Doubts {
@@ -256,7 +260,14 @@ impl Doubts {
             let Some(code) = loss.code.as_deref() else {
                 continue;
             };
+            let of_owners = matches!(
+                code,
+                "f3d/history.state-owner-assumed"
+                    | "f3d/assembly.component-body-owner-fallback"
+                    | "f3d/assembly.component-body-owner-unresolved"
+            );
             let bodies = match code {
+                _ if of_owners => &mut read.owners,
                 "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
                     &mut read.inherited
                 }
@@ -269,13 +280,14 @@ impl Doubts {
                 .and_then(|text| text.split_once(": "))
                 .map(|(_, text)| text);
             let ids = match (reading(code), text) {
-                (Some(Reading::Named(forms)), Some(text)) => {
+                (Some(Reading::Named(forms) | Reading::NamedOrOwners(forms)), Some(text)) => {
                     forms.iter().find_map(|form| named(form, text))
                 }
                 _ => None,
             };
             match ids {
                 Some((_, ids)) => bodies.extend(ids.into_iter().map(str::to_owned)),
+                None if of_owners => read.owners_unsure = true,
                 None => read.unread = true,
             }
         }
@@ -286,8 +298,16 @@ impl Doubts {
         self.inherited.extend(other.inherited);
         self.lingering.extend(other.lingering);
         self.unread |= other.unread;
+        self.owners.extend(other.owners);
+        self.owners_unsure |= other.owners_unsure;
     }
 
+    /// Whether the reader only assumed which component owns `body`.
+    pub(super) fn owner_assumed(&self, body: &str) -> bool {
+        self.owners_unsure || self.owners.contains(body)
+    }
+
+    /// Whether no body's shape is assumed. What is said of owners does not count.
     pub(super) fn is_empty(&self) -> bool {
         !self.unread && self.inherited.is_empty() && self.lingering.is_empty()
     }

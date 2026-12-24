@@ -106,7 +106,8 @@ use crate::{Report, Severity};
 
 use json::{kind, payload, text};
 
-pub(crate) use body::pasted::{stored_elsewhere, taken as taken_by_paste};
+pub(crate) use body::pasted::{kept_copy, KeptCopy};
+pub(crate) use ops::PASTE_CHANGES_BODIES;
 pub use parameters::Parameter;
 pub(crate) use split::{
     CONSUMED as SPLIT_TOOLS_CONSUMED, CONSUMED_CODE as SPLIT_TOOLS_CONSUMED_CODE,
@@ -871,9 +872,10 @@ fn project_planned<'a>(
                 .pointer("/definition/value/kind")
                 .and_then(Value::as_str)
                 .is_some_and(|kind| matches!(kind, "move_body" | "base_feature"));
-            if let Some(Ok(pasted)) = plan
+            if let Some(pasted) = plan
                 .pastes
                 .get(id)
+                .and_then(|paste| paste.shown.as_ref().ok())
                 .filter(|_| rebuilt && outputs.is_empty())
             {
                 outputs.clone_from(&pasted.made);
@@ -950,8 +952,8 @@ struct Plan<'a> {
     /// For each Boolean or combine with a pick the source does not resolve, what the states
     /// around it show it did to its input bodies, or why they do not show it.
     touched_bodies: BTreeMap<String, Result<states::Touched, String>>,
-    /// What the states around each paste of bodies show of it, or why they show nothing.
-    pastes: BTreeMap<String, Result<states::Pasted, String>>,
+    /// What the states around each paste of bodies show of it.
+    pastes: BTreeMap<String, states::Paste>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
     /// The same for a hole beside a stored state that leaves bodies out. The hole's own size

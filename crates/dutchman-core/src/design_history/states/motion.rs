@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use cadmpeg_ir::document::Topology;
+use serde_json::Value;
 
 use super::{body_records, StateIndex, Touched};
 
@@ -46,11 +47,19 @@ impl StateIndex<'_> {
 }
 
 /// The points of the bodies `ids` where each body is placed. `None` when one of them has none.
-pub(super) fn positions<'i>(
+fn positions<'i>(
     records: &Topology,
     ids: impl Iterator<Item = &'i String>,
 ) -> Option<Vec<[f64; 3]>> {
-    let reached = body_records(records)?;
+    positions_of(records, &body_records(records)?, ids.map(String::as_str))
+}
+
+/// [`positions`], with the records each body reaches at hand.
+pub(super) fn positions_of<'i>(
+    records: &Topology,
+    reached: &BTreeMap<String, BTreeMap<String, Value>>,
+    ids: impl Iterator<Item = &'i str>,
+) -> Option<Vec<[f64; 3]>> {
     let points: BTreeMap<&str, _> = records
         .points
         .iter()

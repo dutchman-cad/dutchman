@@ -41,6 +41,8 @@ pub(super) struct Index {
     pub settled: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
+    /// The bodies each pasted component made or took away, as the states of the whole design show.
+    pub pasted: BTreeMap<String, BTreeSet<String>>,
     /// The features with two stored states that only they stand between, so that the difference
     /// shows everything they change.
     pub isolated: BTreeSet<String>,
@@ -206,6 +208,7 @@ impl Index {
             settled: BTreeSet::new(),
             consumed: super::consumed::Consumed::default(),
             isolated: BTreeSet::new(),
+            pasted: BTreeMap::new(),
             descendants: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
@@ -357,6 +360,18 @@ impl Index {
                     }
                 }
                 Read::Step(feature) => made.push((feature, stored.proven_made_by(feature))),
+            }
+        }
+        for feature in &ir.design.features {
+            let id = feature.id.as_str();
+            if matches!(&feature.definition.operation,
+                cadmpeg_ir::design::feature::FeatureOperation::Native { kind, .. }
+                    if kind.as_str() == "f3d:CopyPaste")
+            {
+                if let Some(change) = stored.list_change(id) {
+                    self.pasted
+                        .insert(id.to_owned(), change.bodies.into_keys().collect());
+                }
             }
         }
         let mut links: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -783,6 +798,13 @@ impl Index {
             .flatten()
             .cloned()
             .collect()
+    }
+
+    /// Whether `id` names `body` or a record of it.
+    pub fn is_of(&self, id: &str, body: &str) -> bool {
+        self.ids
+            .get(body)
+            .is_some_and(|body| self.bodies(id).any(|held| held == *body))
     }
 
     fn bodies(&self, id: &str) -> impl Iterator<Item = usize> + '_ {

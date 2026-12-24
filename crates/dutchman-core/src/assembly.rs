@@ -13,6 +13,7 @@ mod freecad;
 mod history_slice;
 mod linked_copy;
 mod part_list;
+mod pastes;
 mod poses;
 mod position_bounds;
 mod position_skeleton;
@@ -5334,6 +5335,10 @@ fn slice(
         HistoryOwner::Definition(id) if here_world.is_none() => pose_inside(occurrences, id, owner),
         _ => None,
     };
+    let mut pastes = match state_index.filter(|_| !bodies.is_empty()) {
+        Some(index) => pastes::Pastes::read(&model.ir.design, rows, index, bodies, &body_owners)?,
+        None => pastes::Pastes::default(),
+    };
     // Whether a component without bodies, at the same place as this part, owns the row.
     let beside = |row: &Value| {
         definition.is_some()
@@ -5512,6 +5517,7 @@ fn slice(
             }
             if (owned(row) || adopted(row) || (ours(row.get("outputs")) && !foreign(row)))
                 && !builds_solid(row)
+                && !pastes.leaves_out(id)
                 && keep.insert(id, ()).is_none()
             {
                 queue.push(id);
@@ -5579,7 +5585,8 @@ fn slice(
                         && !bodies.is_empty()
                         && entry.arena == "features"
                         && !foreign(entry.row)
-                        && !builds_solid(entry.row));
+                        && !builds_solid(entry.row)
+                        && !pastes.leaves_out(id));
                 if follow && keep.insert(id.as_str(), ()).is_none() {
                     queue.push(id.as_str());
                 }
@@ -5993,18 +6000,16 @@ fn slice(
             }
         }
     }
-    if let Some(index) = state_index.filter(|_| !saved_edges_only && !bodies.is_empty()) {
-        taken.pasted = pasted_from_elsewhere(&model.ir.design, rows)?;
-        let cuts = cuts_of_bodies(&model.ir.design, &keep, rows, &scopes, index)?;
-        for id in cuts {
-            refused.insert(
-                id.to_owned(),
-                "it moves a body of this part into another component, which is not supported yet",
-            );
-            carried_features.insert(id.to_owned());
-            keep.insert(id, ());
-        }
+    for id in &pastes.shared {
+        let id = *id;
+        refused.insert(id.to_owned(), pastes::SHARED);
+        keep.insert(id, ());
     }
+    if let Some(index) = state_index {
+        pastes.refuse_components(&model.ir.design, index, bodies, &keep)?;
+    }
+    taken.pasted = pastes.stored;
+    taken.refused = pastes.refused;
     // The steps this part takes over, and the sketches they use, become its own.
     for id in keep.keys() {
         let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
@@ -6162,94 +6167,6 @@ fn slice(
     })
 }
 
-/// The operation of a feature that can be a paste of bodies, as the design states it.
-fn paste_operation(
-    feature: &cadmpeg_ir::design::feature::Feature,
-) -> Result<Option<Value>, String> {
-    use cadmpeg_ir::design::feature::FeatureOperation as Operation;
-    if !matches!(
-        feature.definition.operation,
-        Operation::Extract(_) | Operation::Stored { .. } | Operation::Native { .. }
-    ) {
-        return Ok(None);
-    }
-    serde_json::to_value(&feature.definition.operation)
-        .map(Some)
-        .map_err(|err| err.to_string())
-}
-
-/// The pastes of bodies from another component that the whole design's states prove, with the
-/// bodies each made.
-fn pasted_from_elsewhere(
-    design: &cadmpeg_ir::document::Design,
-    rows: &BTreeMap<String, slicing::Entry<'_>>,
-) -> Result<BTreeMap<String, Vec<String>>, String> {
-    let mut found = BTreeMap::new();
-    for feature in &design.features {
-        let id = feature.id.as_str();
-        let (Some(entry), Some(operation)) = (rows.get(id), paste_operation(feature)?) else {
-            continue;
-        };
-        if let Some(bodies) = crate::design_history::stored_elsewhere(id, &operation, entry.row) {
-            found.insert(id.to_owned(), bodies);
-        }
-    }
-    Ok(found)
-}
-
-/// The active pastes outside `keep` that take away a body a step in `keep` works on: without
-/// them the part would keep that body. A paste that doesn't say which body it takes counts for
-/// every part whose steps work on a body the design no longer has.
-fn cuts_of_bodies<'a>(
-    design: &cadmpeg_ir::document::Design,
-    keep: &BTreeMap<&str, ()>,
-    rows: &'a BTreeMap<String, slicing::Entry<'_>>,
-    scopes: &BTreeMap<String, &str>,
-    index: &stored_states::Index,
-) -> Result<Vec<&'a str>, String> {
-    let mut found = Vec::new();
-    for feature in &design.features {
-        let id = feature.id.as_str();
-        let Some((id, entry)) = rows.get_key_value(id).filter(|_| !keep.contains_key(id)) else {
-            continue;
-        };
-        if entry.row.get("suppressed").and_then(Value::as_bool) == Some(true)
-            || entry
-                .row
-                .pointer("/source_properties/rolled_back")
-                .is_some()
-        {
-            continue;
-        }
-        let Some(taken) = paste_operation(feature)?
-            .as_ref()
-            .and_then(crate::design_history::taken_by_paste)
-        else {
-            continue;
-        };
-        let bodies: BTreeSet<String> = if taken.is_empty() {
-            index.consumed.users.keys().cloned().collect()
-        } else {
-            taken
-                .iter()
-                .flat_map(|body| index.holders(body))
-                .chain(taken.iter().cloned())
-                .collect()
-        };
-        let works_on = |step: &&str| {
-            scopes.get(*step) == scopes.get(id)
-                && index
-                    .feature_bodies
-                    .get(*step)
-                    .is_some_and(|changed| !changed.is_disjoint(&bodies))
-        };
-        if keep.keys().any(works_on) {
-            found.push(id.as_str());
-        }
-    }
-    Ok(found)
-}
-
 /// The design's sketches without a model row in `rows` that a feature in `keep` builds: one it
 /// owns, or the one its operation names.
 fn unprojected_sketches<'a>(
@@ -6295,6 +6212,8 @@ struct Taken {
     left_out: BTreeMap<String, String>,
     /// The bodies of each paste from another component, which the part keeps as stored bodies.
     pasted: BTreeMap<String, Vec<String>>,
+    /// The pastes the part refuses for what the states of the whole design show of them.
+    refused: BTreeMap<String, &'static str>,
 }
 
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
@@ -6321,6 +6240,7 @@ fn typed_part(
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
     history_slice::refuse(&mut ir.design, refused)?;
+    history_slice::refuse(&mut ir.design, &taken.refused)?;
     history_slice::keep_as_stored(&mut ir.design, &taken.pasted, refused)?;
     for feature in &mut ir.design.features {
         if let Some(row) = taken.datums.get(feature.id.as_str()) {
@@ -8791,116 +8711,225 @@ mod tests {
         (value.as_f64().unwrap() - expected).abs() < 1e-9
     }
 
-    /// Block's one step makes the cube and a second body, which the next step pastes into Other:
-    /// cut, or as plain stored bodies. Returns the design's features in the slices of Block and
-    /// of Other.
-    fn slices_of_a_cut_and_paste(cut: bool) -> [Value; 2] {
+    /// The part [`Pasting`] steps are followed in beside Block.
+    const PASTED_INTO: &str = "f3d:model:component#other";
+    const CUBE: &str = "synthetic:cube:body#0";
+    const PASTED: &str = "synthetic:pasted:body#0";
+
+    /// The bodies a state holds, each a copy of the cube under a name, and the component each is
+    /// in.
+    type Owned<'a> = &'a [(&'a str, &'a str)];
+
+    /// The steps of Block's timeline with the states after them. The last state is the design as
+    /// it ends.
+    struct Pasting<'a> {
+        steps: Vec<Value>,
+        states: &'a [(u32, Owned<'a>)],
+    }
+
+    impl Pasting<'_> {
+        /// The slices of Block and of the other component, where they hold a body.
+        fn slices(self) -> [Option<Model>; 2] {
+            use crate::design_history::tests as design;
+            let mut sketches = vec![design::square_sketch(1, 1)];
+            if self.steps.len() > 2 {
+                sketches.push(design::square_sketch(3, 3));
+            }
+            let ir = design::scopes(self.steps, sketches, &[]);
+            let mut model = component_histories(ir, "other", false, 0);
+            let mut typed = crate::ir_wire::to_value(&model.ir).unwrap();
+            typed["geometry"]["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["id"] == CUBE);
+            let cube = typed["geometry"].to_string();
+            let records = |held: Owned| {
+                held.iter()
+                    .map(|(name, _)| -> Value {
+                        let own = format!("synthetic:{name}:");
+                        serde_json::from_str(&cube.replace("synthetic:cube:", &own)).unwrap()
+                    })
+                    .reduce(|mut all, more| {
+                        for (arena, rows) in more.as_object().unwrap() {
+                            if let (Some(all), Some(rows)) =
+                                (all[arena].as_array_mut(), rows.as_array())
+                            {
+                                all.extend(rows.iter().cloned());
+                            }
+                        }
+                        all
+                    })
+                    .unwrap()
+            };
+            let scope = typed["design"]["scopes"][0]["definition"].clone();
+            let states: Vec<Value> = self
+                .states
+                .iter()
+                .map(|(after, held)| {
+                    let owners: serde_json::Map<String, Value> = held
+                        .iter()
+                        .map(|(name, owner)| (format!("synthetic:{name}:body#0"), json!(owner)))
+                        .collect();
+                    json!({"id": format!("test:design:evaluation#{after}"), "scope": scope,
+                        "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                            "value": {"kind": "feature", "value": design::feature_id(*after)}}},
+                        "content": {"base": {"kind": "empty"}, "delta": {
+                            "records": records(held), "removed": [], "names": [],
+                            "owners": owners, "members": {}, "instance_bodies": [],
+                            "poses": []}}})
+                })
+                .collect();
+            typed["design"]["evaluations"] = Value::Array(states);
+            let (_, ends) = self.states.last().unwrap();
+            typed["geometry"] = records(ends);
+            let held_by = |part: &str| -> Vec<String> {
+                ends.iter()
+                    .filter(|(_, owner)| *owner == part)
+                    .map(|(name, _)| format!("synthetic:{name}:body#0"))
+                    .collect()
+            };
+            for row in typed["model"]["product_definitions"]
+                .as_array_mut()
+                .unwrap()
+            {
+                let part = row["id"].as_str().unwrap().to_owned();
+                row["bodies"] = json!(held_by(&part));
+            }
+            // Only cadmpeg's Fusion steps are read as pastes.
+            let text = typed
+                .to_string()
+                .replace("test:design:feature#", "f3d:design:feature#");
+            *model.ir = crate::test_products::read(&serde_json::from_str(&text).unwrap());
+            let document = placed_document(&model);
+            let slices = slicing::Index::value(&document).unwrap();
+            [BLOCK, PASTED_INTO].map(|part| {
+                let bodies = held_by(part);
+                let bodies: Vec<&str> = bodies.iter().map(String::as_str).collect();
+                let owner = HistoryOwner::Definition(part);
+                (!bodies.is_empty()).then(|| {
+                    slice(&model, &slices, &bodies, owner, "Part".to_owned(), true).unwrap()
+                })
+            })
+        }
+    }
+
+    /// Block's first step, which makes its cube.
+    fn block_step() -> Value {
         use crate::design_history::tests as design;
-        const OTHER: &str = "f3d:model:component#other";
-        let mut paste = json!({"kind": "stored", "value": {"bodies": ["synthetic:pasted:body#0"],
-            "tessellations": [], "origin": {"kind": "base"}, "native_options": {},
-            "source_settings": {}}});
-        if cut {
-            let source = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
-                "target": {"kind": "native", "value": {}},
-                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [41]}},
-                "resolved": [{"kind": "body", "value": "synthetic:gone:body#0"}]}]}});
-            paste["value"]["origin"] = json!({"kind": "linked", "source": source});
-            paste["value"]["native_options"]["f3d:source_removed"] =
-                json!({"kind": "bool", "value": {"kind": "literal", "value": true}});
-        }
         let block = design::extrude(1, Some(design::blind(5.0)), design::new_body());
-        let features = vec![
-            design::feature(1, "Block", block),
-            design::feature(2, "Paste", paste),
-        ];
-        let ir = design::scopes(features, vec![design::square_sketch(1, 1)], &[]);
-        let mut model = component_histories(ir, "other", false, 0);
-        let mut typed = crate::ir_wire::to_value(&model.ir).unwrap();
-        typed["geometry"]["bodies"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|row| row["id"] == "synthetic:cube:body#0");
-        let cube = typed["geometry"].clone();
-        let with = |space: &str| -> Value {
-            let renamed = cube.to_string().replace("synthetic:cube:", space);
-            let more: Value = serde_json::from_str(&renamed).unwrap();
-            let mut all = cube.clone();
-            for (arena, rows) in more.as_object().unwrap() {
-                if let (Some(all), Some(rows)) = (all[arena].as_array_mut(), rows.as_array()) {
-                    all.extend(rows.iter().cloned());
-                }
-            }
-            all
+        design::feature(1, "Block", block)
+    }
+
+    /// The operation of step `n` in the design of `part`, and its projected row.
+    fn step_in(part: &Model, n: u32) -> Option<(Value, Value)> {
+        let id = format!("f3d:design:feature#{n}");
+        let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+        let find = |rows: &Value| {
+            rows.as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row["id"] == id.as_str())
+                .cloned()
         };
-        let (before, after) = (with("synthetic:gone:"), with("synthetic:pasted:"));
-        let scope = typed["design"]["scopes"][0]["definition"].clone();
-        let state = |n: u32, records: &Value, second: &str, owner: &str| {
-            let mut owners = json!({"synthetic:cube:body#0": BLOCK});
-            owners[second] = json!(owner);
-            json!({"id": format!("test:design:evaluation#{n}"), "scope": scope,
-                "status": "current", "of": {"kind": "state", "value": {"kind": "after",
-                    "value": {"kind": "feature", "value": design::feature_id(n)}}},
-                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
-                    "removed": [], "names": [], "owners": owners, "members": {},
-                    "instance_bodies": [], "poses": []}}})
-        };
-        typed["design"]["evaluations"] = json!([
-            state(1, &before, "synthetic:gone:body#0", BLOCK),
-            state(2, &after, "synthetic:pasted:body#0", OTHER),
-        ]);
-        typed["geometry"] = after;
-        let definitions = typed["model"]["product_definitions"].as_array_mut();
-        for row in definitions.unwrap() {
-            if row["id"] == OTHER {
-                row["bodies"] = json!(["synthetic:pasted:body#0"]);
-            }
-        }
-        *model.ir = crate::test_products::read(&typed);
-        let mut document = placed_document(&model);
-        for row in document["model"]["features"].as_array_mut().unwrap() {
-            let pasted = row["id"] == design::feature_id(2);
-            row["product_definition"] = json!(if pasted { OTHER } else { BLOCK });
-        }
-        let slices = slicing::Index::value(&document).unwrap();
-        [
-            (BLOCK, "synthetic:cube:body#0"),
-            (OTHER, "synthetic:pasted:body#0"),
-        ]
-        .map(|(owner, body)| {
-            let owner = HistoryOwner::Definition(owner);
-            let part = slice(&model, &slices, &[body], owner, "Part".to_owned(), true).unwrap();
-            serde_json::to_value(&part.ir.design.features).unwrap()
-        })
+        let stated = find(&wire["design"]["features"])?;
+        let row = find(&wire["model"]["features"]).unwrap_or_default();
+        Some((stated["definition"]["operation"].clone(), row))
     }
 
     #[test]
-    fn a_cut_body_leaves_its_part_and_is_a_stored_body_where_it_lands() {
-        let paste = |features: &Value| -> Option<Value> {
-            let id = crate::design_history::tests::feature_id(2);
-            let rows = features.as_array().unwrap();
-            let row = rows.iter().find(|row| row["id"] == id)?;
-            Some(row["definition"]["operation"].clone())
-        };
-        let [from, to] = slices_of_a_cut_and_paste(true);
-        // The history of the part it leaves stops there, so its final shape stands.
-        let left = paste(&from).unwrap();
-        assert_eq!(left["value"]["kind"], "dutchman:validation-refused");
-        assert!(
-            left.to_string()
-                .contains("moves a body of this part into another component"),
-            "{left}"
-        );
-        let landed = paste(&to).unwrap();
+    fn a_body_copied_into_another_component_goes_into_that_part_alone() {
+        use crate::design_history::tests as design;
+        // The step states no component, and Block's timeline lists it.
+        let copy = json!({"kind": "extract", "value": {"source": body_pick(CUBE),
+            "native_options": {}, "source_settings": {}}});
+        let [from, to] = Pasting {
+            steps: vec![block_step(), design::feature(2, "Paste", copy)],
+            states: &[
+                (1, &[("cube", BLOCK)][..]),
+                (2, &[("cube", BLOCK), ("pasted", PASTED_INTO)][..]),
+            ],
+        }
+        .slices()
+        .map(Option::unwrap);
+        assert!(step_in(&from, 1).is_some());
+        assert_eq!(step_in(&from, 2), None);
+        let (landed, _) = step_in(&to, 2).unwrap();
         assert_eq!(landed["kind"], "stored");
-        let bodies = &landed["value"]["bodies"];
-        assert_eq!(bodies, &json!(["synthetic:pasted:body#0"]));
-        assert_eq!(landed["value"]["origin"]["kind"], "base");
-        assert!(!to.to_string().contains("synthetic:gone:"), "{to}");
-        // Without the option the paste says nothing of a source, and Block is as before.
-        let [from, to] = slices_of_a_cut_and_paste(false);
-        assert_eq!(paste(&from), None);
-        assert_eq!(paste(&to).unwrap()["kind"], "stored");
+        assert_eq!(landed["value"]["bodies"], json!([PASTED]));
+        for (part, body) in [(&from, CUBE), (&to, PASTED)] {
+            let bodies: Vec<&str> = part
+                .ir
+                .geometry
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str())
+                .collect();
+            assert_eq!(bodies, [body]);
+        }
+    }
+
+    /// Steps of Block: the cube, a pasted component, and `later`.
+    fn with_a_pasted_component(later: Vec<Value>) -> Vec<Value> {
+        use crate::design_history::tests as design;
+        let mut steps = vec![
+            block_step(),
+            design::feature(2, "Paste", design::native("f3d:CopyPaste")),
+        ];
+        for step in &mut steps {
+            step["component"] = json!(BLOCK);
+        }
+        steps.extend(later);
+        steps
+    }
+
+    /// Whether the pasted component stops the history of `part`.
+    fn paste_stops(part: &Model) -> bool {
+        let (operation, row) = step_in(part, 2).unwrap();
+        let kind = &operation["value"]["kind"];
+        let refused = kind == "dutchman:validation-refused";
+        assert!(refused || kind == "f3d:CopyPaste", "{operation}");
+        let reason = &row["definition"]["value"]["value"]["projection_reason"];
+        assert_eq!(refused, reason.is_string(), "{row}");
+        refused
+    }
+
+    #[test]
+    fn a_pasted_component_stops_only_the_part_whose_bodies_it_changes() {
+        for (owner, stops) in [(BLOCK, true), (PASTED_INTO, false)] {
+            let [block, _] = Pasting {
+                steps: with_a_pasted_component(Vec::new()),
+                states: &[
+                    (1, &[("cube", BLOCK)][..]),
+                    (2, &[("cube", BLOCK), ("pasted", owner)][..]),
+                ],
+            }
+            .slices();
+            assert_eq!(paste_stops(&block.unwrap()), stops, "{owner}");
+        }
+    }
+
+    #[test]
+    fn a_pasted_component_does_not_seem_to_make_a_body_that_a_later_step_picks() {
+        use crate::design_history::tests as design;
+        // The other component makes a body after the paste, and Block picks it. No state is
+        // stored after the paste, so in Block's slice the next one stands there.
+        let made = design::extrude(3, Some(design::blind(5.0)), design::new_body());
+        let mut made = design::feature(3, "Other", made);
+        made["component"] = json!(PASTED_INTO);
+        let picks = json!({"kind": "delete_bodies", "value": {"bodies": body_pick(PASTED),
+            "retain": "delete_selected", "native_options": {}, "source_settings": {}}});
+        let mut picks = design::feature(4, "Pick", picks);
+        picks["component"] = json!(BLOCK);
+        let held: Owned = &[("cube", BLOCK), ("pasted", PASTED_INTO)];
+        let [block, _] = Pasting {
+            steps: with_a_pasted_component(vec![made, picks]),
+            states: &[(1, &[("cube", BLOCK)][..]), (3, held), (4, held)],
+        }
+        .slices();
+        let block = block.unwrap();
+        assert!(step_in(&block, 4).is_some());
+        assert_eq!(step_in(&block, 3), None);
+        assert!(!paste_stops(&block));
     }
 
     #[test]

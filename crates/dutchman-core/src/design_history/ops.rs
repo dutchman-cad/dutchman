@@ -43,7 +43,7 @@ pub(super) fn body_free_marker(operation: &Value) -> Option<&'static str> {
 }
 
 /// Why a pasted component that changes the bodies stops the history.
-pub(super) const PASTE_CHANGES_BODIES: &str =
+pub(crate) const PASTE_CHANGES_BODIES: &str =
     "a pasted component that changes the design's bodies is not supported yet";
 
 /// Whether this is Fusion's Copy/Paste of a component.
@@ -256,9 +256,6 @@ fn project_operation(
             super::sheet::project(payload(operation), feature, plan, sketches, binder)
         }
         Some("stored") => {
-            if super::body::pasted::is_cut(operation) {
-                return Err(super::body::pasted::cut_refusal(operation, feature, plan));
-            }
             let value = payload(operation);
             refuse_stated(
                 value,
