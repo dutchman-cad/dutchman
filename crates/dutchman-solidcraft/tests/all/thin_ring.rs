@@ -192,9 +192,7 @@ fn thin_model(loops: &[Loop; 2], thickness: &Value) -> Model {
         linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
-        preview: None,
         assembly: None,
-        linked_copies: Default::default(),
     };
     let sketch = common::sketch_on(1, 1, "Loops", [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     common::with_design(
