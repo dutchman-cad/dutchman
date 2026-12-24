@@ -3046,7 +3046,7 @@ fn helical_handedness_and_reversal_replay_on_the_correct_side_of_the_axis() {
 }
 
 #[test]
-fn freecad_f13a_keeps_its_helix_and_replays_at_the_recipe_volume() {
+fn freecad_f13a_maps_its_helix_and_keeps_the_original_for_its_tilted_ends() {
     let input =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/F13a-freecad-1.1.4.FCStd");
     let model = dutchman_core::read(
@@ -3078,8 +3078,15 @@ fn freecad_f13a_keeps_its_helix_and_replays_at_the_recipe_volume() {
         &model,
         &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
     );
-    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
-    assert_eq!(report.outcome().unwrap().check, Check::Verified);
+    // FreeCAD cuts the ends square to the wire, which climbs at 4.55 degrees; a SolidCraft coil
+    // cuts them in a plane through its axis. That is up to 0.08 mm at the 1 mm wire's edge, and
+    // only the area tells, because what one end lacks the other has.
+    assert_eq!(report.outcome().unwrap().mode, Mode::Import, "{report:?}");
+    assert!(
+        history_line(&report).contains("a body's area is "),
+        "{}",
+        history_line(&report)
+    );
     let volume = volumes(&cli, &bytes);
     assert_eq!(volume.len(), 1);
     // The existing replay bound is area times mesh chord (5e-5 of the body's size).
@@ -24647,9 +24654,11 @@ fn intermediate_coincident_join_does_not_confirm_scope_from_centers() {
             .any(|loss| loss.code.as_deref() == Some("history/body-scope-confirmed")),
         "{report:?}"
     );
-    assert_eq!(
-        report.outcome().unwrap().check,
-        Check::Verified,
+    // The host gives both cubes one name and answers no question about their surfaces, so the
+    // history can match by its measures but not be confirmed.
+    assert!(
+        matches!(&report.outcome().unwrap().check,
+            Check::Unverified(why) if why.starts_with("not confirmed: the surfaces of body ")),
         "{report:?}"
     );
 }

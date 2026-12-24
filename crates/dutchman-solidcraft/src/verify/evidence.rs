@@ -1408,12 +1408,17 @@ mod tests {
             "check",
             &mut report,
         );
+        // Measured exactly, the holes already show in volume and area. The box and the center
+        // of mass stay the same: the holes lie symmetrically.
         assert!(
-            matches!(outcome, Outcome::Differs(ref why) if why.contains("merged") || why.contains("analytic faces")),
+            matches!(outcome, Outcome::Differs(ref why) if why.starts_with("a body's volume is ")),
             "{outcome:?}"
         );
         let geometry = &report.verification_checks()[0]["geometry"];
-        for check in ["volume", "surface_area", "bounding_box", "centroid"] {
+        for check in ["volume", "surface_area"] {
+            assert_eq!(status(geometry, check), "fail", "{check}");
+        }
+        for check in ["bounding_box", "centroid"] {
             assert_eq!(status(geometry, check), "pass", "{check}");
         }
         assert_eq!(status(geometry, "merged_faces"), "fail");
