@@ -685,11 +685,7 @@ fn a_design_with_its_picture_is_opened_by_the_check_of_its_steps() {
     let built = written_verification::LastOpening::default();
     // Without a step to check, nothing else would open the file as it is given out.
     for (mut report, openings) in [(report, 0), (Report::default(), 1)] {
-        built.keep(
-            b"design",
-            serde_json::json!({"bodies":[],"timeline":[]}),
-            Duration::ZERO,
-        );
+        built.keep(b"design", serde_json::json!({"bodies":[],"timeline":[]}));
         built.picture_added(b"design", b"pictured");
         writer.verify_written(&model, b"pictured", &built, &mut report, None);
         assert_eq!(host.given("saved design opening").len(), openings);
