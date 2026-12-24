@@ -165,10 +165,10 @@ fn designation(fit: &LimitsAndFits) -> String {
     format!("{letter}{}", fit.grade.as_str())
 }
 
-/// A number in the source's format, or with every digit it has where the source states none.
+/// A number in the source's format, or with ten places at most where the source states none.
 fn formatted(value: f64, format: Option<&NumberFormat>) -> String {
     let Some(format) = format else {
-        return value.to_string();
+        return without_empty_sign(plain_number(value));
     };
     let step = format.round_to.map(|step| step.get()).filter(|s| *s > 0.0);
     let value = step.map_or(value, |step| (value / step).round() * step);
@@ -181,10 +181,13 @@ fn formatted(value: f64, format: Option<&NumberFormat>) -> String {
                 text
             }
         }
-        None if step.is_some() => plain_number(value),
-        None => value.to_string(),
+        None => plain_number(value),
     };
-    // A small negative number that rounds to zero has no sign.
+    without_empty_sign(text)
+}
+
+/// The number without its sign where a small negative one was rounded to zero.
+fn without_empty_sign(text: String) -> String {
     match text.strip_prefix('-') {
         Some(digits) if digits.chars().all(|c| matches!(c, '0' | '.')) => digits.to_owned(),
         _ => text,
@@ -429,9 +432,20 @@ fn linear(pen: &mut Pen, layout: &Layout<'_>, a: [f64; 2], b: [f64; 2]) -> Optio
             second: b,
             line_at: end,
             angle: uy.atan2(ux).to_degrees(),
-            oblique: directions.map(|[_, extension]| extension.to_degrees()),
+            oblique: directions
+                .map(|_| turn_between(line, extension))
+                .filter(|turn| (turn - 90.0).abs() > PARALLEL),
         },
     })
+}
+
+/// The angle from the direction `line` to the direction `extension`, both of lines without a
+/// front, so from 0 to 180 degrees.
+fn turn_between(line: [f64; 2], extension: [f64; 2]) -> f64 {
+    cross(line, extension)
+        .atan2(dot(line, extension))
+        .to_degrees()
+        .rem_euclid(180.0)
 }
 
 /// The direction from a circle's center to its dimension's text, or to the stated point where
@@ -642,6 +656,12 @@ mod tests {
             ..number_format()
         };
         assert_eq!(formatted(30.0, Some(&trimmed)), "30");
+        // Degrees worked out from radians keep no noise, with a format and without one.
+        let sixty = std::f64::consts::FRAC_PI_3.to_degrees();
+        assert_eq!(formatted(sixty, None), "60");
+        assert_eq!(formatted(sixty, Some(&number_format())), "60");
+        assert_eq!(formatted(-1e-14, None), "0");
+        assert_eq!(formatted(12.345, None), "12.345");
         assert_eq!(formatted(30.5, Some(&trimmed)), "30.5");
         assert_eq!(formatted(-0.001, Some(&trimmed)), "0");
     }
@@ -718,6 +738,19 @@ mod tests {
         };
         assert_eq!(angle, 0.0);
         assert!((oblique.unwrap() - 60.0).abs() < 1e-9);
+        // The slant of the extension lines is measured from the dimension line, not the page.
+        let slanted = |directions| {
+            let mut layout = layout(Kind::Distance, &anchors, [15.0, 60.0]);
+            layout.directions = Some(directions);
+            match drawn(&layout, &shown("30"), None, 2.5).unwrap().measure {
+                Measure::Linear { angle, oblique, .. } => (angle, oblique),
+                other => panic!("a turned dimension was expected: {other:?}"),
+            }
+        };
+        let (sixth, half) = (std::f64::consts::FRAC_PI_6, std::f64::consts::FRAC_PI_2);
+        let (angle, oblique) = slanted([sixth, half]);
+        assert!((angle - 30.0).abs() < 1e-9 && (oblique.unwrap() - 60.0).abs() < 1e-9);
+        assert_eq!(slanted([sixth, sixth + half]).1, None);
         let mut parallel = layout(Kind::Distance, &anchors, [15.0, 60.0]);
         parallel.directions = Some([0.5, 0.5]);
         assert!(drawn(&parallel, &shown("30"), None, 2.5).is_none());

@@ -250,9 +250,10 @@ fn pages_from_records(
                                 );
                             }
                         }
+                        let mut without_size = 0_usize;
                         for text in &template.texts {
-                            // A text with no stored height has no size to write.
                             let Some(height) = text.height else {
+                                without_size += 1;
                                 continue;
                             };
                             document.entities.push((
@@ -267,6 +268,13 @@ fn pages_from_records(
                                 },
                             ));
                         }
+                        if without_size > 0 {
+                            notes.push(
+                                Severity::Dropped,
+                                name(drawing),
+                                format!("title block texts with no stated height were left out: {without_size}"),
+                            );
+                        }
                         notes.push(Severity::Degraded, name(drawing), "template primitives and resolved baseline text are kept; stroke, fill, font appearance, and editable field associations are not carried");
                     } else {
                         notes.push_at(Stage::Project, Severity::Dropped, name(drawing), "template has no neutral primitives or resolved text; frame and title block cannot be written");
@@ -280,8 +288,10 @@ fn pages_from_records(
                     let placed = arena
                         .listing(id)
                         .is_some_and(|(_, placed)| placed.position.is_some());
+                    let mut not_shown = 0_usize;
                     for curve in &view.curves {
                         if curve.displayed == Some(false) {
+                            not_shown += 1;
                             continue;
                         }
                         let suffix = match curve.source {
@@ -322,9 +332,16 @@ fn pages_from_records(
                                 Stage::Project,
                                 Severity::Dropped,
                                 name(drawing),
-                                "a NURBS curve of a degree above 10 or with a weight that is not positive has no DXF form; the curve was left out",
+                                "a curve has no DXF form (a NURBS curve of a degree above 10 or with a weight that is not positive, or a value out of range); the curve was left out",
                             );
                         }
+                    }
+                    if not_shown > 0 {
+                        notes.push(
+                            Severity::Info,
+                            name(drawing),
+                            format!("view curves that the drawing does not show were left out: {not_shown}"),
+                        );
                     }
                 }
                 DrawingDefinition::Native { native_type } => notes.push(
@@ -411,7 +428,7 @@ fn pages_from_records(
                                     text,
                                 },
                             ));
-                            notes.push(Severity::Degraded, subject, "dimension is text only: its reference points or a supported linear or radial kind are not available, so no lines or arrows are written; font family and its link to the model's edges are not carried");
+                            notes.push(Severity::Degraded, subject, "dimension is text only: its reference points or a supported linear or radial kind are not available, or its text is longer than 250 characters, so no lines or arrows are written; font family and its link to the model's edges are not carried");
                         }
                     } else {
                         omitted_dimensions += 1;
@@ -1151,6 +1168,37 @@ mod tests {
         let pages = pages_of(&model);
         assert_eq!(pages[0].dimension_representation, "text_only");
         check::check(&pages[0].bytes);
+    }
+
+    #[test]
+    fn what_a_page_does_not_show_and_texts_without_a_size_are_counted() {
+        let mut model = model();
+        if let DrawingDefinition::View(view) = &mut model.ir.model.drawings[1].definition {
+            view.curves = vec![
+                line(None, CurveVisibility::Visible, false),
+                line(None, CurveVisibility::Visible, false),
+                line(None, CurveVisibility::Visible, true),
+            ];
+        }
+        if let DrawingDefinition::Template(template) = &mut model.ir.model.drawings[2].definition {
+            template.geometry.as_mut().unwrap().texts[0].height = None;
+        }
+        let pages = pages_of(&model);
+        assert_eq!(pages[0].entities_per_layer["VIEW_1_Front"], 1);
+        assert_eq!(pages[0].entities_per_layer["TITLE_BLOCK"], 0);
+        for detail in [
+            "does not show were left out: 2",
+            "no stated height were left out: 1",
+        ] {
+            assert!(
+                pages[0]
+                    .report
+                    .losses()
+                    .iter()
+                    .any(|loss| loss.detail.contains(detail)),
+                "{detail}"
+            );
+        }
     }
 
     #[test]

@@ -100,8 +100,8 @@ pub enum Measure {
         second: [f64; 2],
         line_at: [f64; 2],
     },
-    /// The distance of two points along a direction, in degrees. `oblique` is the direction of
-    /// the extension lines where the source states one.
+    /// The distance of two points along a direction, in degrees. `oblique` is the angle from
+    /// that direction to the extension lines where they do not stand square on it.
     Linear {
         first: [f64; 2],
         second: [f64; 2],
