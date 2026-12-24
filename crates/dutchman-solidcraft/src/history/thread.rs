@@ -857,7 +857,8 @@ fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f6
 /// Whether a threaded hole, `radius` wide and not at odds with its minor diameter, had that size
 /// before the thread. A face read from the thread's input state is the hole before the thread,
 /// so the stated minor diameter settles it. For a final face, a coaxial cylinder of the same
-/// radius in that state does.
+/// radius in that state does, unless another one within 3 % could be this hole as well: two
+/// threaded holes on one axis, the first already at its class size.
 fn hole_kept_its_size(
     feature: &Value,
     definition: &Value,
@@ -872,8 +873,13 @@ fn hole_kept_its_size(
     {
         return number(definition.get("minor_diameter")).is_some_and(|diameter| diameter > 0.0);
     }
-    input_radii(feature, ctx, on_axis, axis)
-        .is_some_and(|radii| radii.iter().any(|before| (before - radius).abs() <= 1e-4))
+    input_radii(feature, ctx, on_axis, axis).is_some_and(|radii| {
+        radii.iter().any(|b| (b - radius).abs() <= 1e-4)
+            && !radii.iter().any(|b| {
+                let d = (b - radius).abs();
+                d > 1e-4 && d <= 0.03 * b
+            })
+    })
 }
 
 /// Fusion can store a cosmetic thread's face at the thread class's diameter (Ø9.85 for an M10
@@ -1624,18 +1630,29 @@ mod tests {
         // Stored at the class's minor diameter, 6.4455 mm. The line at 4 mm belongs to another
         // cylinder on the same axis and never resizes the hole. Whether the hole was drilled at
         // that size or at 6.4 mm shows in the input state alone; without one it is reported.
-        for (before, reported) in [(None, true), (Some(3.22275), false)] {
+        // A second hole on the axis that is still at 3.2 mm leaves open which one this is.
+        for (before, reported) in [
+            (&[][..], true),
+            (&[3.22275][..], false),
+            (&[3.22275, 3.2][..], true),
+        ] {
             for target in ["0.53.0", "0.54.1"] {
                 let mut model = hole_model(3.22275, 9.0);
                 model["sketch_entities"] = json!([{"id": "e", "sketch": "s",
                     "construction": false, "geometry": {"kind": "line",
                         "start": {"u": 4.0, "v": 0.0}, "end": {"u": 4.0, "v": 8.0}}}]);
-                if let Some(before) = before {
-                    let mut surface = model["surfaces"][0]["geometry"]["value"].clone();
-                    surface["radius"] = json!(before);
-                    model["feature_input_topologies"] = json!([{"id": "state",
-                        "input_of": "thread",
-                        "face_geometry": [{"face": "old", "surface": surface, "reversed": true}]}]);
+                if !before.is_empty() {
+                    let rows: Vec<Value> = before
+                        .iter()
+                        .enumerate()
+                        .map(|(i, radius)| {
+                            let mut surface = model["surfaces"][0]["geometry"]["value"].clone();
+                            surface["radius"] = json!(radius);
+                            json!({"face": format!("old{i}"), "surface": surface, "reversed": true})
+                        })
+                        .collect();
+                    model["feature_input_topologies"] =
+                        json!([{"id": "state", "input_of": "thread", "face_geometry": rows}]);
                 }
                 let mut ctx = Context::testing(&model);
                 ctx.target_version = target.parse().unwrap();
