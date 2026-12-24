@@ -54,6 +54,10 @@ pub const FACE_DEGENERATE: &str = "sketchup/face-degenerate";
 pub const TAGS_NOT_WRITTEN: &str = "sketchup/tags-not-written";
 /// Code for faces whose tag the file does not name.
 pub const TAG_UNNAMED: &str = "sketchup/tag-unnamed";
+/// Code for hidden faces that show, as others of their body are not hidden.
+pub const HIDDEN_FACES_SHOWN: &str = "sketchup/hidden-faces-shown";
+/// Code for a file whose tag folders could not be read.
+pub const TAG_FOLDERS_UNREAD: &str = "sketchup/tag-folders-unread";
 /// Code for what the file holds that is not read, such as texts and textures.
 pub const LEFT_OUT: &str = "sketchup/left-out";
 /// Code for faces the reader found a fault in, or could not check for one.
@@ -225,6 +229,7 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
     }
     ir.model.product_definitions = std::mem::take(&mut written.list);
     written.report(&ir, document.unnamed_tags, report);
+    report_shown(document, report);
     report_open(document, report);
     report_faults(document, report);
     report_left_out(&document.left_out, report);
@@ -345,6 +350,34 @@ fn report_faults(document: &dutchman_skp::Document, report: &mut Report) {
         FACE_FAULTS,
         format!("faces with a fault in the file: {}", found.join("; ")),
     );
+}
+
+/// Notes for what shows here though SketchUp hides it, or may hide it.
+fn report_shown(document: &dutchman_skp::Document, report: &mut Report) {
+    let hidden = document.shown_hidden_faces;
+    if hidden > 0 {
+        let faces = if hidden == 1 {
+            "hidden face shows"
+        } else {
+            "hidden faces show"
+        };
+        report.push_coded(
+            Severity::Degraded,
+            "faces",
+            HIDDEN_FACES_SHOWN,
+            format!(
+                "{hidden} {faces}, counted once per component: a body or a cavity can only be hidden as a whole, and not all of its faces are"
+            ),
+        );
+    }
+    if document.unread_tag_folders {
+        report.push_coded(
+            Severity::Degraded,
+            "tags",
+            TAG_FOLDERS_UNREAD,
+            "the file's tag folders could not be read, so what a hidden folder hides in SketchUp may show",
+        );
+    }
 }
 
 /// One note for what the file holds that is not read.
@@ -1310,6 +1343,8 @@ mod tests {
             parts: vec![block],
             instances: vec![instance],
             unnamed_tags: 3,
+            shown_hidden_faces: 2,
+            unread_tag_folders: true,
             ..Default::default()
         };
         let mut report = Report::default();
@@ -1326,7 +1361,22 @@ mod tests {
             .iter()
             .filter_map(|loss| loss.code.as_deref())
             .collect();
-        assert_eq!(codes, [TAGS_NOT_WRITTEN, TAG_UNNAMED]);
+        assert_eq!(
+            codes,
+            [
+                TAGS_NOT_WRITTEN,
+                TAG_UNNAMED,
+                HIDDEN_FACES_SHOWN,
+                TAG_FOLDERS_UNREAD
+            ]
+        );
+        assert_eq!(
+            details(&report, HIDDEN_FACES_SHOWN),
+            [
+                "2 hidden faces show, counted once per component: a body or a cavity can only be \
+              hidden as a whole, and not all of its faces are"
+            ]
+        );
     }
 
     /// A block with one face gone, so that it stays open for `reason`.
