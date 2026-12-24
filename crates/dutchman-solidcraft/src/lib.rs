@@ -4629,6 +4629,19 @@ fn empty_assembly(model: &Model) -> bool {
         .is_some_and(|assembly| assembly.placements.is_empty())
 }
 
+/// Whether a timeline holding this step's outcome is complete: the step is written, needs no
+/// feature, or does nothing in the source.
+fn step_maps(step: &FeatureOutcome) -> bool {
+    match step.status {
+        FeatureStatus::Mapped | FeatureStatus::NotNeeded => true,
+        FeatureStatus::LeftOut => matches!(
+            step.reason.as_deref(),
+            Some("suppressed in the source" | "changes no geometry in the source")
+        ),
+        FeatureStatus::Blocked | FeatureStatus::Frozen => false,
+    }
+}
+
 /// What the report says of a part that holds sketches and no solids or surfaces.
 const SKETCHES_ONLY_NOTE: &str = "This part has only sketches; Dutchman wrote them as sketches.";
 
@@ -5082,6 +5095,118 @@ impl SolidCraftWriter {
 }
 
 impl SolidCraftWriter {
+    /// Writes a design whose bodies are all meshes. Its timeline is written when every step of
+    /// the design maps and a mesh import is among them. Otherwise the meshes are written alone,
+    /// and each step that does not map is named.
+    fn write_mesh_design(
+        &self,
+        model: &Model,
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) -> Result<Vec<u8>, Error> {
+        const NO_SOLID: &str = "the design holds mesh bodies, kept as they are";
+        let version = self.resolved_version();
+        let bodies = mesh::bodies(model, version);
+        let mut features = Vec::new();
+        let mut why_not = None;
+        if !self.import_only && !model.ir.design.features.is_empty() {
+            let mut notes = Report::default();
+            let mut mapping = history::map_until(
+                model,
+                &mut notes,
+                version,
+                self.sketches,
+                report.losses(),
+                None,
+            );
+            mapping.withdraw_notes(&mut notes);
+            let unmapped: Vec<String> = mapping
+                .features
+                .iter()
+                .filter(|step| !step_maps(step))
+                .map(|step| {
+                    format!(
+                        "step \"{}\" not mapped: {}",
+                        step.name.as_deref().unwrap_or(&step.kind),
+                        step.reason.as_deref().unwrap_or("it is not supported yet")
+                    )
+                })
+                .collect();
+            features = mapping.features;
+            why_not = match mapping.result {
+                Err(reason) => Some(reason),
+                Ok(history) => {
+                    let imports_mesh = history.features.iter().any(|feature| {
+                        feature.get("type").and_then(Value::as_str) == Some("mesh_import")
+                    });
+                    match &history.stop {
+                        Some(reason) => Some(reason.clone()),
+                        None if !unmapped.is_empty() => Some("a step does not map".to_owned()),
+                        None if !imports_mesh => {
+                            Some("its history has no mesh import step".to_owned())
+                        }
+                        None => {
+                            mesh::check_range(&bodies)?;
+                            report.append(notes);
+                            report_sketches(&features, report);
+                            report.push(Severity::Info, HISTORY, self.history_summary(&history));
+                            let bytes = self.history_design_report(
+                                model,
+                                &history,
+                                "",
+                                Live::Whole,
+                                self.should_stand_up(),
+                                report,
+                            )?;
+                            let bytes = mesh::add_to_container(
+                                &bytes,
+                                model,
+                                &bodies,
+                                self.should_stand_up(),
+                                report,
+                            )?;
+                            report.set_outcome(Outcome {
+                                mode: Mode::History,
+                                check: Check::NotApplicable(format!(
+                                    "{NO_SOLID}; there is no solid to compare"
+                                )),
+                                features,
+                            });
+                            let bytes = self.check_opening(bytes, report, evaluator)?;
+                            return Ok(self.with_thumbnail(bytes, report));
+                        }
+                    }
+                }
+            };
+            for step in unmapped {
+                report.push(Severity::Degraded, HISTORY, step);
+            }
+        }
+        let mut doc = document::parameters_design(model, &[]);
+        mesh::add_to_design(&mut doc, model, &bodies, self.should_stand_up(), report)?;
+        let mut design = container::Container::empty();
+        for body in &bodies {
+            let (name, bytes) = mesh::blob(body);
+            design.add_blob(&name, &bytes)?;
+        }
+        let bytes = design.finish(&doc)?;
+        let check = match why_not {
+            Some(why) => {
+                report.push(Severity::Info, HISTORY, format!("not written: {why}"));
+                Check::Flattened(why)
+            }
+            None => Check::NotApplicable(format!("{NO_SOLID}; there is no history to replay")),
+        };
+        output_links::not_written(&mut features);
+        report.set_outcome(Outcome {
+            mode: Mode::Import,
+            check,
+            features,
+        });
+        let bytes = self.check_opening(bytes, report, evaluator)?;
+        Ok(self.with_thumbnail(bytes, report))
+    }
+
     fn write_design(
         &self,
         model: &Model,
@@ -5168,26 +5293,7 @@ impl SolidCraftWriter {
             return Ok(bytes);
         }
         if mesh::only(model, self.resolved_version()) {
-            let bodies = mesh::bodies(model, self.resolved_version());
-            let mut doc = document::parameters_design(model, &[]);
-            mesh::add_to_design(&mut doc, model, &bodies, self.should_stand_up(), report)?;
-            let mut design = container::Container::empty();
-            for body in &bodies {
-                let (name, bytes) = mesh::blob(body);
-                design.add_blob(&name, &bytes)?;
-            }
-            let bytes = design.finish(&doc)?;
-            report.set_outcome(Outcome {
-                mode: Mode::Import,
-                check: Check::NotApplicable(
-                    "the design holds mesh bodies, kept as they are; there is no history to replay"
-                        .to_owned(),
-                ),
-                features: Vec::new(),
-            });
-            let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
-            let bytes = self.with_thumbnail(bytes, report);
-            return Ok(bytes);
+            return self.write_mesh_design(model, report, final_evaluator.as_ref());
         }
         if parameters_only(model) {
             let (params, _) = history::params::map(model, report);
