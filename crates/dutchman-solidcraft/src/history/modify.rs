@@ -3437,7 +3437,6 @@ mod kept_split_tests {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod captured_tests {
-    use dutchman_core::Model;
     use serde_json::json;
 
     use super::super::Context;
