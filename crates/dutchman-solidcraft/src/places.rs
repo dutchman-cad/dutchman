@@ -25,6 +25,7 @@ struct Body {
     corners: Option<[[f64; 3]; 2]>,
     volume: Option<f64>,
     area: Option<f64>,
+    visible: bool,
 }
 
 fn point(value: &Value) -> Option<[f64; 3]> {
@@ -49,6 +50,7 @@ impl Body {
             corners,
             volume: row.get("volume_mm3").and_then(Value::as_f64),
             area: row.get("area_mm2").and_then(Value::as_f64),
+            visible: row.get("visible").and_then(Value::as_bool) != Some(false),
         })
     }
 
@@ -82,11 +84,13 @@ impl Body {
                 .zip(other.corners)
                 .is_some_and(|(a, b)| near(&a[0], &b[0], slack) && near(&a[1], &b[1], slack)),
         };
-        place && volume
+        self.visible == other.visible && place && volume
     }
 }
 
-/// How many bodies of `originals` and `written` have no match of their own in the other.
+/// How many bodies of `originals` have no match of their own in `written`, and how many shown
+/// bodies of `written` match none of them. A hidden body beside the originals, such as a
+/// history kept for reference, is not one too many.
 fn unmatched(originals: &[Body], written: &[Body]) -> usize {
     let mut taken = vec![false; written.len()];
     let mut alone = 0;
@@ -100,7 +104,11 @@ fn unmatched(originals: &[Body], written: &[Body]) -> usize {
             None => alone += 1,
         }
     }
-    alone + taken.iter().filter(|taken| !**taken).count()
+    let extra = written
+        .iter()
+        .zip(&taken)
+        .filter(|(body, taken)| body.visible && !**taken);
+    alone + extra.count()
 }
 
 fn bodies(
@@ -129,6 +137,7 @@ impl SolidCraftWriter {
         bytes: &[u8],
         report: &mut Report,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+        checking: dutchman_core::time::Instant,
     ) {
         let matched = report
             .outcome()
@@ -161,16 +170,15 @@ impl SolidCraftWriter {
                 )
                 .map_err(|err| err.to_string())?
             };
-            // The finished design was evaluated when it was checked, so only the originals
-            // take time here.
-            let budget = self.opening_budget();
-            let started = dutchman_core::time::Instant::now();
-            let written = bodies(cli.as_ref(), bytes, budget)?;
-            let left = budget.saturating_sub(started.elapsed());
-            if left.is_zero() {
-                return Err("no time was left for the check".to_owned());
-            }
-            let originals = bodies(cli.as_ref(), &originals, left)?;
+            // What is left of the check's time. The finished design was measured when it was
+            // checked, so only the originals should take much of it.
+            let left = || {
+                Some(self.opening_budget().saturating_sub(checking.elapsed()))
+                    .filter(|left| !left.is_zero())
+                    .ok_or_else(|| "no time was left for the check".to_owned())
+            };
+            let written = bodies(cli.as_ref(), bytes, left()?)?;
+            let originals = bodies(cli.as_ref(), &originals, left()?)?;
             Ok(unmatched(&originals, &written))
         })();
         let advice = "Compare the assembly with the original before you edit it.";
@@ -244,6 +252,34 @@ mod tests {
         // The same volumes, one of them on the other part.
         let wrong = [cube(0.0, 995.0), cube(30.0, 1000.0), cube(60.0, 995.0)];
         assert_eq!(unmatched(&originals, &wrong), 4);
+    }
+
+    #[test]
+    fn a_hidden_history_beside_the_originals_is_not_one_too_many() {
+        let hidden = |x: f64| Body {
+            visible: false,
+            ..cube(x, 1000.0)
+        };
+        let originals = [cube(0.0, 1000.0)];
+        assert_eq!(unmatched(&originals, &[cube(0.0, 1000.0), hidden(0.0)]), 0);
+        // A hidden body does not stand in for a shown one.
+        assert_eq!(unmatched(&originals, &[hidden(0.0)]), 1);
+        // A source body that is hidden is looked for among the hidden ones.
+        assert_eq!(unmatched(&[hidden(0.0)], &[hidden(0.0)]), 0);
+        assert_eq!(unmatched(&[hidden(0.0)], &[hidden(30.0)]), 1);
+    }
+
+    #[test]
+    fn a_mesh_with_neither_volume_nor_center_is_placed_by_its_box() {
+        let mesh = |x: f64| {
+            Body::read(
+                &json!({"bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 0.0]},
+                "volume_mm3": null}),
+            )
+            .unwrap()
+        };
+        assert_eq!(unmatched(&[mesh(0.0)], &[mesh(0.0)]), 0);
+        assert_eq!(unmatched(&[mesh(0.0)], &[mesh(30.0)]), 2);
     }
 
     #[test]
