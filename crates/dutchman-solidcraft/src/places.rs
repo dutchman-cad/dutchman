@@ -107,12 +107,21 @@ fn unmatched(originals: &[Body], written: &[Body]) -> Result<usize, String> {
             None => alone += 1,
         }
     }
+    let mut unsaid = 0;
     for (body, taken) in written.iter().zip(&taken) {
         match (taken, body.visible) {
             (false, Some(true)) => alone += 1,
-            (false, None) => return Err("SolidCraft did not say which bodies are shown".to_owned()),
+            (false, None) => unsaid += 1,
             _ => {}
         }
+    }
+    // A difference already found is reported as one, whatever is shown. Only where there is
+    // none does an extra body that may be hidden leave the comparison open.
+    if unsaid > 0 {
+        if alone == 0 {
+            return Err("SolidCraft did not say which bodies are shown".to_owned());
+        }
+        alone += unsaid;
     }
     Ok(alone)
 }

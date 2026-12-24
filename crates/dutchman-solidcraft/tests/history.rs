@@ -18901,13 +18901,35 @@ impl dutchman_solidcraft::SolidCraftEvaluator for AutomaticSuffixEvaluator {
         timeout: std::time::Duration,
         label: &str,
     ) -> Result<Vec<Value>, String> {
-        dutchman_solidcraft::SolidCraftEvaluator::run(
+        let mut results = dutchman_solidcraft::SolidCraftEvaluator::run(
             &RecordedEvaluator::default(),
             design,
             commands,
             timeout,
             label,
-        )
+        )?;
+        if label == "body names before each step" {
+            // SolidCraft lists a body under the name it reports, with the step that made it.
+            let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+            let document: Value =
+                serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+            let bodies: Vec<Value> = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["type"] == "extrude")
+                .filter_map(|f| {
+                    let name = format!("{} (2)", f["body_names"][0].as_str()?);
+                    Some(json!({"name": name, "feature": f["id"]}))
+                })
+                .collect();
+            for (command, result) in commands.iter().zip(&mut results) {
+                if command["command"] == "document.inspect" {
+                    result["bodies"] = json!(bodies);
+                }
+            }
+        }
+        Ok(results)
     }
 }
 
@@ -19025,12 +19047,63 @@ fn a_partial_part_without_named_bodies_keeps_the_hidden_history() {
     }
 }
 
+/// Names every body as the design's last extrude states it: SolidCraft keeps a stated name.
+#[derive(Debug)]
+struct StatedNameEvaluator;
+impl dutchman_solidcraft::SolidCraftEvaluator for StatedNameEvaluator {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let name = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .filter(|f| f["type"] == "extrude")
+            .find_map(|f| f["body_names"][0].as_str())
+            .unwrap_or("unit cube");
+        let mut result = dutchman_solidcraft::SolidCraftEvaluator::evaluate(
+            &RecordedEvaluator::default(),
+            design,
+            timeout,
+            label,
+        )?;
+        for body in result["bodies"].as_array_mut().unwrap() {
+            body["name"] = json!(name);
+        }
+        Ok(result)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        dutchman_solidcraft::SolidCraftEvaluator::run(
+            &RecordedEvaluator::default(),
+            design,
+            commands,
+            timeout,
+            label,
+        )
+    }
+}
+
 #[test]
 fn a_partial_assembly_part_keeps_its_features_then_removes_their_bodies_and_imports_the_rest() {
     let mut model = assembly_of_histories();
     let second = &mut model.assembly.as_mut().unwrap().parts[1];
     second.ir = partial_history_model().ir;
-    let (document, report) = convert(&model, &naming_writer(Some("unit cube (2)")));
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(StatedNameEvaluator));
+    let (document, report) = convert(&model, &writer);
     assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
     assert!(!document.to_string().contains("Editable history"));
     let components = document["components"].as_array().unwrap();
@@ -19042,7 +19115,7 @@ fn a_partial_assembly_part_keeps_its_features_then_removes_their_bodies_and_impo
         .collect();
     assert!(own.iter().all(|f| f["suppressed"] == false));
     let remove = own.iter().position(|f| f["type"] == "remove").unwrap();
-    assert_eq!(own[remove]["bodies"], json!(["unit cube (2)"]));
+    assert_eq!(own[remove]["bodies"], json!(["unit cube (Second)"]));
     assert!(own[..remove].iter().any(|f| f["type"] == "extrude"));
     assert_eq!(remove + 2, own.len());
     assert_eq!(own[remove + 1]["type"], "import");
@@ -30670,9 +30743,9 @@ fn a_face_split_beside_a_second_body_of_one_identity_is_refused() {
     );
     assert!(features.iter().all(|f| f["type"] != "split_face"));
     assert!(
-        history_line(&report).contains("not on a unique earlier named body"),
+        split_face_line(&report).contains("not on a unique earlier named body"),
         "{}",
-        history_line(&report)
+        split_face_line(&report)
     );
 }
 
