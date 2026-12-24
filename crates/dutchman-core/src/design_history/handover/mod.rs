@@ -374,8 +374,10 @@ fn sketch_rows(
         let (Some(sketch), Some(id)) = (text(record, "sketch"), text(record, "id")) else {
             continue;
         };
-        let read = projected
-            .remove(id)
+        let row = projected.remove(id);
+        // The projected row names the sketch as the sketch's own row does.
+        let sketch = row.and_then(|row| text(row, "sketch")).unwrap_or(sketch);
+        let read = row
             .map(|row| steps::constraint(values, row))
             .filter(|read| text(read, "kind") != Some("unread"))
             .unwrap_or_else(|| steps::stated_constraint(design, values, record));
@@ -458,6 +460,19 @@ mod tests {
             said("scope f3d:design:scope#1", "test/assumed"),
             Value::Null
         );
+    }
+
+    #[test]
+    fn a_constraint_is_listed_under_the_sketch_its_projected_row_names() {
+        let relation =
+            json!({"kind": "horizontal", "value": {"a": {"kind": "entity", "value": "l"}}});
+        let design = json!({"sketches": [{"id": "x:sketch#A%3AB"}], "sketch_constraints": [
+            {"id": "c", "sketch": "x:sketch#A:B", "relation": relation}]});
+        let sketches = json!([{"id": "x:sketch#A%3AB"}]);
+        let constraints = super::super::sketch::constraints(&design, sketches.as_array().unwrap());
+        let rows = json!({"sketches": sketches, "sketch_constraints": constraints});
+        let listed = sketch_rows(&BTreeMap::new(), &design, &BTreeMap::new(), &rows);
+        assert_eq!(listed[0]["constraints"].as_array().unwrap().len(), 1);
     }
 
     #[test]

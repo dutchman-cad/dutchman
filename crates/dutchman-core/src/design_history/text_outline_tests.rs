@@ -2,7 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use super::super::super::tests::{
-    blind, design_only, extrude, feature, new_body, project, sketch_id, square_sketch,
+    blind, design_only, extrude, feature, new_body, project, sketch_id, square_sketch, whole_sketch,
 };
 use super::*;
 use crate::Report;
@@ -220,6 +220,29 @@ fn a_drawn_circle_around_a_letter_takes_the_letter_as_its_hole() {
             (own("t:outline:1:0"), vec![]),
             (own("c"), vec![own("t:outline:0:0")]),
         ]
+    );
+}
+
+#[test]
+fn a_pick_of_the_sketchs_feature_takes_what_a_pick_of_the_sketch_takes() {
+    let mut entities = outlined("t", "O", &letter_o());
+    entities.push(circle("c", (5.0, 5.0), 40.0));
+    let (sketch, _) = square_sketch(1, 1);
+    let design = json!({"sketches":[sketch],"sketch_entities":entities});
+    let sketches = Sketches::new(&design);
+    let whole = whole_sketch(1);
+    let of_sketch = sketches.profile_selection(&whole, &sketch_id(1)).unwrap();
+    let picks = of_sketch["picks"]["value"].as_array().unwrap();
+    assert_eq!(picks.len(), 2);
+    assert!(picks
+        .iter()
+        .all(|pick| pick["target"]["kind"] == "sketch_region"));
+    let mut of_feature = whole;
+    of_feature["picks"]["value"] =
+        json!([{"target":{"kind":"feature_result","value":"test:design:feature#1"}}]);
+    assert_eq!(
+        sketches.profile_selection(&of_feature, &sketch_id(1)),
+        Ok(of_sketch)
     );
 }
 
