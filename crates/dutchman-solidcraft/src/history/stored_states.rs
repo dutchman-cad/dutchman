@@ -60,14 +60,9 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
         let Some(source) = outcome.source_id.as_deref() else {
             continue;
         };
-        let Some(mut step) = stored.after(part, source) else {
-            continue;
-        };
-        let stated = step.bodies.len();
-        step.bodies
-            .retain(|body| body.as_it_ends || !finished.contains(&body.id));
-        step.complete &= step.bodies.len() == stated;
-        found.insert(*row, step);
+        if let Some(step) = stored.after_except(part, source, &finished) {
+            found.insert(*row, step);
+        }
     }
     history.stored_states = found;
 }

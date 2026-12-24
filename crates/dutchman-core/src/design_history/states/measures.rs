@@ -221,6 +221,17 @@ impl<'a> DesignStates<'a> {
     /// The bodies of `part` the source stores after `feature`. `part` is the design or a slice
     /// of it. `None` when nothing usable is stored there, which is unknown, not "no bodies".
     pub fn after(&self, part: &Model, feature: &str) -> Option<StoredStep> {
+        self.after_except(part, feature, &BTreeSet::new())
+    }
+
+    /// [`Self::after`] without the bodies in `finished` that a later step still changes, which
+    /// are then not measured for it. The step isn't complete when one is left out.
+    pub fn after_except(
+        &self,
+        part: &Model,
+        feature: &str,
+        finished: &BTreeSet<String>,
+    ) -> Option<StoredStep> {
         let owner = self.owner(part)?;
         let measured = self.measured();
         let step = measured.steps.get(feature)?;
@@ -238,13 +249,13 @@ impl<'a> DesignStates<'a> {
         };
         // A state gives each body its owner now. One that came into the component later was not
         // built by the component's own features, so its history can't be expected to hold it.
-        let own: HashSet<&str> = if step.owners_unsure {
+        let steps: HashSet<&str> = if step.owners_unsure {
             let features = part.ir.design.features.iter();
             features.map(|feature| feature.id.as_str()).collect()
         } else {
             HashSet::new()
         };
-        let built = |held: &Held| held.born.as_deref().is_some_and(|born| own.contains(born));
+        let built = |held: &Held| held.born.as_deref().is_some_and(|born| steps.contains(born));
         // Where owners aren't certain, a body left out may have been the component's here: its own
         // one that nothing says the part built, or another's that the part may have built.
         let doubtful = |held: &Held| {
@@ -257,7 +268,7 @@ impl<'a> DesignStates<'a> {
             })
         };
         let complete = step.counted && !(step.owners_unsure && step.bodies.iter().any(doubtful));
-        let bodies = step
+        let own: Vec<&Held> = step
             .bodies
             .iter()
             .filter(|held| {
@@ -265,6 +276,15 @@ impl<'a> DesignStates<'a> {
                     held.owner == wanted && (!step.owners_unsure || built(held))
                 })
             })
+            .collect();
+        let stated = own.len();
+        let compared: Vec<&Held> = own
+            .into_iter()
+            .filter(|held| held.as_it_ends || !finished.contains(&held.id))
+            .collect();
+        let complete = complete && compared.len() == stated;
+        let bodies = compared
+            .into_iter()
             .map(|held| {
                 let pass = measured.passes.get(held.pass)?;
                 let mut body = pass.bodies(&self.design.ir)?.get(&held.id)?.clone();

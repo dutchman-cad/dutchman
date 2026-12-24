@@ -773,6 +773,26 @@ fn a_body_is_measured_when_a_step_that_holds_it_is_asked_for() {
 }
 
 #[test]
+fn a_body_left_out_of_a_step_is_not_measured_for_it() {
+    let part = model(chain());
+    let states = states(&part, &[]);
+    let second = "synthetic:second:body#0";
+    let finished = BTreeSet::from([second.to_owned(), CUBE.to_owned()]);
+    // The cube is as the design ends with it, so it stays.
+    let first = states
+        .after_except(&part, &feature_id(1), &finished)
+        .unwrap();
+    assert_eq!(ids(&first), [CUBE]);
+    assert!(!first.complete && first.counted);
+    assert!(states.measured.get().unwrap().passes[1]
+        .bodies
+        .get()
+        .is_none());
+    let whole = states.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(ids(&whole), [CUBE, second]);
+}
+
+#[test]
 fn bodies_measured_at_once_and_when_asked_for_are_the_same() {
     let part = model(design(|cube, nothing| {
         vec![
