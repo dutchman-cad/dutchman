@@ -35,7 +35,7 @@ enum Found {
 /// Compares the solids of a part, as `opened`, with the volumes its source gives. A part that
 /// already lacks something is reported as that: its volume is off for a known reason.
 pub(crate) fn compare(model: &Model, opened: &Opened, report: &mut Report) {
-    if model.ir.geometry.bodies.is_empty() || !missing::whole(model, opened) {
+    if model.ir.geometry.bodies.is_empty() || !missing::whole(model, opened, report) {
         return;
     }
     // A part that is already smaller than its display mesh says so: one message is enough, and
@@ -110,7 +110,7 @@ pub(crate) fn compare_part(
     {
         return None;
     }
-    if !missing::whole(model, opened) {
+    if !missing::whole(model, opened, report) {
         return Some("SolidCraft opens less of it by itself than was read".to_owned());
     }
     match judge(source, &opened.solids) {

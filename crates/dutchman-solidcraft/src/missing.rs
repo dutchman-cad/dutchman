@@ -33,6 +33,9 @@ const OPEN_SURFACE: &str = "geometry/open-surface";
 /// The loss code for an assembly that lacks surface faces no part lacks on its own.
 const ASSEMBLY_FACES_MISSING: &str = "geometry/assembly-faces-missing";
 
+/// The cadmpeg STEP loss for faces that the file leaves out because it can't state their surface.
+const SURFACE_NOT_WRITTEN: &str = "step/geometry.unknown-surface-face-omitted";
+
 /// The surface faces an opened assembly lacks beyond what merging explains.
 #[derive(Debug)]
 pub(crate) struct SurfaceShortage {
@@ -57,7 +60,11 @@ pub(crate) struct Source {
     all_faces: u64,
     /// The faces among `faces` that belong to surface bodies.
     sheet_faces: u64,
+    /// Faces whose surface was read neither as a shape nor as a construction.
     unread_faces: u64,
+    /// Faces whose surface was read only as a construction (an extruded curve), which the STEP
+    /// file states as such.
+    constructed_faces: u64,
     /// Only the first of several features is there, rebuilt by the reader, so an unknown part of
     /// the shape is missing.
     first_feature_only: bool,
@@ -72,16 +79,17 @@ pub(crate) struct Source {
 impl Source {
     pub(crate) fn of(model: &Model) -> Self {
         let geometry = &model.ir.geometry;
-        let unread_surfaces: HashSet<_> = geometry
+        // The surfaces without a solved shape, each with the construction that states it, if any.
+        let unsolved_surfaces: HashMap<_, _> = geometry
             .surfaces
             .iter()
             .filter(|surface| {
                 matches!(
                     surface.geometry.solved(),
-                    Some(SolvedSurfaceGeometry::Unknown { .. })
+                    None | Some(SolvedSurfaceGeometry::Unknown { .. })
                 )
             })
-            .map(|surface| &surface.id)
+            .map(|surface| (&surface.id, surface.geometry.procedural_construction()))
             .collect();
         let unread_curves: HashSet<_> = geometry
             .curves
@@ -149,9 +157,14 @@ impl Source {
             unread_faces: geometry
                 .faces
                 .iter()
-                .filter(|face| unread_surfaces.contains(&face.surface))
+                .filter(|face| matches!(unsolved_surfaces.get(&face.surface), Some(None)))
                 .count() as u64
                 + unstated,
+            constructed_faces: geometry
+                .faces
+                .iter()
+                .filter(|face| matches!(unsolved_surfaces.get(&face.surface), Some(Some(_))))
+                .count() as u64,
             unread_edges: geometry
                 .edges
                 .iter()
@@ -166,6 +179,30 @@ impl Source {
             first_feature_only: any_rebuilt
                 && !(only_feature(model) && geometry.bodies.iter().all(rebuilt)),
             volume: stated_volume(model),
+        }
+    }
+
+    /// The source as the STEP file states it, going by the losses in `report`. The file states a
+    /// constructed surface as its construction; where it left faces out, any of the constructed
+    /// ones may be among them.
+    fn as_written(self, report: &Report) -> Self {
+        let left_out = report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(SURFACE_NOT_WRITTEN));
+        if left_out {
+            self.without_constructions()
+        } else {
+            self
+        }
+    }
+
+    /// The source with every constructed face counted as unread.
+    fn without_constructions(self) -> Self {
+        Self {
+            unread_faces: self.unread_faces.saturating_add(self.constructed_faces),
+            constructed_faces: 0,
+            ..self
         }
     }
 
@@ -285,7 +322,7 @@ fn mergeable_faces(geometry: &Topology) -> Option<u64> {
         let surface = *surfaces.get(&face.surface)?;
         if matches!(
             surface.solved(),
-            Some(SolvedSurfaceGeometry::Unknown { .. })
+            None | Some(SolvedSurfaceGeometry::Unknown { .. })
         ) {
             continue;
         }
@@ -552,7 +589,16 @@ fn stated_volume(model: &Model) -> Option<(f64, f64)> {
 /// was not read, and `open` solids written as open surfaces. SolidCraft's own measure
 /// replaces this when it opens the part.
 pub(crate) fn written(model: &Model, open: usize, report: &mut Report) {
-    let source = Source::of(model);
+    let source = Source::of(model).as_written(report);
+    record_written(&source, open, report);
+}
+
+/// [`written`] for a design without a STEP file, which holds no face that is only constructed.
+pub(crate) fn written_without_step(model: &Model, report: &mut Report) {
+    record_written(&Source::of(model).without_constructions(), 0, report);
+}
+
+fn record_written(source: &Source, open: usize, report: &mut Report) {
     let count = |n: u64, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
     if source.unread_faces > 0 {
         report.push_coded_at(
@@ -671,7 +717,7 @@ pub(crate) fn opened_of_several(model: &Model, opened: &Opened, report: &mut Rep
 
 /// What the part lacks as SolidCraft opens it.
 fn found(model: &Model, opened: &Opened, report: &mut Report) -> MissingGeometry {
-    let (found, not_compared) = check(model, opened);
+    let (found, not_compared) = check(model, opened, report);
     if let Some(why) = not_compared {
         report.push_coded_at(
             Stage::SolidCraft,
@@ -689,14 +735,19 @@ fn found(model: &Model, opened: &Opened, report: &mut Report) -> MissingGeometry
 }
 
 /// Whether `opened` holds everything `model` does.
-pub(crate) fn whole(model: &Model, opened: &Opened) -> bool {
-    check(model, opened).0.is_none()
+pub(crate) fn whole(model: &Model, opened: &Opened, report: &Report) -> bool {
+    check(model, opened, report).0.is_none()
 }
 
 /// What `opened` lacks of `model`, and why the faces of its surface bodies could not be
-/// compared, when they couldn't.
-fn check(model: &Model, opened: &Opened) -> (MissingGeometry, Option<&'static str>) {
-    let source = Source::of(model);
+/// compared, when they couldn't. A constructed face that the losses in `report` may count as left
+/// out of the STEP file is one that was not read.
+fn check(
+    model: &Model,
+    opened: &Opened,
+    report: &Report,
+) -> (MissingGeometry, Option<&'static str>) {
+    let source = Source::of(model).as_written(report);
     let (lost, not_compared) = match lost_sheet_faces(model, &source, opened) {
         Ok(lost) => (lost, None),
         Err(why) => (0, Some(why)),
@@ -844,7 +895,7 @@ pub(crate) fn record(model: &Model) -> MissingGeometry {
 
 /// Records that SolidCraft did not open the part, so what was read is all there is to go by.
 pub(crate) fn unchecked(model: &Model, report: &mut Report) {
-    let source = Source::of(model);
+    let source = Source::of(model).as_written(report);
     let record = source.record();
     let known = report
         .missing_geometry()
@@ -1460,6 +1511,87 @@ mod tests {
         );
     }
 
+    /// A surface stated by its construction, with the `cache` the reader gives beside it.
+    fn constructed(cache: Option<SolvedSurfaceGeometry>) -> SurfaceGeometry {
+        SurfaceGeometry::Procedural {
+            construction: cadmpeg_ir::ids::ProceduralSurfaceId::mint("test:model:surface#extruded")
+                .unwrap(),
+            cache,
+        }
+    }
+
+    /// A cube with one face that has no solved shape, only a construction if `constructed`.
+    fn cube_with_unsolved_face(constructed: bool) -> Model {
+        let mut model = Model {
+            ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
+            fidelity: None,
+            name: "Cover".to_owned(),
+            source_file: None,
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+            preview: None,
+            linked_copies: Default::default(),
+        };
+        let unknown = SolvedSurfaceGeometry::Unknown { record: None };
+        model.ir.geometry.surfaces[0].geometry = if constructed {
+            constructed(Some(unknown))
+        } else {
+            SurfaceGeometry::Solved(unknown)
+        };
+        model
+    }
+
+    #[test]
+    fn a_face_stated_by_its_construction_is_read() {
+        let model = cube_with_unsolved_face(true);
+        let source = Source::of(&model);
+        assert_eq!((source.unread_faces, source.constructed_faces), (0, 1));
+        let mut report = Report::default();
+        written(&model, 0, &mut report);
+        assert!(report.losses().is_empty());
+        assert_eq!(report.missing_geometry().count(), 0);
+        // The solid closes, so nothing is missing although SolidCraft merged a face.
+        let source = Source::of(&model);
+        assert_eq!(message(&source, &solid(5)), None);
+    }
+
+    #[test]
+    fn a_constructed_face_that_was_not_written_is_missing() {
+        let model = cube_with_unsolved_face(true);
+        let mut report = Report::default();
+        report.push_coded_at(
+            Stage::Write,
+            Severity::Degraded,
+            GEOMETRY,
+            SURFACE_NOT_WRITTEN,
+            "1 face(s) rest on an unknown surface".to_owned(),
+        );
+        written(&model, 0, &mut report);
+        assert_eq!(report.missing_geometry().next().unwrap().faces_missing, 1);
+
+        let mut without_step = Report::default();
+        written_without_step(&model, &mut without_step);
+        assert_eq!(
+            without_step
+                .missing_geometry()
+                .next()
+                .unwrap()
+                .faces_missing,
+            1
+        );
+    }
+
+    #[test]
+    fn a_face_without_shape_or_construction_is_unread() {
+        let model = cube_with_unsolved_face(false);
+        let mut report = Report::default();
+        written(&model, 0, &mut report);
+        assert_eq!(report.missing_geometry().next().unwrap().faces_missing, 1);
+    }
+
     #[test]
     fn unread_geometry_that_nothing_checked_is_incomplete() {
         let record = MissingGeometry {
@@ -1561,7 +1693,7 @@ mod tests {
                 stated + 4
             ))
         );
-        assert!(!whole(&model, &surface(Some(stated))));
+        assert!(!whole(&model, &surface(Some(stated)), &Report::default()));
         // Every face opens after all, as in a part built from its history.
         assert_eq!(reported(&model, &surface(Some(stated + 4))).0, None);
         // The number stays with a copy and with a changed document.
@@ -1791,10 +1923,45 @@ mod tests {
         let mut sheet = cube_as(BodyKind::Sheet);
         flatten_a_neighbor(&mut sheet);
         assert_eq!(reported(&sheet, &surface(Some(5))), (None, false));
-        assert!(whole(&sheet, &surface(Some(5))));
+        assert!(whole(&sheet, &surface(Some(5)), &Report::default()));
         // Only a part that today's verdict would pass states the lost faces alone.
         let one = Some("1 of 6 faces is missing from \"Cover\".".to_owned());
         assert_eq!(reported(&sheet, &surface(Some(4))), (one, false));
+    }
+
+    #[test]
+    fn a_constructed_face_left_out_beside_merged_neighbors_is_missing() {
+        for solved in [true, false] {
+            let mut sheet = cube_as(BodyKind::Sheet);
+            flatten_a_neighbor(&mut sheet);
+            let geometry = &mut sheet.ir.geometry;
+            let flat = geometry.faces.first().unwrap().surface.clone();
+            // The last face lies on neither of the two planes that merge.
+            let other = geometry.faces.last().unwrap().surface.clone();
+            assert_ne!(flat, other);
+            let row = geometry
+                .surfaces
+                .iter_mut()
+                .find(|surface| surface.id == other)
+                .unwrap();
+            row.geometry =
+                constructed(solved.then_some(SolvedSurfaceGeometry::Unknown { record: None }));
+            let found = surface(Some(5));
+            // Written with every face, the one that is gone was merged.
+            assert_eq!(reported(&sheet, &found), (None, false));
+            // Merging may not explain it once the STEP file left a face out.
+            let mut report = Report::default();
+            report.push_coded_at(
+                Stage::Write,
+                Severity::Degraded,
+                GEOMETRY,
+                SURFACE_NOT_WRITTEN,
+                "1 face(s) rest on an unknown surface".to_owned(),
+            );
+            assert!(!whole(&sheet, &found, &report));
+            opened(&sheet, &found, &mut report);
+            assert_eq!(report.missing_geometry().next().unwrap().faces_missing, 1);
+        }
     }
 
     #[test]

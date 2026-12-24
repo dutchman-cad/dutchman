@@ -6108,7 +6108,7 @@ impl SolidCraftWriter {
                 features: Vec::new(),
             });
             // The source may hold faces besides its mesh that the reader could not state.
-            missing::written(model, 0, report);
+            missing::written_without_step(model, report);
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
