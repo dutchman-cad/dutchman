@@ -53,9 +53,10 @@ impl Report {
             n => named.push(format!("and {n} more")),
         }
         Some(format!(
-            "{steps} in SolidCraft, so the shape can be wrong there ({}). Convert again with a \
-             longer --verify-timeout, or repair or suppress the step in SolidCraft.",
-            named.join("; ")
+            "{steps} in SolidCraft, so the shape can be wrong there ({}). Repair or suppress {} in \
+             SolidCraft.",
+            named.join("; "),
+            if count == 1 { "the step" } else { "the steps" }
         ))
     }
 }

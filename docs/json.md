@@ -1039,6 +1039,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `failed_steps` | object | Steps of the written design that SolidCraft can't rebuild; see [Steps that don't rebuild](#steps-that-dont-rebuild). | When the finished file has such a step. |
 | `failed_steps.message` | string | How many steps fail, the first of them, and what to do. | With `failed_steps`. |
 | `failed_steps.steps` | array of objects | The steps that fail. | With `failed_steps`. |
+| `failed_steps.steps[]` | object | One step that fails. | For each such step. |
 | `failed_steps.steps[].name` | string | The step's name in the written design. | For each such step. |
 | `failed_steps.steps[].reason` | string | What SolidCraft says about it. | For each such step. |
 | `unchecked_steps` | object | How much of the finished file was written without a check. | When the check of the finished file stopped before its end and found no step that fails. |
