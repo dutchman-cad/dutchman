@@ -230,6 +230,23 @@ fn residuals(sketch: &Sketch, constraint: &Value, v: &[f64]) -> Option<Vec<f64>>
                 to[1] - (from[0] * sin + from[1] * cos) - offset[1],
             ]
         }
+        // One step of a sketch pattern, from a copied point `p` to the next one `q`. These
+        // forms exist only until `constraints::place_patterns` writes them.
+        STEP_ALONG => {
+            let d = line(sketch.shape(index(constraint, "l")?)?)?;
+            let step = sub(point(v, q()?), point(v, p()?));
+            vec![cross(d, step) / norm(d).max(1e-12)]
+        }
+        STEP_LENGTH => vec![norm(sub(point(v, q()?), point(v, p()?)))],
+        STEP_RADIUS | STEP_ANGLE => {
+            let c = point(v, index(constraint, "center")?);
+            let (x, y) = (sub(point(v, p()?), c), sub(point(v, q()?), c));
+            vec![if kind == STEP_RADIUS {
+                norm(y) - norm(x)
+            } else {
+                cross(x, y).atan2(dot(x, y))
+            }]
+        }
         "symmetric" => {
             let Shape::Line(x, y) = sketch.shape(index(constraint, "l")?)? else {
                 return None;
@@ -556,15 +573,192 @@ pub(crate) fn keep_dimensions(
     removed
 }
 
+/// The step from `p` to `q` runs along line `l`.
+pub(super) const STEP_ALONG: &str = "step_along";
+/// `q` is `value` away from `p`.
+pub(super) const STEP_LENGTH: &str = "step_length";
+/// `p` and `q` are equally far from `center`.
+pub(super) const STEP_RADIUS: &str = "step_radius";
+/// `q` is `p` turned by `value` about `center`.
+pub(super) const STEP_ANGLE: &str = "step_angle";
+
+/// Why a pattern's steps are not written.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Unplaced {
+    /// The sketch's own constraints already hold a copy where an edited spacing would move it.
+    Held,
+    /// The sketch has a curve or constraint this analysis does not model, or is too large.
+    Unchecked,
+}
+
+/// The parameter a constraint's equation follows, and how much the equation's left side
+/// changes as that parameter does.
+fn response(sketch: &Sketch, constraint: &Value) -> Option<(String, f64)> {
+    let own = |key: &str| {
+        constraint
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+    let (name, factor) = if let Some(step) = constraint.get("step_of") {
+        let sign = if step.get("negative").and_then(Value::as_bool) == Some(true) {
+            -1.0
+        } else {
+            1.0
+        };
+        (
+            step.get("param")?.as_str()?.to_owned(),
+            sign / step.get("parts")?.as_f64()?,
+        )
+    } else if let Some(source) = own("half_of") {
+        (source, 0.5)
+    } else {
+        (own("param")?, 1.0)
+    };
+    let factor = match constraint.get("type").and_then(Value::as_str)? {
+        STEP_ANGLE | "angle" | "line_angle" => factor,
+        // The residual of a diameter is its radius.
+        "diameter" => factor / 2.0,
+        // A length states a magnitude; its residual may have a sign.
+        _ => {
+            let at = *residuals(sketch, constraint, &sketch.start)?.first()?;
+            factor * at.signum()
+        }
+    };
+    factor.is_finite().then_some((name, factor))
+}
+
+/// Equations as unit rows, each with how its right side follows every parameter.
+#[derive(Default)]
+struct Driven {
+    names: Vec<String>,
+    held: Vec<(Vec<f64>, Vec<f64>)>,
+}
+
+/// What an equation adds to the ones before it.
+#[derive(Clone, Copy, PartialEq)]
+enum Adds {
+    New,
+    /// The others already state it, whatever the parameters become.
+    Nothing,
+    /// The others state it only at the parameters' present values.
+    Conflict,
+}
+
+impl Driven {
+    fn add(&mut self, mut row: Vec<f64>, response: Option<&(String, f64)>) -> Adds {
+        let mut right = vec![0.0; self.names.len()];
+        if let Some((name, factor)) = response {
+            if let Some(cell) = self
+                .names
+                .iter()
+                .position(|n| n == name)
+                .and_then(|at| right.get_mut(at))
+            {
+                *cell = *factor;
+            }
+        }
+        let length = norm_of(&row);
+        if !length.is_finite() || length <= PIVOT {
+            return if right.iter().any(|r| *r != 0.0) {
+                Adds::Conflict
+            } else {
+                Adds::Nothing
+            };
+        }
+        row.iter_mut().for_each(|c| *c /= length);
+        right.iter_mut().for_each(|c| *c /= length);
+        let scale = right.iter().fold(1.0_f64, |most, c| most.max(c.abs()));
+        for (held, follows) in &self.held {
+            let along: f64 = row.iter().zip(held).map(|(a, b)| a * b).sum();
+            row.iter_mut().zip(held).for_each(|(a, b)| *a -= along * b);
+            right
+                .iter_mut()
+                .zip(follows)
+                .for_each(|(a, b)| *a -= along * b);
+        }
+        let left = norm_of(&row);
+        if left <= INDEPENDENT {
+            return if right.iter().any(|r| r.abs() > 1e-4 * scale) {
+                Adds::Conflict
+            } else {
+                Adds::Nothing
+            };
+        }
+        row.iter_mut().for_each(|c| *c /= left);
+        right.iter_mut().for_each(|c| *c /= left);
+        self.held.push((row, right));
+        Adds::New
+    }
+}
+
+fn norm_of(row: &[f64]) -> f64 {
+    row.iter().map(|c| c * c).sum::<f64>().sqrt()
+}
+
+/// The steps of one sketch pattern that state something `constraints` don't, so that an edited
+/// spacing moves every copy and nothing is constrained twice. A step the others imply is left
+/// out: the third point of an arc, or a line already level. When a step contradicts the others
+/// once its parameter changes, the pattern can't drive its copies and none of it is kept.
+pub(crate) fn free_steps(
+    points: &[Value],
+    curves: &[Value],
+    constraints: &[Value],
+    steps: &[Value],
+) -> Result<Vec<Value>, Unplaced> {
+    let unchecked = Unplaced::Unchecked;
+    let sketch = Sketch::read(points, curves, true).ok_or(unchecked)?;
+    let others: Vec<Value> = constraints
+        .iter()
+        .filter(|c| c.get("driven").and_then(Value::as_bool) != Some(true))
+        .map(modeled)
+        .collect();
+    let mut driven = Driven::default();
+    for constraint in others.iter().chain(steps) {
+        if let Some((name, _)) = response(&sketch, constraint) {
+            if !driven.names.contains(&name) {
+                driven.names.push(name);
+            }
+        }
+    }
+    // The equations of arcs and fixed points hold whatever the parameters are.
+    for row in jacobian(&sketch, &[]).ok_or(unchecked)? {
+        driven.add(row, None);
+    }
+    for constraint in &others {
+        let follows = response(&sketch, constraint);
+        for row in constraint_rows(&sketch, constraint).ok_or(unchecked)? {
+            driven.add(row, follows.as_ref());
+        }
+    }
+    let mut kept = Vec::new();
+    for step in steps {
+        let follows = response(&sketch, step);
+        let mut adds = false;
+        for row in constraint_rows(&sketch, step).ok_or(unchecked)? {
+            match driven.add(row, follows.as_ref()) {
+                Adds::New => adds = true,
+                Adds::Nothing => {}
+                Adds::Conflict => return Err(Unplaced::Held),
+            }
+        }
+        if adds {
+            kept.push(step.clone());
+        }
+    }
+    Ok(kept)
+}
+
 /// The dimensions that hold what the sketch's constraints leave free, as SolidCraft
 /// constraints appended after `constraints`. Empty when the sketch has no parameter-driven
 /// dimension, is fully determined, or uses a curve or constraint this analysis does not model.
 pub(crate) fn holds(points: &[Value], curves: &[Value], constraints: &[Value]) -> Vec<Value> {
-    // `half_of` marks a dimension that gets its own parameter after mapping.
-    if !constraints
-        .iter()
-        .any(|c| c.get("param").is_some() || c.get("half_of").is_some())
-    {
+    // `half_of` and `step_of` mark a dimension that gets its own parameter after mapping.
+    if !constraints.iter().any(|c| {
+        ["param", "half_of", "step_of"]
+            .iter()
+            .any(|key| c.get(*key).is_some())
+    }) {
         return Vec::new();
     }
     let Some(sketch) = Sketch::read(points, curves, false) else {

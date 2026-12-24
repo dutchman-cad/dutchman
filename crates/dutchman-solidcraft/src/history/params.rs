@@ -301,6 +301,9 @@ fn display_unit(parameter: &DesignParameter) -> Option<&str> {
 /// line, whose parameter is twice the distance) is driven the same way, by a parameter that
 /// holds half the source. The marker is always removed; a source that is not one of the
 /// design's parameters leaves the distance at its measured value.
+///
+/// A dimension marked `step_of` (one step of a sketch pattern) is driven by a parameter that
+/// holds one of the equal `parts` of its source, turned positive when the source is `negative`.
 pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Context<'_>) {
     let negative: BTreeSet<&str> = ctx
         .arena("parameters")
@@ -323,6 +326,7 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
         .collect();
     let mut magnitudes = BTreeMap::new();
     let mut halves = BTreeMap::new();
+    let mut steps: BTreeMap<String, String> = BTreeMap::new();
     for feature in &mut history.features {
         let Some(constraints) = feature
             .pointer_mut("/sketch/constraints")
@@ -354,6 +358,39 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
                 }
                 continue;
             }
+            let step_of = constraint
+                .as_object_mut()
+                .and_then(|fields| fields.remove("step_of"));
+            if let Some(step) = step_of {
+                let Some((source, expr)) = step_expression(&step) else {
+                    continue;
+                };
+                if !names.contains(&source) {
+                    continue;
+                }
+                let name = steps.entry(expr.clone()).or_insert_with(|| {
+                    let unit = history
+                        .params
+                        .iter()
+                        .find(|row| row.get("name").and_then(Value::as_str) == Some(source.as_str()))
+                        .and_then(|row| row.get("unit"))
+                        .cloned()
+                        .unwrap_or_else(|| json!("mm"));
+                    let name = usable_name(&format!("{source}_step"), &names);
+                    names.insert(name.clone());
+                    history.params.push(json!({
+                        "name": name,
+                        "expr": expr,
+                        "unit": unit,
+                        "model": true,
+                    }));
+                    name
+                });
+                if let Some(fields) = constraint.as_object_mut() {
+                    fields.insert("param".to_owned(), json!(name));
+                }
+                continue;
+            }
             if !matches!(
                 constraint.get("type").and_then(Value::as_str),
                 Some("distance_x" | "distance_y")
@@ -382,6 +419,23 @@ pub(super) fn unsigned_dimensions(history: &mut super::History, ctx: &super::Con
             }
         }
     }
+}
+
+/// The source parameter of a `step_of` marker, and the expression of one step.
+fn step_expression(step: &Value) -> Option<(String, String)> {
+    let source = step.get("param")?.as_str()?;
+    let parts = step.get("parts")?.as_u64().filter(|parts| *parts > 0)?;
+    let sign = if step.get("negative").and_then(Value::as_bool) == Some(true) {
+        "-"
+    } else {
+        ""
+    };
+    let expr = if parts == 1 {
+        format!("{sign}({source})")
+    } else {
+        format!("{sign}({source}) / {parts}")
+    };
+    Some((source.to_owned(), expr))
 }
 
 /// Remove cycles and propagate unavailable formula-only parameters through their users.

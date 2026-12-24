@@ -11,6 +11,7 @@ use std::f64::consts::{PI, TAU};
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
+use super::dof::{Unplaced, STEP_ALONG, STEP_ANGLE, STEP_LENGTH, STEP_RADIUS};
 use super::sketch::{distance, number, Builder, Curve, Shape, P2};
 use super::Context;
 use crate::VersionGate;
@@ -28,7 +29,12 @@ pub(crate) fn map(
     let mut dropped: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut total = 0usize;
     let mut position = 0usize;
-    let mut mapper = Mapper { ctx, builder };
+    let mut mapper = Mapper {
+        ctx,
+        builder,
+        name: String::new(),
+        notes: Vec::new(),
+    };
     for row in ctx
         .arena("sketch_constraints")
         .iter()
@@ -50,8 +56,14 @@ pub(crate) fn map(
             continue;
         }
         let definition = row.get("definition").unwrap_or(&Value::Null);
-        match mapper.map(definition) {
+        mapper.name = constraint_label(position, row, ctx);
+        let result = mapper.map(definition);
+        let notes = std::mem::take(&mut mapper.notes);
+        match result {
             Ok(mapped) => {
+                for note in notes {
+                    report.push(Severity::Degraded, label, note);
+                }
                 let driven = row.get("driving").and_then(Value::as_bool) == Some(false);
                 for mut constraint in mapped {
                     if let Some(note) = mapper.parameter_mismatch(&constraint, definition) {
@@ -185,6 +197,133 @@ fn listed_labels(names: &[String]) -> String {
 struct Mapper<'a, 'model> {
     ctx: &'a Context<'model>,
     builder: &'a mut Builder,
+    /// The constraint being mapped, as the report names it.
+    name: String,
+    /// What a constraint that is written still loses.
+    notes: Vec<String>,
+}
+
+/// The steps of one sketch pattern whose spacing a parameter drives, from each copy to the
+/// next. [`place_patterns`] writes them.
+pub(crate) struct PatternSteps {
+    /// The pattern, as the report names it.
+    name: String,
+    /// `pattern_radius` and `coincident` constraints, and the step forms of [`super::dof`].
+    rows: Vec<Value>,
+    notes: Vec<String>,
+}
+
+/// One spacing of a sketch pattern.
+struct Spacing {
+    /// From one copy to the next, in the pattern's direction (mm, or radians about a center).
+    step: f64,
+    /// The size a dimension states for it, which is what its parameter evaluates to.
+    value: f64,
+    /// How the step follows its parameter: a `param` or `step_of` field.
+    link: Option<(&'static str, Value)>,
+}
+
+/// Writes the patterns [`map`] left on the builder, now that `constraints` holds everything
+/// else the sketch states. A pattern whose copies the sketch already holds is left out whole
+/// and named in the report.
+pub(crate) fn place_patterns(
+    label: &str,
+    builder: &mut Builder,
+    constraints: &mut Vec<Value>,
+    report: &mut Report,
+) {
+    let mut carriers = BTreeMap::new();
+    for pattern in std::mem::take(&mut builder.patterns) {
+        let rows = match builder.free_steps(constraints, &pattern.rows) {
+            Ok(rows) => rows,
+            Err(why) => {
+                let why = match why {
+                    Unplaced::Held => {
+                        "the sketch's other constraints already hold its copies, so a changed \
+                         spacing could not move them"
+                    }
+                    Unplaced::Unchecked => {
+                        "Dutchman can't check that the sketch would not be over-constrained"
+                    }
+                };
+                report.push(
+                    Severity::Degraded,
+                    label,
+                    format!(
+                        "the spacing of sketch pattern {} no longer follows its parameter: \
+                         {why}; its geometry is exact",
+                        pattern.name
+                    ),
+                );
+                continue;
+            }
+        };
+        for note in pattern.notes {
+            report.push(Severity::Degraded, label, note);
+        }
+        for row in rows {
+            let Some(mut constraint) = written_step(row, builder, &mut carriers) else {
+                continue;
+            };
+            if let Some(fields) = constraint.as_object_mut() {
+                fields.insert("id".to_owned(), json!(format!("k{}", constraints.len() + 1)));
+            }
+            constraints.push(constraint);
+        }
+    }
+}
+
+/// A step of a pattern as SolidCraft constraints state it. A direction or an angle is stated by
+/// a construction line, shared by every step that needs the same one.
+fn written_step(
+    row: Value,
+    builder: &mut Builder,
+    carriers: &mut BTreeMap<(usize, usize), usize>,
+) -> Option<Value> {
+    let point = |key: &str| usize::try_from(row.get(key)?.as_u64()?).ok();
+    let mut line = |a: usize, b: usize| {
+        *carriers
+            .entry((a, b))
+            .or_insert_with(|| construction_line(builder, a, b))
+    };
+    let mut constraint = match row.get("type")?.as_str()? {
+        STEP_ALONG => {
+            let step = line(point("p")?, point("q")?);
+            return Some(json!({"type": "parallel", "a": step, "b": row.get("l")?}));
+        }
+        STEP_RADIUS => {
+            let center = point("center")?;
+            let (a, b) = (line(center, point("p")?), line(center, point("q")?));
+            return Some(json!({"type": "equal", "a": a, "b": b}));
+        }
+        STEP_LENGTH => json!({"type": "distance", "p": point("p")?, "q": point("q")?,
+            "value": row.get("value")?}),
+        STEP_ANGLE => {
+            let center = point("center")?;
+            let (a, b) = (line(center, point("p")?), line(center, point("q")?));
+            json!({"type": "angle", "a": a, "b": b, "value": row.get("value")?})
+        }
+        _ => return Some(row),
+    };
+    for key in ["param", "step_of"] {
+        if let (Some(link), Some(fields)) = (row.get(key), constraint.as_object_mut()) {
+            fields.insert(key.to_owned(), link.clone());
+        }
+    }
+    Some(constraint)
+}
+
+/// A construction line from point `p` to point `q`.
+fn construction_line(builder: &mut Builder, p: usize, q: usize) -> usize {
+    let l = builder.curve_count();
+    builder.curve(
+        None,
+        "l",
+        true,
+        json!({"type": "line", "a": p, "b": q}),
+        &[],
+    );
+    l
 }
 
 /// What holds one entity as the mirror image of another.
@@ -346,7 +485,7 @@ impl Mapper<'_, '_> {
                 "midpoint_coordinate" => "requires two resolved point loci and a matching solved coordinate",
                 "equal_distance" => "requires two resolved point pairs for equal-length construction carriers",
                 "polar_distance" => "requires resolved points and a displacement matching their solved positions",
-                "rectangular_pattern" | "circular_pattern" | "linear_pattern" => "requires resolved matching instances, no driving count or span parameters, and at most 500 instances per direction",
+                "rectangular_pattern" | "circular_pattern" | "linear_pattern" => "requires every copy at the place its spacing states, along lines of the sketch or about a point of it, with a spacing that is a length or an angle under a half turn, and at most 500 instances",
                 "offset" => "requires pairs of parallel lines, or of concentric circles or arcs, at the stated distance; concentric pairs need SolidCraft 0.69.0 or newer",
                 "projected_copy" => "requires matching resolved point or curve carriers; no external projection link can be reconstructed",
                 "spline_group" => "SolidCraft has no source spline helper group constraint",
@@ -589,14 +728,10 @@ impl Mapper<'_, '_> {
         Some(out)
     }
 
-    fn rectangular_pattern(&self, pattern: &Value) -> Option<Vec<Value>> {
+    fn rectangular_pattern(&mut self, pattern: &Value) -> Option<Vec<Value>> {
         let directions = pattern.get("directions")?.as_array()?;
         let displacement = |direction: &Value| {
-            if direction.get("distance").is_some_and(|v| !v.is_null())
-                || direction
-                    .get("count_parameter")
-                    .is_some_and(|v| !v.is_null())
-            {
+            if direction.get("distance").is_some_and(|v| !v.is_null()) {
                 return None;
             }
             let dir = direction.get("direction")?.as_array()?;
@@ -641,14 +776,252 @@ impl Mapper<'_, '_> {
                 }
             }
         }
+        let across = rows.first()?.as_array()?.len();
+        for (direction, count) in directions.iter().zip([rows.len(), across]) {
+            if let Some(note) = self.fixed_count(direction, count) {
+                self.notes.push(note);
+            }
+        }
         Some(out)
     }
 
-    fn circular_pattern(&self, pattern: &Value) -> Option<Vec<Value>> {
-        if ["angle_parameter", "count_parameter"]
-            .iter()
-            .any(|key| pattern.get(*key).is_some_and(|v| !v.is_null()))
+    /// What a pattern loses when a parameter sets its number of copies: SolidCraft's sketch
+    /// constraints join copies that are drawn, and none of them states how many there are.
+    fn fixed_count(&self, stated: &Value, count: usize) -> Option<String> {
+        stated.get("count_parameter").filter(|v| !v.is_null())?;
+        Some(format!(
+            "the count of sketch pattern {} stays at {count}: a parameter that drives the number \
+             of copies in a sketch is not supported yet",
+            self.name
+        ))
+    }
+
+    /// The spacing a pattern's `stated` law gives between two of its `count` copies, about a
+    /// center where `angular`. `measured` is the step the solved sketch shows, for a parameter
+    /// with no value of its own.
+    fn spacing(
+        &self,
+        stated: &Value,
+        count: u64,
+        angular: bool,
+        measured: Option<f64>,
+    ) -> Option<Spacing> {
+        // A span runs from the first copy to the last.
+        let parts = match stated.get("law")?.as_str()? {
+            "pitch" => 1,
+            "span" => count.checked_sub(1).filter(|parts| *parts > 0)?,
+            _ => return None,
+        };
+        let turned = stated.get("negated").and_then(Value::as_bool) == Some(true);
+        let sign = if turned { -1.0 } else { 1.0 };
+        let id = stated.get("parameter").and_then(Value::as_str);
+        let total = match id {
+            None => number(stated.get("value"))?,
+            Some(id) => match self.ctx.row("parameters", id).and_then(|row| row.get("value")) {
+                Some(value) if !value.is_null() => {
+                    let wanted = if angular { "angle" } else { "length" };
+                    if value.get("kind")?.as_str()? != wanted {
+                        return None;
+                    }
+                    number(value.get("value"))?
+                }
+                _ => sign * measured? * parts as f64,
+            },
+        };
+        let size = total / parts as f64;
+        let step = sign * size;
+        // A step of no size moves nothing, and one of a half turn has no side.
+        if !step.is_finite()
+            || step.abs() <= super::sketch::COINCIDENT
+            || (angular && step.abs() >= PI - 1e-4)
         {
+            return None;
+        }
+        // A distance is stated as its magnitude; an angle keeps its parameter's sign.
+        let negative = !angular && size < 0.0;
+        let value = if angular { size } else { size.abs() };
+        let link = id.and_then(|id| self.ctx.params.get(id)).map(|name| {
+            if parts == 1 && !negative {
+                ("param", json!(name))
+            } else {
+                (
+                    "step_of",
+                    json!({"param": name, "parts": parts, "negative": negative}),
+                )
+            }
+        });
+        Some(Spacing { step, value, link })
+    }
+
+    /// The note for a spacing whose parameter did not come across.
+    fn unlinked(&self, stated: &Value, spacing: &Spacing) -> Option<String> {
+        stated.get("parameter").filter(|v| !v.is_null())?;
+        spacing.link.is_none().then(|| {
+            format!(
+                "the spacing of sketch pattern {} stays as drawn: its parameter was not converted",
+                self.name
+            )
+        })
+    }
+
+    /// Hands the steps of a pattern to [`place_patterns`].
+    fn step_through(&mut self, rows: Vec<Value>, notes: Vec<String>) -> Vec<Value> {
+        self.builder.patterns.push(PatternSteps {
+            name: self.name.clone(),
+            rows: unique(rows),
+            notes,
+        });
+        Vec::new()
+    }
+
+    /// Copies along one or two sketch lines, each a step from the copy before it. The step runs
+    /// along the line and is as long as its spacing, so a changed spacing moves every copy.
+    fn stepped_lines(&mut self, pattern: &Value) -> Option<Vec<Value>> {
+        struct Run {
+            line: usize,
+            /// One step, in the sketch.
+            offset: P2,
+            spacing: Spacing,
+        }
+        let directions = pattern.get("directions")?.as_array()?;
+        let copies = copies(pattern)?;
+        let mut runs = Vec::new();
+        let mut notes = Vec::new();
+        for (at, direction) in directions.iter().enumerate() {
+            let line = self.curve(direction.get("line")?, &["line"])?;
+            let [u, v] = self.direction(line)?;
+            let length = u.hypot(v);
+            if length <= 1e-12 {
+                return None;
+            }
+            let reversed = direction.get("reversed").and_then(Value::as_bool) == Some(true);
+            let sign = if reversed { -1.0 } else { 1.0 };
+            let along = [sign * u / length, sign * v / length];
+            let count = direction.get("count")?.as_u64()?;
+            let first: Vec<u64> = (0..directions.len()).map(|i| u64::from(i == at)).collect();
+            let measured = self
+                .drawn_step(&copies, &first)
+                .map(|[x, y]| x * along[0] + y * along[1]);
+            let spacing = self.spacing(direction, count, false, measured)?;
+            notes.extend(self.fixed_count(direction, usize::try_from(count).ok()?));
+            notes.extend(self.unlinked(direction, &spacing));
+            runs.push(Run {
+                line: line.index,
+                offset: [along[0] * spacing.step, along[1] * spacing.step],
+                spacing,
+            });
+        }
+        let mut rows = Vec::new();
+        for (index, entities) in &copies {
+            let Some((at, before)) = previous(index) else {
+                continue;
+            };
+            let run = runs.get(at)?;
+            let from = copies.get(&before)?;
+            if from.len() != entities.len() {
+                return None;
+            }
+            for (a, b) in from.iter().zip(entities.iter()) {
+                for row in self.copy_relation(a, b, None, 0.0, run.offset)? {
+                    if row.get("type").and_then(Value::as_str) != Some("pattern_point") {
+                        rows.push(row);
+                        continue;
+                    }
+                    let (p, q) = (row.get("p")?, row.get("q")?);
+                    rows.push(json!({"type": STEP_ALONG, "p": p, "q": q, "l": run.line}));
+                    rows.push(linked(
+                        json!({"type": STEP_LENGTH, "p": p, "q": q, "value": run.spacing.value}),
+                        &run.spacing,
+                    )?);
+                }
+            }
+        }
+        Some(self.step_through(rows, notes))
+    }
+
+    /// Copies about a center, each turned from the copy before it by the same angle.
+    fn stepped_turns(&mut self, pattern: &Value, center: usize) -> Option<Vec<Value>> {
+        let stated = pattern.get("spacing")?;
+        let count = pattern.get("count")?.as_u64()?;
+        let copies = copies(pattern)?;
+        let about = self.position(center)?;
+        let measured = self.drawn_turn(&copies, about);
+        let spacing = self.spacing(stated, count, true, measured)?;
+        let mut notes: Vec<String> = self
+            .fixed_count(pattern, usize::try_from(count).ok()?)
+            .into_iter()
+            .collect();
+        notes.extend(self.unlinked(stated, &spacing));
+        let mut rows = Vec::new();
+        for (index, entities) in &copies {
+            let Some((_, before)) = previous(index) else {
+                continue;
+            };
+            let from = copies.get(&before)?;
+            if from.len() != entities.len() {
+                return None;
+            }
+            for (a, b) in from.iter().zip(entities.iter()) {
+                for row in self.copy_relation(a, b, Some(center), spacing.step, [0.0, 0.0])? {
+                    if row.get("type").and_then(Value::as_str) != Some("pattern_point") {
+                        rows.push(row);
+                        continue;
+                    }
+                    let point = |key: &str| usize::try_from(row.get(key)?.as_u64()?).ok();
+                    let (p, q) = (point("p")?, point("q")?);
+                    // A point on the center has no direction from it, and stays there.
+                    if distance(self.position(p)?, about) <= super::sketch::COINCIDENT {
+                        rows.extend(coincident(&[p, q]));
+                        continue;
+                    }
+                    rows.push(json!({"type": STEP_RADIUS, "p": p, "q": q, "center": center}));
+                    // The parameter's sign may be against the way the copies turn.
+                    let with = (spacing.step > 0.0) == (spacing.value > 0.0);
+                    let (p, q) = if with { (p, q) } else { (q, p) };
+                    rows.push(linked(
+                        json!({"type": STEP_ANGLE, "p": p, "q": q, "center": center,
+                            "value": spacing.value}),
+                        &spacing,
+                    )?);
+                }
+            }
+        }
+        Some(self.step_through(rows, notes))
+    }
+
+    /// The first point of the seed that the copy at `index` moves, and where it goes.
+    fn drawn_pairs(&self, copies: &Copies, index: &[u64]) -> Option<Vec<(P2, P2)>> {
+        let seed = copies.get(&vec![0; index.len()])?;
+        let copy = copies.get(index)?;
+        let mut pairs = Vec::new();
+        for (a, b) in seed.iter().zip(copy.iter()) {
+            for (p, q) in self.shape_points(a)?.into_iter().zip(self.shape_points(b)?) {
+                pairs.push((self.position(p)?, self.position(q)?));
+            }
+        }
+        Some(pairs)
+    }
+
+    /// The step from the seed to the copy at `index`, as drawn.
+    fn drawn_step(&self, copies: &Copies, index: &[u64]) -> Option<P2> {
+        let (from, to) = *self.drawn_pairs(copies, index)?.first()?;
+        Some([to[0] - from[0], to[1] - from[1]])
+    }
+
+    /// The turn from the seed to its first copy, as drawn.
+    fn drawn_turn(&self, copies: &Copies, center: P2) -> Option<f64> {
+        let (from, to) = self
+            .drawn_pairs(copies, &[1])?
+            .into_iter()
+            .find(|(from, _)| distance(*from, center) > super::sketch::COINCIDENT)?;
+        signed_angle(
+            [from[0] - center[0], from[1] - center[1]],
+            [to[0] - center[0], to[1] - center[1]],
+        )
+    }
+
+    fn circular_pattern(&mut self, pattern: &Value) -> Option<Vec<Value>> {
+        if pattern.get("angle_parameter").is_some_and(|v| !v.is_null()) {
             return None;
         }
         let center = pattern.get("center")?;
@@ -657,6 +1030,9 @@ impl Mapper<'_, '_> {
         } else {
             self.point(center)?
         };
+        if pattern.get("spacing").is_some() {
+            return self.stepped_turns(pattern, center);
+        }
         let seed = pattern.get("seed")?.as_array()?;
         let instances = pattern.get("instances")?.as_array()?;
         if instances.len() >= 500 {
@@ -673,12 +1049,18 @@ impl Mapper<'_, '_> {
                 out.extend(self.copy_relation(a, b, Some(center), angle, [0.0, 0.0])?);
             }
         }
+        if let Some(note) = self.fixed_count(pattern, instances.len() + 1) {
+            self.notes.push(note);
+        }
         Some(unique(out))
     }
 
     /// Copies in equal steps along a sketch line. Each copied point is stated as a displacement
     /// along that line, so the copies follow it when it turns.
-    fn linear_pattern(&self, pattern: &Value) -> Option<Vec<Value>> {
+    fn linear_pattern(&mut self, pattern: &Value) -> Option<Vec<Value>> {
+        if pattern.get("directions").is_some() {
+            return self.stepped_lines(pattern);
+        }
         let line = self.curve(pattern.get("line")?, &["line"])?;
         let [u, v] = self.direction(line)?;
         let length = u.hypot(v);
@@ -710,6 +1092,9 @@ impl Mapper<'_, '_> {
                     out.push(constraint);
                 }
             }
+        }
+        if let Some(note) = self.fixed_count(pattern, instances.len() + 1) {
+            self.notes.push(note);
         }
         Some(unique(out))
     }
@@ -1009,15 +1394,7 @@ impl Mapper<'_, '_> {
         if p == q {
             return None;
         }
-        let l = self.builder.curve_count();
-        self.builder.curve(
-            None,
-            "l",
-            true,
-            json!({"type": "line", "a": p, "b": q}),
-            &[],
-        );
-        Some(l)
+        Some(construction_line(self.builder, p, q))
     }
 
     fn polar_distance(&mut self, definition: &Value) -> Option<Vec<Value>> {
@@ -2039,6 +2416,50 @@ fn unheld_mirrors(rows: Vec<Value>) -> Vec<Value> {
     out
 }
 
+/// The entities of every copy of a pattern, by its place along each direction. The seed is at
+/// zero.
+type Copies = BTreeMap<Vec<u64>, Vec<Value>>;
+
+fn copies(pattern: &Value) -> Option<Copies> {
+    let instances = pattern.get("instances")?.as_array()?;
+    if instances.len() >= 500 {
+        return None;
+    }
+    let mut copies = Copies::new();
+    for instance in instances {
+        let index = instance
+            .get("index")?
+            .as_array()?
+            .iter()
+            .map(Value::as_u64)
+            .collect::<Option<Vec<_>>>()?;
+        copies.insert(index, instance.get("entities")?.as_array()?.clone());
+    }
+    let places = copies.keys().next()?.len();
+    let seed = pattern.get("seed")?.as_array()?.clone();
+    copies.insert(vec![0; places], seed);
+    Some(copies)
+}
+
+/// The direction in which the copy at `index` is one step from another, and that other copy:
+/// along the last direction it has moved in. `None` for the seed.
+fn previous(index: &[u64]) -> Option<(usize, Vec<u64>)> {
+    let at = index.iter().rposition(|place| *place > 0)?;
+    let mut before = index.to_vec();
+    let place = before.get_mut(at)?;
+    *place = place.checked_sub(1)?;
+    Some((at, before))
+}
+
+/// `row` with the link of the spacing it states.
+fn linked(mut row: Value, spacing: &Spacing) -> Option<Value> {
+    if let Some((key, link)) = &spacing.link {
+        row.as_object_mut()?
+            .insert((*key).to_owned(), link.clone());
+    }
+    Some(row)
+}
+
 /// Rows that name an end of a curve beside the curve itself would hold that point twice.
 fn unique(rows: Vec<Value>) -> Vec<Value> {
     let mut seen = BTreeSet::new();
@@ -2136,6 +2557,8 @@ mod tests {
         let mut mapper = Mapper {
             ctx: &ctx,
             builder: &mut builder,
+            name: String::new(),
+            notes: Vec::new(),
         };
         let result = mapper
             .map(&json!({"kind":"arc_angle","entity":"cw",
@@ -2493,6 +2916,8 @@ mod tests {
         let mut mapper = Mapper {
             ctx: &ctx,
             builder: &mut builder,
+            name: String::new(),
+            notes: Vec::new(),
         };
         let d = json!({"kind": "distance", "entities": ["outside", "segment"], "parameter": "p"});
         let out = mapper.map(&d).unwrap();

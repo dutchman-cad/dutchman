@@ -324,6 +324,12 @@ pub(crate) fn map(
             ),
         );
     }
+    constraints::place_patterns(
+        &format!("sketch \"{name}\""),
+        &mut builder,
+        &mut constraints,
+        report,
+    );
     for mut hold in super::dof::holds(&builder.points, &builder.curves, &constraints) {
         if let Some(fields) = hold.as_object_mut() {
             fields.insert(
@@ -908,6 +914,8 @@ pub(crate) struct Builder {
     pub(crate) axes: Vec<usize>,
     /// Solid lines of no length that nothing uses ([`spare_lines`]), by source id.
     spare: BTreeSet<String>,
+    /// Sketch patterns with a live spacing, written once every other constraint is known.
+    pub(crate) patterns: Vec<constraints::PatternSteps>,
 }
 
 impl Default for Builder {
@@ -925,6 +933,7 @@ impl Default for Builder {
             frame: None,
             axes: Vec::new(),
             spare: BTreeSet::new(),
+            patterns: Vec::new(),
         }
     }
 }
@@ -1008,6 +1017,15 @@ impl Builder {
             .push(json!({"id": id, "pos": pos, "fixed": false}));
         self.positions.push(pos);
         self.positions.len() - 1
+    }
+
+    /// The steps of a sketch pattern that `constraints` leave free, with nothing written yet.
+    pub(crate) fn free_steps(
+        &self,
+        constraints: &[Value],
+        steps: &[Value],
+    ) -> Result<Vec<Value>, super::dof::Unplaced> {
+        super::dof::free_steps(&self.points, &self.curves, constraints, steps)
     }
 
     /// Adds a curve, recording it as the one the source `entity` became. Its start, end and
