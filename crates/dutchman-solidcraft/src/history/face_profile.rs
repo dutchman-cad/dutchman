@@ -126,6 +126,10 @@ pub(crate) struct Proof {
 /// Why a face with a hole is not mapped as a profile.
 const FACE_WITH_HOLE: &str = "its profile is a face with a hole, which is not supported yet";
 
+/// Why faces that surround a hole together are not mapped as a profile.
+const FACES_AROUND_HOLE: &str =
+    "its profile is several faces that share an edge and leave a hole, which is not supported yet";
+
 /// Maps the faces `value` selects (a `historical_faces` profile) of `feature` to a sketch of
 /// their boundary, left in `ctx` for the history, and returns its key in `ctx.sketches` and
 /// the profile selection.
@@ -179,6 +183,10 @@ pub(super) fn map(
     let y = unit(cross(normal, x)).ok_or("its face has no plane")?;
     for face in &mut faces {
         face.area = area(face, origin, x, y)?;
+    }
+    let sides = split_sides(&faces);
+    if share_an_edge(&sides) && leave_a_hole(&sides, origin, x, y) == Ok(true) {
+        return Err(FACES_AROUND_HOLE.to_owned());
     }
     let id = ctx.id();
     let name = format!("Face Sketch{id}");
@@ -1590,16 +1598,23 @@ fn plane(faces: &[Boundary], points: &[V3]) -> Result<(V3, V3), String> {
     Ok((origin, normal))
 }
 
-/// The area of a face: its loops chained from its edges, with the loops inside an odd number
-/// of others taken away, in the frame `origin`, `x`, `y`.
-fn area(face: &Boundary, origin: V3, x: V3, y: V3) -> Result<f64, String> {
+/// One closed loop of a face's boundary, flattened into the frame of its plane.
+struct Ring {
+    /// The area it encloses.
+    size: f64,
+    /// Points along it, enough to tell what lies inside it.
+    polygon: Vec<[f64; 2]>,
+}
+
+/// The loops of a face chained from its edges, in the frame `origin`, `x`, `y`.
+fn rings(face: &Boundary, origin: V3, x: V3, y: V3) -> Result<Vec<Ring>, String> {
     let normal = unit(cross(x, y)).ok_or("its face has no plane")?;
     let loops = loops(&face.edges)?;
     let flat = |p: V3| {
         let d = sub(p, origin);
         [dot(d, x), dot(d, y)]
     };
-    let mut rings: Vec<(f64, Vec<[f64; 2]>)> = Vec::new();
+    let mut rings: Vec<Ring> = Vec::new();
     for ring in &loops {
         let mut twice = 0.0;
         let mut polygon = Vec::new();
@@ -1637,25 +1652,198 @@ fn area(face: &Boundary, origin: V3, x: V3, y: V3) -> Result<f64, String> {
                 }
             }
         }
-        rings.push((twice.abs() / 2.0, polygon));
+        rings.push(Ring {
+            size: twice.abs() / 2.0,
+            polygon,
+        });
     }
-    let mut total = 0.0;
-    for (i, (size, polygon)) in rings.iter().enumerate() {
-        let Some(at) = polygon.first() else {
-            return Err(BAD.to_owned());
-        };
-        let depth = rings
-            .iter()
-            .enumerate()
-            .filter(|(j, (_, other))| *j != i && inside(other, *at))
-            .count();
-        total += if depth % 2 == 0 { *size } else { -*size };
-    }
+    Ok(rings)
+}
+
+/// How many of the other rings each ring lies inside.
+fn depths(rings: &[Ring]) -> Result<Vec<usize>, String> {
+    rings
+        .iter()
+        .enumerate()
+        .map(|(i, ring)| {
+            let Some(at) = ring.polygon.first() else {
+                return Err(BAD.to_owned());
+            };
+            Ok(rings
+                .iter()
+                .enumerate()
+                .filter(|(j, other)| *j != i && inside(&other.polygon, *at))
+                .count())
+        })
+        .collect()
+}
+
+/// The area of a face: its loops chained from its edges, with the loops inside an odd number
+/// of others taken away, in the frame `origin`, `x`, `y`.
+fn area(face: &Boundary, origin: V3, x: V3, y: V3) -> Result<f64, String> {
+    let rings = rings(face, origin, x, y)?;
+    let depth = depths(&rings)?;
+    let total: f64 = rings
+        .iter()
+        .zip(&depth)
+        .map(|(ring, depth)| {
+            if depth % 2 == 0 {
+                ring.size
+            } else {
+                -ring.size
+            }
+        })
+        .sum();
     if total.is_finite() && total > 0.0 {
         Ok(total)
     } else {
         Err("its face has no positive area".to_owned())
     }
+}
+
+/// The faces with every straight edge parted where an edge of another face ends on it, so that
+/// sides that run together only in part have those parts in common.
+fn split_sides(faces: &[Boundary]) -> Vec<Boundary> {
+    let mut split = faces.to_vec();
+    if faces.len() < 2 {
+        return split;
+    }
+    for (i, face) in split.iter_mut().enumerate() {
+        let ends: Vec<V3> = faces
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .flat_map(|(_, other)| &other.edges)
+            .filter(|edge| !matches!(edge, Edge::Circle { .. }))
+            .flat_map(|edge| {
+                let (start, end) = edge.ends();
+                [start, end]
+            })
+            .collect();
+        face.edges = std::mem::take(&mut face.edges)
+            .into_iter()
+            .flat_map(|edge| {
+                let Edge::Line { start, end } = edge else {
+                    return vec![edge];
+                };
+                let mut cuts: Vec<(f64, V3)> = ends
+                    .iter()
+                    .filter(|&&at| {
+                        !close(at, start) && !close(at, end) && on_segment(at, start, end)
+                    })
+                    .map(|&at| (norm(sub(at, start)), at))
+                    .collect();
+                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cuts.dedup_by(|a, b| close(a.1, b.1));
+                let mut from = start;
+                let mut pieces = Vec::with_capacity(cuts.len().saturating_add(1));
+                for at in cuts.into_iter().map(|(_, at)| at).chain([end]) {
+                    pieces.push(Edge::Line {
+                        start: from,
+                        end: at,
+                    });
+                    from = at;
+                }
+                pieces
+            })
+            .collect();
+    }
+    split
+}
+
+/// Whether `faces` together leave a hole: the edges only one of them has bound what they cover
+/// together, and a loop of those inside another is a hole no face fills.
+fn leave_a_hole(faces: &[Boundary], origin: V3, x: V3, y: V3) -> Result<bool, String> {
+    let edges = faces
+        .iter()
+        .enumerate()
+        .flat_map(|(i, face)| {
+            face.edges.iter().filter(move |edge| {
+                !faces.iter().enumerate().any(|(j, other)| {
+                    j != i && other.edges.iter().any(|theirs| same_edge(edge, theirs))
+                })
+            })
+        })
+        .cloned()
+        .collect();
+    let outline = Boundary {
+        source_id: None,
+        edges,
+        area: 0.0,
+    };
+    let rings = rings(&outline, origin, x, y)?;
+    Ok(rings.iter().enumerate().any(|(i, ring)| {
+        rings
+            .iter()
+            .enumerate()
+            .any(|(j, other)| i != j && lies_inside(&ring.polygon, &other.polygon))
+    }))
+}
+
+/// Whether one loop lies inside another, told by its first corner or side middle that is clear
+/// of the other's line: loops that only touch have points in common.
+fn lies_inside(ring: &[[f64; 2]], other: &[[f64; 2]]) -> bool {
+    let sides = |polygon: &[[f64; 2]]| -> Vec<([f64; 2], [f64; 2])> {
+        polygon
+            .iter()
+            .copied()
+            .zip(polygon.iter().copied().cycle().skip(1))
+            .collect()
+    };
+    let around = sides(other);
+    sides(ring)
+        .into_iter()
+        .flat_map(|(a, b)| [a, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]])
+        .find(|&at| {
+            around
+                .iter()
+                .all(|&(a, b)| segment_distance(at, a, b) > NEAR)
+        })
+        .is_some_and(|at| inside(other, at))
+}
+
+/// Whether two edges are in the same place.
+fn same_edge(a: &Edge, b: &Edge) -> bool {
+    match (a, b) {
+        (Edge::Line { start, end }, Edge::Line { start: c, end: d }) => {
+            (close(*start, *c) && close(*end, *d)) || (close(*start, *d) && close(*end, *c))
+        }
+        (
+            Edge::Arc {
+                start, mid, end, ..
+            },
+            Edge::Arc {
+                start: c,
+                mid: m,
+                end: d,
+                ..
+            },
+        ) => {
+            close(*mid, *m)
+                && ((close(*start, *c) && close(*end, *d))
+                    || (close(*start, *d) && close(*end, *c)))
+        }
+        (
+            Edge::Circle { center, radius, .. },
+            Edge::Circle {
+                center: c,
+                radius: r,
+                ..
+            },
+        ) => close(*center, *c) && (radius - r).abs() <= NEAR,
+        _ => false,
+    }
+}
+
+/// Whether two of `faces` have an edge in the same place.
+fn share_an_edge(faces: &[Boundary]) -> bool {
+    faces.iter().enumerate().any(|(i, face)| {
+        faces
+            .iter()
+            .skip(i.saturating_add(1))
+            .flat_map(|other| &other.edges)
+            .any(|b| face.edges.iter().any(|a| same_edge(a, b)))
+    })
 }
 
 const ARC_STEPS: u32 = 16;
@@ -2996,6 +3184,78 @@ mod tests {
                 )
             })
             .collect()
+    }
+
+    /// Faces that surround a hole together, each without a hole of its own.
+    #[test]
+    fn faces_that_surround_a_hole_together_are_seen() {
+        let face = |edges: Vec<Edge>| Boundary {
+            source_id: None,
+            edges,
+            area: 0.0,
+        };
+        let arc = |radius: f64, side: f64| Edge::Arc {
+            start: [radius, 0.0, 0.0],
+            mid: [0.0, side * radius, 0.0],
+            end: [-radius, 0.0, 0.0],
+            center: [0.0, 0.0, 0.0],
+            radius,
+            axis: [0.0, 0.0, side],
+        };
+        let line = |from: f64, to: f64| Edge::Line {
+            start: [from, 0.0, 0.0],
+            end: [to, 0.0, 0.0],
+        };
+        let half = |inner: f64, side: f64| {
+            let mut edges = vec![arc(10.0, side)];
+            if inner > 0.0 {
+                edges.extend([line(-10.0, -inner), arc(inner, side), line(inner, 10.0)]);
+            } else {
+                edges.push(line(-10.0, 10.0));
+            }
+            face(edges)
+        };
+        let box_of = |low: [f64; 2], high: [f64; 2]| {
+            let at = |x: f64, y: f64| [x, y, 0.0];
+            let corners = [
+                at(low[0], low[1]),
+                at(high[0], low[1]),
+                at(high[0], high[1]),
+                at(low[0], high[1]),
+            ];
+            face(
+                (0..4)
+                    .map(|k| Edge::Line {
+                        start: corners[k],
+                        end: corners[(k + 1) % 4],
+                    })
+                    .collect(),
+            )
+        };
+        let open = |faces: &[Boundary]| {
+            let sides = split_sides(faces);
+            let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+            share_an_edge(&sides).then(|| leave_a_hole(&sides, [0.0; 3], x, y))
+        };
+        assert_eq!(open(&[half(4.0, 1.0), half(4.0, -1.0)]), Some(Ok(true)));
+        assert_eq!(open(&[half(0.0, 1.0), half(0.0, -1.0)]), Some(Ok(false)));
+        // Four strips, the end of each on a part of the next one's side.
+        let frame = [
+            box_of([0.0, 0.0], [7.0, 3.0]),
+            box_of([7.0, 0.0], [10.0, 7.0]),
+            box_of([3.0, 7.0], [10.0, 10.0]),
+            box_of([0.0, 3.0], [3.0, 10.0]),
+        ];
+        assert_eq!(open(&frame), Some(Ok(true)));
+        // Two faces along one side of a third: nothing stays open.
+        let along = [
+            box_of([0.0, 0.0], [10.0, 10.0]),
+            box_of([10.0, 0.0], [20.0, 5.0]),
+            box_of([10.0, 5.0], [20.0, 10.0]),
+        ];
+        assert_eq!(open(&along), Some(Ok(false)));
+        // Faces apart share no side.
+        assert_eq!(open(&[frame[0].clone(), along[1].clone()]), None);
     }
 
     fn proof_of(face: Boundary) -> Proof {
