@@ -979,6 +979,8 @@ pub(super) fn outside_loops(
     let refs: Vec<&Value> = entities.iter().collect();
     let regions = match selection.get("type").and_then(Value::as_str) {
         Some("points") => {
+            // The points are picked in the written sketch, and the loops are the source's.
+            let stored = mapped_to_sketch(source, mapped);
             let points = selection
                 .get("points")
                 .and_then(Value::as_array)
@@ -988,7 +990,10 @@ pub(super) fn outside_loops(
                         .iter()
                         .map(|point| {
                             let values = point.as_array()?;
-                            Some([values.first()?.as_f64()?, values.get(1)?.as_f64()?])
+                            Some(stored([
+                                values.first()?.as_f64()?,
+                                values.get(1)?.as_f64()?,
+                            ]))
                         })
                         .collect::<Option<Vec<_>>>()
                 })
@@ -2482,9 +2487,8 @@ pub(super) fn trimmed_bounds(
     (low.is_finite() && high.is_finite()).then_some((low, high))
 }
 
-/// Sketch coordinates as the source stores them, in the written sketch's coordinates: the same,
-/// unless the written sketch's plane was turned or moved. Without a stored frame, the same.
-fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2) -> P2 + 'a> {
+/// The origin and the two axes a source sketch's coordinates are stored in.
+fn stored_frame(sketch: &Value) -> Option<([f64; 3], [f64; 3], [f64; 3])> {
     let frame = sketch.pointer("/placement/frame");
     let v3 = |name: &str| {
         let row = frame?.get(name)?;
@@ -2495,7 +2499,7 @@ fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2
         ])
     };
     let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
-    let source = match (v3("origin"), v3("normal"), v3("u_axis")) {
+    match (v3("origin"), v3("normal"), v3("u_axis")) {
         (Some(origin), Some(n), Some(u)) => {
             let length = dot(u, u).sqrt();
             let u = [u[0] / length, u[1] / length, u[2] / length];
@@ -2509,7 +2513,33 @@ fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2
             Some((origin, u, v))
         }
         _ => None,
-    };
+    }
+}
+
+/// Written sketch coordinates as the source stores them: [`sketch_to_mapped`] turned back.
+fn mapped_to_sketch<'a>(sketch: &Value, mapped: &'a Mapped) -> impl Fn(P2) -> P2 + 'a {
+    let source = stored_frame(sketch);
+    move |point: P2| {
+        let Some((origin, u, v)) = source else {
+            return point;
+        };
+        let world = mapped.world(point);
+        let from = [
+            world[0] - origin[0],
+            world[1] - origin[1],
+            world[2] - origin[2],
+        ];
+        [
+            from[0] * u[0] + from[1] * u[1] + from[2] * u[2],
+            from[0] * v[0] + from[1] * v[1] + from[2] * v[2],
+        ]
+    }
+}
+
+/// Sketch coordinates as the source stores them, in the written sketch's coordinates: the same,
+/// unless the written sketch's plane was turned or moved. Without a stored frame, the same.
+fn sketch_to_mapped<'a>(sketch: &Value, mapped: &'a Mapped) -> Option<impl Fn(P2) -> P2 + 'a> {
+    let source = stored_frame(sketch);
     Some(move |point: P2| {
         let Some((origin, u, v)) = source else {
             return point;

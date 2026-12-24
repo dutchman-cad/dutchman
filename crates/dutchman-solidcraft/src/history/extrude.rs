@@ -158,12 +158,13 @@ pub(crate) fn map(
 /// The distance to the plane that an outside cut to the next face ends at, with the proof of
 /// the faces before it, when a through all cut would not do the same: the stored faces show
 /// one flat end for the whole region and more of the body past it. `None` leaves the cut as
-/// through all.
+/// through all. The `kept` curves are in the axes given ([`source_axes`]).
 fn outside_next_end(
     feature: &Value,
     definition: &Value,
     ctx: &Context,
     sketch: &super::sketch::Mapped,
+    [x, y]: [[f64; 3]; 2],
     forward: bool,
     kept: Vec<super::first_face::Curve>,
 ) -> Option<(f64, super::blend::Pending)> {
@@ -196,8 +197,8 @@ fn outside_next_end(
         ctx,
         super::face_profile::Sweep {
             origin,
-            x: sketch.x_dir,
-            y: sketch.y_dir,
+            x,
+            y,
             travel: if forward {
                 sketch.normal
             } else {
@@ -551,8 +552,9 @@ fn map_ends(
     let mut axial_reduced = false;
     let mut next_depth = None;
     if let (Some(from_faces), Some(kept)) = (from_faces, kept) {
+        let axes = source_axes(&sketch_id, &sketch, ctx);
         if let Some((depth, proof)) =
-            outside_next_end(feature, definition, ctx, &sketch, forward, kept)
+            outside_next_end(feature, definition, ctx, &sketch, axes, forward, kept)
         {
             if let Some(termination) = reduced_definition.pointer_mut("/extent/side/termination") {
                 *termination = json!({"kind":"blind", "length":depth});
@@ -4127,6 +4129,18 @@ fn legacy_outside_region(
     enclose_outside(sketch_id, profiles, ctx, points, 0.01)
 }
 
+/// The axes the source states a sketch's curves in. The written sketch can have others: one
+/// that follows an earlier sketch's dimension is turned onto its origin plane's own axes, its
+/// curves with it, while the source rows keep their coordinates.
+fn source_axes(sketch_id: &str, sketch: &super::sketch::Mapped, ctx: &Context) -> [[f64; 3]; 2] {
+    let written = [sketch.x_dir, sketch.y_dir];
+    match open_join::stored_frame(sketch_id, ctx) {
+        // A turn is by a quarter or a half, so anything smaller is only rounding.
+        Some([_, x, y, _]) if dot(x, sketch.x_dir) < 0.5 || dot(y, sketch.y_dir) < 0.5 => [x, y],
+        _ => written,
+    }
+}
+
 fn enclose_outside(
     sketch_id: &str,
     profiles: &Value,
@@ -4198,7 +4212,8 @@ fn enclose_outside(
         entities.retain(|entity| entity.get("id").is_some_and(|id| chain.contains(id)));
     }
     let id = ctx.id();
-    let frame = (sketch.origin, sketch.x_dir, sketch.y_dir);
+    let [x, y] = source_axes(sketch_id, &sketch, ctx);
+    let frame = (sketch.origin, x, y);
     let side = profiles.get("open_side");
     let region = |known: bool| {
         let (entities, points) = (entities.clone(), points.clone());
@@ -4630,8 +4645,86 @@ fn outside_region(
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod outside_tests {
     use super::*;
+
+    /// A cut keeping the inside of an off-center rectangle, x 5 to 15 and y 2 to 8, of a
+    /// 30 by 20 by 12 block. The sketch states its curves along `u`, and is written along X
+    /// and Y.
+    fn turned_outside(u: [f64; 2], profiles: &Value) -> Vec<[f64; 3]> {
+        let [ux, uy] = u;
+        let corners = [[5.0, 2.0], [15.0, 2.0], [15.0, 8.0], [5.0, 8.0]];
+        let rows = |place: &dyn Fn([f64; 2]) -> [f64; 2]| -> Vec<Value> {
+            (0..4)
+                .map(|i| {
+                    let (a, b) = (place(corners[i]), place(corners[(i + 1) % 4]));
+                    json!({"id":format!("edge-{i}"),"sketch":"cut","construction":false,
+                        "geometry":{"kind":"line","start":{"u":a[0],"v":a[1]},
+                            "end":{"u":b[0],"v":b[1]}}})
+                })
+                .collect()
+        };
+        let stored = rows(&|[x, y]| [x * ux + y * uy, y * ux - x * uy]);
+        let members: Vec<Value> = (0..4)
+            .map(|i| json!({"entity":format!("edge-{i}"),"reversed":false}))
+            .collect();
+        let model = json!({"features":[],"points":[],"sketch_entities":stored,
+            "sketches":[{"id":"cut","profiles":[members],
+                "placement":{"kind":"resolved","frame":{
+                    "origin":{"x":0.0,"y":0.0,"z":12.0},"normal":{"x":0.0,"y":0.0,"z":1.0},
+                    "u_axis":{"x":ux,"y":uy,"z":0.0}}}}]});
+        let mut ctx = Context::testing(&model);
+        let frame = ([0.0, 0.0, 12.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        let written = rows(&|at| at);
+        let (_, mapped) = super::super::sketch::synthesized(1, "Profile", frame, &written).unwrap();
+        ctx.sketches.insert("cut".to_owned(), mapped);
+        let body = vec![[0.0, 0.0, 0.0], [30.0, 20.0, 12.0]];
+        enclose_outside("cut", profiles, &mut ctx, body, 0.01).unwrap();
+        let region = ctx.extra.last().unwrap();
+        let axis = |name: &str| -> [f64; 3] {
+            serde_json::from_value(region["plane"]["plane"][name].clone()).unwrap()
+        };
+        let (origin, x, y) = (axis("origin"), axis("x_dir"), axis("y_dir"));
+        region["sketch"]["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1) // The sketch's own origin.
+            .map(|point| {
+                let [u, v]: [f64; 2] = serde_json::from_value(point["pos"].clone()).unwrap();
+                [0, 1, 2].map(|i| origin[i] + u * x[i] + v * y[i])
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_outside_cut_of_a_turned_sketch_keeps_its_profile_in_place() {
+        for u in [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]] {
+            for profiles in [
+                json!({"type":"all"}),
+                json!({"type":"points","points":[[12.0, 4.0]]}),
+            ] {
+                let points = turned_outside(u, &profiles);
+                let mut expected = Vec::new();
+                for (xs, ys) in [([5.0, 15.0], [2.0, 8.0]), ([-1.0, 31.0], [-1.0, 21.0])] {
+                    expected.extend(
+                        xs.iter()
+                            .flat_map(|x| ys.iter().map(move |y| [*x, *y, 12.0])),
+                    );
+                }
+                assert_eq!(points.len(), expected.len(), "{u:?}: {points:?}");
+                for corner in expected {
+                    assert!(
+                        points
+                            .iter()
+                            .any(|p| p.iter().zip(corner).all(|(a, b)| (a - b).abs() < 1e-9)),
+                        "{u:?} {profiles}: {corner:?} is not in {points:?}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn missing_bounds_and_unresolved_profiles_have_distinct_reasons() {
