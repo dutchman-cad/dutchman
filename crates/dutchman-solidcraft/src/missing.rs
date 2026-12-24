@@ -133,8 +133,8 @@ impl Source {
         // Faces the reader left out of the geometry: the source holds them, and nothing opens.
         // Faces of a feature that the reader rebuilt itself are there, though it names them.
         let named = model.ir.unstated_faces();
-        let rebuilt = named > 0 && rebuilt_from_a_feature(model);
-        let unstated = if rebuilt { 0 } else { named };
+        let any_rebuilt = named > 0 && geometry.bodies.iter().any(rebuilt);
+        let unstated = if any_rebuilt { 0 } else { named };
         Self {
             name: model.name.clone(),
             source_file: model.source_file.clone(),
@@ -162,7 +162,9 @@ impl Source {
                 .count() as u64,
             solids: solids as u64,
             bodies: solids.saturating_add(sheets) as u64,
-            first_feature_only: rebuilt && !only_feature(model),
+            // A body that was read beside a rebuilt one may lack some of the faces named.
+            first_feature_only: any_rebuilt
+                && !(only_feature(model) && geometry.bodies.iter().all(rebuilt)),
             volume: stated_volume(model),
         }
     }
@@ -180,14 +182,12 @@ impl Source {
     }
 }
 
-/// Whether the reader built the shape of the part itself, from its first feature. It does so only
-/// when it gave the stored faces of that feature up, so these are no missing faces.
-fn rebuilt_from_a_feature(model: &Model) -> bool {
-    model.ir.geometry.bodies.iter().any(|body| {
-        ["creo:feature:extrusion#", "creo:feature:revolution#"]
-            .iter()
-            .any(|built| body.id.as_str().starts_with(built))
-    })
+/// Whether the reader built `body` itself, from the first feature of the part. It does so only when
+/// it gave the stored faces of that feature up, so these are no missing faces.
+fn rebuilt(body: &cadmpeg_ir::topology::Body) -> bool {
+    ["creo:feature:extrusion#", "creo:feature:revolution#"]
+        .iter()
+        .any(|built| body.id.as_str().starts_with(built))
 }
 
 /// Whether the history in `rows` has exactly one feature that can shape the part. A suppressed
@@ -1594,7 +1594,7 @@ mod tests {
         let mut model = rebuilt_cube(serde_json::json!([]));
         // The reader names two stored faces of the feature that it gave up.
         model.ir.set_unstated_faces(2);
-        assert!(rebuilt_from_a_feature(&model));
+        assert!(model.ir.geometry.bodies.iter().all(rebuilt));
         let source = Source::of(&model);
         assert_eq!(source.unread_faces, 0);
         assert_eq!(source.faces, model.ir.geometry.faces.len() as u64);
@@ -1619,6 +1619,12 @@ mod tests {
         let mut two = rebuilt_cube(serde_json::json!([one(1), one(2)]));
         two.ir.set_unstated_faces(2);
         assert!(Source::of(&two).first_feature_only);
+        // Beside a rebuilt body, one that was read may lack the faces that the reader names.
+        let mut mixed = single;
+        let mut read = mixed.ir.geometry.bodies.first().unwrap().clone();
+        read.id = cadmpeg_ir::ids::BodyId::mint("creo:brep:body#1").unwrap();
+        mixed.ir.geometry.bodies.push(read);
+        assert!(Source::of(&mixed).first_feature_only);
     }
 
     /// Puts a neighbor of the first face on the same plane, stated from another origin with
