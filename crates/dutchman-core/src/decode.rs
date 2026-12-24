@@ -1016,6 +1016,7 @@ fn decode_native(
             Some(plain) => check_worked_out(&mut ir, plain, report, &policy, size)?,
             None => validate_decoded(&mut ir, depth, &policy, size, report)?,
         }
+        crate::sketchup::sum_up_checks(report);
         return Ok(Model {
             ir,
             fidelity: None,

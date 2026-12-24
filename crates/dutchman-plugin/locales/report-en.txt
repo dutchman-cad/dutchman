@@ -94,6 +94,7 @@ Some copies of a component show the color of an earlier copy, because one for ea
 Countersinks, chamfered rims, and tapered pins were written as true cones, so the volume differs slightly from SketchUp'
 Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert
 Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in Sket
+Some neighboring faces have their front sides facing opposite ways, so inside and outside aren't clear there; if that ma
 Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 o
 Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCra
 Lines that SketchUp hides are in their own sketches, named as hidden, and may show; hide or delete those sketches in Sol

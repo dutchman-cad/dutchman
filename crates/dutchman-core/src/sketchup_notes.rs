@@ -18,6 +18,8 @@ pub const DRAWN_NOT_WRITTEN: &str = "sketchup/drawn-not-written";
 pub const FACE_DEGENERATE: &str = "sketchup/face-degenerate";
 /// Code for faces the reader found a fault in, or could not check for one.
 pub const FACE_FAULTS: &str = "sketchup/face-faults";
+/// Code for edges whose two faces have their front sides facing opposite ways.
+pub const FACES_OPPOSED: &str = "sketchup/faces-opposed";
 /// Code for faces of an older file that the reader did not reach.
 pub const FACES_UNREAD: &str = "sketchup/faces-unread";
 /// Code for hidden faces that show, as others of their body are not hidden.
@@ -64,6 +66,7 @@ pub const CODES: &[&str] = &[
     DRAWN_NOT_WRITTEN,
     FACE_DEGENERATE,
     FACE_FAULTS,
+    FACES_OPPOSED,
     FACES_UNREAD,
     HIDDEN_FACES_SHOWN,
     HIDDEN_LINES,

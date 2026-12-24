@@ -3354,6 +3354,7 @@ A build with the `import-skp` feature reports these for SketchUp files:
 | `sketchup/drawn-not-written` | Texts, dimensions, guides, and section planes, counted by kind, once per component and size, are not in the converted design. |
 | `sketchup/face-degenerate` | A face too thin to have a plane is left out. Each copy written counts, such as one for another size or color. |
 | `sketchup/face-faults` | Faces the reader found a fault in, counted by kind, once per component: too thin to have a plane and not counted by `sketchup/face-degenerate`, corners out of one plane, and outlines that cross or touch or have a hole outside. Faces it could not check for such outlines are counted too. A face can be in more than one count. |
+| `sketchup/faces-opposed` | How many edges join two faces whose front sides face opposite ways. The faces are written as they are. |
 | `sketchup/faces-unread` | The reader did not reach all faces of a file from before SketchUp 2021. The message says how many of about how many were read, `missing_geometry` says the same, and the result is partial (exit code 3). |
 | `sketchup/hidden-faces-shown` | Hidden faces that show, counted once per component. A body or a cavity can only be hidden as a whole, so one with a face that shows is shown. |
 | `sketchup/hidden-lines` | Drawn lines that are hidden in SketchUp are in sketches of their own, with "hidden" in the name, as a sketch cannot be marked hidden. |
