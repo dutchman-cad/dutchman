@@ -8,7 +8,6 @@ use super::sketch::Sketches;
 use super::Plan;
 
 mod chain;
-mod onshape_corner;
 
 /// The miter position code of a contour flange without miters.
 const NO_MITER: f64 = 44.0;
@@ -19,9 +18,6 @@ const RULE_RELIEF_DROPPED: &str =
 const RELIEF_DROPPED: &str =
     "its bend relief isn't kept; a flange over a whole edge has no notch at its ends";
 const PARTIAL_RELIEF: &str = "the reliefs beside the ends where its flange stops short are the ones SolidCraft cuts by its sheet rule; the source's reliefs there are not read";
-/// Onshape cuts the sheet back to the bend line along the whole edge, not only under the flange,
-/// and sizes the reliefs by scales whose length basis isn't established.
-const ONSHAPE_PARTIAL: &str = "a flange over only part of its edge is not supported yet for Onshape: Onshape also trims the rest of that edge back to the bend and cuts its own bend reliefs, which a SolidCraft flange doesn't do";
 const FACTOR_DROPPED: &str = "its neutral factor isn't kept, because it is not a number from 0 to 1; the flat pattern uses SolidCraft's default";
 const ATTACHED_FACTOR_DROPPED: &str =
     "its own neutral factor isn't kept; its bends unfold by the rule of the sheet it is attached to";
@@ -1110,20 +1106,11 @@ fn stored_edges(picks: &[Value]) -> Result<Option<Value>, String> {
 
 /// The picked edges as members of the feature's own input state.
 fn historical_edges(picks: &[Value], feature: &str, plan: &Plan) -> Result<Value, String> {
-    // `None` is an Onshape pick that only its witness places in the input state.
     let mut named = Vec::new();
     for pick in picks {
         let target = pick
             .get("target")
             .ok_or("its flange edge target is missing")?;
-        if feature.starts_with("onshape:")
-            && kind(target) == Some("native")
-            && pick.get("resolved").is_none()
-            && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape")
-        {
-            named.push((pick, None));
-            continue;
-        }
         let edge = if let Some(resolved) = pick.get("resolved") {
             // A native target's name and witness are checked against the input state below.
             let native = kind(target) == Some("native");
@@ -1154,7 +1141,7 @@ fn historical_edges(picks: &[Value], feature: &str, plan: &Plan) -> Result<Value
         }
         .as_str()
         .ok_or("its flange input edge identity is missing")?;
-        named.push((pick, Some(edge)));
+        named.push(edge);
     }
     let mut states = plan
         .input_topologies
@@ -1178,11 +1165,7 @@ fn historical_edges(picks: &[Value], feature: &str, plan: &Plan) -> Result<Value
         return Err("its flange input topology has no edges".into());
     }
     let mut edges = Vec::new();
-    for (pick, edge) in named {
-        let edge = match edge {
-            Some(edge) => edge,
-            None => super::ops::witnessed_edge(pick, state, members)?,
-        };
+    for edge in named {
         if edges.contains(&edge) {
             return Err("its flange edge is repeated".into());
         }
@@ -1195,13 +1178,7 @@ fn historical_edges(picks: &[Value], feature: &str, plan: &Plan) -> Result<Value
         return Err("its selected flange edge does not belong to its input body".into());
     }
     for (pick, edge) in picks.iter().zip(&edges) {
-        // An Onshape pick without a stated identity was placed by its witness alone; its
-        // native id names no producing feature and can't be compared.
-        let witnessed_only = feature.starts_with("onshape:")
-            && pick.get("resolved").is_none()
-            && pick.pointer("/native/codec").and_then(Value::as_str) == Some("onshape");
-        if !witnessed_only
-            && pick.get("target").and_then(kind) == Some("native")
+        if pick.get("target").and_then(kind) == Some("native")
             && super::native_picks::resolve(pick, state, Some("edge"))
                 != Some(json!({"kind":"edge","value":edge}))
         {
@@ -1261,9 +1238,6 @@ fn sheet_edges(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, S
     }
     historical_edges(picks, feature, plan)
 }
-
-/// The setback (mm) up to which an Onshape flange between two bounds covers its whole edge.
-const ONSHAPE_WHOLE_EDGE: f64 = 1e-6;
 
 /// A width set back from the two ends of one edge. CADIR measures `first` from the first end
 /// point of the edge's witness and `second` from the other. A `selection` has to state that
@@ -1380,18 +1354,6 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     if let Some(width) = data.get("width") {
         let width = match kind(width) {
             Some("full") => json!({"kind":"full_edge"}),
-            Some("from_ends") if feature.starts_with("onshape:") => {
-                let ends = from_ends(width, None, binder)?;
-                let short = |end: &str| {
-                    ends.get(end)
-                        .and_then(Value::as_f64)
-                        .is_none_or(|setback| setback > ONSHAPE_WHOLE_EDGE)
-                };
-                if short("start") || short("end") {
-                    return Err(ONSHAPE_PARTIAL.into());
-                }
-                json!({"kind":"full_edge"})
-            }
             Some("from_ends") => {
                 partial = !feature.starts_with("fcstd:");
                 from_ends(width, partial.then_some(selection), binder)?
@@ -1399,10 +1361,6 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
             _ => return Err("a flange spanning only part of its edge is not supported yet".into()),
         };
         row.insert("width".into(), width);
-    } else if feature.starts_with("onshape:") {
-        // cadmpeg types only an Onshape flange its source states is not partial, and states no
-        // width for it.
-        row.insert("width".into(), json!({"kind":"full_edge"}));
     }
     if let Some(datum) = text(data, "height_datum") {
         row.insert(
@@ -1454,21 +1412,6 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     let mut row = Value::Object(row);
     assumed.extend(rule(data, feature, &mut row, plan, binder)?);
     freecad_wall_options(sheet, &mut row, binder)?;
-    let several = selection
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .is_some_and(|picks| picks.len() > 1);
-    if several && feature.starts_with("onshape:") {
-        // Only the writer knows whether the edges meet, so a corner that can't be read is a
-        // refusal only there.
-        let (key, value) = match onshape_corner::read(sheet, &row, plan) {
-            Ok(corner) => ("corner", corner),
-            Err(reason) => ("corner_refusal", json!(reason)),
-        };
-        if let Some(fields) = row.as_object_mut() {
-            fields.insert(key.into(), value);
-        }
-    }
     if partial {
         assumed.retain(|why| *why != RULE_RELIEF_DROPPED);
         assumed.push(PARTIAL_RELIEF);
@@ -1978,8 +1921,8 @@ fn corner_edges(
         "state":id,"edges":edges,"native":"design input edges"}}))
 }
 
-/// The one input edge a corner pick names. Onshape names a corner by its stored id alone, which
-/// the input state repeats beside the edge it belongs to, and can state that edge in the pick.
+/// The one input edge a corner pick names. A source can name a corner by its stored id alone,
+/// which the input state repeats beside the edge it belongs to, and can state that edge in the pick.
 fn corner_edge<'a>(
     pick: &Value,
     state: &'a Value,

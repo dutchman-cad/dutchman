@@ -1430,7 +1430,7 @@ fn input_edge(id: &str, y: f64) -> Value {
 }
 
 #[test]
-fn an_onshape_edge_pick_is_the_input_edge_its_witness_lies_on() {
+fn an_edge_pick_is_the_input_edge_its_witness_lies_on() {
     let state = json!({"edge_geometry":[input_edge("near", 0.0), input_edge("far", 10.0)]});
     let members = [json!("near"), json!("far")];
     let sample = input_edge("far", 10.0);

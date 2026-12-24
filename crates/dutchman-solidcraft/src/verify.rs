@@ -865,10 +865,6 @@ pub enum VersionGate {
     /// `end_setback`). SolidCraft has had both since 0.60.0; the gate starts at the default
     /// target, which is inside the support window.
     FlangeSetback,
-    /// Walls of one edge flange mitered at a common corner, with the gap and the round or
-    /// rectangular corner relief of the sheet rule. Measured on SolidCraft 0.60 and 0.70; the
-    /// gate starts at the default target, which is inside the support window.
-    MiteredFlangeCorner,
     /// A coil of hollow section, written as an outer coil and a coil cut along it. SolidCraft
     /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
     /// window.
@@ -946,8 +942,7 @@ impl VersionGate {
             | Self::ApproximateSplineWitness
             | Self::MeasuredDimension
             | Self::FlangeSetback
-            | Self::SketchCircleDistance
-            | Self::MiteredFlangeCorner => SolidCraftVersion::V0_69_0,
+            | Self::SketchCircleDistance => SolidCraftVersion::V0_69_0,
             Self::Emboss => SolidCraftVersion::V0_68_0,
         }
     }
