@@ -106,6 +106,18 @@ impl Source {
         }
     }
 
+    /// A part converted on its own, with the faces its reader names as left out. An assembly's
+    /// report doesn't say which part a loss belongs to, so its parts go by [`Self::of`].
+    fn alone(model: &Model, report: &Report) -> Self {
+        let source = Self::of(model);
+        let left_out = left_out_faces(report);
+        Self {
+            faces: source.faces.saturating_add(left_out),
+            unread_faces: source.unread_faces.saturating_add(left_out),
+            ..source
+        }
+    }
+
     /// A record of this part with nothing missing yet.
     fn record(&self) -> MissingGeometry {
         MissingGeometry {
@@ -147,8 +159,8 @@ fn stated_volume(model: &Model) -> Option<f64> {
     (volumes.next().is_none() && volume > 0.0).then_some(volume)
 }
 
-/// Records the faces that the reader names as left out of a part written as its display mesh alone.
-pub(crate) fn behind_mesh(model: &Model, report: &mut Report) {
+/// How many faces the reader names as left out of the geometry.
+fn left_out_faces(report: &Report) -> u64 {
     const LEFT_OUT: &str = "creo/geometry.brep-compact-frame-component-unresolved";
     let faces: std::collections::BTreeSet<u32> = report
         .losses()
@@ -158,10 +170,15 @@ pub(crate) fn behind_mesh(model: &Model, report: &mut Report) {
         .flat_map(|(list, _)| list.split(','))
         .filter_map(|face| face.trim().parse().ok())
         .collect();
-    if faces.is_empty() {
+    faces.len() as u64
+}
+
+/// Records the faces that the reader names as left out of a part written as its display mesh alone.
+pub(crate) fn behind_mesh(model: &Model, report: &mut Report) {
+    let faces = left_out_faces(report);
+    if faces == 0 {
         return;
     }
-    let faces = faces.len() as u64;
     report.record_missing_geometry(MissingGeometry {
         faces,
         faces_missing: faces,
@@ -224,9 +241,23 @@ pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
     report.record_missing_geometry(judge(&Source::of(model), opened));
 }
 
+/// As [`opened`], for a part converted on its own.
+pub(crate) fn opened_alone(model: &Model, opened: &Opened, report: &mut Report) {
+    let source = Source::alone(model, report);
+    report.record_missing_geometry(judge(&source, opened));
+}
+
+/// As [`unchecked`], for a part converted on its own.
+pub(crate) fn unchecked_alone(model: &Model, report: &mut Report) {
+    record_unchecked(&Source::alone(model, report), report);
+}
+
 /// Records that SolidCraft did not open the part, so what was read is all there is to go by.
 pub(crate) fn unchecked(model: &Model, report: &mut Report) {
-    let source = Source::of(model);
+    record_unchecked(&Source::of(model), report);
+}
+
+fn record_unchecked(source: &Source, report: &mut Report) {
     let record = source.record();
     let known = report
         .missing_geometry()
@@ -237,6 +268,7 @@ pub(crate) fn unchecked(model: &Model, report: &mut Report) {
     }
     let known = known.unwrap_or(record);
     report.record_missing_geometry(MissingGeometry {
+        faces: known.faces.max(source.faces),
         faces_missing: known.faces_missing.max(source.unread_faces),
         edges_unread: source.unread_edges,
         unchecked: true,
@@ -486,6 +518,74 @@ mod tests {
             message(&source, &opened).as_deref(),
             Some("1 of 3 bodies is missing from \"Cover\"; 61 of 135 faces are missing; 2 of its 3 solids open as open surfaces.")
         );
+    }
+
+    fn part() -> Model {
+        Model {
+            ir: cadmpeg_ir::CadIr::empty(),
+            fidelity: None,
+            name: "Cover".to_owned(),
+            source_file: None,
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        }
+    }
+
+    /// The surface body that opens with the faces that were read.
+    fn open_surface(faces: u64) -> Opened {
+        Opened {
+            with_volume: 0,
+            volume: 0.0,
+            ..solid(faces)
+        }
+    }
+
+    #[test]
+    fn faces_the_reader_names_as_left_out_are_missing_without_a_mesh() {
+        let mut report = Report::default();
+        report.push_coded_at(
+            Stage::Project,
+            Severity::Degraded,
+            GEOMETRY,
+            "creo/geometry.brep-compact-frame-component-unresolved",
+            "source component has unresolved faces [56, 65, 74]; its admitted face set is incomplete",
+        );
+        let expected = "3 of 3 faces are missing from \"Cover\"";
+        opened_alone(&part(), &open_surface(0), &mut report);
+        assert_eq!(
+            report.missing_geometry_message(),
+            Some(format!("{expected}."))
+        );
+        assert!(report.incomplete_message().is_some());
+        unchecked_alone(&part(), &mut report);
+        assert_eq!(
+            report.missing_geometry_message(),
+            Some(format!("{expected}; SolidCraft didn't check the result."))
+        );
+
+        // The faces that were read count along with the ones left out.
+        let source = Source {
+            faces: 27 + 3,
+            unread_faces: 3,
+            solids: 0,
+            ..source()
+        };
+        assert_eq!(
+            message(&source, &open_surface(27)).as_deref(),
+            Some("3 of 30 faces are missing from \"Cover\".")
+        );
+    }
+
+    #[test]
+    fn a_part_without_left_out_faces_stays_complete() {
+        let mut report = Report::default();
+        opened_alone(&part(), &open_surface(0), &mut report);
+        unchecked_alone(&part(), &mut report);
+        assert_eq!(report.missing_geometry_message(), None);
+        assert_eq!(report.incomplete_message(), None);
     }
 
     #[test]

@@ -2350,8 +2350,8 @@ impl SolidCraftWriter {
             evaluator,
         );
         match opened {
-            Some(opened) => missing::opened(model, &opened, report),
-            None => missing::unchecked(model, report),
+            Some(opened) => missing::opened_alone(model, &opened, report),
+            None => missing::unchecked_alone(model, report),
         }
     }
 
@@ -2370,7 +2370,7 @@ impl SolidCraftWriter {
         if let Some(opened) =
             evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
         {
-            missing::opened(model, &opened, report);
+            missing::opened_alone(model, &opened, report);
         }
     }
 
@@ -2967,7 +2967,7 @@ impl SolidCraftWriter {
         } else if outcome.check == Check::Verified {
             self.check_verified(model, &bytes, report, final_evaluator.as_ref());
         } else if matches!(outcome.check, Check::Unverified(_)) {
-            missing::unchecked(model, report);
+            missing::unchecked_alone(model, report);
         }
         state_tolerances(report, &outcome);
         report.set_outcome(outcome);
