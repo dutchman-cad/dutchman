@@ -2853,7 +2853,7 @@ fn a_retained_prefix_with_a_measured_source_state_difference_uses_the_final_impo
 }
 
 /// The design's container with parameter `name`'s expression changed, every other entry kept.
-fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
+pub(crate) fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
     let mut archive = ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -2878,7 +2878,7 @@ fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
 }
 
 /// SolidCraft's evaluation of a design, requiring every timeline feature to succeed.
-fn evaluated(cli: &Path, design: &[u8]) -> Value {
+pub(crate) fn evaluated(cli: &Path, design: &[u8]) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("design.solidcraft");
     let output = dir.path().join("eval.json");

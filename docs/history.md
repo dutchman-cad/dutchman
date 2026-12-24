@@ -31,6 +31,8 @@ history, with no flattened-history warning.
     when that face contains the hole's boundary and placements;
   - sweeps, lofts, and coils; a coil of hollow round section that makes a new body becomes two
     features, the outer coil and a cut along its center line, on SolidCraft 0.60 or newer;
+  - ribs in the plane of their sketch, with the thickness on both sides or on one side, on
+    SolidCraft 0.58 or newer;
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
     booleans;
   - sheet-metal base flanges, edge flanges, and square attached plates with their bends;
@@ -506,6 +508,15 @@ sketch containing a single non-construction curve, for their path and optional g
 changing sections, tangent-path extension, and post-sweep simplification keep the original
 geometry and report the unsupported option. Twist, end scale, and the supported orientations
 remain editable; a guide rail requires the default orientation without twist or scale.
+
+Ribs map when the source states an open chain of lines, the thickness, the side of the sketch
+plane that the wall lies on, and the direction that it fills, and when the rib joins the one body
+of the part. SolidCraft centers a rib on its sketch plane, so a rib on one side gets a copy of its
+sketch on a plane that stands off by half of the thickness parameter: a new thickness keeps the
+rib on its side. SolidCraft chooses the side of the curves that a rib fills. Dutchman writes the
+rib only where the solid before it proves that this is the stated side, and otherwise keeps the
+original geometry with that reason. Draft angles, curves other than lines, and ribs that grow out
+of their sketch plane are not supported yet.
 
 Revolves keep one-sided partial solid sweeps about the oriented source axis when the selected
 profile curves can be bounded on one side of it: lines, arcs, and circles and ellipses that lie
