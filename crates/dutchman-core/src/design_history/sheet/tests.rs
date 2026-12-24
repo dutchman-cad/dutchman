@@ -573,6 +573,56 @@ fn an_unchanged_corner_stops_where_the_stored_body_changes() {
     }
 }
 
+/// What the Inventor reader records on a corner of two attachment edges, beside its bend.
+fn corner_facts() -> Value {
+    let fact = |value: &str| json!({"kind":"text","value":{"kind":"literal","value":value}});
+    json!({"inventor:corner_attachment_edge_sources":fact("3,7"),
+        "inventor:corner_form":fact("8:3"),
+        "inventor:corner_gap_mm":fact("2")})
+}
+
+#[test]
+fn an_unchanged_corner_needs_none_of_the_facts_about_its_form_and_edges() {
+    let mut source = sheet("unchanged_corner", json!({"bend":feature_id(1)}));
+    source["native_options"] = corner_facts();
+    let (row, _) = run(source.clone()).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"sheet_metal_corner","value":{
+        "bend":feature_id(1),"effect":"unchanged"}})
+    );
+    source["native_options"]["inventor:unknown"] =
+        json!({"kind":"text","value":{"kind":"literal","value":"1"}});
+    let why = run(source).unwrap_err();
+    assert!(
+        why.contains("inventor:unknown") && !why.contains("corner_form"),
+        "{why}"
+    );
+    // The same names on a step that builds geometry are still refused.
+    let mut hem = sheet("hem", json!({}));
+    hem["native_options"] = corner_facts();
+    assert!(run(hem).unwrap_err().contains("inventor:corner_form"));
+}
+
+#[test]
+fn a_corner_with_recorded_facts_still_stops_where_the_stored_body_changes() {
+    let d = design();
+    let mut corner = sheet("unchanged_corner", json!({"bend":feature_id(1)}));
+    corner["native_options"] = corner_facts();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":feature_id(2),"corner_changes":true})];
+    let why = project(
+        &corner,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap_err();
+    assert!(why.contains("the body stored after it differs"), "{why}");
+}
+
 #[test]
 fn an_explicitly_unchanged_corner_reaches_the_writers_no_op() {
     let source = sheet("unchanged_corner", json!({"bend":feature_id(1)}));

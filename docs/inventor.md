@@ -92,6 +92,8 @@ open relief is proved by its bend attachment, on single-edge and perimeter flang
 history continues past it. The corner relief is written as a notch; it is written as a tear only
 for a corner whose stored relief form is proved to be a tear, since the style default Inventor
 stores for an untouched corner is not a decoded tear.
+What Inventor records about an unchanged corner's form and names sets nothing, since no
+feature is written for it; any other option on the corner stops history with its name.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
