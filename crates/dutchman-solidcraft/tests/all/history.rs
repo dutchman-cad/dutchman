@@ -49845,3 +49845,41 @@ fn a_single_part_keeps_its_unnamed_body() {
         report.losses()
     );
 }
+
+#[test]
+fn solidcraft_chamfers_both_instances_of_its_part_beside_imported_geometry_of_the_same_name() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    for imported_first in [true, false] {
+        let chamfer = json!({"kind": "distance", "distance": 1.0});
+        let ring = [
+            [1.0, 0.0],
+            [10.0, 0.0],
+            [10.0, 10.0],
+            [0.0, 10.0],
+            [0.0, 1.0],
+        ];
+        let blended = input_blend("chamfer", chamfer, false);
+        let blended = with_prism_body(blended, &ring, 0.0, 10.0, |p| p);
+        let mut model = assembly_of_histories();
+        let parts = &mut model.assembly.as_mut().unwrap().parts;
+        // The second part is placed twice, so the order also says how many bevels there are.
+        let (at_imported, at_blended) = if imported_first { (0, 1) } else { (1, 0) };
+        parts[at_imported].ir = cadmpeg_ir::examples::unit_cube().unwrap().into();
+        parts[at_blended].ir = blended.ir;
+        let writer = replaying(&cli).verification(Verification::With(cli.clone()));
+        let (bytes, report) = written_with(&model, &writer);
+        let beveled = 1000.0 - 0.5 * 10.0;
+        let built = volumes(&cli, &bytes);
+        let found = built
+            .iter()
+            .filter(|volume| (**volume - beveled).abs() < 0.05)
+            .count();
+        assert_eq!(
+            found,
+            if imported_first { 2 } else { 1 },
+            "{built:?}: {:?}",
+            report.losses()
+        );
+    }
+}

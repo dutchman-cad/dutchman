@@ -2043,6 +2043,30 @@ impl Builder<'_> {
         Some((occurrence, world))
     }
 
+    /// Whether a body of `part` has a name that another body of the design or of `part` has.
+    fn repeats_body_name(&self, part: &Model) -> bool {
+        let mut seen = BTreeSet::new();
+        part.ir.geometry.bodies.iter().any(|body| {
+            let name = body.name.as_deref().unwrap_or("Body");
+            !seen.insert(name) || self.bodies.holds(name)
+        })
+    }
+
+    /// Holds the names the bodies of a live Import of `part` have: the ones it `stated`, else
+    /// those its STEP gives them. Every body of the part counts, also one the STEP may not
+    /// write: a name held for nothing only adds the part's name to a later repeat.
+    fn reserve_import_names(&mut self, part: &Model, stated: Option<&Value>) {
+        if let Some(names) = stated.and_then(Value::as_array) {
+            for name in names.iter().filter_map(Value::as_str) {
+                self.bodies.hold_imported(name);
+            }
+            return;
+        }
+        for body in &part.ir.geometry.bodies {
+            self.bodies.reserve(body.name.as_deref().unwrap_or("Body"));
+        }
+    }
+
     /// The component a part or sub-assembly becomes, with its name; `None` when it has
     /// geometry SolidCraft cannot show and is left out. A part with no bodies at all, as a
     /// component empty in its source, becomes an empty component, so joints to it still hold.
@@ -2137,14 +2161,25 @@ impl Builder<'_> {
                 let mut imported =
                     import_feature(part, id, &label, Some(component), suppressed, &first);
                 if matches!(replayed, Replay::None | Replay::Rest(_)) {
-                    let mut looks =
-                        history::imported_restated(part, &step, self.report, self.has_appearances)?;
+                    // A repeated name is replaced here, by one stated on the Import: SolidCraft
+                    // would give the body another, and steps of other parts keep the first.
+                    let repeats = self.repeats_body_name(part);
+                    let mut looks = history::imported_restated(
+                        part,
+                        &step,
+                        self.report,
+                        self.has_appearances || repeats,
+                    )?;
+                    if repeats {
+                        looks.default_bodies.clear();
+                    }
                     looks.rename_bodies(&name, &mut self.bodies);
                     if let (Some(names), Some(fields)) =
                         (looks.import_body_names(), imported.as_object_mut())
                     {
                         fields.insert("body_names".to_owned(), names.clone());
                     }
+                    self.reserve_import_names(part, looks.import_body_names());
                     self.hidden_bodies.extend(
                         looks
                             .hidden_bodies
@@ -2424,6 +2459,10 @@ impl Builder<'_> {
         let rest = partial && self.writer.writes_rest_visibly(&history);
         let hidden = (partial && !rest) || unverified_hidden;
         let whole = !hidden && !rest && history::base::whole(&history, part);
+        if !hidden && history.features.iter().any(|f| f["type"] == "import") {
+            // An Import of a history may state no names either.
+            self.reserve_import_names(part, None);
+        }
         let component = if hidden {
             let child = self.id();
             let occurrence = self.id();

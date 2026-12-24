@@ -17,6 +17,10 @@ use crate::verify::Placed;
 pub(crate) const UNNAMED_BODY: &str = "this step works on a body that no step of its part names, \
      so inside an assembly it could change another part's body";
 
+/// Why a history stops before a step that works on a name two of its bodies were given.
+pub(crate) const DOUBLED_BODY: &str = "two bodies of this part are given the same name, so it is \
+     not certain which one this step works on";
+
 /// What a part's history needed before it could join an assembly.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum OwnBodies {
@@ -38,8 +42,14 @@ pub(crate) fn keep_own_bodies(mapping: &mut Mapping, one_body: bool) -> OwnBodie
     if one_body {
         history.state_only_body();
     }
-    if let Some(row) = history.first_unstated_row() {
-        super::shorten(mapping, row, UNNAMED_BODY.to_owned());
+    let unclear = history
+        .first_unstated_row()
+        .map(|row| (row, UNNAMED_BODY))
+        .into_iter()
+        .chain(history.first_doubled_row().map(|row| (row, DOUBLED_BODY)))
+        .min_by_key(|(row, _)| *row);
+    if let Some((row, why)) = unclear {
+        super::shorten(mapping, row, why.to_owned());
         if let Ok(history) = &mut mapping.result {
             history.replayed_bodies = None;
         }
@@ -107,19 +117,12 @@ impl History {
             .collect()
     }
 
-    /// Whether each of `names`, measured in a replay of the part alone, is a stated name or
-    /// SolidCraft's numbered suffix of one, as in "Body 1 (2)".
+    /// Whether each of `names`, measured in a replay of the part alone, is a stated name. A
+    /// name SolidCraft made of one, such as "Body 1 (2)", cannot be told from a name of the
+    /// same text that another part has.
     pub(crate) fn owns_bodies(&self, names: &[String]) -> bool {
         let stated = self.stated_bodies();
-        names.iter().all(|name| {
-            stated.contains(name)
-                || name
-                    .strip_suffix(')')
-                    .and_then(|name| name.rsplit_once(" ("))
-                    .is_some_and(|(base, count)| {
-                        count.parse::<u32>().is_ok() && stated.contains(base)
-                    })
-        })
+        names.iter().all(|name| stated.contains(name))
     }
 
     /// The source row of the first step that works on a body no step states a name for.
@@ -130,14 +133,57 @@ impl History {
                 matches!(reference, super::order::Reference::Body(name) if !stated.contains(*name))
             })
         })?;
-        // A step with no row of its own stops the whole history.
-        Some(
-            step.get("id")
-                .and_then(Value::as_u64)
-                .and_then(|id| self.sources.get(&id))
-                .copied()
-                .unwrap_or(0),
-        )
+        Some(self.row_of(step))
+    }
+
+    /// The source row of `step`. A step with no row of its own stops the whole history.
+    fn row_of(&self, step: &Value) -> usize {
+        step.get("id")
+            .and_then(Value::as_u64)
+            .and_then(|id| self.sources.get(&id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The source row of the first step that works on a name given to a second body while the
+    /// first still had it. SolidCraft renames the second, and a step that names it cannot say
+    /// which of the two it means.
+    fn first_doubled_row(&self) -> Option<usize> {
+        let mut live = BTreeSet::new();
+        let mut doubled = BTreeSet::new();
+        for step in &self.features {
+            if step.get("suppressed").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            let meant = super::order::references(step).iter().any(|reference| {
+                matches!(reference, super::order::Reference::Body(name) if doubled.contains(*name))
+            });
+            if meant {
+                return Some(self.row_of(step));
+            }
+            let kind = step.get("type").and_then(Value::as_str);
+            let gone = match kind {
+                Some("remove") => step.get("bodies"),
+                Some("combine") if step.get("keep_tools") != Some(&Value::Bool(true)) => {
+                    step.get("tools")
+                }
+                _ => None,
+            };
+            for name in gone.and_then(Value::as_array).into_iter().flatten() {
+                if let Some(name) = name.as_str() {
+                    live.remove(name);
+                }
+            }
+            let makes = step.get("operation").and_then(Value::as_str) == Some("new_body")
+                || matches!(kind, Some("sheet_base" | "import"));
+            let names = step.get("body_names").and_then(Value::as_array);
+            for name in names.into_iter().flatten().filter_map(Value::as_str) {
+                if !live.insert(name.to_owned()) && makes {
+                    doubled.insert(name.to_owned());
+                }
+            }
+        }
+        None
     }
 
     /// States the name of a part's only body without a replay. Where one step makes the body
@@ -466,6 +512,28 @@ mod tests {
     }
 
     #[test]
+    fn a_name_given_to_two_bodies_stops_before_a_step_that_means_one() {
+        let made = |id: u64| json!({"id": id, "type": "extrude", "operation": "new_body", "body_names": ["Solid1"]});
+        let used = [
+            json!({"id": 3, "type": "chamfer", "body": "Solid1"}),
+            json!({"id": 3, "type": "remove", "bodies": ["Solid1"]}),
+        ];
+        for step in used {
+            let mut part = mapping(vec![made(1), made(2), step.clone()]);
+            assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::Cut, "{step}");
+            assert_eq!(part.features[2].reason.as_deref(), Some(DOUBLED_BODY));
+        }
+        // A name is free again once its body is gone.
+        let mut part = mapping(vec![
+            made(1),
+            json!({"id": 2, "type": "remove", "bodies": ["Solid1"]}),
+            made(3),
+            json!({"id": 4, "type": "chamfer", "body": "Solid1"}),
+        ]);
+        assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::Kept);
+    }
+
+    #[test]
     fn the_only_body_of_a_part_is_named_without_a_replay() {
         let mut part = mapping(vec![
             json!({"id": 1, "type": "extrude", "operation": "new_body"}),
@@ -484,12 +552,13 @@ mod tests {
         let features = vec![json!({"id": 1, "type": "extrude", "operation": "new_body",
             "body_names": ["Block"]})];
         let mut part = mapping(features.clone());
-        let cleanup = vec!["Block".to_owned(), "Block (2)".to_owned()];
+        let cleanup = vec!["Block".to_owned()];
         part.result.as_mut().unwrap().replayed_bodies = Some(cleanup.clone());
         assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::Kept);
         assert_eq!(part.result.as_ref().unwrap().replayed_bodies, Some(cleanup));
         let mut part = mapping(features);
-        part.result.as_mut().unwrap().replayed_bodies = Some(vec!["Body1".to_owned()]);
+        part.result.as_mut().unwrap().replayed_bodies =
+            Some(vec!["Block".to_owned(), "Block (2)".to_owned()]);
         assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::CleanupDropped);
         assert_eq!(part.result.unwrap().replayed_bodies, None);
     }
