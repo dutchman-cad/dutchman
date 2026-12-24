@@ -61,7 +61,7 @@ pub(super) fn form(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         return None;
     }
     let step = feature.get("id").and_then(Value::as_str)?;
-    let made = ctx.states()?.new_bodies(step)?;
+    let made = ctx.states()?.proven_new_bodies(step)?;
     let outputs: BTreeSet<&str> = feature
         .get("outputs")
         .and_then(Value::as_array)

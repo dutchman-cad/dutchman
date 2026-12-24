@@ -1269,7 +1269,7 @@ impl<'a> StateIndex<'a> {
 
     /// The ids of the bodies `feature` added to the model, final or not, in the order of their
     /// ids. `None` when no state says, or when the states around it rest on an assumed body.
-    pub fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {
+    pub fn proven_new_bodies(&self, feature: &str) -> Option<Vec<String>> {
         if self.rests_on_assumed(feature) {
             return None;
         }

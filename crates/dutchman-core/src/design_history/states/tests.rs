@@ -3916,7 +3916,7 @@ fn the_bodies_a_step_adds_are_those_the_state_before_it_lacks() {
         vec![state(1, 1, earlier), state(2, 2, &both)]
     });
     let index = super::StateIndex::new(&ir);
-    let added = |step| index.new_bodies(&feature_id(step));
+    let added = |step| index.proven_new_bodies(&feature_id(step));
     assert_eq!(added(1).unwrap(), ["synthetic:earlier:body#0"]);
     assert_eq!(
         added(2).unwrap(),
@@ -3926,7 +3926,10 @@ fn the_bodies_a_step_adds_are_those_the_state_before_it_lacks() {
     assert!(index.sole_new_body(&feature_id(2)).is_none());
     // Without a state after the step nothing says what it added.
     let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
-    assert_eq!(super::StateIndex::new(&ir).new_bodies(&feature_id(2)), None);
+    assert_eq!(
+        super::StateIndex::new(&ir).proven_new_bodies(&feature_id(2)),
+        None
+    );
 }
 
 #[test]
