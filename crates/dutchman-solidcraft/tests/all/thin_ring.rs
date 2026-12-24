@@ -182,7 +182,7 @@ fn thin_model(loops: &[Loop; 2], thickness: &Value) -> Model {
     extrude["value"]["direction"]["reversed"] = common::lit(json!(false));
     extrude["value"]["output"]["body"] = json!({"kind":"thin","thickness":thickness});
     let base = Model {
-        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
         fidelity: None,
         name: "thin-ring".to_owned(),
         source_file: None,
@@ -190,7 +190,9 @@ fn thin_model(loops: &[Loop; 2], thickness: &Value) -> Model {
         configuration_geometry: Default::default(),
         merge_bodies: false,
         openscad: None,
+        preview: None,
         assembly: None,
+        linked_copies: Default::default(),
     };
     let sketch = common::sketch_on(1, 1, "Loops", [0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
     common::with_design(
