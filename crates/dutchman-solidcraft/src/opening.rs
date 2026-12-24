@@ -111,21 +111,21 @@ impl SolidCraftWriter {
                 }
             }
             // One refused body fails its whole import, and only a first opening says so.
-            let import_failed = failures
-                .iter()
-                .any(|(row, _)| row.get("type").and_then(Value::as_str) == Some("BaseFeature"));
-            if !dropped_refused && (import_failed || cli.saw_refusal()) {
-                dropped_refused = true;
-                if let Some(rest) = crate::empty_bodies::drop_refused(cli.as_ref(), budget, &bytes)
-                {
-                    rest.report(report);
-                    if record {
-                        rest.record_missing(report);
-                    }
-                    if let Some(rewritten) = rest.bytes {
-                        bytes = rewritten;
-                        continue;
-                    }
+            let mut without_refused = |report: &mut Report| {
+                if std::mem::replace(&mut dropped_refused, true) {
+                    return None;
+                }
+                let rest = crate::empty_bodies::drop_refused(cli.as_ref(), budget, &bytes)?;
+                rest.report(report);
+                if record {
+                    rest.record_missing(report);
+                }
+                rest.bytes
+            };
+            if failures.is_empty() && cli.saw_refusal() {
+                if let Some(rewritten) = without_refused(report) {
+                    bytes = rewritten;
+                    continue;
                 }
             }
             if failures.is_empty() {
@@ -238,6 +238,16 @@ impl SolidCraftWriter {
                 // the repaired source before acting on that stale list of errors.
                 bytes = replace_document(archive, &doc, &blobs)?;
                 continue;
+            }
+            if failures
+                .iter()
+                .any(|(row, _)| row.get("type").and_then(Value::as_str) == Some("BaseFeature"))
+            {
+                if let Some(rewritten) = without_refused(report) {
+                    drop(archive);
+                    bytes = rewritten;
+                    continue;
+                }
             }
             let mut removed = BTreeSet::new();
             let mut unlocated = Vec::new();

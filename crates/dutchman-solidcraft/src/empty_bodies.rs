@@ -1089,6 +1089,10 @@ pub(crate) fn drop_refused(
         let Some(text) = step_text(&mut archive, &path) else {
             continue;
         };
+        // One that a repair without loss may still open is not taken apart.
+        if step::split_sheet_edges(&text).is_some() {
+            continue;
+        }
         let Some(items) = step::items(&text).filter(|items| items.len() > 1) else {
             continue;
         };
