@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Design;
 use cadmpeg_ir::ids::ProductDefinitionId;
@@ -102,6 +103,13 @@ pub(super) fn keep_as_stored(
 
 /// The identity of the timeline a slice writes.
 const TIMELINE: &str = "dutchman:slice:container#timeline";
+
+/// Whether `design` holds the history of one part, as [`retain`] writes it.
+pub(crate) fn is_slice(design: &Design) -> bool {
+    design.containers.iter().any(
+        |container| matches!(container, Container::Ordered { id, .. } if id.as_str() == TIMELINE),
+    )
+}
 
 /// Writes the history of the kept features of `design` into `slice`, whose design records were
 /// picked by identity from `design`. `carried` maps the sketches carried in from another

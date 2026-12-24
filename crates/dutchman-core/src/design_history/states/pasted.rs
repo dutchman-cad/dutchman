@@ -32,12 +32,8 @@ pub(in crate::design_history) struct Paste {
 }
 
 /// The bodies that only one of the two states around a step holds, each with the component that
-/// owns it, where that is certain.
-pub(crate) struct ListChange {
-    pub bodies: BTreeMap<String, Option<String>>,
-    /// Whether the states state no owners at all, as in a design of one part.
-    pub ownerless: bool,
-}
+/// owns it, or `None` where the reader only assumed that component.
+pub(crate) type ListChange = BTreeMap<String, Option<String>>;
 
 impl StateIndex<'_> {
     /// The bodies the states stored around `feature` show made or taken away. `None` when there
@@ -55,13 +51,12 @@ impl StateIndex<'_> {
                 found.insert(id.clone(), self.owner_in(&state.state, id));
             }
         }
-        (!found.is_empty()).then(|| ListChange {
-            bodies: found,
-            ownerless: first.state.owners().is_empty() && last.state.owners().is_empty(),
-        })
+        (!found.is_empty()).then_some(found)
     }
 
-    /// The component that owns `body` in `state`, unless the reader only assumed it.
+    /// The component that owns `body` in `state`, unless the reader only assumed it. Where a state
+    /// says nothing of the owner, CADIR gives the definition that lists the body, or else the
+    /// scope's own, so every body of a state has one.
     fn owner_in(&self, state: &ResolvedState, body: &str) -> Option<String> {
         if self.doubts.owner_assumed(body) {
             return None;
@@ -73,29 +68,25 @@ impl StateIndex<'_> {
             .map(|(_, owner)| owner.as_str().to_owned())
     }
 
-    /// The one component that owns all of `bodies` in `state`, or `None` where none is stated.
-    fn sole_owner(
-        &self,
-        state: &ResolvedState,
-        bodies: &[String],
-    ) -> Result<Option<String>, String> {
-        const OWNERS: &str = "the stored states do not show for certain which component each pasted body and its source belong to, which is not supported yet";
-        if bodies.iter().any(|id| self.doubts.owner_assumed(id)) {
-            return Err(OWNERS.into());
-        }
-        let mut found: BTreeSet<Option<String>> =
+    /// The one component that owns all of `bodies` in `state`.
+    fn sole_owner(&self, state: &ResolvedState, bodies: &[String]) -> Result<String, String> {
+        let owners: Option<BTreeSet<String>> =
             bodies.iter().map(|id| self.owner_in(state, id)).collect();
-        match (found.pop_first(), found.is_empty()) {
-            (Some(owner), true) => Ok(owner),
-            _ => Err(OWNERS.into()),
-        }
+        owners
+            .filter(|owners| owners.len() == 1)
+            .and_then(|mut owners| owners.pop_first())
+            .ok_or_else(|| "the stored states do not show for certain which component each pasted body and its source belong to, which is not supported yet".into())
     }
 
     /// Reads the states around the paste `feature`. `sources` are the bodies it states as copied.
+    /// A slice of one part (`sliced`) holds only copies that the whole design proved to lie in
+    /// one component. Its own states name no owners, so they are not asked for any, nor whether
+    /// another component's body in the same coordinates could be the source.
     pub(in crate::design_history) fn paste(
         &self,
         feature: &str,
         sources: Result<Vec<String>, String>,
+        sliced: bool,
     ) -> Paste {
         let touched = if self.rests_on_assumed(feature) {
             Err("a body in the stored states around it is only assumed there".to_owned())
@@ -115,12 +106,12 @@ impl StateIndex<'_> {
             .outputs
             .places
             .get(feature)
-            .filter(|_| !touched.made.is_empty())
+            .filter(|_| !sliced && !touched.made.is_empty())
             .and_then(|place| self.step_state(place, true).ok())
-            .and_then(|state| self.sole_owner(&state, &touched.made).ok().flatten());
+            .and_then(|state| self.sole_owner(&state, &touched.made).ok());
         Paste {
             owner,
-            shown: sources.and_then(|sources| self.shows_paste(feature, &sources, touched)),
+            shown: sources.and_then(|sources| self.shows_paste(feature, &sources, touched, sliced)),
         }
     }
 
@@ -133,6 +124,7 @@ impl StateIndex<'_> {
         feature: &str,
         sources: &[String],
         touched: super::Touched,
+        sliced: bool,
     ) -> Result<Pasted, String> {
         let named: BTreeSet<&String> = sources.iter().collect();
         if named.is_empty() || named.len() != sources.len() {
@@ -161,13 +153,15 @@ impl StateIndex<'_> {
             .ok_or("the states around this paste are not stored")?;
         let before = self.step_state(place, false)?;
         let after = self.step_state(place, true)?;
-        let from = self.sole_owner(&before, sources)?;
-        let to = self.sole_owner(&after, &touched.made)?;
-        if from.is_some() != to.is_some() {
-            return Err("the stored states state the component of only one of the pasted body and its source, which is not supported yet".into());
-        }
-        // A design of one part, and the part's slice of a design, state no owners.
-        let elsewhere = from != to;
+        let from = if sliced {
+            None
+        } else {
+            Some(self.sole_owner(&before, sources)?)
+        };
+        let elsewhere = match &from {
+            Some(from) => *from != self.sole_owner(&after, &touched.made)?,
+            None => false,
+        };
         if !elsewhere {
             let ([source], [made]) = (sources, touched.made.as_slice()) else {
                 return Err("copying several bodies in one paste is not supported yet".into());
@@ -175,7 +169,7 @@ impl StateIndex<'_> {
             let beside: Vec<&String> = touched
                 .held
                 .iter()
-                .filter(|id| *id != source)
+                .filter(|id| !sliced && *id != source)
                 .filter(|id| self.doubts.owner_assumed(id) || self.owner_in(&before, id) == from)
                 .collect();
             sole_shape(before.records(), source, &beside, after.records(), made)?;

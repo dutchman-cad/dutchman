@@ -370,7 +370,7 @@ impl Index {
             {
                 if let Some(change) = stored.list_change(id) {
                     self.pasted
-                        .insert(id.to_owned(), change.bodies.into_keys().collect());
+                        .insert(id.to_owned(), change.into_keys().collect());
                 }
             }
         }
@@ -500,6 +500,14 @@ impl Index {
                     continue;
                 };
                 if steps.next().is_some() {
+                    continue;
+                }
+                // A pasted component between them made or took away part of the difference.
+                if self.pasted.keys().any(|id| {
+                    ranks
+                        .get(id.as_str())
+                        .is_some_and(|r| *r > a.min(b) && *r <= a.max(b))
+                }) {
                     continue;
                 }
                 let from_complete = match &content.base {

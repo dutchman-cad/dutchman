@@ -4053,14 +4053,23 @@ fn a_body_copied_into_another_component_is_a_stored_body() {
     assert!(!row.to_string().contains(SOURCE), "{row}");
     // The timeline is the other component's, and the step states no component.
     assert_eq!(row["product_definition"], OTHER);
-    // An owner that is stated for one of them only proves nothing.
-    let (row, messages) = project_paste(
-        copy_of(Some(SOURCE)),
-        Some(&[source]),
-        &[source, ("pasted", 20.0, None)],
-    );
-    assert_eq!(row["definition"]["value"]["kind"], "native", "{row}");
-    assert!(messages.contains("the component of only one"), "{messages}");
+    // A body whose owner no state gives belongs to the component whose timeline this is (CADIR
+    // §5.4), whichever of the two it is.
+    for (from, to, kind) in [
+        (Some(SCOPE), None, "move_body"),
+        (None, Some(SCOPE), "move_body"),
+        (None, Some(OTHER), "base_feature"),
+        (Some(OTHER), None, "base_feature"),
+    ] {
+        let source = ("source", 20.0, from);
+        let (row, messages) = project_paste(
+            copy_of(Some(SOURCE)),
+            Some(&[source]),
+            &[source, ("pasted", 20.0, to)],
+        );
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{from:?} {to:?} {messages}");
+    }
 }
 
 #[test]

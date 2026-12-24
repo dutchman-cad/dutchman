@@ -11,6 +11,7 @@ mod export;
 mod foreign;
 mod freecad;
 mod history_slice;
+pub(crate) use history_slice::is_slice;
 mod linked_copy;
 mod part_list;
 mod pastes;
@@ -8732,8 +8733,10 @@ mod tests {
         fn slices(self) -> [Option<Model>; 2] {
             use crate::design_history::tests as design;
             let mut sketches = vec![design::square_sketch(1, 1)];
-            if self.steps.len() > 2 {
-                sketches.push(design::square_sketch(3, 3));
+            let extrudes = |step: &Value| step["definition"]["operation"]["kind"] == "extrude";
+            if let Some(at) = self.steps.iter().skip(1).position(extrudes) {
+                let owner = u32::try_from(at).unwrap() + 2;
+                sketches.push(design::square_sketch(3, owner));
             }
             let ir = design::scopes(self.steps, sketches, &[]);
             let mut model = component_histories(ir, "other", false, 0);
@@ -8866,6 +8869,46 @@ mod tests {
                 .collect();
             assert_eq!(bodies, [body]);
         }
+    }
+
+    #[test]
+    fn a_copy_stays_a_copy_in_a_part_whose_source_goes_later() {
+        use crate::design_history::tests as design;
+        let theirs = |n: u32, name: &str, operation: Value| {
+            let mut step = design::feature(n, name, operation);
+            step["component"] = json!(PASTED_INTO);
+            step
+        };
+        let source = "synthetic:source:body#0";
+        let made = design::extrude(3, Some(design::blind(5.0)), design::new_body());
+        let copy = json!({"kind": "extract", "value": {"source": body_pick(source),
+            "native_options": {}, "source_settings": {}}});
+        let remove = json!({"kind": "delete_bodies", "value": {"bodies": body_pick(source),
+            "retain": "delete_selected", "native_options": {}, "source_settings": {}}});
+        // The part ends with the copy alone, so nothing in its slice says whose the source was.
+        // Block's cube has the same coordinates in its own component.
+        let [cube, first] = [("cube", BLOCK), ("source", PASTED_INTO)];
+        let second = ("pasted", PASTED_INTO);
+        let [_, part] = Pasting {
+            steps: vec![
+                block_step(),
+                theirs(2, "Source", made),
+                theirs(3, "Copy", copy),
+                theirs(4, "Remove", remove),
+            ],
+            states: &[
+                (1, &[cube][..]),
+                (2, &[cube, first][..]),
+                (3, &[cube, first, second][..]),
+                (4, &[cube, second][..]),
+            ],
+        }
+        .slices();
+        let (_, row) = step_in(&part.unwrap(), 3).unwrap();
+        let operation = &row["definition"]["value"];
+        assert_eq!(operation["kind"], "move_body", "{row}");
+        let copied = &operation["value"]["bodies"]["value"]["bodies"];
+        assert_eq!(copied, &json!([source]));
     }
 
     /// Steps of Block: the cube, a pasted component, and `later`.

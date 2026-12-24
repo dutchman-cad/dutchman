@@ -348,7 +348,10 @@ pub(super) fn read(
                 else {
                     continue;
                 };
-                pastes.insert(id.clone(), index.paste(id, body::pasted::sources(step)));
+                pastes.insert(
+                    id.clone(),
+                    index.paste(id, body::pasted::sources(step), plan.sliced),
+                );
             }
             Read::Seeds(id) => {
                 if let Some(solids) = index.solids_around(id) {
@@ -521,15 +524,13 @@ pub(super) fn read(
 /// one part does not decide it: its states leave out steps and owners, so a body can seem to
 /// come from the wrong step. `assembly::pastes` carries over what the whole design shows.
 fn changes_its_component(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> bool {
-    if plan.split_out {
+    if plan.sliced {
         return false;
     }
     index.list_change(id).is_some_and(|change| {
-        change.ownerless
-            || change
-                .bodies
-                .values()
-                .any(|owner| owner.is_some() && owner.as_deref() == plan.component(id))
+        change
+            .values()
+            .any(|owner| owner.is_some() && owner.as_deref() == plan.component(id))
     })
 }
 
