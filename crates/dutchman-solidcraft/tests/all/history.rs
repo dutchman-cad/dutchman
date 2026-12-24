@@ -41149,7 +41149,7 @@ fn the_body_at_the_marker_is_the_one_the_replay_is_checked_against() {
 }
 
 #[test]
-fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
+fn selected_region_union_keeps_adjacent_rectangles_and_not_overlapping_circles() {
     for circles in [false, true] {
         let mut model = cube_with_history(2.0, whole_sketch(), None);
         let mut wire = unshared_value(&model.ir).unwrap();
@@ -41196,6 +41196,15 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
         );
+        // The two discs share area, and a point for each names one region of it: the lens would
+        // be left out. Only a stored body could show what was taken, and there is none.
+        if circles {
+            assert!(
+                history_line(&report).contains("its selected profile loops overlap each other"),
+                "{report:?}"
+            );
+            continue;
+        }
         assert!(
             history_line(&report).starts_with("2 of 2 features rebuilt"),
             "{report:?}"
