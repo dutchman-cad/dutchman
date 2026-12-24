@@ -4540,6 +4540,14 @@ fn sketches_only(model: &Model) -> bool {
     };
     let onshape_sketches = onshape_rows::rows(model, "sketches");
     let onshape_features = onshape_rows::rows(model, "features");
+    // A step past the rollback bar is not built either. It counts only where no body is stored.
+    let rolled_back = std::cell::OnceCell::new();
+    let is_rolled_back = |id: &str| {
+        model.ir.geometry.bodies.is_empty()
+            && rolled_back
+                .get_or_init(|| history::rolled_back_features(model))
+                .contains(id)
+    };
     model.assembly.is_none()
         && model.source_step.is_none()
         && (!model.ir.design.sketches.is_empty() || !onshape_sketches.is_empty())
@@ -4561,6 +4569,10 @@ fn sketches_only(model: &Model) -> bool {
                             | "reference_image"
                     )
                 )
+                || feature
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_rolled_back)
         })
         && onshape_features.iter().all(|feature| {
             feature.get("suppressed").and_then(Value::as_bool) == Some(true)
@@ -4580,6 +4592,26 @@ fn sketches_only(model: &Model) -> bool {
                 )
         })
         && matches!(step::geometry_restatable(model), Err(Error::NoGeometry(_)))
+}
+
+/// Names each step the source's rollback bar leaves out, and what was written of it.
+fn report_rolled_back(model: &Model, steps: &[FeatureOutcome], report: &mut Report) {
+    let rolled_back = history::rolled_back_features(model);
+    for step in steps.iter().filter(|step| {
+        step.source_id
+            .as_ref()
+            .is_some_and(|id| rolled_back.contains(id))
+    }) {
+        report.push(
+            Severity::Info,
+            format!("feature \"{}\"", step.name.as_deref().unwrap_or(&step.kind)),
+            if step.status == FeatureStatus::Mapped {
+                "rolled back in the source; written past the timeline marker"
+            } else {
+                "rolled back in the source; not written"
+            },
+        );
+    }
 }
 
 /// Whether any part `assembly` places, at any depth, has geometry SolidCraft can import.
@@ -4627,6 +4659,19 @@ fn empty_assembly(model: &Model) -> bool {
         .assembly
         .as_ref()
         .is_some_and(|assembly| assembly.placements.is_empty())
+}
+
+/// Whether a timeline holding this step's outcome is complete: the step is written, needs no
+/// feature, or does nothing in the source.
+fn step_maps(step: &FeatureOutcome) -> bool {
+    match step.status {
+        FeatureStatus::Mapped | FeatureStatus::NotNeeded => true,
+        FeatureStatus::LeftOut => matches!(
+            step.reason.as_deref(),
+            Some("suppressed in the source" | "changes no geometry in the source")
+        ),
+        FeatureStatus::Blocked | FeatureStatus::Frozen => false,
+    }
 }
 
 /// What the report says of a part that holds sketches and no solids or surfaces.
@@ -5082,6 +5127,141 @@ impl SolidCraftWriter {
 }
 
 impl SolidCraftWriter {
+    /// The design of a mesh-only model with its timeline and what writing it reported, or why
+    /// the timeline would show something the source does not hold.
+    fn mesh_timeline(
+        &self,
+        model: &Model,
+        history: &history::History,
+        bodies: &[mesh::MeshBody],
+    ) -> Result<Result<(Vec<u8>, Report), String>, Error> {
+        if let Some(step) = history.first_solid_step() {
+            return Ok(Err(format!(
+                "step \"{step}\" builds a solid and the design holds none to compare it with"
+            )));
+        }
+        let mut named = std::collections::BTreeSet::new();
+        if !history::mesh_step_sources(model)
+            .into_iter()
+            .all(|id| named.insert(id))
+        {
+            return Ok(Err("a mesh is in more than one mesh import step".to_owned()));
+        }
+        mesh::check_range(bodies)?;
+        let mut written = Report::default();
+        let stand_up = self.should_stand_up();
+        let bytes =
+            self.history_design_report(model, history, "", Live::Whole, stand_up, &mut written)?;
+        let bytes = mesh::add_to_container(&bytes, model, bodies, stand_up, &mut written)?;
+        if !mesh::shows_each_once(&bytes, bodies)? {
+            return Ok(Err(
+                "the timeline does not show each of the source's mesh bodies once".to_owned(),
+            ));
+        }
+        Ok(Ok((bytes, written)))
+    }
+
+    /// Writes a design whose bodies are all meshes. Its timeline is written when every step of
+    /// the design maps, a mesh import is among them and [`Self::mesh_timeline`] takes it.
+    /// Otherwise the meshes are written alone, and each step that does not map is named.
+    fn write_mesh_design(
+        &self,
+        model: &Model,
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) -> Result<Vec<u8>, Error> {
+        const NO_SOLID: &str = "the design holds mesh bodies, kept as they are";
+        let version = self.resolved_version();
+        let bodies = mesh::bodies(model, version);
+        let mut features = Vec::new();
+        let mut why_not = None;
+        if !self.import_only && !model.ir.design.features.is_empty() {
+            let mut notes = Report::default();
+            let mut mapping = history::map_until(
+                model,
+                &mut notes,
+                version,
+                self.sketches,
+                report.losses(),
+                None,
+            );
+            mapping.withdraw_notes(&mut notes);
+            let unmapped: Vec<String> = mapping
+                .features
+                .iter()
+                .filter(|step| !step_maps(step))
+                .map(|step| {
+                    format!(
+                        "step \"{}\" not mapped: {}",
+                        step.name.as_deref().unwrap_or(&step.kind),
+                        step.reason.as_deref().unwrap_or("it is not supported yet")
+                    )
+                })
+                .collect();
+            features = mapping.features;
+            why_not = match mapping.result {
+                Err(reason) => Some(reason),
+                Ok(history) => {
+                    let imports_mesh = history.features.iter().any(|feature| {
+                        feature.get("type").and_then(Value::as_str) == Some("mesh_import")
+                    });
+                    match &history.stop {
+                        Some(reason) => Some(reason.clone()),
+                        None if !unmapped.is_empty() => Some("a step does not map".to_owned()),
+                        None if !imports_mesh => {
+                            Some("its history has no mesh import step".to_owned())
+                        }
+                        None => match self.mesh_timeline(model, &history, &bodies)? {
+                            Err(reason) => Some(reason),
+                            Ok((bytes, written)) => {
+                                report.append(notes);
+                                report_sketches(&features, report);
+                                let summary = self.history_summary(&history);
+                                report.push(Severity::Info, HISTORY, summary);
+                                report.append(written);
+                                report.set_outcome(Outcome {
+                                    mode: Mode::History,
+                                    check: Check::NotApplicable(format!(
+                                        "{NO_SOLID}; there is no solid to compare"
+                                    )),
+                                    features,
+                                });
+                                let bytes = self.check_opening(bytes, report, evaluator)?;
+                                return Ok(self.with_thumbnail(bytes, report));
+                            }
+                        },
+                    }
+                }
+            };
+            for step in unmapped {
+                report.push(Severity::Degraded, HISTORY, step);
+            }
+        }
+        let mut doc = document::parameters_design(model, &[]);
+        mesh::add_to_design(&mut doc, model, &bodies, self.should_stand_up(), report)?;
+        let mut design = container::Container::empty();
+        for body in &bodies {
+            let (name, bytes) = mesh::blob(body);
+            design.add_blob(&name, &bytes)?;
+        }
+        let bytes = design.finish(&doc)?;
+        let check = match why_not {
+            Some(why) => {
+                report.push(Severity::Info, HISTORY, format!("not written: {why}"));
+                Check::Flattened(why)
+            }
+            None => Check::NotApplicable(format!("{NO_SOLID}; there is no history to replay")),
+        };
+        output_links::not_written(&mut features);
+        report.set_outcome(Outcome {
+            mode: Mode::Import,
+            check,
+            features,
+        });
+        let bytes = self.check_opening(bytes, report, evaluator)?;
+        Ok(self.with_thumbnail(bytes, report))
+    }
+
     fn write_design(
         &self,
         model: &Model,
@@ -5168,26 +5348,7 @@ impl SolidCraftWriter {
             return Ok(bytes);
         }
         if mesh::only(model, self.resolved_version()) {
-            let bodies = mesh::bodies(model, self.resolved_version());
-            let mut doc = document::parameters_design(model, &[]);
-            mesh::add_to_design(&mut doc, model, &bodies, self.should_stand_up(), report)?;
-            let mut design = container::Container::empty();
-            for body in &bodies {
-                let (name, bytes) = mesh::blob(body);
-                design.add_blob(&name, &bytes)?;
-            }
-            let bytes = design.finish(&doc)?;
-            report.set_outcome(Outcome {
-                mode: Mode::Import,
-                check: Check::NotApplicable(
-                    "the design holds mesh bodies, kept as they are; there is no history to replay"
-                        .to_owned(),
-                ),
-                features: Vec::new(),
-            });
-            let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
-            let bytes = self.with_thumbnail(bytes, report);
-            return Ok(bytes);
+            return self.write_mesh_design(model, report, final_evaluator.as_ref());
         }
         if parameters_only(model) {
             let (params, _) = history::params::map(model, report);
@@ -5217,6 +5378,7 @@ impl SolidCraftWriter {
                 "the design contains sketches and no bodies",
             );
             report.set_result_note(SKETCHES_ONLY_NOTE);
+            report_rolled_back(model, &mapping.features, report);
             report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,
@@ -6008,6 +6170,81 @@ mod mesh_only_tests {
             .unwrap();
         assert!(part.starts_with("blobs/") && part.ends_with(".mesh"));
         assert!(archive.by_name(part).is_ok());
+    }
+
+    /// A design with no bodies whose timeline is a sketch and an extrude of it, rolled back to
+    /// before the extrude when `rolled_back`.
+    fn sketch_and_extrude(rolled_back: bool) -> Model {
+        use crate::testing::design;
+        use serde_json::json;
+        let empty = Model {
+            ir: cadmpeg_ir::CadIr::empty().into(),
+            fidelity: None,
+            name: "Part".to_owned(),
+            source_file: Some("part.f3d".to_owned()),
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        };
+        let mut model = design::with_design(
+            empty,
+            vec![
+                design::feature(
+                    1,
+                    "Profile",
+                    json!({"kind": "sketch", "value": {"sketch":
+                        {"kind": "planar", "sketch": design::sketch_id(1)}}}),
+                ),
+                design::feature(
+                    2,
+                    "Block",
+                    design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                ),
+            ],
+            vec![design::square_sketch(1, 1, 10.0)],
+            Vec::new(),
+        );
+        if rolled_back {
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["design"]["containers"][0]["value"]["rollback"] = json!({"kind": "before",
+                "value": {"kind": "feature", "value": design::feature_id(2)}});
+            *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        }
+        model
+    }
+
+    #[test]
+    fn a_design_rolled_back_before_its_only_solid_step_writes_its_sketch() {
+        let mut out = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::default()
+            .write(&sketch_and_extrude(true), &mut out, &mut report)
+            .unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
+        let document: serde_json::Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        assert_eq!(document["features"][0]["type"], "sketch");
+        assert_eq!(document["marker"], 1);
+        assert!(report.losses().iter().any(|row| {
+            let row = row.to_string();
+            row.contains("Block") && row.contains("rolled back in the source")
+        }));
+    }
+
+    #[test]
+    fn an_active_solid_step_without_a_body_still_stops_the_conversion() {
+        let error = SolidCraftWriter::default()
+            .write(
+                &sketch_and_extrude(false),
+                &mut Vec::new(),
+                &mut Report::default(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, Error::NoGeometry(_)), "{error}");
     }
 }
 

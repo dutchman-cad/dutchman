@@ -957,6 +957,24 @@ impl History {
         self.features.iter().all(keeps_bodies)
     }
 
+    /// The name, or else the type, of the first unsuppressed step that can leave a solid or a
+    /// surface. A mesh import leaves neither.
+    pub(crate) fn first_solid_step(&self) -> Option<&str> {
+        self.features
+            .iter()
+            .find(|feature| {
+                feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                    && feature.get("type").and_then(Value::as_str) != Some("mesh_import")
+                    && !keeps_bodies(feature)
+            })
+            .and_then(|feature| {
+                feature
+                    .get("name")
+                    .or_else(|| feature.get("type"))
+                    .and_then(Value::as_str)
+            })
+    }
+
     /// What the source features after this history's last body-building feature can do to its
     /// extent, when none of them can build beyond it: `Some(true)` when they only remove
     /// material, `Some(false)` when some round edges. `None` when a later feature may build,
@@ -2997,8 +3015,8 @@ pub(crate) const DESIGN_ONLY_UNMAPPED: &str = "CADIR v11 design-only history is 
 /// rollback bar leaves out, from the design's ordered timeline container. `None` when no
 /// timeline is rolled back, or the bar sits at the end or at a member that is no row of
 /// `features`.
-fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
-    let containers = ctx.design.get("containers")?.as_array()?;
+fn rollback_position(containers: Option<&Value>, features: &[&Value]) -> Option<usize> {
+    let containers = containers?.as_array()?;
     let ordered = |container: &Value| -> Option<Value> {
         (container.get("kind")?.as_str()? == "ordered").then(|| container.get("value").cloned())?
     };
@@ -3034,6 +3052,66 @@ fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
                 .iter()
                 .position(|feature| feature.get("id").and_then(Value::as_str) == Some(id.as_str()))
         })
+}
+
+/// The ids of the features the source's rollback bar leaves out: those the projected history
+/// marks rolled back that lie at or past the position of the timeline marker.
+pub(crate) fn rolled_back_features(model: &Model) -> BTreeSet<String> {
+    let Ok(containers) = serde_json::to_value(&model.ir.design.containers) else {
+        return BTreeSet::new();
+    };
+    // Projecting reads the whole history, so only a rolled-back timeline asks for it.
+    let stated = containers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|container| {
+            container
+                .pointer("/value/rollback/kind")
+                .and_then(Value::as_str)
+                == Some("before")
+        });
+    if !stated {
+        return BTreeSet::new();
+    }
+    let rows = model.ir.feature_rows();
+    let mut features: Vec<&Value> = rows.iter().collect();
+    features.sort_by_key(|feature| feature.get("ordinal").and_then(Value::as_u64));
+    let Some(bar) = rollback_position(Some(&containers), &features) else {
+        return BTreeSet::new();
+    };
+    features
+        .iter()
+        .skip(bar)
+        .filter(|feature| {
+            feature
+                .pointer("/source_properties/rolled_back")
+                .and_then(Value::as_str)
+                == Some("true")
+        })
+        .filter_map(|feature| feature.get("id")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The meshes the unsuppressed mesh import steps name, once for each time they are named.
+pub(crate) fn mesh_step_sources(model: &Model) -> Vec<String> {
+    model
+        .ir
+        .feature_rows()
+        .iter()
+        .filter(|feature| {
+            operation_kind(feature) == Some("mesh_import")
+                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        })
+        .flat_map(|feature| {
+            operation(feature)
+                .pointer("/tessellations/value")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3151,7 +3229,7 @@ fn map_into(
     let cut = source_losses
         .iter()
         .any(|loss| loss.code.as_deref() == Some(dutchman_core::HISTORY_CUT));
-    let rollback = rollback_position(&ctx, &features);
+    let rollback = rollback_position(ctx.design.get("containers"), &features);
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());

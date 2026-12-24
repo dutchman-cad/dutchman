@@ -254,15 +254,8 @@ fn feature(model: &Model, id: u64, component: u64, bodies: &[MeshBody]) -> Value
     })
 }
 
-/// Adds `bodies` to `doc` as one Mesh feature in a component of their own, whose occurrence is
-/// stood up like the solids'. The ids come from the document's own counter.
-pub(crate) fn add_to_design(
-    doc: &mut Value,
-    model: &Model,
-    bodies: &[MeshBody],
-    stand_up: bool,
-    report: &mut Report,
-) -> Result<(), Error> {
+/// Refuses mesh numbers SolidCraft cannot hold.
+pub(crate) fn check_range(bodies: &[MeshBody]) -> Result<(), Error> {
     for body in bodies {
         if body
             .positions
@@ -276,6 +269,19 @@ pub(crate) fn add_to_design(
             return Err(Error::Encode("cannot save the design: numeric-range guard in mesh coordinates; use finite coordinates within the supported length range".to_owned()));
         }
     }
+    Ok(())
+}
+
+/// Adds `bodies` to `doc` as one Mesh feature in a component of their own, whose occurrence is
+/// stood up like the solids'. The ids come from the document's own counter.
+pub(crate) fn add_to_design(
+    doc: &mut Value,
+    model: &Model,
+    bodies: &[MeshBody],
+    stand_up: bool,
+    report: &mut Report,
+) -> Result<(), Error> {
+    check_range(bodies)?;
     let bad =
         || Error::Encode("cannot add the mesh bodies: the design document is malformed".to_owned());
     let fields = doc.as_object_mut().ok_or_else(bad)?;
@@ -409,6 +415,50 @@ fn stow(doc: &mut Value) -> Result<Vec<(String, Vec<u8>)>, Error> {
     Ok(parts)
 }
 
+/// What tells a mesh of a document apart, beside its numbers. A color is compared as the `f32`
+/// the source gives, which reading the document back need not keep to the last bit of an `f64`.
+fn identity(mesh: &Value) -> Value {
+    let color = mesh.get("color").and_then(Value::as_array).map(|rgb| {
+        rgb.iter()
+            .map(|c| c.as_f64().map(|c| (c as f32).to_bits()))
+            .collect::<Vec<_>>()
+    });
+    json!([mesh.get("name"), color])
+}
+
+/// The [`identity`] the mesh of `body` has.
+fn expected_identity(body: &MeshBody) -> Value {
+    json!([body.name, body.color.map(|rgb| rgb.map(f32::to_bits))])
+}
+
+/// Whether the design in `bytes` shows each of `bodies` once and no other mesh.
+pub(crate) fn shows_each_once(bytes: &[u8], bodies: &[MeshBody]) -> Result<bool, Error> {
+    let encode = |err: &dyn std::fmt::Display| {
+        Error::Encode(format!("cannot read the design's meshes: {err}"))
+    };
+    let mut source = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| encode(&e))?;
+    let file = source.by_name("document.json").map_err(|e| encode(&e))?;
+    let doc: Value =
+        serde_json::from_reader(std::io::BufReader::new(file)).map_err(|e| encode(&e))?;
+    let mut shown: Vec<String> = doc
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|feature| feature.get("type").and_then(Value::as_str) == Some("mesh_import"))
+        .filter_map(|feature| feature.get("meshes").and_then(Value::as_array))
+        .flatten()
+        .map(|mesh| json!([identity(mesh), mesh.get("mesh_blob")]).to_string())
+        .collect();
+    let mut expected: Vec<String> = bodies
+        .iter()
+        .map(|body| json!([expected_identity(body), blob(body).0]).to_string())
+        .collect();
+    shown.sort_unstable();
+    expected.sort_unstable();
+    Ok(shown == expected)
+}
+
 /// A finished design container with `bodies` added to its document. Every other part of the
 /// container is copied as it is.
 pub(crate) fn add_to_container(
@@ -443,23 +493,38 @@ pub(crate) fn add_to_container(
         .flatten()
         .cloned()
         .collect();
+    let parts: Vec<String> = bodies.iter().map(|body| blob(body).0).collect();
+    let mut found = vec![false; bodies.len()];
+    // Exact matches first: a body must not take the step of another with the same shape but a
+    // different name, color or shading.
+    for exact in [true, false] {
+        for ((body, part), found) in bodies.iter().zip(&parts).zip(&mut found) {
+            if *found {
+                continue;
+            }
+            let position = retained.iter().position(|mesh| {
+                let in_part = mesh.get("mesh_blob").and_then(Value::as_str) == Some(part.as_str());
+                let same_shape = in_part
+                    || (mesh.get("positions") == Some(&json!(body.positions))
+                        && mesh.get("triangles") == Some(&json!(body.triangles)));
+                same_shape
+                    && (!exact
+                        || (identity(mesh) == expected_identity(body)
+                            && (in_part
+                                || mesh.get("corner_normals")
+                                    == Some(&json!(body.corner_normals)))))
+            });
+            if let Some(index) = position {
+                retained.remove(index);
+                *found = true;
+            }
+        }
+    }
     let remaining: Vec<MeshBody> = bodies
         .iter()
-        .filter(|body| {
-            let part = blob(body).0;
-            let found = retained.iter().position(|mesh| {
-                mesh.get("mesh_blob").and_then(Value::as_str) == Some(part.as_str())
-                    || (mesh.get("positions") == Some(&json!(body.positions))
-                        && mesh.get("triangles") == Some(&json!(body.triangles)))
-            });
-            if let Some(index) = found {
-                retained.remove(index);
-                false
-            } else {
-                true
-            }
-        })
-        .cloned()
+        .zip(&found)
+        .filter(|(_, found)| !**found)
+        .map(|(body, _)| body.clone())
         .collect();
     if !remaining.is_empty() {
         add_to_design(&mut doc, model, &remaining, stand_up, report)?;
@@ -655,6 +720,205 @@ mod tests {
         suppressed["suppressed"] = json!({"kind":"literal","value":true});
         model = designed(model, vec![suppressed, later], vec![], vec![]);
         assert!(bodies(&model, SolidCraftVersion::default()).is_empty());
+    }
+
+    /// A mesh-only design whose design history is `steps`.
+    fn mesh_design(steps: Vec<Value>) -> Model {
+        let mut model = model(vec![tetrahedron("test:model:tessellation#mesh")]);
+        let mut definition = cadmpeg_ir::examples::unit_cube()
+            .unwrap()
+            .model
+            .product_definitions[0]
+            .clone();
+        definition.bodies.clear();
+        definition.occurrences.clear();
+        model.ir.model.product_definitions.push(definition);
+        crate::testing::designed(model, steps, vec![], vec![])
+    }
+
+    fn mesh_step() -> Value {
+        crate::testing::design_feature(
+            1,
+            "Base mesh",
+            json!({"kind":"stored","value":{
+            "bodies":[], "tessellations":["test:model:tessellation#mesh"], "origin":{"kind":"base"},
+            "native_options":{}, "source_settings":{}}}),
+        )
+    }
+
+    /// The written document, its mesh parts by name with their bytes, and the report.
+    fn written(model: &Model) -> (Value, Vec<(String, Vec<u8>)>, Report) {
+        use dutchman_core::Writer;
+        let mut out = Vec::new();
+        let mut report = Report::default();
+        crate::SolidCraftWriter::default()
+            .write(model, &mut out, &mut report)
+            .unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(out)).unwrap();
+        let names: Vec<String> = zip
+            .file_names()
+            .filter(|name| name.ends_with(".mesh"))
+            .map(str::to_owned)
+            .collect();
+        let parts = names
+            .into_iter()
+            .map(|name| {
+                let mut bytes = Vec::new();
+                zip.by_name(&name).unwrap().read_to_end(&mut bytes).unwrap();
+                (name, bytes)
+            })
+            .collect();
+        let doc = serde_json::from_reader(zip.by_name("document.json").unwrap()).unwrap();
+        (doc, parts, report)
+    }
+
+    #[test]
+    fn a_mesh_only_design_keeps_its_mesh_import_step_and_one_copy_of_the_mesh() {
+        let model = mesh_design(vec![mesh_step()]);
+        let (expected, bytes) = blob(&bodies(&model, SolidCraftVersion::default())[0]);
+        let (doc, parts, report) = written(&model);
+        let features = doc["features"].as_array().unwrap();
+        assert_eq!(features.len(), 1);
+        assert_eq!(features[0]["type"], "mesh_import");
+        assert_eq!(features[0]["name"], "Base mesh");
+        assert_eq!(features[0]["meshes"].as_array().unwrap().len(), 1);
+        assert_eq!(features[0]["meshes"][0]["mesh_blob"], json!(expected));
+        for key in ["positions", "triangles", "corner_normals"] {
+            assert_eq!(features[0]["meshes"][0][key], json!([]), "{key}");
+        }
+        assert_eq!(parts, vec![(expected, bytes)]);
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|row| row.to_string().contains("not mapped")));
+    }
+
+    #[test]
+    fn a_mesh_only_design_with_a_step_that_does_not_map_imports_the_mesh_and_names_it() {
+        let later = crate::testing::design_feature(
+            2,
+            "Later",
+            json!({"kind":"native","value":{
+            "kind":"test:unknown_operation", "native_options":{}, "source_settings":{}}}),
+        );
+        let (doc, parts, report) = written(&mesh_design(vec![mesh_step(), later]));
+        let features = doc["features"].as_array().unwrap();
+        assert_eq!(features.len(), 1);
+        assert_eq!(features[0]["type"], "mesh_import");
+        assert_eq!(features[0]["name"], "Scan");
+        assert_eq!(parts.len(), 1);
+        assert!(report
+            .losses()
+            .iter()
+            .any(|row| row.to_string().contains("step \"Later\" not mapped: ")));
+    }
+
+    fn reports(report: &Report, text: &str) -> bool {
+        report
+            .losses()
+            .iter()
+            .any(|row| row.to_string().contains(text))
+    }
+
+    #[test]
+    fn a_mapped_solid_step_keeps_a_mesh_only_design_out_of_the_timeline() {
+        use crate::testing::design;
+        let profile = design::feature(
+            1,
+            "Profile",
+            json!({"kind": "sketch", "value": {"sketch":
+                {"kind": "planar", "sketch": design::sketch_id(1)}}}),
+        );
+        let block = design::feature(
+            2,
+            "Block",
+            design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+        );
+        let model = design::with_design(
+            model(vec![tetrahedron("test:model:tessellation#mesh")]),
+            vec![mesh_step(), profile, block],
+            vec![design::square_sketch(1, 1, 10.0)],
+            Vec::new(),
+        );
+        let (doc, parts, report) = written(&model);
+        let features = doc["features"].as_array().unwrap();
+        assert_eq!(features.len(), 1);
+        assert_eq!(features[0]["type"], "mesh_import");
+        assert_eq!(parts.len(), 1);
+        assert!(reports(&report, "step \"Block\" builds a solid"));
+    }
+
+    #[test]
+    fn two_steps_naming_one_mesh_import_it_once() {
+        let mut again = mesh_step();
+        again["id"] = json!("test:design:feature#2");
+        again["name"] = json!("Again");
+        let (doc, parts, report) = written(&mesh_design(vec![mesh_step(), again]));
+        let features = doc["features"].as_array().unwrap();
+        assert_eq!(features.len(), 1);
+        assert_eq!(features[0]["meshes"].as_array().unwrap().len(), 1);
+        assert_eq!(parts.len(), 1);
+        assert!(reports(
+            &report,
+            "a mesh is in more than one mesh import step"
+        ));
+    }
+
+    #[test]
+    fn two_equal_mesh_bodies_both_stay_visible() {
+        let mut model = mesh_design(vec![mesh_step()]);
+        // The step names the second body.
+        model
+            .ir
+            .model
+            .tessellations
+            .insert(0, tetrahedron("test:model:tessellation#copy"));
+        let (doc, parts, _) = written(&model);
+        let mut names: Vec<&str> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "mesh_import")
+            .flat_map(|feature| feature["meshes"].as_array().unwrap())
+            .map(|mesh| mesh["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["Mesh 1", "Mesh 2"]);
+        assert_eq!(parts.len(), 1);
+    }
+
+    #[test]
+    fn equal_shapes_keep_their_own_names_and_colors() {
+        let mut model = mesh_design(vec![mesh_step()]);
+        // The step names the second body.
+        model
+            .ir
+            .model
+            .tessellations
+            .insert(0, tetrahedron("test:model:tessellation#copy"));
+        let definition = model.ir.model.product_definitions[0].id.clone();
+        let given = [("Copy", [0.9, 0.2, 0.4]), ("Scanned", [0.1, 0.3, 0.7])];
+        for (mesh, (name, [r, g, b])) in model.ir.model.tessellations.iter_mut().zip(given) {
+            mesh.of = serde_json::from_value(json!({"kind": "definition",
+                "definition": definition, "name": name,
+                "color": {"r": r, "g": g, "b": b, "a": 1.0}}))
+            .unwrap();
+        }
+        let (doc, _, _) = written(&model);
+        let mut shown: Vec<(String, [f32; 3])> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "mesh_import")
+            .flat_map(|feature| feature["meshes"].as_array().unwrap())
+            .map(|mesh| {
+                let color = [0, 1, 2].map(|i| mesh["color"][i].as_f64().unwrap() as f32);
+                (mesh["name"].as_str().unwrap().to_owned(), color)
+            })
+            .collect();
+        shown.sort_by(|a, b| a.0.cmp(&b.0));
+        let expected = given.map(|(name, color)| (name.to_owned(), color.map(|c| c as f32)));
+        assert_eq!(shown, expected);
     }
 
     #[test]

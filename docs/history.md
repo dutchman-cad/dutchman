@@ -222,6 +222,15 @@ suppressed feature is still left out and reported, separate from the rolled-back
 marker is written when the history is `verified` or the whole design; a `partial`, `flattened`
 or `unverified` result writes none.
 
+A design that stores no body because its timeline is rolled back to before its first solid step
+is written as a design of its sketches. The report names each rolled-back step.
+
+A design whose bodies are all meshes keeps its timeline when every step of it maps and a mesh
+import is among them. No step may build a solid or a surface, because the design stores none to
+compare it with. Each mesh body must be shown exactly once. Otherwise Dutchman writes the meshes alone, as one mesh import, and the
+report names each step that did not map and why. Each mesh is stored once, in its own part of
+the design.
+
 ### Verification tolerances
 
 Every number below is a constant in `crates/dutchman-solidcraft/src/tolerances.rs`, and the
