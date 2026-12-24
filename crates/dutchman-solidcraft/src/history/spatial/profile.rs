@@ -85,6 +85,48 @@ impl Frame {
                     sign < 0.0,
                 ));
             }
+            "ellipse" => {
+                let normal = v3(geometry.get("normal"))
+                    .and_then(unit)
+                    .ok_or("its 3D profile ellipse has no normal")?;
+                let sign = dot(normal, self.normal);
+                if sign.abs() < 1.0 - PARALLEL {
+                    return Err("its 3D sketch profile boundary is not planar".to_owned());
+                }
+                let major = v3(geometry.get("major_direction"))
+                    .and_then(unit)
+                    .ok_or("its 3D profile ellipse has no major axis")?;
+                let radius = |key: &str| {
+                    number(geometry.get(key)).ok_or("its 3D profile ellipse has no radius")
+                };
+                let mut out = json!({"kind":"ellipse","center":self.point(geometry.get("center"))?,
+                    "major_angle":dot(major, self.y).atan2(dot(major, self.x)),
+                    "major_radius":radius("major_radius")?,"minor_radius":radius("minor_radius")?});
+                let angle = |key: &str| geometry.get(key).filter(|angle| !angle.is_null());
+                let (a, b) = match (angle("start_angle"), angle("end_angle")) {
+                    (None, None) => return Ok((out, false)),
+                    (a, b) => number(a)
+                        .zip(number(b))
+                        .ok_or("its 3D profile elliptical arc has no angles")?,
+                };
+                let turn = std::f64::consts::TAU;
+                if a == b || ((b - a).abs() - turn).abs() <= PARALLEL {
+                    return Ok((out, false));
+                }
+                if (b - a).abs() > turn + PARALLEL {
+                    return Err("multi-turn 3D profile arcs are not supported yet".to_owned());
+                }
+                // Seen from the other side, the same ellipse runs the other way about its
+                // unchanged major axis.
+                let bounds = if sign > 0.0 { [a, b] } else { [-b, -a] };
+                if let Some(fields) = out.as_object_mut() {
+                    fields.insert("bounds".to_owned(), json!(bounds));
+                }
+                return Ok((out, sign < 0.0));
+            }
+            "nurbs" if geometry.get("range").is_some_and(|range| !range.is_null()) => {
+                return Err("a 3D sketch extrude profile with a trimmed spline is not supported yet".to_owned())
+            }
             "nurbs" => {
                 let mut curve = geometry
                     .get("curve")
@@ -247,7 +289,7 @@ fn map_limited(
             let curve = mapped
                 .curve(entity)
                 .ok_or("its 3D profile curve cannot be expressed exactly")?;
-            if curve.kind == "circle" && ring.len() == 1 {
+            if matches!(curve.kind, "circle" | "ellipse") && ring.len() == 1 {
                 continue;
             }
             let (a, b) = curve
@@ -391,7 +433,7 @@ mod tests {
 
     #[test]
     fn a_profile_names_the_curve_its_3d_sketch_left_out() {
-        let why = "ellipses and elliptical arcs in a 3D sketch are not supported yet";
+        let why = "a spatial parabola curve with a bounded interval is not supported yet";
         let reason = frame()
             .geometry(&json!({"kind":"not_carried","why":why}))
             .unwrap_err();
@@ -492,6 +534,35 @@ mod tests {
         assert_eq!(arc["center"], json!({"u":0.0,"v":0.0}));
         assert_eq!(arc["start_angle"], -std::f64::consts::FRAC_PI_2);
         assert_eq!(arc["end_angle"], 0.0);
+    }
+
+    #[test]
+    fn a_planar_ellipse_keeps_its_axes_seen_from_either_side() {
+        for normal in [1.0, -1.0] {
+            let mut source = json!({"kind":"ellipse","center":{"x":2.0,"y":3.0,"z":4.0},
+                "normal":{"x":0.0,"y":normal,"z":0.0},"major_direction":{"x":0.0,"y":0.0,"z":-1.0},
+                "major_radius":8.0,"minor_radius":5.0});
+            let (full, reversed) = frame().geometry(&source).unwrap();
+            assert!(!reversed);
+            assert!(full.get("bounds").is_none());
+            assert!((full["major_angle"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+            source["start_angle"] = json!(0.25);
+            source["end_angle"] = json!(1.5);
+            let (part, reversed) = frame().geometry(&source).unwrap();
+            assert_eq!(reversed, normal < 0.0);
+            let bounds = if normal > 0.0 { [0.25, 1.5] } else { [-1.5, -0.25] };
+            assert_eq!(part["bounds"], json!(bounds));
+            source["normal"] = json!({"x":1.0,"y":0.0,"z":0.0});
+            assert!(frame().geometry(&source).unwrap_err().contains("not planar"));
+        }
+    }
+
+    #[test]
+    fn a_trimmed_spline_is_not_taken_as_a_whole_boundary_curve() {
+        let source = json!({"kind":"nurbs","range":[0.0,0.5],"curve":{"degree":1,
+            "knots":[0.0,0.0,1.0,1.0],"poles":{"kind":"polynomial","points":[
+                {"x":2.0,"y":3.0,"z":4.0},{"x":8.0,"y":3.0,"z":4.0}]}}});
+        assert!(frame().geometry(&source).unwrap_err().contains("trimmed spline"));
     }
 
     #[test]

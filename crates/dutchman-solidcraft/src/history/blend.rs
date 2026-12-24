@@ -329,6 +329,14 @@ pub(super) struct Input {
     slack: f64,
 }
 
+/// A whole line or arc a sketch draws, in model coordinates.
+pub(super) struct DrawnEdge {
+    pub(super) ends: Segment,
+    /// The center and unit normal of an arc, which runs counter-clockwise about it from its
+    /// first end to its second; `None` for a line.
+    pub(super) about: Option<(V3, V3)>,
+}
+
 impl Input {
     pub(super) fn is_closed(&self) -> bool {
         self.circle.is_some()
@@ -352,20 +360,36 @@ impl Input {
         let (Some(start), Some(end)) = (at(curve.start), at(curve.end)) else {
             return false;
         };
-        if !same(self.ends, (start, end)) {
+        let about = match curve.kind {
+            "line" => None,
+            "arc" => match at(curve.center).zip(unit(mapped.normal)) {
+                Some(about) => Some(about),
+                None => return false,
+            },
+            _ => return false,
+        };
+        self.matches_edge(&DrawnEdge {
+            ends: (start, end),
+            about,
+        })
+    }
+
+    /// Whether this is the whole of `edge`, by its ends, its middle, its direction there and
+    /// its length.
+    pub(super) fn matches_edge(&self, edge: &DrawnEdge) -> bool {
+        let (start, end) = edge.ends;
+        if self.is_closed() || !same(self.ends, (start, end)) {
             return false;
         }
-        if curve.kind == "line" && self.straight {
-            return same_length(self.length, distance(start, end))
+        let Some((center, normal)) = edge.about else {
+            return self.straight
+                && same_length(self.length, distance(start, end))
                 && on_segment(self.point, (start, end))
                 && parallel(sub(end, start), self.tangent);
-        }
-        if curve.kind != "arc" || self.straight {
-            return false;
-        }
-        let (Some(center), Some(normal)) = (at(curve.center), unit(mapped.normal)) else {
-            return false;
         };
+        if self.straight {
+            return false;
+        }
         let (a, b) = (sub(start, center), sub(end, center));
         let radius = distance(start, center);
         let Some(along) = unit(a) else { return false };
@@ -8170,5 +8194,43 @@ mod tests {
         });
         let from_carrier = super::edge_circle(&measured).unwrap();
         assert_eq!(from_carrier, carrier);
+    }
+}
+
+#[cfg(test)]
+mod drawn_edge_tests {
+    use super::*;
+    use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_2};
+
+    /// The edge of a quarter circle of radius 2 about the origin, in the plane X = 0.
+    fn quarter() -> Input {
+        let diagonal = 2.0 * FRAC_1_SQRT_2;
+        Input {
+            point: [0.0, diagonal, diagonal],
+            ends: ([0.0, 2.0, 0.0], [0.0, 0.0, 2.0]),
+            tangent: [0.0, -FRAC_1_SQRT_2, FRAC_1_SQRT_2],
+            length: 2.0 * FRAC_PI_2,
+            straight: false,
+            circle: None,
+            slack: 0.0,
+        }
+    }
+
+    #[test]
+    fn an_edge_is_the_arc_that_passes_its_middle() {
+        let input = quarter();
+        let (start, end) = input.ends;
+        let arc = |ends, normal| DrawnEdge {
+            ends,
+            about: Some(([0.0; 3], normal)),
+        };
+        assert!(input.matches_edge(&arc((start, end), [1.0, 0.0, 0.0])));
+        assert!(input.matches_edge(&arc((end, start), [-1.0, 0.0, 0.0])));
+        // The other three quarters of the same circle, and the chord.
+        assert!(!input.matches_edge(&arc((start, end), [-1.0, 0.0, 0.0])));
+        assert!(!input.matches_edge(&DrawnEdge {
+            ends: (start, end),
+            about: None,
+        }));
     }
 }

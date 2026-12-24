@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
-use super::super::sketch::{cross, dot, number, unit, v3, COINCIDENT, PARALLEL, V3};
+use super::super::sketch::{cross, dot, minus, number, unit, v3, COINCIDENT, PARALLEL, V3};
 use super::{Builder, Context};
 
 /// Read a SolidCraft wire coordinate (CADIR coordinates use named fields instead).
@@ -27,7 +27,7 @@ fn separation(a: V3, b: V3) -> f64 {
 }
 
 /// SolidCraft 0.44 joins drawn wire ends within this distance (wire_solve::MEET, mm).
-const JOIN: f64 = 1e-9;
+pub(super) const JOIN: f64 = 1e-9;
 /// SolidCraft 0.44's hard ceiling is twice its 200,000-point ceiling.
 pub(super) const MAX_CONSTRAINTS: usize = 400_000;
 
@@ -99,6 +99,26 @@ impl Mapper<'_, '_> {
             json!({"wire": wire.get("id"), "index": 1}),
             parameter,
         )
+    }
+
+    /// Two lines the source holds on one line, when their solved ends already lie on one.
+    fn collinear(&self, first: &Value, second: &Value) -> Option<Vec<Value>> {
+        let (a, b) = self.line(first).zip(self.line(second))?;
+        if a.get("id") == b.get("id") {
+            return None;
+        }
+        let end = |wire: &Value, index: usize| position(wire.get("fit")?.as_array()?.get(index)?);
+        let start = end(a, 0)?;
+        let along = unit(minus(end(a, 1)?, start))?;
+        for index in 0..2 {
+            let off = cross(along, minus(end(b, index)?, start));
+            if dot(off, off).sqrt() > COINCIDENT {
+                return None;
+            }
+        }
+        Some(vec![
+            json!({"type":"collinear","a":a.get("id"),"b":b.get("id")}),
+        ])
     }
 
     fn tangent(&self, first: &Value, second: &Value) -> Option<Vec<Value>> {
@@ -212,6 +232,7 @@ impl Mapper<'_, '_> {
                 ])
             }
             "tangent" => self.tangent(field("first"), field("second")),
+            "collinear" => self.collinear(field("first"), field("second")),
             _ => None,
         }
     }
@@ -446,6 +467,29 @@ mod tests {
             mapped[1],
             json!({"type":"coincident","a":{"wire":"w1","index":1},"b":{"wire":"w2","index":0}})
         );
+    }
+
+    #[test]
+    fn collinear_lines_are_carried_only_when_they_lie_on_one_line() {
+        let wire = json!({});
+        let ctx = Context::testing(&wire);
+        let mut b = Builder::default();
+        b.wire("a", &[[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]], &[], None);
+        b.wire("on", &[[0.0, 0.0, 30.0], [0.0, 0.0, 20.0]], &[], None);
+        b.wire("beside", &[[1.0, 0.0, 0.0], [1.0, 0.0, 9.0]], &[], None);
+        b.point("p", [0.0, 0.0, 5.0]);
+        let m = Mapper {
+            builder: &b,
+            ctx: &ctx,
+        };
+        let relation = |second: &str| m.map(&json!({"kind":"collinear","first":"a","second":second}));
+        assert_eq!(
+            relation("on"),
+            Some(vec![json!({"type":"collinear","a":"w1","b":"w2"})])
+        );
+        for other in ["beside", "p", "a", "missing"] {
+            assert_eq!(relation(other), None, "{other}");
+        }
     }
 
     #[test]

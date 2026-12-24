@@ -24,6 +24,9 @@ const MAX_CURVES: usize = 2048;
 pub(super) struct End {
     pub(super) at: V3,
     pub(super) along: Option<V3>,
+    /// Whether the direction is that of an ellipse or a spline, whose drawn curve only comes
+    /// close to it. The section goes to such an end only when no other states a direction.
+    pub(super) curved: bool,
 }
 
 /// A circular section placed on its path, ready to draw.
@@ -34,16 +37,29 @@ pub(super) struct Section {
     normal: V3,
 }
 
-/// Places the circular section `section` states at a free end of `path`.
-pub(super) fn place(section: &Value, path: &Value, ctx: &Context) -> Result<Section, String> {
+/// Places the circular section `section` states at a free end of `path`, or of the curves
+/// `drawn` when the path is drawn as those in a 3D sketch of its own.
+pub(super) fn place(
+    section: &Value,
+    path: &Value,
+    drawn: Option<&[Value]>,
+    ctx: &Context,
+) -> Result<Section, String> {
     let diameter = number(section.pointer("/value/diameter"))
         .filter(|diameter| diameter.is_finite() && *diameter > 0.0)
         .ok_or("the diameter of its circular section is not stated")?;
-    let start = free_end(&ends(path, ctx)?)?;
+    let curves = match drawn {
+        Some(drawn) => drawn
+            .iter()
+            .map(|geometry| super::spatial::ends(geometry)?.ok_or_else(closed))
+            .collect::<Result<_, _>>()?,
+        None => ends(path, ctx)?,
+    };
+    let start = free_end(&curves)?;
     let normal = start
         .along
         .and_then(unit)
-        .ok_or("its path has no line or arc at either end to square its circular section to")?;
+        .ok_or("its path has no stated direction at either end to square its circular section to")?;
     Ok(Section {
         diameter,
         center: start.at,
@@ -87,13 +103,14 @@ impl Section {
     }
 }
 
+fn closed() -> String {
+    "a circular section along a closed path is not mapped yet: the source does not state \
+     where the section starts"
+        .to_owned()
+}
+
 /// The two ends of every curve of `path`, in model space.
 fn ends(path: &Value, ctx: &Context) -> Result<Vec<[End; 2]>, String> {
-    let closed = || {
-        "a circular section along a closed path is not mapped yet: the source does not state \
-         where the section starts"
-            .to_owned()
-    };
     let missing = || "its path uses a curve the sketch does not carry".to_owned();
     let sketch = path
         .pointer("/value/sketch")
@@ -149,13 +166,15 @@ fn ends(path: &Value, ctx: &Context) -> Result<Vec<[End; 2]>, String> {
             Ok([start, end].map(|p| End {
                 at: p,
                 along: along(p),
+                curved: false,
             }))
         })
         .collect()
 }
 
 /// A free end of the one open chain `curves` form, whatever order they are listed in: the
-/// first listed that states its direction, or either when none does.
+/// first listed that states its direction, a line's or an arc's before a spline's or an
+/// ellipse's, or either when none does.
 fn free_end(curves: &[[End; 2]]) -> Result<End, String> {
     let meet = |[a0, a1, a2]: V3, [b0, b1, b2]: V3| {
         ((a0 - b0).powi(2) + (a1 - b1).powi(2) + (a2 - b2).powi(2)).sqrt() <= MEET
@@ -225,7 +244,8 @@ fn free_end(curves: &[[End; 2]]) -> Result<End, String> {
         return Err(chain());
     }
     free.iter()
-        .find(|(_, end)| end.along.is_some())
+        .find(|(_, end)| end.along.is_some() && !end.curved)
+        .or_else(|| free.iter().find(|(_, end)| end.along.is_some()))
         .or_else(|| free.first())
         .map(|(_, end)| *end)
         .ok_or_else(chain)
@@ -238,7 +258,11 @@ mod tests {
 
     fn line(a: V3, b: V3) -> [End; 2] {
         let along = Some([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
-        [End { at: a, along }, End { at: b, along }]
+        [a, b].map(|at| End {
+            at,
+            along,
+            curved: false,
+        })
     }
 
     fn bare(a: V3, b: V3) -> [End; 2] {
@@ -267,6 +291,21 @@ mod tests {
         let end = free_end(&[bare(A, B), line(B, C)]).unwrap();
         assert_eq!(end.at, C);
         assert!(free_end(&[bare(A, B)]).unwrap().along.is_none());
+    }
+
+    #[test]
+    fn a_spline_end_holds_the_section_only_without_a_line_or_arc_end() {
+        let curved = |a: V3, b: V3| {
+            line(a, b).map(|end| End {
+                curved: true,
+                ..end
+            })
+        };
+        let end = free_end(&[curved(A, B), line(B, C)]).unwrap();
+        assert_eq!(end.at, C);
+        let end = free_end(&[curved(A, B)]).unwrap();
+        assert_eq!(end.at, A);
+        assert!(end.along.is_some());
     }
 
     #[test]
