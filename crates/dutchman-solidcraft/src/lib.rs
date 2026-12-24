@@ -12,6 +12,7 @@
 
 mod assembly;
 // Advisory comparisons include native CLI snapshots; conversion checks use the evaluator.
+mod body_owners;
 #[cfg(not(target_family = "wasm"))]
 pub mod compare;
 mod component_mirrors;

@@ -83,7 +83,7 @@ impl SolidCraftWriter {
                 return Ok(bytes);
             }
             let mut unnamed = None;
-            let failures: Vec<_> = result
+            let mut failures: Vec<_> = result
                 .get("timeline")
                 .and_then(Value::as_array)
                 .into_iter()
@@ -101,6 +101,14 @@ impl SolidCraftWriter {
                     Some((row.clone(), why.to_owned()))
                 })
                 .collect();
+            let mut unread = None;
+            if failures.is_empty() {
+                match crate::body_owners::check(cli.as_ref(), budget, &bytes) {
+                    crate::body_owners::Owners::Own => {}
+                    crate::body_owners::Owners::Foreign(rows) => failures = rows,
+                    crate::body_owners::Owners::Unread(why) => unread = Some(why),
+                }
+            }
             if failures.is_empty() {
                 if !filled_empty && crate::empty_bodies::any_suspect(&result) {
                     filled_empty = true;
@@ -147,6 +155,13 @@ impl SolidCraftWriter {
                         report,
                         &format!("SolidCraft did not name a failed feature: {why}"),
                     );
+                }
+                if let Some(why) = unread {
+                    report.push_at(Stage::SolidCraft, Severity::Info, crate::HISTORY, &why);
+                    report.revise_check(|check| match check {
+                        Check::Verified => Check::Unverified(why.clone()),
+                        other => other.clone(),
+                    });
                 }
                 crate::edge_gaps::record(&result, &bytes, cli.as_ref(), budget, report);
                 return Ok(bytes);

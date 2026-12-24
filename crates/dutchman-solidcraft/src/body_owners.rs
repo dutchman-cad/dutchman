@@ -1,0 +1,243 @@
+//! Whether each step of a written assembly works on a body of its own part.
+//!
+//! SolidCraft names bodies itself in ways the writer cannot foresee, so the names it holds right
+//! before a step are read back and compared. A step that would act on another part's body counts
+//! as a step that doesn't rebuild.
+
+use std::collections::BTreeMap;
+use std::io::Cursor;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::history::order::{references, Reference};
+use crate::SolidCraftEvaluator;
+
+/// Most steps whose bodies are read back.
+const MAX_STEPS: usize = 4096;
+
+/// What reading the names back showed.
+pub(crate) enum Owners {
+    /// Every step names a body of its own part.
+    Own,
+    /// The timeline rows of the steps that don't, each with why.
+    Foreign(Vec<(Value, String)>),
+    /// The names could not be read, and why.
+    Unread(String),
+}
+
+/// The names of the bodies `step` works on.
+fn worked_on(step: &Value) -> Vec<&str> {
+    references(step)
+        .into_iter()
+        .filter_map(|reference| match reference {
+            Reference::Body(name) => Some(name),
+            _ => None,
+        })
+        .chain(step.pointer("/face/body").and_then(Value::as_str))
+        .collect()
+}
+
+/// Reads the body names of the design in `bytes` right before each step that names a body. A
+/// design of one component has no other part to hit.
+pub(crate) fn check(cli: &dyn SolidCraftEvaluator, timeout: Duration, bytes: &[u8]) -> Owners {
+    match read(cli, timeout, bytes) {
+        Ok(failures) if failures.is_empty() => Owners::Own,
+        Ok(failures) => Owners::Foreign(failures),
+        Err(why) => Owners::Unread(format!(
+            "which part's bodies the steps work on could not be checked: {why}"
+        )),
+    }
+}
+
+fn read(
+    cli: &dyn SolidCraftEvaluator,
+    timeout: Duration,
+    bytes: &[u8],
+) -> Result<Vec<(Value, String)>, String> {
+    let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|err| err.to_string())?;
+    let document: Value = serde_json::from_reader(
+        archive
+            .by_name("document.json")
+            .map_err(|err| err.to_string())?,
+    )
+    .map_err(|err| err.to_string())?;
+    let parts = document.get("components").and_then(Value::as_array);
+    if parts.is_none_or(|parts| parts.len() < 2) {
+        return Ok(Vec::new());
+    }
+    let Some(features) = document.get("features").and_then(Value::as_array) else {
+        return Ok(Vec::new());
+    };
+    let id = |feature: &Value| feature.get("id").and_then(Value::as_u64);
+    let component = |feature: &Value| feature.get("component").and_then(Value::as_u64);
+    let made_in: BTreeMap<u64, Option<u64>> = features
+        .iter()
+        .filter_map(|feature| Some((id(feature)?, component(feature))))
+        .collect();
+    // Each step that names a body, with the feature the design stands at right before it.
+    let steps: Vec<(u64, &Value)> = features
+        .iter()
+        .zip(features.iter().skip(1))
+        .filter(|(_, step)| {
+            step.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && !worked_on(step).is_empty()
+        })
+        .filter_map(|(before, step)| Some((id(before)?, step)))
+        .collect();
+    if steps.is_empty() {
+        return Ok(Vec::new());
+    }
+    if steps.len() > MAX_STEPS {
+        return Err(format!("more than {MAX_STEPS} steps name a body"));
+    }
+    let script: Vec<Value> = steps
+        .iter()
+        .flat_map(|(before, _)| {
+            [
+                json!({"command": "timeline.roll_to", "params": {"feature": before}}),
+                json!({"command": "document.inspect", "params": {}}),
+            ]
+        })
+        .collect();
+    let results = cli.run(bytes, &script, timeout, "body names before each step")?;
+    if results.len() != script.len() {
+        return Err("SolidCraft did not answer for every step".to_owned());
+    }
+    let mut failures = Vec::new();
+    for ((_, step), pair) in steps.iter().zip(results.chunks(2)) {
+        let bodies = pair
+            .get(1)
+            .and_then(|seen| seen.get("bodies"))
+            .and_then(Value::as_array)
+            .ok_or_else(|| "SolidCraft listed no bodies".to_owned())?;
+        for wanted in worked_on(step) {
+            // Names that differ only in case are not told apart for certain.
+            let folded = wanted.to_lowercase();
+            let mut exact = false;
+            let mut owners = Vec::new();
+            for body in bodies {
+                let Some(name) = body.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                if name.to_lowercase() != folded {
+                    continue;
+                }
+                exact |= name == wanted;
+                let maker = body
+                    .get("feature")
+                    .and_then(Value::as_u64)
+                    .ok_or_else(|| "SolidCraft did not say what made a body".to_owned())?;
+                owners.push(made_in.get(&maker).copied().flatten());
+            }
+            // A step of the whole design has no part; its name must mean one body.
+            let own = match component(step) {
+                Some(part) => owners.iter().all(|owner| *owner == Some(part)),
+                None => owners.len() == 1,
+            };
+            if !exact || !own {
+                let row = json!({"id": step.get("id"), "name": step.get("name")});
+                let why = format!(
+                    "the body it names, \"{wanted}\", is not certainly a body of its own part"
+                );
+                failures.push((row, why));
+                break;
+            }
+        }
+    }
+    Ok(failures)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod tests {
+    use super::*;
+    use crate::SolidCraftWriter;
+    use dutchman_core::{Check, Mode, Report};
+
+    /// Opens every design cleanly, and holds `bodies` before each step.
+    #[derive(Debug)]
+    struct Holding(Vec<Value>);
+
+    impl SolidCraftEvaluator for Holding {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Ok(json!({"bodies": [], "timeline": []}))
+        }
+
+        fn run(
+            &self,
+            _: &[u8],
+            commands: &[Value],
+            _: Duration,
+            _: &str,
+        ) -> Result<Vec<Value>, String> {
+            Ok(commands.iter().map(|_| json!({"bodies": self.0})).collect())
+        }
+    }
+
+    /// Two parts: the first imports a body, the second makes one and chamfers "Block".
+    fn design() -> Vec<u8> {
+        crate::container::Container::empty()
+            .finish(&json!({
+                "components": [{"id": 1}, {"id": 2}],
+                "features": [
+                    {"id": 10, "name": "Given", "type": "sketch", "component": 1},
+                    {"id": 11, "name": "Block", "type": "extrude", "component": 2},
+                    {"id": 12, "name": "Edge", "type": "chamfer", "component": 2,
+                        "body": "Block"}
+                ]
+            }))
+            .unwrap()
+    }
+
+    fn checked(bodies: Vec<Value>) -> (Check, usize) {
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(Holding(bodies)));
+        let mut report = Report::default();
+        report.set_outcome(dutchman_core::Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        let bytes = writer.check_opening(design(), &mut report, None).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let steps = document["features"].as_array().unwrap().len();
+        (report.outcome().unwrap().check.clone(), steps)
+    }
+
+    #[test]
+    fn a_step_on_its_own_part_keeps_the_check() {
+        let (check, steps) = checked(vec![json!({"name": "Block", "feature": 11})]);
+        assert!(matches!(check, Check::Verified), "{check:?}");
+        assert_eq!(steps, 3);
+    }
+
+    #[test]
+    fn a_chamfer_on_the_wrong_part_is_removed_and_never_verified() {
+        // The first part holds the name; SolidCraft renamed the second part's body.
+        let cases = [
+            vec![
+                json!({"name": "Block", "feature": 10}),
+                json!({"name": "Block (2)", "feature": 11}),
+            ],
+            // Names that differ only in case are two bodies that may be taken for one.
+            vec![
+                json!({"name": "block", "feature": 10}),
+                json!({"name": "Block", "feature": 11}),
+            ],
+        ];
+        for bodies in cases {
+            let (check, steps) = checked(bodies);
+            assert!(!matches!(check, Check::Verified), "{check:?}");
+            assert_eq!(steps, 2);
+        }
+    }
+
+    #[test]
+    fn names_that_cannot_be_read_are_not_verified() {
+        let (check, steps) = checked(vec![json!({"name": "Block"})]);
+        assert!(matches!(check, Check::Unverified(_)), "{check:?}");
+        assert_eq!(steps, 3);
+    }
+}
