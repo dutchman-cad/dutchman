@@ -8916,6 +8916,59 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_of_the_whole_design_counts_when_it_names_the_planes_component() {
+        use crate::design_history::tests as design;
+        let file = "synthetic:fixture:definition#file";
+        // Block is occurrence 0 and splits by the plane of Layout, occurrence 1.
+        for (key, taken) in [(0, true), (1, false)] {
+            let model = split_by_another_plane(false, 0, None);
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            let named = format!("f3d:model:occurrence#{key}");
+            let place: Placement3x4 = wire["model"]["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == named.as_str())
+                .map(|row| serde_json::from_value(row["transform"].clone()).unwrap())
+                .unwrap();
+            wire["model"]["assembly_joints"] = json!([joint(
+                1,
+                json!({"kind": "fixed"}),
+                json!({"operand": {"container": {"kind": "occurrence", "occurrence": named,
+                    "occurrence_path": []}, "object": "part", "subelements": []},
+                    "frame": IDENTITY}),
+                json!({"operand": {"container": {"kind": "root"}, "object": "part",
+                    "subelements": []}, "frame": facing(place)}),
+            )]);
+            crate::test_products::joints::legacy_joints_to_design(
+                &mut wire,
+                file,
+                "synthetic:design:container#file",
+            );
+            let model = Model {
+                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
+                ..model
+            };
+            let histories = crate::design_history::histories(&model.ir.design).unwrap();
+            assert_eq!(histories.len(), 3);
+            let (wire, _) = block_of(&model);
+            let plane = row_of(&wire["design"]["features"], &design::feature_id(2));
+            assert_eq!(plane.is_some(), taken, "occurrence {key}");
+            let split = &row_of(&wire["model"]["features"], &design::feature_id(1)).unwrap()
+                ["definition"]["value"];
+            if taken {
+                assert_eq!(split["kind"], "split_body", "{split}");
+            } else {
+                let reason = split["value"]["projection_reason"].as_str().unwrap();
+                assert!(
+                    reason.contains("can have moved after this step"),
+                    "{reason}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_carried_sketch_keeps_dimensions_only_when_they_need_nothing_else() {
         use crate::design_history::tests as design;
         let (model, _) = with_layout_sketch(0);
