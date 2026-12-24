@@ -1027,6 +1027,15 @@ impl Report {
         self.result_note.get_or_insert_with(|| note.to_owned());
     }
 
+    /// Takes back every loss without a code that says `detail`, and returns how many there were.
+    #[cfg(feature = "import-skp")]
+    pub(crate) fn withdraw_uncoded(&mut self, detail: &str) -> usize {
+        let before = self.losses.len();
+        self.losses
+            .retain(|loss| loss.code.is_some() || loss.detail != detail);
+        before - self.losses.len()
+    }
+
     /// Records that the writer was asked for no history (`--import-only`).
     pub fn mark_history_not_asked(&mut self) {
         self.history_not_asked = true;

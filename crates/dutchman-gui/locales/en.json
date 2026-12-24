@@ -791,6 +791,7 @@
   "result.sketchup_drawn_not_written": "Texts, dimensions, guides, and section planes weren't carried over; add any you need again in SolidCraft.",
   "result.sketchup_face_degenerate": "Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert again.",
   "result.sketchup_face_faults": "Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.",
+  "result.sketchup_faces_opposed": "Some neighboring faces have their front sides facing opposite ways, so inside and outside aren't clear there; if that matters, use Orient Faces in SketchUp and convert again.",
   "result.sketchup_faces_unread": "Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.",
   "result.sketchup_hidden_faces_shown": "Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCraft if you don't want to see it.",
   "result.sketchup_hidden_lines": "Lines that SketchUp hides are in their own sketches, named as hidden, and may show; hide or delete those sketches in SolidCraft if you don't need them.",

@@ -451,6 +451,10 @@
     "source": "Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.",
     "text": "Einige Flächen haben in der Datei einen Fehler oder konnten nicht darauf geprüft werden; falls die Form falsch aussieht, zeichnen Sie diese Flächen in SketchUp neu und konvertieren Sie erneut."
   },
+  "result.sketchup_faces_opposed": {
+    "source": "Some neighboring faces have their front sides facing opposite ways, so inside and outside aren't clear there; if that matters, use Orient Faces in SketchUp and convert again.",
+    "text": "Bei einigen benachbarten Flächen zeigen die Vorderseiten in entgegengesetzte Richtungen, daher sind innen und außen dort nicht eindeutig; falls das wichtig ist, richten Sie die Flächen in SketchUp einheitlich aus und konvertieren Sie erneut."
+  },
   "result.sketchup_faces_unread": {
     "source": "Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.",
     "text": "Einige Flächen dieser Datei konnten nicht gelesen werden, daher kann ein Teil des Designs fehlen; speichern Sie sie im Format von SketchUp 2021 oder neuer und konvertieren Sie diese Datei."

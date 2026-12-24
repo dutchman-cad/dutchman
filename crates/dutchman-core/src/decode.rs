@@ -970,6 +970,7 @@ fn decode_native(
             return Err(Error::Decode(no_geometry_message(format)));
         }
         validate_decoded(&mut ir, depth, &policy, bytes.len() as u64, report)?;
+        crate::sketchup::sum_up_checks(report);
         return Ok(Model {
             ir,
             fidelity: None,

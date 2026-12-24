@@ -59,9 +59,9 @@ pub use turned::SPHERES_AND_TORI;
 use wires::Drawings;
 
 pub use crate::sketchup_notes::{
-    COLOR_LIMIT, COPIED_FOR_COLOR, FACES_UNREAD, FACE_DEGENERATE, FACE_FAULTS, HIDDEN_FACES_SHOWN,
-    LEFT_OUT, NO_FACES_INSIDE, OLDER_LARGE, OPEN_BODIES, ROUND_FACES, TAGS_NOT_WRITTEN,
-    TAG_FOLDERS_UNREAD, TAG_UNNAMED,
+    COLOR_LIMIT, COPIED_FOR_COLOR, FACES_OPPOSED, FACES_UNREAD, FACE_DEGENERATE, FACE_FAULTS,
+    HIDDEN_FACES_SHOWN, LEFT_OUT, NO_FACES_INSIDE, OLDER_LARGE, OPEN_BODIES, ROUND_FACES,
+    TAGS_NOT_WRITTEN, TAG_FOLDERS_UNREAD, TAG_UNNAMED,
 };
 
 /// The size from which reading an older file can take minutes, in bytes.
@@ -372,6 +372,28 @@ fn report_open(document: &dutchman_skp::Document, report: &mut Report) {
             why.join("; ")
         ),
     );
+}
+
+/// What the checks of the model say about an edge whose two faces run along it the same way, once
+/// for each of the two.
+const SAME_WAY: &str = "two-member radial ring has equal coedge senses";
+
+/// One note with a count in place of what the checks say for each edge.
+pub(crate) fn sum_up_checks(report: &mut Report) {
+    let edges = report.withdraw_uncoded(SAME_WAY).div_ceil(2);
+    if edges > 0 {
+        let join = if edges == 1 {
+            "edge joins"
+        } else {
+            "edges join"
+        };
+        report.push_coded(
+            Severity::Degraded,
+            "bodies",
+            FACES_OPPOSED,
+            format!("{edges} {join} two faces whose front sides face opposite ways; the faces are written as they are"),
+        );
+    }
 }
 
 /// One note for the faces the reader found a fault in, by kind, as a face can have more than one.
@@ -2086,6 +2108,42 @@ mod tests {
             said.contains("draw the edges again or place the components in the model"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn faces_that_face_opposite_ways_are_one_note_with_a_count() {
+        // One side of the block is turned over, and another is gone, so that it stays open.
+        let mut faces = cube(0.0, 1.0);
+        faces.remove(0);
+        let last = faces.len() - 1;
+        faces[last].outer.reverse();
+        let mut open = part(faces);
+        open.bodies[0].closed = false;
+        let document = dutchman_skp::Document {
+            parts: vec![open],
+            root: Some(0),
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        let mut ir = build(&document, &mut report).unwrap();
+        crate::decode::check_design(&mut ir, &mut report).unwrap();
+        let said = |report: &Report| {
+            let same = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.detail == SAME_WAY);
+            same.count()
+        };
+        let found = said(&report);
+        assert!(found > 0 && found % 2 == 0, "{:?}", report.losses());
+        sum_up_checks(&mut report);
+        assert_eq!(said(&report), 0);
+        let [note] = details(&report, FACES_OPPOSED).try_into().unwrap();
+        assert!(note.starts_with(&(found / 2).to_string()), "{note}");
+        // Without any, nothing is said.
+        let before = report.losses().len();
+        sum_up_checks(&mut report);
+        assert_eq!(report.losses().len(), before);
     }
 
     #[test]
