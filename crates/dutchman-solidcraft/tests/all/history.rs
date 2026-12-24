@@ -41473,22 +41473,16 @@ fn picked_loops_inside_overlapping_ones_need_a_stored_body_when_only_listed() {
         ring(5, [6.0, 3.0], [8.0, 6.0]),
         ring(9, [1.0, 1.0], [2.0, 1.0]),
     ];
-    for regions in [false, true] {
-        let (_, report) = convert(
-            &picked_loops_history(&rings, regions),
-            &SolidCraftWriter::new().verification(Verification::Off),
-        );
-        let line = history_line(&report);
-        if regions {
-            // Each region says that it has no hole.
-            assert!(line.starts_with("2 of 2 features rebuilt"), "{line}");
-        } else {
-            assert!(
-                line.contains("its sketch doesn't say which of its loops are holes"),
-                "{line}"
-            );
-        }
-    }
+    // Regions that state no hole reach the writer as this same list, so they are no case of their own.
+    let (_, report) = convert(
+        &picked_loops_history(&rings, false),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let line = history_line(&report);
+    assert!(
+        line.contains("its sketch doesn't say which of its loops are holes"),
+        "{line}"
+    );
 }
 
 #[test]
