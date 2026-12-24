@@ -20,14 +20,15 @@ pub(crate) const EXACT_CENTROID: (f64, f64) = (1e-3, 1e-5);
 
 /// Surfaces of two exactly measured bodies: how far apart, in millimeters, two planes or
 /// cylinders may be, or two radii, and still be one surface.
-pub(crate) const SURFACE_POSITION_MM: f64 = 1e-3;
+pub(crate) const SURFACE_POSITION_MM: f64 = POSITION_MIN_MM;
 
 /// How far apart two unit directions of such a surface may be.
 pub(crate) const SURFACE_DIRECTION: f64 = 1e-4;
 
 /// The least, in square millimeters, and the share of the larger area that the faces on one
-/// surface may differ by.
-pub(crate) const SURFACE_AREA: (f64, f64) = (0.01, FACE_AREA_CURVED);
+/// surface may differ by. SolidCraft gives the faces of an exactly measured body their exact
+/// areas.
+pub(crate) const SURFACE_AREA: (f64, f64) = (0.01, 1e-3);
 
 /// SolidCraft measures a body from a mesh whose chords keep within this fraction of the body's
 /// box diagonal from its faces.
@@ -189,8 +190,8 @@ mod tests {
         assert_eq!(AREA_RELATIVE, 1e-3);
         assert_eq!(EXACT_MEASURE_RELATIVE, 1e-5);
         assert_eq!(EXACT_CENTROID, (1e-3, 1e-5));
-        assert_eq!((SURFACE_POSITION_MM, SURFACE_DIRECTION), (1e-3, 1e-4));
-        assert_eq!(SURFACE_AREA, (0.01, 0.02));
+        assert_eq!((SURFACE_POSITION_MM, SURFACE_DIRECTION), (0.01, 1e-4));
+        assert_eq!(SURFACE_AREA, (0.01, 1e-3));
         assert_eq!(STORED_EXACT, (0.5, 0.01));
         assert_eq!(STORED_SAMPLED, (1.0, 0.02));
         assert_eq!(NO_VOLUME_MM3, 1e-6);
