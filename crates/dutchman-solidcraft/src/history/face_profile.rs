@@ -184,10 +184,7 @@ pub(super) fn map(
     for face in &mut faces {
         face.area = area(face, origin, x, y)?;
     }
-    let sides = split_sides(&faces);
-    if share_an_edge(&sides) && leave_a_hole(&sides, origin, x, y) == Ok(true) {
-        return Err(FACES_AROUND_HOLE.to_owned());
-    }
+    leave_nothing_open(&faces, origin, x, y)?;
     let id = ctx.id();
     let name = format!("Face Sketch{id}");
     let proof = Proof {
@@ -1751,6 +1748,24 @@ fn split_sides(faces: &[Boundary]) -> Vec<Boundary> {
     split
 }
 
+/// Refuses faces with a common edge that leave a hole together, or whose common outline does not
+/// close and so does not show whether they do.
+fn leave_nothing_open(faces: &[Boundary], origin: V3, x: V3, y: V3) -> Result<(), String> {
+    let sides = split_sides(faces);
+    if !share_an_edge(&sides) {
+        return Ok(());
+    }
+    match leave_a_hole(&sides, origin, x, y) {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(FACES_AROUND_HOLE.to_owned()),
+        Err(_) => Err(
+            "its profile is several faces that share an edge, and their common outline does not \
+             close, so a hole between them is not ruled out; this is not supported yet"
+                .to_owned(),
+        ),
+    }
+}
+
 /// Whether `faces` together leave a hole: the edges only one of them has bound what they cover
 /// together, and a loop of those inside another is a hole no face fills.
 fn leave_a_hole(faces: &[Boundary], origin: V3, x: V3, y: V3) -> Result<bool, String> {
@@ -3254,6 +3269,19 @@ mod tests {
             box_of([10.0, 5.0], [20.0, 10.0]),
         ];
         assert_eq!(open(&along), Some(Ok(false)));
+        let taken = |faces: &[Boundary]| {
+            leave_nothing_open(faces, [0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0])
+        };
+        assert_eq!(taken(&along), Ok(()));
+        assert_eq!(taken(&frame), Err(FACES_AROUND_HOLE.to_owned()));
+        // A side that three faces have leaves an outline with loose ends.
+        let loose = taken(&[
+            box_of([0.0, 0.0], [10.0, 10.0]),
+            box_of([10.0, 0.0], [20.0, 10.0]),
+            box_of([10.0, 0.0], [15.0, 10.0]),
+        ])
+        .unwrap_err();
+        assert!(loose.contains("does not close"), "{loose}");
         // Faces apart share no side.
         assert_eq!(open(&[frame[0].clone(), along[1].clone()]), None);
     }
