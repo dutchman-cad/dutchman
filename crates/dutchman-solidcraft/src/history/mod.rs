@@ -1756,6 +1756,9 @@ pub(crate) struct Context<'a> {
     blend_order: std::rc::Rc<OnceCell<dutchman_core::FeatureOrder>>,
     /// The stored state of the source that the last blend read.
     blend_states: std::rc::Rc<std::cell::RefCell<dutchman_core::BlendStates>>,
+    /// What the state stored right after the last unequal chamfer shows, with the chamfer's id:
+    /// all its edge groups read the same.
+    chamfer_result: std::rc::Rc<std::cell::RefCell<Option<blend::OwnResult>>>,
     /// The CADIR `model` object.
     model: &'a Value,
     /// Current topology, separate from the model records on CADIR v11.
@@ -1878,6 +1881,15 @@ pub(crate) struct Context<'a> {
     profiles_measured: bool,
 }
 
+/// Whether `feature` comes from a Fusion design, whose stored states show the bodies on both sides
+/// of a step.
+fn from_fusion(feature: &Value) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("f3d:"))
+}
+
 impl<'a> Context<'a> {
     /// The kind the design states for a feature whose row stayed `native` because an operand
     /// was not read.
@@ -1917,6 +1929,7 @@ impl<'a> Context<'a> {
         self.source_parameters = Default::default();
         self.blend_order = Default::default();
         self.blend_states = Default::default();
+        self.chamfer_result = Default::default();
         self.states = Some(std::rc::Rc::new(
             dutchman_core::design_history::states::StateIndex::of_model(&source.ir),
         ));
@@ -1951,6 +1964,7 @@ impl<'a> Context<'a> {
             states: None,
             blend_order: Default::default(),
             blend_states: Default::default(),
+            chamfer_result: Default::default(),
             model,
             geometry: &Value::Null,
             design: &Value::Null,

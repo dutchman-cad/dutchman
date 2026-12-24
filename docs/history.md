@@ -612,7 +612,7 @@ right after the chamfer, or else as the design ends with it: the face order that
 full circle between such a plane and cylinder, the order is taken that puts both of the
 chamfer's edges on circles of that body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
-face (the one facing up most) would put the cut elsewhere on that body. A chamfer face that body does not have, an edge whose faces SolidCraft
+face (the one facing up most) would put the cut elsewhere on that body. A chamfer face that neither body has, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
 cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
 offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along

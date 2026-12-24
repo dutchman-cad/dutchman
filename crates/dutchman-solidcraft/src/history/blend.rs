@@ -120,8 +120,6 @@ const BESIDE_CURVE: &str = "45-degree distance-and-angle chamfers on straight ed
 const OFFSET_SQUARE: &str = "its chamfer distances offset the faces, and SolidCraft's run along the faces: the two cut the same only where the faces meet at a right angle, which is not proven here; other faces are not supported yet";
 const OFFSET_BESIDE_CURVE: &str = "offset-face chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
 const UNSHOWN: &str = "the source's final body has no chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
-/// What settles an unequal chamfer whose own result the source stores.
-const RIGHT_AFTER: &str = "own stored state";
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
 const LISTED: &str = "dutchman_listed_only";
@@ -275,11 +273,12 @@ type OffsetSides = Vec<(V3, V3)>;
 pub(crate) struct Unequal {
     distance: f64,
     second: Second,
-    /// The planar faces of the source's bodies right after the chamfer, or else of its final
-    /// ones, for chamfers on straight edges.
+    /// The source's final planar faces, for chamfers on straight edges.
     faces: Vec<SourceFace>,
-    /// The circular edges of the same bodies, for chamfers on full circles.
+    /// The source's final circular edges, for chamfers on full circles.
     circles: Vec<CutCircle>,
+    /// The same of the bodies stored right after a Fusion chamfer, which settle the order first.
+    own: Option<std::sync::Arc<Shown>>,
     /// For an input edge the source's reference face settles: its midpoint, the unit normal of
     /// the plane the first distance runs along, and that of the plane the second runs along.
     firsts: Vec<(V3, V3, V3)>,
@@ -291,6 +290,16 @@ pub(crate) struct Unequal {
     pub(super) evidence: &'static str,
     binding: Option<Result<OffsetSides, String>>,
 }
+
+/// Planar faces and circular edges an unequal chamfer is looked for on.
+#[derive(Debug, Default)]
+pub(super) struct Shown {
+    faces: Vec<SourceFace>,
+    circles: Vec<CutCircle>,
+}
+
+/// A chamfer's id, and what the state stored right after it shows, if anything.
+pub(super) type OwnResult = (String, Option<std::sync::Arc<Shown>>);
 
 /// Circle geometry used to locate an unequal chamfer's resulting edges.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1305,28 +1314,20 @@ fn group(
                 || !named_edges.is_empty()
                 || !carriers.is_empty();
             let round = inputs.iter().any(|input| input.circle.is_some());
-            let own = if two_offsets {
-                None
-            } else {
-                own_result(feature, ctx)
-            };
-            let ((faces, circles), evidence) = match &own {
-                Some(own) => {
-                    let own = Context::new(own).with_geometry(own);
-                    (shown_in(&[own], straight, round)?, RIGHT_AFTER)
-                }
-                None => {
-                    let (contexts, evidence) = result_context(feature, ctx, two_offsets)?;
-                    (shown_in(&contexts, straight, round)?, evidence)
-                }
-            };
+            let (contexts, evidence) = result_context(feature, ctx, two_offsets)?;
+            let finished = shown_in(&contexts, straight, round)?;
             Some(Unequal {
                 distance,
                 second,
                 firsts,
                 unnamed,
-                faces,
-                circles,
+                faces: finished.faces,
+                circles: finished.circles,
+                own: if two_offsets || !super::from_fusion(feature) {
+                    None
+                } else {
+                    own_result(feature, ctx)
+                },
                 fillet: two_offsets,
                 evidence: if two_offsets { "schema convention" } else { evidence },
                 binding: two_offsets.then(|| order::binding(feature, group, ctx, &inputs)),
@@ -3317,37 +3318,25 @@ pub(crate) fn cuts(
                 };
                 let cut = unequal.cut(input, body, first, second).ok_or(order::UNRESOLVED)?;
                 let opposite = unequal.cut(input, body, second, first).ok_or(order::UNRESOLVED)?;
-                if !cut.shown(unequal) && opposite.shown(unequal) {
+                let shown = |cut: &Cut| cut.shown(&unequal.faces, &unequal.circles);
+                if !shown(&cut) && shown(&opposite) {
                     return Err("the fillet's stored-result or final-face evidence contradicts the schema offset side convention".to_owned());
                 }
                 return Ok(cut);
             }
-            let mut orders: Vec<Cut> = [(a, b), (b, a)]
-                .into_iter()
-                .filter(|(first, second)| unequal.follows_reference(input, *first, *second))
-                .filter_map(|(first, second)| unequal.cut(input, body, first, second))
-                .filter(|cut| cut.shown(unequal))
-                .collect();
-            // Equal offsets put the same lines on the faces either way round.
-            let equal = unequal.fillet
-                && matches!(unequal.second, Second::Distance(second)
-                    if (second - unequal.distance).abs() <= PLANE);
-            if orders.len() > 1 && !equal {
-                return Err(if unequal.fillet {
-                    TWO_OFFSET_BOTH.to_owned()
-                } else {
-                    unequal.unsettled(BOTH)
-                });
-            }
-            orders.pop().ok_or_else(|| {
-                if unequal.fillet {
-                    TWO_OFFSET_UNSHOWN.to_owned()
-                } else if unequal.firsts.iter().any(|(at, ..)| near(*at, input.point)) {
-                    unequal.contradiction(input, body, [a, b])
-                } else {
-                    unequal.unsettled(UNSHOWN)
-                }
-            })
+            let finished = || {
+                unequal.settle(input, body, [a, b], &unequal.faces, &unequal.circles)
+            };
+            let Some(own) = &unequal.own else {
+                return finished();
+            };
+            // The state right after the chamfer shows what a later move or cut hides. Where it
+            // does not settle the order, the finished body still can.
+            unequal
+                .settle(input, body, [a, b], &own.faces, &own.circles)
+                .or_else(|why| finished().map_err(|_| {
+                    why.replace("the source's final body", "the source's body right after it")
+                }))
         })
         .collect()
 }
@@ -3656,9 +3645,53 @@ impl Unequal {
             })
     }
 
-    /// Why neither order of `a` and `b` is both what the reference face states and what the
-    /// source's final body shows.
-    fn contradiction(&self, input: &Input, body: &str, [a, b]: [V3; 2]) -> String {
+    /// The one order of the faces `a` and `b` that puts the cut on `faces` or `circles`.
+    fn settle(
+        &self,
+        input: &Input,
+        body: &str,
+        [a, b]: [V3; 2],
+        faces: &[SourceFace],
+        circles: &[CutCircle],
+    ) -> Result<Cut, String> {
+        let mut orders: Vec<Cut> = [(a, b), (b, a)]
+            .into_iter()
+            .filter(|(first, second)| self.follows_reference(input, *first, *second))
+            .filter_map(|(first, second)| self.cut(input, body, first, second))
+            .filter(|cut| cut.shown(faces, circles))
+            .collect();
+        // Equal offsets put the same lines on the faces either way round.
+        let equal = self.fillet
+            && matches!(self.second, Second::Distance(second)
+                if (second - self.distance).abs() <= PLANE);
+        if orders.len() > 1 && !equal {
+            return Err(if self.fillet {
+                TWO_OFFSET_BOTH.to_owned()
+            } else {
+                self.unsettled(BOTH)
+            });
+        }
+        orders.pop().ok_or_else(|| {
+            if self.fillet {
+                TWO_OFFSET_UNSHOWN.to_owned()
+            } else if self.firsts.iter().any(|(at, ..)| near(*at, input.point)) {
+                self.contradiction(input, body, [a, b], faces, circles)
+            } else {
+                self.unsettled(UNSHOWN)
+            }
+        })
+    }
+
+    /// Why neither order of `a` and `b` is both what the reference face states and what `faces`
+    /// or `circles` of the source show.
+    fn contradiction(
+        &self,
+        input: &Input,
+        body: &str,
+        [a, b]: [V3; 2],
+        faces: &[SourceFace],
+        circles: &[CutCircle],
+    ) -> String {
         let orders = [(a, b), (b, a)];
         let why = if !orders
             .iter()
@@ -3667,36 +3700,22 @@ impl Unequal {
             "its reference face and the other face of the edge are not the two faces SolidCraft rebuilds there"
         } else if orders.iter().any(|&(first, second)| {
             self.cut(input, body, first, second)
-                .is_some_and(|cut| cut.shown(self))
+                .is_some_and(|cut| cut.shown(faces, circles))
         }) {
             "the source's final body has the first distance on the other face than its reference face states"
         } else {
             "the source's final body has no chamfer face where its reference face puts the distances"
         };
-        self.about_evidence(&format!("{REFERENCE}; here, {why}"))
-    }
-
-    /// `why`, naming the body that was looked at: the finished one, or the one right after the
-    /// chamfer.
-    fn about_evidence(&self, why: &str) -> String {
-        if self.evidence == RIGHT_AFTER {
-            why.replace(
-                "the source's final body",
-                "the source's body right after it",
-            )
-        } else {
-            why.to_owned()
-        }
+        format!("{REFERENCE}; here, {why}")
     }
 
     /// `why` the source's final body does not settle the order, naming the reference face
     /// where the source states one that cannot be identified.
     fn unsettled(&self, why: &str) -> String {
-        let why = self.about_evidence(why);
         if self.unnamed {
             format!("{REFERENCE}; here, which face the file names cannot be read yet, and {why}")
         } else {
-            why
+            why.to_owned()
         }
     }
 
@@ -3803,25 +3822,22 @@ impl CutCircle {
 }
 
 impl Cut {
-    /// Whether the source's final body shows this cut: on one of its planar faces, or around
-    /// a circle, both its edges on circles of that body.
-    fn shown(&self, unequal: &Unequal) -> bool {
+    /// Whether a body of the source with these planar `faces` and `circles` shows this cut: on
+    /// one of the faces, or around a circle, both its edges on the circles.
+    fn shown(&self, faces: &[SourceFace], circles: &[CutCircle]) -> bool {
         match self.around {
             None => match self.supports {
-                None => unequal.faces.iter().any(|face| self.on_face(face)),
+                None => faces.iter().any(|face| self.on_face(face)),
                 Some(supports) => self.points.iter().zip(supports).all(|(&point, toward)| {
-                    unequal.faces.iter().any(|face| {
+                    faces.iter().any(|face| {
                         dot(face.normal, toward).abs() <= ANGLE && self.on_line(face, point)
                     })
                 }),
             },
             Some((circle, outward)) => self.points.iter().all(|&point| {
-                circle.ring(point, outward).is_some_and(|ring| {
-                    unequal
-                        .circles
-                        .iter()
-                        .any(|source| ring.same(source, PLANE))
-                })
+                circle
+                    .ring(point, outward)
+                    .is_some_and(|ring| circles.iter().any(|source| ring.same(source, PLANE)))
             }),
         }
     }
@@ -3873,18 +3889,31 @@ impl Cut {
     }
 }
 
-/// The bodies `feature` leaves changed, from the states stored on both sides of it. A later step
-/// can move a body or cut a chamfer away, so they show more than the finished design. `None`
-/// where the states do not show them, or where a body stands away from its own coordinates.
-fn own_result(feature: &Value, ctx: &Context) -> Option<Value> {
-    let change = ctx.states()?.rewritten(feature.get("id")?.as_str()?).ok()?;
+/// What the state stored right after the Fusion chamfer `feature` shows of the bodies it changed.
+/// Read once for all its edge groups.
+fn own_result(feature: &Value, ctx: &Context) -> Option<std::sync::Arc<Shown>> {
+    let id = feature.get("id")?.as_str()?;
+    if let Some((known, shown)) = ctx.chamfer_result.borrow().as_ref() {
+        if known == id {
+            return shown.clone();
+        }
+    }
+    let shown = right_after(id, ctx).map(std::sync::Arc::new);
+    *ctx.chamfer_result.borrow_mut() = Some((id.to_owned(), shown.clone()));
+    shown
+}
+
+/// The faces and circles of the bodies `id` leaves changed, from the states stored on both sides
+/// of it. `None` where the states do not show them, or where a body stands away from its own
+/// coordinates.
+fn right_after(id: &str, ctx: &Context) -> Option<Shown> {
+    let change = ctx.states()?.rewritten(id).ok()?;
     let ids: Vec<&str> = change.results.iter().map(|(id, _)| id.as_str()).collect();
     if ids.is_empty() {
         return None;
     }
-    let title = name(feature).unwrap_or("Chamfer");
-    let part = super::base::records_model(ctx.source?, change.records, title);
-    let part = dutchman_core::with_bodies(&part, &ids, title.to_owned()).ok()?;
+    let part = super::base::records_model(ctx.source?, change.records, "Chamfer");
+    let part = dutchman_core::with_bodies(&part, &ids, "Chamfer".to_owned()).ok()?;
     let unmoved = |body: &cadmpeg_ir::topology::Body| {
         body.transform
             .is_none_or(|placed| placed == cadmpeg_ir::transform::Transform::identity())
@@ -3892,26 +3921,25 @@ fn own_result(feature: &Value, ctx: &Context) -> Option<Value> {
     if !part.ir.geometry.bodies.iter().all(unmoved) {
         return None;
     }
-    serde_json::to_value(&part.ir.geometry).ok()
+    let geometry = serde_json::to_value(&part.ir.geometry).ok()?;
+    let contexts = [Context::new(&geometry).with_geometry(&geometry)];
+    let shown = shown_in(&contexts, true, true);
+    shown.ok()
 }
 
 /// The planar faces (with `straight` input edges) and the circles (with `round` ones) that show
 /// where an unequal chamfer lies.
-fn shown_in(
-    contexts: &[Context],
-    straight: bool,
-    round: bool,
-) -> Result<(Vec<SourceFace>, Vec<CutCircle>), String> {
-    let (mut faces, mut circles) = (Vec::new(), Vec::new());
+fn shown_in(contexts: &[Context], straight: bool, round: bool) -> Result<Shown, String> {
+    let mut shown = Shown::default();
     for ctx in contexts {
         if straight {
-            faces.extend(source_faces(ctx)?);
+            shown.faces.extend(source_faces(ctx)?);
         }
         if round {
-            circles.extend(source_circles(ctx)?);
+            shown.circles.extend(source_circles(ctx)?);
         }
     }
-    Ok((faces, circles))
+    Ok(shown)
 }
 
 /// Prefer topology explicitly bound to this feature, never a later feature's result.
@@ -7742,6 +7770,7 @@ mod tests {
             firsts: Vec::new(),
             unnamed: false,
             fillet: false,
+            own: None,
             evidence: "final faces",
             binding: None,
         }
@@ -7904,77 +7933,105 @@ mod tests {
         );
     }
 
-    /// The cube after a first step, then renamed by the second, `placed` where a body stands
-    /// away from its own coordinates.
-    fn stored_steps(placed: Value) -> dutchman_core::Model {
-        use crate::testing::{cube, design_feature, designed, native_operation};
-        let mut source = designed(
-            cube(),
-            vec![
-                design_feature(1, "Block", native_operation()),
-                design_feature(2, "Bevel", native_operation()),
-            ],
-            vec![],
-            vec![],
-        );
-        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
-        let scope = wire["design"]["scopes"][0]["definition"].clone();
-        let before = wire["geometry"].clone();
-        let mut after = before.clone();
-        after["bodies"][0]["name"] = json!("Bevelled");
-        if !placed.is_null() {
-            after["bodies"][0]["transform"] = placed;
-        }
-        let state = |n: u32, records: Value| {
-            json!({"id": format!("test:design:evaluation#{n}"), "scope": scope,
-                "status": "current", "of": {"kind": "state", "value": {"kind": "after",
-                    "value": {"kind": "feature", "value": format!("test:design:feature#{n}")}}},
-                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
-                    "removed": [], "names": [], "owners": {}, "members": {},
-                    "instance_bodies": [], "poses": []}}})
-        };
-        let states = json!([state(1, before), state(2, after)]);
-        wire["design"]["evaluations"] = states;
-        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-        source
+    /// The outline of a 10 mm block, and with its top front edge cut 1 mm along the top and 3 mm
+    /// down the front.
+    const BLOCK: [[f64; 2]; 4] = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    const CUT: [[f64; 2]; 5] = [
+        [0.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [1.0, 10.0],
+        [0.0, 7.0],
+    ];
+
+    /// Maps a chamfer of 1 and 3 mm on that edge as feature `id` of `source`, whose finished
+    /// body shows no chamfer there, and settles its order on the rebuilt block.
+    fn mapped_order(source: &dutchman_core::Model, id: &str) -> Result<super::Cut, String> {
+        let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": id,
+            "edges": ["a"], "bodies": [], "faces": [], "vertices": [],
+            "edge_geometry": [{"edge": "a", "start": p([0.0, 0.0, 10.0]),
+                "end": p([10.0, 0.0, 10.0]), "interior": p([5.0, 0.0, 10.0]),
+                "tangent": p([10.0, 0.0, 0.0]), "faces": []}]}]});
+        let definition = json!({"groups": [{"edges": picks(&["a"]),
+            "spec": {"kind": "two_distances", "first": 1.0, "second": 3.0}}]});
+        let feature = json!({"id": id, "name": "Bevel", "definition": {"kind": "operation",
+            "value": {"kind": "chamfer", "value": definition}}, "dependencies": [],
+            "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 1});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(source);
+        super::map(
+            &feature,
+            &definition,
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap();
+        let pending = &ctx.blends[0];
+        let unequal = pending.unequal.as_ref().unwrap();
+        super::cuts(unequal, &pending.edges, &vec![cube("A", 0.0)], &[])
+            .map(|mut cuts| cuts.remove(0))
     }
 
     #[test]
-    fn an_unequal_chamfer_is_looked_for_on_the_body_stored_right_after_it() {
-        let model = json!({});
-        let feature = json!({"id": "test:design:feature#2", "name": "Bevel"});
-        let source = stored_steps(Value::Null);
-        let mut ctx = Context::testing(&model);
-        ctx.set_source(&source);
-        let own = super::own_result(&feature, &ctx).unwrap();
-        let shown = Context::new(&own).with_geometry(&own);
-        let (faces, circles) = super::shown_in(&[shown], true, true).unwrap();
-        assert_eq!(faces.len(), 6);
-        assert!(faces.iter().all(|face| face.lines.len() == 4));
-        assert!(circles.is_empty());
-        // Nothing is stored before the first step, so nothing shows what it did.
-        let first = json!({"id": "test:design:feature#1"});
-        assert!(super::own_result(&first, &ctx).is_none());
-
-        let moved = json!([
+    fn an_unequal_chamfer_that_a_later_step_hides_takes_its_order_from_the_state_after_it() {
+        use crate::testing::{prism, stored_steps};
+        let (block, chamfered) = (prism(&BLOCK, 10.0), prism(&CUT, 10.0));
+        let source = stored_steps(&block, &chamfered);
+        let cut = mapped_order(&source, "f3d:design:feature#2").unwrap();
+        assert!(super::near(cut.points[0], [5.0, 1.0, 10.0]), "{cut:?}");
+        assert!(super::near(cut.points[1], [5.0, 0.0, 7.0]), "{cut:?}");
+        // Another format's design, with the same states, is read as before.
+        let text = dutchman_core::ir_wire::to_value(&source.ir)
+            .unwrap()
+            .to_string()
+            .replace("f3d:design:feature#", "test:design:feature#");
+        let mut other = source.clone();
+        *other.ir = dutchman_core::ir_wire::from_str(&text).unwrap();
+        let why = mapped_order(&other, "test:design:feature#2").unwrap_err();
+        assert_eq!(why, super::UNSHOWN);
+        // A state in which the body stands elsewhere shows nothing.
+        let mut moved = chamfered.clone();
+        moved["bodies"][0]["transform"] = json!([
             [1.0, 0.0, 0.0, 5.0],
             [0.0, 1.0, 0.0, 0.0],
             [0.0, 0.0, 1.0, 0.0]
         ]);
-        let source = stored_steps(moved);
-        let mut ctx = Context::testing(&model);
-        ctx.set_source(&source);
-        assert!(super::own_result(&feature, &ctx).is_none());
+        let source = stored_steps(&block, &moved);
+        assert!(mapped_order(&source, "f3d:design:feature#2").is_err());
+        // A state without the chamfer's face says that it is the one that lacks it.
+        let source = stored_steps(&block, &prism(&BLOCK, 12.0));
+        let why = mapped_order(&source, "f3d:design:feature#2").unwrap_err();
+        assert!(why.starts_with("the source's body right after it has no chamfer face"));
     }
 
     #[test]
-    fn a_refusal_names_the_body_the_chamfer_was_looked_for_on() {
-        let two = super::Second::Distance(3.0);
-        let mut unshown = unequal(two, Vec::new());
-        let why = |unequal: &super::Unequal| unequal.unsettled(super::UNSHOWN);
-        assert_eq!(why(&unshown), super::UNSHOWN);
-        unshown.evidence = super::RIGHT_AFTER;
-        assert!(why(&unshown).starts_with("the source's body right after it has no chamfer face"));
+    fn the_finished_body_settles_an_order_that_the_state_after_the_chamfer_leaves_open() {
+        let input = top_front(0.0);
+        let cuts = |unequal: &super::Unequal| {
+            super::cuts(
+                unequal,
+                std::slice::from_ref(&input),
+                &vec![cube("A", 0.0)],
+                &[],
+            )
+        };
+        let own = |faces| {
+            Some(std::sync::Arc::new(super::Shown {
+                faces,
+                circles: Vec::new(),
+            }))
+        };
+        let mut both = unequal(super::Second::Distance(3.0), vec![top_first(0.0)]);
+        for open in [Vec::new(), vec![top_first(0.0), front_first(0.0)]] {
+            both.own = own(open);
+            let found = cuts(&both).unwrap();
+            assert!(super::near(found[0].points[0], [5.0, 1.0, 10.0]));
+        }
+        // One order right after the chamfer wins over the finished body.
+        both.own = own(vec![front_first(0.0)]);
+        let found = cuts(&both).unwrap();
+        assert!(super::near(found[0].points[0], [5.0, 0.0, 9.0]));
     }
 
     #[test]
@@ -8509,6 +8566,7 @@ mod tests {
             firsts: Vec::new(),
             unnamed: false,
             fillet: false,
+            own: None,
             evidence: "final faces",
             binding: None,
         };
@@ -8588,6 +8646,7 @@ mod tests {
             firsts: Vec::new(),
             unnamed: false,
             fillet: false,
+            own: None,
             evidence: "final faces",
             binding: None,
         };
