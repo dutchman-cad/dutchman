@@ -2923,16 +2923,18 @@ fn selection(
     }
     let sides = split_sides(faces);
     if share_an_edge(&sides) {
-        return match leave_a_hole(&sides, origin, x, y) {
-            Ok(true) => Err(
+        let open = leave_a_hole(&sides, origin, x, y).map_err(|_| {
+            "its profile is several faces that share an edge, and their common outline does not \
+             close, so a hole between them is not ruled out; this is not supported yet"
+                .to_owned()
+        })?;
+        if open {
+            return Err(
                 "its profile is several faces that share an edge and leave a hole, which is not \
                  supported yet"
                     .to_owned(),
-            ),
-            Err(reason) if holed => Err(reason),
-            // An outline that doesn't chain shows no hole between faces that have none.
-            _ => Ok(json!({"type": "all"})),
-        };
+            );
+        }
     }
     Ok(json!({"type": "all"}))
 }
@@ -6361,6 +6363,14 @@ mod tests {
             Ok(false)
         );
         assert_eq!(picked(along), whole);
+        // A side that three faces have leaves an outline with loose ends.
+        let loose = picked(vec![
+            face(square(0.0)),
+            box_of([10.0, 0.0], [20.0, 10.0]),
+            box_of([10.0, 0.0], [15.0, 10.0]),
+        ])
+        .unwrap_err();
+        assert!(loose.contains("does not close"), "{loose}");
         // The disc in the hole is a face of the selection too, so nothing stays open.
         let filled = vec![drilled(), face(square(10.0)), face(vec![hole.clone()])];
         assert_eq!(picked(filled), whole);
