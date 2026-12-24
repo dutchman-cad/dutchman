@@ -245,7 +245,7 @@ pub(crate) mod tests {
                 confirmed,
                 "tie={tie} unavailable={unavailable}"
             );
-            if let Some((mapping, _)) = found {
+            if let Some((mapping, _, _)) = found {
                 let inferred = mapping.features.iter().find_map(|f| f.inferred).unwrap();
                 assert_eq!((inferred.candidates, inferred.matches), (3, 1));
                 assert_eq!(
