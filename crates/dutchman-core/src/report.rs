@@ -1,7 +1,10 @@
 use std::fmt;
+use std::sync::Arc;
 
 use cadmpeg_ir::report::loss::LossNote;
 use cadmpeg_ir::report::Severity as CadmpegSeverity;
+
+use crate::assembly::part_losses::PartLosses;
 
 /// How much a [`Loss`] matters to the person reading the converted design.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -267,6 +270,17 @@ pub struct BoardInput {
 /// The most names one report records: enough for any real design, bounded for a hostile one.
 const MAX_NAMES: usize = 100_000;
 
+/// The one part chosen from a design, and what was reported until then.
+#[derive(Clone, Debug)]
+struct Chosen {
+    /// The losses until then that are about the part or one below it.
+    own: Vec<Loss>,
+    /// How many there were in all.
+    until: usize,
+    /// All of them, by the part of the whole design they are about.
+    sorted: Arc<PartLosses>,
+}
+
 /// Everything a conversion could not carry across. A conversion that returns a report
 /// succeeded; the report says how faithfully.
 #[derive(Clone, Debug, Default)]
@@ -303,9 +317,7 @@ pub struct Report {
     /// refused them; only `--write-replay` reads them, they are not part of the report.
     refused_commands: Vec<serde_json::Value>,
     losses: Vec<Loss>,
-    /// Once one part was chosen from a design: the losses until then that are about it, and how
-    /// many there were in all.
-    chosen: Option<(Vec<Loss>, usize)>,
+    chosen: Option<Chosen>,
     source_errors: Vec<SourceError>,
     source_error_total: u64,
     outcome: Option<Outcome>,
@@ -1132,7 +1144,7 @@ impl Report {
         self.part_positions = None;
         self.placement_assumptions.clear();
         let gone = |loss: &Loss| loss.subject == "part positions";
-        if let Some((_, until)) = &mut self.chosen {
+        if let Some(Chosen { until, .. }) = &mut self.chosen {
             let earlier = self.losses.iter().take(*until);
             *until = until.saturating_sub(earlier.filter(|loss| gone(loss)).count());
         }
@@ -1659,13 +1671,22 @@ impl Report {
         if design.assembly.is_none() {
             return;
         }
-        let read_with_it = part.ir.fragment && part.source_file == design.source_file;
-        if part.assembly.is_some() && read_with_it {
-            // The parts below it are told apart when they are converted.
-            return;
+        // The part doesn't show what else the design holds, so they are sorted by the whole of it,
+        // for the parts below this one too.
+        let sorted = PartLosses::new(design, &self.losses);
+        self.chosen = Some(Chosen {
+            own: sorted.of_all(part),
+            until: self.losses.len(),
+            sorted: Arc::new(sorted),
+        });
+    }
+
+    /// The losses of `design`, the design being converted, by the part they are about.
+    pub(crate) fn part_losses(&self, design: &crate::Model) -> Arc<PartLosses> {
+        match &self.chosen {
+            Some(chosen) => Arc::clone(&chosen.sorted),
+            None => Arc::new(PartLosses::new(design, &self.losses)),
         }
-        let own = crate::assembly::part_losses::PartLosses::new(design, &self.losses).of(part);
-        self.chosen = Some((own, self.losses.len()));
     }
 
     /// The losses that can be about the history being converted: all of them, unless one part
@@ -1673,7 +1694,7 @@ impl Report {
     pub fn history_losses(&self) -> std::borrow::Cow<'_, [Loss]> {
         match &self.chosen {
             None => std::borrow::Cow::Borrowed(&self.losses),
-            Some((own, until)) => own
+            Some(Chosen { own, until, .. }) => own
                 .iter()
                 .chain(self.losses.iter().skip(*until))
                 .cloned()

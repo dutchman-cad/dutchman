@@ -204,9 +204,8 @@ fn inserted_designs_of_one_name_share_the_reason_their_timeline_did_not_decode()
     }
 }
 
-#[test]
-fn a_chosen_part_is_judged_by_its_own_losses_and_what_is_reported_later() {
-    let assembly = |parts: Vec<Model>| crate::Assembly {
+fn holding(parts: Vec<Model>) -> crate::Assembly {
+    crate::Assembly {
         own_part: None,
         parts,
         definitions: Vec::new(),
@@ -217,9 +216,46 @@ fn a_chosen_part_is_judged_by_its_own_losses_and_what_is_reported_later() {
         held: Vec::new(),
         joint_notes: Vec::new(),
         stored_placements: Vec::new(),
+    }
+}
+
+/// The holder is a slice itself, which can't say what else the design holds.
+#[test]
+fn the_parts_of_a_chosen_sub_assembly_keep_the_losses_that_name_no_step() {
+    use crate::design_history::states::measures::DesignStates;
+    let (own, other) = (
+        "f3d:model:feature#52:Extrude2:950",
+        "f3d:model:feature#52:Extrude1:900",
+    );
+    let mut holder = part(&[]);
+    holder.assembly = Some(holding(vec![part(&[own]), bare(Some("bolt"))]));
+    let mut whole = design(&[own, other], &[("bolt", "Bolt")]);
+    whole.assembly = Some(holding(vec![holder, part(&[other])]));
+    let said = "Extrude scope record 950 names an absent Sketch";
+    let mut report = reported(&[
+        (ABSENT, said),
+        (ABSENT, "Extrude scope record 900 names an absent Sketch"),
+        (ABSENT, "Profile sketch absent"),
+        (UNDECODED, "xref Bolt: damaged"),
+    ]);
+    let chosen = crate::parts::select(&whole, 1, true).unwrap();
+    report.choose_part(&whole, &chosen);
+    let states = DesignStates::of_report(&chosen, &report);
+    let texts = |part: &Model| -> Vec<String> {
+        let losses = states.losses_of(part);
+        losses.into_iter().map(|loss| loss.detail).collect()
     };
+    let parts = &chosen.assembly.as_ref().unwrap().parts;
+    assert_eq!(texts(&parts[0]), [said]);
+    assert_eq!(texts(&parts[1]), ["xref Bolt: damaged"]);
+    assert_eq!(report.history_losses().len(), 2);
+    assert_eq!(report.losses().len(), 4);
+}
+
+#[test]
+fn a_chosen_part_is_judged_by_its_own_losses_and_what_is_reported_later() {
     let mut whole = design(&[FIRST, SECOND], &[]);
-    whole.assembly = Some(assembly(vec![part(&[FIRST]), part(&[SECOND])]));
+    whole.assembly = Some(holding(vec![part(&[FIRST]), part(&[SECOND])]));
     let texts = [FIRST, SECOND].map(|id| format!("feature {id}: assumed"));
     let rows = [
         (AMBIGUOUS, texts[0].as_str()),

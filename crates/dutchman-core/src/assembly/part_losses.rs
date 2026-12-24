@@ -156,8 +156,32 @@ impl PartLosses {
     /// The losses that are about `part`, a slice of the design. None for a part read from a file
     /// of its own, or cut from one: its ids can be those of other steps here.
     pub(crate) fn of(&self, part: &Model) -> Vec<Loss> {
+        self.at(&self.about(part))
+    }
+
+    /// The losses that are about `part` or a part below it.
+    pub(crate) fn of_all(&self, part: &Model) -> Vec<Loss> {
+        let mut found = BTreeSet::new();
+        let mut parts = vec![part];
+        while let Some(part) = parts.pop() {
+            found.extend(self.about(part));
+            parts.extend(part.assembly.iter().flat_map(|held| &held.parts));
+        }
+        self.at(&found)
+    }
+
+    fn at(&self, places: &BTreeSet<usize>) -> Vec<Loss> {
+        places
+            .iter()
+            .filter_map(|at| self.losses.get(*at))
+            .cloned()
+            .collect()
+    }
+
+    /// The places in the list of the losses [`Self::of`] gives.
+    fn about(&self, part: &Model) -> BTreeSet<usize> {
         if !part.ir.fragment || part.source_file != self.file {
-            return Vec::new();
+            return BTreeSet::new();
         }
         let history = &part.ir.design;
         let steps: BTreeSet<&str> = history.features.iter().map(|row| row.id.as_str()).collect();
@@ -186,10 +210,7 @@ impl PartLosses {
                 }
             }
         }
-        own.iter()
-            .filter_map(|at| self.losses.get(*at))
-            .cloned()
-            .collect()
+        own
     }
 }
 

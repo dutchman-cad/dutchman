@@ -10,7 +10,7 @@
 //! with their files yet.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
 use cadmpeg_ir::design::edit::state_view::ResolvedState;
@@ -104,7 +104,7 @@ pub struct StoredStep {
 pub struct DesignStates<'a> {
     design: &'a Model,
     /// What the reader reported, by the part it is about.
-    losses: PartLosses,
+    losses: Arc<PartLosses>,
     qualifiers: Qualifiers,
     limits: Limits,
     measured: OnceLock<Measured>,
@@ -152,11 +152,12 @@ enum Owner {
 
 impl<'a> DesignStates<'a> {
     /// The states of `design`, qualified by what the reader reported in `losses`. `top` when it
-    /// is the converted design itself, not a file one refers to.
+    /// is the converted design itself, not a file one refers to. [`Self::losses_of`] gives nothing
+    /// for states made here, whatever `top` is; only [`Self::of_report`] sorts the losses.
     pub fn new(design: &'a Model, losses: &[Loss], top: bool) -> Self {
         Self {
             design,
-            losses: PartLosses::default(),
+            losses: Arc::default(),
             qualifiers: Qualifiers::read(losses, &design.ir, &design.name, top),
             limits: LIMITS,
             measured: OnceLock::new(),
@@ -167,7 +168,7 @@ impl<'a> DesignStates<'a> {
     /// while it was read.
     pub fn of_report(design: &'a Model, report: &Report) -> Self {
         Self {
-            losses: PartLosses::new(design, &report.history_losses()),
+            losses: report.part_losses(design),
             ..Self::new(design, report.losses(), true)
         }
     }
