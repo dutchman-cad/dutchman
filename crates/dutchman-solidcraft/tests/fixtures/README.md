@@ -103,3 +103,11 @@ cube already used by Dutchman's tests. No external design files are added.
 these tests with a FreeCAD 26.3 script and dedicated to the public domain under CC0-1.0.
 `bore_plate_deep.FCStd` is the same file with the pocket's `Length` set to 7 mm in
 `Document.xml` and nothing recomputed, so its history and its stored shape disagree.
+
+## Chamfered plate
+
+`chamfer_plate.FCStd` is a made-up 22 x 16 x 10 mm parallelogram plate with 60 and 120 degree
+corners and a 0.2 mm chamfer on one 120 degree edge, made for these tests with a FreeCAD 26.3
+script and dedicated to the public domain under CC0-1.0. `chamfer_plate_wide.FCStd` is the same
+file with the chamfer's `Size` set to 0.285 mm in `Document.xml` and nothing recomputed, so its
+history and its stored shape disagree.
