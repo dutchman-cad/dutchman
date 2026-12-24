@@ -13,7 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use super::json::{kind, payload, text};
-use super::{suppressed, timeline, Plan};
+use super::{mirrored, suppressed, timeline, Plan};
 
 /// The name of the body of a step in the result rows made here. The design states no identity
 /// for it but the step.
@@ -280,12 +280,24 @@ fn find(plan: &Plan) -> BodyTargets {
     }
     let named: BTreeSet<String> = lists.values().flatten().cloned().collect();
     let mut components: BTreeMap<Option<&str>, Bodies> = BTreeMap::new();
+    let mut copies = mirrored::Reached::default();
     for id in plan.order.members.iter().filter(|id| active(id)) {
         let Some(feature) = plan.features.get(id) else {
             continue;
         };
         let owner = plan.owners.get(id).and_then(Option::as_deref);
         let bodies = components.entry(owner).or_default();
+        if bodies.unknown.is_none() {
+            bodies.unknown = copies.step(owner).map(str::to_owned);
+        }
+        if feature
+            .pointer("/definition/operation")
+            .is_some_and(mirrored::brings_bodies)
+        {
+            let name = text(feature, "name").unwrap_or(id);
+            copies.add(&plan.mirrored, id, name, owner);
+            continue;
+        }
         let targets = lists.get(id.as_str()).map(|makers| {
             let positions = bodies.find(makers);
             // A step with a stored input body is resolved from that body.
