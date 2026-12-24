@@ -492,12 +492,12 @@ A **path** is one of:
 - `{"kind": "curves_3d", "sketch", "curves", "path_direction"}`: the same for a 3D sketch. Look
   `sketch` up in `sketches_3d`, not in `sketches`.
 - `{"kind": "curves_of_sketches", "curves", "path_direction"}`: curves of several flat sketches, in
-  path order. Each entry of `curves` has its `sketch` and its `curve`.
+  path order. Each entry of `curves` has its `sketch` and its `curve`. Only the path of a sweep has this form.
 - `{"kind": "edges", "edges", "path_direction"}`: picked edges of the stored shape, each with how
   well it is known, in path order.
 - `{"kind": "shapes", "shapes", "path_direction"}`: edges that an earlier step made as curves, in path
   order. Each entry of `shapes` is the edge itself in the model: a `line`, an `arc`, or a `circle`, with
-  the fields of a curve of a [3D sketch](#3d-sketches) and no `id`.
+  the fields of a curve of a [3D sketch](#3d-sketches) and no `id`. Only the path of a sweep has this form.
 
 `path_direction` is `as_listed` when the path runs from the first of its curves or edges toward
 the next, which is the order the source states. A path of one curve or one edge is
