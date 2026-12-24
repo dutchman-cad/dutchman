@@ -1255,14 +1255,12 @@ pub(super) fn map(
                     },
                 )
             };
-            group
-                .as_object_mut()
-                .ok_or("blend group is missing")?
-                .insert(key.into(), spec);
+            let fields = group.as_object_mut().ok_or("blend group is missing")?;
+            fields.insert(key.into(), spec);
             if kind == "chamfer" {
                 // How the two faces measure the distances is not read. Every way agrees where
                 // they meet square, and this mark has the writer take no other faces.
-                group["measure"] = json!("offset_faces");
+                fields.insert("measure".into(), json!("offset_faces"));
             }
             push(&mut model.feature_input_topologies, state.row)?;
             let operation = if kind == "chamfer" {
