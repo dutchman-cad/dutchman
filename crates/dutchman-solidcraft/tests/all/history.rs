@@ -22521,7 +22521,9 @@ fn face_with_an_opening_extrude(opening: Result<([f64; 2], f64), &[[f64; 2]]>) -
         lines.extend((0..corners.len()).map(|k| (corners[k], corners[(k + 1) % corners.len()])));
     }
 
-    let mut wire = cube_wire_with_history(PLATE, whole_sketch(), None);
+    let plate = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
+        "regions": [{"kind": "loops", "outer": 0, "holes": [1]}]}});
+    let mut wire = cube_wire_with_history(PLATE, plate, None);
     let mut curves: Vec<Value> = (1..)
         .zip(&lines)
         .map(|(key, &(from, to))| line(key, from, to))
@@ -22531,7 +22533,14 @@ fn face_with_an_opening_extrude(opening: Result<([f64; 2], f64), &[[f64; 2]]>) -
     }
     wire["model"]["sketch_entities"] = json!(curves);
     wire["model"]["sketch_constraints"] = json!([]);
-    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    let entity =
+        |key: usize| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false});
+    let inner: Vec<Value> = match opening {
+        Ok(_) => vec![entity(21)],
+        Err(corners) => (0..corners.len()).map(|k| entity(k + 5)).collect(),
+    };
+    wire["model"]["sketches"][0]["profiles"] =
+        json!([(1..=4).map(entity).collect::<Vec<_>>(), inner]);
     // The stored cube is not this plate, so no body measures the profile's area.
     wire["model"]["features"][1]["outputs"] = json!([]);
 
