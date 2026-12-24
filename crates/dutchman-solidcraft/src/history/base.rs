@@ -2063,6 +2063,31 @@ pub(crate) fn whole(history: &History, model: &Model) -> bool {
             .all(|body| held.contains(body.id.as_str()))
 }
 
+/// Names the one product in the STEP text of each stored body of `features`, and the text itself,
+/// as the part `part` is named in its own text, where the feature names all its bodies itself. SolidCraft keeps an
+/// imported body with its measures by the exact text, so a body the history holds as the part
+/// ends is then computed once for both. A feature without names takes them from its text, which
+/// stays.
+pub(crate) fn share_text(features: &mut [Value], part: &str) {
+    for fields in features.iter_mut().filter_map(Value::as_object_mut) {
+        let named = fields
+            .get("body_names")
+            .and_then(Value::as_array)
+            .filter(|names| {
+                names
+                    .iter()
+                    .all(|name| name.as_str().is_some_and(|name| !name.trim().is_empty()))
+            })
+            .map(Vec::len);
+        let Some(Value::String(text)) = fields.get_mut(STEP) else {
+            continue;
+        };
+        if named == Some(super::faces::shape_count(text)) {
+            *text = step::renamed_component(std::mem::take(text), part);
+        }
+    }
+}
+
 /// Stores the STEP text of each base feature in `features` in `container`, pointing the
 /// feature at it.
 pub(crate) fn store(
@@ -2086,6 +2111,29 @@ pub(crate) fn store(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn a_text_takes_the_parts_name_only_where_the_step_names_every_body() {
+        let text = "FILE_NAME('Base 1','',(''),(''),'','','');\n\
+                    #1 = PRODUCT('Base 1','Base 1','',());\n\
+                    #2 = MANIFOLD_SOLID_BREP('Base 1',#3);\n";
+        let step = |names: Value| json!({"type": "import", STEP: text, "body_names": names});
+        let mut features = [
+            step(json!(["Lid"])),
+            step(Value::Null),
+            step(json!([" "])),
+            step(json!(["Lid", "Case"])),
+        ];
+        share_text(&mut features, "Part");
+        let texts = features.each_ref().map(|feature| feature[STEP].as_str());
+        // The shape keeps its own name.
+        let shared = text.replacen("Base 1", "Part", 3);
+        assert_eq!(
+            texts,
+            [Some(shared.as_str()), Some(text), Some(text), Some(text)]
+        );
+        assert_eq!(features[0]["body_names"], json!(["Lid"]));
+    }
 
     #[test]
     fn a_step_uses_left_out_geometry_wherever_it_names_it() {
