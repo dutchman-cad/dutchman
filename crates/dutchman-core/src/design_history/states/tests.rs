@@ -200,6 +200,43 @@ fn a_step_that_only_takes_bodies_out_of_the_model_shows_which() {
     assert_eq!(index.removed_bodies(&feature_id(1)), None);
 }
 
+/// `ir` with its stored state `at` out of date, or stored twice.
+fn unproven(ir: &CadIr, at: usize) -> [CadIr; 2] {
+    ["stale", "twice"].map(|how| {
+        let mut wire = crate::ir_wire::to_value(ir).unwrap();
+        let stored = wire["design"]["evaluations"].as_array_mut().unwrap();
+        if how == "stale" {
+            stored[at]["status"] = json!("stale");
+        } else {
+            let mut again = stored[at].clone();
+            again["id"] = json!("test:design:evaluation#99");
+            stored.push(again);
+        }
+        crate::ir_wire::from_str(&wire.to_string()).unwrap()
+    })
+}
+
+#[test]
+fn a_state_that_is_stale_or_stored_twice_does_not_show_what_a_step_removed_or_added() {
+    let (ir, _, second) = second_body_after_a_sketch();
+    let index = super::StateIndex::new(&ir);
+    let (added, _) = index.sole_new_body(&feature_id(3)).unwrap();
+    assert_eq!(added, second);
+    // The state before the last step, and the one after it.
+    for at in [1, 2] {
+        for ir in unproven(&ir, at) {
+            let index = super::StateIndex::new(&ir);
+            assert_eq!(index.removed_bodies(&feature_id(4)), None, "{at}");
+        }
+    }
+    // The state that the second body's step starts from.
+    for ir in unproven(&ir, 0) {
+        let index = super::StateIndex::new(&ir);
+        assert!(index.sole_new_body(&feature_id(3)).is_none());
+        assert!(index.proven_made_by(&feature_id(3)).is_empty());
+    }
+}
+
 #[test]
 fn the_current_model_is_the_state_after_the_last_step_of_a_part() {
     let (ir, _, second) = second_body_after_a_sketch();
@@ -3814,6 +3851,10 @@ fn a_body_stood_elsewhere_when_its_faces_lie_on_other_surfaces() {
             expected,
             "moved {moved}, renumbered {renumbered}, renamed {renamed}"
         );
+        for ir in unproven(&ir, 0) {
+            let index = super::StateIndex::new(&ir);
+            assert!(index.stood_elsewhere(&feature_id(1), &[body]).is_none());
+        }
         assert!(index.stood_elsewhere(&feature_id(2), &[body]).is_none());
     }
 }
@@ -3846,6 +3887,10 @@ fn a_body_stands_as_final_only_when_every_record_matches() {
             expected,
             "moved {moved}, renamed {renamed}"
         );
+        for ir in unproven(&ir, 0) {
+            let index = super::StateIndex::new(&ir);
+            assert!(!index.stands_as_final(&feature_id(1), &["synthetic:cube:body#0"]));
+        }
         assert!(!index.stands_as_final(&feature_id(2), &["synthetic:cube:body#0"]));
         assert!(!index.stands_as_final(&feature_id(1), &[]));
     }
