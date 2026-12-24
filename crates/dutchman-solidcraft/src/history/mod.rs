@@ -4577,9 +4577,16 @@ fn replay_for(
     blends: &[blend::Pending],
 ) -> Replayed {
     let needed = blends.iter().any(|pending| {
-        pending.face.as_ref().is_some_and(|f| !f.inferred_body) || pending.needs_faces()
+        pending
+            .face
+            .as_ref()
+            .is_some_and(|f| !f.inferred_body && !f.checks_points())
+            || pending.needs_faces()
     });
-    let optional = !needed && blends.iter().any(blend::Pending::may_use_faces);
+    let optional = !needed
+        && blends
+            .iter()
+            .any(|pending| pending.may_use_faces() || pending.checks_points());
     // A replay cannot reach past an emboss SolidCraft has not named yet.
     let unnamed = history.features.iter().position(emboss::unnamed);
     let reached: Vec<u64> = steps
@@ -4960,6 +4967,10 @@ fn prove_blend_inputs(
             Ok(Proven::Sketch(None))
         } else {
             match (marker, &replayed) {
+                // Nothing to check the written face points on: they stay as they are.
+                (None, _) | (Some(_), Err(_)) if pending.checks_points() => {
+                    Ok(Proven::Sketch(None))
+                }
                 (None, _) => Err(if pending.path {
                     "no feature before it builds a body carrying its path".to_owned()
                 } else {
@@ -5045,6 +5056,12 @@ fn prove_blend_inputs(
                                 face_profile::carried::Found::Sketch { sketch, profiles } => {
                                     Proven::Sketch(Some((sketch, Some(profiles))))
                                 }
+                                // The points written before the replay are right.
+                                face_profile::carried::Found::Fields(fields)
+                                    if fields.is_empty() =>
+                                {
+                                    Proven::Sketch(None)
+                                }
                                 face_profile::carried::Found::Fields(fields) => {
                                     Proven::Faces(fields)
                                 }
@@ -5078,6 +5095,7 @@ fn prove_blend_inputs(
                             })
                         }
                     },
+                    Some(Err(_)) | None if pending.checks_points() => Ok(Proven::Sketch(None)),
                     Some(Err(why)) => Err(format!(
                         "SolidCraft cannot replay the history before it: {why}"
                     )),

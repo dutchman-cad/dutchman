@@ -182,6 +182,14 @@ impl Pending {
             && self.carriers.is_empty()
     }
 
+    /// Whether it only checks face points that are already written, which stay as they are when
+    /// there is no replay to check them on.
+    pub(super) fn checks_points(&self) -> bool {
+        self.face
+            .as_ref()
+            .is_some_and(super::face_profile::Proof::checks_points)
+    }
+
     pub(crate) fn needs_circle_carriers(&self) -> bool {
         // An unstated hole entry has no source edge list. Its rebuilt boundary
         // may still contain arcs or complete circular rims that must be measured.

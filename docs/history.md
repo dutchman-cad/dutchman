@@ -117,7 +117,12 @@ expected to have a volume.
     cylindrical faces, and cones and pieces of a sphere whose surface the input topology states
     and whose boundary leaves only one possible face on it, each written as a point inside the
     face, with the heal setting kept. A torus, and a sphere inside one circle, are refused. A
-    delete-face selection cadmpeg leaves native is reported as such and stops the history there;
+    delete-face selection cadmpeg leaves native is reported as such and stops the history there.
+    For SolidCraft 0.69 or newer, faces of several bodies become one delete-face feature for each
+    body, and flat faces and whole cylinders are looked for on the body SolidCraft rebuilds before the step. Faces
+    that SolidCraft rebuilds as one face are deleted by one point. The history stops at the step
+    when a face fits two rebuilt faces, or is rebuilt in pieces, and the reason names two of
+    them; and when it is rebuilt as part of a larger face the step does not delete completely;
   - body translations and axis-angle rotations on SolidCraft 0.45 or newer, including
     explicit pivots, when selected bodies have proven earlier names. A move that makes one
     copy of one body keeps the original and names the copy, so later features can use it.
