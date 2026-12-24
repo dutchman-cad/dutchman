@@ -5366,7 +5366,9 @@ mod tests {
         let own = || json!(["synthetic:cube:body#0"]);
         let refusal_of = |id: &str, later: Vec<Value>| {
             let stored = stored(id);
-            let model = with(cube(), json!([]), json!([]));
+            let mut model = cube();
+            model.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+            model.fidelity = None;
             let mut features = vec![stored.clone()];
             features.extend(later);
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
