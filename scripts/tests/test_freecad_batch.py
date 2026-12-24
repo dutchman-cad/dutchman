@@ -102,6 +102,13 @@ def rebuild_bodies(row, states, sketch_rows):
         return
     rebuild(row, body, objects, {}, None)
 
+def copy_bodies(row, states):
+    if row.get('break') == 'raise':
+        raise RuntimeError('No such body: ' + row['name'])
+
+def rebuild_faces_in_bodies(row, states, sketch_rows):
+    copy_bodies(row, states)
+
 body = doc.add('Body', 'PartDesign::Body')
 original = doc.add('OriginalBody', 'PartDesign::Body')
 original.Visibility = False
@@ -116,6 +123,12 @@ def call(row):
 
 def call_bodies(row):
     return f'rebuild_bodies(json.loads({json.dumps(json.dumps(row))}), [], {{}})\n'
+
+
+def call_other(name):
+    """A call of one of the functions for copied bodies and for shells, drafts, and the like."""
+    more = '' if name == 'copy_bodies' else ', {}'
+    return lambda row: f'{name}(json.loads({json.dumps(json.dumps(row))}), []{more})\n'
 
 
 def macro(*rows, call=call):
@@ -217,6 +230,30 @@ class BatchTest(unittest.TestCase):
                 self.assertEqual([step['outcome'] for step in steps],
                                  ['rebuilt', 'rebuilt', 'failed' if broken else 'rebuilt'])
                 self.assertEqual(steps[2]['reason'], broken)
+
+    def test_a_step_that_copies_bodies_or_works_on_their_faces_counts(self):
+        for name in ('copy_bodies', 'rebuild_faces_in_bodies'):
+            for more, broken in (({}, None),
+                                 ({'break': 'raise'}, 'RuntimeError: No such body: Row')):
+                with self.subTest(name, broken=broken):
+                    design = f"{name}{'-lost' if broken else ''}"
+                    self.add(design, macro(row(2, 'Row', 'pattern', **more),
+                                           call=call_other(name)))
+                    self.run_main()
+                    self.assertEqual(self.result(design)['steps'],
+                                     [{'id': 2, 'name': 'Row', 'reason': broken,
+                                       'outcome': 'failed' if broken else 'rebuilt'}])
+
+    def test_a_component_in_several_places_counts_its_steps_once(self):
+        for name, more in (('copies', {}), ('copies-lost', {'break': 'raise'})):
+            with self.subTest(name):
+                self.add(name, macro(row(3, 'Shaft'), row(4, 'Lead'),
+                                     row(3, 'Shaft'), row(4, 'Lead', **more)))
+                self.run_main()
+                steps = self.result(name)['steps']
+                self.assertEqual([step['id'] for step in steps], [3, 4])
+                self.assertEqual([step['outcome'] for step in steps],
+                                 ['rebuilt', 'failed' if more else 'rebuilt'])
 
     def test_an_object_the_document_marks_invalid_does_not_count(self):
         self.add('invalid', macro(row(1, 'One', **{'break': 'invalid'})))

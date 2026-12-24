@@ -35,14 +35,17 @@ FLATPAK_APP = 'org.freecad.FreeCAD'
 MAX_JOBS = 4
 MEASURES = ('volume_mm3', 'area_mm2', 'bbox_mm', 'center_mm', 'bodies', 'faces')
 
-# Runs inside FreeCAD. It executes the macro's own text, watches each call of its `rebuild`, and
-# reads the rest from the document the macro leaves.
+# The macro's functions that each rebuild one step.
+STEP_CALLS = ('rebuild', 'rebuild_bodies', 'rebuild_faces_in_bodies', 'copy_bodies')
+
+# Runs inside FreeCAD. It executes the macro's own text, watches each call of those, and reads
+# the rest from the document the macro leaves.
 DRIVER = r'''
 import json
 import os
 import sys
 
-MACRO, NAME, OUTPUT = %s
+MACRO, NAME, OUTPUT, STEP_CALLS = %s
 
 
 def message(error):
@@ -72,11 +75,11 @@ def main():
     def watch(frame, event, argument):
         code = frame.f_code
         if event != 'call' or code.co_filename != NAME \
-                or code.co_name not in ('rebuild', 'rebuild_bodies'):
+                or code.co_name not in STEP_CALLS:
             return None
-        # `rebuild` builds a step in one body. `rebuild_bodies` is one step of a part with
-        # several bodies: it calls `rebuild`, or works on whole bodies by itself.
-        outer = code.co_name == 'rebuild_bodies'
+        # `rebuild` builds a step in one body. The others are one step of a part with several
+        # bodies: they call `rebuild`, or work on whole bodies by themselves.
+        outer = code.co_name != 'rebuild'
         raised, last, first = [], [None], len(calls)
 
         def local(frame, event, argument):
@@ -257,7 +260,7 @@ def macro_rows(content):
     calls = []
     for node in ast.walk(ast.parse(content)):
         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.args:
-            if node.func.id in ('rebuild', 'rebuild_bodies'):
+            if node.func.id in STEP_CALLS:
                 calls.append((node.lineno, [literal_json(node.args[0])]))
             elif node.func.id == 'partial_history':
                 both = [literal_json(argument) or [] for argument in node.args[:2]]
@@ -318,7 +321,13 @@ def design_steps(rows, steps):
             step = dict(step, outcome=carried['outcome'], reason=reason)
             carried = None
         kept.append(step)
-    return kept
+    # A component that stands in several places is rebuilt for each: its steps count once.
+    once = {}
+    for number, step in enumerate(kept):
+        key = number if step['id'] is None else ('id', step['id'])
+        if key not in once or once[key]['outcome'] == 'rebuilt':
+            once[key] = step
+    return list(once.values())
 
 
 # --- one macro ------------------------------------------------------------------------------
@@ -330,7 +339,7 @@ def run_freecad(freecad, content, name, results, timeout, environment):
         work = Path(work)
         macro, output, driver = work / 'macro.py', work / 'seen.json', work / 'driver.py'
         macro.write_bytes(content)
-        paths = json.dumps([str(macro), name, str(output)])
+        paths = json.dumps([str(macro), name, str(output), STEP_CALLS])
         driver.write_text(DRIVER % paths, encoding='utf-8')
         code, stdout, stderr = coverage.run_tool(
             process_of(freecad, work, driver), timeout, environment, work)
