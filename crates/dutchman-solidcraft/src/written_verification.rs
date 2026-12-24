@@ -41,6 +41,7 @@ impl LastOpening {
     }
 
     /// Notes that `pictured` is `design` with nothing but its picture added.
+    #[cfg(not(target_family = "wasm"))]
     pub(crate) fn picture_added(&self, design: &[u8], pictured: &[u8]) {
         let hash: [u8; 32] = Sha256::digest(design).into();
         if let Ok(mut last) = self.0.lock() {
@@ -116,14 +117,17 @@ impl SolidCraftWriter {
         });
         let allowance = self.opening_timeout.unwrap_or(self.timeout);
         let mut started = dutchman_core::time::Instant::now();
-        let _checking = progress.map(|p| {
-            p.step(
-                StepKind::Checking,
-                Some("saved design"),
-                Some(allowance),
-                Some(crate::work::TRANSPORT_STOP),
-            )
-        });
+        let announce = || {
+            progress.map(|p| {
+                p.step(
+                    StepKind::Checking,
+                    Some("saved design"),
+                    Some(allowance),
+                    Some(crate::work::TRANSPORT_STOP),
+                )
+            })
+        };
+        let mut checking = announce();
         let mut step = "saved design".to_owned();
         let mut failed: Vec<FailedStep> = Vec::new();
         let mut from_build = false;
@@ -161,6 +165,8 @@ impl SolidCraftWriter {
                         .first_opening(bytes, opening_share(allowance), "saved design opening")
                         .map_err(|why| limit_reason(why, started.elapsed()));
                     started = dutchman_core::time::Instant::now();
+                    drop(checking.take());
+                    checking = announce();
                     match opened {
                         Err(why) if why.starts_with("time limit") => {
                             unconfirmed = Some(why);
@@ -238,6 +244,7 @@ impl SolidCraftWriter {
             }
             Ok(())
         })();
+        drop(checking);
         let limit = result.as_ref().err().map(|why| {
             if why.starts_with("time limit") {
                 CheckLimit::Time
@@ -256,29 +263,14 @@ impl SolidCraftWriter {
                 why,
             );
         }
-        for one in failed.iter().take(NAMED_LOSSES) {
-            report.push_coded(
-                Severity::Degraded,
-                &one.name,
-                "verification/step-failed",
-                format!(
-                    "this step doesn't rebuild in the finished design: {}",
-                    one.reason
-                ),
-            );
-        }
-        if !failed.is_empty() {
-            report.record_failed_steps(failed);
-        }
-        if empty {
-            crate::missing::left_out(model, report);
-            report.record_opens_empty(true);
-        }
+        // Before the failed steps are recorded: what they say about the check stands alone.
         let unconfirmed = unconfirmed.map(|why| {
-            format!(
-                "It isn't confirmed that this design opens the same on another computer: {why}; \
-                 its steps were checked as they open here"
-            )
+            let steps = if incomplete.is_none() && failed.is_empty() {
+                "; its steps were checked as they open here"
+            } else {
+                ""
+            };
+            format!("It isn't confirmed that this design opens the same on another computer: {why}{steps}")
         });
         if let Some(why) = &unconfirmed {
             report.push_coded(
@@ -300,6 +292,24 @@ impl SolidCraftWriter {
                 Check::Differs(previous) => Check::Differs(format!("{previous}; {why}")),
                 _ => Check::Unverified(why.clone()),
             });
+        }
+        for one in failed.iter().take(NAMED_LOSSES) {
+            report.push_coded(
+                Severity::Degraded,
+                &one.name,
+                "verification/step-failed",
+                format!(
+                    "this step doesn't rebuild in the finished design: {}",
+                    one.reason
+                ),
+            );
+        }
+        if !failed.is_empty() {
+            report.record_failed_steps(failed);
+        }
+        if empty {
+            crate::missing::left_out(model, report);
+            report.record_opens_empty(true);
         }
         let checked = features
             .iter()

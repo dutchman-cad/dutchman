@@ -158,8 +158,8 @@ impl SolidCraftEvaluator for DeadlineHost {
     }
 }
 
-#[test]
-fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features() {
+/// A history of 70 steps that build bodies: more than one batch of checks holds.
+fn many_steps() -> Model {
     let mut model = historical_profiles::tests::model();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     // Repeated joins of the same square leave one 10 mm cube throughout.
@@ -189,6 +189,12 @@ fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features()
             .push(feature);
     }
     *model.ir = crate::testing::design::legacy::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_deadline_mid_verification_preserves_bytes_and_previously_checked_features() {
+    let model = many_steps();
     let mut baseline = None;
     for slow in [false, true] {
         let host = Arc::new(DeadlineHost {
@@ -576,6 +582,9 @@ impl SolidCraftEvaluator for OpensElsewhere {
                     return Err("SolidCraft timed out".to_owned());
                 }
                 Elsewhere::Empty => return Ok(serde_json::json!({"bodies":[],"timeline":[]})),
+                Elsewhere::Same if design == b"pictured" => {
+                    return Ok(serde_json::json!({"bodies":[{"name":"Body"}],"timeline":[]}));
+                }
                 Elsewhere::Same => {}
             }
         }
@@ -604,7 +613,7 @@ impl SolidCraftEvaluator for OpensElsewhere {
 
 #[test]
 fn an_opening_for_another_computer_takes_no_time_from_the_check_of_the_steps() {
-    let model = historical_profiles::tests::model();
+    let model = many_steps();
     let allowance = Duration::from_secs(4);
     let mut written = Vec::new();
     for elsewhere in [Elsewhere::Same, Elsewhere::TooSlow, Elsewhere::Empty] {
@@ -660,7 +669,7 @@ fn an_opening_for_another_computer_takes_no_time_from_the_check_of_the_steps() {
 
 #[test]
 fn a_design_with_its_picture_is_opened_by_the_check_of_its_steps() {
-    let model = historical_profiles::tests::model();
+    let model = many_steps();
     let host = OpensElsewhere::new(true, Elsewhere::Same);
     let writer = SolidCraftWriter::new().evaluator(host.clone());
     let mut report = Report::default();
@@ -674,6 +683,50 @@ fn a_design_with_its_picture_is_opened_by_the_check_of_its_steps() {
         writer.verify_written(&model, b"pictured", &built, &mut report, None);
         assert_eq!(host.given("saved design opening").len(), openings);
     }
+}
+
+/// Runs out of time on every check of the finished design.
+#[derive(Debug)]
+struct NeverInTime(Arc<OpensElsewhere>);
+impl SolidCraftEvaluator for NeverInTime {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn answers_alike(&self, _: &[u8]) -> bool {
+        false
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.0.evaluate(design, timeout, label)
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, label: &str) -> Result<Vec<Value>, String> {
+        Err(if label == "saved design checkpoints" {
+            "SolidCraft timed out".to_owned()
+        } else {
+            "no construction scripts expected".to_owned()
+        })
+    }
+}
+
+#[test]
+fn a_check_that_runs_out_twice_doesnt_say_that_its_steps_were_checked() {
+    let host = NeverInTime(OpensElsewhere::new(false, Elsewhere::TooSlow));
+    let writer = SolidCraftWriter::new()
+        .evaluator(Arc::new(host))
+        .opening_timeout(Duration::from_millis(200));
+    let mut report = Report::default();
+    let model = many_steps();
+    writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+    let evidence = report.verification_checks().last().unwrap();
+    assert_eq!(evidence["opening"], "not_confirmed");
+    assert_eq!(evidence["checked"], 0);
+    let why = evidence["reason"].as_str().unwrap();
+    assert!(
+        why.contains("opens the same on another computer")
+            && why.contains("Incomplete verification at checkpoint batch")
+            && !why.contains("its steps were checked"),
+        "{why}"
+    );
+    assert!(report.unchecked_steps().is_some());
 }
 
 /// SolidCraft's own check refuses an imported body on its first opening only: by then the body
