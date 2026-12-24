@@ -51,8 +51,9 @@
 //!   that the source's body shows, as if no face were named.
 //!
 //! A chamfer with unequal setbacks also needs the face its distance runs along. The source
-//! does not say which; [`cuts`] takes the order that puts the chamfer where the source's final
-//! body has it: for a straight edge, its face on a planar face of that body, between that
+//! does not say which; [`cuts`] takes the order that puts the chamfer where the source's body
+//! has it, as stored right after the chamfer ([`own_result`]) or else as the design ends with it:
+//! for a straight edge, its face on a planar face of that body, between that
 //! face's boundary edges; for a full circle between a plane square to its axis and a coaxial
 //! cylinder, its two edges on circles of that body. SolidCraft takes the face facing up most
 //! first unless the chamfer is flipped, so the history then replays each body's chamfer and
@@ -119,6 +120,8 @@ const BESIDE_CURVE: &str = "45-degree distance-and-angle chamfers on straight ed
 const OFFSET_SQUARE: &str = "its chamfer distances offset the faces, and SolidCraft's run along the faces: the two cut the same only where the faces meet at a right angle, which is not proven here; other faces are not supported yet";
 const OFFSET_BESIDE_CURVE: &str = "offset-face chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
 const UNSHOWN: &str = "the source's final body has no chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
+/// What settles an unequal chamfer whose own result the source stores.
+const RIGHT_AFTER: &str = "own stored state";
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
 const LISTED: &str = "dutchman_listed_only";
@@ -272,9 +275,10 @@ type OffsetSides = Vec<(V3, V3)>;
 pub(crate) struct Unequal {
     distance: f64,
     second: Second,
-    /// The source's final planar faces, for chamfers on straight edges.
+    /// The planar faces of the source's bodies right after the chamfer, or else of its final
+    /// ones, for chamfers on straight edges.
     faces: Vec<SourceFace>,
-    /// The source's final circular edges, for chamfers on full circles.
+    /// The circular edges of the same bodies, for chamfers on full circles.
     circles: Vec<CutCircle>,
     /// For an input edge the source's reference face settles: its midpoint, the unit normal of
     /// the plane the first distance runs along, and that of the plane the second runs along.
@@ -1281,7 +1285,6 @@ fn group(
     if two_offsets && !runs_on_from_straight(&inputs) {
         return Err(TWO_OFFSET_CURVE.to_owned());
     }
-    let (proof_ctx, evidence) = result_context(feature, ctx, two_offsets)?;
     let unequal = match setbacks {
         Some(_) if !two_offsets && inputs.iter().any(|input| !input.straight && input.circle.is_none()) => return Err(
             "unequal chamfers on curved input edges other than full circles are not supported yet"
@@ -1297,25 +1300,33 @@ fn group(
                 }
                 None => Vec::new(),
             };
+            let straight = inputs.iter().any(|input| input.straight)
+                // Edges picked by their faces or a carrier are known only once rebuilt.
+                || !named_edges.is_empty()
+                || !carriers.is_empty();
+            let round = inputs.iter().any(|input| input.circle.is_some());
+            let own = if two_offsets {
+                None
+            } else {
+                own_result(feature, ctx)
+            };
+            let ((faces, circles), evidence) = match &own {
+                Some(own) => {
+                    let own = Context::new(own).with_geometry(own);
+                    (shown_in(&[own], straight, round)?, RIGHT_AFTER)
+                }
+                None => {
+                    let (contexts, evidence) = result_context(feature, ctx, two_offsets)?;
+                    (shown_in(&contexts, straight, round)?, evidence)
+                }
+            };
             Some(Unequal {
                 distance,
                 second,
                 firsts,
                 unnamed,
-                // Edges picked by their faces or a carrier are known only once rebuilt.
-                faces: if inputs.iter().any(|input| input.straight)
-                    || !named_edges.is_empty()
-                    || !carriers.is_empty()
-                {
-                    proof_ctx.iter().map(source_faces).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect()
-                } else {
-                    Vec::new()
-                },
-                circles: if inputs.iter().any(|input| input.circle.is_some()) {
-                    proof_ctx.iter().map(source_circles).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect()
-                } else {
-                    Vec::new()
-                },
+                faces,
+                circles,
                 fillet: two_offsets,
                 evidence: if two_offsets { "schema convention" } else { evidence },
                 binding: two_offsets.then(|| order::binding(feature, group, ctx, &inputs)),
@@ -3662,16 +3673,30 @@ impl Unequal {
         } else {
             "the source's final body has no chamfer face where its reference face puts the distances"
         };
-        format!("{REFERENCE}; here, {why}")
+        self.about_evidence(&format!("{REFERENCE}; here, {why}"))
+    }
+
+    /// `why`, naming the body that was looked at: the finished one, or the one right after the
+    /// chamfer.
+    fn about_evidence(&self, why: &str) -> String {
+        if self.evidence == RIGHT_AFTER {
+            why.replace(
+                "the source's final body",
+                "the source's body right after it",
+            )
+        } else {
+            why.to_owned()
+        }
     }
 
     /// `why` the source's final body does not settle the order, naming the reference face
     /// where the source states one that cannot be identified.
     fn unsettled(&self, why: &str) -> String {
+        let why = self.about_evidence(why);
         if self.unnamed {
             format!("{REFERENCE}; here, which face the file names cannot be read yet, and {why}")
         } else {
-            why.to_owned()
+            why
         }
     }
 
@@ -3846,6 +3871,47 @@ impl Cut {
             supports: None,
         }
     }
+}
+
+/// The bodies `feature` leaves changed, from the states stored on both sides of it. A later step
+/// can move a body or cut a chamfer away, so they show more than the finished design. `None`
+/// where the states do not show them, or where a body stands away from its own coordinates.
+fn own_result(feature: &Value, ctx: &Context) -> Option<Value> {
+    let change = ctx.states()?.rewritten(feature.get("id")?.as_str()?).ok()?;
+    let ids: Vec<&str> = change.results.iter().map(|(id, _)| id.as_str()).collect();
+    if ids.is_empty() {
+        return None;
+    }
+    let title = name(feature).unwrap_or("Chamfer");
+    let part = super::base::records_model(ctx.source?, change.records, title);
+    let part = dutchman_core::with_bodies(&part, &ids, title.to_owned()).ok()?;
+    let unmoved = |body: &cadmpeg_ir::topology::Body| {
+        body.transform
+            .is_none_or(|placed| placed == cadmpeg_ir::transform::Transform::identity())
+    };
+    if !part.ir.geometry.bodies.iter().all(unmoved) {
+        return None;
+    }
+    serde_json::to_value(&part.ir.geometry).ok()
+}
+
+/// The planar faces (with `straight` input edges) and the circles (with `round` ones) that show
+/// where an unequal chamfer lies.
+fn shown_in(
+    contexts: &[Context],
+    straight: bool,
+    round: bool,
+) -> Result<(Vec<SourceFace>, Vec<CutCircle>), String> {
+    let (mut faces, mut circles) = (Vec::new(), Vec::new());
+    for ctx in contexts {
+        if straight {
+            faces.extend(source_faces(ctx)?);
+        }
+        if round {
+            circles.extend(source_circles(ctx)?);
+        }
+    }
+    Ok((faces, circles))
 }
 
 /// Prefer topology explicitly bound to this feature, never a later feature's result.
@@ -7836,6 +7902,79 @@ mod tests {
         assert!(
             two_offset_cuts(3.0, super::source_faces(&ctx).unwrap(), &[top_front(0.0)]).is_err()
         );
+    }
+
+    /// The cube after a first step, then renamed by the second, `placed` where a body stands
+    /// away from its own coordinates.
+    fn stored_steps(placed: Value) -> dutchman_core::Model {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![
+                design_feature(1, "Block", native_operation()),
+                design_feature(2, "Bevel", native_operation()),
+            ],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let before = wire["geometry"].clone();
+        let mut after = before.clone();
+        after["bodies"][0]["name"] = json!("Bevelled");
+        if !placed.is_null() {
+            after["bodies"][0]["transform"] = placed;
+        }
+        let state = |n: u32, records: Value| {
+            json!({"id": format!("test:design:evaluation#{n}"), "scope": scope,
+                "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": format!("test:design:feature#{n}")}}},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                    "removed": [], "names": [], "owners": {}, "members": {},
+                    "instance_bodies": [], "poses": []}}})
+        };
+        let states = json!([state(1, before), state(2, after)]);
+        wire["design"]["evaluations"] = states;
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        source
+    }
+
+    #[test]
+    fn an_unequal_chamfer_is_looked_for_on_the_body_stored_right_after_it() {
+        let model = json!({});
+        let feature = json!({"id": "test:design:feature#2", "name": "Bevel"});
+        let source = stored_steps(Value::Null);
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        let own = super::own_result(&feature, &ctx).unwrap();
+        let shown = Context::new(&own).with_geometry(&own);
+        let (faces, circles) = super::shown_in(&[shown], true, true).unwrap();
+        assert_eq!(faces.len(), 6);
+        assert!(faces.iter().all(|face| face.lines.len() == 4));
+        assert!(circles.is_empty());
+        // Nothing is stored before the first step, so nothing shows what it did.
+        let first = json!({"id": "test:design:feature#1"});
+        assert!(super::own_result(&first, &ctx).is_none());
+
+        let moved = json!([
+            [1.0, 0.0, 0.0, 5.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
+        let source = stored_steps(moved);
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        assert!(super::own_result(&feature, &ctx).is_none());
+    }
+
+    #[test]
+    fn a_refusal_names_the_body_the_chamfer_was_looked_for_on() {
+        let two = super::Second::Distance(3.0);
+        let mut unshown = unequal(two, Vec::new());
+        let why = |unequal: &super::Unequal| unequal.unsettled(super::UNSHOWN);
+        assert_eq!(why(&unshown), super::UNSHOWN);
+        unshown.evidence = super::RIGHT_AFTER;
+        assert!(why(&unshown).starts_with("the source's body right after it has no chamfer face"));
     }
 
     #[test]
