@@ -5285,9 +5285,15 @@ mod tests {
         pending.path = true;
         assert!(super::prove(&pending, &bodies, &[]).is_err());
         pending.path = false;
+        // After an earlier group, every piece of the edge is picked, and a second edge at the
+        // input point is still refused.
         pending.trimmed = true;
         let selected = super::prove(&pending, &bodies, &[]).unwrap();
-        assert_eq!(selected[0].points, vec![input.point]);
+        assert_eq!(
+            selected[0].points,
+            edges.iter().map(|e| e.mid).collect::<Vec<_>>()
+        );
+        assert!(super::prove(&pending, &ambiguous, &[]).is_err());
         pending.trimmed = false;
         pending.unequal = Some(unequal(super::Second::Distance(2.0), Vec::new()));
         assert!(super::prove(&pending, &bodies, &[]).is_err());
