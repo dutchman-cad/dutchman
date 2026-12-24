@@ -298,6 +298,16 @@ fn bodies_beside_a_sketch_are_stored_in_their_own_scope() {
     bodies.sort();
     bodies.dedup();
     assert_eq!(bodies.len(), 2);
+    let stored = ir.design.features.iter().filter(|feature| {
+        matches!(
+            feature.definition.operation,
+            FeatureOperation::Stored { .. }
+        )
+    });
+    let named: Vec<_> = stored
+        .filter_map(|feature| feature.name.as_deref())
+        .collect();
+    assert!(named.len() == 2 && named.contains(&"Block"), "{named:?}");
 
     // Without lines there is no scope at all.
     document.parts[0].wires.clear();

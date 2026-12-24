@@ -187,6 +187,9 @@ impl Drawings {
                 members.extend(steps.iter().cloned().map(Member::Feature));
             } else if !definition.bodies.is_empty() {
                 let stored = id!(FeatureId, "feature", key.clone());
+                // A person sees this in the timeline.
+                let name = definition.source_name.clone();
+                let name = name.unwrap_or_else(|| "Bodies".to_owned());
                 let operation = FeatureOperation::Stored {
                     bodies: Some(definition.bodies.clone()),
                     tessellations: Vec::new(),
@@ -196,7 +199,7 @@ impl Drawings {
                 };
                 ir.design
                     .features
-                    .push(feature(stored.clone(), None, operation));
+                    .push(feature(stored.clone(), Some(name), operation));
                 members.push(Member::Feature(stored));
             }
             // What makes the bodies, or stores them, comes last.
