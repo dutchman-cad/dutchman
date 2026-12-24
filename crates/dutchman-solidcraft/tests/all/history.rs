@@ -438,6 +438,8 @@ fn a_spatial_sketch_becomes_a_3d_sketch_and_a_sweep_follows_its_curves() {
 #[derive(Debug)]
 struct SweptBox {
     swept: f64,
+    /// Why it lists no faces, when it lists none.
+    faces: Option<&'static str>,
 }
 
 impl dutchman_solidcraft::SolidCraftEvaluator for SweptBox {
@@ -466,11 +468,22 @@ impl dutchman_solidcraft::SolidCraftEvaluator for SweptBox {
     fn run(
         &self,
         _: &[u8],
-        _: &[Value],
+        commands: &[Value],
         _: std::time::Duration,
         _: &str,
     ) -> Result<Vec<Value>, String> {
-        Err("scripted host without commands".to_owned())
+        if let Some(why) = self.faces {
+            return Err(why.to_owned());
+        }
+        commands
+            .iter()
+            .map(|command| {
+                if command["command"] != "model.faces" {
+                    return Err("scripted host without other commands".to_owned());
+                }
+                Ok(json!({"body": command["params"]["body"], "faces": []}))
+            })
+            .collect()
     }
 }
 
@@ -480,13 +493,19 @@ fn a_sweep_that_follows_a_3d_path_stays_only_where_the_finished_shape_confirms_i
     let model = spatial_sweep_history(|_, definition| {
         definition["orientation"] = json!({"kind": "follow_path"});
     });
-    let checked =
-        |swept| SolidCraftWriter::new().evaluator(std::sync::Arc::new(SweptBox { swept }));
+    let host = |swept, faces| {
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(SweptBox { swept, faces }))
+    };
+    let checked = |swept| host(swept, None);
+    let turn = Some("how its profile turns along it");
     let unchecked = SolidCraftWriter::new().verification(Verification::Off);
     for (writer, refusal) in [
         (checked(10.0), None),
         (checked(12.0), Some("replay differs")),
-        (unchecked, Some("how its profile turns along it")),
+        // The bodies match, but nothing compared their surfaces.
+        (host(10.0, Some("timed out")), turn),
+        (host(10.0, Some("synthetic refusal")), turn),
+        (unchecked, turn),
     ] {
         let kept = refusal.is_none();
         let (document, report) = convert(&model, &writer);
@@ -18299,14 +18318,19 @@ fn reversed_face_start(change: impl FnOnce(&mut Value)) -> Model {
 fn a_reversed_face_start_without_a_stored_result_stays_only_where_the_finished_shape_confirms_it() {
     let _integration_test = crate::parallel_test();
     let model = reversed_face_start(|_| {});
-    let checked = |swept| {
+    let host = |swept, faces| {
         trim_extent_writer()
             .replay(Verification::Auto)
-            .evaluator(std::sync::Arc::new(SweptBox { swept }))
+            .evaluator(std::sync::Arc::new(SweptBox { swept, faces }))
     };
+    let checked = |swept| host(swept, None);
     for (writer, refusal) in [
         (checked(10.0), None),
         (checked(12.0), Some("replay differs")),
+        (
+            host(10.0, Some("timed out")),
+            Some("could not confirm its start"),
+        ),
         (trim_extent_writer(), Some("could not confirm its start")),
         (
             trim_extent_writer()
