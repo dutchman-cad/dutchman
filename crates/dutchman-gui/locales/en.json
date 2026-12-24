@@ -794,6 +794,8 @@
   "result.sketchup_faces_unread": "Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 or later and convert that file.",
   "result.sketchup_hidden_faces_shown": "Some faces that SketchUp hides are visible here, because a body can only be hidden as a whole; hide the body in SolidCraft if you don't want to see it.",
   "result.sketchup_hidden_lines": "Lines that SketchUp hides are in their own sketches, named as hidden, and may show; hide or delete those sketches in SolidCraft if you don't need them.",
+  "result.sketchup_history_left_out": "Some parts have no sketches and extrusions, because they aren't solid or aren't outlines pushed in one direction; their shape is complete, so there is nothing to do.",
+  "result.sketchup_history_worked_out": "Some parts have sketches and extrusions that were worked out from their shape, because SketchUp stores no steps; check them before you change a size.",
   "result.sketchup_left_out": "Some things in the file weren't read, such as textures, pictures, or components placed nowhere; place any such component you need in the model in SketchUp and convert again.",
   "result.sketchup_lines_in_sketches": "Lines drawn without faces were written as sketches; next to bodies a sketch starts hidden, so turn it on in SolidCraft's browser to see it.",
   "result.sketchup_lines_not_written": "Some drawn lines were left out, such as those that don't lie in one plane; redraw them in SolidCraft, or split them into flat parts in SketchUp and convert again.",

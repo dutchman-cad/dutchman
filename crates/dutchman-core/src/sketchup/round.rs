@@ -247,6 +247,8 @@ impl Grid<'_> {
 pub(super) struct Rounds {
     /// How many surfaces there are.
     pub(super) counts: Counts,
+    /// The first strip of each cylinder, as a number in the body.
+    pub(super) cylinders: Vec<usize>,
     pub(super) arcs: Vec<Arc>,
     /// The strips that are gone.
     strips: HashSet<usize>,
@@ -282,6 +284,10 @@ impl Rounds {
         }
         for (plan, _) in plans {
             rounds.counts.count(plan.kind);
+            if matches!(plan.kind, Kind::Cylinder) {
+                let first = plan.strips.first();
+                rounds.cylinders.extend(first.map(|first| start + first));
+            }
             rounds.strips.extend(plan.strips);
             rounds.faces.extend(plan.faces);
         }

@@ -463,6 +463,14 @@
     "source": "Lines that SketchUp hides are in their own sketches, named as hidden, and may show; hide or delete those sketches in SolidCraft if you don't need them.",
     "text": "Linien, die SketchUp ausblendet, liegen in eigenen Skizzen mit „hidden“ im Namen und können sichtbar sein; blenden Sie diese Skizzen in SolidCraft aus oder löschen Sie sie, wenn Sie sie nicht brauchen."
   },
+  "result.sketchup_history_left_out": {
+    "source": "Some parts have no sketches and extrusions, because they aren't solid or aren't outlines pushed in one direction; their shape is complete, so there is nothing to do.",
+    "text": "Einige Bauteile haben keine Skizzen und Extrusionen, weil sie keine Volumenkörper sind oder nicht aus in eine Richtung gezogenen Umrissen bestehen; ihre Form ist vollständig, Sie müssen nichts tun."
+  },
+  "result.sketchup_history_worked_out": {
+    "source": "Some parts have sketches and extrusions that were worked out from their shape, because SketchUp stores no steps; check them before you change a size.",
+    "text": "Einige Bauteile haben Skizzen und Extrusionen, die aus ihrer Form abgeleitet wurden, weil SketchUp keine Schritte speichert; prüfen Sie sie, bevor Sie ein Maß ändern."
+  },
   "result.sketchup_left_out": {
     "source": "Some things in the file weren't read, such as textures, pictures, or components placed nowhere; place any such component you need in the model in SketchUp and convert again.",
     "text": "Einiges aus der Datei wurde nicht gelesen, etwa Texturen, Bilder oder nirgends platzierte Komponenten; platzieren Sie benötigte Komponenten in SketchUp im Modell und konvertieren Sie erneut."

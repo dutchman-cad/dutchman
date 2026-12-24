@@ -483,6 +483,7 @@ impl ConvertOptions {
             board_mask: self.board_mask,
             board_variant: self.board_variant.clone(),
             models_dir: self.models_dir.clone(),
+            worked_out_history: self.preset == choices::Preset::Full && self.choices().history,
         }
     }
 

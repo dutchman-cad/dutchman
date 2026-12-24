@@ -699,6 +699,46 @@ fn with_fallback(
     }
 }
 
+/// The checks for a model whose history was worked out from its shape. That is no reason to refuse
+/// the shape, or to lose any of it: when the checks fail, or would leave anything out to pass, the
+/// model is checked again with `plain`, its design as it is without one.
+#[cfg(feature = "import-skp")]
+pub(crate) fn check_worked_out(
+    ir: &mut cadmpeg_ir::CadIr,
+    plain: cadmpeg_ir::document::Design,
+    report: &mut Report,
+    policy: &DecodePolicy,
+    input_bytes: u64,
+) -> Result<(), Error> {
+    let (whole, before) = (ir.clone(), report.clone());
+    // The checks can also pass by leaving out a body, or what a feature does.
+    let complete = |ir: &cadmpeg_ir::CadIr| {
+        ir.geometry.bodies.len() == whole.geometry.bodies.len()
+            && ir.design.features == whole.design.features
+    };
+    let checked = validate_decoded_whole(ir, DecodeDepth::Design, policy, input_bytes, report);
+    let why = match checked {
+        Ok(()) if complete(ir) => return Ok(()),
+        Ok(()) => "the model passes its checks only without some of them".to_owned(),
+        Err(Error::Checks { message, .. }) => message,
+        // When the shape itself is at fault, the checks without the history say so.
+        Err(error) => error.to_string(),
+    };
+    *ir = whole;
+    ir.design = plain;
+    *report = before;
+    report.withdraw_code(crate::sketchup::HISTORY_WORKED_OUT);
+    validate_decoded(ir, DecodeDepth::Design, policy, input_bytes, report)?;
+    report.push_coded_at(
+        Stage::Project,
+        Severity::Info,
+        "history",
+        crate::sketchup::HISTORY_LEFT_OUT,
+        format!("the sketches and extrusions worked out from the shape are left out, and the shape is as it is without them: {why}"),
+    );
+    Ok(())
+}
+
 /// How a failure of cadmpeg's checks begins.
 const CHECKS: &str = "cadmpeg's model of it fails its checks ";
 
@@ -965,11 +1005,17 @@ fn decode_native(
     }
     #[cfg(feature = "import-skp")]
     if format == Format::SketchUp {
-        let mut ir = crate::sketchup::read(bytes, &design_name(path), report)?;
+        let with_history = depth == DecodeDepth::Design && report.asks_for_worked_out_history();
+        let (mut ir, plain) =
+            crate::sketchup::read(bytes, &design_name(path), with_history, report)?;
         if ir.geometry.bodies.is_empty() && !has_sketch_content(&ir) {
             return Err(Error::Decode(no_geometry_message(format)));
         }
-        validate_decoded(&mut ir, depth, &policy, bytes.len() as u64, report)?;
+        let size = bytes.len() as u64;
+        match plain {
+            Some(plain) => check_worked_out(&mut ir, plain, report, &policy, size)?,
+            None => validate_decoded(&mut ir, depth, &policy, size, report)?,
+        }
         return Ok(Model {
             ir,
             fidelity: None,

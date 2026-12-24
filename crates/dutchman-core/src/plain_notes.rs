@@ -265,6 +265,16 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "sketchup/history-left-out",
+        "Some parts have no sketches and extrusions, because they aren't solid or aren't outlines pushed in one direction; their shape is complete, so there is nothing to do.",
+        Shown::Yes,
+    ),
+    coded(
+        "sketchup/history-worked-out",
+        "Some parts have sketches and extrusions that were worked out from their shape, because SketchUp stores no steps; check them before you change a size.",
+        Shown::Yes,
+    ),
+    coded(
         "sketchup/left-out",
         "Some things in the file weren't read, such as textures, pictures, or components placed nowhere; place any such component you need in the model in SketchUp and convert again.",
         Shown::Yes,

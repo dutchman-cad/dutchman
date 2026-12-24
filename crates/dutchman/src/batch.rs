@@ -209,6 +209,7 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             .unwrap_or(&options.layers)
             .clone();
         job.search.threads = options.threads;
+        job.search.worked_out_history = options.part_search().worked_out_history;
         job.search.part_positions = options.effective_part_positions();
     }
 }
@@ -1041,6 +1042,7 @@ fn plan_with_zip_detection(
                     board_mask: Default::default(),
                     board_variant: None,
                     models_dir: None,
+                    worked_out_history: false,
                 },
             });
         }

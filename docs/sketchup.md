@@ -32,8 +32,9 @@ A true round surface has a slightly different volume from SketchUp's, which coun
 
 ## What does not come over
 
-- **Editable history.** A SketchUp file holds shapes, not steps, so the solids have no features to
-  edit. You can add features to them in SolidCraft.
+- **The steps you drew.** A SketchUp file holds shapes, not steps. With the Full preset, simple parts
+  get sketches and extrusions that are worked out from the shape. Other solids have no features to
+  edit, but you can add features to them in SolidCraft.
 - **Tags** (called layers in older versions). SolidCraft designs have none. What a tag hides
   stays hidden.
 - **Textures and pictures.**

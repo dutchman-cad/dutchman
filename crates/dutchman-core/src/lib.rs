@@ -494,6 +494,9 @@ pub fn read_with_progress(
     let finder = locate::Finder::new(search);
     let decode_design =
         |format: Format, path: &Path, report: &mut Report| -> Result<Model, Error> {
+            if search.worked_out_history {
+                report.ask_for_worked_out_history();
+            }
             let model = decode_file(
                 format,
                 path,

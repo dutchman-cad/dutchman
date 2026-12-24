@@ -24,6 +24,10 @@ pub const FACES_UNREAD: &str = "sketchup/faces-unread";
 pub const HIDDEN_FACES_SHOWN: &str = "sketchup/hidden-faces-shown";
 /// Code for hidden lines, as a sketch cannot be marked hidden.
 pub const HIDDEN_LINES: &str = "sketchup/hidden-lines";
+/// Code for parts that keep their shape without a worked-out history, though it was asked for.
+pub const HISTORY_LEFT_OUT: &str = "sketchup/history-left-out";
+/// Code for sketches and extrusions that are worked out from the shape and are not in the file.
+pub const HISTORY_WORKED_OUT: &str = "sketchup/history-worked-out";
 /// Code for what the file holds that is not read, such as pictures and textures.
 pub const LEFT_OUT: &str = "sketchup/left-out";
 /// Code for drawn lines that are in sketches.
@@ -63,6 +67,8 @@ pub const CODES: &[&str] = &[
     FACES_UNREAD,
     HIDDEN_FACES_SHOWN,
     HIDDEN_LINES,
+    HISTORY_LEFT_OUT,
+    HISTORY_WORKED_OUT,
     LEFT_OUT,
     LINES_IN_SKETCHES,
     LINES_NOT_WRITTEN,
@@ -164,6 +170,7 @@ mod tests {
             ("sketchup.rs", include_str!("sketchup.rs")),
             ("cones.rs", include_str!("sketchup/cones.rs")),
             ("contents.rs", include_str!("sketchup/contents.rs")),
+            ("history.rs", include_str!("sketchup/history.rs")),
             ("round.rs", include_str!("sketchup/round.rs")),
             ("scenes.rs", include_str!("sketchup/scenes.rs")),
             ("turned.rs", include_str!("sketchup/turned.rs")),
