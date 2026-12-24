@@ -1158,6 +1158,34 @@ impl<'a> StateIndex<'a> {
         found
     }
 
+    /// Whether the state right after `feature` holds a body other than as the design ends, and no
+    /// readable state says what stood before the step. It can have made that body or found it.
+    pub fn may_have_made(&self, feature: &str) -> bool {
+        !self.outputs.bodyless.contains(feature)
+            && !self.omits_bodies(feature)
+            && self.outputs.places.get(feature).is_some_and(|place| {
+                self.known_before(place).is_none()
+                    && !new_after(self, place, &BTreeSet::new()).is_empty()
+            })
+    }
+
+    /// `body` as the state right after `feature` holds it. `None` when that state shows no face
+    /// of it, leaves bodies out, is out of date, or is not the only one there.
+    pub fn stood_after(&self, feature: &str, body: &str) -> Option<StateBody> {
+        if self.omits_bodies(feature) {
+            return None;
+        }
+        let place = self.outputs.places.get(feature)?;
+        let (evaluation, _, records) = self.proven_bodies(place.scope, &place.after)?;
+        if records.faces(body).is_empty() {
+            return None;
+        }
+        let evaluation = self.evaluations.ids.get(evaluation.as_str())?;
+        let held = records.state.records();
+        let body = held.bodies.iter().find(|held| held.id.as_str() == body)?;
+        Some(self.state_body(evaluation, body))
+    }
+
     /// The body `feature` made, where the states around it leave out the bodies of one stopped
     /// history. The decode names those, so any other one that first stands after the step is new
     /// there. The step can't have made a body left out as well, because it sweeps one region into
@@ -3399,13 +3427,19 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     let Some(place) = index.outputs.places.get(feature) else {
         return Vec::new();
     };
+    index
+        .known_before(place)
+        .map_or_else(Vec::new, |before| new_after(index, place, &before))
+}
+
+/// The bodies of the state after `place` that are not in `before` and that the final geometry
+/// does not hold as they stand there.
+fn new_after(
+    index: &StateIndex<'_>,
+    place: &Place<'_>,
+    before: &BTreeSet<String>,
+) -> Vec<StateBody> {
     let Some((evaluation, after, records)) = bodies(index, place.scope, &place.after) else {
-        return Vec::new();
-    };
-    if after.is_empty() {
-        return Vec::new();
-    }
-    let Some(before) = index.known_before(place) else {
         return Vec::new();
     };
     let mut found = Vec::new();

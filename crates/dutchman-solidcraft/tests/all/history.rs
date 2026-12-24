@@ -13507,6 +13507,196 @@ fn based_cube_with_records_after(change: impl FnOnce(&mut Value)) -> Model {
     }
 }
 
+/// `model` with a state right after its step `feature`: the bodies as the design ends, changed by
+/// `change`. A step of an unknown kind, which stores no state, comes first.
+fn after_an_unknown_past(model: &Model, feature: &str, change: impl FnOnce(&mut Value)) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let mut records = wire["geometry"].clone();
+    change(&mut records);
+    for rows in records.as_object_mut().unwrap().values_mut() {
+        if let Some(rows) = rows.as_array_mut() {
+            rows.sort_by_key(|row| row["id"].as_str().unwrap_or_default().to_owned());
+        }
+    }
+    let mut delta =
+        serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+    for body in records["bodies"].as_array().unwrap() {
+        delta["owners"][body["id"].as_str().unwrap()] = scope.clone();
+    }
+    delta["records"] = records;
+    let of = json!({"kind":"state","value":{"kind":"after",
+        "value":{"kind":"feature","value":feature}}});
+    let evaluations = wire["design"]["evaluations"].as_array_mut().unwrap();
+    evaluations.retain(|row| row["of"] != of);
+    evaluations.push(
+        json!({"id":"test:design:evaluation#unknown-past", "scope":scope, "of":of,
+        "status":"current", "content":{"base":{"kind":"empty"},"delta":delta}}),
+    );
+    evaluations.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    let first = "f3d:model:feature#0";
+    let features = wire["design"]["features"].as_array_mut().unwrap();
+    features.push(
+        json!({"id": first, "name": "Earlier", "definition": {"operation":
+        {"kind": "native", "value": {"kind": "f3d:Unknown", "native_options": {},
+            "source_settings": {}}}}}),
+    );
+    features.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    let timeline = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter_map(|container| container["value"]["members"].as_array_mut())
+        .find(|members| members.iter().any(|member| member["value"] == feature))
+        .unwrap();
+    timeline.insert(0, json!({"kind": "feature", "value": first}));
+    let ir: cadmpeg_ir::CadIr = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let states = dutchman_core::design_history::states::StateIndex::new(&ir);
+    assert!(states.made_by(feature).is_empty());
+    assert!(states.may_have_made(feature));
+    Model {
+        ir: ir.into(),
+        ..model.clone()
+    }
+}
+
+/// Gives the bodies whose ids start with `body` other faces, `by` further along X.
+fn reshape(records: &mut Value, body: &str, by: f64) {
+    for rows in records.as_object_mut().unwrap().values_mut() {
+        for row in rows.as_array_mut().into_iter().flatten() {
+            if row["id"].as_str().is_some_and(|id| id.starts_with(body)) {
+                shift_positions(row, by);
+                let text = row.to_string();
+                // Only the one face changes its identity, wherever the body names it.
+                *row = serde_json::from_str(&text.replace("top", "lid")).unwrap();
+            }
+        }
+    }
+}
+
+/// The solids that the first imported step named `name` holds.
+fn imported_bounds(model: &Model, name: &str) -> Vec<[[f64; 3]; 2]> {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, _) = convert(model, &writer);
+    let import = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["type"] == "import" && step["name"] == name)
+        .unwrap();
+    let (bytes, _) = written_with(model, &writer);
+    let mut step = String::new();
+    ZipArchive::new(Cursor::new(bytes))
+        .unwrap()
+        .by_name(import["step_blob"].as_str().unwrap())
+        .unwrap()
+        .read_to_string(&mut step)
+        .unwrap();
+    solid_bounds(&step)
+}
+
+#[test]
+fn a_base_after_an_unknown_past_imports_what_the_state_after_it_shows_or_nothing() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let base = "f3d:model:feature#1";
+    // The base is the last step, though the design ends with another shape of its body.
+    let (mut model, mut wire) = several_stored_base_bodies(1);
+    wire["model"]["history_bodies"] = json!([]);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let own = after_an_unknown_past(&model, base, |records| {
+        reshape(records, "synthetic:output0:", 250.0);
+    });
+    let bounds = imported_bounds(&own, "Base Feature 1");
+    assert_eq!(bounds, [[[250.0, 0.0, 0.0], [260.0, 10.0, 10.0]]]);
+    // The state after the base holds a body the base does not name.
+    let other = after_an_unknown_past(&model, base, |records| {
+        let text = records.to_string();
+        *records =
+            serde_json::from_str(&text.replace("synthetic:output0:", "synthetic:other:")).unwrap();
+    });
+    // Two states stand after the base.
+    let mut twice = serde_json::to_value(&own.ir).unwrap();
+    let states = twice["design"]["evaluations"].as_array_mut().unwrap();
+    let mut second = states
+        .iter()
+        .find(|row| row["id"] == "test:design:evaluation#unknown-past")
+        .unwrap()
+        .clone();
+    second["id"] = json!("test:design:evaluation#unknown-past-2");
+    states.push(second);
+    states.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    let twice = Model {
+        ir: dutchman_core::ir_wire::from_value(twice).unwrap().into(),
+        ..own.clone()
+    };
+    for model in [other, twice] {
+        let (_, report) = convert(&model, &writer);
+        let steps = &report.outcome().unwrap().features;
+        let step = steps
+            .iter()
+            .find(|step| step.name.as_deref() == Some("Base Feature 1"))
+            .unwrap();
+        assert!(
+            step.reason
+                .as_deref()
+                .is_some_and(|reason| reason.contains("what stood before it is unknown")),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn a_base_of_two_bodies_after_an_unknown_past_imports_both_from_the_state_after_it() {
+    let _integration_test = crate::parallel_test();
+    let (mut model, mut wire) = several_stored_base_bodies(2);
+    wire["model"]["history_bodies"] = json!([]);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let named = wire["model"]["features"][0]["id"].as_str().unwrap();
+    let changed = wire["geometry"]["bodies"][1]["id"].as_str().unwrap();
+    let prefix = format!("{}:", changed.rsplit_once(':').unwrap().0);
+    let model = after_an_unknown_past(&model, named, |records| {
+        reshape(records, &prefix, 250.0);
+    });
+    let name = wire["model"]["features"][0]["name"].as_str().unwrap();
+    let bounds = imported_bounds(&model, name);
+    assert_eq!(bounds.len(), 2, "{bounds:?}");
+    assert_eq!(bounds[0], [[0.0; 3], [10.0; 3]]);
+    assert_eq!(bounds[1][0][0], 350.0, "{bounds:?}");
+}
+
+#[test]
+fn a_missing_recipe_after_an_unknown_past_does_not_import_the_body_as_the_design_ends() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = after_an_unknown_past(
+        &fallback_cube(false, false, "new_body"),
+        "f3d:model:feature#2",
+        |records| {
+            let text = records.to_string();
+            *records =
+                serde_json::from_str(&text.replace("synthetic:cube:", "synthetic:other:")).unwrap();
+        },
+    );
+    let (_, report) = convert_absent_profile(&model, &writer);
+    let steps = &report.outcome().unwrap().features;
+    let step = steps
+        .iter()
+        .find(|step| step.name.as_deref() == Some("Block"))
+        .unwrap();
+    assert_eq!(
+        step.status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
+    assert!(
+        history_line(&report).contains("its unchanged result body is not available"),
+        "{}",
+        history_line(&report)
+    );
+}
+
 #[test]
 fn a_base_feature_imports_a_body_that_stands_as_final_after_it() {
     let _integration_test = crate::parallel_test();

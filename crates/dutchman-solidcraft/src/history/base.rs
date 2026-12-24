@@ -187,10 +187,29 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             .ok_or_else(|| format!("its {} bodies do not all have a unique stored state; importing part of a base feature is not supported yet", ids.len()))?;
         return import_history_bodies(feature, &nests, ctx);
     }
-    if let (Some(nest), [body]) = (history_body(feature, &ids, ctx), ids.as_slice()) {
-        return import_history_body(feature, body, &nest, ctx);
+    if let [body] = ids.as_slice() {
+        match stored_bodies(feature, &ids, ctx).pop() {
+            Some(Stored::Proven(nest)) => return import_history_body(feature, body, &nest, ctx),
+            Some(Stored::Conflicting) if may_have_made(feature, ctx) => {
+                return Err(NOT_SHOWN.to_owned())
+            }
+            _ => {}
+        }
     }
     place(feature, &ids, ctx)
+}
+
+/// Why a base feature whose body no state shows is not imported as the design ends.
+const NOT_SHOWN: &str = "the state stored after it does not show its body, and what stood before \
+    it is unknown";
+
+/// Whether the state right after `feature` holds bodies it may have made or found.
+fn may_have_made(feature: &Value, ctx: &Context) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .zip(ctx.states())
+        .is_some_and(|(id, states)| states.may_have_made(id))
 }
 
 /// Maps a paste that inserts copies of bodies (`definition` is its operation): its outputs,
@@ -592,8 +611,9 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     }
     // Ambiguous history bodies cannot establish which result belongs here.
     if feature.get("id").and_then(Value::as_str).is_some_and(|id| {
-        ctx.states()
-            .is_some_and(|states| states.omits_bodies(id) || !states.made_by(id).is_empty())
+        ctx.states().is_some_and(|states| {
+            states.omits_bodies(id) || !states.made_by(id).is_empty() || states.may_have_made(id)
+        })
     }) || feature.get("ordinal").and_then(Value::as_u64).is_none()
     {
         return Err("its unchanged result body is not available".to_owned());
@@ -611,7 +631,7 @@ enum Stored {
     Proven(StoredBody),
     /// No state shows this body as the base feature made it.
     Missing,
-    /// Several states could be it.
+    /// Several states could be it, or the one after the base feature holds other bodies.
     Conflicting,
 }
 
@@ -642,13 +662,24 @@ fn stored_bodies(feature: &Value, ids: &[&str], ctx: &Context) -> Vec<Stored> {
         if let Some(stood) = stood_elsewhere(feature, ids, ctx) {
             return stood.into_iter().map(Stored::Proven).collect();
         }
+        // The base names its own bodies, so the state after it shows them whatever stood before.
+        // The shape as the design ends is no evidence where that state holds another one.
+        let unknown = states.may_have_made(id);
         return ids
             .iter()
             .map(|body| {
                 // Until the first change to any of the bodies, each is as the base made it.
                 captured_input(feature, id, body, &[*body], ctx)
                     .or_else(|| captured_input(feature, id, body, ids, ctx))
-                    .map_or(Stored::Missing, Stored::Proven)
+                    .or_else(|| unknown.then(|| states.stood_after(id, body)).flatten())
+                    .map_or(
+                        if unknown {
+                            Stored::Conflicting
+                        } else {
+                            Stored::Missing
+                        },
+                        Stored::Proven,
+                    )
             })
             .collect();
     }
