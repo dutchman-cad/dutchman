@@ -1315,9 +1315,10 @@ pub(super) fn split_face(
     let all = keeps_all(definition);
     let mut names: std::collections::BTreeSet<_> =
         ctx.named_bodies.iter().map(|(_, name)| name).collect();
-    if all {
-        // The split changes the faces of the body, so the extrude that made it can have named
-        // it as its own result only.
+    // The split changes the faces of the body, so the extrude that made it can have named it as
+    // its own result only. The second of two bodies with one identity is named there too, and
+    // the source does not say which of them is split.
+    if all || !ctx.shared_ids.is_empty() {
         names.extend(ctx.generated_bodies.iter().map(|(_, name)| name));
     }
     let body = match names.into_iter().collect::<Vec<_>>().as_slice() {
