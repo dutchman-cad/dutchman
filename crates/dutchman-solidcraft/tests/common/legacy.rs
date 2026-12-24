@@ -2089,9 +2089,9 @@ fn hole(value: &Value) -> Option<Value> {
         Some("to_vertex") => Some(
             json!({"kind":"to_point","value":json!({"inputs":[],"after":[],"resolved_in":{}})}),
         ),
-        Some("to_shape") => Some(
-            json!({"kind":"to_plane","value":json!({"inputs":[],"after":[],"resolved_in":{}})}),
-        ),
+        // A limit that may run past its shape's faces is what the model states as a shape end.
+        Some("to_shape") => Some(json!({"kind":"to_geometry","value":{
+            "target":extent_faces(&extent["target"])?,"extend":lit(json!(true))}})),
         Some("offset_from_face") => Some(json!({"kind":"to_geometry","value":{
             "target":body::selection(&extent["face"], "face")?,
             "offset":{"kind":"translated","value":lit(extent["offset"].clone())}}})),
