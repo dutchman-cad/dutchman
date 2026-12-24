@@ -1,16 +1,37 @@
 //! DXF pages from the neutral drawing arena. Native formats are decoded by cadmpeg.
 
+#[cfg(test)]
+mod check;
 mod dimensions;
+mod document;
 pub mod entities;
 mod geometry;
+mod roles;
+mod splines;
+mod tags;
+mod text;
+#[cfg(test)]
+mod whole_file_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::drawings::{CurveSource, CurveVisibility, Drawing, DrawingDefinition};
-use cadmpeg_ir::pmi::{PmiAnnotation, PmiDefinition, PresentationForm};
+use cadmpeg_ir::pmi::{
+    DimensionDisplay, HorizontalAnchor, Placement, PmiAnnotation, PmiDefinition, Presentation,
+    PresentationForm, TextAnchor, VerticalAnchor,
+};
+use document::Document;
 use dutchman_core::drawing::{annotation_name, items, locate, name, Arena, Frame};
 use dutchman_core::{Error, Model, Report, Severity, Stage};
-use entities::{Document, Entity};
+use entities::{Align, Entity};
+use roles::Role;
+
+/// A capital letter's height as a share of the em size a template states for its text.
+const CAPITAL_PER_EM: f64 = 0.7;
+/// The text height used where the source states none.
+const DEFAULT_TEXT: f64 = 2.5;
+/// The most characters of one annotation.
+const MAX_TEXT: usize = 1_000_000;
 
 /// One encoded drawing page and its own mapping report.
 pub struct Page {
@@ -115,9 +136,15 @@ fn pages_from_records(
             continue;
         };
         let mut document = Document::default();
-        document
-            .layers
-            .extend(["DIMENSIONS", "ANNOTATIONS", "TITLE_BLOCK", "FRAME"].map(str::to_owned));
+        document.layers.extend(
+            [
+                ("DIMENSIONS", Role::Dimension),
+                ("ANNOTATIONS", Role::Annotation),
+                ("TITLE_BLOCK", Role::TitleBlock),
+                ("FRAME", Role::Frame),
+            ]
+            .map(|(layer, role)| (layer.to_owned(), role)),
+        );
         let mut notes = Report::default();
         let mut saw_dimensions = false;
         let mut written_dimensions = 0_usize;
@@ -174,14 +201,17 @@ fn pages_from_records(
                 }
             }
             if matches!(drawing.definition, DrawingDefinition::View(_)) {
-                document.layers.insert(format!(
-                    "VIEW_{}_{}",
-                    drawing_order
-                        .get(drawing.id.as_str())
-                        .copied()
-                        .unwrap_or_default(),
-                    safe_name(name(drawing))
-                ));
+                document.layers.insert(
+                    format!(
+                        "VIEW_{}_{}",
+                        drawing_order
+                            .get(drawing.id.as_str())
+                            .copied()
+                            .unwrap_or_default(),
+                        safe_name(name(drawing))
+                    ),
+                    Role::Visible,
+                );
             }
             if visible == Some(false) && !matches!(drawing.definition, DrawingDefinition::Sheet(_))
             {
@@ -212,6 +242,12 @@ fn pages_from_records(
                                 geometry::placed_curve(curve, [0.0, 0.0], 1.0, 0.0)
                             {
                                 document.entities.push(("FRAME".into(), entity));
+                            } else {
+                                notes.push(
+                                    Severity::Dropped,
+                                    name(drawing),
+                                    "a template curve has no DXF form; the curve was left out",
+                                );
                             }
                         }
                         for text in &template.texts {
@@ -223,9 +259,11 @@ fn pages_from_records(
                                 "TITLE_BLOCK".into(),
                                 Entity::Text {
                                     position: text.position.get(),
-                                    height: height.get(),
+                                    height: height.get() * CAPITAL_PER_EM,
                                     rotation: 0.0,
-                                    text: text.text.clone(),
+                                    align: Align::Left,
+                                    // An SVG text shows a line end as a space.
+                                    text: text.text.replace(['\n', '\r'], " "),
                                 },
                             ));
                         }
@@ -262,13 +300,13 @@ fn pages_from_records(
                             suffix,
                             if hidden { "_HIDDEN" } else { "" }
                         );
-                        document.layers.insert(layer.clone());
-                        if hidden {
-                            document.hidden_layers.insert(layer.clone());
-                        }
-                        if curve.source == Some(CurveSource::CenterLine) {
-                            document.center_layers.insert(layer.clone());
-                        }
+                        let role = match curve.source {
+                            _ if hidden => Role::Hidden,
+                            Some(CurveSource::CenterLine) => Role::Center,
+                            Some(CurveSource::Cosmetic) => Role::Cosmetic,
+                            None => Role::Visible,
+                        };
+                        document.layers.insert(layer.clone(), role);
                         if !placed {
                             notes.push_at(
                                 Stage::Project,
@@ -284,7 +322,7 @@ fn pages_from_records(
                                 Stage::Project,
                                 Severity::Dropped,
                                 name(drawing),
-                                "a periodic NURBS curve has no DXF form; the curve was left out",
+                                "a NURBS curve of a degree above 10 or with a weight that is not positive has no DXF form; the curve was left out",
                             );
                         }
                     }
@@ -335,34 +373,45 @@ fn pages_from_records(
                             subject,
                             "dimension has no neutral semantic annotation record",
                         );
-                    } else if let Some((label, [x, y])) =
-                        dimensions::label(presentation.text.as_deref(), semantic).zip(position)
+                    } else if let Some((label, text_at)) =
+                        dimensions::label(presentation.text.as_deref(), semantic, Some(display))
+                            .zip(position)
                     {
-                        document.entities.push((
-                            "DIMENSIONS".into(),
-                            Entity::Text {
-                                position: [x, y],
-                                height: presentation
-                                    .text_style
-                                    .as_ref()
-                                    .and_then(|style| style.height)
-                                    .map_or(2.5, |h| h.get()),
-                                rotation: 0.0,
-                                text: label,
-                            },
-                        ));
-                        written_dimensions += 1;
-                        let anchors: Vec<_> = display
-                            .anchors
-                            .iter()
-                            .map(|anchor| located.frame.apply(anchor.get()))
-                            .collect();
+                        let height = text_height(presentation);
                         let kind = semantic.and_then(dimensions::kind);
-                        if dimensions::lines(kind, &anchors, [x, y], &mut document.entities) {
+                        let value = semantic
+                            .and_then(|dimension| dimension.literal_nominal())
+                            .map(|nominal| nominal.value.get());
+                        let scale = host_scale(&arena, page, presentation);
+                        let drawn = draw_dimension(
+                            display,
+                            kind,
+                            located.frame,
+                            scale,
+                            text_at,
+                            |layout| dimensions::drawn(layout, &label, value, height),
+                        );
+                        written_dimensions += 1;
+                        if let Some(entity) = drawn {
                             lined_dimensions += 1;
-                            notes.push(Severity::Degraded, subject, "dimension uses neutral reference anchors with generated non-associative lines and open arrows; source line spacing, arrow styling, font family, numeric formatting, and associations are not carried");
+                            document.entities.push(("DIMENSIONS".into(), entity));
+                            notes.push(Severity::Degraded, subject, "written as a DXF dimension, with lines and arrows generated from its reference points; the source's line spacing, arrow style, and font family, and its link to the model's edges, are not carried");
                         } else {
-                            notes.push(Severity::Degraded, subject, "dimension is text only: neutral reference anchors or a supported linear/radial kind are unavailable; lines and arrows cannot be placed; font family, numeric formatting, and associations are not carried");
+                            let text = label.coded();
+                            if text.len() > MAX_TEXT {
+                                return Err(too_long());
+                            }
+                            document.entities.push((
+                                "DIMENSIONS".into(),
+                                Entity::Paragraph {
+                                    position: text_at,
+                                    height,
+                                    rotation: 0.0,
+                                    attachment: 5,
+                                    text,
+                                },
+                            ));
+                            notes.push(Severity::Degraded, subject, "dimension is text only: its reference points or a supported linear or radial kind are not available, so no lines or arrows are written; font family and its link to the model's edges are not carried");
                         }
                     } else {
                         omitted_dimensions += 1;
@@ -383,17 +432,15 @@ fn pages_from_records(
                             notes.push(Severity::Dropped, subject, "annotation resource assets and associations are not carried; only resolved plain text and position are used");
                         }
                         if let Some([x, y]) = position.filter(|_| !text.is_empty()) {
-                            let height = presentation
-                                .text_style
-                                .as_ref()
-                                .and_then(|style| style.height)
-                                .map_or(2.5, |h| h.get());
+                            if text.len() > MAX_TEXT {
+                                return Err(too_long());
+                            }
+                            let height = text_height(presentation);
                             let angle = located.frame.angle + located.rotation.unwrap_or(0.0);
                             let rotation = angle.to_degrees();
-                            let mut line_index = 0_u32;
                             let mut written_lines = 0_u32;
-                            for line in text.split('\n') {
-                                let line = line.strip_suffix('\r').unwrap_or(line);
+                            let mut line_count = 0_u32;
+                            for line in text::lines(text) {
                                 text_lines = text_lines.saturating_add(1);
                                 if text_lines > 100_000 {
                                     return Err(Error::Encode(
@@ -405,8 +452,36 @@ fn pages_from_records(
                                         "DXF text needs lines of at most 4096 characters".into(),
                                     ));
                                 }
+                                line_count = line_count.saturating_add(1);
                                 if !line.is_empty() {
-                                    let offset = f64::from(line_index) * height * 1.4;
+                                    written_lines = written_lines.saturating_add(1);
+                                }
+                            }
+                            if let Some(attachment) = presentation.anchor.and_then(attachment) {
+                                // One text holds every line, placed from the point of it the
+                                // source states.
+                                document.entities.push((
+                                    "ANNOTATIONS".into(),
+                                    Entity::Paragraph {
+                                        position: [x, y],
+                                        height,
+                                        rotation,
+                                        attachment,
+                                        text: text::paragraph(text),
+                                    },
+                                ));
+                                notes.push(Severity::Degraded, subject, "text keeps its height, turn, and alignment; font family, line spacing, and rich styling are not carried");
+                            } else {
+                                let align = match presentation.anchor.map(|at| at.horizontal) {
+                                    Some(HorizontalAnchor::Center) => Align::Center,
+                                    Some(HorizontalAnchor::Right) => Align::Right,
+                                    Some(HorizontalAnchor::Left) | None => Align::Left,
+                                };
+                                for (index, line) in text::lines(text).enumerate() {
+                                    if line.is_empty() {
+                                        continue;
+                                    }
+                                    let offset = index as f64 * height * 1.4;
                                     document.entities.push((
                                         "ANNOTATIONS".into(),
                                         Entity::Text {
@@ -416,15 +491,14 @@ fn pages_from_records(
                                             ],
                                             height,
                                             rotation,
+                                            align,
                                             text: line.to_owned(),
                                         },
                                     ));
-                                    written_lines = written_lines.saturating_add(1);
                                 }
-                                line_index = line_index.saturating_add(1);
+                                notes.push(Severity::Degraded, subject, "text keeps its height and turn, with line spacing at 1.4 times its height; font family and rich styling are not carried");
                             }
-                            notes.push(Severity::Info, subject, format!("kept {written_lines} text entities across {line_index} lines at the page position on ANNOTATIONS"));
-                            notes.push(Severity::Degraded, subject, "text keeps neutral physical height when available, otherwise 2.5 mm, with line spacing at 1.4 times height; font family, alignment, and rich styling are not mapped yet");
+                            notes.push(Severity::Info, subject, format!("kept {written_lines} of {line_count} text lines with characters at the page position on ANNOTATIONS"));
                         } else {
                             notes.push(
                                 Severity::Dropped,
@@ -446,7 +520,7 @@ fn pages_from_records(
                 return Err(Error::Encode("DXF page exceeds 100,000 entities".into()));
             }
         }
-        let mut counts: BTreeMap<_, _> = document.layers.iter().map(|l| (l.clone(), 0)).collect();
+        let mut counts: BTreeMap<_, _> = document.layers.keys().map(|l| (l.clone(), 0)).collect();
         counts.entry("0".to_owned()).or_default();
         for (layer, _) in &document.entities {
             *counts.entry(layer.clone()).or_default() += 1;
@@ -502,6 +576,80 @@ fn pages_from_records(
     Ok(result)
 }
 
+/// The height of an annotation's capital letters.
+fn text_height(presentation: &Presentation) -> f64 {
+    presentation
+        .text_style
+        .as_ref()
+        .and_then(|style| style.height)
+        .map_or(DEFAULT_TEXT, |height| height.get())
+}
+
+fn too_long() -> Error {
+    Error::Encode("DXF text needs at most 1,000,000 characters".into())
+}
+
+/// The scale of the view an annotation lies on. Its reference points are in the view's frame,
+/// before the view's scale; those of an annotation on the sheet are on the sheet already.
+fn host_scale(arena: &Arena<'_>, page: &Drawing, presentation: &Presentation) -> f64 {
+    let Some(Placement::Drawing { on, .. }) = &presentation.placement else {
+        return 1.0;
+    };
+    arena
+        .by_id
+        .get(on.as_str())
+        .and_then(|host| arena.scale(host, page))
+        .unwrap_or(1.0)
+}
+
+/// The dimension entity `draw` makes of the display's reference points once they are on the
+/// page, when the file can hold it.
+fn draw_dimension(
+    display: &DimensionDisplay,
+    kind: Option<dimensions::Kind>,
+    frame: Frame,
+    scale: f64,
+    text_at: [f64; 2],
+    draw: impl FnOnce(&dimensions::Layout<'_>) -> Option<entities::Dimension>,
+) -> Option<Entity> {
+    let on_page = |[x, y]: [f64; 2]| frame.apply([x * scale, y * scale]);
+    let anchors: Vec<_> = display.anchors.iter().map(|at| on_page(at.get())).collect();
+    let layout = dimensions::Layout {
+        kind,
+        anchors: &anchors,
+        text_at,
+        line_at: display.line_at.map(|at| on_page(at.get())),
+        directions: display.line_directions.map(|stated| {
+            [
+                stated.dimension_line.get() + frame.angle,
+                stated.extension_lines.get() + frame.angle,
+            ]
+        }),
+        model_per_page: 1.0 / scale,
+    };
+    draw(&layout)
+        .map(|dimension| Entity::Dimension(Box::new(dimension)))
+        .filter(Entity::fits)
+}
+
+/// DXF's number for the point a text is placed from: 1 to 9, by rows from the top left. A text
+/// placed on the baseline of its first line has none.
+fn attachment(anchor: TextAnchor) -> Option<u8> {
+    let row = match anchor.vertical {
+        VerticalAnchor::Top => 1,
+        VerticalAnchor::Middle => 4,
+        VerticalAnchor::Bottom => 7,
+        VerticalAnchor::Baseline => return None,
+    };
+    Some(
+        row + match anchor.horizontal {
+            HorizontalAnchor::Left => 0,
+            HorizontalAnchor::Center => 1,
+            HorizontalAnchor::Right => 2,
+        },
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -512,8 +660,7 @@ mod tests {
     };
     use cadmpeg_ir::ids::{Identity, PmiId};
     use cadmpeg_ir::pmi::{
-        DimensionDisplay, MeasuredAlong, Placement, PmiDimension, PmiDimensionKind, PmiQuantity,
-        PmiValue, Presentation, TextStyle,
+        MeasuredAlong, PmiDimension, PmiDimensionKind, PmiQuantity, PmiValue, TextStyle,
     };
     use cadmpeg_ir::scalar::PositiveLength;
     use cadmpeg_ir::units::FiniteVector;
@@ -761,8 +908,10 @@ mod tests {
         assert_eq!(page.entities_per_layer["VIEW_1_Front_CENTER"], 1);
         assert_eq!(page.entities_per_layer["VIEW_1_Front"], 0);
         let text = text_of(page);
-        assert!(text.contains("2\nVIEW_1_Front_COSMETIC_HIDDEN\n70\n0\n62\n7\n6\nHIDDEN\n"));
-        assert!(text.contains("2\nVIEW_1_Front_CENTER\n70\n0\n62\n7\n6\nCENTER\n"));
+        assert!(
+            text.contains("2\nVIEW_1_Front_COSMETIC_HIDDEN\n70\n0\n62\n3\n6\nHIDDEN\n370\n25\n")
+        );
+        assert!(text.contains("2\nVIEW_1_Front_CENTER\n70\n0\n62\n1\n6\nCENTER\n370\n25\n"));
     }
 
     #[test]
@@ -900,6 +1049,108 @@ mod tests {
             super::pages(&model, None, &mut Report::default()),
             Err(Error::Encode(message)) if message.contains("no TechDraw page")
         ));
+    }
+
+    #[test]
+    fn a_dimension_of_a_scaled_view_reaches_its_points_and_keeps_the_model_value() {
+        let mut model = model();
+        dimension(
+            &mut model,
+            PmiDimensionKind::Linear,
+            Some(MeasuredAlong::SheetX),
+            12.0,
+            PmiQuantity::Length,
+        );
+        if let DrawingDefinition::View(view) = &mut model.ir.model.drawings[1].definition {
+            view.scale = cadmpeg_ir::scalar::PositiveReal::new(2.0);
+        }
+        if let PmiDefinition::Presentation(shown) = &mut model.ir.model.pmi[1].definition {
+            shown.placement = Some(Placement::Drawing {
+                on: id("Front"),
+                at: FiniteVector::new([12.0, -10.0]),
+                rotation: None,
+            });
+        }
+        let pages = pages_of(&model);
+        let (entities, _) = check::check(&pages[0].bytes);
+        let dimension = entities.iter().find(|e| e.kind == "DIMENSION").unwrap();
+        // The view is at (20, 30) at twice the size: (0, 0) and (12, 8) of it are at (20, 30)
+        // and (44, 46). The text is measured on the sheet.
+        assert_eq!(dimension.point(13), [20.0, 30.0]);
+        assert_eq!(dimension.point(14), [44.0, 46.0]);
+        assert_eq!(dimension.point(11), [32.0, 20.0]);
+        assert_eq!(dimension.point(10), [44.0, 20.0]);
+        assert_eq!(
+            (dimension.number(42), dimension.text(1)),
+            (12.0, Some("12"))
+        );
+        assert_eq!(dimension.text(8), Some("DIMENSIONS"));
+    }
+
+    #[test]
+    fn a_note_with_a_stated_anchor_is_one_text_of_all_its_lines() {
+        let mut model = model();
+        model.ir.model.pmi = vec![presentation(
+            "Note",
+            PresentationForm::Note,
+            Some("first\n\nthird"),
+            Some([60.0, 100.0]),
+            Vec::new(),
+        )];
+        for (horizontal, vertical, attachment) in [
+            (HorizontalAnchor::Left, VerticalAnchor::Top, "1"),
+            (HorizontalAnchor::Center, VerticalAnchor::Middle, "5"),
+            (HorizontalAnchor::Right, VerticalAnchor::Bottom, "9"),
+        ] {
+            if let PmiDefinition::Presentation(shown) = &mut model.ir.model.pmi[0].definition {
+                shown.anchor = Some(TextAnchor {
+                    horizontal,
+                    vertical,
+                });
+            }
+            let pages = pages_of(&model);
+            assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 1);
+            let (entities, _) = check::check(&pages[0].bytes);
+            let note = entities.iter().find(|e| e.kind == "MTEXT").unwrap();
+            assert_eq!(note.text(1), Some("first\\P\\Pthird"));
+            assert_eq!(note.text(71), Some(attachment));
+            assert_eq!(note.point(10), [60.0, 100.0]);
+        }
+        if let PmiDefinition::Presentation(shown) = &mut model.ir.model.pmi[0].definition {
+            shown.anchor = Some(TextAnchor {
+                horizontal: HorizontalAnchor::Right,
+                vertical: VerticalAnchor::Baseline,
+            });
+        }
+        let pages = pages_of(&model);
+        let (entities, _) = check::check(&pages[0].bytes);
+        let lines: Vec<_> = entities
+            .iter()
+            .filter(|e| e.text(8) == Some("ANNOTATIONS"))
+            .map(|e| (e.text(72), e.point(11)))
+            .collect();
+        assert_eq!(
+            lines,
+            [(Some("2"), [60.0, 100.0]), (Some("2"), [60.0, 86.0])]
+        );
+    }
+
+    #[test]
+    fn a_replacement_text_too_long_for_a_dimension_is_kept_as_text() {
+        let mut model = model();
+        dimension(
+            &mut model,
+            PmiDimensionKind::Linear,
+            None,
+            12.0,
+            PmiQuantity::Length,
+        );
+        if let PmiDefinition::Presentation(shown) = &mut model.ir.model.pmi[1].definition {
+            shown.text = Some("Two lines\n".repeat(40));
+        }
+        let pages = pages_of(&model);
+        assert_eq!(pages[0].dimension_representation, "text_only");
+        check::check(&pages[0].bytes);
     }
 
     #[test]

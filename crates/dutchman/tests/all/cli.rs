@@ -3438,10 +3438,10 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         report["pages"][0]["dimension_representation"],
         "lines_and_text"
     );
-    assert_eq!(report["pages"][0]["entities_per_layer"]["DIMENSIONS"], 8);
+    assert_eq!(report["pages"][0]["entities_per_layer"]["DIMENSIONS"], 1);
     assert_eq!(report["pages"][0]["entities_per_layer"]["FRAME"], 6);
     assert_eq!(report["pages"][0]["entities_per_layer"]["TITLE_BLOCK"], 1);
-    assert_eq!(report["pages"][0]["entities_per_layer"]["ANNOTATIONS"], 2);
+    assert_eq!(report["pages"][0]["entities_per_layer"]["ANNOTATIONS"], 1);
     assert_eq!(report["pages"][0]["entities_per_layer"]["VIEW_0_Front"], 0);
     let losses = report["pages"][0]["losses"].as_array().unwrap();
     for subject in ["Front", "Top"] {
@@ -3457,7 +3457,7 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
             && loss["level"] == "Degraded"
             && loss["message"]
                 .as_str()
-                .is_some_and(|message| message.contains("generated non-associative lines"))),
+                .is_some_and(|message| message.contains("written as a DXF dimension"))),
         "{losses:?}"
     );
     let output = folder.path().join("box-Page.dxf");
@@ -3469,18 +3469,19 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         .iter()
         .map(|[code, value]| (*code, *value))
         .collect();
-    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 4);
+    // The title is a line of text, the note one text of two lines, and the dimension's text
+    // is in its block.
+    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 1);
+    assert_eq!(pairs.iter().filter(|p| **p == ("0", "MTEXT")).count(), 2);
+    assert_eq!(
+        pairs.iter().filter(|p| **p == ("0", "DIMENSION")).count(),
+        1
+    );
     assert_eq!(
         pairs.iter().filter(|p| **p == ("8", "ANNOTATIONS")).count(),
-        2
+        1
     );
-    let annotation_entities: Vec<_> = text
-        .split("0\nTEXT\n")
-        .filter(|entity| entity.contains("8\nANNOTATIONS\n"))
-        .collect();
-    assert_eq!(annotation_entities.len(), 2);
-    assert!(annotation_entities[0].contains("20\n100\n40\n5\n"));
-    assert!(annotation_entities[1].contains("20\n93\n40\n5\n"));
+    assert!(pairs.contains(&("1", "Synthetic box\\P30 x 20 x 10 mm")));
     assert!(pairs.contains(&("10", "120")));
     assert!(text.contains("Synthetic box"));
     assert!(!text.contains("%.2w"));
@@ -3530,10 +3531,9 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
     };
     presentation.text = Some("first\n\nthird".into());
     let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
-    assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 2);
+    assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 1);
     let text = String::from_utf8(pages[0].bytes.clone()).unwrap();
-    assert!(text.contains("20\n86\n"));
-    assert!(!text.contains("20\n93\n"));
+    assert!(text.contains("1\nfirst\\P\\Pthird\n"));
 }
 
 #[cfg(feature = "freecad")]
@@ -3626,26 +3626,20 @@ fn drawing_only_pages_support_selection_and_output_rules() {
 fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
     let _integration_test = crate::parallel_test();
     for (fixture, value, dimension_entities, frame_entities, representation) in [
-        ("techdraw", Some("30"), 8, 6, "lines_and_text"),
+        ("techdraw", Some("30"), 1, 6, "lines_and_text"),
         ("techdraw-pages", None, 0, 6, "none"),
-        (
-            "cadmpeg-techdraw-views",
-            Some("30"),
-            24,
-            8,
-            "lines_and_text",
-        ),
+        ("cadmpeg-techdraw-views", Some("30"), 3, 8, "lines_and_text"),
         (
             "cadmpeg-techdraw-dimensions",
             Some("R7"),
-            35,
+            6,
             8,
             "partial_lines_and_text",
         ),
         (
             "cadmpeg-techdraw-variants",
             Some("R11"),
-            43,
+            7,
             8,
             "partial_lines_and_text",
         ),
@@ -3676,9 +3670,12 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
             assert_eq!(page.entities_per_layer["TITLE_BLOCK"], 1, "{fixture}");
             assert!(page.entities_per_layer["ANNOTATIONS"] > 0, "{fixture}");
             assert!(text.contains("100\nAcDbText\n"), "{fixture}");
-            assert!(text.contains("40\n4\n"), "template text height: {fixture}");
+            assert!(
+                text.contains("40\n2.8\n"),
+                "template text height: {fixture}"
+            );
             let dimension_texts: Vec<_> = text
-                .split("0\nTEXT\n")
+                .split("0\nDIMENSION\n")
                 .skip(1)
                 .filter(|entity| entity.contains("8\nDIMENSIONS\n"))
                 .collect();
@@ -3766,8 +3763,8 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
     assert_eq!(page.entities_per_layer["VIEW_0_Front_CENTER"], 1);
     assert_eq!(page.entities_per_layer["VIEW_0_Front"], 0);
     let text = std::str::from_utf8(&page.bytes).unwrap();
-    assert!(text.contains("2\nVIEW_0_Front_COSMETIC_HIDDEN\n70\n0\n62\n7\n6\nHIDDEN\n"));
-    assert!(text.contains("2\nVIEW_0_Front_CENTER\n70\n0\n62\n7\n6\nCENTER\n"));
+    assert!(text.contains("2\nVIEW_0_Front_COSMETIC_HIDDEN\n70\n0\n62\n3\n6\nHIDDEN\n"));
+    assert!(text.contains("2\nVIEW_0_Front_CENTER\n70\n0\n62\n1\n6\nCENTER\n"));
 }
 
 #[test]
