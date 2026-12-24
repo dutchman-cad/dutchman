@@ -196,7 +196,7 @@ pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> 
                 .and_then(Value::as_str)
                 .is_some_and(|reason| reason.contains("retained features replay in SolidCraft"));
             return Some(if replayed {
-                "Only part of this history was checked: SolidCraft replayed the features that were kept and they match the original shape. The rest is the imported final shape, so the full history was not compared. It is not a warning that the history is wrong.".to_owned()
+                kept_features_note(report)
             } else {
                 let help = if command_line {
                     "A STEP export of the same design beside the file gives the check an original shape to compare with."
@@ -213,6 +213,52 @@ pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> 
         }
     };
     Some(message.to_owned())
+}
+
+/// What the check says about the kept features of a history that stops early, once SolidCraft
+/// has replayed them. A replay without errors does not show that they match the original.
+fn kept_features_note(report: &Value) -> String {
+    const REST: &str = "The rest is the imported final shape, which is not affected.";
+    let builds = report
+        .pointer("/history/features")
+        .and_then(Value::as_array)
+        .is_some_and(|features| {
+            features.iter().any(|feature| {
+                feature.get("status").and_then(Value::as_str) == Some("mapped")
+                    && !matches!(
+                        feature.get("kind").and_then(Value::as_str),
+                        Some("sketch" | "spatial_sketch")
+                    )
+            })
+        });
+    // Only the check itself knows that it compared them. In an assembly it says so for one part,
+    // which proves nothing about the others.
+    let compared = report
+        .pointer("/verification/reason")
+        .and_then(Value::as_str)
+        .is_some_and(|reason| reason.contains("the bodies they make match the ones"))
+        && report
+            .pointer("/history/parts")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty);
+    let found = match report.pointer("/history/unchecked").and_then(Value::as_u64) {
+        // A report from an older version, which did not record it.
+        None => "This report does not say whether they match the original.".to_owned(),
+        Some(0) if compared => {
+            "The bodies they build match the ones the original stores at that point.".to_owned()
+        }
+        // Features re-applied to the final body, or a base feature: nothing was compared.
+        Some(0) if builds => "They were not compared with the original.".to_owned(),
+        Some(0) => "They are sketches, which build no shape to compare.".to_owned(),
+        Some(1) => "The position and shape of 1 of them could not be confirmed against the \
+                    original, so check it before you edit it."
+            .to_owned(),
+        Some(n) => format!(
+            "The position and shape of {n} of them could not be confirmed against the original, \
+             so check them before you edit them."
+        ),
+    };
+    format!("SolidCraft replayed the features that were kept. {found} {REST}")
 }
 
 /// How a loss reads in the default view: its plain sentence (see `dutchman_core::PLAIN_NOTES`)
@@ -1191,6 +1237,7 @@ fn part_fields(parts: &[dutchman_core::PartHistory]) -> Value {
                 "rebuilt": part.rebuilt,
                 "needing": part.needing,
                 "reapplied": part.reapplied,
+                "unchecked": part.unchecked,
             })
         })
         .collect()
@@ -1258,6 +1305,9 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
             if let (true, Some(fields)) = (feature.profile_unverified, row.as_object_mut()) {
                 fields.insert("profile_unverified".to_owned(), json!(true));
             }
+            if let (true, Some(fields)) = (feature.body_unchecked, row.as_object_mut()) {
+                fields.insert("body_unchecked".to_owned(), json!(true));
+            }
             if let (true, Some(fields)) = (feature.reapplied, row.as_object_mut()) {
                 fields.insert("reapplied".to_owned(), json!(true));
             }
@@ -1293,6 +1343,11 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
         .iter()
         .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
         .count();
+    let unchecked = outcome
+        .features
+        .iter()
+        .filter(|f| f.status == FeatureStatus::Mapped && f.body_unchecked && !f.reapplied)
+        .count();
     let needing = outcome
         .features
         .iter()
@@ -1313,7 +1368,7 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
         json!({"status": status, "reason": reason}),
     );
     let mut history = json!({"mapped": mapped, "total": total, "rebuilt": rebuilt,
-        "needing": needing, "reapplied": reapplied, "features": features});
+        "needing": needing, "reapplied": reapplied, "unchecked": unchecked, "features": features});
     // The first feature not converted: from it on, the design is one imported body.
     if let (Mode::PartialHistory, Some(rest), Some(fields)) = (
         outcome.mode,
@@ -1926,7 +1981,8 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
 pub fn estimate(estimate: Option<crate::choices::Estimate>) -> Value {
     estimate.map_or(Value::Null, |e| {
         json!({"peak_bytes": e.peak_bytes, "seconds": e.seconds, "seconds_exact": e.seconds_exact, "band": e.band,
-            "memory_band": e.memory_band, "time_band": e.time_band})
+            "memory_band": e.memory_band, "time_band": e.time_band,
+            "history_memory_uncertain": e.history_memory_uncertain})
     })
 }
 
@@ -2075,6 +2131,7 @@ mod tests {
         mapped.source_id = Some("feature-1".into());
         mapped.selected_face_ids = vec!["face-1".into()];
         mapped.profile_unverified = true;
+        mapped.body_unchecked = true;
         mapped.reapplied = true;
         mapped.final_body = true;
         mapped.inferred = Some(Inferred {
@@ -2099,6 +2156,7 @@ mod tests {
             rebuilt: 0,
             needing: 2,
             reapplied: 1,
+            unchecked: 0,
         });
         report.record_missing_geometry(dutchman_core::MissingGeometry {
             name: "Test".into(),
@@ -2453,6 +2511,7 @@ mod tests {
             band: 0.6,
             memory_band: 0.55,
             time_band: None,
+            history_memory_uncertain: false,
         }));
         assert_eq!(value["seconds"], json!(1));
         assert_eq!(value["seconds_exact"], json!(0.17));
@@ -2466,8 +2525,10 @@ mod tests {
             band: 0.25,
             memory_band: 0.25,
             time_band: Some(0.2),
+            history_memory_uncertain: false,
         }));
         assert_eq!(timed["time_band"], json!(0.2));
+        assert_eq!(timed["history_memory_uncertain"], json!(false));
         assert!(estimate(None).is_null());
     }
 
@@ -2526,6 +2587,7 @@ mod tests {
                 ordinal: Some(3),
                 variant: Some("fillet, 1 radius group".to_owned()),
                 profile_unverified: false,
+                body_unchecked: false,
                 reapplied: false,
                 final_body: false,
                 inferred: None,
@@ -2867,6 +2929,7 @@ mod tests {
             ordinal: None,
             variant: None,
             profile_unverified: false,
+            body_unchecked: false,
             reapplied: false,
             final_body: false,
             inferred: None,
@@ -2978,6 +3041,7 @@ mod tests {
             rebuilt: 1,
             needing: 2,
             reapplied: 0,
+            unchecked: 0,
         });
         report.push_part(dutchman_core::PartHistory {
             name: "Rail".to_owned(),
@@ -2987,13 +3051,14 @@ mod tests {
             rebuilt: 0,
             needing: 0,
             reapplied: 0,
+            unchecked: 0,
         });
         let out = Value::Object(success(CONVERT, json!({}), &report));
         assert_eq!(
             out["history"]["parts"],
             json!([
-                {"name": "Bracket", "status": "flattened", "reason": "feature \"Extrude1\": not mapped yet", "mapped": 1, "total": 2, "rebuilt": 1, "needing": 2, "reapplied": 0},
-                {"name": "Rail", "status": "not_applicable", "reason": "the design carries no feature history", "mapped": 0, "total": 0, "rebuilt": 0, "needing": 0, "reapplied": 0},
+                {"name": "Bracket", "status": "flattened", "reason": "feature \"Extrude1\": not mapped yet", "mapped": 1, "total": 2, "rebuilt": 1, "needing": 2, "reapplied": 0, "unchecked": 0},
+                {"name": "Rail", "status": "not_applicable", "reason": "the design carries no feature history", "mapped": 0, "total": 0, "rebuilt": 0, "needing": 0, "reapplied": 0, "unchecked": 0},
             ])
         );
     }
@@ -3137,11 +3202,24 @@ mod compact_loss_tests {
         let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
         wire["geometry"]["bodies"][0]["name"] = json!("Block");
         wire["geometry"]["bodies"][0]["visible"] = json!(false);
-        wire["model"]["parameters"] = json!([{
-            "id": "synthetic:model:parameter#1", "ordinal": 0,
-            "name": "width", "expression": "7 mm",
-            "value": {"kind": "length", "value": 7.0},
-            "dependencies": [], "properties": {}
+        // The parameter belongs to the design layer: a scope of the cube's product definition
+        // with an empty timeline, and one length parameter of the scope.
+        let definition = wire["model"]["product_definitions"][0]["id"].clone();
+        wire["design"]["scopes"] = json!([{"definition": definition, "roots": ["synthetic:design:container#1"],
+            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}]);
+        wire["design"]["containers"] = json!([{"kind": "ordered", "value": {
+            "id": "synthetic:design:container#1", "kind": "timeline",
+            "members": [], "folders": [], "rollback": {"kind": "end"}}}]);
+        wire["design"]["parameters"] = json!([{
+            "id": "synthetic:design:parameter#1", "scope": definition, "position": 0,
+            "native_options": {}, "source_settings": {},
+            "name": "width",
+            "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+            "unit": [{"symbol": "mm", "power": 1}],
+            "definition": {"kind": "expression", "value": {"kind": "source", "value": {
+                "dialect": {"kind": "fusion"},
+                "tokens": [{"kind": "text", "value": "7 mm"}], "unplaced": []}}},
+            "value": {"kind": "number", "value": 7.0}
         }]);
         let model = Model {
             ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
@@ -3172,6 +3250,7 @@ mod compact_loss_tests {
                     ordinal: Some(0),
                     variant: None,
                     profile_unverified: false,
+                    body_unchecked: false,
                     reapplied: false,
                     final_body: false,
                     inferred: None,
@@ -3219,20 +3298,36 @@ mod compact_loss_tests {
         }
         fn records(mut model: Model, keys: &[u32]) -> Model {
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-            wire["model"]["features"] =
-                json!(keys.iter().map(|key| json!({
-                "id": format!("synthetic:model:feature#{key}"), "ordinal": key,
-                "name": format!("Plane{key}"), "suppressed": false,
-                "definition": {"kind": "operation", "value": {
-                    "kind": "datum_principal_plane", "value": {"plane": "top"}}},
-                "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
-            })).collect::<Vec<_>>());
-            wire["model"]["parameters"] = json!(keys
+            let scope = "synthetic:design:product-definition#1";
+            let timeline = "synthetic:design:container#1";
+            let resolved = json!({"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0}, "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0}});
+            let features: Vec<_> = keys
+                .iter()
+                .map(|key| {
+                    json!({"id": format!("synthetic:design:feature#{key}"), "name": format!("Plane{key}"),
+                        "definition": {"operation": {"kind": "datum", "value": {
+                            "element": {"kind": "plane", "value": {"inputs": [], "after": [],
+                                "resolved_in": {}, "resolved": resolved}},
+                            "native_options": {}, "source_settings": {}}}}})
+                })
+                .collect();
+            let design = &mut wire["design"];
+            design["scopes"] = json!([{"definition": scope, "roots": [timeline], "active_arrangements": [],
+                "occurrences": {}, "current": [], "unproduced": []}]);
+            design["containers"] = json!([{"kind": "ordered", "value": {"id": timeline, "kind": "timeline",
+                "members": features.iter().map(|f| json!({"kind": "feature", "value": f["id"]})).collect::<Vec<_>>(),
+                "folders": [], "rollback": {"kind": "end"}}}]);
+            design["features"] = json!(features);
+            design["parameters"] = json!(keys
                 .iter()
                 .map(|key| json!({
-                    "id": format!("synthetic:model:parameter#{key}"), "ordinal": key,
-                    "name": format!("length{key}"), "expression": "7 mm",
-                    "dependencies": [], "properties": {}
+                    "id": format!("synthetic:design:parameter#{key}"), "scope": scope,
+                    "name": format!("length{key}"),
+                    "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+                    "unit": [{"symbol": "mm", "power": 1}], "definition": {"kind": "driven"},
+                    "value": {"kind": "number", "value": 7.0},
+                    "native_options": {}, "source_settings": {}
                 }))
                 .collect::<Vec<_>>());
             model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
@@ -3443,6 +3538,7 @@ mod output_link_tests {
                     ordinal: Some(0),
                     variant: None,
                     profile_unverified: false,
+                    body_unchecked: false,
                     reapplied: false,
                     final_body: false,
                     inferred: None,
@@ -3625,13 +3721,61 @@ mod plain_note_tests {
             app.contains("Add matching STEP") && !app.contains("turn on"),
             "{app}"
         );
-        // Checking on, the kept part replayed and matches: say what was checked.
+        // Checking on, the kept part replayed: say what was confirmed, never more.
         let replayed = partial(
             "history stopped at Hole1 (2 of 3 features rebuilt); the rest is the imported final shape; retained features replay in SolidCraft; the full history is not verified",
             "partial_history",
         );
         let cli = unverified_history(&replayed, true).unwrap();
         assert!(cli.contains("replayed the features that were kept"));
+        assert!(cli.contains("does not say whether they match"), "{cli}");
+        let counted = |unchecked: u64, kind: &str| {
+            let mut report = replayed.clone();
+            report["history"] = json!({"unchecked": unchecked,
+                "features": [{"kind": kind, "status": "mapped"}]});
+            unverified_history(&report, true).unwrap()
+        };
+        for count in [1, 2] {
+            let note = counted(count, "extrude");
+            assert!(
+                note.contains(&format!("{count} of them could not be confirmed"))
+                    && !note.contains("match"),
+                "{note}"
+            );
+        }
+        // Nothing counted is not a match: the check has to say that it compared them.
+        for kind in ["extrude", "base_feature"] {
+            let note = counted(0, kind);
+            assert!(
+                note.contains("were not compared with the original"),
+                "{note}"
+            );
+            assert!(!note.contains("match"), "{note}");
+        }
+        let mut reapplied = replayed.clone();
+        reapplied["history"] = json!({"unchecked": 0, "reapplied": 1,
+            "features": [{"kind": "hole", "status": "mapped", "reapplied": true}]});
+        let note = unverified_history(&reapplied, true).unwrap();
+        assert!(
+            note.contains("were not compared") && !note.contains("match"),
+            "{note}"
+        );
+        let mut compared = replayed.clone();
+        let reason = format!(
+            "{}; the bodies they make match the ones the original stores at that point",
+            compared["verification"]["reason"].as_str().unwrap()
+        );
+        compared["verification"]["reason"] = json!(reason);
+        compared["history"] = json!({"unchecked": 0,
+            "features": [{"kind": "extrude", "status": "mapped"}]});
+        assert!(unverified_history(&compared, true)
+            .unwrap()
+            .contains("match the ones the original stores"));
+        compared["history"]["parts"] = json!([{"name": "Bracket"}, {"name": "Rail"}]);
+        assert!(!unverified_history(&compared, true)
+            .unwrap()
+            .contains("match"));
+        assert!(!counted(0, "sketch").contains("match"));
         assert!(
             !cli.contains("--no-verify") && !cli.contains("STEP export"),
             "{cli}"

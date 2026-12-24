@@ -104,10 +104,22 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let placed = axis(construction.get("axis"), sketch.normal, sketch.origin)?;
     let axis =
         sketch_line(construction.get("axis"), &sketch_id, sketch).unwrap_or_else(|| placed.clone());
-    let (mut angle, symmetric) = sweep(construction.get("extent"))?;
+    let extent = construction.get("extent");
+    if extent.is_some_and(|extent| {
+        ["termination", "first", "second"].iter().any(|key| {
+            extent
+                .get(key)
+                .and_then(|end| number(end.get("angle")))
+                .is_some_and(|angle| angle < 0.0)
+        })
+    }) && !crate::VersionGate::SignedRevolve.supported(ctx.target_version)
+    {
+        return Err("a negative revolve angle is not supported yet on targets before SolidCraft 0.60.0; kept the final geometry".to_owned());
+    }
+    let (mut angle, symmetric) = sweep(extent)?;
     let mut bound = None;
     let mut face_side = false;
-    if !symmetric && TAU - angle > FULL_TURN {
+    if !symmetric && TAU - angle.abs() > FULL_TURN {
         if surface {
             return Err("one-sided partial surface revolves are not mapped yet (their sweep side is not proven)".to_owned());
         }
@@ -124,9 +136,11 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             )?
         };
         face_side = face_profile.is_some();
-        bound = ctx.owned_parameter(feature, "AlongAngle", angle.abs());
+        bound = ctx
+            .bound_parameter(feature, angle.abs())
+            .or_else(|| ctx.owned_parameter(feature, "AlongAngle", angle.abs()));
     }
-    if surface && TAU - angle <= FULL_TURN {
+    if surface && TAU - angle.abs() <= FULL_TURN {
         return Err(
             "full-turn surface revolves are not supported yet (SolidCraft closes them into a solid)"
                 .to_owned(),
@@ -303,8 +317,11 @@ fn sweep_sign(
                 let b = at(p2(geometry.get("end")).ok_or(missing)?);
                 (a.min(b), a.max(b))
             }
-            // A whole carrier disk is a conservative bound even for a trimmed arc.
-            Some("circle" | "arc" | "ellipse") => {
+            // The arc of a dome or a ball section stays on one side of an axis its circle
+            // crosses, so an arc is bounded by what it covers.
+            Some("arc") => arc_bounds(geometry, at).ok_or(missing)?,
+            // A whole carrier disk is a conservative bound even for a trimmed ellipse.
+            Some("circle" | "ellipse") => {
                 let center = at(p2(geometry.get("center")).ok_or(missing)?);
                 let radius = if geometry.get("kind").and_then(Value::as_str) == Some("ellipse") {
                     number(geometry.get("major_radius"))
@@ -341,6 +358,29 @@ fn sweep_sign(
         return Err(missing.to_owned());
     }
     Ok(sign)
+}
+
+/// The least and greatest value over an arc of `at`, which is affine in the sketch point.
+fn arc_bounds(geometry: &Value, at: impl Fn([f64; 2]) -> f64) -> Option<(f64, f64)> {
+    let [u, v] = p2(geometry.get("center"))?;
+    let radius = number(geometry.get("radius")).filter(|radius| *radius > 0.0)?;
+    let start = number(geometry.get("start_angle"))?;
+    let end = number(geometry.get("end_angle"))?;
+    // Angles keep their signed sweep: a clockwise arc covers what its reverse covers.
+    let (from, sweep) = (start.min(end), (end - start).abs());
+    let base = at([u, v]);
+    let x = at([u + radius, v]) - base;
+    let y = at([u, v + radius]) - base;
+    let value = |angle: f64| base + x * angle.cos() + y * angle.sin();
+    let steepest = y.atan2(x);
+    let (mut low, mut high) = (value(start).min(value(end)), value(start).max(value(end)));
+    for angle in [steepest, steepest + std::f64::consts::PI] {
+        if (angle - from).rem_euclid(TAU) <= sweep {
+            low = low.min(value(angle));
+            high = high.max(value(angle));
+        }
+    }
+    Some((low, high))
 }
 
 /// Selections produced by `profile` contain curve ids in bounded nested arrays/objects.
@@ -405,8 +445,8 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
         let termination = termination.unwrap_or(&Value::Null);
         match termination.get("kind").and_then(Value::as_str) {
             Some("angle") => number(termination.get("angle"))
-                .filter(|angle| *angle > 0.0 && *angle <= TAU + FULL_TURN)
-                .map(|angle| angle.min(TAU))
+                .filter(|angle| angle.abs() > 0.0 && angle.abs() <= TAU + FULL_TURN)
+                .map(|angle| angle.signum() * angle.abs().min(TAU))
                 .ok_or_else(|| "its angle is malformed".to_owned()),
             Some("to_face") if number(termination.get("offset")).is_some_and(|v| v != 0.0) => Err(
                 "to-face revolves with an offset are not supported yet (SolidCraft has no angular end offset option)"
@@ -439,10 +479,10 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
         }
     };
     match extent.get("kind").and_then(Value::as_str) {
-        Some("symmetric") => Ok((angle(extent.get("termination"))?, true)),
+        Some("symmetric") => Ok((angle(extent.get("termination"))?.abs(), true)),
         Some("one_sided") => {
             let turn = angle(extent.get("termination"))?;
-            if TAU - turn <= FULL_TURN {
+            if TAU - turn.abs() <= FULL_TURN {
                 Ok((TAU, false))
             } else {
                 Ok((turn, false))
@@ -451,6 +491,9 @@ fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
         Some("two_sided") => {
             let first = angle(extent.get("first"))?;
             let second = angle(extent.get("second"))?;
+            if first < 0.0 || second < 0.0 {
+                return Err("signed two-sided revolve ends are not supported yet (their angular start is not proven)".to_owned());
+            }
             if first + second > TAU + FULL_TURN {
                 return Err(
                     "a two-sided revolve beyond a full turn is not supported yet".to_owned(),
@@ -510,6 +553,40 @@ mod tests {
         assert!(sweep(Some(&to_face))
             .unwrap_err()
             .contains("to-face revolves"));
+    }
+
+    #[test]
+    fn signed_sweeps_preserve_direction_and_refuse_ambiguous_ends() {
+        for turn in [-PI, PI] {
+            assert_eq!(
+                sweep(Some(
+                    &json!({"kind":"one_sided", "termination":angle(turn)})
+                )),
+                Ok((turn, false))
+            );
+            assert_eq!(
+                sweep(Some(
+                    &json!({"kind":"symmetric", "termination":angle(turn)})
+                )),
+                Ok((PI, true))
+            );
+        }
+        assert_eq!(
+            sweep(Some(
+                &json!({"kind":"one_sided", "termination":angle(-TAU)})
+            )),
+            Ok((TAU, false))
+        );
+        for turn in [0.0, TAU + 0.01, -TAU - 0.01] {
+            assert!(sweep(Some(
+                &json!({"kind":"one_sided", "termination":angle(turn)})
+            ))
+            .is_err());
+        }
+        assert!(sweep(Some(
+            &json!({"kind":"two_sided", "first":angle(-1.0), "second":angle(1.0)})
+        ))
+        .is_err());
     }
 
     #[test]

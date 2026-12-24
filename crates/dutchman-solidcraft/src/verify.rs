@@ -8,6 +8,7 @@ use crate::SolidCraftEvaluator;
 pub(crate) mod checkpoints;
 mod evidence;
 mod regions;
+pub(crate) mod states;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
 #[cfg(not(target_family = "wasm"))]
@@ -751,6 +752,8 @@ pub enum VersionGate {
     /// geometry. Every target before it already loses split-face history, so it adds no history
     /// notice.
     SquareFaceChamfer,
+    /// Negative source revolve angles composed with the proven sketch sweep side.
+    SignedRevolve,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
     /// Planar extrude face picks evaluated from circular or classified trims.
@@ -776,6 +779,10 @@ pub enum VersionGate {
     /// Sketch-point holes that keep a stated direction leaving the material (`single`, `flip`).
     /// 0.54.0 is the oldest release checked to take both.
     HoleSketchPointSide,
+    /// Directed through-all holes that keep their open side with the sketch-point side control.
+    /// New work, so it starts at the default target, inside the support window; older targets keep
+    /// SolidCraft's legacy single placement.
+    DirectedThroughHoleSide,
     /// Thread features named by an inch Unified designation such as `1/4-20 UNC-2A`
     /// (solidcraft#20136). No release carries it yet, so it has no minimum version and no
     /// known target supports it. When a release does, give it that release here.
@@ -784,6 +791,13 @@ pub enum VersionGate {
     /// distance from the extrude's start to the plane. Blind extents predate the window; the
     /// gate starts at the oldest release of the support window.
     WorkPlaneExtent,
+    /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
+    /// 0.51.0; the gate starts at the default target, which is inside the support window.
+    CornerJoin,
+    /// A coil of hollow section, written as an outer coil and a coil cut along it. SolidCraft
+    /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
+    /// window.
+    HollowCoil,
 }
 
 impl VersionGate {
@@ -799,6 +813,7 @@ impl VersionGate {
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
+            Self::DirectedThroughHoleSide => SolidCraftVersion::V0_60_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -809,6 +824,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
+            Self::SignedRevolve => SolidCraftVersion::V0_60_0,
             Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
@@ -818,6 +834,8 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
+            Self::CornerJoin => SolidCraftVersion::V0_60_0,
+            Self::HollowCoil => SolidCraftVersion::V0_60_0,
         }
     }
 
@@ -922,12 +940,15 @@ impl SolidCraftVersion {
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 
+    /// The default target when design-layer history was mapped: negative revolve angles, corner
+    /// joins and blend edges named by generated faces start here.
+    pub const V0_60_0: Self = Self([0, 60, 0]);
+
     /// First release whose CLI eval path can be avoided with a measured inspection.
     pub const V0_53_0: Self = Self([0, 53, 0]);
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
-
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
 
@@ -1676,6 +1697,7 @@ pub(crate) fn replay_named(
                     .iter()
                     .enumerate()
                     .map(|(index, body)| Placed {
+                        lengths: box_lengths(body.bounds),
                         center: body.center,
                         size: body.size,
                         volume: eval
@@ -1799,6 +1821,7 @@ pub(crate) fn source_checkpoint(
         .iter()
         .enumerate()
         .map(|(index, body)| Placed {
+            lengths: box_lengths(body.bounds),
             center: body.center,
             size: body.size,
             volume: eval
@@ -2396,6 +2419,7 @@ mod extent_surface_tests {
 /// Where a replayed body is: the center and diagonal of its box, when SolidCraft gives them.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Placed {
+    pub lengths: Option<[f64; 3]>,
     pub center: Option<[f64; 3]>,
     pub size: Option<f64>,
     pub volume: Option<f64>,
@@ -2406,6 +2430,7 @@ pub(crate) struct Placed {
 /// is the solid's own (`exact`) or one over points sampled on its edges.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct StoredBody {
+    pub lengths: Option<[f64; 3]>,
     pub center: [f64; 3],
     pub exact: bool,
     pub volume: Option<f64>,
@@ -2528,6 +2553,94 @@ pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Pla
     }
 }
 
+fn box_lengths(bounds: Option<([f64; 3], [f64; 3])>) -> Option<[f64; 3]> {
+    let (low, high) = bounds?;
+    let lengths = [
+        high.first()? - low.first()?,
+        high.get(1)? - low.get(1)?,
+        high.get(2)? - low.get(2)?,
+    ];
+    lengths
+        .iter()
+        .all(|v| v.is_finite() && *v >= 0.0)
+        .then_some(lengths)
+}
+
+/// Outside cuts must also prove that no material remains outside the estimated region.
+/// Pair once by center, then compare that same body's box lengths.
+pub(crate) fn outside_bodies_match(
+    stored: &[StoredBody],
+    replayed: Option<&[Placed]>,
+) -> Result<(), String> {
+    let missing = "the recorded result has no measured size at this step";
+    let replayed = replayed.ok_or(missing)?;
+    if stored.is_empty() || stored.len() != replayed.len() {
+        return Err(
+            "the outside cut's result body count differs from the recorded result".to_owned(),
+        );
+    }
+    let mut free: Vec<_> = replayed.iter().collect();
+    for body in stored {
+        let want = body.lengths.ok_or(missing)?;
+        let (minimum, share) = if body.exact {
+            crate::tolerances::STORED_EXACT
+        } else {
+            crate::tolerances::STORED_SAMPLED
+        };
+        let mut nearest: Option<(usize, f64, f64)> = None;
+        for (slot, got) in free.iter().enumerate() {
+            let center = got
+                .center
+                .ok_or("a replayed result body has no measured center")?;
+            let size = got.size.ok_or(missing)?;
+            let distance = body
+                .center
+                .iter()
+                .zip(center)
+                .map(|(a, b)| (a - b).powi(2))
+                .sum::<f64>()
+                .sqrt();
+            if nearest.is_none_or(|(_, best, _)| distance < best) {
+                nearest = Some((slot, distance, (size * share).max(minimum)));
+            }
+        }
+        let (slot, distance, tolerance) = nearest.ok_or(missing)?;
+        let got = free.get(slot).ok_or(missing)?.lengths.ok_or(missing)?;
+        if !distance.is_finite()
+            || distance > tolerance
+            || want
+                .iter()
+                .zip(got)
+                .any(|(a, b)| !a.is_finite() || !b.is_finite() || (a - b).abs() > 2.0 * tolerance)
+        {
+            return Err(
+                "the outside cut's result box differs from the recorded result at this step"
+                    .to_owned(),
+            );
+        }
+        free.remove(slot);
+    }
+    Ok(())
+}
+
+/// Whether every stored body states a volume and a face count, and the replay holds exactly
+/// those bodies, in the same places and with the same measures.
+pub(crate) fn whole_shape_matches(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+) -> bool {
+    stored.zip(replayed).is_some_and(|(stored, replayed)| {
+        stored.len() == replayed.len()
+            && stored
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+            && replayed
+                .iter()
+                .all(|body| body.volume.is_some() && body.faces.is_some())
+    }) && bodies_match(stored, replayed)
+        && profile_bodies_differ(stored, replayed).is_none()
+}
+
 /// What is wrong with a design's body `volumes` in SolidCraft, for a design with
 /// `bodies.solids` solid bodies (0: not counted): bodies inside out, and solids without a volume.
 ///
@@ -2536,13 +2649,13 @@ pub(crate) fn bodies_match(stored: Option<&[StoredBody]>, replayed: Option<&[Pla
 /// many bodies inside out as the design has sheets are taken for them, and only the rest are
 /// reported.
 fn volume_problems(volumes: &[f64], bodies: Expected) -> Vec<String> {
-    let solids = bodies.solids;
+    let solids = bodies.solids.saturating_sub(bodies.surfaced);
     let mut problems = Vec::new();
     let inside_out = volumes
         .iter()
         .filter(|v| **v < -NO_VOLUME)
         .count()
-        .saturating_sub(bodies.sheets);
+        .saturating_sub(bodies.sheets.saturating_add(bodies.surfaced));
     if inside_out > 0 {
         problems.push(format!(
             "SolidCraft reads {inside_out} bod{} inside out, with a negative volume",
@@ -2582,6 +2695,9 @@ pub(crate) struct Expected {
     pub sheets: usize,
     /// Connected regions when the entire source is one solid body; zero otherwise.
     pub single_body_regions: usize,
+    /// Solids written as open surfaces because SolidCraft showed nothing of them as solids;
+    /// the report already says so, and they are still counted in `solids`.
+    pub surfaced: usize,
 }
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
@@ -2636,6 +2752,8 @@ pub(crate) struct Opened {
     pub volume: f64,
     /// SolidCraft says that it left out or couldn't import some of the geometry.
     pub omitted: bool,
+    /// The bodies SolidCraft may show nothing of ([`crate::empty_bodies::is_suspect`]).
+    pub empty: u64,
 }
 
 impl Opened {
@@ -2651,6 +2769,12 @@ impl Opened {
         };
         for body in &eval.bodies {
             opened.bodies = opened.bodies.saturating_add(1);
+            let extent = body
+                .bounds
+                .map(|(low, high)| crate::empty_bodies::has_extent(&low, &high));
+            if crate::empty_bodies::is_suspect(body.faces, extent, body.unmeasured) {
+                opened.empty = opened.empty.saturating_add(1);
+            }
             if body.volume.is_finite() && body.volume > NO_VOLUME {
                 opened.with_volume = opened.with_volume.saturating_add(1);
                 opened.volume += body.volume;
@@ -2686,7 +2810,7 @@ fn shown(eval: &Eval, expected: Expected) -> Shown {
     // SolidCraft merges faces that share a surface, so the face count is no measure. An import
     // has no original area or volume to compare, so an open shell is still a fault, except for
     // the design's sheets, which are open by design. SolidCraft may join several warnings.
-    let mut sheets = expected.sheets;
+    let mut sheets = expected.sheets.saturating_add(expected.surfaced);
     problems.extend(
         eval.warnings
             .iter()
@@ -2765,26 +2889,14 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
             expected.len()
         ));
     }
-    let mut replayed = replayed.to_vec();
-    for want in expected {
-        let distance = |got: &Measured| {
-            got.center
-                .zip(want.center)
-                .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b))
-        };
-        let nearest = replayed.iter().enumerate().min_by(|(_, a), (_, b)| {
-            distance(a).total_cmp(&distance(b)).then_with(|| {
-                (a.volume - want.volume)
-                    .abs()
-                    .total_cmp(&(b.volume - want.volume).abs())
-            })
-        });
-        let Some((index, _)) = nearest else {
-            // The count check ensures an unpaired body for every original.
-            break;
-        };
-        let got = replayed.remove(index);
-        let got = &got;
+    let pairs: Vec<(&Measured, &Measured)> = pair_bodies(replayed, expected)
+        .into_iter()
+        .filter_map(|(got, want)| replayed.get(got).zip(expected.get(want)))
+        .collect();
+    for (got, want) in &pairs {
+        if got.unmeasured || want.unmeasured {
+            continue;
+        }
         // Placement evidence remains useful even when one evaluator omits bounds.
         // Requiring the complete tuple silently accepted translated rebuilt bodies.
         let (minimum, share) = POSITION_BOX_ALLOWANCE;
@@ -2828,7 +2940,100 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
             }
         }
     }
+    // Only an open sheet, which has no volume either, may be the body SolidCraft could not
+    // measure. A solid in its place has nothing that matches it.
+    let half_measured = || {
+        pairs
+            .iter()
+            .filter(|(got, want)| got.unmeasured != want.unmeasured)
+    };
+    if let Some((got, want)) = half_measured().find(|(got, want)| got.is_solid() || want.is_solid())
+    {
+        return Outcome::Differs(if got.unmeasured {
+            format!(
+                "a body's volume is unknown because SolidCraft could not measure it, the original's \
+                 {:.6} mm³",
+                want.volume
+            )
+        } else {
+            format!(
+                "a body's volume is {:.6} mm³, the original's unknown because SolidCraft could not \
+                 measure it",
+                got.volume
+            )
+        });
+    }
+    if let Some((got, _)) = half_measured().next() {
+        return Outcome::Unverified(format!(
+            "SolidCraft could not measure every body of the {}",
+            if got.unmeasured {
+                "rebuild"
+            } else {
+                "original"
+            }
+        ));
+    }
     Outcome::Matches
+}
+
+/// Which body of the rebuild stands for which of the original, by their places in the two lists;
+/// a side with more bodies has some left over.
+///
+/// An unmeasured body reads as zero volume with no box, which an open sheet's measures would
+/// match, so the measured bodies pair with each other first: each body of the side that has fewer
+/// takes the nearest on the other. An unmeasured body then takes a measured one left over, or
+/// another unmeasured one.
+fn pair_bodies(replayed: &[Measured], expected: &[Measured]) -> Vec<(usize, usize)> {
+    let split = |bodies: &[Measured]| -> (Vec<usize>, Vec<usize>) {
+        (0..bodies.len()).partition(|&at| bodies.get(at).is_some_and(|body| !body.unmeasured))
+    };
+    let ((measured_replayed, lost_replayed), (measured_expected, lost_expected)) =
+        (split(replayed), split(expected));
+    let fewer_replayed = measured_replayed.len() < measured_expected.len();
+    let (fewer, mut others, few, many) = if fewer_replayed {
+        (measured_replayed, measured_expected, replayed, expected)
+    } else {
+        (measured_expected, measured_replayed, expected, replayed)
+    };
+    let mut pairs = Vec::new();
+    for at in fewer {
+        let rank = |other: usize| {
+            few.get(at).zip(many.get(other)).map(|(one, other)| {
+                (
+                    one.is_solid() != other.is_solid(),
+                    one.center
+                        .zip(other.center)
+                        .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b)),
+                    (one.volume - other.volume).abs(),
+                )
+            })
+        };
+        let nearest = others.iter().enumerate().min_by(|(_, a), (_, b)| {
+            rank(**a)
+                .zip(rank(**b))
+                .map_or(std::cmp::Ordering::Equal, |(a, b)| {
+                    a.0.cmp(&b.0)
+                        .then(a.1.total_cmp(&b.1))
+                        .then(a.2.total_cmp(&b.2))
+                })
+        });
+        if let Some((slot, _)) = nearest {
+            pairs.push((at, others.remove(slot)));
+        }
+    }
+    let (lost_few, lost_many) = if fewer_replayed {
+        (lost_replayed, lost_expected)
+    } else {
+        (lost_expected, lost_replayed)
+    };
+    others.extend(lost_many);
+    pairs.extend(lost_few.into_iter().zip(others));
+    if !fewer_replayed {
+        for pair in &mut pairs {
+            *pair = (pair.1, pair.0);
+        }
+    }
+    pairs
 }
 
 fn center_distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
@@ -2861,6 +3066,9 @@ fn mesh_slack(a: &Measured, b: &Measured) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 struct Measured {
     volume: f64,
+    /// Whether SolidCraft names an error for it instead of measuring it ("nonpositive mass or
+    /// volume"): its zero volume and missing measures are then no measurement.
+    unmeasured: bool,
     /// Whether its shell is closed, when SolidCraft says.
     closed: Option<bool>,
     /// How many faces it has, when SolidCraft says.
@@ -2873,6 +3081,13 @@ struct Measured {
     center: Option<[f64; 3]>,
     /// The minimum and maximum corners of its box, when SolidCraft gives it.
     bounds: Option<([f64; 3], [f64; 3])>,
+}
+
+impl Measured {
+    /// Whether it encloses a volume: SolidCraft gives an open body none.
+    fn is_solid(&self) -> bool {
+        !self.unmeasured && self.closed.unwrap_or(self.volume != 0.0)
+    }
 }
 
 /// One design as SolidCraft evaluated it.
@@ -3734,6 +3949,10 @@ fn parse(value: &Value) -> Result<Eval, String> {
             });
             Ok(Measured {
                 volume,
+                unmeasured: body
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(|why| !why.is_empty()),
                 closed: body.get("closed").and_then(Value::as_bool),
                 faces: body.get("faces").and_then(Value::as_u64),
                 area: body.get("area_mm2").and_then(Value::as_f64),
@@ -3852,14 +4071,66 @@ mod tests {
     use super::*;
 
     #[test]
+    fn outside_results_require_the_paired_box_and_body_count() {
+        let stored = [StoredBody {
+            center: [0.0; 3],
+            lengths: Some([10.0; 3]),
+            exact: true,
+            volume: None,
+            faces: None,
+        }];
+        let right = Placed {
+            center: Some([0.0; 3]),
+            lengths: Some([10.0; 3]),
+            size: Some(18.0),
+            volume: None,
+            faces: None,
+        };
+        assert_eq!(outside_bodies_match(&stored, Some(&[right])), Ok(()));
+        let leftover = Placed {
+            lengths: Some([20.0, 10.0, 10.0]),
+            ..right
+        };
+        assert!(outside_bodies_match(&stored, Some(&[leftover])).is_err());
+        assert!(outside_bodies_match(&stored, Some(&[right, right])).is_err());
+        for (source, replay) in [
+            (
+                [StoredBody {
+                    lengths: None,
+                    ..stored[0]
+                }],
+                right,
+            ),
+            (
+                stored,
+                Placed {
+                    lengths: None,
+                    ..right
+                },
+            ),
+        ] {
+            assert_eq!(
+                outside_bodies_match(&source, Some(&[replay]))
+                    .as_ref()
+                    .map_err(String::as_str),
+                Err("the recorded result has no measured size at this step")
+            );
+        }
+        assert!(bodies_match(Some(&stored), Some(&[leftover, right])));
+        assert_eq!(bodies_differ(Some(&stored), Some(&[leftover])), None);
+    }
+
+    #[test]
     fn a_partial_history_with_other_bodies_than_the_source_is_said_to_differ() {
         let at = |x: f64, size: f64| Placed {
+            lengths: None,
             center: Some([x, 0.0, 0.0]),
             size: Some(size),
             volume: None,
             faces: None,
         };
         let approximate = |center: [f64; 3]| StoredBody {
+            lengths: None,
             center,
             exact: false,
             volume: None,
@@ -3886,6 +4157,7 @@ mod tests {
         );
         // One body each, but the replay's is the small piece the source no longer has.
         let piece = Placed {
+            lengths: None,
             center: Some([0.0, 24.8, 1.5]),
             size: Some(6.6),
             volume: None,
@@ -3897,6 +4169,7 @@ mod tests {
         );
         // An approximate stored center must also be close to the replayed center.
         let near = Placed {
+            lengths: None,
             center: Some([0.0, 26.0, 1.5]),
             size: Some(30.0),
             volume: None,
@@ -3909,6 +4182,7 @@ mod tests {
         // An exact stored box is the solid's own: the same 13.8 mm is a different body, and
         // only a center within 1% of the size (at least 0.5 mm) matches.
         let exact = [StoredBody {
+            lengths: None,
             center: [0.0, 12.2, 1.5],
             exact: true,
             volume: None,
@@ -3919,6 +4193,7 @@ mod tests {
             Some("a retained body sits 13.8 mm from where the source has it at the same point")
         );
         let close = Placed {
+            lengths: None,
             center: Some([0.0, 12.4, 1.5]),
             size: Some(30.0),
             volume: None,
@@ -3936,6 +4211,7 @@ mod tests {
         assert_eq!(bodies_differ(Some(&one), None), None);
         // Nor a body without a box.
         let unknown = Placed {
+            lengths: None,
             center: None,
             size: None,
             volume: None,
@@ -3944,6 +4220,7 @@ mod tests {
         assert_eq!(bodies_differ(Some(&one), Some(&[unknown])), None);
         // Unmeasured or extra bodies are no difference, but they are no match either.
         let there = Placed {
+            lengths: None,
             center: Some([0.0, 12.2, 1.5]),
             size: Some(30.0),
             volume: None,
@@ -3961,6 +4238,7 @@ mod tests {
     #[test]
     fn approximate_stored_centers_allow_small_offsets_but_not_a_large_share_of_the_body() {
         let stored = [StoredBody {
+            lengths: None,
             center: [0.0; 3],
             exact: false,
             volume: None,
@@ -3968,6 +4246,7 @@ mod tests {
         }];
         let replayed = |offset: f64| {
             [Placed {
+                lengths: None,
                 center: Some([offset, 0.0, 0.0]),
                 size: Some(56.0),
                 volume: None,
@@ -4434,6 +4713,7 @@ mod tests {
             .iter()
             .map(|&volume| Measured {
                 volume,
+                unmeasured: false,
                 closed: None,
                 faces: None,
                 area: None,
@@ -4447,6 +4727,7 @@ mod tests {
     fn body(volume: f64, area: f64, size: f64) -> Vec<Measured> {
         vec![Measured {
             volume,
+            unmeasured: false,
             closed: None,
             faces: None,
             area: Some(area),
@@ -4466,6 +4747,134 @@ mod tests {
         .unwrap()
         .bodies
         .remove(0)
+    }
+
+    #[test]
+    fn an_unmeasured_body_never_matches_an_open_sheet() {
+        let eval = parse(&serde_json::json!({"bodies": [
+            {"name": "Body", "error": "nonpositive mass or volume"},
+            {"name": "Sheet", "volume_mm3": null, "area_mm2": 100.0,
+                "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 0.0]}},
+            {"name": "Moved", "volume_mm3": null, "area_mm2": 100.0, "error": "",
+                "bbox": {"min": [50.0, 0.0, 0.0], "max": [60.0, 10.0, 0.0]}}
+        ]}))
+        .unwrap();
+        let [lost, sheet, moved] = eval.bodies.as_slice() else {
+            panic!("{:?}", eval.bodies)
+        };
+        assert!(lost.unmeasured && !sheet.unmeasured && !moved.unmeasured);
+        assert_eq!((lost.volume, sheet.volume), (0.0, 0.0));
+        let outcome = |replayed: &[&Measured], expected: &[&Measured]| {
+            let owned = |bodies: &[&Measured]| -> Vec<Measured> {
+                bodies.iter().map(|body| (*body).clone()).collect()
+            };
+            match_bodies(&owned(replayed), &owned(expected))
+        };
+        // An unmeasured body in place of a sheet: nothing is proven, in either direction.
+        for (replayed, expected, side) in [
+            (vec![lost], vec![sheet], "rebuild"),
+            (vec![sheet], vec![lost], "original"),
+            (vec![lost, sheet], vec![moved, sheet], "rebuild"),
+        ] {
+            let found = outcome(&replayed, &expected);
+            assert!(
+                matches!(&found, Outcome::Unverified(why) if why.ends_with(side)),
+                "{found:?}"
+            );
+        }
+        // Unmeasured on both sides: the measured bodies decide, in any order.
+        assert_eq!(outcome(&[lost, sheet], &[sheet, lost]), Outcome::Matches);
+        // A measured difference stays one, whichever side has the unmeasured body.
+        for (replayed, expected) in [
+            (vec![moved, lost], vec![lost, sheet]),
+            (vec![lost, moved], vec![sheet, sheet]),
+            (vec![sheet, sheet], vec![lost, moved]),
+        ] {
+            let found = outcome(&replayed, &expected);
+            assert!(
+                matches!(&found, Outcome::Differs(why) if why.contains("position")),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unmeasured_body_in_place_of_a_solid_still_differs() {
+        let eval = parse(&serde_json::json!({"bodies": [
+            {"name": "Body", "error": "nonpositive mass or volume"},
+            {"name": "Sheet", "closed": false, "volume_mm3": null, "area_mm2": 100.0,
+                "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 0.0]}},
+            {"name": "Solid", "closed": true, "volume_mm3": 1000.0, "area_mm2": 600.0,
+                "bbox": {"min": [50.0, 0.0, 0.0], "max": [60.0, 10.0, 10.0]}}
+        ]}))
+        .unwrap();
+        let [lost, sheet, solid] = eval.bodies.as_slice() else {
+            panic!("{:?}", eval.bodies)
+        };
+        let old = Measured {
+            closed: None,
+            ..solid.clone()
+        };
+        let no_volume = Measured {
+            volume: 0.0,
+            ..solid.clone()
+        };
+        assert!(solid.is_solid() && old.is_solid() && no_volume.is_solid() && !sheet.is_solid());
+        for (replayed, expected) in [
+            (vec![lost], vec![solid]),
+            (vec![lost], vec![&old]),
+            (vec![lost], vec![&no_volume]),
+            (vec![solid], vec![lost]),
+            (vec![sheet, lost], vec![sheet, solid]),
+            (vec![lost, lost], vec![sheet, solid]),
+        ] {
+            let owned = |bodies: &[&Measured]| -> Vec<Measured> {
+                bodies.iter().map(|body| (*body).clone()).collect()
+            };
+            let found = match_bodies(&owned(&replayed), &owned(&expected));
+            assert!(
+                matches!(&found, Outcome::Differs(why)
+                    if why.contains("could not measure") && mismatch_stage(why) == 3),
+                "{found:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unmeasured_body_leaves_the_pairs_of_the_others_alone() {
+        let solid = boxed([0.0; 3], [10.0; 3]);
+        let sheet = |x: f64| Measured {
+            volume: 0.0,
+            closed: Some(false),
+            ..boxed([x, 0.0, 5.0], [x + 10.0, 10.0, 5.0])
+        };
+        let lost = Measured {
+            unmeasured: true,
+            ..volumes_of(&[0.0]).remove(0)
+        };
+        // The one measured rebuild fits the second original, not the first.
+        assert_eq!(
+            pair_bodies(&[sheet(50.0), lost.clone()], &[sheet(0.0), sheet(50.0)]),
+            [(0, 1), (1, 0)]
+        );
+        // A sheet through the middle of a solid never takes the solid's place.
+        let moved = Measured {
+            center: Some([5.001, 5.0, 5.0]),
+            ..solid.clone()
+        };
+        let middle = Measured {
+            center: Some([5.001, 5.0, 5.0]),
+            ..sheet(0.0)
+        };
+        assert_eq!(
+            pair_bodies(&[moved, lost], &[middle, solid]),
+            [(0, 1), (1, 0)]
+        );
+        // Any side may have bodies left over.
+        assert_eq!(
+            pair_bodies(&[sheet(0.0)], &[sheet(50.0), sheet(0.0)]),
+            [(0, 1)]
+        );
     }
 
     #[test]
@@ -5540,6 +5949,7 @@ mod cli_tests {
                 faces: Some(15),
                 volume: 1000.0,
                 omitted: true,
+                empty: 0,
             }
         );
         // An older SolidCraft that doesn't count faces leaves the count open.
@@ -6777,6 +7187,157 @@ pub fn cached_solidcraft_version(_: &Verification) -> Option<String> {
 #[cfg(target_family = "wasm")]
 fn reg_query(_: &str, _: &str, _: &str) -> Option<String> {
     None
+}
+
+pub(crate) const OUTSIDE_TOO_SMALL: &str =
+    "the outside cut region is too small for a measured input body";
+
+/// An estimated outside-cut rectangle is sufficient only when it encloses every
+/// measured input box, with the same positional clearance as profile proofs.
+pub(crate) fn outside_contained(
+    bounds: &Value,
+    targets: Option<&Value>,
+    bodies: Option<&[Placed]>,
+    names: Option<&[String]>,
+) -> Result<(), String> {
+    let refused = "the outside cut region has no finite bounds";
+    let unmeasured = "the outside cut has no measured input body";
+    let mismatch = "the outside cut's body names do not match its targets";
+    let bodies = bodies
+        .filter(|bodies| !bodies.is_empty())
+        .ok_or(unmeasured)?;
+    if let Some(targets) = targets {
+        let targets = targets.as_array().ok_or(mismatch)?;
+        let names = names
+            .filter(|names| names.len() == bodies.len())
+            .ok_or(mismatch)?;
+        if names.iter().any(|name| {
+            !targets
+                .iter()
+                .any(|target| target.as_str() == Some(name.as_str()))
+        }) {
+            return Err(mismatch.to_owned());
+        }
+    }
+    let vector = |key: &str| -> Result<[f64; 3], String> {
+        serde_json::from_value(bounds.get(key).cloned().ok_or(refused)?)
+            .map_err(|_| refused.to_owned())
+    };
+    let origin = vector("origin")?;
+    let x = vector("x")?;
+    let y = vector("y")?;
+    let low: [f64; 2] = serde_json::from_value(bounds.get("low").cloned().ok_or(refused)?)
+        .map_err(|_| refused.to_owned())?;
+    let high: [f64; 2] = serde_json::from_value(bounds.get("high").cloned().ok_or(refused)?)
+        .map_err(|_| refused.to_owned())?;
+    if origin
+        .iter()
+        .chain(&x)
+        .chain(&y)
+        .chain(&low)
+        .chain(&high)
+        .any(|v| !v.is_finite())
+    {
+        return Err(refused.to_owned());
+    }
+    // Missing measurements outrank an undersized region on another body.
+    for body in bodies {
+        let center = body.center.ok_or(unmeasured)?;
+        let lengths = body.lengths.ok_or(unmeasured)?;
+        if center.iter().any(|v| !v.is_finite())
+            || lengths.iter().any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err(unmeasured.to_owned());
+        }
+    }
+    for body in bodies {
+        let center = body.center.ok_or(unmeasured)?;
+        let lengths = body.lengths.ok_or(unmeasured)?;
+        if center.iter().any(|v| !v.is_finite())
+            || lengths.iter().any(|v| !v.is_finite() || *v < 0.0)
+        {
+            return Err(unmeasured.to_owned());
+        }
+        for sx in [-0.5, 0.5] {
+            for sy in [-0.5, 0.5] {
+                for sz in [-0.5, 0.5] {
+                    let delta: Vec<f64> = center
+                        .iter()
+                        .zip(lengths)
+                        .zip([sx, sy, sz])
+                        .zip(origin)
+                        .map(|(((c, length), sign), o)| c + sign * length - o)
+                        .collect();
+                    for ((axis, lo), hi) in [x, y].iter().zip(low).zip(high) {
+                        let projected: f64 = delta.iter().zip(axis).map(|(d, a)| d * a).sum();
+                        let margin = crate::tolerances::FACE_POSITION_MM;
+                        if !projected.is_finite()
+                            || !lo.is_finite()
+                            || !hi.is_finite()
+                            || projected <= lo
+                            || projected >= hi
+                            || projected - lo < margin
+                            || hi - projected < margin
+                        {
+                            return Err(OUTSIDE_TOO_SMALL.to_owned());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod outside_containment_tests {
+    use super::*;
+
+    #[test]
+    fn every_corner_and_every_body_must_be_measured_and_contained() {
+        let bounds = serde_json::json!({"origin": [0,0,0], "x": [1,0,0],
+            "y": [0,1,0], "low": [-5,-5], "high": [5,5]});
+        let body = Placed {
+            center: Some([0.0; 3]),
+            lengths: Some([2.0; 3]),
+            size: None,
+            volume: None,
+            faces: None,
+        };
+        assert!(outside_contained(&bounds, None, Some(&[body]), None).is_ok());
+        let stored = [StoredBody {
+            center: [0.0; 3],
+            lengths: Some([3.0; 3]),
+            exact: true,
+            volume: None,
+            faces: None,
+        }];
+        assert!(outside_bodies_match(&stored, Some(&[body])).is_err());
+        let outside = Placed {
+            center: Some([4.5, 0.0, 0.0]),
+            ..body
+        };
+        assert_eq!(
+            outside_contained(&bounds, None, Some(&[outside]), None),
+            Err(OUTSIDE_TOO_SMALL.to_owned())
+        );
+        assert_eq!(
+            outside_contained(&bounds, None, None, None),
+            Err("the outside cut has no measured input body".to_owned())
+        );
+        let unmeasured = Placed {
+            lengths: None,
+            ..body
+        };
+        assert!(outside_contained(&bounds, None, Some(&[body, unmeasured]), None).is_err());
+        assert!(outside_contained(
+            &bounds,
+            Some(&serde_json::json!(["First"])),
+            Some(&[body, body]),
+            Some(&["First".to_owned(), "Second".to_owned()])
+        )
+        .is_err());
+    }
 }
 
 thread_local! {

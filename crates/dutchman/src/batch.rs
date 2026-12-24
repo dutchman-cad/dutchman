@@ -1070,7 +1070,10 @@ fn project_roots(jobs: &mut Vec<Job>) -> Vec<String> {
     for job in jobs.iter().filter(|job| {
         Format::from_path(&job.input).is_some_and(|format| {
             format.is_assembly()
-                || matches!(format, Format::FusionArchive | Format::FusionMultiDocument)
+                || matches!(
+                    format,
+                    Format::FusionArchive | Format::FusionMultiDocument | Format::AlibreAssembly
+                )
         })
     }) {
         if let Ok(references) = dutchman_core::assembly_references(&job.input, &job.search) {
@@ -1084,7 +1087,10 @@ fn project_roots(jobs: &mut Vec<Job>) -> Vec<String> {
         }
     }
     let notes = retain_roots(jobs, &edges);
-    jobs.sort_by_key(|job| !Format::from_path(&job.input).is_some_and(Format::is_assembly));
+    jobs.sort_by_key(|job| {
+        !Format::from_path(&job.input)
+            .is_some_and(|format| format.is_assembly() || format == Format::AlibreAssembly)
+    });
     notes
 }
 
@@ -1286,7 +1292,7 @@ pub fn summary(jobs: &[Job]) -> String {
             continue;
         }
         match extension_of(&job.input).as_str() {
-            "sldasm" | "iam" | "f3z" => assemblies += 1,
+            "sldasm" | "iam" | "f3z" | "easm" => assemblies += 1,
             "step" | "stp" => steps += 1,
             _ => parts += 1,
         }

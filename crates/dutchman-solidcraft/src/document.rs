@@ -183,7 +183,7 @@ pub(crate) fn original_looks(doc: &mut Value, looks: &History) {
 
 /// A reader can opt in to retaining parameters without a mapped sketch.
 fn retain_parameters(model: &Model) -> bool {
-    model.ir.model.parameters.iter().any(|parameter| {
+    crate::source_params::of(model).iter().any(|parameter| {
         parameter
             .properties
             .get("retain_without_sketches")
@@ -278,6 +278,7 @@ pub(crate) fn history_design(
         history.face_looks.clear();
     }
     let mut features = history.features.clone();
+    strip_outside_marks(&mut features);
     if hidden {
         // The visible Import is the part; the hidden copy builds no second body.
         crate::history::suppress_bodies(&mut features);
@@ -366,6 +367,17 @@ pub(crate) fn history_design(
         "next_id": next_id,
         "features": features,
     });
+    // The rollback bar of the source: SolidCraft's timeline marker counts the features kept
+    // active. Only a design whose last feature is the live one can carry it: with the original
+    // alongside (`Original`, `Partial`, `Unverified`) the features after the bar would hide
+    // the original import appended after them.
+    if let (Some(marker), true, Some(fields)) = (
+        history.timeline_marker(),
+        matches!(live, Live::History | Live::Whole),
+        doc.as_object_mut(),
+    ) {
+        fields.insert("marker".to_owned(), json!(marker));
+    }
     if let (Some(first), Some(fields)) = (history.sheet_rules.first(), doc.as_object_mut()) {
         fields.insert(
             "sheet".to_owned(),
@@ -573,7 +585,7 @@ fn report_scoped_attributes_with_seen(
 
 /// Records what an import design does not carry over from the model.
 pub(crate) fn report_unmapped(model: &Model, references: Option<&History>, report: &mut Report) {
-    let m = &model.ir.model;
+    let m = &model.ir.design;
     let sketches = if references.is_none() {
         m.sketches.len()
     } else {
@@ -797,6 +809,8 @@ mod history_tests {
             sketch_sources: Default::default(),
             default_bodies: Default::default(),
             stored_bodies: Default::default(),
+            stored_results: Default::default(),
+            stored_states: Default::default(),
             params: vec![json!({"name": "d1", "expr": "10 mm", "unit": "mm", "model": true})],
             features: vec![
                 json!({"id": 1, "name": "Sketch1", "type": "sketch", "suppressed": false}),
@@ -808,6 +822,7 @@ mod history_tests {
             next_id: 3,
             pattern_replay_required: false,
             topological_replay_required: false,
+            native_loft_replay_required: false,
             mapped: 2,
             not_needed: 0,
             reapplied: 0,
@@ -820,6 +835,7 @@ mod history_tests {
             unconfirmed: Default::default(),
             measured: Default::default(),
             growth: Vec::new(),
+            marker: None,
             stop: None,
             replayed_bodies: None,
             rest_from: None,
@@ -1003,6 +1019,50 @@ mod history_tests {
         );
         assert!(doc.get("timeline_groups").is_none());
         assert_eq!(doc["visibility"]["hidden_sketches"], json!([1]));
+    }
+
+    #[test]
+    fn a_sketch_a_hole_drills_at_stays_before_the_hole() {
+        keeps_its_sketch_before_it(
+            json!({"id": 5, "type": "hole", "points": {"sketch": 3, "ids": ["p1"]}}),
+        );
+    }
+
+    #[test]
+    fn a_sketch_a_pattern_follows_stays_before_the_pattern() {
+        keeps_its_sketch_before_it(json!({"id": 5, "type": "pattern",
+            "pattern": {"type": "path", "path_sketch": 3, "path": ["c1"]}}));
+    }
+
+    fn keeps_its_sketch_before_it(user: Value) {
+        let model = crate::testing::cube();
+        let mut stopped = history();
+        stopped.features = vec![
+            json!({"id": 1, "type": "sketch", "name": "Profile"}),
+            json!({"id": 2, "type": "extrude", "sketch": 1}),
+            json!({"id": 3, "type": "sketch", "name": "Hole points"}),
+            json!({"id": 4, "type": "sketch", "name": "Folded"}),
+            user,
+        ];
+        stopped.next_id = 6;
+        assert_eq!(stopped.folded_sketches(), [4]);
+        let doc = history_design(
+            &model,
+            &stopped,
+            "blobs/x.step",
+            Live::Partial,
+            SolidCraftVersion::V0_30_0,
+            false,
+        );
+        let ids: Vec<u64> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|f| f["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids[..4], [1, 2, 3, 5]);
+        assert_eq!(ids[5..], [4]);
+        assert_eq!(doc["timeline_groups"][0]["features"], json!([4]));
     }
 
     #[test]
@@ -1303,5 +1363,27 @@ mod history_tests {
         assert_eq!(features.len(), 3);
         assert!(features.iter().all(|f| f["type"] != "remove"));
         assert_eq!(features[2]["name"], "Rest of the design");
+    }
+}
+
+/// The marks an unproved outside cut carries are for the writer's own check, so no design has them.
+fn strip_outside_marks(features: &mut [Value]) {
+    for fields in features.iter_mut().filter_map(Value::as_object_mut) {
+        fields.remove(crate::history::OUTSIDE_BOUNDS);
+        fields.remove(crate::history::OUTSIDE_TARGETS);
+    }
+}
+
+#[cfg(test)]
+mod outside_mark_tests {
+    #[test]
+    fn designs_carry_no_outside_marks_and_keep_linked_data() {
+        let mut features = vec![serde_json::json!({"_outside_bounds": {},
+            "_outside_targets": [], "_linked_design": {"hex": "00"}, "id": 1})];
+        super::strip_outside_marks(&mut features);
+        assert_eq!(
+            features,
+            vec![serde_json::json!({"_linked_design": {"hex": "00"}, "id": 1})]
+        );
     }
 }

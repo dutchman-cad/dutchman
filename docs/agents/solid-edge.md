@@ -41,8 +41,9 @@ the pull request a draft. Never read Solid Edge bytes in Dutchman: that belongs 
    export: `dutchman diagnose repro.par --step repro.step --out checked`. Every visible body must
    match. Put the before/after numbers (features mapped, rebuilt, verified) in the pull request.
 8. **Open the pull request.** Docs for the change (`docs/formats.md` and the Solid Edge page), a
-   `changelog.d/` fragment, "Part of #840" and "Closes #N" in the description. CI runs the full
-   matrix, including the SolidCraft round trips.
+   `changelog.d/` fragment, "Part of #840" and "Closes #N" in the description. The
+   SolidCraft round trips run later, in the merge queue; the `ci-full` label runs them on the
+   pull request.
 
 ## Paste into your agent
 
@@ -50,3 +51,9 @@ the pull request a draft. Never read Solid Edge bytes in Dutchman: that belongs 
 Work on <URL>
 Read AGENTS.md and docs/agents/solid-edge.md, then follow the issue brief.
 ```
+
+When a synthetic sheet fixture changes its attachment edge, update both the
+sampled vertices/tangent and the captured curve carrier and parameter range.
+Projected design input states retain those carriers: moving only the samples
+leaves contradictory geometry and should fail the writer's edge proof. Keep
+that proof and the older-target refusals enabled.

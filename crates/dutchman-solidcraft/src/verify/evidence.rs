@@ -2,7 +2,7 @@
 //! supplement continuous measurements without rejecting periodic seams or free-form
 //! patch splits. Raw counts do not prove surface equivalence or manifoldness.
 use super::*;
-use cadmpeg_ir::features::parameters::ParameterValue;
+use crate::source_params::ParameterValue;
 use dutchman_core::{Model, Report};
 use serde_json::json;
 
@@ -234,31 +234,17 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
 }
 
 pub(super) fn measurements(source: &Eval, written: &Eval) -> Value {
-    let mut free: Vec<usize> = (0..written.bodies.len().min(MAX_ROWS)).collect();
+    let head = |bodies: &[Measured]| bodies.len().min(MAX_ROWS);
+    let pairs: std::collections::BTreeMap<usize, usize> = pair_bodies(
+        written.bodies.get(..head(&written.bodies)).unwrap_or(&[]),
+        source.bodies.get(..head(&source.bodies)).unwrap_or(&[]),
+    )
+    .into_iter()
+    .map(|(got, want)| (want, got))
+    .collect();
     let mut bodies = Vec::new();
     for (index, want) in source.bodies.iter().take(MAX_ROWS).enumerate() {
-        let nearest = free
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                let rank = |slot: usize| {
-                    written.bodies.get(slot).map(|got| {
-                        (
-                            want.center
-                                .zip(got.center)
-                                .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b)),
-                            (want.volume - got.volume).abs(),
-                        )
-                    })
-                };
-                match (rank(**a), rank(**b)) {
-                    (Some(a), Some(b)) => a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)),
-                    _ => std::cmp::Ordering::Equal,
-                }
-            })
-            .map(|(slot, _)| slot);
-        if let Some(slot) = nearest {
-            let paired = free.remove(slot);
+        if let Some(&paired) = pairs.get(&index) {
             if let Some(got) = written.bodies.get(paired) {
                 let raw = |eval: &Eval, slot| {
                     eval.raw
@@ -339,7 +325,8 @@ fn parameters(model: &Model, replayed: Result<Vec<Value>, String>) -> Value {
             }
         }
     }
-    model.ir.model.parameters.iter().take(MAX_ROWS).map(|parameter| {
+    let source = crate::source_params::of(model);
+    source.iter().take(MAX_ROWS).map(|parameter| {
         let name = names.get(parameter.id.as_str());
         let expected = parameter_value(parameter.value.as_ref());
         let unit = match parameter.value.as_ref() {
@@ -380,7 +367,7 @@ fn parameters(model: &Model, replayed: Result<Vec<Value>, String>) -> Value {
         } else {
             skipped("Mapped parameter is absent or renamed after replay")
         };
-        json!({"source_id":parameter.id, "name":name, "unit":unit, "written_unit":written_unit, "check":check})
+        json!({"source_id":parameter.id.as_str(), "name":name, "unit":unit, "written_unit":written_unit, "check":check})
     }).collect()
 }
 
@@ -493,16 +480,14 @@ pub(crate) fn compare_report(
         outcome = Outcome::Unverified("No source bodies were measured".to_owned());
     }
     let (_, names) = crate::history::params::map(model, &mut Report::default());
-    let has_parameter_checks = model
-        .ir
-        .model
-        .parameters
-        .iter()
-        .take(MAX_ROWS)
-        .any(|parameter| {
-            names.get(parameter.id.as_str()) == Some(&parameter.name)
-                && parameter_value(parameter.value.as_ref()).is_some()
-        });
+    let has_parameter_checks =
+        crate::source_params::of(model)
+            .iter()
+            .take(MAX_ROWS)
+            .any(|parameter| {
+                names.get(parameter.id.as_str()) == Some(&parameter.name)
+                    && parameter_value(parameter.value.as_ref()).is_some()
+            });
     let params = if !has_parameter_checks {
         Ok(Vec::new())
     } else {
@@ -736,14 +721,9 @@ mod tests {
     }
 
     fn model() -> Model {
-        let mut wire = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
-        wire["model"]["parameters"] = json!([{
-            "id":"f3d:model:parameter#1", "name":"depth", "expression":"10 mm",
-            "value":{"kind":"length","value":10}, "ordinal":0,
-            "dependencies":[],"properties":{}
-        }]);
-        Model {
-            ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        use crate::testing::design::{datum, parameter, with_design};
+        let model = Model {
+            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
             fidelity: None,
             name: "Cube".to_owned(),
             source_file: None,
@@ -752,7 +732,26 @@ mod tests {
             merge_bodies: false,
             openscad: None,
             assembly: None,
-        }
+        };
+        with_design(
+            model,
+            vec![datum(1, "XY")],
+            Vec::new(),
+            vec![parameter(1, "depth", "10 mm", "length", Some(10.0), None)],
+        )
+    }
+
+    /// `model` with the rows of its design parameters edited.
+    fn edited(model: &mut Model, edit: impl FnOnce(&mut Vec<Value>)) {
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let rows = wire["design"]["parameters"].as_array_mut().unwrap();
+        edit(rows);
+        rows.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    }
+
+    fn set_expression(row: &mut Value, expression: &str) {
+        row["definition"]["value"]["value"]["tokens"][0]["value"] = json!(expression);
     }
 
     #[test]
@@ -812,13 +811,10 @@ mod tests {
             assert!(!failed(&report));
         }
         let mut model = model();
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["parameters"][0]["expression"] = json!("unsupported()");
-        wire["model"]["parameters"][0]
-            .as_object_mut()
-            .unwrap()
-            .remove("value");
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        edited(&mut model, |rows| {
+            set_expression(&mut rows[0], "unsupported()");
+            rows[0].as_object_mut().unwrap().remove("value");
+        });
         let report = parameters(&model, Ok(vec![json!({"parameters":[]})]));
         assert_eq!(report[0]["name"], Value::Null);
         assert_eq!(report[0]["check"]["status"], "not_checked");
@@ -841,25 +837,23 @@ mod tests {
     #[test]
     fn renamed_parameter_identity_is_retained_without_checking_its_value() {
         let mut model = model();
-        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["parameters"][0]["name"] = json!("depth value");
-        let mut angle = wire["model"]["parameters"][0].clone();
-        angle["id"] = json!("f3d:model:parameter#2");
-        angle["name"] = json!("angle");
-        angle["ordinal"] = json!(1);
-        angle["expression"] = json!("90 deg");
-        angle["value"] = json!({"kind":"angle","value":std::f64::consts::FRAC_PI_2});
-        wire["model"]["parameters"]
-            .as_array_mut()
-            .unwrap()
-            .push(angle);
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        edited(&mut model, |rows| {
+            rows[0]["name"] = json!("depth value");
+            rows.push(crate::testing::design::parameter(
+                2,
+                "angle",
+                "90 deg",
+                "angle",
+                Some(std::f64::consts::FRAC_PI_2),
+                None,
+            ));
+        });
         let report = parameters(
             &model,
             Ok(vec![json!({"parameters":[
             {"name":"depth_value","unit":"mm","value":11}, {"name":"angle","unit":"rad","value":90} ]})]),
         );
-        assert_eq!(report[0]["source_id"], "f3d:model:parameter#1");
+        assert_eq!(report[0]["source_id"], "synthetic:design:parameter#1");
         assert_eq!(report[0]["name"], "depth_value");
         assert_eq!(report[0]["check"]["status"], "not_checked");
         assert_eq!(report[1]["check"]["status"], "pass");
@@ -911,16 +905,13 @@ mod tests {
             ("depth", "2 + 2"),
         ] {
             let mut model = model();
-            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-            wire["model"]["parameters"][0]["name"] = json!(name);
-            wire["model"]["parameters"][0]["expression"] = json!(expression);
-            if name == "depth" {
-                wire["model"]["parameters"][0]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("value");
-            }
-            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            edited(&mut model, |rows| {
+                rows[0]["name"] = json!(name);
+                set_expression(&mut rows[0], expression);
+                if name == "depth" {
+                    rows[0].as_object_mut().unwrap().remove("value");
+                }
+            });
             let mut report = Report::default();
             let outcome = compare_report(
                 &NoParameterReplay,
@@ -1037,6 +1028,7 @@ mod tests {
             b"written",
             b"source",
             Expected {
+                surfaced: 0,
                 solids: 1,
                 sheets: 0,
                 single_body_regions: 1,
@@ -1148,32 +1140,28 @@ mod tests {
         assert!(failed(&geometry));
     }
 
+    /// Fixed evaluations of the original and the rebuild, with no parameters.
+    #[derive(Debug)]
+    struct Regions {
+        source: Value,
+        written: Value,
+    }
+    impl SolidCraftEvaluator for Regions {
+        fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+            Ok(if label == "original" {
+                &self.source
+            } else {
+                &self.written
+            }
+            .clone())
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("This comparison has no parameters".to_owned())
+        }
+    }
+
     #[test]
     fn multi_region_final_comparison_rejects_a_small_missing_hole() {
-        #[derive(Debug)]
-        struct Regions {
-            source: Value,
-            written: Value,
-        }
-        impl SolidCraftEvaluator for Regions {
-            fn evaluate(&self, _: &[u8], _: Duration, label: &str) -> Result<Value, String> {
-                Ok(if label == "original" {
-                    &self.source
-                } else {
-                    &self.written
-                }
-                .clone())
-            }
-            fn run(
-                &self,
-                _: &[u8],
-                _: &[Value],
-                _: Duration,
-                _: &str,
-            ) -> Result<Vec<Value>, String> {
-                Err("This comparison has no parameters".to_owned())
-            }
-        }
         let mut first = cube()["bodies"][0].clone();
         first["faces"] = json!(6);
         first["edges"] = json!(12);
@@ -1190,7 +1178,7 @@ mod tests {
         joined["edges"] = json!(24);
         joined["face_types"] = json!({"plane":12});
         let mut model = model();
-        model.ir.model.parameters.clear();
+        model.ir.design.parameters.clear();
         for missing_hole in [false, true] {
             let mut drilled = second.clone();
             if missing_hole {
@@ -1238,6 +1226,112 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn unmeasured_bodies_pair_with_each_other_in_the_final_comparison() {
+        let mut model = model();
+        model.ir.design.parameters.clear();
+        let first = cube()["bodies"][0].clone();
+        let mut second = first.clone();
+        second["bbox"] = json!({"min":[100,0,0],"max":[110,10,10]});
+        second["center_of_mass"] = json!([105, 5, 5]);
+        let lost = json!({"name":"Shell","error":"nonpositive mass or volume"});
+        for (written, verified) in [
+            (json!([first, second, lost]), true),
+            (json!([first, second, first]), false),
+        ] {
+            let host = Regions {
+                source: json!({"bodies":[lost, first, second]}),
+                written: json!({"bodies":written}),
+            };
+            let outcome = compare_report(
+                &host,
+                DEFAULT_TIMEOUT,
+                b"written",
+                b"source",
+                Expected {
+                    solids: 2,
+                    sheets: 1,
+                    ..Expected::default()
+                },
+                None,
+                &model,
+                "check",
+                &mut Report::default(),
+            );
+            if verified {
+                assert_eq!(outcome, Outcome::Matches);
+            } else {
+                assert!(matches!(outcome, Outcome::Unverified(_)), "{outcome:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unmeasured_body_never_takes_the_evidence_of_an_open_sheet() {
+        let mut model = model();
+        model.ir.design.parameters.clear();
+        // Neither has a volume, so only the error tells them apart.
+        let sheet = json!({"name":"Sheet","closed":false,"volume_mm3":null,"area_mm2":100.0,
+            "bbox":{"min":[0,0,0],"max":[10,10,0]}});
+        let lost = json!({"name":"Shell","error":"nonpositive mass or volume"});
+        let host = Regions {
+            source: json!({"bodies":[lost, sheet]}),
+            written: json!({"bodies":[sheet, lost]}),
+        };
+        let mut report = Report::default();
+        let outcome = compare_report(
+            &host,
+            DEFAULT_TIMEOUT,
+            b"written",
+            b"source",
+            Expected {
+                sheets: 2,
+                ..Expected::default()
+            },
+            None,
+            &model,
+            "check",
+            &mut report,
+        );
+        assert_eq!(outcome, Outcome::Matches);
+        let geometry = &report.verification_checks()[0]["geometry"];
+        for (source, written) in [(0, 1), (1, 0)] {
+            assert_eq!(geometry["bodies"][source]["source_index"], source);
+            assert_eq!(
+                geometry["bodies"][source]["written_index"], written,
+                "{geometry}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_final_comparison_cannot_confirm_a_solid_solidcraft_cannot_measure() {
+        let mut model = model();
+        model.ir.design.parameters.clear();
+        let host = Regions {
+            source: json!({"bodies":[cube()["bodies"][0]]}),
+            written: json!({"bodies":[{"name":"Body","error":"nonpositive mass or volume"}]}),
+        };
+        let outcome = compare_report(
+            &host,
+            DEFAULT_TIMEOUT,
+            b"written",
+            b"source",
+            Expected {
+                solids: 1,
+                ..Expected::default()
+            },
+            None,
+            &model,
+            "check",
+            &mut Report::default(),
+        );
+        assert!(
+            matches!(&outcome, Outcome::Unverified(why) if why.starts_with("No comparable volume")),
+            "{outcome:?}"
+        );
     }
 
     #[test]
@@ -1389,6 +1483,7 @@ mod tests {
             &replay,
             &source,
             Expected {
+                surfaced: 0,
                 solids: 1,
                 sheets: 0,
                 single_body_regions: 1,

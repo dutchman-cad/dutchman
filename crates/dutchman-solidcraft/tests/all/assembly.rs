@@ -7,6 +7,8 @@
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use crate::common;
+
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
@@ -175,6 +177,8 @@ fn root_features_get_a_unique_folder_and_joints_stay_out() {
     model.name = "Block".to_owned();
     let assembly = model.assembly.as_mut().unwrap();
     assembly.joints.push(dutchman_core::Joint {
+        conflicting: false,
+        as_built_group: false,
         a: vec![0],
         b: vec![1],
         frame_a: dutchman_core::placement::IDENTITY,
@@ -217,7 +221,7 @@ fn each_parts_history_is_reported() {
     part.name = "Ball".to_owned();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     let (bytes, report) = written(&model);
@@ -256,7 +260,7 @@ fn folders_keep_mapped_history_and_its_suppressed_original() {
     let mut part = assembly.parts[0].clone();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     let (bytes, _) = written(&model);
@@ -287,7 +291,7 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
     let mut part = assembly.parts[0].clone();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     for target in [
@@ -419,11 +423,13 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
                 }
             }
         }
-        empty.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         empty.name = "Spacer".to_owned();
         assembly.parts.push(empty);
         assembly.placements[1].part = 1;
         assembly.joints.push(dutchman_core::Joint {
+            conflicting: false,
+            as_built_group: false,
             a: vec![0],
             b: vec![1],
             frame_a: dutchman_core::placement::IDENTITY,
@@ -492,7 +498,7 @@ fn empty_leaf_numbers_include_holders_and_are_stable_across_workers() {
             }
         }
     }
-    empty.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     empty.name = "Synthetic empty leaf".into();
     let mut holder = empty.clone();
     holder.name = "Synthetic holder".into();
@@ -862,7 +868,7 @@ fn with_components(nested: bool) -> Model {
         serde_json::json!([placed(0, "block", 0.0), placed(1, "block", 30.0)])
     };
     let mut model = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         name: "blocks".to_owned(),
         ..part
     };
@@ -915,7 +921,7 @@ fn with_sketches() -> Model {
     wire["model"]["parameters"] =
         serde_json::json!([parameter(1, "span", 20.0), parameter(2, "spare", 5.0)]);
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     }
 }
@@ -964,16 +970,94 @@ fn an_assemblys_own_sketches_are_kept_hidden_in_the_design() {
 fn with_owned_sketch() -> Model {
     let model = with_sketches();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["product_definitions"][0]["sketches"] = serde_json::json!(["f3d:model:sketch#1"]);
-    let mut third = wire["model"]["sketches"][0].clone();
+    // State ownership in the design timeline, rather than editing the removed
+    // product sketch list through the partial legacy-history adapter.
+    let first = wire["design"]["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sketch| sketch["id"] == "f3d:model:sketch#1")
+        .unwrap()
+        .clone();
+    let owner = first["owner"].clone();
+    let component = wire["model"]["product_definitions"][0]["id"].clone();
+    for container in wire["design"]["containers"].as_array_mut().unwrap() {
+        container["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|member| member["value"] != owner);
+    }
+    let timeline = "synthetic:owned-sketch:container#1";
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind":"ordered", "value":{"id":timeline,"kind":"timeline",
+            "members":[{"kind":"feature","value":owner}],"folders":[],"rollback":{"kind":"end"}}
+        }));
+    if let Some(scope) = wire["design"]["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|scope| scope["definition"] == component)
+    {
+        scope["roots"].as_array_mut().unwrap().push(json!(timeline));
+    } else {
+        wire["design"]["scopes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "definition":component,"roots":[timeline],"active_arrangements":[],
+                "occurrences":{},"current":[],"unproduced":[]
+            }));
+    }
+    let mut third = first;
     third["id"] = "f3d:model:sketch#3".into();
     third["name"] = "Layout 3".into();
-    wire["model"]["sketches"]
+    third["owner"] = "synthetic:reference:feature#third".into();
+    wire["design"]["sketches"]
         .as_array_mut()
         .unwrap()
         .push(third);
+    let mut carrier = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["id"] == owner)
+        .unwrap()
+        .clone();
+    carrier["id"] = "synthetic:reference:feature#third".into();
+    carrier["name"] = "Layout 3".into();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(carrier);
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|container| container["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":"synthetic:reference:feature#third"}));
+    for arena in ["features", "sketches"] {
+        wire["design"][arena]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    }
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["value"]["id"].as_str().unwrap().to_owned());
+    wire["design"]["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["definition"].as_str().unwrap().to_owned());
     let mut model = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..model
     };
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -1043,7 +1127,7 @@ fn with_sketch_of_a_component_without_bodies() -> Model {
     definitions[1]["sketches"] = serde_json::json!([ids[0]]);
     definitions.push(serde_json::json!({"id": "f3d:model:component#ghost", "kind": "part", "label": "Ghost", "bodies": [], "sketches": [ids[1]], "bom_properties": {}, "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]}));
     let mut model = Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     };
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -1252,7 +1336,7 @@ fn jointed() -> Model {
         joint(1, side(Some(0)), side(Some(1))),
         joint(2, side(None), side(Some(9))),
     ]);
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1414,7 +1498,7 @@ fn hinged(kind: Value) -> Model {
             side(Some(1), facing(-10.0))
         ),
     ]);
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1499,6 +1583,54 @@ fn joints_tied_to_nothing_ground_one_part_and_keep_their_frame_sense() {
 }
 
 #[test]
+fn a_joint_the_source_suppresses_ties_no_part_to_the_design() {
+    let _integration_test = crate::parallel_test();
+    // Per joint (the first part to the design, the hinge between the parts), whether the
+    // source suppresses it; then how many parts are grounded.
+    for (off, expected) in [
+        ([false, false], 0),
+        ([true, false], 1),
+        ([false, true], 0),
+        ([true, true], 0),
+    ] {
+        let mut model = hinged(serde_json::json!({"kind": "revolute"}));
+        if let Some(assembly) = &mut model.assembly {
+            for (joint, off) in assembly.joints.iter_mut().zip(off) {
+                joint.suppressed = off;
+            }
+        }
+        let (bytes, report) = written(&model);
+        let document = document(&bytes);
+        let grounded = document["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|occurrence| occurrence["grounded"] == true)
+            .count();
+        assert_eq!(grounded, expected, "{off:?}");
+        let count = off.iter().filter(|off| **off).count();
+        let noted = report.losses().iter().any(|loss| {
+            loss.detail.ends_with(&format!(
+                "; {count} suppressed in the original file, holding nothing"
+            ))
+        });
+        assert_eq!(noted, count > 0, "{off:?} {report:?}");
+    }
+    // One suppressed here, for a conflict, is counted as before.
+    let mut model = hinged(serde_json::json!({"kind": "revolute"}));
+    if let Some(assembly) = &mut model.assembly {
+        assembly.joints[0].suppressed = true;
+        assembly.joints[0].conflicting = true;
+    }
+    let (bytes, _) = written(&model);
+    assert!(document(&bytes)["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|occurrence| occurrence["grounded"] == false));
+}
+
+#[test]
 fn revolute_and_slider_joints_are_written_with_their_motion() {
     let _integration_test = crate::parallel_test();
     let (bytes, report) = written(&hinged(serde_json::json!({"kind": "revolute",
@@ -1562,7 +1694,7 @@ fn joint_offsets_keep_the_written_snaps_closed() {
             // Start off the joint axis so each kind must place the unposed second part.
             wire["model"]["assembly_joints"][1]["operands"]["value"]["connectors"][1]["frame"][1]
                 [3] = json!(4.0);
-            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             model.assembly = dutchman_core::local_assembly(&model).unwrap();
             let (bytes, _) = written(&model);
             let doc = document(&bytes);
@@ -1663,23 +1795,19 @@ fn grounded_hinge() -> Model {
             [0.0, 0.0, 1.0, 7.0],
         ]);
     }
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
 
 #[test]
-fn a_grounded_joint_fixes_its_occurrence_and_keeps_the_revolute_joint() {
+fn a_grounded_component_is_held_and_keeps_its_revolute_joint() {
     let _integration_test = crate::parallel_test();
     let model = grounded_hinge();
     let assembly = model.assembly.as_ref().unwrap();
     assert!(assembly.left_out.is_empty(), "{:?}", assembly.left_out);
-    assert_eq!(assembly.joints.len(), 2);
-    let ground = &assembly.joints[0];
-    assert!(ground.a.is_empty());
-    assert_eq!(ground.b, [0]);
-    assert_eq!(ground.motion, dutchman_core::Motion::Rigid);
-    assert_eq!(ground.frame_a, assembly.placements[0].transform);
+    assert_eq!(assembly.joints.len(), 1);
+    assert_eq!(assembly.held, [vec![0]]);
 
     let (bytes, report) = written(&model);
     assert!(
@@ -1709,14 +1837,21 @@ fn a_grounded_joint_fixes_its_occurrence_and_keeps_the_revolute_joint() {
         ])
     );
     let joints = document["assembly"]["joints"].as_array().unwrap();
-    assert_eq!(joints.len(), 2);
-    assert_eq!(joints[0]["kind"], "rigid");
-    assert_eq!(joints[0]["a"]["occurrence"], 0);
-    assert_eq!(joints[0]["b"]["occurrence"], occurrences[0]["id"]);
-    assert_eq!(joints[1]["kind"], "revolute");
-    assert_eq!(joints[1]["a"]["occurrence"], occurrences[0]["id"]);
-    assert_eq!(joints[1]["b"]["occurrence"], occurrences[1]["id"]);
-    assert_eq!(report.joints().get("rigid"), Some(&1));
+    assert_eq!(joints.len(), 1);
+    assert_eq!(joints[0]["kind"], "revolute");
+    assert_eq!(joints[0]["a"]["occurrence"], occurrences[0]["id"]);
+    assert_eq!(joints[0]["b"]["occurrence"], occurrences[1]["id"]);
+    // The source's own ground holds the hinge: its other part isn't grounded as well.
+    assert_eq!(occurrences[0]["grounded"], true);
+    assert_eq!(occurrences[1]["grounded"], false);
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("is grounded, inferred")),
+        "{report:?}"
+    );
+    assert_eq!(report.joints().get("rigid"), None);
     assert_eq!(report.joints().get("revolute"), Some(&1));
 }
 
@@ -1804,7 +1939,7 @@ fn a_joined_part_is_placed_where_its_joint_puts_it_not_where_it_was_stored() {
     let mut model = hinged(serde_json::json!({"kind": "revolute"}));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["occurrences"][1]["transform"][0][3] = serde_json::json!(70.0);
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     let placed = &model.assembly.as_ref().unwrap().placements;
     assert_eq!(placed[1].transform[0][3], 30.0, "{placed:?}");
@@ -1926,7 +2061,7 @@ fn flattened_parts_keep_helper_info_once_per_part() {
         {"id": "test:model:feature#helper", "ordinal": 0, "name": "Unused point", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "datum_point", "value": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
         {"id": "test:model:feature#later", "ordinal": 1, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}
     ]);
-    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model);
     let notes: Vec<_> = report
         .losses()
@@ -1993,6 +2128,8 @@ fn sketch_and_joint_choices_leave_only_geometry_at_stored_placements() {
     let stored = assembly.placements[1].transform;
     assembly.placements[1].transform[0][3] += 123.0;
     assembly.joints.push(dutchman_core::Joint {
+        conflicting: false,
+        as_built_group: false,
         a: vec![0],
         b: vec![1],
         frame_a: dutchman_core::placement::IDENTITY,
@@ -2144,13 +2281,13 @@ fn mixed_histories() -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     let sphere = serde_json::json!({"id": "test:model:feature#sphere", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []});
     wire["model"]["features"] = serde_json::json!([sphere]);
-    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part.clone());
     wire["model"]["features"]
         .as_array_mut()
         .unwrap()
         .push(serde_json::json!({"id": "test:model:feature#later", "ordinal": 1, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    part.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part.clone());
     // A restatement failure must retry serially and keep its Dropped note at this position.
     part.ir.geometry.faces.clear();
@@ -2271,12 +2408,18 @@ fn bound_components(mode: &str, stored: bool) -> Model {
         }
     }
     wire["model"]["appearance_bindings"] = json!(bindings);
+    if stored {
+        // Design-layer stored features retain explicit body names. State the
+        // original product name on the body, rather than relying on the former
+        // reader to replace it with the history row's display name.
+        wire["geometry"]["bodies"][0]["name"] = json!("Stored solid");
+    }
     wire["model"]["features"] = if stored {
         json!([{"id": "synthetic:test:feature#stored", "ordinal": 0, "name": "Stored solid", "suppressed": false, "dependencies": [], "outputs": [body], "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}, "source_properties": {}, "source_content": []}])
     } else {
         json!([])
     };
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -2384,7 +2527,7 @@ fn missing_face_appearance_bindings_are_reported() {
     let mut model = bound_components("uniform", false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["appearance_bindings"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:appearance-binding#missing", "target": {"entity": {"kind": "face", "value": "f3d:brep/component.smb/brep:entity#missing"}}, "appearance": "synthetic:test:appearance#red", "channels": {}}));
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     let (_, report) = written(&model);
     assert!(
@@ -3197,6 +3340,8 @@ fn a_sub_assembly_a_joint_reaches_inside_keeps_its_own_occurrences() {
         .unwrap()
         .joints
         .push(dutchman_core::Joint {
+            conflicting: false,
+            as_built_group: false,
             a: vec![0, 0, 0],
             b: vec![1, 0, 0],
             frame_a: frame,
@@ -3281,8 +3426,14 @@ fn bound_components_with_wire(stored: bool) -> Model {
             .as_array_mut()
             .unwrap()
             .push(json!(body));
+        // Stored operations carry their body list in the design definition. Editing
+        // projected outputs alone leaves the original stored operands unchanged.
+        wire["design"]["features"][0]["definition"]["operation"]["value"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(body));
     }
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -3316,7 +3467,14 @@ fn saved_wire_edges_keep_the_solid_appearance_in_each_placement() {
             .filter(|feature| feature["type"] == "import" && feature["suppressed"] == false)
             .collect();
         assert_eq!(imports.len(), 1);
-        assert!(imports[0].get("body_names").is_none());
+        // The design-layer path may state the import name explicitly. Either
+        // representation must name only the solid, never the saved edge.
+        if let Some(names) = imports[0].get("body_names") {
+            assert_eq!(
+                names,
+                &json!([if stored { "Stored solid" } else { "Block" }])
+            );
+        }
         let name = doc["appearances"]["bodies"]
             .as_object()
             .unwrap()
@@ -3350,10 +3508,12 @@ fn saved_wire_edges_keep_the_solid_bodys_original_name() {
             .iter()
             .find(|feature| feature["type"] == "import" && feature["suppressed"] == false)
             .unwrap();
-        // These are the names of the STEP products used before wire-edge
-        // correspondence was available, rather than the solid's CADIR "Body".
-        assert!(import.get("body_names").is_none());
+        // Preserve the original STEP product name whether correspondence is
+        // implicit or stated explicitly by the design-layer import.
         let expected = if stored { "Stored solid" } else { "Block" };
+        if let Some(names) = import.get("body_names") {
+            assert_eq!(names, &json!([expected]));
+        }
         assert!(doc["appearances"]["bodies"].get(expected).is_some());
         let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
         let mut step = String::new();
@@ -3412,9 +3572,13 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
                 .as_array_mut()
                 .unwrap()
                 .push(json!(body));
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(body));
         }
         wire["model"]["appearance_bindings"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:binding#unresolved-solid", "target": {"entity": {"kind":"body","value":body}}, "appearance": "synthetic:test:appearance#blue", "channels": {}}));
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         model.assembly = dutchman_core::local_assembly(&model).unwrap();
         let part = &model.assembly.as_ref().unwrap().parts[0];
         assert!(
@@ -3440,8 +3604,10 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
         let notes: Vec<_> = report
             .losses()
             .iter()
-            .filter(|l| l.subject == "appearance" || l.subject.ends_with(": appearance"))
+            .filter(|l| l.code.as_deref() == Some("dutchman/appearance.unwritable-body"))
             .collect();
+        // cadmpeg also reports STEP appearance reductions. Count Dutchman's
+        // diagnosis of the unwritable sibling, not the encoder's internals.
         assert_eq!(notes.len(), 1, "{:?}", report.losses());
         assert_eq!(
             notes[0].code.as_deref(),
@@ -3460,7 +3626,9 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
             .unwrap()
             .iter()
             .filter(|feature| feature["type"] == "import" && feature["suppressed"] == false)
-            .all(|feature| feature.get("body_names").is_none()));
+            .all(|feature| feature.get("body_names").is_none_or(|names| {
+                names == &json!([if stored { "Stored solid" } else { "Block" }])
+            })));
         if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
             assert_eq!(evaluate(&cli, &bytes).len(), 2);
         }

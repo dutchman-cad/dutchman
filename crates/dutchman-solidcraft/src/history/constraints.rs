@@ -218,14 +218,29 @@ impl Mapper<'_, '_> {
             "equal_distance" => self.equal_distance(definition),
             "midpoint_coordinate" => self.midpoint_coordinate(definition),
             "coincident" => self.entity_coincident(field("entities")),
-            "coincident_loci" => field("loci")
-                .as_array()
-                .and_then(|loci| {
-                    loci.iter()
-                        .map(|l| self.point(l))
-                        .collect::<Option<Vec<_>>>()
-                })
-                .map(|points| coincident(&points)),
+            "coincident_loci" => field("loci").as_array().and_then(|loci| {
+                match loci
+                    .iter()
+                    .map(|l| self.point(l))
+                    .collect::<Option<Vec<_>>>()
+                {
+                    Some(points) => Some(coincident(&points)),
+                    None => self
+                        .center_alignment(loci)
+                        .or_else(|| self.loci_on_curve(loci))
+                        .or_else(|| {
+                            let entities: Option<Vec<_>> = loci
+                                .iter()
+                                .map(|locus| {
+                                    (locus.get("kind")?.as_str()? == "entity")
+                                        .then(|| locus.get("value").cloned())
+                                        .flatten()
+                                })
+                                .collect();
+                            self.entity_coincident(&json!(entities?))
+                        }),
+                }
+            }),
             "point_on_object" => {
                 let p = self.point(field("point"));
                 match (p, self.shape(field("entity"))) {
@@ -309,6 +324,9 @@ impl Mapper<'_, '_> {
                 "spline_group" => "SolidCraft has no source spline helper group constraint",
                 "text_frame" | "text_path" | "text" => "the source text has no mapped SolidCraft text link",
                 "group" => "SolidCraft has no source construction handle constraint",
+                "native" if matches!(definition.get("native_kind").and_then(Value::as_str),
+                    Some("angle_difference" | "scalar_equality")) =>
+                    "solver scalar identities have no sketch entity binding",
                 "native" => "its native operands have no resolved neutral relation",
                 "distance" => "requires a resolved line length, point pair, point and line, or parallel line pair; nonparallel line spacing and unresolved external entities have no unambiguous distance; its value must match the solved line or endpoint measurement",
                 "coincident" => "requires resolved points or a point and curve; curve-only entity loci do not identify which points must coincide",
@@ -420,6 +438,7 @@ impl Mapper<'_, '_> {
     fn shape_points(&self, entity: &Value) -> Option<Vec<usize>> {
         match self.shape(entity)? {
             Shape::Point(p) => Some(vec![*p]),
+            Shape::Collapsed(_) => None,
             Shape::Curve(c) => {
                 let row = self.builder_curve(c.index)?;
                 if c.kind == "compound_spline" {
@@ -1023,14 +1042,39 @@ impl Mapper<'_, '_> {
         }
     }
 
+    /// A circle or arc and the sketch point that is its own center: the circle is built on that
+    /// point, so the relation holds by construction and adds no constraint.
+    fn center_alignment(&self, loci: &[Value]) -> Option<Vec<Value>> {
+        let [first, second] = loci else {
+            return None;
+        };
+        let named = |locus: &Value| {
+            (locus.get("kind")?.as_str()? == "entity")
+                .then(|| self.shape(locus.get("value")?))
+                .flatten()
+        };
+        match (named(first)?, named(second)?) {
+            (Shape::Curve(c), Shape::Point(p)) | (Shape::Point(p), Shape::Curve(c))
+                if matches!(c.kind, "circle" | "arc") && c.center == Some(*p) =>
+            {
+                Some(Vec::new())
+            }
+            _ => None,
+        }
+    }
+
     /// The point a CADIR locus names: a point entity, or a curve's start, end or center.
     fn point(&self, locus: &Value) -> Option<usize> {
+        if locus.get("kind").and_then(Value::as_str) == Some("origin") {
+            return Some(0);
+        }
         let shape = self.shape(locus.get("value")?)?;
         match (locus.get("kind")?.as_str()?, shape) {
             ("entity", Shape::Point(p)) => Some(*p),
             ("start", Shape::Curve(c)) => c.start,
             ("end", Shape::Curve(c)) => c.end,
             ("center", Shape::Curve(c)) => c.center,
+            ("start" | "end", Shape::Collapsed(p)) => Some(*p),
             _ => None,
         }
     }
@@ -1187,6 +1231,30 @@ impl Mapper<'_, '_> {
             _ => return None,
         };
         Some(self.dimension(constraint, definition))
+    }
+
+    /// A point locus can coincide with a whole curve without becoming its endpoint.
+    fn loci_on_curve(&self, loci: &[Value]) -> Option<Vec<Value>> {
+        let [a, b] = loci else { return None };
+        for (point, object) in [(a, b), (b, a)] {
+            // Endpoint and center loci keep their point identity. Only a whole
+            // entity operand can stand for the curve on which that point lies.
+            if object.get("kind").and_then(Value::as_str) != Some("entity") {
+                continue;
+            }
+            match (
+                self.point(point),
+                object.get("value").and_then(|id| self.shape(id)),
+            ) {
+                (Some(p), Some(Shape::Curve(c)))
+                    if !matches!(c.kind, "compound_conic" | "compound_spline") =>
+                {
+                    return Some(vec![json!({"type":"point_on_curve","p":p,"c":c.index})]);
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     /// Entity coincidences include point-on-curve relations, not only point pairs.
@@ -1635,6 +1703,81 @@ mod tests {
         json!({"kind": kind, "value": entity})
     }
 
+    /// A rectangle plus a construction line `z` whose ends are both at (40, 0), where `b` ends.
+    fn zero_line_sketch(construction: bool) -> (Builder, Report, Result<(), String>) {
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        let mut outcome = Ok(());
+        let mut z = line("z", [40.0, 0.0], [40.0, 0.0]);
+        z["construction"] = json!(construction);
+        for e in entities().into_iter().take(4).chain([z]) {
+            if let Err(why) = builder.entity(&e, &mut report) {
+                outcome = Err(why);
+            }
+        }
+        (builder, report, outcome)
+    }
+
+    #[test]
+    fn a_zero_length_construction_line_is_left_out_and_its_ends_move_to_its_point() {
+        let (mut builder, mut report, outcome) = zero_line_sketch(true);
+        assert_eq!(outcome, Ok(()));
+        assert_eq!(builder.curve_count(), 4);
+        let losses: Vec<String> = report.losses().iter().map(|l| l.detail.clone()).collect();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert!(losses[0].contains("\"z\"") && losses[0].contains("zero length"));
+        let rows: Vec<Value> = [
+            json!({"kind": "coincident_loci", "loci": [locus("end", "z"), locus("end", "b")]}),
+            json!({"kind": "point_on_object", "point": locus("start", "z"), "entity": "r"}),
+            json!({"kind": "horizontal", "entity": "z"}),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, definition)| {
+            json!({"id": format!("f3d:model:sketch-constraint#{i}"), "sketch": SKETCH,
+                   "definition": definition})
+        })
+        .collect();
+        let model = json!({"sketch_constraints": rows});
+        let ctx = Context::testing(&model);
+        let out = map(SKETCH, "sketch \"S\"", &ctx, &mut builder, &mut report);
+        // The end-to-end coincidence is already true (one point); the end on `r` becomes a
+        // point on that curve; the constraint on the line itself is dropped and named.
+        let types: Vec<&str> = out.iter().map(|c| c["type"].as_str().unwrap()).collect();
+        assert_eq!(types, ["point_on_curve"], "{out:?}");
+        let losses = report.losses();
+        assert_eq!(losses.len(), 2, "{losses:?}");
+        assert!(losses[1].detail.contains("#3"), "{:?}", losses[1].detail);
+    }
+
+    #[test]
+    fn a_zero_length_profile_line_still_refuses_and_says_zero_length() {
+        let (_, _, outcome) = zero_line_sketch(false);
+        let why = outcome.unwrap_err();
+        assert!(
+            why.contains("zero length") && !why.contains("malformed"),
+            "{why}"
+        );
+    }
+
+    #[test]
+    fn a_zero_sweep_construction_arc_is_left_out_like_a_zero_length_line() {
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        let mut arc = entity(
+            "za",
+            json!({"kind": "arc", "center": {"u": 0.0, "v": 0.0}, "radius": 5.0,
+                   "start_angle": 1.0, "end_angle": 1.0}),
+        );
+        arc["construction"] = json!(true);
+        builder.entity(&arc, &mut report).unwrap();
+        assert_eq!(builder.curve_count(), 0);
+        assert_eq!(report.losses().len(), 1);
+        arc["construction"] = json!(false);
+        arc["id"] = json!("zb");
+        assert!(builder.entity(&arc, &mut report).is_err());
+    }
+
     #[test]
     fn geometric_relations_map_onto_curves_and_points() {
         let (out, report) = run(vec![
@@ -1664,6 +1807,50 @@ mod tests {
         // The shared corner is one point already: its coincidence adds nothing.
         assert_eq!(out[0], json!({"id": "k1", "type": "horizontal", "l": 0}));
         assert_eq!(out[5]["c"], 5);
+    }
+
+    #[test]
+    fn origin_dimensions_keep_their_signed_direction() {
+        let origin = json!({"kind":"origin"});
+        let point = json!({"kind":"entity","value":"m"});
+        for (first, second, value) in [
+            (origin.clone(), point.clone(), 20.0),
+            (point, origin, -20.0),
+        ] {
+            let (out, report) = run_at_value(
+                vec![json!({
+                    "kind":"horizontal_distance","first":first,"second":second,
+                    "parameter":"f3d:model:parameter#1"
+                })],
+                value,
+            );
+            assert!(report.losses().is_empty(), "{:?}", report.losses());
+            assert_eq!(out.len(), 1);
+            assert_eq!(out[0]["type"], "distance_x");
+            let (origin_key, point_key) = if value > 0.0 { ("p", "q") } else { ("q", "p") };
+            assert_eq!(out[0][origin_key], 0);
+            assert!(out[0][point_key].as_u64().unwrap() > 0);
+            assert_eq!(out[0]["value"], 20.0);
+        }
+    }
+
+    #[test]
+    fn projected_entity_coincidences_keep_point_on_curve_relations() {
+        let (out, report) = run(vec![
+            json!({"kind":"coincident_loci","loci":[
+                {"kind":"entity","value":"m"},{"kind":"entity","value":"b"}]}),
+            json!({"kind":"coincident_loci","loci":[
+                {"kind":"entity","value":"b"},{"kind":"entity","value":"m"}]}),
+            json!({"kind":"coincident_loci","loci":[
+                {"kind":"end","value":"b"},{"kind":"entity","value":"r"}]}),
+            json!({"kind":"coincident_loci","loci":[
+                {"kind":"entity","value":"r"},{"kind":"end","value":"b"}]}),
+        ]);
+        assert!(report.losses().is_empty(), "{:?}", report.losses());
+        assert_eq!(out.len(), 4);
+        assert!(out
+            .iter()
+            .all(|constraint| constraint["type"] == "point_on_curve"));
     }
 
     #[test]
@@ -2283,5 +2470,22 @@ mod tests {
         let rows = vec![json!({"kind": "radius", "entity": "c", "parameter": "p"})];
         let (out, _) = run(rows);
         assert!(out[0].get("driven").is_none());
+    }
+
+    #[test]
+    fn solver_only_native_relations_keep_the_specific_binding_refusal() {
+        let (out, report) = run(vec![
+            json!({"kind":"native","native_kind":"scalar_equality","entities":[],"operands":[],"native_properties":{}}),
+            json!({"kind":"native","native_kind":"angle_difference","entities":[],"operands":[],"native_properties":{}}),
+        ]);
+        assert!(out.is_empty());
+        let loss = report.losses().first().unwrap();
+        assert_eq!(loss.severity, Severity::Degraded);
+        assert!(loss.detail.starts_with("2 of 2 constraints not carried"));
+        for kind in ["scalar_equality", "angle_difference"] {
+            assert!(loss.detail.contains(&format!(
+                "native {kind}: solver scalar identities have no sketch entity binding"
+            )));
+        }
     }
 }

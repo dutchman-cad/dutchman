@@ -63,7 +63,7 @@
         "sldprt"
       ],
       "id": "solidworks_part",
-      "level": "L3",
+      "level": "L4",
       "name": "SolidWorks part (.sldprt)",
       "status": "converts",
       "words": "reads geometry"
@@ -75,7 +75,7 @@
         "sldasm"
       ],
       "id": "solidworks_assembly",
-      "level": "L3",
+      "level": "L4",
       "name": "SolidWorks assembly (.sldasm)",
       "status": "converts",
       "words": "reads geometry"
@@ -124,7 +124,7 @@
         "prt"
       ],
       "id": "nx_part",
-      "level": "L1",
+      "level": "L3",
       "name": "NX part (.prt)",
       "status": "converts",
       "words": "reads geometry"
@@ -142,6 +142,30 @@
       "words": "reads geometry"
     },
     {
+      "converts": "flat-faceted solids rebuilt from the display mesh; no exact curved surfaces, no feature history",
+      "extension": "eprt",
+      "extensions": [
+        "eprt"
+      ],
+      "id": "edrawings_part",
+      "level": "L2",
+      "name": "eDrawings part (.eprt)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "flat-faceted solids rebuilt from the display mesh, with part placements and names from the one file; no exact curved surfaces, no feature history",
+      "extension": "easm",
+      "extensions": [
+        "easm"
+      ],
+      "id": "edrawings_assembly",
+      "level": "L2",
+      "name": "eDrawings assembly (.easm)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
       "converts": "geometry through STEP; solids and surfaces SolidCraft can import",
       "extension": "AD_PRT",
       "extensions": [
@@ -149,8 +173,20 @@
         "AD_SMP"
       ],
       "id": "alibre_part",
-      "level": "L3",
+      "level": "L4",
       "name": "Alibre Design part (.AD_PRT, .AD_SMP)",
+      "status": "converts",
+      "words": "reads geometry"
+    },
+    {
+      "converts": "placed components with their grounding, constraints as joints and configurations, read from the part files beside the assembly; the parts' feature history isn't written yet",
+      "extension": "AD_ASM",
+      "extensions": [
+        "AD_ASM"
+      ],
+      "id": "alibre_assembly",
+      "level": "L4",
+      "name": "Alibre Design assembly (.AD_ASM)",
       "status": "converts",
       "words": "reads geometry"
     },
@@ -161,7 +197,7 @@
         "3dm"
       ],
       "id": "rhino",
-      "level": "L2",
+      "level": "L3",
       "name": "Rhino (.3dm)",
       "status": "converts",
       "words": "reads geometry"
@@ -195,14 +231,14 @@
       "words": "reads geometry"
     },
     {
-      "converts": "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet",
+      "converts": "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet",
       "extension": "onshape-bundle",
       "extensions": [
         "onshape-bundle",
         "onshapebundle"
       ],
       "id": "onshape_bundle",
-      "level": null,
+      "level": "L4",
       "name": "Onshape bundle (.onshape-bundle)",
       "status": "converts",
       "words": "reads geometry"

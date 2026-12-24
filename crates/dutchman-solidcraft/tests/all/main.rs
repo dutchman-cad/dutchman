@@ -1,11 +1,8 @@
 mod assembly;
 mod cc0_partial_measure;
+#[path = "../common/mod.rs"]
+mod common;
 mod compare_kernel;
-mod design_blend_parity;
-mod design_constraint_parity;
-mod design_dress_up_parity;
-mod design_move_face_parity;
-mod design_sheet_parity;
 mod drawing;
 mod drawing_rotation;
 mod end_to_end;
@@ -16,6 +13,7 @@ mod openscad;
 mod parts_package;
 mod preflight;
 mod robustness;
+mod stored_states;
 #[path = "../../../dutchman/tests/support/phase.rs"]
 mod test_phase;
 mod topological_edges;

@@ -53,6 +53,9 @@ pub(crate) fn map(
                     .feature_names
                     .get(id)
                     .ok_or("it patterns a feature that did not map")?;
+                if ctx.hollow_coils.contains(id) {
+                    return Err("patterns of a coil of hollow section are not supported yet: SolidCraft builds it from two features, and copies of the second one would not cut the copies of the first".to_owned());
+                }
                 if let Some(group) = ctx.pattern_features.get(id) {
                     features.extend(group.iter().cloned());
                 } else {
@@ -662,8 +665,9 @@ fn composite_layout(pattern: &Value) -> Result<Value, String> {
         .take(8)
         .map(|stage| {
             stage
-                .pointer("/pattern/kind")
+                .get("layout_kind")
                 .and_then(Value::as_str)
+                .or_else(|| stage.pointer("/pattern/kind").and_then(Value::as_str))
                 .unwrap_or("unknown")
         })
         .collect::<Vec<_>>()

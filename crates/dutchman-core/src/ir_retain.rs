@@ -12,6 +12,18 @@ fn pick<T: ArenaRecord + Clone>(rows: &[T], keep: &dyn Fn(&str) -> bool) -> Vec<
         .collect()
 }
 
+fn lay<T: ArenaRecord>(under: &mut Vec<T>, over: Vec<T>) {
+    if over.is_empty() {
+        return;
+    }
+    let rows: std::collections::BTreeMap<String, T> = std::mem::take(under)
+        .into_iter()
+        .chain(over)
+        .map(|row| (row.record_identity().to_owned(), row))
+        .collect();
+    under.extend(rows.into_values());
+}
+
 macro_rules! topology_arenas {
     ($($field:ident),* $(,)?) => {
         /// The rows of `source` whose identity `keep` accepts, arena by arena and in order.
@@ -21,9 +33,39 @@ macro_rules! topology_arenas {
             Topology { $($field: pick($field, keep)),* }
         }
 
+        /// The identity of every row of `topology`, whatever its arena.
+        pub(crate) fn identities(topology: &Topology) -> Vec<&str> {
+            let mut ids = Vec::new();
+            $(ids.extend(topology.$field.iter().map(|row| row.record_identity()));)*
+            ids
+        }
+
         /// `topology` without the rows whose identity `keep` refuses.
         pub(crate) fn retain_geometry(topology: &mut Topology, keep: &dyn Fn(&str) -> bool) {
             $(topology.$field.retain(|row| keep(row.record_identity()));)*
+        }
+
+        /// Calls `read` with the identity of every record of `topology`.
+        pub(crate) fn each_identity(topology: &Topology, read: &mut dyn FnMut(&str)) {
+            $(for row in &topology.$field { read(row.record_identity()); })*
+        }
+
+        /// Calls `read` with the identity and the JSON form of every record of `topology`.
+        pub(crate) fn each_record(
+            topology: &Topology,
+            read: &mut dyn FnMut(&str, serde_json::Value),
+        ) -> Result<(), String> {
+            $(for row in &topology.$field {
+                let value = serde_json::to_value(row).map_err(|err| err.to_string())?;
+                read(row.record_identity(), value);
+            })*
+            Ok(())
+        }
+
+        /// `under` with the records of `over` added, each in place of its own earlier version.
+        /// The arenas come out sorted by identity, as a stored state holds them.
+        pub(crate) fn overlay(under: &mut Topology, over: Topology) {
+            $(lay(&mut under.$field, over.$field);)*
         }
     };
 }
@@ -45,6 +87,54 @@ topology_arenas!(
     procedural_surfaces,
     procedural_curves,
 );
+
+/// Drops the shells that no kept body owns, with their faces, loops and coedges. A slice follows
+/// a reference from a feature into topology (a sketch drawn on a face of another component's
+/// body); the body itself is not followed, so the region, shell and faces would stay behind as a
+/// shell with no body, and a STEP restatement of the part would count it as one more body.
+pub(crate) fn drop_unowned_shells(topology: &mut Topology) {
+    use std::collections::BTreeSet;
+    let bodies: BTreeSet<String> = topology
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str().to_owned())
+        .collect();
+    topology
+        .regions
+        .retain(|region| bodies.contains(region.body.as_str()));
+    let regions: BTreeSet<String> = topology
+        .regions
+        .iter()
+        .map(|region| region.id.as_str().to_owned())
+        .collect();
+    topology
+        .shells
+        .retain(|shell| regions.contains(shell.region.as_str()));
+    let shells: BTreeSet<String> = topology
+        .shells
+        .iter()
+        .map(|shell| shell.id.as_str().to_owned())
+        .collect();
+    topology
+        .faces
+        .retain(|face| shells.contains(face.shell.as_str()));
+    let faces: BTreeSet<String> = topology
+        .faces
+        .iter()
+        .map(|face| face.id.as_str().to_owned())
+        .collect();
+    topology
+        .loops
+        .retain(|boundary| faces.contains(boundary.face.as_str()));
+    let loops: BTreeSet<String> = topology
+        .loops
+        .iter()
+        .map(|boundary| boundary.id.as_str().to_owned())
+        .collect();
+    topology
+        .coedges
+        .retain(|coedge| loops.contains(coedge.owner_loop.as_str()));
+}
 
 macro_rules! design_arenas {
     ($($field:ident),* $(,)?) => {
@@ -95,24 +185,10 @@ macro_rules! model_arenas {
         #[cfg(test)]
         pub(crate) const MODEL_ARENAS: &[&str] = &[$(stringify!($field)),*];
 
-        /// The rows of `source` whose identity `keep` accepts, arena by arena and in order,
-        /// with the regeneration predecessor of each kept feature whose predecessor is kept.
+        /// The rows of `source` whose identity `keep` accepts, arena by arena and in order.
         pub(crate) fn model(source: &Model, keep: &dyn Fn(&str) -> bool) -> Result<Model, String> {
             let mut selected = Model::default();
             $(selected.$field = pick(&source.$field, keep);)*
-            let edges: Vec<_> = selected
-                .features
-                .iter()
-                .filter_map(|feature| {
-                    let parent = source.feature_regeneration_parent(&feature.id)?;
-                    keep(parent.as_str()).then(|| (feature.id.clone(), parent.clone()))
-                })
-                .collect();
-            for (child, parent) in edges {
-                selected
-                    .set_feature_regeneration_parent(&child, &parent)
-                    .map_err(|err| err.to_string())?;
-            }
             Ok(selected)
         }
     };
@@ -120,23 +196,9 @@ macro_rules! model_arenas {
 
 model_arenas!(
     assets,
-    features,
-    feature_input_topologies,
-    feature_result_topologies,
-    configurations,
-    parameters,
-    sketches,
-    sketch_entities,
-    sketch_constraints,
-    spatial_sketches,
-    spatial_sketch_entities,
-    spatial_sketch_constraints,
-    spreadsheets,
     product_definitions,
     occurrences,
-    assembly_joints,
     drawings,
-    semantic_annotations,
     tessellations,
     appearances,
     appearance_bindings,
@@ -152,7 +214,6 @@ model_arenas!(
     solver_settings,
     declared_measures,
     point_clouds,
-    history_bodies,
 );
 
 #[cfg(test)]

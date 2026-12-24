@@ -126,6 +126,74 @@ fn inventor_damaged_compound_header_explains_how_to_save_again() {
 }
 
 #[test]
+fn decodes_an_edrawings_cube() {
+    let mut report = Report::default();
+    let model = read(
+        Format::EdrawingsPart,
+        &fixture("synthetic_cube.eprt"),
+        &mut report,
+    )
+    .unwrap();
+
+    assert_eq!(model.name, "synthetic_cube");
+    assert_eq!(model.source_file.as_deref(), Some("synthetic_cube.eprt"));
+    assert_eq!(model.ir.geometry.bodies.len(), 1);
+    assert_eq!(model.ir.geometry.faces.len(), 6);
+    assert!(
+        model.ir.design.features.is_empty(),
+        "eDrawings files carry no history"
+    );
+    assert!(
+        format!("{report:?}").contains("shapes without history"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn decodes_an_edrawings_assembly_from_its_one_file() {
+    // Both formats share one codec; the extension tells them apart.
+    assert_eq!(Format::EdrawingsPart.codec_id(), Some("edrawings"));
+    assert_eq!(Format::EdrawingsAssembly.codec_id(), Some("edrawings"));
+    // Its parts are inside the file, not beside it.
+    assert!(!Format::EdrawingsAssembly.is_assembly());
+
+    let mut report = Report::default();
+    let model = read(
+        Format::EdrawingsAssembly,
+        &fixture("synthetic_assembly.easm"),
+        &mut report,
+    )
+    .unwrap();
+
+    assert_eq!(model.name, "synthetic_assembly");
+    assert_eq!(model.ir.geometry.bodies.len(), 2);
+    let assembly = model.assembly.as_ref().unwrap();
+    assert!(!assembly.placements.is_empty());
+    assert!(assembly.left_out.is_empty(), "{:?}", assembly.left_out);
+    assert!(
+        format!("{report:?}").contains("shapes without history"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn decodes_a_solidworks_written_edrawings_assembly() {
+    let mut report = Report::default();
+    let model = read(
+        Format::EdrawingsAssembly,
+        &fixture("synthetic_sw_assembly.easm"),
+        &mut report,
+    )
+    .unwrap();
+
+    assert_eq!(model.name, "synthetic_sw_assembly");
+    assert_eq!(model.ir.geometry.bodies.len(), 5);
+    let assembly = model.assembly.as_ref().unwrap();
+    assert!(!assembly.placements.is_empty());
+    assert!(assembly.left_out.is_empty(), "{:?}", assembly.left_out);
+}
+
+#[test]
 fn decodes_a_solidworks_unit_cube() {
     let mut report = Report::default();
     let model = read(
@@ -140,7 +208,7 @@ fn decodes_a_solidworks_unit_cube() {
     assert_eq!(model.ir.geometry.bodies.len(), 1);
     assert_eq!(model.ir.geometry.faces.len(), 6);
     assert!(
-        model.ir.model.features.is_empty(),
+        model.ir.design.features.is_empty(),
         "the cube has no history"
     );
     assert!(model.fidelity.is_some(), "the native envelope is retained");
@@ -245,6 +313,8 @@ fn recognizes_all_format_extensions_and_shared_part_contents() {
         ("creo.prt.12", b"#UGC:1", Format::CreoPart),
         ("nx.prt", b"SPLMSSTR", Format::NxPart),
         ("nx.prt.3", b"SPLMSSTR", Format::NxPart),
+        ("x.eprt", b"PK\x03\x04", Format::EdrawingsPart),
+        ("x.easm", b"PK\x03\x04", Format::EdrawingsAssembly),
         ("x.pvz", b"PK\x03\x04", Format::CreoView),
         (
             "x.AD_PRT",
@@ -255,6 +325,11 @@ fn recognizes_all_format_extensions_and_shared_part_contents() {
             "x.AD_SMP",
             b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
             Format::AlibrePart,
+        ),
+        (
+            "x.AD_ASM",
+            b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1",
+            Format::AlibreAssembly,
         ),
         ("x.3dm", b"3D Geometry File Format       80", Format::Rhino),
         ("x.sat", b"700 0 0 0\n", Format::Acis),

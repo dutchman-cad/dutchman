@@ -290,6 +290,7 @@ pub const LOSS_CODES: &[&str] = &[
     "onshape/member.not-supported",
     "onshape/privacy",
     "onshape/sketch.constraint-not-supported",
+    "onshape/sketch.solution-unread",
     "step/attribute.source-record-not-written",
     "step/decode.opaque-record-preserved",
     "step/export.no-exportable-solids",
@@ -751,12 +752,15 @@ fn normalize_format(format: &str) -> &str {
 }
 pub const FORMATS: &[&str] = &[
     "acis",
+    "alibre_assembly",
     "alibre_part",
     "catia_part",
     "creo_part",
     "creo_view",
     "dwg_drawing",
     "dxf_drawing",
+    "edrawings_assembly",
+    "edrawings_part",
     "freecad_document",
     "fusion_archive",
     "fusion_drawing",
