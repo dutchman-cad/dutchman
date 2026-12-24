@@ -216,9 +216,10 @@ fn a_reassigned_variable_is_refused_by_name_with_its_consumers() {
     let wire = wire(&result);
     assert_eq!(kind(&wire, 3), "native");
     assert!(result.report().losses().iter().any(|loss| {
-        loss.detail
-            .contains("variable reassignment is not supported yet")
-            && loss.detail.contains("replacement")
+        loss.subject == "replacement"
+            && loss
+                .detail
+                .contains("variable reassignment is not supported yet")
     }));
     validate(result);
 }

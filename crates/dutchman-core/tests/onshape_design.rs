@@ -873,10 +873,8 @@ fn a_variable_fillet_is_refused_for_its_setting() {
         let (row, _) = projected_row(&variable_fillet(smooth, |_| {}), "Corner round");
         let definition = &row["definition"]["value"];
         assert_eq!(definition["kind"], "native", "{row}");
-        assert_eq!(
-            definition["value"]["projection_reason"],
-            "this Onshape step has a setting that is not supported yet"
-        );
+        let reason = definition["value"]["projection_reason"].as_str().unwrap();
+        assert!(reason.contains("isVariable is not supported yet"), "{row}");
     }
 }
 
