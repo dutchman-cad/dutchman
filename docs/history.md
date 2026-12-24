@@ -503,7 +503,12 @@ SolidCraft's Unified form (`#2-56 UNC`, `1/4-20 UNC`), keeping a class the sourc
 rather than mislabeling the thread as ISO metric. Tapped-hole support is separate: a UNC/UNF tapped hole
 is still not written as a Thread.
 
-The face must resolve to a complete cylindrical band between two circular rims. Historical
+The face must resolve to a complete cylindrical band between two circular rims. A wall in
+several faces side by side counts as one: the faces lie on one cylinder with the material on
+the same side, each straight seam joins two of them, and their arcs close both rims. A thread
+that names several cylinders becomes one Thread feature for each, with the same type and size.
+Faces stacked along the axis, a wall with a face missing, and picks the source leaves
+unresolved stay refused, for all of the thread's cylinders together. Historical
 face IDs without input surface geometry remain unresolved; Dutchman does not infer faces
 from opaque ID text. Modeled threads, unsupported designation controls, other standards,
 and unresolved extents or face geometry remain reported losses. When the source does not

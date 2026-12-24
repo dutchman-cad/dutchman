@@ -12,9 +12,70 @@ pub(super) fn map(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
-    let face_definition = definition;
     let bridged = design_definition(feature, definition, ctx)?;
-    let definition = bridged.as_ref().unwrap_or(definition);
+    let bridged = bridged.as_ref().unwrap_or(definition);
+    let face = bridged.get("face").unwrap_or(&Value::Null);
+    let cylinders = picked_cylinders(face, ctx);
+    let joined_witness = witness_faces(face, ctx).is_some_and(|faces| faces.len() > 1);
+    let written = ctx.extra.len();
+    let mapped = match &cylinders {
+        Some(cylinders) => map_each(feature, bridged, cylinders, ctx, report),
+        None => map_one(feature, definition, bridged, ctx, report),
+    }?;
+    // The rebuilt wall can be split where the source's is not, or the other way round: a
+    // resize of it is kept only when the rebuilt body is the source's.
+    if (cylinders.is_some() || joined_witness)
+        && ctx
+            .extra
+            .iter()
+            .skip(written)
+            .any(|extra| extra.get("type").and_then(Value::as_str) == Some("offset_face"))
+    {
+        ctx.topological_replay_required = true;
+    }
+    Ok(mapped)
+}
+
+/// One feature for each cylinder of a thread that names several faces; its type and size are
+/// the same for all of them. All of them are written, or none.
+fn map_each(
+    feature: &Value,
+    definition: &Value,
+    cylinders: &[Vec<String>],
+    ctx: &mut Context,
+    report: &mut Report,
+) -> Result<Value, String> {
+    let written = ctx.extra.len();
+    let replay = ctx.topological_replay_required;
+    let mut last: Option<Value> = None;
+    for faces in cylinders {
+        let mut one = definition.clone();
+        if let Some(fields) = one.as_object_mut() {
+            fields.insert("face".to_owned(), json!({"kind": "faces", "value": faces}));
+        }
+        match map_one(feature, &one, &one, ctx, report) {
+            Ok(row) => ctx.extra.extend(last.replace(row)),
+            Err(reason) => {
+                ctx.extra.truncate(written);
+                ctx.topological_replay_required = replay;
+                return Err(reason);
+            }
+        }
+    }
+    last.ok_or_else(|| ONE_CYLINDER.to_owned())
+}
+
+const ONE_CYLINDER: &str = "its thread requires exactly one resolved cylindrical face";
+
+/// The thread feature of one cylinder. `face_definition` holds the face as the reader gave it,
+/// `definition` the same thread with what its design record adds.
+fn map_one(
+    feature: &Value,
+    face_definition: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+) -> Result<Value, String> {
     if definition.get("modeled").and_then(Value::as_bool) == Some(true) {
         // A nominal designation is not a helical construction recipe. Hand, class
         // and diameters alone do not establish the exact groove profile. The nominal
@@ -378,6 +439,13 @@ fn thread_face_reversed(definition: &Value, ctx: &Context) -> bool {
         .and_then(|ids| ids.first())
         .and_then(Value::as_str)
         .and_then(|id| ctx.row("faces", id))
+        .or_else(|| {
+            // A wall in several faces, found by the pick's witness; all have one side.
+            witness_faces(definition.get("face")?, ctx)
+                .filter(|faces| faces.len() > 1)?
+                .first()
+                .map(|(face, _)| *face)
+        })
         .and_then(|face| face.get("reversed"))
         .and_then(Value::as_bool)
         .unwrap_or(false)
@@ -547,49 +615,21 @@ fn cylinder_point(
         return historical_cylinder_point(feature, ctx, selection);
     }
     if let Some(witness) = input_witness(selection, ctx) {
-        let missing = "its thread requires exactly one resolved cylindrical face";
-        let origin = v3(witness.get("origin")).ok_or(missing)?;
-        let axis = v3(witness.get("axis")).and_then(unit).ok_or(missing)?;
         let radius = number(witness.get("radius"))
             .filter(|r| *r > 0.0)
-            .ok_or(missing)?;
-        let faces = ctx.arena("faces");
-        if faces.len() > 10_000 {
-            return Err(missing.to_owned());
-        }
-        let mut matches = faces.iter().filter_map(|face| {
-            let geometry = face
-                .get("surface")
-                .and_then(Value::as_str)
-                .and_then(|id| ctx.row("surfaces", id))?
-                .pointer("/geometry/value")?;
-            if geometry.get("kind").and_then(Value::as_str) != Some("cylinder") {
-                return None;
-            }
-            let direction = v3(geometry.get("axis")).and_then(unit)?;
-            let center = v3(geometry.get("origin"))?;
-            let delta = std::array::from_fn(|i| {
-                center.get(i).copied().unwrap_or_default()
-                    - origin.get(i).copied().unwrap_or_default()
-            });
-            let along = dot(delta, axis);
-            if dot(direction, axis).abs() < 1.0 - 1e-9
-                || dot(delta, delta) - along * along > 1e-8
-                || (number(geometry.get("radius"))? - radius).abs() > 0.03 * radius
-            {
-                return None;
-            }
-            Some((face, geometry))
-        });
-        let (face, geometry) = matches.next().ok_or(missing)?;
-        if matches.next().is_some() {
-            return Err(missing.to_owned());
-        }
+            .ok_or(ONE_CYLINDER)?;
+        let faces = witness_faces(selection, ctx).ok_or(ONE_CYLINDER)?;
+        let (band, unproven) = match faces.as_slice() {
+            [] => return Err(ONE_CYLINDER.to_owned()),
+            [(face, geometry)] => (
+                band_point(ctx, face, geometry),
+                "its thread face needs two resolved complete circular rims on the same cylinder",
+            ),
+            several => (joined_band(ctx, several), ONE_CYLINDER),
+        };
         // The final face is the cylinder after the thread, which a thread class may have
         // resized by up to 3 %. The pick lies on the witness cylinder, the face before it.
-        let (mut point, after, axis, radial) = band_point(ctx, face, geometry).ok_or(
-            "its thread face needs two resolved complete circular rims on the same cylinder",
-        )?;
+        let (mut point, after, axis, radial) = band.ok_or(unproven)?;
         for (coordinate, direction) in point.iter_mut().zip(radial) {
             *coordinate += direction * (radius - after);
         }
@@ -601,8 +641,17 @@ fn cylinder_point(
         _ => None,
     }
     .and_then(Value::as_array)
-    .filter(|ids| ids.len() == 1)
-    .ok_or("its thread requires exactly one resolved cylindrical face")?;
+    .ok_or(ONE_CYLINDER)?;
+    if ids.len() != 1 {
+        let faces: Option<Vec<_>> = ids
+            .iter()
+            .take(MAX_WALL_FACES + 1)
+            .map(|id| cylinder_face(ctx, id.as_str()?))
+            .collect();
+        return faces
+            .and_then(|faces| joined_band(ctx, &faces))
+            .ok_or_else(|| ONE_CYLINDER.to_owned());
+    }
     let face = ids
         .first()
         .and_then(Value::as_str)
@@ -620,6 +669,265 @@ fn cylinder_point(
     band_point(ctx, face, geometry).ok_or_else(|| {
         "its thread face needs two resolved complete circular rims on the same cylinder".to_owned()
     })
+}
+
+/// The most faces one thread's cylinders are read from.
+const MAX_WALL_FACES: usize = 256;
+
+/// A final face that lies on a cylinder, with the cylinder.
+fn cylinder_face<'a>(ctx: &Context<'a>, id: &str) -> Option<(&'a Value, &'a Value)> {
+    let face = ctx.row("faces", id)?;
+    let geometry = ctx
+        .row("surfaces", face.get("surface")?.as_str()?)?
+        .pointer("/geometry/value")?;
+    (geometry.get("kind").and_then(Value::as_str) == Some("cylinder")).then_some((face, geometry))
+}
+
+/// The final faces on the cylinder an input pick's witness states, resized by a thread class at
+/// most. None when the selection has no such witness.
+fn witness_faces<'a>(selection: &Value, ctx: &Context<'a>) -> Option<Vec<(&'a Value, &'a Value)>> {
+    let witness = input_witness(selection, ctx)?;
+    let origin = v3(witness.get("origin"))?;
+    let axis = v3(witness.get("axis")).and_then(unit)?;
+    let radius = number(witness.get("radius")).filter(|r| *r > 0.0)?;
+    let faces = ctx.arena("faces");
+    if faces.len() > 10_000 {
+        return None;
+    }
+    let matches = faces.iter().filter_map(|face| {
+        let (face, geometry) = cylinder_face(ctx, face.get("id")?.as_str()?)?;
+        (coaxial(geometry, origin, axis)?
+            && (number(geometry.get("radius"))? - radius).abs() <= 0.03 * radius)
+            .then_some((face, geometry))
+    });
+    Some(matches.collect())
+}
+
+/// Whether a cylinder's axis is the line through `origin` along the unit vector `axis`.
+fn coaxial(geometry: &Value, origin: V3, axis: V3) -> Option<bool> {
+    let direction = v3(geometry.get("axis")).and_then(unit)?;
+    let center = v3(geometry.get("origin"))?;
+    let delta = std::array::from_fn(|i| {
+        center.get(i).copied().unwrap_or_default() - origin.get(i).copied().unwrap_or_default()
+    });
+    let along = dot(delta, axis);
+    Some(dot(direction, axis).abs() >= 1.0 - 1e-9 && dot(delta, delta) - along * along <= 1e-8)
+}
+
+/// Whether two final faces lie on one cylinder with the material on the same side.
+fn same_cylinder(a: (&Value, &Value), b: (&Value, &Value)) -> Option<bool> {
+    let origin = v3(a.1.get("origin"))?;
+    let axis = v3(a.1.get("axis")).and_then(unit)?;
+    let side = |face: &Value| {
+        face.get("reversed")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    };
+    Some(
+        coaxial(b.1, origin, axis)?
+            && (number(a.1.get("radius"))? - number(b.1.get("radius"))?).abs() <= 1e-6
+            && side(a.0) == side(b.0),
+    )
+}
+
+/// The faces of a thread that names several, grouped by the cylinder they lie on, in the order
+/// they are named. None unless each group is one whole cylindrical wall; the caller then reads
+/// the selection as it stands and refuses it by name.
+fn picked_cylinders(selection: &Value, ctx: &Context) -> Option<Vec<Vec<String>>> {
+    let mut ids: Vec<&str> = Vec::new();
+    match selection.get("kind").and_then(Value::as_str) {
+        Some("faces") => {
+            for id in selection.get("value")?.as_array()? {
+                ids.push(id.as_str()?);
+            }
+        }
+        Some("resolved") => {
+            for id in selection.pointer("/value/faces")?.as_array()? {
+                ids.push(id.as_str()?);
+            }
+        }
+        Some(_) => return None,
+        None => {
+            if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+                || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+                || input_witness(selection, ctx).is_some()
+            {
+                return None;
+            }
+            for pick in selection.pointer("/picks/value")?.as_array()? {
+                // The candidates of an unresolved pick are not its faces.
+                if pick.pointer("/resolution/kind").and_then(Value::as_str) == Some("unresolved") {
+                    return None;
+                }
+                let resolved = pick.get("resolved")?.as_array()?;
+                if resolved.is_empty() {
+                    return None;
+                }
+                for face in resolved {
+                    if face.get("kind").and_then(Value::as_str) != Some("face") {
+                        return None;
+                    }
+                    ids.push(face.get("value")?.as_str()?);
+                }
+            }
+        }
+    }
+    if ids.len() < 2 || ids.len() > MAX_WALL_FACES {
+        return None;
+    }
+    let mut groups: Vec<Vec<(&str, (&Value, &Value))>> = Vec::new();
+    for id in ids {
+        if groups.iter().flatten().any(|(known, _)| *known == id) {
+            continue;
+        }
+        let face = cylinder_face(ctx, id)?;
+        let mut home = None;
+        for (index, group) in groups.iter().enumerate() {
+            if same_cylinder(group.first()?.1, face)? {
+                home = Some(index);
+                break;
+            }
+        }
+        match home {
+            Some(index) => groups.get_mut(index)?.push((id, face)),
+            None => groups.push(vec![(id, face)]),
+        }
+    }
+    for group in &groups {
+        match group.as_slice() {
+            [(_, (face, geometry))] => band_point(ctx, face, geometry)?,
+            several => {
+                let faces: Vec<_> = several.iter().map(|(_, face)| *face).collect();
+                joined_band(ctx, &faces)?
+            }
+        };
+    }
+    Some(
+        groups
+            .into_iter()
+            .map(|group| group.into_iter().map(|(id, _)| id.to_owned()).collect())
+            .collect(),
+    )
+}
+
+/// `band_point` for a wall in several faces side by side: they lie on one cylinder, each
+/// straight seam joins two of them, and their arcs close exactly two circular rims. Faces
+/// stacked along the axis are not one wall here: the target may keep them as faces of their
+/// own, and a thread on one of them would not reach the others.
+fn joined_band(ctx: &Context, faces: &[(&Value, &Value)]) -> Option<(V3, f64, V3, V3)> {
+    let first = *faces.first()?;
+    if faces.len() < 2 || faces.len() > MAX_WALL_FACES {
+        return None;
+    }
+    let origin = v3(first.1.get("origin"))?;
+    let axis = unit(v3(first.1.get("axis"))?)?;
+    let radius = number(first.1.get("radius")).filter(|r| *r > 0.0)?;
+    let mut seams: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
+    let mut arcs = std::collections::BTreeSet::new();
+    // The height of each rim and the angle its arcs cover.
+    let mut rims: Vec<(f64, f64)> = Vec::new();
+    let mut radial = None;
+    for (index, face) in faces.iter().enumerate() {
+        if !same_cylinder(first, *face)? {
+            return None;
+        }
+        let [boundary] = face.0.pointer("/loops/loops")?.as_array()?.as_slice() else {
+            return None;
+        };
+        let coedges = ctx
+            .row("loops", boundary.as_str()?)?
+            .pointer("/boundary/coedges")?
+            .as_array()?;
+        if coedges.len() > 1_000 {
+            return None;
+        }
+        let mut reached = std::collections::BTreeSet::new();
+        for coedge in coedges {
+            let id = ctx
+                .row("coedges", coedge.as_str()?)?
+                .get("edge")?
+                .as_str()?;
+            let edge = ctx.row("edges", id)?;
+            let curve = ctx
+                .row("curves", edge.pointer("/carrier/curve")?.as_str()?)?
+                .pointer("/geometry/value")?;
+            match curve.get("kind")?.as_str()? {
+                "line" => {
+                    seams.entry(id).or_default().push(index);
+                    continue;
+                }
+                "circle" => {}
+                _ => return None,
+            }
+            let around = unit(v3(curve.get("axis"))?)?;
+            if !arcs.insert(id)
+                || (number(curve.get("radius"))? - radius).abs() > 1e-6
+                || dot(around, axis).abs() < 1.0 - 1e-9
+            {
+                return None;
+            }
+            let center = v3(curve.get("center"))?;
+            let delta: V3 = std::array::from_fn(|i| {
+                center.get(i).copied().unwrap_or_default()
+                    - origin.get(i).copied().unwrap_or_default()
+            });
+            let height = dot(delta, axis);
+            if delta
+                .iter()
+                .zip(axis)
+                .any(|(d, a)| (d - height * a).abs() > 1e-6)
+            {
+                return None;
+            }
+            let range = edge.pointer("/carrier/param_range")?.as_array()?;
+            let (from, to) = (number(range.first())?, number(range.get(1))?);
+            let turn = (to - from).abs();
+            if turn <= 1e-9 {
+                return None;
+            }
+            let rim = match rims.iter().position(|(at, _)| (at - height).abs() <= 1e-6) {
+                Some(rim) => rim,
+                None => {
+                    rims.push((height, 0.0));
+                    rims.len().checked_sub(1)?
+                }
+            };
+            rims.get_mut(rim)?.1 += turn;
+            reached.insert(rim);
+            if radial.is_none() {
+                // The middle of an arc is inside its face, away from the seams.
+                let start = unit(v3(curve.get("ref_direction"))?)?;
+                if dot(start, axis).abs() > 1e-9 {
+                    return None;
+                }
+                let side = super::sketch::cross(around, start);
+                let (sin, cos) = ((from + to) * 0.5).sin_cos();
+                radial = unit(std::array::from_fn(|i| {
+                    start.get(i).copied().unwrap_or_default() * cos
+                        + side.get(i).copied().unwrap_or_default() * sin
+                }));
+            }
+        }
+        if reached.len() != 2 {
+            return None;
+        }
+    }
+    let joined = seams
+        .values()
+        .all(|faces| matches!(faces.as_slice(), [a, b] if a != b));
+    let [(a, below), (b, above)] = rims.as_slice() else {
+        return None;
+    };
+    let whole = |turn: f64| (turn - std::f64::consts::TAU).abs() <= 1e-6;
+    if !joined || !whole(*below) || !whole(*above) {
+        return None;
+    }
+    let radial = radial?;
+    let mut point = [0.0; 3];
+    for (i, coordinate) in point.iter_mut().enumerate() {
+        *coordinate = origin.get(i)? + axis.get(i)? * ((a + b) * 0.5) + radial.get(i)? * radius;
+    }
+    Some((point, radius, axis, radial))
 }
 
 // The input carrier identifies the unchanged cosmetic face on the one live body.
@@ -1869,5 +2177,249 @@ mod tests {
         )
         .unwrap_err()
         .contains("complete circular rims"));
+    }
+
+    const TURN: f64 = std::f64::consts::TAU;
+
+    /// Adds the wall of a cylinder about the vertical line through `at`, from 0 to 8 mm, as
+    /// `parts` faces side by side.
+    fn add_wall(model: &mut Value, name: &str, at: [f64; 2], radius: f64, parts: usize) {
+        let center = |z: f64| json!({"x": at[0], "y": at[1], "z": z});
+        let up = json!({"x": 0.0, "y": 0.0, "z": 1.0});
+        let ahead = json!({"x": 1.0, "y": 0.0, "z": 0.0});
+        let mut add = |arena: &str, row: Value| model[arena].as_array_mut().unwrap().push(row);
+        add(
+            "surfaces",
+            json!({"id": format!("{name}-s"), "geometry": {"kind": "solved", "value": {
+                "kind": "cylinder", "origin": center(0.0), "axis": up, "ref_direction": ahead,
+                "radius": radius}}}),
+        );
+        for (rim, z) in [("lo", 0.0), ("hi", 8.0)] {
+            add(
+                "curves",
+                json!({"id": format!("{name}-{rim}"), "geometry": {"kind": "solved", "value": {
+                    "kind": "circle", "center": center(z), "axis": up, "ref_direction": ahead,
+                    "radius": radius}}}),
+            );
+        }
+        add(
+            "curves",
+            json!({"id": format!("{name}-line"), "geometry": {"kind": "solved", "value": {
+                "kind": "line"}}}),
+        );
+        for part in 0..parts {
+            let step = TURN / parts as f64;
+            let range = [step * part as f64, step * (part + 1) as f64];
+            for rim in ["lo", "hi"] {
+                add(
+                    "edges",
+                    json!({"id": format!("{name}-{rim}{part}"), "carrier": {
+                        "curve": format!("{name}-{rim}"), "param_range": range}}),
+                );
+            }
+            add(
+                "edges",
+                json!({"id": format!("{name}-seam{part}"), "carrier": {
+                    "curve": format!("{name}-line"), "param_range": [0.0, 8.0]}}),
+            );
+            let mut coedges = Vec::new();
+            for edge in [
+                format!("lo{part}"),
+                format!("seam{}", (part + 1) % parts),
+                format!("hi{part}"),
+                format!("seam{part}"),
+            ] {
+                let id = format!("{name}-{part}-{edge}");
+                add(
+                    "coedges",
+                    json!({"id": id, "edge": format!("{name}-{edge}")}),
+                );
+                coedges.push(id);
+            }
+            let boundary = format!("{name}-loop{part}");
+            add(
+                "loops",
+                json!({"id": boundary, "boundary": {"coedges": coedges}}),
+            );
+            add(
+                "faces",
+                json!({"id": format!("{name}{part}"), "surface": format!("{name}-s"),
+                    "reversed": false, "loops": {"loops": [boundary]}}),
+            );
+        }
+    }
+
+    fn row<'a>(model: &'a mut Value, arena: &str, id: &str) -> &'a mut Value {
+        model[arena]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == id)
+            .unwrap()
+    }
+
+    fn thread_on(model: &Value, faces: Value) -> Result<(Value, Vec<Value>), String> {
+        let mut d = definition();
+        d["face"] = faces;
+        let mut ctx = Context::testing(model);
+        let out = map(
+            &json!({"id": "thread"}),
+            &d,
+            &mut ctx,
+            &mut Report::default(),
+        );
+        assert!(out.is_ok() || ctx.extra.is_empty());
+        out.map(|out| (out, ctx.extra.clone()))
+    }
+
+    fn close(point: &Value, wanted: [f64; 3]) -> bool {
+        (0..3).all(|i| (point[i].as_f64().unwrap() - wanted[i]).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_wall_in_two_halves_takes_one_thread() {
+        let mut model = model();
+        add_wall(&mut model, "w", [20.0, 0.0], 1.5, 2);
+        // Each pick names one half, or one pick resolves to both.
+        let half = |id: &str| json!({"kind": "face", "value": id});
+        for faces in [
+            json!({"kind": "faces", "value": ["w0", "w1"]}),
+            json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "resolved": [half("w0"), half("w1")]}]}}),
+        ] {
+            let (out, extra) = thread_on(&model, faces).unwrap();
+            assert!(extra.is_empty());
+            assert_eq!(out["designation"], "M3x0.5");
+            // The middle of the first half, away from both seams.
+            assert!(close(&out["face"], [20.0, 1.5, 4.0]), "{out}");
+        }
+    }
+
+    #[test]
+    fn a_witness_finds_a_wall_in_two_halves_on_either_side() {
+        for (reversed, key, class) in [
+            (false, "major_diameter", 7.866),
+            (true, "minor_diameter", 7.984),
+        ] {
+            let mut model = model();
+            model["faces"] = json!([]);
+            add_wall(&mut model, "w", [0.0, 0.0], 3.9625, 2);
+            for id in ["w0", "w1"] {
+                row(&mut model, "faces", id)["reversed"] = json!(reversed);
+            }
+            let mut d = input_witness_thread().1;
+            d.as_object_mut().unwrap().remove("major_diameter");
+            d[key] = json!(class);
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.54.1".parse().unwrap();
+            let feature = json!({"id": "thread"});
+            map(&feature, &d, &mut ctx, &mut Report::default()).unwrap();
+            assert_eq!(ctx.extra.len(), 1);
+            assert_eq!(ctx.extra[0]["distance"], "-0.0295 mm");
+            assert!(ctx.topological_replay_required);
+        }
+    }
+
+    #[test]
+    fn faces_that_are_not_one_whole_wall_stay_refused() {
+        let halves = json!({"kind": "faces", "value": ["w0", "w1"]});
+        let refused = |change: &dyn Fn(&mut Value), faces: &Value| {
+            let mut model = model();
+            add_wall(&mut model, "w", [20.0, 0.0], 1.5, 2);
+            change(&mut model);
+            assert_eq!(
+                thread_on(&model, faces.clone()).unwrap_err(),
+                "its thread requires exactly one resolved cylindrical face"
+            );
+        };
+        // The material is on the other side of one half.
+        refused(
+            &|model| row(model, "faces", "w1")["reversed"] = json!(true),
+            &halves,
+        );
+        // The halves do not share a seam.
+        refused(
+            &|model| {
+                let mut seam = row(model, "edges", "w-seam0").clone();
+                seam["id"] = json!("apart");
+                model["edges"].as_array_mut().unwrap().push(seam);
+                row(model, "coedges", "w-1-seam0")["edge"] = json!("apart");
+            },
+            &halves,
+        );
+        // A rim is not closed.
+        refused(
+            &|model| row(model, "edges", "w-hi1")["carrier"]["param_range"] = json!([4.0, 5.0]),
+            &halves,
+        );
+        // Two of the wall's three faces.
+        refused(
+            &|model| add_wall(model, "t", [40.0, 0.0], 1.5, 3),
+            &json!({"kind": "faces", "value": ["t0", "t1"]}),
+        );
+        // The pick's candidates are not its faces.
+        refused(
+            &|_| {},
+            &json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "resolved": [{"kind": "face", "value": "w0"}, {"kind": "face", "value": "w1"}],
+                "resolution": {"kind": "unresolved"}}]}}),
+        );
+    }
+
+    #[test]
+    fn walls_stacked_along_one_axis_stay_refused() {
+        // One cylinder cut across: the lower wall's top rim is the upper wall's bottom rim.
+        let mut model = model();
+        for (id, loops) in [("lower", ["lo", "mid"]), ("upper", ["mid", "hi"])] {
+            model["faces"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": id, "surface": "s", "loops": {"loops": loops}}));
+        }
+        let mut rim = model["curves"][0].clone();
+        rim["id"] = json!("m");
+        rim["geometry"]["value"]["center"]["z"] = json!(4);
+        model["curves"].as_array_mut().unwrap().push(rim);
+        model["edges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "em",
+            "carrier": {"curve": "m", "param_range": [0, TURN]}}));
+        model["coedges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "cm", "edge": "em"}));
+        model["loops"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "mid", "boundary": {"coedges": ["cm"]}}));
+        assert_eq!(
+            thread_on(
+                &model,
+                json!({"kind": "faces", "value": ["lower", "upper"]})
+            )
+            .unwrap_err(),
+            "its thread requires exactly one resolved cylindrical face"
+        );
+    }
+
+    #[test]
+    fn a_thread_on_several_cylinders_is_one_feature_for_each() {
+        let mut model = model();
+        add_wall(&mut model, "w", [20.0, 0.0], 1.5, 2);
+        let faces = json!({"kind": "faces", "value": ["f", "w0", "w1"]});
+        let (out, extra) = thread_on(&model, faces.clone()).unwrap();
+        assert_eq!(extra.len(), 1);
+        assert!(close(&extra[0]["face"], [1.5, 0.0, 4.0]));
+        assert!(close(&out["face"], [20.0, 1.5, 4.0]));
+        assert_ne!(extra[0]["id"], out["id"]);
+        for key in ["type", "designation", "length"] {
+            assert_eq!(extra[0][key], out[key]);
+        }
+        // One cylinder without two whole rims refuses the thread on all of them.
+        row(&mut model, "edges", "eh")["carrier"]["param_range"] = json!([0, 1]);
+        assert!(thread_on(&model, faces).is_err());
     }
 }
