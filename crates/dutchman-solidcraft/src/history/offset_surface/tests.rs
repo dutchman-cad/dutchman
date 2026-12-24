@@ -61,8 +61,8 @@ fn an_offset_surface_picks_the_copied_face_and_keeps_the_side() {
         assert!(row.get("corners").is_none(), "{row}");
         let at = row["faces"][0].as_array().unwrap();
         let half = radius * std::f64::consts::FRAC_1_SQRT_2;
-        for axis in 0..2 {
-            assert!((at[axis].as_f64().unwrap() - half).abs() < 1e-9, "{row}");
+        for coordinate in at.iter().take(2) {
+            assert!((coordinate.as_f64().unwrap() - half).abs() < 1e-9, "{row}");
         }
         assert_eq!(
             row["body_names"][0].as_str(),
