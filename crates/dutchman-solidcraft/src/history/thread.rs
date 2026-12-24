@@ -770,11 +770,15 @@ fn wall_middle(state: &Value, id: &Value, cylinder: &Value) -> Option<f64> {
         return None;
     }
     let mut heights = Vec::new();
-    for edge in edges.iter().filter(|edge| {
-        edge.get("faces")
-            .and_then(Value::as_array)
-            .is_some_and(|faces| faces.contains(id))
-    }) {
+    for edge in edges {
+        // An edge that names no face could bound this wall, too.
+        let faces = edge
+            .get("faces")?
+            .as_array()
+            .filter(|faces| !faces.is_empty())?;
+        if !faces.contains(id) {
+            continue;
+        }
         let range = edge.pointer("/carrier/range")?.as_array()?;
         let turn = (number(range.get(1))? - number(range.first())?).abs();
         let circle = edge.pointer("/carrier/curve")?;
@@ -1789,7 +1793,12 @@ mod tests {
                 json!([rim("low", 0.0, full), rim("high", 30.0, full)]),
                 15.0,
             ),
-            // One rim, a rim cut open, a third edge in the wall: no proven middle.
+            // One rim, a rim cut open, a third edge in the wall, an edge of unknown faces: no
+            // proven middle.
+            (
+                json!([rim("low", 0.0, full), rim("high", 30.0, full), {"edge": "stray"}]),
+                0.0,
+            ),
             (json!([rim("low", 0.0, full)]), 0.0),
             (json!([rim("low", 0.0, full), rim("high", 30.0, 3.0)]), 0.0),
             (
