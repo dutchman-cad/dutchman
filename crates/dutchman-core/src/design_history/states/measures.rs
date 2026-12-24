@@ -55,7 +55,7 @@ const LIMITS: Limits = Limits {
     state_records: 1_000_000,
     records: 20_000_000,
     faces: 200_000,
-    waiting: 600_000,
+    waiting: 250_000,
 };
 
 /// How far apart (mm, and in each component of a unit direction) two carriers of one surface may
