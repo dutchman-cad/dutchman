@@ -34,6 +34,23 @@ impl Report {
         &self.failed_steps
     }
 
+    /// Records whether SolidCraft shows no body at all in the finished design, though the source
+    /// has some. It is said with what the geometry lacks, and the result is then partial.
+    pub fn record_opens_empty(&mut self, empty: bool) {
+        self.opens_empty = empty;
+        self.refresh_check();
+    }
+
+    /// That the finished design opens empty, and why it may look right here, when it does.
+    pub(crate) fn opens_empty_message(&self) -> Option<String> {
+        self.opens_empty.then(|| {
+            "The written design opens without any body in SolidCraft. A computer that opened it \
+             before can still show the bodies, but another one doesn't: use a STEP file for \
+             this design instead."
+                .to_owned()
+        })
+    }
+
     /// What is wrong with those steps and what to do, when there are any.
     pub fn failed_step_message(&self) -> Option<String> {
         let count = self.failed_steps.len();
@@ -94,6 +111,29 @@ mod tests {
         report.record_failed_steps(Vec::new());
         assert_eq!(report.incomplete_message(), None);
         assert_eq!(report.outcome().unwrap().check, Check::Verified);
+    }
+
+    #[test]
+    fn a_design_that_opens_empty_says_so_first() {
+        let mut report = Report::default();
+        report.set_outcome(Outcome {
+            mode: Mode::Import,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        report.record_failed_steps(vec![step("Base1")]);
+        report.record_opens_empty(true);
+        let said = report.incomplete_message().unwrap();
+        assert!(
+            said.starts_with("The written design opens without any body"),
+            "{said}"
+        );
+        assert!(said.contains("\"Base1\": no face there"), "{said}");
+        // Also when no step failed.
+        report.record_failed_steps(Vec::new());
+        assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
+        report.record_opens_empty(false);
+        assert_eq!(report.incomplete_message(), None);
     }
 
     #[test]

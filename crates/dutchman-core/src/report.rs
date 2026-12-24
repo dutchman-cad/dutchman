@@ -314,6 +314,8 @@ pub struct Report {
     pub(crate) failed_steps: Vec<crate::FailedStep>,
     /// Bodies that are not the original ones; see [`Report::record_wrong_bodies`].
     pub(crate) wrong_bodies: Vec<String>,
+    /// See [`Report::record_opens_empty`].
+    pub(crate) opens_empty: bool,
     /// What the last check didn't reach; see [`Report::record_unchecked_steps`].
     pub(crate) unchecked_steps: Option<crate::UncheckedSteps>,
     /// The check the writer gave, before anything missing made it partial.
@@ -1441,10 +1443,14 @@ impl Report {
     pub fn missing_geometry_message(&self) -> Option<String> {
         const NAMED: usize = 3;
         let mut said: Vec<String> = self
-            .missing_geometry
-            .iter()
-            .take(NAMED)
-            .map(MissingGeometry::message)
+            .opens_empty_message()
+            .into_iter()
+            .chain(
+                self.missing_geometry
+                    .iter()
+                    .take(NAMED)
+                    .map(MissingGeometry::message),
+            )
             .collect();
         match self.missing_geometry.len().saturating_sub(NAMED) {
             0 => {}
