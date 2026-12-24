@@ -26693,7 +26693,8 @@ impl CountingCli {
         let dir = tempfile::tempdir().unwrap();
         let mut answer = json!({"bodies": [{"name": "Body1", "volume_mm3": 1000.0,
             "area_mm2": 600.0, "faces": 6, "closed": true,
-            "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}], "timeline": []});
+            "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+            "timeline": [{"name": "Imported", "type": "BaseFeature"}]});
         std::fs::write(dir.path().join("answer.json"), answer.to_string()).unwrap();
         if let Some((name, runs)) = refused {
             answer["timeline"] = json!([{"name": name, "error": "Synthetic refusal"}]);
@@ -26716,6 +26717,11 @@ else
     cp "$2" "$folder/run-$run.sc"
 fi
 if [ "$kind" = render ]; then exit 1; fi
+# Keeps the imported body, as SolidCraft does.
+store=$SOLIDCRAFT_IMPORT_CACHE_DIR
+if [ -n "$store" ] && [ ! -e "$store/body.step-import" ]; then
+    echo stored > "$store/body.step-import"
+fi
 for last; do out=$last; done
 answer="$folder/answer-$run.json"
 if [ ! -e "$answer" ]; then answer="$folder/answer.json"; fi
@@ -26854,11 +26860,15 @@ fn a_sketch_that_fails_beside_the_imported_shape_is_dropped_with_its_reason() {
     assert_eq!(dropped.status, dutchman_core::FeatureStatus::Blocked);
     let why = dropped.reason.as_deref().unwrap();
     assert!(why.contains("Synthetic refusal"), "{why}");
-    // The last opening is the one of the repaired design, and its answer counts for the file.
-    assert_eq!(run_kinds(&cli.runs()), ["run", "run", "run", "render"]);
+    // The refusal came with the first look at the imported body, so only an opening without a
+    // stored body can say that another computer takes it.
+    assert_eq!(
+        run_kinds(&cli.runs()),
+        ["run", "run", "run", "render", "run"]
+    );
     let saved = report.verification_checks().last().unwrap();
     assert_eq!(saved["status"], "complete");
-    assert_eq!(saved["opening"], "from_build");
+    assert_eq!(saved["opening"], "own");
 }
 
 fn naming_writer(name: Option<&'static str>) -> SolidCraftWriter {
