@@ -60,7 +60,7 @@ pub(super) const BASE_FACE_LENGTH: &str = "_base_face_length";
 
 /// A curved end face moved by an offset, or met at a place the source states, is not proven the
 /// same in SolidCraft. The extrude is kept only when its result matches the source's. Holds the
-/// kind of the offset, or the place.
+/// kind of the offset, or the place with the least volume between it and the other one.
 pub(super) const CURVED_OFFSET_RESULT: &str = "_curved_offset_result";
 
 /// Marks an extent holding such an end until the feature is built. Never written.
@@ -676,6 +676,7 @@ fn map_ends(
         }
     }
     let mut farthest = false;
+    let mut faces_apart = 0.0;
     let next_definition = reduced_definition.clone();
     let definition = &next_definition;
     if let Some(target) = definition
@@ -737,6 +738,16 @@ fn map_ends(
             } else {
                 sketch.normal.map(|v| -v)
             };
+            if farthest {
+                faces_apart = super::face_profile::ends_apart(
+                    feature,
+                    target.get("value").unwrap_or(&Value::Null),
+                    ctx,
+                    &origins,
+                    travel,
+                )
+                .unwrap_or(0.0);
+            }
             let (one, proof) = super::face_profile::sweep_target(
                 feature,
                 target.get("value").unwrap_or(&Value::Null),
@@ -809,13 +820,14 @@ fn map_ends(
         )?,
     };
     // The rays that chose the last face start on the outline alone, so the result decides.
-    let curved_offset = extent
-        .remove(CURVED_OFFSET)
-        .or_else(|| farthest.then(|| json!(CurvedOffset::Farthest.name())));
+    let curved_offset = extent.remove(CURVED_OFFSET).or_else(|| {
+        let volume = start.volume(faces_apart);
+        farthest.then(|| CurvedOffset::Place { far: true, volume }.marker())
+    });
     // The history mapper compares the place on top of what proves an outside cut.
     if let Some(kind) = curved_offset
         .as_ref()
-        .filter(|kind| outside_proof && !states_place(kind))
+        .filter(|kind| outside_proof && place_refusal(kind).is_none())
     {
         return Err(curved_offset_refusal(kind).to_owned());
     }
@@ -1849,6 +1861,7 @@ fn map_split(
         .as_object_mut()
         .and_then(|fields| fields.remove(CURVED_OFFSET_RESULT));
     if let (Some(kind), Some(fields)) = (first_offset, b.as_object_mut()) {
+        let kind = both_ends(kind, fields.remove(CURVED_OFFSET_RESULT));
         fields.insert(SHAPE_RESULT.to_owned(), Value::Bool(true));
         fields.insert(CURVED_OFFSET_RESULT.to_owned(), kind);
         if let Some(first) = a.as_object_mut() {
@@ -2614,6 +2627,7 @@ fn side(
             let far = termination_far(termination);
             let mut settled = place::Settled::default();
             let mut half = None;
+            let inset = inset(termination);
             let (mut point, surface) = match super::faces::end_pick(
                 ctx,
                 feature,
@@ -2623,10 +2637,8 @@ fn side(
             ) {
                 Ok(end) => {
                     if end.1 == super::faces::EndSurface::Curved {
-                        if let Some((far, round)) =
-                            far.zip(place::Round::read(ctx, selection, end.0))
-                        {
-                            settled = round.settle(travel, start, far);
+                        if let Some((far, round)) = far.zip(place::Round::read(ctx, selection)) {
+                            settled = round.settle(travel, start, far, inset);
                             half = match &round {
                                 place::Round::Cylinder(cylinder) => cylinder.pick(travel, settled),
                                 place::Round::Sphere(_) => None,
@@ -2700,7 +2712,7 @@ fn side(
                     }
                     let cylinder = super::face_profile::end_cylinder(feature, value, ctx);
                     if let Some((far, cylinder)) = far.zip(cylinder) {
-                        settled = cylinder.settle(travel, start, far);
+                        settled = cylinder.settle(travel, start, far, inset);
                     }
                     let point = super::face_profile::cylinder_end(
                         feature,
@@ -2725,12 +2737,10 @@ fn side(
             // Every line along the travel meets a flat face once, so its place does not matter.
             // On a curved face, its geometry can settle the place for a straight sweep. An
             // offset moves the face, so there only a face met once settles it.
-            let straight = number(side.get("draft")).is_none_or(|draft| draft == 0.0);
             let moved = offset.is_some_and(|offset| offset != 0.0);
             let place = far
                 .filter(|_| surface == super::faces::EndSurface::Curved)
-                .filter(|_| !(straight && (settled.once || (settled.covered && !moved))))
-                .map(CurvedOffset::place);
+                .and_then(|far| CurvedOffset::unsettled(far, settled, moved, side, start));
             Ok(match place.or(unproven) {
                 Some(unproven) => Side::ToCurvedObject(point, offset, unproven),
                 None => Side::ToObject(point, offset),
@@ -2738,12 +2748,11 @@ fn side(
         }
         Some("to_offset_surface") => match termination_far(termination) {
             Some(far) => offset_end::placed_side(termination, ctx, travel, start, far).map(
-                |(point, offset, once)| {
-                    if once && number(side.get("draft")).is_none_or(|draft| draft == 0.0) {
-                        Side::ToObject(point, Some(offset))
-                    } else {
-                        Side::ToCurvedObject(point, Some(offset), CurvedOffset::place(far))
-                    }
+                |(point, offset, settled)| match CurvedOffset::unsettled(
+                    far, settled, true, side, start,
+                ) {
+                    Some(place) => Side::ToCurvedObject(point, Some(offset), place),
+                    None => Side::ToObject(point, Some(offset)),
                 },
             ),
             None => offset_end::side(termination, ctx, travel)
@@ -2799,6 +2808,18 @@ fn termination_far(termination: &Value) -> Option<bool> {
     termination.get("far")?.as_bool()
 }
 
+/// How much closer to its axis or center the offset of a termination can bring a round end face.
+/// Along its own normals the face only shrinks where it ends short of itself. Moved along the
+/// travel, it leaves a start on either side of it behind.
+fn inset(termination: &Value) -> f64 {
+    let offset = number(termination.get("offset")).unwrap_or(0.0);
+    if termination.get("offset_kind").and_then(Value::as_str) == Some("translated") {
+        offset.abs()
+    } else {
+        (-offset).max(0.0)
+    }
+}
+
 /// Whether a side of `extent` states at which place of its target it ends.
 fn states_far(extent: Option<&Value>) -> bool {
     ["side", "first", "second"].iter().any(|side| {
@@ -2849,54 +2870,78 @@ pub(super) const CURVED_NEAREST: &str = "an extrude ending at the nearest place 
 enum CurvedOffset {
     Distance,
     Translated,
-    Farthest,
-    Nearest,
+    Place {
+        far: bool,
+        /// The least volume between the two places, zero where it is not known.
+        volume: f64,
+    },
 }
 
 impl CurvedOffset {
-    fn place(far: bool) -> Self {
-        if far {
-            Self::Farthest
-        } else {
-            Self::Nearest
+    /// The stated place of an end, unless the geometry settles it. `moved`: an offset moves the
+    /// face. A drafted `side` sweeps another area at each height, along lines of other directions.
+    fn unsettled(
+        far: bool,
+        settled: place::Settled,
+        moved: bool,
+        side: &Value,
+        start: &place::Start,
+    ) -> Option<Self> {
+        let straight = number(side.get("draft")).is_none_or(|draft| draft == 0.0);
+        if straight && (settled.once || (settled.covered && !moved)) {
+            return None;
         }
+        Some(Self::Place {
+            far,
+            volume: if straight {
+                start.volume(settled.apart)
+            } else {
+                0.0
+            },
+        })
     }
 
-    fn name(self) -> &'static str {
+    fn marker(self) -> Value {
         match self {
-            Self::Distance => "distance",
-            Self::Translated => "translated",
-            Self::Farthest => "farthest",
-            Self::Nearest => "nearest",
+            Self::Distance => json!("distance"),
+            Self::Translated => json!("translated"),
+            Self::Place { far, volume } => {
+                json!({"place": if far { "farthest" } else { "nearest" }, "volume": volume})
+            }
         }
     }
 }
 
 /// The reason for an unproven end at a curved face, by the kind its marker holds.
 pub(super) fn curved_offset_refusal(kind: &Value) -> &'static str {
-    let is = |unproven: CurvedOffset| kind.as_str() == Some(unproven.name());
-    if is(CurvedOffset::Distance) {
-        CURVED_DISTANCE
-    } else if is(CurvedOffset::Farthest) {
-        CURVED_FARTHEST
-    } else if is(CurvedOffset::Nearest) {
-        CURVED_NEAREST
-    } else {
-        CURVED_TRANSLATION
+    match place_refusal(kind) {
+        Some((refusal, _)) => refusal,
+        None if kind.as_str() == Some("distance") => CURVED_DISTANCE,
+        None => CURVED_TRANSLATION,
     }
 }
 
-/// The reason for an unproven end, where its marker holds a stated place and not the kind of an
-/// offset.
-pub(super) fn place_refusal(kind: &Value) -> Option<&'static str> {
-    states_place(kind).then(|| curved_offset_refusal(kind))
+/// The reason for an unproven end and the least volume between the two places, where its marker
+/// holds a stated place and not the kind of an offset.
+pub(super) fn place_refusal(kind: &Value) -> Option<(&'static str, f64)> {
+    let refusal = match kind.get("place")?.as_str()? {
+        "farthest" => CURVED_FARTHEST,
+        _ => CURVED_NEAREST,
+    };
+    Some((refusal, number(kind.get("volume")).unwrap_or(0.0)))
 }
 
-/// Whether a marker holds a stated place, and not the kind of an offset.
-pub(super) fn states_place(kind: &Value) -> bool {
-    [CurvedOffset::Farthest, CurvedOffset::Nearest]
-        .iter()
-        .any(|place| kind.as_str() == Some(place.name()))
+/// The marker for two ends that one result has to prove: a place needs more of it than an offset
+/// does, and of two places the one that shows less.
+pub(super) fn both_ends(first: Value, second: Option<Value>) -> Value {
+    let Some(second) = second else {
+        return first;
+    };
+    match (place_refusal(&first), place_refusal(&second)) {
+        (Some((_, a)), Some((_, b))) if b < a => second,
+        (None, Some(_)) => second,
+        _ => first,
+    }
 }
 
 /// SolidCraft's To Object offset for an end at the face `surface`, on a side that runs along
@@ -2970,7 +3015,7 @@ fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
         }
         Side::ToCurvedObject(point, offset, kind) => {
             put(out, Side::ToObject(point, offset), key);
-            out.insert(CURVED_OFFSET.to_owned(), json!(kind.name()));
+            out.insert(CURVED_OFFSET.to_owned(), kind.marker());
         }
         Side::ThroughAll => {
             out.insert(key.to_owned(), json!("0 mm"));
@@ -5547,8 +5592,9 @@ mod place_in_target_tests {
             let to = end["to"][0].as_f64().unwrap();
             assert!((to - x).abs() < 1e-9, "{at:?} {far}: {end}");
             let kind = end.as_object_mut().unwrap().remove(CURVED_OFFSET);
-            assert_eq!(kind, waits.map(|kind| json!(kind)), "{at:?} {far}");
-            assert!(kind.is_none_or(|kind| states_place(&kind)));
+            let place = kind.as_ref().map(|kind| kind["place"].clone());
+            assert_eq!(place, waits.map(|kind| json!(kind)), "{at:?} {far}");
+            assert!(kind.is_none_or(|kind| place_refusal(&kind).is_some()));
             end["to"] = plain["to"].clone();
             assert_eq!(end, plain);
         }
@@ -5556,15 +5602,57 @@ mod place_in_target_tests {
 
     #[test]
     fn an_offset_from_a_cylinder_waits_for_its_place_too() {
-        let kind = |start: f64, far: Option<bool>| {
-            ended(&cylinder(), [start, 1.0], far, Some(2.0))[CURVED_OFFSET].clone()
+        let kind = |start: f64, far: Option<bool>, offset: f64| {
+            ended(&cylinder(), [start, 1.0], far, Some(offset))[CURVED_OFFSET].clone()
         };
-        assert_eq!(kind(-9.0, None), "distance");
-        assert_eq!(kind(-9.0, Some(false)), "nearest");
-        assert_eq!(kind(-9.0, Some(true)), "farthest");
+        assert_eq!(kind(-9.0, None, 2.0), "distance");
+        assert_eq!(kind(-9.0, Some(false), 2.0)["place"], "nearest");
+        assert_eq!(kind(-9.0, Some(true), 2.0)["place"], "farthest");
         // Met once, the end has no place to prove, and the offset keeps its own reason.
-        assert_eq!(kind(0.0, Some(false)), "distance");
-        assert!(!states_place(&json!("distance")));
+        assert_eq!(kind(-3.0, Some(false), 2.0), "distance");
+        assert!(place_refusal(&json!("distance")).is_none());
+        // Moved in by 3 mm, the end surface lies ahead of that start and is met twice.
+        assert_eq!(kind(-3.0, Some(false), -3.0)["place"], "nearest");
+        assert_eq!(kind(0.0, Some(false), -3.0), "distance");
+    }
+
+    #[test]
+    fn a_translated_face_can_leave_a_start_behind_either_way() {
+        for (kind, offset, expected) in [
+            ("distance", 2.0, 0.0),
+            ("distance", -2.0, 2.0),
+            ("translated", 2.0, 2.0),
+            ("translated", -2.0, 2.0),
+        ] {
+            let end = json!({"offset": offset, "offset_kind": kind});
+            assert_eq!(inset(&end), expected, "{kind} {offset}");
+        }
+        assert_eq!(inset(&json!({})), 0.0);
+    }
+
+    #[test]
+    fn older_targets_that_take_a_cylinder_end_honor_the_picked_half() {
+        // SolidCraft has split at the picked half since 0.48, before it took these ends at all.
+        let gate = crate::VersionGate::CylindricalTerminalFace;
+        assert!(gate.supported(crate::SolidCraftVersion::V0_51_2));
+        assert!(!gate.supported("0.47.0".parse().unwrap()));
+    }
+
+    #[test]
+    fn one_result_for_two_ends_has_to_show_the_smaller_place() {
+        let offset = json!("distance");
+        let small = json!({"place": "nearest", "volume": 2.0});
+        let large = json!({"place": "farthest", "volume": 9.0});
+        assert_eq!(both_ends(offset.clone(), None), offset);
+        for (first, second, kept) in [
+            (&offset, &json!("translated"), &offset),
+            (&offset, &small, &small),
+            (&small, &offset, &small),
+            (&small, &large, &small),
+            (&large, &small, &small),
+        ] {
+            assert_eq!(&both_ends(first.clone(), Some(second.clone())), kept);
+        }
     }
 }
 

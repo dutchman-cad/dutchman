@@ -1105,6 +1105,11 @@ fn a_place_is_not_proven_by_an_unchanged_box() {
     assert!(matches!(fit(Some(1000.0)), Ok(Fit::Matches(_))));
     assert!(matches!(fit(Some(900.0)), Ok(Fit::Differs(_))));
     assert!(fit(None).is_err());
+    // The comparison lets 0.1 mm³ of this 1000 mm³ body pass.
+    let shows = |volume: f64| writer.place_shows(&model, &history, 4, &step, host.as_ref(), volume);
+    assert!(shows(50.0).is_ok());
+    assert!(shows(0.2).unwrap_err().contains("too close together"));
+    assert!(shows(0.0).unwrap_err().contains("not known"));
 }
 
 #[test]

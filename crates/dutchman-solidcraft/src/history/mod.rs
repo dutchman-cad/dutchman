@@ -4911,8 +4911,9 @@ pub(crate) enum ResultCheck {
     /// The shape after a reduced to-shape sweep, or after a step that follows an open join.
     Shape,
     /// The place an extrude ends at, where its geometry does not settle it. A pocket leaves the
-    /// box of its body as it was, so this needs the volume of every body.
-    Place,
+    /// box of its body as it was, so this needs the volume of every body. Holds the least volume
+    /// that lies between the two places.
+    Place(f64),
     /// That an outside cut leaves nothing beyond its region.
     Outside,
     /// That a cut to the next face, written as through all, cut nothing behind that face.
@@ -4931,6 +4932,14 @@ fn curved_end_refusal(fit: Result<infer::Fit, String>, refusal: &str) -> Option<
             Some(format!("{refusal}: {why}"))
         }
         Ok(infer::Fit::Unknown) | Err(_) => Some(refusal.to_owned()),
+    }
+}
+
+/// [`curved_end_refusal`] for a stated place, with the reason that nothing could be compared.
+fn place_end_refusal(fit: Result<infer::Fit, String>, refusal: &str) -> Option<String> {
+    match fit {
+        Err(why) => Some(format!("{refusal}: {why}")),
+        fit => curved_end_refusal(fit, refusal),
     }
 }
 
@@ -5559,12 +5568,12 @@ fn prove_blend_inputs(
                     .map(|id| {
                         let check = if outside {
                             ResultCheck::Outside
-                        } else if place.is_some() {
-                            ResultCheck::Place
+                        } else if let Some((_, volume)) = place {
+                            ResultCheck::Place(volume)
                         } else {
                             ResultCheck::Shape
                         };
-                        if check == ResultCheck::Place && late.is_some() {
+                        if !outside && late.is_some() {
                             return Ok(infer::Fit::Unknown);
                         }
                         result(history, id, final_result, check)
@@ -5608,6 +5617,8 @@ fn prove_blend_inputs(
                     }
                 } else if late.is_some() {
                     None
+                } else if let Some((refusal, _)) = place {
+                    place_end_refusal(fit, refusal)
                 } else if let Some(refusal) = curved_offset {
                     curved_end_refusal(fit, refusal)
                 } else {
@@ -5620,9 +5631,9 @@ fn prove_blend_inputs(
                 };
                 // What proves the region of an outside cut says nothing of where the cut ends.
                 let why = why.or_else(|| {
-                    let refusal = place.filter(|_| outside && late.is_none())?;
-                    curved_end_refusal(
-                        result(history, id?, final_result, ResultCheck::Place),
+                    let (refusal, volume) = place.filter(|_| outside && late.is_none())?;
+                    place_end_refusal(
+                        result(history, id?, final_result, ResultCheck::Place(volume)),
                         refusal,
                     )
                 });
@@ -8187,28 +8198,32 @@ mod tests {
             against: dutchman_core::InferredAgainst::OriginalShape,
             deviation: None,
         });
-        for (kind, refusal, fit, kept) in ["distance", "translated", "farthest", "nearest"]
-            .into_iter()
-            .zip([
-                extrude::CURVED_DISTANCE,
-                extrude::CURVED_TRANSLATION,
-                extrude::CURVED_FARTHEST,
-                extrude::CURVED_NEAREST,
-            ])
-            .flat_map(|(kind, refusal)| {
-                [
-                    (Ok(matches.clone()), true),
-                    (Ok(infer::Fit::Differs("another volume".to_owned())), false),
-                    (Ok(infer::Fit::Unknown), false),
-                    // No stored result, or no replay to compare it with.
-                    (Err("no stored result".to_owned()), false),
-                ]
-                .map(|(fit, kept)| (kind, refusal, fit, kept))
-            })
-        {
+        for (kind, refusal, fit, kept) in [
+            json!("distance"),
+            json!("translated"),
+            json!({"place": "farthest", "volume": 50.0}),
+            json!({"place": "nearest", "volume": 50.0}),
+        ]
+        .into_iter()
+        .zip([
+            extrude::CURVED_DISTANCE,
+            extrude::CURVED_TRANSLATION,
+            extrude::CURVED_FARTHEST,
+            extrude::CURVED_NEAREST,
+        ])
+        .flat_map(|(kind, refusal)| {
+            [
+                (Ok(matches.clone()), true),
+                (Ok(infer::Fit::Differs("another volume".to_owned())), false),
+                (Ok(infer::Fit::Unknown), false),
+                // No stored result, or no replay to compare it with.
+                (Err("no stored result".to_owned()), false),
+            ]
+            .map(|(fit, kept)| (kind.clone(), refusal, fit, kept))
+        }) {
             let mut end = json!({"id": 2, "name": "End", "type": "extrude"});
             end[extrude::SHAPE_RESULT] = json!(true);
-            end[extrude::CURVED_OFFSET_RESULT] = json!(kind);
+            end[extrude::CURVED_OFFSET_RESULT] = kind.clone();
             let mut mapping = Mapping {
                 notes: Report::default(),
                 result: Ok(History {
@@ -8248,9 +8263,8 @@ mod tests {
                 |_, _, _| Err("no replay".to_owned()),
                 |_, _| infer::Fit::Unknown,
                 |_, id, last, check| {
-                    let place = extrude::states_place(&json!(kind));
-                    let wanted = if place {
-                        ResultCheck::Place
+                    let wanted = if kind.is_object() {
+                        ResultCheck::Place(50.0)
                     } else {
                         ResultCheck::Shape
                     };
@@ -8304,7 +8318,7 @@ mod tests {
         };
         let mut end = json!({"id": 2, "name": "End", "type": "extrude", "operation": "cut"});
         end[extrude::SHAPE_RESULT] = json!(false);
-        end[extrude::CURVED_OFFSET_RESULT] = json!("nearest");
+        end[extrude::CURVED_OFFSET_RESULT] = json!({"place": "nearest", "volume": 50.0});
         if outside {
             end[extrude::OUTSIDE_RESULT] = json!(true);
         }
@@ -8366,8 +8380,8 @@ mod tests {
         };
         // A stored volume decides at the step, and a box alone leaves it to the finished body.
         for (volume, asked) in [
-            (Some(900.0), (2, false, ResultCheck::Place)),
-            (None, (3, true, ResultCheck::NextCut)),
+            (Some(900.0), (2, false, ResultCheck::Place(50.0))),
+            (None, (3, true, ResultCheck::Place(50.0))),
         ] {
             let (kept, checks) = placed_end(false, volume, |_| matches());
             assert_eq!(kept.status, FeatureStatus::Mapped, "{kept:?}");
@@ -8386,7 +8400,7 @@ mod tests {
             checks,
             [
                 (2, false, ResultCheck::Outside),
-                (2, false, ResultCheck::Place)
+                (2, false, ResultCheck::Place(50.0))
             ]
         );
         let (refused, _) = placed_end(true, Some(900.0), |check| {

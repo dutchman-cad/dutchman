@@ -4,9 +4,13 @@
 //! cylinder that the picked point lies on, where the face covers the whole profile there. It
 //! ends at the first crossing of any other curved face. So the place is the source's own where
 //! the profile meets the face only once, or where the face is shown to cover the profile at the
-//! place SolidCraft takes. In every other case only the result can prove it.
+//! place SolidCraft takes. In every other case only the result can prove it, and only where the
+//! two places lie far enough apart to show in its volume.
+//!
+//! The finished design can hold the end face with another outline than it had at this step. So
+//! what a face covers is read from the step's input alone.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
@@ -27,6 +31,8 @@ pub(super) struct Start {
     samples: Vec<V3>,
     /// Corners of a rectangle that holds the whole swept profile. Empty when none is proven to.
     hull: Vec<V3>,
+    /// The area of the profile, as far as it is known.
+    area: f64,
 }
 
 impl Start {
@@ -68,7 +74,17 @@ impl Start {
         Self {
             samples,
             hull: if plain { hull } else { Vec::new() },
+            area: if plain {
+                profile::known_area(definition.get("profile").map(profile::planar), ctx)
+            } else {
+                0.0
+            },
         }
+    }
+
+    /// The least volume between two ends that lie `apart` along the whole profile.
+    pub(super) fn volume(&self, apart: f64) -> f64 {
+        self.area * apart
     }
 }
 
@@ -85,6 +101,7 @@ impl Start {
         Self {
             samples: hull.clone(),
             hull,
+            area: 0.04,
         }
     }
 }
@@ -98,6 +115,9 @@ pub(super) struct Settled {
     pub once: bool,
     /// The face covers the whole profile at the stated place, and SolidCraft ends there.
     pub covered: bool,
+    /// How far apart the two places are at least, for every line of the profile. Zero where it
+    /// is not known.
+    pub apart: f64,
 }
 
 /// The surface of an end face, and what of it the face covers.
@@ -114,17 +134,18 @@ pub(in super::super) struct Cylinder {
     pub radius: f64,
     /// The heights a whole band runs between, along the axis from `origin`.
     pub band: Option<(f64, f64)>,
-    /// The corners of a face bounded by straight sides and arcs under half a turn.
-    pub corners: Vec<V3>,
 }
 
 #[derive(Debug)]
 pub(super) struct Sphere {
     pub center: V3,
     pub radius: f64,
-    /// The planes of the circles that bound the face, with their normals toward it. `None` when
-    /// something else bounds it.
-    pub rims: Option<Vec<(V3, V3)>>,
+}
+
+/// The least length that lines passing at most `widest` beside the middle of a cylinder or sphere
+/// of this radius run inside it.
+fn chord(radius: f64, widest: f64) -> f64 {
+    2.0 * (radius * radius - widest * widest).max(0.0).sqrt()
 }
 
 impl Cylinder {
@@ -160,22 +181,16 @@ impl Cylinder {
         !points.is_empty() && depth > 0.0 && last < -depth.sqrt() - MARGIN
     }
 
-    pub(super) fn settle(&self, travel: V3, start: &Start, far: bool) -> Settled {
+    /// `inset`: how much closer to the axis the end surface can lie than this cylinder.
+    pub(super) fn settle(&self, travel: V3, start: &Start, far: bool, inset: f64) -> Settled {
         let Some(radial) = self.radial(travel) else {
             return Settled::default();
         };
         let hull = &start.hull;
-        let inside = !hull.is_empty()
+        let once = !hull.is_empty()
             && hull.iter().all(|point| {
                 let (forward, side) = self.across(*point, radial);
-                forward.hypot(side) < self.radius - MARGIN
-            });
-        // A line along the travel enters by one half and leaves by the other.
-        let one_half = !self.corners.is_empty()
-            && [1.0, -1.0].iter().any(|half| {
-                self.corners
-                    .iter()
-                    .all(|corner| half * self.across(*corner, radial).0 > MARGIN)
+                forward.hypot(side) < self.radius - inset - MARGIN
             });
         let ahead = self.ahead(hull, radial);
         let covered = ahead
@@ -188,10 +203,21 @@ impl Cylinder {
                         && height < high - MARGIN
                 })
             });
+        let before = self.ahead(&start.samples, radial);
+        let widest = start
+            .samples
+            .iter()
+            .map(|point| self.across(*point, radial).1.abs())
+            .fold(0.0, f64::max);
         Settled {
-            enters: !far && self.ahead(&start.samples, radial),
-            once: inside || one_half,
+            enters: !far && before,
+            once,
             covered,
+            apart: if before {
+                chord(self.radius - inset, widest)
+            } else {
+                0.0
+            },
         }
     }
 
@@ -209,61 +235,45 @@ impl Cylinder {
 }
 
 impl Sphere {
-    pub(super) fn settle(&self, travel: V3, start: &Start, far: bool) -> Settled {
+    /// `inset`: how much closer to the center the end surface can lie than this sphere.
+    pub(super) fn settle(&self, travel: V3, start: &Start, inset: f64) -> Settled {
         let Some(travel) = unit(travel) else {
             return Settled::default();
         };
-        let hull = &start.hull;
         let reach = |point: &V3| {
             let from = minus(*point, self.center);
-            dot(from, from).sqrt()
+            let forward = dot(from, travel);
+            let beside = along(from, -forward, travel);
+            (forward, dot(beside, beside).sqrt())
         };
-        let once = !hull.is_empty() && hull.iter().all(|p| reach(p) < self.radius - MARGIN);
-        // How far each corner of the profile passes beside the center.
-        let beside: Vec<V3> = hull
+        let radius = self.radius - inset;
+        let once = !start.hull.is_empty()
+            && start.hull.iter().all(|point| {
+                let (forward, beside) = reach(point);
+                forward.hypot(beside) < radius - MARGIN
+            });
+        let widest = start
+            .samples
             .iter()
-            .map(|point| {
-                let from = minus(*point, self.center);
-                along(from, -dot(from, travel), travel)
-            })
-            .collect();
-        let widest = beside
-            .iter()
-            .map(|side| dot(*side, *side).sqrt())
+            .map(|point| reach(point).1)
             .fold(0.0, f64::max);
-        let before = !hull.is_empty()
-            && widest < self.radius - MARGIN
-            && hull
+        let before = !start.samples.is_empty()
+            && start
+                .samples
                 .iter()
-                .all(|p| dot(minus(*p, self.center), travel) < -self.radius - MARGIN);
-        // The profile first meets the sphere between these depths ahead of the center.
-        let depths = [
-            self.radius,
-            (self.radius * self.radius - widest * widest)
-                .max(0.0)
-                .sqrt(),
-        ];
-        let on_face = self.rims.as_ref().is_some_and(|rims| {
-            rims.iter().all(|(at, normal)| {
-                let least =
-                    |values: &mut dyn Iterator<Item = f64>| values.fold(f64::INFINITY, f64::min);
-                let across = least(&mut beside.iter().map(|side| dot(*side, *normal)));
-                let ahead = least(&mut depths.iter().map(|d| -d * dot(travel, *normal)));
-                dot(minus(self.center, *at), *normal) + across + ahead > MARGIN
-            })
-        });
+                .all(|point| reach(point).0 < -self.radius - MARGIN);
         Settled {
-            enters: false,
             once,
-            covered: !far && before && on_face,
+            apart: if before { chord(radius, widest) } else { 0.0 },
+            ..Settled::default()
         }
     }
 }
 
 impl Round {
-    /// The cylinder or sphere that the one face of `selection` lies on, with what its boundary
-    /// proves of the part it covers. `pick` is a point inside the face.
-    pub(super) fn read(ctx: &Context, selection: Option<&Value>, pick: V3) -> Option<Self> {
+    /// The cylinder or sphere that the one face of `selection` lies on in the finished design. A
+    /// band read there says where to pick the face, and nothing of what it covered at this step.
+    pub(super) fn read(ctx: &Context, selection: Option<&Value>) -> Option<Self> {
         let selection = selection?;
         let ids = match selection.get("kind").and_then(Value::as_str)? {
             "faces" => selection.get("value"),
@@ -278,144 +288,86 @@ impl Round {
             .row("surfaces", face.get("surface")?.as_str()?)?
             .pointer("/geometry/value")?;
         let radius = number(surface.get("radius"))?.abs();
-        let boundary = Boundary::read(ctx, face);
         match surface.get("kind")?.as_str()? {
             "cylinder" => {
                 let origin = v3(surface.get("origin"))?;
                 let axis = v3(surface.get("axis")).and_then(unit)?;
-                let (band, corners) = match boundary {
-                    Some(Boundary { rims, corners }) if corners.is_empty() => {
-                        let heights: Vec<f64> = rims
-                            .iter()
-                            .map(|(center, _)| dot(minus(*center, origin), axis))
-                            .collect();
-                        let band = match heights.as_slice() {
-                            [a, b] => Some((a.min(*b), a.max(*b))),
-                            _ => None,
-                        };
-                        (band, corners)
-                    }
-                    Some(Boundary { rims, corners }) if rims.is_empty() => (None, corners),
-                    _ => (None, Vec::new()),
-                };
+                let heights: Vec<f64> = rims(ctx, face)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|center| dot(minus(*center, origin), axis))
+                    .collect();
                 Some(Self::Cylinder(Cylinder {
                     origin,
                     axis,
                     radius,
-                    band,
-                    corners,
+                    band: match heights.as_slice() {
+                        [a, b] => Some((a.min(*b), a.max(*b))),
+                        _ => None,
+                    },
                 }))
             }
-            "sphere" => {
-                let rims =
-                    boundary
-                        .filter(|boundary| boundary.corners.is_empty())
-                        .map(|boundary| {
-                            boundary
-                                .rims
-                                .into_iter()
-                                .map(|(center, axis)| {
-                                    let away = dot(minus(pick, center), axis) < 0.0;
-                                    (center, if away { axis.map(|part| -part) } else { axis })
-                                })
-                                .collect()
-                        });
-                Some(Self::Sphere(Sphere {
-                    center: v3(surface.get("center"))?,
-                    radius,
-                    rims,
-                }))
-            }
+            "sphere" => Some(Self::Sphere(Sphere {
+                center: v3(surface.get("center"))?,
+                radius,
+            })),
             _ => None,
         }
     }
 
-    pub(super) fn settle(&self, travel: V3, start: &Start, far: bool) -> Settled {
-        match self {
-            Self::Cylinder(cylinder) => cylinder.settle(travel, start, far),
-            Self::Sphere(sphere) => sphere.settle(travel, start, far),
+    pub(super) fn settle(&self, travel: V3, start: &Start, far: bool, inset: f64) -> Settled {
+        let settled = match self {
+            Self::Cylinder(cylinder) => cylinder.settle(travel, start, far, inset),
+            Self::Sphere(sphere) => sphere.settle(travel, start, inset),
+        };
+        Settled {
+            covered: false,
+            ..settled
         }
     }
 }
 
-/// The edges around a face, without its seams.
-struct Boundary {
-    /// Whole circles: the center and the axis.
-    rims: Vec<(V3, V3)>,
-    /// The ends of straight edges and of arcs under half a turn.
-    corners: Vec<V3>,
-}
-
-impl Boundary {
-    /// `None` when an edge is anything else, or can't be read.
-    fn read(ctx: &Context, face: &Value) -> Option<Self> {
-        let loops: Vec<&Value> = match face.pointer("/loops/loops").and_then(Value::as_array) {
-            Some(loops) => loops.iter().collect(),
-            None => face
-                .pointer("/loops/outer")
-                .into_iter()
-                .chain(face.pointer("/loops/inner")?.as_array()?)
-                .collect(),
-        };
-        let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
-        for id in loops {
-            let row = ctx.row("loops", id.as_str()?)?;
-            for coedge in row.pointer("/boundary/coedges")?.as_array()? {
-                let edge = ctx
-                    .row("coedges", coedge.as_str()?)?
-                    .get("edge")?
-                    .as_str()?;
-                let count = uses.entry(edge).or_default();
-                *count = count.saturating_add(1);
+/// The centers of the whole circles around a face, seams aside. `None` when anything else bounds
+/// it.
+fn rims(ctx: &Context, face: &Value) -> Option<Vec<V3>> {
+    let loops: Vec<&Value> = match face.pointer("/loops/loops").and_then(Value::as_array) {
+        Some(loops) => loops.iter().collect(),
+        None => face
+            .pointer("/loops/outer")
+            .into_iter()
+            .chain(face.pointer("/loops/inner")?.as_array()?)
+            .collect(),
+    };
+    let (mut once, mut seams) = (BTreeSet::new(), BTreeSet::new());
+    for id in loops {
+        let row = ctx.row("loops", id.as_str()?)?;
+        for coedge in row.pointer("/boundary/coedges")?.as_array()? {
+            let edge = ctx
+                .row("coedges", coedge.as_str()?)?
+                .get("edge")?
+                .as_str()?;
+            if !once.insert(edge) {
+                seams.insert(edge);
             }
         }
-        let mut found = Self {
-            rims: Vec::new(),
-            corners: Vec::new(),
-        };
-        for edge in uses
-            .iter()
-            .filter(|(_, count)| **count == 1)
-            .map(|(id, _)| id)
-        {
-            found.add(ctx, ctx.row("edges", edge)?)?;
-        }
-        Some(found)
     }
-
-    fn add(&mut self, ctx: &Context, edge: &Value) -> Option<()> {
-        let carrier = edge.get("carrier")?;
-        let curve = ctx
-            .row("curves", carrier.get("curve")?.as_str()?)?
-            .pointer("/geometry/value")?;
-        let straight = match curve.get("kind")?.as_str()? {
-            "line" => true,
-            "circle" => false,
-            _ => return None,
-        };
-        if !straight {
+    once.difference(&seams)
+        .map(|edge| {
+            let carrier = ctx.row("edges", edge)?.get("carrier")?;
+            let curve = ctx
+                .row("curves", carrier.get("curve")?.as_str()?)?
+                .pointer("/geometry/value")?;
             let range = carrier.get("param_range")?.as_array()?;
             let [from, to] = range.as_slice() else {
                 return None;
             };
             let turn = (number(Some(to))? - number(Some(from))?).abs();
-            if (turn - std::f64::consts::TAU).abs() < SQUARE {
-                let axis = v3(curve.get("axis")).and_then(unit)?;
-                self.rims.push((v3(curve.get("center"))?, axis));
-                return Some(());
-            }
-            // An arc under half a turn stays on the half that both its ends lie on.
-            if turn >= std::f64::consts::PI - SQUARE {
-                return None;
-            }
-        }
-        for end in ["start", "end"] {
-            let vertex = ctx.row("vertices", edge.get("ends")?.get(end)?.as_str()?)?;
-            let point = ctx.row("points", vertex.get("point")?.as_str()?)?;
-            self.corners.push(v3(point.get("position"))?);
-        }
-        Some(())
-    }
+            (curve.get("kind")?.as_str()? == "circle"
+                && (turn - std::f64::consts::TAU).abs() < SQUARE)
+                .then(|| v3(curve.get("center")))
+                .flatten()
+        })
+        .collect()
 }
 
 #[cfg(test)]

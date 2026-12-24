@@ -278,9 +278,11 @@ impl Proven {
         let region = fields.contains_key(extrude::OUTSIDE_RESULT);
         if fields
             .get(extrude::CURVED_OFFSET_RESULT)
-            .is_some_and(extrude::states_place)
+            .is_some_and(|kind| extrude::place_refusal(kind).is_some())
         {
-            self.place = fields.remove(extrude::CURVED_OFFSET_RESULT);
+            if let Some(place) = fields.remove(extrude::CURVED_OFFSET_RESULT) {
+                self.place = Some(extrude::both_ends(place, self.place.take()));
+            }
             if !region {
                 fields.remove(extrude::SHAPE_RESULT);
             }
@@ -927,13 +929,18 @@ mod tests {
         let plain = json!({"type":"extrude","operation":"new_body"});
         let mut placed = plain.clone();
         placed[extrude::SHAPE_RESULT] = json!(true);
-        placed[extrude::CURVED_OFFSET_RESULT] = json!("nearest");
+        let marker = json!({"place": "nearest", "volume": 5.0});
+        placed[extrude::CURVED_OFFSET_RESULT] = marker.clone();
         proven.sweep(&mut placed, &mut ctx, 0, false).unwrap();
         assert_eq!(placed, plain);
+        // A second place that shows more leaves the first one to be proven.
+        placed[extrude::SHAPE_RESULT] = json!(true);
+        placed[extrude::CURVED_OFFSET_RESULT] = json!({"place": "farthest", "volume": 9.0});
+        proven.sweep(&mut placed, &mut ctx, 0, false).unwrap();
         let mut last = plain.clone();
         proven.sweep(&mut last, &mut ctx, 0, true).unwrap();
         assert_eq!(last[extrude::SHAPE_RESULT], true);
-        assert_eq!(last[extrude::CURVED_OFFSET_RESULT], "nearest");
+        assert_eq!(last[extrude::CURVED_OFFSET_RESULT], marker);
         // An offset from a curved face is still refused here.
         let mut moved = plain;
         moved[extrude::SHAPE_RESULT] = json!(true);

@@ -1309,7 +1309,6 @@ pub(super) fn hold_points(records: &cadmpeg_ir::document::Topology, points: &[V3
     })
 }
 
-/// The faces of `body`.
 /// The face `id` of the one earlier body that has it, where nothing moves that body: the face's
 /// geometry is in model space as it stands.
 pub(super) fn unmoved<'a>(ctx: &Context<'a>, id: &str) -> Option<&'a Value> {
@@ -1324,6 +1323,7 @@ pub(super) fn unmoved<'a>(ctx: &Context<'a>, id: &str) -> Option<&'a Value> {
     (found.next().is_none() && body.get("transform").is_none_or(Value::is_null)).then_some(face)
 }
 
+/// The faces of `body`.
 fn faces<'a>(ctx: &Context<'a>, body: &Value) -> Vec<&'a Value> {
     let Some(body) = body.get("id").and_then(Value::as_str) else {
         return Vec::new();

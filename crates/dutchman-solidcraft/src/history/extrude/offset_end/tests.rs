@@ -132,18 +132,18 @@ fn a_stated_place_picks_the_copied_face_on_its_half() {
     // Nothing is known of the start, so the half that the sweep leaves by stays.
     for far in [true, false] {
         let placed = placed_side(&end, &ctx, travel, &Start::default(), far).unwrap();
-        assert_eq!(placed, (plain, offset, false));
+        assert_eq!((placed.0, placed.1, placed.2.once), (plain, offset, false));
     }
     // From in front, the nearest place is on the other half.
     let before = Start::around([-9.0, 0.0, 4.0]);
     let near = placed_side(&end, &ctx, travel, &before, false).unwrap();
-    assert!(near.0[0] < 0.0 && near.1 < 0.0 && !near.2, "{near:?}");
+    assert!(near.0[0] < 0.0 && near.1 < 0.0 && !near.2.once, "{near:?}");
     let far = placed_side(&end, &ctx, travel, &before, true).unwrap();
-    assert_eq!(far, (plain, offset, false));
+    assert_eq!((far.0, far.1, far.2.once), (plain, offset, false));
     // From the axis, both are the one place ahead.
     for far in [true, false] {
         let inside = Start::around([0.0, 0.0, 4.0]);
         let once = placed_side(&end, &ctx, travel, &inside, far).unwrap();
-        assert_eq!(once, (plain, offset, true));
+        assert_eq!((once.0, once.1, once.2.once), (plain, offset, true));
     }
 }

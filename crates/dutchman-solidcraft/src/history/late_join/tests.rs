@@ -159,12 +159,12 @@ fn an_unproven_place_is_compared_by_volume_after_a_later_step() {
     let with_place = |stored: &[u64]| {
         let mut mapping = mapping(stored);
         let history = mapping.result.as_mut().unwrap();
-        history.late_joins = [(3, Late::new("feature 3", Some(PLACE)))].into();
+        history.late_joins = [(3, Late::new("feature 3", Some((PLACE, 5.0))))].into();
         mapping
     };
     for (stored, asked) in [
-        (&[4][..], (4, false, ResultCheck::Place)),
-        (&[], (5, true, ResultCheck::NextCut)),
+        (&[4][..], (4, false, ResultCheck::Place(5.0))),
+        (&[], (5, true, ResultCheck::Place(5.0))),
     ] {
         let mut kept = with_place(stored);
         assert_eq!(proven(&mut kept, None), [asked]);
@@ -180,7 +180,7 @@ fn an_unproven_place_is_compared_by_volume_after_a_later_step() {
     let history = unmeasured.result.as_mut().unwrap();
     history.stored_bodies.get_mut(&4).unwrap()[0].volume = None;
     let asked = proven(&mut unmeasured, None);
-    assert_eq!(asked, [(5, true, ResultCheck::NextCut)]);
+    assert_eq!(asked, [(5, true, ResultCheck::Place(5.0))]);
 }
 
 #[test]

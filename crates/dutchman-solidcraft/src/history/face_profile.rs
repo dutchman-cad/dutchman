@@ -950,21 +950,7 @@ pub(super) fn sweep_target(
         .ok_or(STOP)?;
     let (candidates, walls, index) = match reach {
         Reach::Named | Reach::Farthest => {
-            let mut candidates = Vec::new();
-            for id in ids {
-                let one = json!({"state": value.get("state"), "faces": [id], "native": value.get("native")});
-                let face = match entry_face(feature, &one, ctx, true) {
-                    Err(why) if why.starts_with(NOT_FLAT) => {
-                        return Err(format!(
-                            "an extrude ending on several faces, one of them not planar, is not \
-                             supported yet{}",
-                            why.trim_start_matches(NOT_FLAT)
-                        ))
-                    }
-                    face => face?.ok_or(STOP)?,
-                };
-                candidates.push((one, face));
-            }
+            let candidates = named_ends(feature, value, ids, ctx)?;
             let index = hit(&candidates, origins, travel, reach == Reach::Farthest)?.0;
             (candidates, Vec::new(), index)
         }
@@ -989,6 +975,51 @@ pub(super) fn sweep_target(
     let (value, mut face) = candidates.into_iter().nth(index).ok_or(STOP)?;
     face.proof.input_faces = input_faces;
     Ok((value, face))
+}
+
+/// The faces `ids` of `value`, which a sweep can end at.
+fn named_ends(
+    feature: &Value,
+    value: &Value,
+    ids: &[Value],
+    ctx: &Context,
+) -> Result<Vec<(Value, EntryFace)>, String> {
+    let mut candidates = Vec::new();
+    for id in ids {
+        let one =
+            json!({"state": value.get("state"), "faces": [id], "native": value.get("native")});
+        let face = match entry_face(feature, &one, ctx, true) {
+            Err(why) if why.starts_with(NOT_FLAT) => {
+                return Err(format!(
+                    "an extrude ending on several faces, one of them not planar, is not \
+                     supported yet{}",
+                    why.trim_start_matches(NOT_FLAT)
+                ))
+            }
+            face => face?.ok_or(STOP)?,
+        };
+        candidates.push((one, face));
+    }
+    Ok(candidates)
+}
+
+/// How far the face that a sweep meets last lies behind the one it meets first, where each is one
+/// face for the whole outline.
+pub(super) fn ends_apart(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+    origins: &[V3],
+    travel: V3,
+) -> Option<f64> {
+    let ids = value
+        .get("faces")?
+        .as_array()
+        .filter(|ids| ids.len() <= FACES)?;
+    let candidates = named_ends(feature, value, ids, ctx).ok()?;
+    let (_, first) = hit(&candidates, origins, travel, false).ok()?;
+    let (_, last) = hit(&candidates, origins, travel, true).ok()?;
+    Some(last - first)
 }
 
 /// The one face every ray from `origins` along `travel` meets first, or with `last` the one every
@@ -2409,7 +2440,7 @@ pub(super) fn cylinder_end(
     Ok(point)
 }
 
-/// The cylinder [`cylinder_end`] ends at, with no corners. It has a band only where the face is a
+/// The cylinder [`cylinder_end`] ends at, as the step's input states it. It has a band only where the face is a
 /// whole one.
 pub(super) fn end_cylinder(
     feature: &Value,
@@ -2427,7 +2458,6 @@ pub(super) fn end_cylinder(
         axis: cylinder.axis,
         radius: cylinder.radius,
         band: whole.then_some((cylinder.low, cylinder.high)),
-        corners: Vec::new(),
     })
 }
 
@@ -4696,6 +4726,21 @@ mod tests {
             )
             .map(|(one, _)| one["faces"].clone())
         };
+        let apart = |high: [f64; 2], low: [f64; 2]| {
+            let model = stored(&[
+                ("high", vec![patch(5.0, [0.0, 0.0], high)]),
+                ("low", vec![patch(1.0, [0.0, 0.0], low)]),
+            ]);
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            ends_apart(
+                &json!({"id": "cut"}),
+                &json!({"state": "state", "faces": ["high", "low"]}),
+                &ctx,
+                &patch(7.0, [1.0, 1.0], [4.0, 3.0]),
+                DOWN,
+            )
+        };
         let (whole, part) = ([9.0, 5.0], [2.0, 5.0]);
         assert_eq!(end(whole, whole, Reach::Named), Ok(json!(["high"])));
         assert_eq!(end(whole, whole, Reach::Farthest), Ok(json!(["low"])));
@@ -4704,6 +4749,8 @@ mod tests {
         assert_eq!(end(whole, part, Reach::Farthest), Err(STOP.to_owned()));
         assert_eq!(end(part, whole, Reach::Named), Err(STOP.to_owned()));
         assert_eq!(end(part, whole, Reach::Farthest), Ok(json!(["low"])));
+        assert!((apart(whole, whole).unwrap() - 4.0).abs() < 1e-9);
+        assert_eq!(apart(part, whole), None);
     }
 
     #[test]

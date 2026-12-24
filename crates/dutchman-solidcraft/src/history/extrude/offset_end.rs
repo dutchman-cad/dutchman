@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::super::sketch::{along, dot, minus, number, unit, v3, V3};
 use super::super::Context;
-use super::place::{Cylinder, Sphere, Start};
+use super::place::{Cylinder, Settled, Sphere, Start};
 
 /// The largest distance in millimeters between a measured offset and the stated one.
 const SAME: f64 = 0.01;
@@ -30,15 +30,14 @@ fn runs_along() -> String {
     "its end surface runs along the extrusion".to_owned()
 }
 
-/// [`side`] for an end that states its place, and whether the profile meets the end surface only
-/// once. The point is on the half of a cylinder that the stated place is on, where one is.
+/// [`side`] for an end that states its place, and what the geometry says of that place. The point is on the half of a cylinder that the stated place is on, where one is.
 pub(super) fn placed_side(
     termination: &Value,
     ctx: &Context,
     travel: V3,
     start: &Start,
     far: bool,
-) -> Result<(V3, f64, bool), String> {
+) -> Result<(V3, f64, Settled), String> {
     let picks = picks(termination, ctx, travel)?;
     let first = picks.first().copied().ok_or_else(runs_along)?;
     let source = termination.pointer("/faces/0/source");
@@ -64,19 +63,17 @@ pub(super) fn placed_side(
             radius - distance
         }
     };
-    let (mut chosen, mut once) = (first, false);
+    let (mut chosen, mut settled) = (first, Settled::default());
     match (kind, radius) {
         (Some("cylinder"), Some(radius)) => {
             if let (Some(origin), Some(axis)) = (read("origin"), read("axis").and_then(unit)) {
-                let settled = Cylinder {
+                settled = Cylinder {
                     origin,
                     axis,
                     radius: copied(radius, ahead(first.0, origin, Some(axis))),
                     band: None,
-                    corners: Vec::new(),
                 }
-                .settle(travel, start, far);
-                once = settled.once;
+                .settle(travel, start, far, 0.0);
                 chosen = picks
                     .iter()
                     .copied()
@@ -89,14 +86,13 @@ pub(super) fn placed_side(
                 let sphere = Sphere {
                     center,
                     radius: copied(radius, ahead(first.0, center, None)),
-                    rims: None,
                 };
-                once = sphere.settle(travel, start, far).once;
+                settled = sphere.settle(travel, start, 0.0);
             }
         }
         _ => {}
     }
-    Ok((chosen.0, chosen.1, once))
+    Ok((chosen.0, chosen.1, settled))
 }
 
 /// A point on each copied face that is not along the travel, and the signed offset past it.

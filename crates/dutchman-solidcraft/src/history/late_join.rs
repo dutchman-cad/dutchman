@@ -20,12 +20,13 @@ const UNPROVEN: &str =
 pub(crate) struct Late {
     /// The source feature as the report names it.
     subject: String,
-    /// Why it stops without a proof, for an extrude that ends at a stated place.
-    place: Option<&'static str>,
+    /// Why it stops without a proof, for an extrude that ends at a stated place, and the least
+    /// volume between that place and the other one.
+    place: Option<(&'static str, f64)>,
 }
 
 impl Late {
-    pub(super) fn new(subject: &str, place: Option<&'static str>) -> Self {
+    pub(super) fn new(subject: &str, place: Option<(&'static str, f64)>) -> Self {
         Self {
             subject: subject.to_owned(),
             place,
@@ -33,7 +34,7 @@ impl Late {
     }
 
     fn unproven(&self) -> &'static str {
-        self.place.unwrap_or(UNPROVEN)
+        self.place.map_or(UNPROVEN, |(refusal, _)| refusal)
     }
 }
 
@@ -100,17 +101,17 @@ pub(super) fn prove(
             Some((*id, late, witness))
         })
         .collect();
-    type Compared = BTreeMap<(Option<u64>, Option<&'static str>), Option<String>>;
+    type Compared = BTreeMap<(Option<u64>, Option<(&'static str, u64)>), Option<String>>;
     let mut compared: Compared = BTreeMap::new();
     let stop = waiting.into_iter().find_map(|(id, late, witness)| {
         let unproven = late.unproven();
-        let check = if late.place.is_some() {
-            ResultCheck::Place
-        } else {
-            ResultCheck::Shape
+        let (check, finished) = match late.place {
+            Some((_, volume)) => (ResultCheck::Place(volume), ResultCheck::Place(volume)),
+            None => (ResultCheck::Shape, ResultCheck::NextCut),
         };
+        let place = late.place.map(|(refusal, volume)| (refusal, volume.to_bits()));
         let why = compared
-            .entry((witness, late.place))
+            .entry((witness, place))
             .or_insert_with(|| match (witness, ids.last()) {
                 (Some(step), _) => refusal(
                     result(history, step, false, check),
@@ -118,7 +119,7 @@ pub(super) fn prove(
                     unproven,
                 ),
                 (None, Some(last)) if history.stop.is_none() => refusal(
-                    result(history, *last, true, ResultCheck::NextCut),
+                    result(history, *last, true, finished),
                     "with the finished body",
                     unproven,
                 ),

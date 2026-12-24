@@ -907,15 +907,22 @@ impl SolidCraftWriter {
             if check == history::ResultCheck::NextWitness {
                 return self.next_witness(model, history, id, step);
             }
-            let place = check == history::ResultCheck::Place;
-            if (next_cut || place) && final_state {
+            if next_cut && final_state {
                 return self.finished_fit(model, history, step, progress);
             }
             let cli = self
                 .selected_evaluator(&self.verification)
                 .map_err(|_| "result verification is unavailable".to_owned())?;
-            if place {
-                return self.place_fit(model, history, id, step, cli.as_ref());
+            if let history::ResultCheck::Place(volume) = check {
+                let fit = if final_state {
+                    self.finished_fit(model, history, step, progress)?
+                } else {
+                    self.place_fit(model, history, id, step, cli.as_ref())?
+                };
+                if matches!(fit, Fit::Matches(_)) {
+                    self.place_shows(model, history, id, step, cli.as_ref(), volume)?;
+                }
+                return Ok(fit);
             }
             let second_parts = |history: &history::History| {
                 self.second_parts(model, history, id, step, cli.as_ref(), &reach)
@@ -1211,6 +1218,33 @@ impl SolidCraftWriter {
             Some(why) => Err(why),
             None => Ok(()),
         }
+    }
+
+    /// Whether an end at the other place, which moves at least `volume` more or less material,
+    /// would show in the bodies that the replay through the feature `id` gives.
+    fn place_shows(
+        &self,
+        model: &Model,
+        history: &history::History,
+        id: u64,
+        step: &str,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        volume: f64,
+    ) -> Result<(), String> {
+        if volume <= 0.0 {
+            return Err("how much material lies between its two places is not known".to_owned());
+        }
+        let prefix = through_last(history, &[id]);
+        let design = self
+            .history_design(
+                model,
+                prefix.as_ref().unwrap_or(history),
+                step,
+                Live::History,
+                false,
+            )
+            .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+        verify::volume_shows(cli, self.timeout, &design, volume)
     }
 
     /// Whether the replay through the feature `id` leaves the material the source stores after it.
