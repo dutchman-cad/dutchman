@@ -614,8 +614,6 @@ fn cylinder_point(
     }
     if let Some(witness) = input_witness(selection, ctx) {
         let missing = "its thread requires exactly one resolved cylindrical face";
-        let origin = v3(witness.get("origin")).ok_or(missing)?;
-        let axis = v3(witness.get("axis")).and_then(unit).ok_or(missing)?;
         let radius = number(witness.get("radius"))
             .filter(|r| *r > 0.0)
             .ok_or(missing)?;
