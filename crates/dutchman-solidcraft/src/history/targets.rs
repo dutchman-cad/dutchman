@@ -189,6 +189,30 @@ mod tests {
         }
     }
 
+    /// A move keeps the body's name and a copy gets its own, so a later step that picks either
+    /// finds it at its new place.
+    #[test]
+    fn a_pick_after_a_move_finds_the_moved_body_and_its_copy() {
+        let model = json!({"features": [], "feature_input_topologies": [
+            {"id": "input", "input_of": "consumer", "bodies": ["a", "b", "copy"]}]});
+        let mut ctx = context(&model);
+        let shift = |bodies: &str, copies: u64| {
+            json!({"bodies": {"kind": "bodies", "value": [bodies]}, "copies": copies,
+                "translation": {"x": 5.0, "y": 0.0, "z": 0.0}})
+        };
+        let mut report = dutchman_core::Report::default();
+        for (step, definition) in [
+            (json!({"id": "move", "outputs": ["a"]}), shift("a", 0)),
+            (json!({"id": "copy", "outputs": ["copy"]}), shift("b", 1)),
+        ] {
+            super::super::move_body::map(&step, &definition, &mut ctx, &[], &mut report).unwrap();
+        }
+        for (picked, name) in [("a", "Body A"), ("b", "Body B"), ("copy", "Body B (2)")] {
+            let found = names(&consumer(), &list("input", &[picked]), &ctx).unwrap();
+            assert_eq!(found, [name]);
+        }
+    }
+
     #[test]
     fn an_older_target_refuses_a_list_by_version() {
         let model = model();

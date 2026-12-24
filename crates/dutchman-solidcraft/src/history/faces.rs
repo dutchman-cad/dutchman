@@ -61,6 +61,7 @@ fn planar_pick(
         .first()
         .and_then(Value::as_str)
         .ok_or("its face is missing")?;
+    super::base::in_final_place(feature, id, ctx)?;
     let face = ctx.row("faces", id).ok_or("its selected face is missing")?;
     let surface = face
         .get("surface")
@@ -218,6 +219,7 @@ pub(super) fn end_pick(
         .first()
         .and_then(Value::as_str)
         .ok_or_else(|| why.clone())?;
+    super::base::in_final_place(feature, id, ctx)?;
     let face = ctx.row("faces", id).ok_or_else(|| why.clone())?;
     let geometry = face
         .get("surface")

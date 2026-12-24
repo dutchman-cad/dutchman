@@ -2606,7 +2606,7 @@ fn side(
                 (offset, _) => Side::ToObject(point, offset),
             })
         }
-        Some("to_offset_surface") => offset_end::side(termination, ctx, travel)
+        Some("to_offset_surface") => offset_end::side(feature, termination, ctx, travel)
             .map(|(point, offset)| Side::ToObject(point, Some(offset)))
             .inspect_err(|_| ctx.curved_end = true),
         Some("to_plane") => {

@@ -18,7 +18,12 @@ const SAME: f64 = 0.01;
 const LEAST_ALONG: f64 = 0.05;
 
 /// The point on a copied face that To Object picks, and the signed offset past it along `travel`.
-pub(super) fn side(termination: &Value, ctx: &Context, travel: V3) -> Result<(V3, f64), String> {
+pub(super) fn side(
+    feature: &Value,
+    termination: &Value,
+    ctx: &Context,
+    travel: V3,
+) -> Result<(V3, f64), String> {
     let malformed = "its end at an offset surface is malformed";
     let faces = termination
         .get("faces")
@@ -41,6 +46,7 @@ pub(super) fn side(termination: &Value, ctx: &Context, travel: V3) -> Result<(V3
     let mut pick = None;
     for face in faces {
         let id = face.get("face").and_then(Value::as_str).ok_or(malformed)?;
+        super::super::base::in_final_place(feature, id, ctx)?;
         let point = super::super::faces::interior_point(ctx, id)
             .ok_or("its end surface has no interior point to measure from")?;
         let base = project(source, point).ok_or(malformed)?;

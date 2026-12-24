@@ -73,7 +73,7 @@ fn the_offset_runs_past_the_copied_face_or_stops_short_of_it() {
         (8.0, 1.0, -1.0),
         (8.0, -1.0, 1.0),
     ] {
-        let (point, offset) = side(&end_from(radius, 3.0), &ctx, [travel, 0.0, 0.0]).unwrap();
+        let (point, offset) = side(&Value::Null, &end_from(radius, 3.0), &ctx, [travel, 0.0, 0.0]).unwrap();
         let half = radius * std::f64::consts::FRAC_1_SQRT_2;
         assert!((point[0] - half).abs() < 1e-9 && (point[1] - half).abs() < 1e-9);
         assert_eq!(offset, sign * 3.0);
@@ -84,13 +84,13 @@ fn the_offset_runs_past_the_copied_face_or_stops_short_of_it() {
 fn an_end_that_gives_no_single_face_or_side_is_refused() {
     let model = quarter();
     let ctx = Context::testing(&model);
-    let why = side(&end_from(2.0, 3.0), &ctx, [0.0, 0.0, 1.0]).unwrap_err();
+    let why = side(&Value::Null, &end_from(2.0, 3.0), &ctx, [0.0, 0.0, 1.0]).unwrap_err();
     assert!(why.contains("along the extrusion"), "{why}");
     // The end face is not 3 mm from this source, so it copies another face.
-    let why = side(&end_from(4.0, 3.0), &ctx, [1.0, 0.0, 0.0]).unwrap_err();
+    let why = side(&Value::Null, &end_from(4.0, 3.0), &ctx, [1.0, 0.0, 0.0]).unwrap_err();
     assert!(why.contains("several different faces"), "{why}");
     let mut older = Context::testing(&model);
     older.target_version = "0.64.0".parse().unwrap();
-    let why = side(&end_from(2.0, 3.0), &older, [1.0, 0.0, 0.0]).unwrap_err();
+    let why = side(&Value::Null, &end_from(2.0, 3.0), &older, [1.0, 0.0, 0.0]).unwrap_err();
     assert!(why.contains("SolidCraft 0.65"), "{why}");
 }
