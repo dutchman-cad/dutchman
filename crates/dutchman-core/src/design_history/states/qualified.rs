@@ -75,6 +75,10 @@ const FAMILIES: [&str; 4] = [
     "f3d/assembly.component-body-owner",
 ];
 
+/// cadmpeg took a derived base's history by a guess, so the states it gives that step can be
+/// another history's. The loss names the step by its source record and no design scope.
+const DERIVED_BASE: &str = "f3d/history.derived-base-history-assumed";
+
 /// Every code of those families that cadmpeg 0.7.11 has (`cadmpeg-codec-f3d`, `loss.rs`; the
 /// texts are in `design_v11/states.rs`, `design_v11/mod.rs` and `f3z.rs`).
 fn reading(code: &str) -> Option<Reading> {
@@ -352,6 +356,10 @@ impl Qualifiers {
             let Some(code) = loss.code.as_deref() else {
                 continue;
             };
+            if code == DERIVED_BASE {
+                read.derived_base(&loss.detail, ir, name, top);
+                continue;
+            }
             let how = reading(code);
             if how.is_none() && !FAMILIES.iter().any(|family| code.starts_with(family)) {
                 continue;
@@ -414,6 +422,31 @@ impl Qualifiers {
             }
         }
         read
+    }
+
+    /// Marks the state after the step a [`DERIVED_BASE`] loss names as inferred, in every body.
+    fn derived_base(&mut self, detail: &str, ir: &CadIr, name: &str, top: bool) {
+        let (from, text) = addressed(detail);
+        if !from.map_or(top, |from| from == name) {
+            return;
+        }
+        let step = text
+            .strip_prefix("scope ")
+            .and_then(|text| text.split_once(": it is taken to commit "))
+            .and_then(|(record, _)| {
+                ir.design.features.iter().find(|feature| {
+                    feature.native_ref.as_ref().map(|id| id.as_str()) == Some(record)
+                })
+            });
+        let Some(step) = step else {
+            self.unusable = true;
+            self.unreadable.push(format!("{DERIVED_BASE}: {detail}"));
+            return;
+        };
+        for scope in &ir.design.scopes {
+            let at = (step.id.as_str().to_owned(), None);
+            self.scope(scope.definition.as_str()).inferred.insert(at);
+        }
     }
 
     fn scope(&mut self, scope: &str) -> &mut Assumed {

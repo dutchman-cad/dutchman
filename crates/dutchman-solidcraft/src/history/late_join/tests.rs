@@ -190,3 +190,69 @@ fn only_a_join_with_no_proof_of_its_own_waits() {
     let waiting: Vec<bool> = (0..5).map(|at| waits(history, at)).collect();
     assert_eq!(waiting, [false, true, false, false, false]);
 }
+
+/// [`mapping`] with the steps in `assumed` read on an assumption, and no open join.
+fn assumed(stored: &[u64], assumed: &[u64]) -> Mapping {
+    let mut mapping = mapping(stored);
+    let history = mapping.result.as_mut().unwrap();
+    history.late_joins = assumed
+        .iter()
+        .map(|id| {
+            let late = Late::assumed(&format!("feature {id}"), "in which direction it runs");
+            (*id, late)
+        })
+        .collect();
+    mapping
+}
+
+#[test]
+fn an_assumed_reading_is_compared_after_its_own_step_first() {
+    let mut own = assumed(&[2, 3], &[2]);
+    assert_eq!(proven(&mut own, None), [(2, false, ResultCheck::Shape)]);
+    let mut later = assumed(&[3], &[2]);
+    assert_eq!(proven(&mut later, None), [(3, false, ResultCheck::Shape)]);
+    let mut end = assumed(&[], &[2]);
+    assert_eq!(proven(&mut end, None), [(5, true, ResultCheck::NextCut)]);
+    for mapping in [own, later, end] {
+        assert_eq!(names(&mapping), ["Base", "Rib", "Slot", "Lip", "Round"]);
+    }
+}
+
+#[test]
+fn an_assumed_reading_that_nothing_confirms_stops_the_history() {
+    for (stored, wrong) in [(&[2][..], 2), (&[], 5)] {
+        let mut mapping = assumed(stored, &[2]);
+        proven(&mut mapping, Some(wrong));
+        assert_eq!(names(&mapping), ["Base"]);
+        assert_eq!(mapping.features[1].status, FeatureStatus::Blocked);
+        let why = mapping.features[1].reason.as_deref().unwrap();
+        assert!(why.contains("in which direction it runs"), "{why}");
+    }
+    // Centers without volumes, and no replay to compare with, confirm nothing either.
+    let mut unmeasured = assumed(&[2], &[2]);
+    let history = unmeasured.result.as_mut().unwrap();
+    history.stored_bodies.get_mut(&2).unwrap()[0].volume = None;
+    assert_eq!(
+        proven(&mut unmeasured, None),
+        [(5, true, ResultCheck::NextCut)]
+    );
+    let mut offline = assumed(&[2], &[2]);
+    prove(&mut offline, &mut |_, _, _, _| Ok(Fit::Unknown));
+    assert_eq!(names(&offline), ["Base"]);
+}
+
+#[test]
+fn many_assumed_readings_share_a_few_comparisons() {
+    let steps: Vec<u64> = (1..=20).collect();
+    let joins: BTreeMap<u64, Late> = steps
+        .iter()
+        .map(|id| (*id, Late::assumed("a step", "where it ends")))
+        .collect();
+    let shared = readings(&joins, &steps);
+    assert_eq!(shared.len(), 20);
+    assert!(shared.iter().all(|(id, from)| from >= id));
+    let compared: std::collections::BTreeSet<u64> = shared.into_values().collect();
+    assert!(compared.len() <= READINGS && compared.contains(&20));
+    let few = readings(&joins, &steps[..3]);
+    assert_eq!(few, BTreeMap::from([(1, 1), (2, 2), (3, 3)]));
+}

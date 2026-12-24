@@ -45,6 +45,16 @@ fits. The refusal says whether the shapes point to another face, fit several, or
 face, or which of the two shapes is not stored whole. Drafted extrudes, extrudes that start away
 from the face, and outlines with curves other than lines, arcs, and circles can't be confirmed
 this way.
+A step for which cadmpeg reports another assumed reading is mapped, and kept only when the result
+confirms it: which region of its sketch it uses, which way an extrude or revolve runs, where it
+ends or how it tapers, the side of a rib, the settings of a loft or of a pattern along a path, or
+the values of a sheet-metal rule. SolidCraft's replay has to match the bodies stored after the step with their
+volumes, or those after a later step, or the finished body. Without a match, or without SolidCraft
+to compare with, the history stops at the step and says what was assumed. A design with more than
+eight such steps compares neighbours together, so the history then stops at the first of the group.
+A thread is kept as stated, because its position doesn't show in the body.
+The stored state of a derived base whose history cadmpeg assumed
+(`history.derived-base-history-assumed`) proves nothing at that step.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved

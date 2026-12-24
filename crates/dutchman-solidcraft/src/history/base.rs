@@ -316,11 +316,23 @@ const ASSUMED_FACE_PICKS: [&str; 8] = [
 
 /// The decoder took a face because the pick's recipe names it (cadmpeg #4604). The faces of a
 /// Delete Face and the limits of an extrude share this code.
-const OWN_NAME_ASSUMED: &str = "/feature.face-recipe-own-name-assumed";
+pub(super) const OWN_NAME_ASSUMED: &str = "/feature.face-recipe-own-name-assumed";
 
 /// How the text of [`OWN_NAME_ASSUMED`] starts for the end of a one-sided extrude, which is an
 /// extent pick. Any other text counts as a face pick.
 const EXTRUDE_END: &str = "Extrude termination ";
+
+/// What the text of [`OWN_NAME_ASSUMED`] says of an extrude that ends at a face of another
+/// component. That one names its extrude.
+const EXTENT_SIDE: &str = ": a side of the extent ends at face ";
+
+/// Whether `loss` is about a face that an extrude ends at, which the decoder took by its name.
+pub(super) fn own_name_of_an_end(loss: &dutchman_core::Loss) -> bool {
+    loss.code
+        .as_deref()
+        .is_some_and(|code| code.ends_with(OWN_NAME_ASSUMED))
+        && loss.detail.starts_with(EXTRUDE_END)
+}
 
 /// Why a step bound by the source's name for a pick is refused when the decoder assumed such a
 /// pick. No check is sure to compare the step with the source, so it cannot be kept on trust;
@@ -338,16 +350,6 @@ pub(super) fn assumed_pick(
         .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
         .pointer("/definition/operation")?;
     let step = operation.get("kind").and_then(Value::as_str);
-    // The file says at which place of a curved target the side ends, and the decoder does not
-    // read it (cadmpeg #4608).
-    if step == Some("extrude")
-        && named_loss(feature, losses, "/feature.extrude-target-word-assumed")
-    {
-        return Some(
-            "the decoder assumed at which place of its target it ends, which is not supported yet"
-                .to_owned(),
-        );
-    }
     // A body loss names its feature.
     let body = step == Some("pattern")
         && named_operands(operation, "body")
@@ -363,7 +365,8 @@ pub(super) fn assumed_pick(
             loss.code
                 .as_deref()
                 .is_some_and(|code| code.ends_with(suffix))
-                && !(suffix == OWN_NAME_ASSUMED && loss.detail.starts_with(EXTRUDE_END))
+                && !own_name_of_an_end(loss)
+                && !(suffix == OWN_NAME_ASSUMED && loss.detail.contains(EXTENT_SIDE))
         })
     };
     // The replaced and replacement faces can be exchanged. A split's face operand can be
@@ -372,6 +375,9 @@ pub(super) fn assumed_pick(
         && (ASSUMED_FACE_PICKS.iter().any(|suffix| lost(suffix))
             || (step == Some("replace_faces")
                 && named_loss(feature, losses, "/feature.replace-face-frame-assumed"))
+            || (step == Some("delete_faces")
+                && lost("/feature.delete-face-transition-faces-assumed"))
+            || (step == Some("move_faces") && lost("/feature.offset-faces-candidates-assumed"))
             || (step == Some("split") && lost("/feature.split-face-indexed-operand-assumed")));
     (body || face).then(|| {
         "the decoder assumed which face or body it picks, which is not supported yet".to_owned()
@@ -406,7 +412,7 @@ fn named_operands(operation: &Value, entity: &str) -> bool {
 }
 
 /// Whether `value` holds a pick of `entity` that is bound beside the source's own name for it.
-fn named_picks(value: &Value, entity: &str) -> bool {
+pub(super) fn named_picks(value: &Value, entity: &str) -> bool {
     match value {
         Value::Object(fields) => {
             let named = value.pointer("/target/kind").and_then(Value::as_str) == Some("native")
@@ -2096,13 +2102,28 @@ mod tests {
             "Extrude termination synthetic:operand#9 selects preceding face 4 by the names.",
         );
         assert!(assumed_pick(&row(2), &design, end.losses()).is_none());
-        let place = losses(
-            "f3d/feature.extrude-target-word-assumed",
-            "Extrude synthetic:feature#3 assumes that target word 1 ends the side.",
+        // The end of an extrude at a face of another component is no pick of these either.
+        let side = losses(
+            "f3d/feature.face-recipe-own-name-assumed",
+            "feature synthetic:feature#3: a side of the extent ends at face 4 of state 2.",
         );
-        assert!(assumed_pick(&row(3), &design, place.losses())
-            .is_some_and(|reason| reason.contains("at which place")));
-        assert!(assumed_pick(&row(4), &design, place.losses()).is_none());
+        assert!(assumed_pick(&row(2), &design, side.losses()).is_none());
+        // The deleted faces of a Delete Face, and the moved ones of an Offset Faces, concern
+        // no other kind of step.
+        let deleted = losses(
+            "f3d/feature.delete-face-transition-faces-assumed",
+            "Delete Face group synthetic:group#7 selects deleted faces.",
+        );
+        assert!(assumed_pick(&row(2), &design, deleted.losses()).is_some());
+        assert!(assumed_pick(&row(5), &design, deleted.losses()).is_none());
+        let offset = losses(
+            "f3d/feature.offset-faces-candidates-assumed",
+            "Face operand synthetic:operand#9 selects faces [4, 5].",
+        );
+        assert!(assumed_pick(&row(2), &design, offset.losses()).is_none());
+        let moved = json!({"features": [{"id": "synthetic:feature#1", "definition": {
+            "operation": {"kind": "move_faces", "value": {"faces": pick("face")}}}}]});
+        assert!(assumed_pick(&row(1), &moved, offset.losses()).is_some());
         // The targets of a Boolean bound by identity before, so a face loss leaves them.
         assert!(assumed_pick(&row(4), &design, face.losses()).is_none());
         let frame = losses(

@@ -7,6 +7,7 @@
 //! the stable contract cadmpeg publishes, rather than its Rust accessors. It knows the wire
 //! versions in [`IR_VERSIONS`] and refuses others rather than misread them.
 
+mod assumed;
 pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
@@ -3794,6 +3795,15 @@ fn map_into(
                         if let Some(id) = fields.get("id").and_then(Value::as_u64) {
                             history.next_ends.insert(id, describe(feature));
                         }
+                    }
+                    // An imported result is the source's own and rests on no reading.
+                    let reading = assumed::reading(feature, ctx.design, source_losses)
+                        .filter(|_| frozen.is_none() && !imported_body);
+                    if let Some((reading, id)) =
+                        reading.zip(fields.get("id").and_then(Value::as_u64))
+                    {
+                        let late = late_join::Late::assumed(&describe(feature), reading);
+                        history.late_joins.insert(id, late);
                     }
                     for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
                         if fields.contains_key(key) {
