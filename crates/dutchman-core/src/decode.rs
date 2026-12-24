@@ -1677,13 +1677,20 @@ fn decode_native(
 
 /// The faces the reader names as unread and leaves out of the document. The rest of their
 /// component is stated on its own, so only these notes say that the shape is not whole.
-/// A note that names none still means one face at least.
+/// A note that names none still means one face at least. The reader can also give a face up
+/// by itself, with a note of its own; a face that both kinds name counts once.
 fn unstated_faces(losses: &[cadmpeg_ir::report::loss::LossNote]) -> u64 {
     const COMPONENT_UNRESOLVED: &str = "creo/geometry.brep-compact-frame-component-unresolved";
     const BOUNDARY_UNRESOLVED: &str = "creo/geometry.revolution-boundary-interval-unresolved";
     let mut named = std::collections::BTreeSet::new();
     let mut unnamed = 0;
     for note in losses {
+        if note.code.namespace() == RECORD_UNDECODED.0
+            && note.code.local_code() == RECORD_UNDECODED.1
+        {
+            named.extend(given_up_creo_face(&note.message));
+            continue;
+        }
         let code = note.code.to_string();
         // One note for each face, or for a curve that belongs to no face yet.
         if code == BOUNDARY_UNRESOLVED {
@@ -1714,6 +1721,15 @@ fn unstated_faces(losses: &[cadmpeg_ir::report::loss::LossNote]) -> u64 {
         named.extend(faces);
     }
     named.len() as u64 + unnamed
+}
+
+/// The face of a Creo part that this note gives up by itself. The reader names such a face by
+/// its number alone and states no place in the file; any other record is no whole face.
+fn given_up_creo_face(message: &str) -> Option<u32> {
+    let (face, _) = message
+        .strip_prefix("record creo:visibgeom:face#")?
+        .split_once(" given up: ")?;
+    face.parse().ok()
 }
 
 /// The root Part Studio's exact export, already retained by the codec as a typed
@@ -5593,6 +5609,43 @@ mod tests {
             unstated_faces(&[note(UNRESOLVED, "some faces are unread")]),
             1
         );
+    }
+
+    #[test]
+    fn faces_a_reader_gives_up_one_by_one_are_counted() {
+        let note = |namespace: &str, code: &str, message: &str| {
+            let mut note = mesh_only_untransferred(namespace, code);
+            note.message = message.to_owned();
+            note
+        };
+        let given_up = |record: &str| {
+            note(
+                "decode",
+                "record.undecoded",
+                &format!("record {record} given up: creo/geometry.brep-incomplete: face admission rejected the face for missing_loops; dropped=[]"),
+            )
+        };
+        let first = given_up("creo:visibgeom:face#273");
+        let second = given_up("creo:visibgeom:face#274");
+        assert_eq!(unstated_faces(&[first.clone(), second]), 2);
+        assert_eq!(unstated_faces(&[first.clone(), first.clone()]), 1);
+        // The note of its component names the same face again.
+        let component = note(
+            "creo",
+            "geometry.brep-compact-frame-component-unresolved",
+            "source component has unresolved faces [273, 280]; its admitted face set is incomplete",
+        );
+        assert_eq!(unstated_faces(&[first, component]), 2);
+        // Other records that are given up are not faces of the shape.
+        for record in [
+            "creo:visibgeom:edge#273",
+            "creo:visibgeom:face#273:edge#5",
+            "creo:visibgeom:face#273x",
+            "creo:visibgeom:face#",
+            "sldprt:visibgeom:face#273",
+        ] {
+            assert_eq!(unstated_faces(&[given_up(record)]), 0, "{record}");
+        }
     }
 
     fn mesh_only_untransferred(namespace: &str, code: &str) -> cadmpeg_ir::report::loss::LossNote {
