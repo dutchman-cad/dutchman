@@ -730,6 +730,16 @@ fn a_rounded_corner_is_an_arc_between_its_lines() {
         .collect();
     assert_eq!(arcs.len(), 1);
     assert!((arcs[0] - PI / 2.0).abs() < 1e-9);
+
+    // The writers find the ring closed.
+    let (ir, _) = asked(&document(with(slabs.clone(), body.clone())));
+    assert_eq!(extrusions(&ir), [step("new_body", 0.0, 10.0)]);
+    assert_eq!(curves(&ir), [4, 1, 0]);
+
+    // They would not with this gap between the arc and its lines, though it is within what makes two
+    // corners one.
+    slabs.levels[0].outlines[0].arcs[0].radius += 3e-7;
+    assert!(steps::plan(&body, &slabs, &firsts(&body)).is_none());
 }
 
 #[test]
