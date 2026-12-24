@@ -89,6 +89,7 @@ mod stored_profile;
 mod stored_solid;
 mod sweep;
 pub(crate) mod timeline;
+pub(crate) mod unread_skips;
 mod whole_sketches;
 mod wire_path;
 
