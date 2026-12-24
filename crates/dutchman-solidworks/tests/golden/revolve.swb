@@ -6,10 +6,18 @@ Dim swApp As Object
 Dim Part As Object
 Dim Made(0 To 5) As Object
 Dim Axes(0 To 2) As Object
+Dim Dropped As Long
+Dim StepName As String
+Dim StepTitle As String
+Dim StopReason As String
+Dim DesignName As String
+Dim ResultSteps As String
+Dim Rebuilt As Long
+Const SKIPPED_CONSTRAINTS As Long = 0
+Const SCRIPT_ID As String = "5ae0cd6e1a24b411b4bbe4c9af21ce5011c2076087e7a7619ab281159101204d" ' DUTCHMAN_SCRIPT_ID
 
 Private Sub Fail(ByVal What As String)
-    MsgBox "Dutchman's rebuild stopped: " & What & ". The features before it are kept.", vbExclamation
-    End
+    Err.Raise vbObjectError + 513, "Dutchman", What
 End Sub
 
 Private Sub StartPart()
@@ -134,15 +142,203 @@ Private Function Revolve(ByVal Sketch As Object, ByVal Axis As Object, ByVal Tit
     Set Revolve = Feat
 End Function
 
+' Volume (mm3), area (mm2), and tight box (mm) of the visible solid bodies.
+Private Function Measure(ByRef Volume As Double, ByRef Area As Double, ByRef Low() As Double, ByRef High() As Double) As Boolean
+    On Error GoTo Missing
+    Dim Mass As Object
+    Set Mass = Part.Extension.CreateMassProperty2()
+    Mass.UseSystemUnits = True
+    Volume = Mass.Volume * 1000000000#
+    Area = Mass.SurfaceArea * 1000000#
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, True)
+    Dim I As Long
+    Dim K As Long
+    Dim Side As Long
+    Dim X As Double
+    Dim Y As Double
+    Dim Z As Double
+    For I = 0 To UBound(Bodies)
+        Dim Body As Object
+        Set Body = Bodies(I)
+        For K = 0 To 2
+            For Side = -1 To 1 Step 2
+                Body.GetExtremePoint IIf(K = 0, Side, 0), IIf(K = 1, Side, 0), IIf(K = 2, Side, 0), X, Y, Z
+                Dim Reach As Double
+                Reach = 1000 * Choose(K + 1, X, Y, Z)
+                If Side < 0 Then
+                    If I = 0 Or Reach < Low(K) Then Low(K) = Reach
+                Else
+                    If I = 0 Or Reach > High(K) Then High(K) = Reach
+                End If
+            Next Side
+        Next K
+    Next I
+    Measure = True
+Missing:
+End Function
+
+Private Function BodyCount() As Long
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, True)
+    If Not IsEmpty(Bodies) Then BodyCount = UBound(Bodies) + 1
+End Function
+
+' A JSON number: a period in every locale, and a digit before it.
+Private Function JsonNumber(ByVal Value As Double) As String
+    Dim Text As String
+    Text = Trim(Str(Value))
+    If Left(Text, 1) = "." Then Text = "0" & Text
+    If Left(Text, 2) = "-." Then Text = "-0" & Mid(Text, 2)
+    JsonNumber = Text
+End Function
+
+Private Function JsonPoint(ByVal X As Double, ByVal Y As Double, ByVal Z As Double) As String
+    JsonPoint = "[" & JsonNumber(X) & "," & JsonNumber(Y) & "," & JsonNumber(Z) & "]"
+End Function
+
+' A JSON string of printable ASCII; everything else is escaped.
+Private Function JsonText(ByVal Text As String) As String
+    Dim Out As String
+    Dim I As Long
+    Dim Code As Long
+    For I = 1 To Len(Text)
+        Code = AscW(Mid(Text, I, 1))
+        If Code < 0 Then Code = Code + 65536
+        If Code = 34 Or Code = 92 Then
+            Out = Out & "\" & ChrW(Code)
+        ElseIf Code < 32 Or Code > 126 Then
+            Out = Out & "\u" & Right("000" & Hex(Code), 4)
+        Else
+            Out = Out & ChrW(Code)
+        End If
+    Next I
+    JsonText = """" & Out & """"
+End Function
+
+' One step of the result file; the step after the last one rebuilt is the one that failed.
+Private Sub StepRow(ByVal Index As Long, ByVal Id As String)
+    Dim Outcome As String
+    Dim Reason As String
+    Reason = "null"
+    If Index < Rebuilt Then
+        Outcome = "rebuilt"
+    ElseIf Index = Rebuilt Then
+        Outcome = "failed"
+        Reason = JsonText(StopReason)
+    Else
+        Outcome = "not_run"
+    End If
+    If Index > 0 Then ResultSteps = ResultSteps & "," & vbCrLf
+    ResultSteps = ResultSteps & "{""id"":" & Id & ",""name"":" & JsonText(StepTitle) & ",""outcome"":""" & Outcome & """,""reason"":" & Reason & "}"
+End Sub
+
+Private Function CenterJson() As String
+    CenterJson = "null"
+    On Error GoTo Missing
+    Dim Mass As Object
+    Set Mass = Part.Extension.CreateMassProperty2()
+    Mass.UseSystemUnits = True
+    Dim Center As Variant
+    Center = Mass.CenterOfMass
+    CenterJson = JsonPoint(1000 * Center(0), 1000 * Center(1), 1000 * Center(2))
+Missing:
+End Function
+
+Private Function FaceCount() As String
+    FaceCount = "null"
+    On Error GoTo Missing
+    Dim Bodies As Variant
+    Bodies = Part.GetBodies2(0, True)
+    Dim Count As Long
+    Dim I As Long
+    If Not IsEmpty(Bodies) Then
+        For I = 0 To UBound(Bodies)
+            Count = Count + UBound(Bodies(I).GetFaces()) + 1
+        Next I
+    End If
+    FaceCount = CStr(Count)
+Missing:
+End Function
+
+' The result for unattended runs: dutchman.rebuild-result/1, beside the macro.
+Private Sub WriteResult(ByVal Imported As Boolean)
+    On Error Resume Next
+    ResultSteps = ""
+    StepRows
+    Dim Volume As Double
+    Dim Area As Double
+    Dim Low(2) As Double
+    Dim High(2) As Double
+    Dim Sizes As String
+    Sizes = """volume_mm3"":null,""area_mm2"":null,""bbox_mm"":null"
+    If Measure(Volume, Area, Low, High) Then
+        Sizes = """volume_mm3"":" & JsonNumber(Volume) & ",""area_mm2"":" & JsonNumber(Area) & ",""bbox_mm"":[" & JsonPoint(Low(0), Low(1), Low(2)) & "," & JsonPoint(High(0), High(1), High(2)) & "]"
+    End If
+    Dim Channel As Integer
+    Channel = FreeFile
+    Open swApp.GetCurrentMacroPathName() & "-result.json" For Output As #Channel
+    Print #Channel, "{""schema"":""dutchman.rebuild-result/1"",""target"":""solidworks"","
+    Print #Channel, """design"":" & JsonText(DesignName) & ",""script_id"":""" & SCRIPT_ID & ""","
+    Print #Channel, """steps"":["
+    Print #Channel, ResultSteps
+    Print #Channel, "],""finished_shape"":" & IIf(Imported, "true", "false") & ","
+    Print #Channel, Sizes & ","
+    Print #Channel, """center_mm"":" & CenterJson() & ",""bodies"":" & BodyCount() & ",""faces"":" & FaceCount() & ","
+    Print #Channel, """dropped_constraints"":" & (Dropped + SKIPPED_CONSTRAINTS) & "}"
+    Close #Channel
+End Sub
+
 Sub main()
+    On Error GoTo Stopped
     StartPart
+    StepName = "Tube sketch"
     Feature1
+    Rebuilt = 1
+    StepName = "Tube"
     Feature2
+    Rebuilt = 2
+    StepName = "Boss sketch"
     Feature3
+    Rebuilt = 3
+    StepName = "Boss"
     Feature4
+    Rebuilt = 4
+    StepName = "Groove sketch"
     Feature5
+    Rebuilt = 5
+    StepName = "Groove"
     Feature6
+    Rebuilt = 6
     FinishPart
+    WriteResult False
+    Exit Sub
+Stopped:
+    StopReason = Err.Description
+    Resume Recover
+Recover:
+    On Error GoTo 0
+    If Not Part Is Nothing Then
+        FinishPart
+        WriteResult False
+    End If
+    MsgBox "Dutchman's rebuild stopped: " & StopReason & ". The features before it are kept.", vbExclamation
+End Sub
+
+Private Sub StepRows()
+    DesignName = "Part"
+    StepTitle = "Tube sketch"
+    StepRow 0, "1"
+    StepTitle = "Tube"
+    StepRow 1, "2"
+    StepTitle = "Boss sketch"
+    StepRow 2, "3"
+    StepTitle = "Boss"
+    StepRow 3, "4"
+    StepTitle = "Groove sketch"
+    StepRow 4, "5"
+    StepTitle = "Groove"
+    StepRow 5, "6"
 End Sub
 
 Private Sub Feature1()

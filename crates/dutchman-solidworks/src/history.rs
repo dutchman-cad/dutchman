@@ -1,6 +1,7 @@
-//! The end of a history macro: measuring the rebuilt part against the converted design, and
-//! bringing in the finished shape from a STEP file beside the macro when a step cannot be
-//! rebuilt. A step left out of the macro and a step that fails while it runs end alike.
+//! The end of a macro: the result file every macro writes and, when the finished shape is known,
+//! measuring the rebuilt part against it and bringing it in from a STEP file beside the macro
+//! when a step cannot be rebuilt. A step left out of the macro and a step that fails while it
+//! runs end alike.
 use std::fmt::Write as _;
 
 use dutchman_solidcraft::saved::{Finished, StepMeasure};
@@ -14,7 +15,6 @@ pub(crate) struct Rescue<'a> {
     pub(crate) finished: &'a Finished,
     /// The STEP file's name, in the macro's folder.
     pub(crate) step_file: &'a str,
-    pub(crate) design: &'a str,
     /// The design's steps and why, when its history rows cannot be read and so cannot name them.
     pub(crate) unread: Option<(Vec<Step>, String)>,
 }
@@ -28,16 +28,19 @@ pub(crate) struct Step {
 
 /// How far one macro got when it was written.
 pub(crate) struct Plan<'a> {
+    pub(crate) design: &'a str,
     /// Every step of the design that is not suppressed, in order.
     pub(crate) steps: &'a [Step],
     /// For each step the macro rebuilds, the number of feature procedures up to its end.
     pub(crate) ends: &'a [usize],
     pub(crate) globals: bool,
+    /// Whether the macro counts relations, dimensions, and equations it could not add.
+    pub(crate) dropping: bool,
     /// The first step the macro cannot rebuild, and why.
     pub(crate) stopped: Option<&'a (String, String)>,
 }
 
-/// The `Fail` of a macro that cannot fall back, as the shared prelude writes it.
+/// The `Fail` in the shared prelude, which ends the macro on the spot.
 pub(crate) const FAIL_STOPS: &str = r#"Private Sub Fail(ByVal What As String)
     MsgBox "Dutchman's rebuild stopped: " & What & ". The features before it are kept.", vbExclamation
     End
@@ -49,27 +52,31 @@ pub(crate) const FAIL_RAISES: &str = r#"Private Sub Fail(ByVal What As String)
 End Sub
 "#;
 
-/// The module declarations of a history macro: the expected measures and what the result
-/// file is made from.
-pub(crate) fn declarations(rescue: &Rescue<'_>, skipped: usize) -> Result<String, String> {
-    let finished = rescue.finished;
-    let [low, high] = finished.bbox_mm;
-    let mut out = String::from(
-        "Dim StepFile As String\nDim StepName As String\nDim StepTitle As String\nDim StopReason As String\nDim DesignName As String\nDim ResultSteps As String\nDim Rebuilt As Long\n",
-    );
-    let measures = [("VOLUME", finished.volume_mm3), ("AREA", finished.area_mm2)]
-        .into_iter()
-        .chain(["LOW_X", "LOW_Y", "LOW_Z"].into_iter().zip(low))
-        .chain(["HIGH_X", "HIGH_Y", "HIGH_Z"].into_iter().zip(high));
-    for (name, value) in measures {
-        if !value.is_finite() {
-            return Err("the finished shape has no usable measures".to_owned());
-        }
-        let _ = writeln!(out, "Const EXPECTED_{name} As Double = {}", decimal(value));
+/// The module declarations of a macro: what its result file is made from and, with the finished
+/// shape, the measures to expect.
+pub(crate) fn declarations(rescue: Option<&Rescue<'_>>, skipped: usize) -> Result<String, String> {
+    let mut out = String::new();
+    if rescue.is_some() {
+        out.push_str("Dim StepFile As String\n");
     }
-    // A relative volume and a box edge: close enough that a small wrong fillet shows.
-    out.push_str("Const VOLUME_TOLERANCE As Double = 0.000001\n");
-    out.push_str("Const BOX_TOLERANCE_MM As Double = 0.001\n");
+    out.push_str("Dim StepName As String\nDim StepTitle As String\nDim StopReason As String\nDim DesignName As String\nDim ResultSteps As String\nDim Rebuilt As Long\n");
+    if let Some(rescue) = rescue {
+        let finished = rescue.finished;
+        let [low, high] = finished.bbox_mm;
+        let measures = [("VOLUME", finished.volume_mm3), ("AREA", finished.area_mm2)]
+            .into_iter()
+            .chain(["LOW_X", "LOW_Y", "LOW_Z"].into_iter().zip(low))
+            .chain(["HIGH_X", "HIGH_Y", "HIGH_Z"].into_iter().zip(high));
+        for (name, value) in measures {
+            if !value.is_finite() {
+                return Err("the finished shape has no usable measures".to_owned());
+            }
+            let _ = writeln!(out, "Const EXPECTED_{name} As Double = {}", decimal(value));
+        }
+        // A relative volume and a box edge: close enough that a small wrong fillet shows.
+        out.push_str("Const VOLUME_TOLERANCE As Double = 0.000001\n");
+        out.push_str("Const BOX_TOLERANCE_MM As Double = 0.001\n");
+    }
     let _ = writeln!(out, "Const SKIPPED_CONSTRAINTS As Long = {skipped}");
     Ok(out)
 }
@@ -119,8 +126,8 @@ fn procedure(out: &mut String, name: &str, mut lines: Vec<String>) {
     }
 }
 
-/// `main` of a history macro, the steps it runs, and the rows of its result file.
-pub(crate) fn main_sub(plan: &Plan<'_>, rescue: &Rescue<'_>) -> String {
+/// `main` of a macro, the steps it runs, and the rows of its result file.
+pub(crate) fn main_sub(plan: &Plan<'_>, rescue: Option<&Rescue<'_>>) -> String {
     let mut run = Vec::new();
     let mut first = 0;
     for (number, (step, &end)) in plan.steps.iter().zip(plan.ends).enumerate() {
@@ -130,7 +137,7 @@ pub(crate) fn main_sub(plan: &Plan<'_>, rescue: &Rescue<'_>) -> String {
         }
         first = end;
         let check = step.id.and_then(|id| {
-            let measured = rescue.finished.steps.iter().find(|m| m.id == id)?;
+            let measured = rescue?.finished.steps.iter().find(|m| m.id == id)?;
             step_check(measured)
         });
         run.extend(check);
@@ -142,7 +149,12 @@ pub(crate) fn main_sub(plan: &Plan<'_>, rescue: &Rescue<'_>) -> String {
         run.push("    Err.Raise vbObjectError + 513, \"Dutchman\", StopReason\n".to_owned());
     }
     let split = parts(&mut run);
-    let mut out = String::from("\nSub main()\n    StartPart\n    On Error GoTo Stopped\n");
+    let mut out = String::from("\nSub main()\n");
+    out.push_str(if rescue.is_some() {
+        "    StartPart\n    On Error GoTo Stopped\n"
+    } else {
+        "    On Error GoTo Stopped\n    StartPart\n"
+    });
     if plan.globals {
         out.push_str("    Globals\n");
     }
@@ -150,13 +162,24 @@ pub(crate) fn main_sub(plan: &Plan<'_>, rescue: &Rescue<'_>) -> String {
         let _ = writeln!(out, "    RunSteps{chunk}");
     }
     out.push_str(&run.concat());
-    out.push_str(
-        "    FinishPart\n    Conclude False, False\n    Exit Sub\nStopped:\n    StopReason = Err.Description\n    Resume Recover\nRecover:\n    On Error GoTo 0\n",
-    );
-    out.push_str(&string_variable("StepFile", rescue.step_file));
-    out.push_str(
-        "    Dim Imported As Boolean\n    Imported = ImportFinished(MacroFolder() & StepFile)\n    FinishPart\n    Conclude True, Imported\nEnd Sub\n",
-    );
+    if let Some(rescue) = rescue {
+        out.push_str(
+            "    FinishPart\n    Conclude False, False\n    Exit Sub\nStopped:\n    StopReason = Err.Description\n    Resume Recover\nRecover:\n    On Error GoTo 0\n",
+        );
+        out.push_str(&string_variable("StepFile", rescue.step_file));
+        out.push_str(
+            "    Dim Imported As Boolean\n    Imported = ImportFinished(MacroFolder() & StepFile)\n    FinishPart\n    Conclude True, Imported\nEnd Sub\n",
+        );
+    } else {
+        out.push_str("    FinishPart\n    WriteResult False\n");
+        if plan.dropping {
+            out.push_str("    ReportDropped\n");
+        }
+        // Without a part there is nothing to measure, and the message says why.
+        out.push_str(
+            "    Exit Sub\nStopped:\n    StopReason = Err.Description\n    Resume Recover\nRecover:\n    On Error GoTo 0\n    If Not Part Is Nothing Then\n        FinishPart\n        WriteResult False\n    End If\n    MsgBox \"Dutchman's rebuild stopped: \" & StopReason & \". The features before it are kept.\", vbExclamation\nEnd Sub\n",
+        );
+    }
     // Errors in these reach the handler of `main`.
     for (chunk, lines) in split.iter().enumerate() {
         let _ = write!(
@@ -165,7 +188,7 @@ pub(crate) fn main_sub(plan: &Plan<'_>, rescue: &Rescue<'_>) -> String {
             chunk + 1
         );
     }
-    let mut rows = vec![string_variable("DesignName", rescue.design)];
+    let mut rows = vec![string_variable("DesignName", plan.design)];
     for (number, step) in plan.steps.iter().enumerate() {
         let id = step
             .id
@@ -177,10 +200,12 @@ pub(crate) fn main_sub(plan: &Plan<'_>, rescue: &Rescue<'_>) -> String {
     out
 }
 
+/// Brings in the finished shape.
+///
 /// Unverified: `ISldWorks::GetCurrentMacroPathName`, `LoadFile4`,
 /// `IPartDoc::CreateFeatureFromBody3`, `IMassProperty2::SurfaceArea` and `CenterOfMass`, and
 /// deleting bodies with `IFeatureManager::InsertDeleteBody2`.
-pub(crate) const PRELUDE: &str = r#"
+const IMPORT: &str = r#"
 Private Function MacroFolder() As String
     Dim Path As String
     Path = swApp.GetCurrentMacroPathName()
@@ -229,7 +254,10 @@ Private Function ImportFinished(ByVal Path As String) As Boolean
     ImportFinished = True
 Failed:
 End Function
+"#;
 
+/// Measures the part.
+const MEASURE: &str = r#"
 ' Volume (mm3), area (mm2), and tight box (mm) of the visible solid bodies.
 Private Function Measure(ByRef Volume As Double, ByRef Area As Double, ByRef Low() As Double, ByRef High() As Double) As Boolean
     On Error GoTo Missing
@@ -265,7 +293,10 @@ Private Function Measure(ByRef Volume As Double, ByRef Area As Double, ByRef Low
     Measure = True
 Missing:
 End Function
+"#;
 
+/// Compares measures with the finished shape.
+const COMPARE: &str = r#"
 Private Function Agrees(ByVal Found As Double, ByVal Wanted As Double) As Boolean
     Agrees = Abs(Found - Wanted) <= VOLUME_TOLERANCE * Abs(Wanted) + 0.000001
 End Function
@@ -273,13 +304,19 @@ End Function
 Private Function Reaches(ByVal Found As Double, ByVal Wanted As Double) As Boolean
     Reaches = Abs(Found - Wanted) <= BOX_TOLERANCE_MM
 End Function
+"#;
 
+/// Counts the bodies.
+const COUNT: &str = r#"
 Private Function BodyCount() As Long
     Dim Bodies As Variant
     Bodies = Part.GetBodies2(0, True)
     If Not IsEmpty(Bodies) Then BodyCount = UBound(Bodies) + 1
 End Function
+"#;
 
+/// Checks the part after a step.
+const STEP_CHECK: &str = r#"
 ' The part right after a step, against the design right after the same step.
 Private Sub StepCheck(ByVal Bodies As Long, ByVal Volume As Double, ByVal LowX As Double, ByVal LowY As Double, ByVal LowZ As Double, ByVal HighX As Double, ByVal HighY As Double, ByVal HighZ As Double)
     If BodyCount() <> Bodies Then Fail "after this step the part has " & BodyCount() & " bodies, and the design " & Bodies
@@ -295,7 +332,10 @@ Private Sub StepCheck(ByVal Bodies As Long, ByVal Volume As Double, ByVal LowX A
     Same = Same And Reaches(High(0), HighX) And Reaches(High(1), HighY) And Reaches(High(2), HighZ)
     If Not Same Then Fail "after this step the part's box differs from the design's"
 End Sub
+"#;
 
+/// Writes the result file.
+const RESULT: &str = r#"
 ' A JSON number: a period in every locale, and a digit before it.
 Private Function JsonNumber(ByVal Value As Double) As String
     Dim Text As String
@@ -400,7 +440,10 @@ Private Sub WriteResult(ByVal Imported As Boolean)
     Print #Channel, """dropped_constraints"":" & (Dropped + SKIPPED_CONSTRAINTS) & "}"
     Close #Channel
 End Sub
+"#;
 
+/// Checks the finished part and says how the rebuild went.
+const CONCLUDE: &str = r#"
 ' One message, and the result file.
 Private Sub Conclude(ByVal FellBack As Boolean, ByVal Imported As Boolean)
     Dim Volume As Double
@@ -433,6 +476,17 @@ Private Sub Conclude(ByVal FellBack As Boolean, ByVal Imported As Boolean)
     MsgBox Message, vbInformation
 End Sub
 "#;
+
+/// The helpers of a macro's end, and whether only a macro with a finished shape needs them.
+pub(crate) const PRELUDES: [(bool, &str); 7] = [
+    (true, IMPORT),
+    (false, MEASURE),
+    (true, COMPARE),
+    (false, COUNT),
+    (true, STEP_CHECK),
+    (false, RESULT),
+    (true, CONCLUDE),
+];
 
 #[cfg(test)]
 mod tests {

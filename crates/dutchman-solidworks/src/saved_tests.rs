@@ -38,7 +38,7 @@ fn with(design: &str, index: usize, key: &str, value: Value) -> Vec<Value> {
 }
 
 fn refusal(rows: &[Value]) -> String {
-    generate::macro_text(rows, &BTreeMap::new()).unwrap_err()
+    generate::macro_text("Part", rows, &BTreeMap::new()).unwrap_err()
 }
 
 fn count(script: &str, start: &str) -> usize {

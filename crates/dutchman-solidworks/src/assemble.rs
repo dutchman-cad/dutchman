@@ -198,9 +198,10 @@ impl State {
     }
 }
 
-/// Builds the macro. With a `rescue`, the history ends at the first step that cannot be written,
-/// and the macro measures its result.
+/// Builds the macro of `design`. With a `rescue`, the history ends at the first step that cannot
+/// be written, and the macro compares its result with the finished shape.
 pub(crate) fn build(
+    design: &str,
     rows: &[Value],
     parameters: &BTreeMap<String, String>,
     equations: &Equations,
@@ -302,6 +303,7 @@ pub(crate) fn build(
         }
     }
     let text = assemble(
+        design,
         &state,
         &listed,
         plan.count,
@@ -322,6 +324,7 @@ fn suppressed(row: &Value) -> bool {
 }
 
 fn assemble(
+    design: &str,
     state: &State,
     listed: &[history::Step],
     axes: usize,
@@ -368,9 +371,7 @@ fn assemble(
     if dropping {
         out.push_str("Dim Rhs As String\n");
     }
-    if dropping || rescue.is_some() {
-        out.push_str("Dim Dropped As Long\n");
-    }
+    out.push_str("Dim Dropped As Long\n");
     if helpers.features {
         out.push_str("Dim LastName As String\n");
     }
@@ -380,15 +381,10 @@ fn assemble(
     if helpers.axis {
         out.push_str("Dim AxisBackwards(0 To 2) As Boolean\n");
     }
+    out.push_str(&history::declarations(rescue, state.skipped)?);
     // Where the script's id goes, once the rest of the script is known.
-    let mut id_at = None;
-    if let Some(rescue) = rescue {
-        out.push_str(&history::declarations(rescue, state.skipped)?);
-        id_at = Some(out.len());
-        out.push_str(&PRELUDE.replacen(history::FAIL_STOPS, history::FAIL_RAISES, 1));
-    } else {
-        out.push_str(PRELUDE);
-    }
+    let id_at = out.len();
+    out.push_str(&PRELUDE.replacen(history::FAIL_STOPS, history::FAIL_RAISES, 1));
     for (used, prelude) in [
         (helpers.cut, CUT_PRELUDE),
         (helpers.extrude_ends, EXTRUDE_ENDS_PRELUDE),
@@ -418,9 +414,13 @@ fn assemble(
         (helpers.mirror, features::MIRROR_PRELUDE),
         (helpers.plane_pick, features::PLANE_PICK_PRELUDE),
         (helpers.origin_pick, features::ORIGIN_PICK_PRELUDE),
-        (rescue.is_some(), history::PRELUDE),
     ] {
         if used {
+            out.push_str(prelude);
+        }
+    }
+    for (rescues, prelude) in history::PRELUDES {
+        if rescue.is_some() || !rescues {
             out.push_str(prelude);
         }
     }
@@ -439,50 +439,24 @@ fn assemble(
             out.push_str("End Sub\n");
         }
     }
-    match rescue {
-        Some(rescue) => {
-            // A history that cannot be read names its steps and reason elsewhere.
-            let unread = rescue.unread.as_ref().map(|(steps, reason)| {
-                let name = steps
-                    .first()
-                    .map_or("the design history", |step| step.name.as_str());
-                (steps.as_slice(), (name.to_owned(), reason.clone()))
-            });
-            let plan = history::Plan {
-                steps: unread.as_ref().map_or(listed, |&(steps, _)| steps),
-                ends: &state.ends,
-                globals,
-                stopped: unread.as_ref().map(|(_, stopped)| stopped).or(stopped),
-            };
-            out.push_str(&history::main_sub(&plan, rescue));
-        }
-        None => {
-            let mut run: Vec<String> = (1..=count)
-                .map(|number| format!("    Feature{number}\n"))
-                .collect();
-            let split = parts(&mut run);
-            out.push_str("\nSub main()\n    StartPart\n");
-            if globals {
-                out.push_str("    Globals\n");
-            }
-            for chunk in 1..=split.len() {
-                let _ = writeln!(out, "    RunSteps{chunk}");
-            }
-            out.push_str(&run.concat());
-            out.push_str("    FinishPart\n");
-            if dropping {
-                out.push_str("    ReportDropped\n");
-            }
-            out.push_str("End Sub\n");
-            for (chunk, lines) in split.iter().enumerate() {
-                let _ = write!(
-                    out,
-                    "\nPrivate Sub RunSteps{}()\n{lines}End Sub\n",
-                    chunk + 1
-                );
-            }
-        }
-    }
+    // A history that cannot be read names its steps and reason elsewhere.
+    let unread = rescue
+        .and_then(|rescue| rescue.unread.as_ref())
+        .map(|(steps, reason)| {
+            let name = steps
+                .first()
+                .map_or("the design history", |step| step.name.as_str());
+            (steps.as_slice(), (name.to_owned(), reason.clone()))
+        });
+    let plan = history::Plan {
+        design,
+        steps: unread.as_ref().map_or(listed, |&(steps, _)| steps),
+        ends: &state.ends,
+        globals,
+        dropping,
+        stopped: unread.as_ref().map(|(_, stopped)| stopped).or(stopped),
+    };
+    out.push_str(&history::main_sub(&plan, rescue));
     for (index, body) in procedures.iter().enumerate() {
         let number = index + 1;
         let _ = write!(
@@ -506,9 +480,7 @@ fn assemble(
         }
     }
     out.push_str(&state.checks.concat());
-    if let Some(at) = id_at {
-        history::identify(&mut out, at);
-    }
+    history::identify(&mut out, id_at);
     Ok(out)
 }
 

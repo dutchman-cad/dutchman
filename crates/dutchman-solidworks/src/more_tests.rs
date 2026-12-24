@@ -333,7 +333,9 @@ fn partial(writer: &SolidWorksWriter) -> (String, Report) {
 }
 
 pub(super) fn generated(rows: &[Value]) -> String {
-    generate::macro_text(rows, &BTreeMap::new()).unwrap().0
+    generate::macro_text("Part", rows, &BTreeMap::new())
+        .unwrap()
+        .0
 }
 
 #[test]
@@ -439,7 +441,8 @@ fn an_unreadable_history_imports_the_finished_shape() {
 
 #[test]
 fn steps_that_would_rebuild_something_else_are_refused_by_name() {
-    let refused = |rows: Vec<Value>| generate::macro_text(&rows, &BTreeMap::new()).unwrap_err();
+    let refused =
+        |rows: Vec<Value>| generate::macro_text("Part", &rows, &BTreeMap::new()).unwrap_err();
     for (mut rows, index, key, value) in [
         (blend_rows(), 1, "edges", json!([])),
         (shell_rows(), 1, "direction", json!("both")),

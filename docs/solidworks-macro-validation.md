@@ -7,8 +7,9 @@ There are two sets. Start with the first; the second is for whoever wants to che
 
 1. **Five ready-made macros** in [`solidworks-macros/`](solidworks-macros/). Each writes a
    result file and compares the part with the design by itself.
-2. **Sixteen test macros** in `crates/dutchman-solidworks/tests/golden/`. Fifteen of them
-   write no file, so you read the values off in SolidWorks.
+2. **Sixteen test macros** in `crates/dutchman-solidworks/tests/golden/`. They write
+   a result file too, but fifteen of them do not know the finished shape, so you compare the
+   values with the tables below.
 
 ## First: the five ready-made macros
 
@@ -68,16 +69,19 @@ authored in Rust tests, with no SolidWorks input file or vendor code. Their text
 check generation without SolidWorks. Runtime geometry is **unverified** until volunteers
 run them; no SolidWorks installation is available to the authors.
 
-Only `partial.swb` writes a result file, `partial.swb-result.json`, and brings in a finished
-shape. The other fifteen write no file, do not compare their result, and say nothing when
-they finish, except for a count of dropped relations or dimensions if there are any. If a
-step fails, they stop with a message that names it and keep the features before it.
+Each one writes a result file as described above: `pad.swb` writes `pad.swb-result.json`.
+Only `partial.swb` brings in a finished shape. The other fifteen have none: they do not
+compare their result, and say nothing when they finish, except for a count of dropped
+relations or dimensions if there are any. If a step fails, they stop with a message that
+says why, keep the features before it, and write the file. Without a default part template,
+they stop with a message and write no file.
 
 In SolidWorks, set a default part template, then run each `.swb` using Tools > Macro > Run.
 If that SolidWorks version cannot run text macros directly, paste the text into a new VBA
 macro module and report that extra step. Record SolidWorks version, whether the macro
-finishes, volume in mm³ from Mass Properties, and the created feature count (exclude the
-template's origin and planes). Check each feature remains editable.
+finishes, the volume in mm³ (`volume_mm3` in the result file, or Mass Properties), and the
+created feature count (exclude the template's origin and planes). Check each feature remains
+editable.
 
 | Macro | Expected volume (mm³) | Created features |
 | --- | --- | --- |

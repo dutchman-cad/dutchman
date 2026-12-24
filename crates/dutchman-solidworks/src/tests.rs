@@ -225,7 +225,7 @@ fn extent_rows() -> Vec<Value> {
 
 fn generated(rows: &[Value]) -> Result<String, String> {
     let parameters = BTreeMap::from([("back".to_owned(), "(0.2 cm)".to_owned())]);
-    generate::macro_text(rows, &parameters).map(|(script, _)| script)
+    generate::macro_text("Part", rows, &parameters).map(|(script, _)| script)
 }
 
 #[test]
@@ -749,7 +749,7 @@ fn long_sketches_are_split_across_procedures_and_suppressed_rows_are_left_out() 
         sketch_row(2, "Hidden", json!([]), points(&[[0.0, 0.0]])),
     ];
     rows[1]["suppressed"] = json!(true);
-    let (script, notes) = generate::macro_text(&rows, &BTreeMap::new()).unwrap();
+    let (script, notes) = generate::macro_text("Part", &rows, &BTreeMap::new()).unwrap();
     assert_eq!(script.matches("AddLine ").count(), 449);
     for chunk in 1..=3 {
         assert!(script.contains(&format!("\n    Feature1Part{chunk}\n")));

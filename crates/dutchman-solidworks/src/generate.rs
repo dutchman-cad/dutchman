@@ -353,10 +353,11 @@ pub(crate) const FULL_TURN_TOLERANCE_DEG: f64 = 1e-6;
 /// The macro for a part's mapped rows, or why they cannot be written yet. Also returns notes for
 /// the report: what the macro writes differently from the source.
 pub(crate) fn macro_text(
+    design: &str,
     rows: &[Value],
     parameters: &BTreeMap<String, String>,
 ) -> Result<(String, Vec<(String, String)>), String> {
-    let written = build(rows, parameters, &Equations::default(), None)?;
+    let written = build(design, rows, parameters, &Equations::default(), None)?;
     Ok((written.text, written.notes))
 }
 

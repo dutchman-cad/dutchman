@@ -109,11 +109,10 @@ impl SolidWorksWriter {
             .map(|(finished, step_file)| history::Rescue {
                 finished,
                 step_file,
-                design: name,
                 unread,
             });
         let written =
-            assemble::build(&rows, &values, &equations, rescue.as_ref()).map_err(refused)?;
+            assemble::build(name, &rows, &values, &equations, rescue.as_ref()).map_err(refused)?;
         let mut features = mapping.outcomes.clone();
         if let Some((step, reason)) = &written.stopped {
             let reason = match &mapping.features {
@@ -236,7 +235,7 @@ impl Writer for SolidWorksWriter {
             ))
         })?;
         let (script, notes) =
-            generate::macro_text(&rows, &mapping.parameter_values).map_err(refused)?;
+            generate::macro_text(&model.name, &rows, &mapping.parameter_values).map_err(refused)?;
         report.append(mapping_report);
         let features = mapping.outcomes;
         for feature in &features {

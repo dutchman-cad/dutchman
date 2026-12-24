@@ -50,7 +50,7 @@ fn blind() -> Value {
 }
 
 fn refusal(rows: &[Value]) -> String {
-    generate::macro_text(rows, &BTreeMap::new()).unwrap_err()
+    generate::macro_text("Part", rows, &BTreeMap::new()).unwrap_err()
 }
 
 fn count(script: &str, start: &str) -> usize {
@@ -275,6 +275,34 @@ fn rebuilt(name: &str, rows: Vec<Value>, finished: &Finished) -> String {
         )
         .unwrap();
     String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn a_macro_without_a_finished_shape_writes_the_rebuild_result_too() {
+    let rows = [block(20.0, 10.0, "4 mm")];
+    let (script, _) = generate::macro_text("Part", &rows, &BTreeMap::new()).unwrap();
+    let file = "Open swApp.GetCurrentMacroPathName() & \"-result.json\" For Output";
+    assert_eq!(count(&script, file), 1);
+    assert_eq!(count(&script, "DesignName = \"Part\""), 1);
+    assert_eq!(count(&script, "StepRow 0, \"1\""), 1);
+    assert_eq!(count(&script, "Const SCRIPT_ID As String"), 1);
+    // It writes the file at both ends, and never without a part to measure.
+    assert_eq!(count(&script, "WriteResult False"), 2);
+    assert!(script.contains(
+        "    If Not Part Is Nothing Then\n        FinishPart\n        WriteResult False\n    End If\n"
+    ));
+    // A template that is missing stops with a message, not with a run-time error.
+    assert!(script.contains("Sub main()\n    On Error GoTo Stopped\n    StartPart\n"));
+    // Nothing to import or to compare with.
+    for absent in [
+        "ImportFinished",
+        "EXPECTED_",
+        "StepCheck",
+        "Conclude",
+        "StepFile",
+    ] {
+        assert!(!script.contains(absent), "{absent}");
+    }
 }
 
 #[test]
