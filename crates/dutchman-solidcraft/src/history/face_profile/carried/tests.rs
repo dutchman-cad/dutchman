@@ -143,8 +143,17 @@ fn extruded(row: Value) -> Value {
 /// Maps `definition` with the step's own mapper after a block, proves it on `before`, and gives
 /// the written features, or the reason the history stops at the step.
 fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>, String> {
-    let model = json!({});
-    let mut ctx = Context::testing(&model);
+    written_in(&json!({}), kind, definition, &Ok(before.clone()))
+}
+
+/// Like [`written`], for a step of `model`, with the replay before the step or why there is none.
+fn written_in(
+    model: &Value,
+    kind: &str,
+    definition: &Value,
+    before: &Result<Replay, String>,
+) -> Result<Vec<Value>, String> {
+    let mut ctx = Context::testing(model);
     ctx.target_version = "0.69.0".parse().unwrap();
     ctx.builds = true;
     let feature = json!({"id": "step", "name": "Step"});
@@ -203,8 +212,13 @@ fn written(kind: &str, definition: &Value, before: &Replay) -> Result<Vec<Value>
     prove_blends(
         &mut mapping,
         |_, after, faces| {
-            assert!(faces, "finding a face needs the rebuilt faces");
-            Ok(after.iter().map(|_| Ok(before.clone())).collect())
+            assert!(
+                faces || before.is_err(),
+                "finding a face needs the rebuilt faces"
+            );
+            before
+                .clone()
+                .map(|before| after.iter().map(|_| Ok(before.clone())).collect())
         },
         |_, _| infer::Fit::Unknown,
         |_, _, _, _| Ok(infer::Fit::Unknown),
@@ -551,4 +565,51 @@ fn an_arc_of_the_boundary_keeps_its_turn_whichever_way_its_axis_points() {
         };
         assert!(axis[2] > 0.0);
     }
+}
+
+/// A model whose input state holds the top of the cube, and a deletion of that face.
+fn stored_top() -> (Value, Value) {
+    let corners = [
+        [0.0, 0.0, 10.0],
+        [10.0, 0.0, 10.0],
+        [10.0, 10.0, 10.0],
+        [0.0, 10.0, 10.0],
+    ];
+    let edges: Vec<Value> = (0..4)
+        .map(|k| {
+            let (start, end): (V3, V3) = (corners[k], corners[(k + 1) % 4]);
+            json!({"edge": format!("side{k}"), "faces": ["top"], "start": xyz(start),
+                "end": xyz(end), "interior": xyz(scale(add(start, end), 0.5)),
+                "tangent": xyz(scale(sub(end, start), 0.1))})
+        })
+        .collect();
+    let model = json!({"feature_input_topologies": [{"id": "input", "input_of": "step",
+        "faces": ["top"], "edge_geometry": edges}]});
+    let definition = json!({"heal": true, "faces": {"kind": "historical",
+        "value": {"state": "input", "faces": ["top"]}}});
+    (model, definition)
+}
+
+#[test]
+fn a_stored_face_is_deleted_at_its_point_unless_two_rebuilt_faces_fit_it() {
+    let (model, definition) = stored_top();
+    let delete = |before: &Result<Replay, String>| {
+        written_in(&model, "delete", &definition, before)
+    };
+    let features = delete(&Ok(cube())).unwrap();
+    let step = features.last().unwrap();
+    let kept = point(&step["faces"][0]);
+    assert_eq!(kept[2], 10.0);
+    let stacked = replay(&[
+        ("Low", &[("", [0.0; 3], [10.0; 3])]),
+        ("High", &[("", [0.0, 0.0, 10.0], [10.0, 10.0, 15.0])]),
+    ]);
+    let reason = delete(&Ok(stacked)).unwrap_err();
+    assert!(
+        reason.contains("\"z1\" of body \"Low\" and \"z0\" of body \"High\""),
+        "{reason}"
+    );
+    // Without a replay there is nothing to look at, and the step is written as before.
+    let unseen = delete(&Err("no SolidCraft".to_owned())).unwrap();
+    assert_eq!(point(&unseen.last().unwrap()["faces"][0]), kept);
 }

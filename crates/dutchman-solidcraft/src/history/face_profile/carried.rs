@@ -22,6 +22,8 @@ const INCOMPLETE: &str = "the plane its face pick states is incomplete";
 #[derive(Clone, Debug)]
 pub(crate) struct Carried {
     faces: Vec<CarriedFace>,
+    /// Faces of the input state, each with the point already written for it ([`picked`]).
+    picked: Vec<picked::Picked>,
     fill: Fill,
 }
 
@@ -58,6 +60,14 @@ pub(crate) enum Found {
 }
 
 impl Proof {
+    /// Whether it only looks for reasons against points that are already written. Without a
+    /// replay to look at, the points stay.
+    pub(crate) fn checks_points(&self) -> bool {
+        self.carried
+            .as_ref()
+            .is_some_and(|carried| !carried.picked.is_empty())
+    }
+
     /// The id of the profile sketch that waits for its face. It has no curves until the face is
     /// found, so [`super::super::shorten`] drops it when the history stops before that.
     pub(crate) fn unfound_sketch(&self) -> Option<u64> {
@@ -116,36 +126,71 @@ fn push(
 ) -> Result<(), String> {
     let first = faces.first().ok_or(INCOMPLETE)?;
     let (origin, normal) = (first.origin, first.normal);
+    let carried = Carried {
+        faces,
+        picked: Vec::new(),
+        fill,
+    };
+    let pending = waiting(origin, normal, carried, sketch, name)?;
+    ctx.blends.push(pending);
+    Ok(())
+}
+
+/// The proof that waits for `carried` to be looked for on the rebuilt bodies, in the plane of
+/// its first face.
+fn waiting(
+    origin: V3,
+    normal: V3,
+    carried: Carried,
+    sketch: u64,
+    name: String,
+) -> Result<super::super::blend::Pending, String> {
     let (x, y) = frame(normal)?;
-    ctx.blends.push(
-        EntryFace {
-            point: origin,
-            normal,
-            rings: Vec::new(),
-            sagitta: 0.0,
-            proof: Proof {
-                sketch,
-                name,
-                origin,
-                x,
-                y,
-                faces: Vec::new(),
-                entry: None,
-                placements: Vec::new(),
-                cylindrical_terminal: false,
-                transform_refusal: None,
-                mirrored_start: None,
-                world_side: false,
-                input_faces: Vec::new(),
-                inferred_target: false,
-                inferred_body: false,
-                inferred_point_side: false,
-                datum_entry: false,
-                carried: Some(Carried { faces, fill }),
-            },
-        }
-        .existing(),
-    );
+    Ok(EntryFace {
+        point: origin,
+        normal,
+        rings: Vec::new(),
+        sagitta: 0.0,
+        proof: Proof {
+            sketch,
+            name,
+            origin,
+            x,
+            y,
+            faces: Vec::new(),
+            entry: None,
+            placements: Vec::new(),
+            cylindrical_terminal: false,
+            transform_refusal: None,
+            mirrored_start: None,
+            world_side: false,
+            input_faces: Vec::new(),
+            inferred_target: false,
+            inferred_body: false,
+            inferred_point_side: false,
+            datum_entry: false,
+            carried: Some(carried),
+        },
+    }
+    .existing())
+}
+
+/// Queues a look at the rebuilt bodies for `picked`, the faces of one delete-face step.
+/// `extra` is the place of that step among those its source step writes before its last one.
+pub(super) fn queue_picked(
+    picked: Vec<picked::Picked>,
+    (origin, normal): (V3, V3),
+    extra: Option<usize>,
+    ctx: &mut Context,
+) -> Result<(), String> {
+    let carried = Carried {
+        faces: Vec::new(),
+        picked,
+        fill: Fill::Faces { body: false },
+    };
+    let mut pending = waiting(origin, normal, carried, 0, String::new())?;
+    pending.extra = extra;
+    ctx.blends.push(pending);
     Ok(())
 }
 
@@ -201,7 +246,7 @@ fn read(selection: &Value, ctx: &Context) -> Result<Vec<CarriedFace>, String> {
 }
 
 /// Two unit axes that make a right-handed frame with `normal`.
-fn frame(normal: V3) -> Result<(V3, V3), String> {
+pub(super) fn frame(normal: V3) -> Result<(V3, V3), String> {
     let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         .into_iter()
         .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
@@ -214,7 +259,20 @@ fn frame(normal: V3) -> Result<(V3, V3), String> {
 /// Finds every face `carried` states on the rebuilt bodies, or says why one is not proven.
 pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<Found, String> {
     if replay.faces.len() != replay.bodies.len() {
-        return Err("SolidCraft's replay of the history before it has no faces".to_owned());
+        return if proof.checks_points() {
+            Ok(Found::Fields(Vec::new()))
+        } else {
+            Err("SolidCraft's replay of the history before it has no faces".to_owned())
+        };
+    }
+    if proof.checks_points() {
+        let points = picked::settle(&carried.picked, replay)?;
+        return Ok(Found::Fields(
+            points
+                .map(|points| ("faces", json!(points)))
+                .into_iter()
+                .collect(),
+        ));
     }
     let mut chosen = std::collections::BTreeSet::new();
     let mut owner: Option<usize> = None;
@@ -384,7 +442,7 @@ fn surrounds(curves: &[Carrier], candidate: &ReplayedFace, edges: &[ReplayedEdge
 
 /// The whole boundary of a rebuilt planar face and its outward normal: every edge in the
 /// face's plane, closed into loops, and around exactly the area SolidCraft reports for the face.
-fn whole_boundary(
+pub(super) fn whole_boundary(
     candidate: &ReplayedFace,
     edges: &[ReplayedEdge],
 ) -> Result<(Boundary, V3), String> {
