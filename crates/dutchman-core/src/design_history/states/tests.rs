@@ -3659,8 +3659,7 @@ fn a_step_that_sweeps_one_region_names_its_body_beside_omitted_ones() {
     let unread = |wire: &mut Value| {
         for step in wire["design"]["features"].as_array_mut().unwrap() {
             if step["id"] == json!(feature_id(3)) {
-                step["definition"]["operation"]["value"]["native_options"] =
-                    json!({"f3d:wall": {"kind": "integers", "value": [1]}});
+                step["definition"]["operation"]["value"]["native_options"] = json!({"f3d:wall": {"kind": "integer", "value": {"kind": "literal", "value": 1}}});
             }
         }
     };
