@@ -5033,7 +5033,10 @@ fn prove_blend_inputs(
     // Face extrudes on an imported base before the last feature that builds, with no source
     // result after them: each is judged with the last one's check.
     let mut deferred: Vec<(usize, String)> = Vec::new();
+    // The source blend with an edge that only its body told from another body's.
+    let mut doubled = None;
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
+        let mut by_body = doubled == Some(pending.outcome);
         if name_embosses(
             history,
             &mut mapping.features,
@@ -5090,7 +5093,7 @@ fn prove_blend_inputs(
                     step = step.saturating_add(1);
                     match at {
                     Some(Ok(before)) => match &pending.face {
-                        None => blend::prove(pending, &before.bodies, &before.faces).map_err(|reason| {
+                        None => blend::prove_group(pending, &before.bodies, &before.faces, &mut by_body).map_err(|reason| {
                             let source = marker.and_then(|id| history.sources.get(&id)).and_then(|row| row.checked_add(1));
                             blend::at_rebuilt_feature(reason, source)
                         }).and_then(
@@ -5143,7 +5146,9 @@ fn prove_blend_inputs(
                                 };
                                 Ok(Proven::Bodies {
                                     added,
-                                    changed: flipped || unfilled,
+                                    // Without its body, the replays so far may have blended
+                                    // the other body's edge.
+                                    changed: flipped || unfilled || by_body,
                                 })
                             },
                         ),
@@ -5210,9 +5215,15 @@ fn prove_blend_inputs(
                 .and_then(|face| face.transform_refusal)
                 .map_or_else(|| reason.clone(), |what| format!("{what}: {reason}"))
         });
+        if by_body {
+            doubled = Some(pending.outcome);
+        }
         // A last blend whose edges the proof cannot pin down: measure the nearby rebuilt edges.
+        // Not beside another body's edge in the same place, which would be the nearest.
         let proven = match proven {
-            Err(reason) if pending.face.is_none() && reason.starts_with(blend::UNPROVEN) => {
+            Err(reason)
+                if pending.face.is_none() && !by_body && reason.starts_with(blend::UNPROVEN) =>
+            {
                 let at = pending.feature.saturating_add(inserted);
                 let bodies = replayed
                     .as_ref()
@@ -10615,6 +10626,110 @@ mod tests {
         assert!(history.stop.is_none());
         assert_eq!(history.features[1]["edges"], json!([[5.0, 0.0, 10.0]]));
         assert_eq!(history.features[2]["edges"], json!([[5.0, 10.0, 10.0]]));
+    }
+
+    /// A plate and its copy in one place, and a fillet of two groups on the copy: a line, then an
+    /// arc. `shortens` is whether the first group takes a part of the arc of the body it is on.
+    fn two_groups_on_a_copy(shortens: bool) -> Mapping {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let line = blend::Input::testing(
+            "Copy",
+            ([5.0, -10.0, 0.0], [5.0, 0.0, 0.0]),
+            [5.0, -5.0, 0.0],
+            [0.0, 1.0, 0.0],
+            10.0,
+            true,
+        );
+        let arc = blend::Input::testing(
+            "Copy",
+            ([5.0, 0.0, 0.0], [0.0, 5.0, 0.0]),
+            [5.0 * h, 5.0 * h, 0.0],
+            [-h, h, 0.0],
+            2.5 * std::f64::consts::PI,
+            false,
+        );
+        let mut mapping = witness_blends(0);
+        let history = mapping.result.as_mut().unwrap();
+        history.sources = BTreeMap::from([(1, 0), (2, 1), (3, 1)]);
+        for (pending, edge) in history.blends.iter_mut().zip([line, arc]) {
+            pending.outcome = 1;
+            pending.carriers.clear();
+            pending.edges = vec![edge];
+        }
+        history.blends[1].trimmed = true;
+
+        let edge = |start, mid, end, length| crate::verify::ReplayedEdge {
+            start,
+            end,
+            mid,
+            length,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let replay = |history: &History, after: &[u64], _: bool| -> Replayed {
+            // SolidCraft is not told the body before the proof, and takes the first one.
+            let on = history.features[1]["body"].as_str().unwrap_or("Plate");
+            let body = |name: &str, after: u64| {
+                let line = edge([5.0, -10.0, 0.0], [5.0, -5.0, 0.0], [5.0, 0.0, 0.0], 10.0);
+                let at = |angle: f64| [5.0 * angle.cos(), 5.0 * angle.sin(), 0.0];
+                let turn = std::f64::consts::FRAC_PI_2;
+                let from = if shortens && after == 2 && name == on {
+                    0.4
+                } else {
+                    0.0
+                };
+                let arc = edge(
+                    at(from),
+                    at((from + turn) / 2.0),
+                    [0.0, 5.0, 0.0],
+                    5.0 * (turn - from) - 1e-4,
+                );
+                (name.to_owned(), vec![line, arc])
+            };
+            Ok(after
+                .iter()
+                .map(|id| {
+                    Ok(crate::verify::Replay {
+                        bodies: vec![body("Plate", *id), body("Copy", *id)],
+                        faces: Vec::new(),
+                    })
+                })
+                .collect())
+        };
+        prove_blends(
+            &mut mapping,
+            replay,
+            |_, _| panic!("an edge of the other body is no candidate"),
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+            |_, _, _| Ok(infer::Fit::Unknown),
+            |_, _| Err(String::new()),
+        );
+        mapping
+    }
+
+    #[test]
+    fn the_groups_of_a_fillet_on_a_copy_stay_on_the_copy() {
+        let mapping = two_groups_on_a_copy(false);
+        assert_eq!(
+            mapping.features[1].status,
+            FeatureStatus::Mapped,
+            "{:?}",
+            mapping.features[1].reason
+        );
+        let history = mapping.result.unwrap();
+        assert_eq!(history.features[1]["body"], "Copy");
+        assert_eq!(history.features[2]["body"], "Copy");
+
+        // The first group shortens the copy's arc. The plate's is still whole, and not picked.
+        let mapping = two_groups_on_a_copy(true);
+        assert_eq!(mapping.features[1].status, FeatureStatus::Blocked);
+        let reason = mapping.features[1].reason.as_deref().unwrap();
+        assert!(
+            reason.contains("no rebuilt edge passes through it"),
+            "{reason}"
+        );
+        assert_eq!(mapping.result.unwrap().features.len(), 1);
     }
 
     #[test]

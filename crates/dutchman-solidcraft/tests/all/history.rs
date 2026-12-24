@@ -24196,52 +24196,64 @@ fn construction_proofs_are_independent_of_the_verification_deadline() {
     }
 }
 
+/// [`input_blend`] with a later extrusion, after `change` to its design. With `twins`, SolidCraft
+/// rebuilds a second body in the same place as the cube.
 // Mutate the authoritative design, never the regenerated compatibility rows.
+#[cfg(unix)]
+fn convert_changed_blend(
+    kind: &str,
+    dimension: Value,
+    change: fn(&mut Value),
+    twins: bool,
+) -> (Value, Report) {
+    let base = input_blend(kind, dimension, false);
+    let mut wire = serde_json::to_value(&base.ir).unwrap();
+    // A later step that builds a body must never be emitted after the refused blend. It
+    // reuses the block's profile: sketches alone are kept after a stop, as reference rows.
+    let mut later = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["id"] == "f3d:model:feature#2")
+        .unwrap()
+        .clone();
+    later["id"] = json!("test:design:feature#later");
+    later["name"] = json!("Later extrusion");
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(later);
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":"test:design:feature#later"}));
+    change(&mut wire["design"]);
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..base
+    };
+    let mut bodies = vec![("unit cube", prism_edges(&SQUARE, 0.0, 10.0))];
+    if twins {
+        bodies.push(("unit cube (2)", prism_edges(&SQUARE, 0.0, 10.0)));
+    }
+    // A curved input edge needs SolidCraft's faces for a 45-degree chamfer, so the replay
+    // answers a face request too: no faces, as the refusals here are decided on edges.
+    let faces = vec![Vec::new(); bodies.len()];
+    let cli = fake_cli_with_faces(&bodies, &faces, 0);
+    convert(&model, &replaying(&cli.path))
+}
+
 #[cfg(unix)]
 fn blends_refuse_input_geometry(change: fn(&mut Value), reason: &str, twins: bool) {
     let _integration_test = crate::parallel_test();
     for (kind, dimension) in blend_cases() {
-        let base = input_blend(kind, dimension, false);
-        let mut wire = serde_json::to_value(&base.ir).unwrap();
-        // A later step that builds a body must never be emitted after the refused blend. It
-        // reuses the block's profile: sketches alone are kept after a stop, as reference rows.
-        let mut later = wire["design"]["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|feature| feature["id"] == "f3d:model:feature#2")
-            .unwrap()
-            .clone();
-        later["id"] = json!("test:design:feature#later");
-        later["name"] = json!("Later extrusion");
-        wire["design"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .push(later);
-        let root = wire["design"]["scopes"][0]["roots"][0].clone();
-        wire["design"]["containers"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|row| row["value"]["id"] == root)
-            .unwrap()["value"]["members"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"kind":"feature","value":"test:design:feature#later"}));
-        change(&mut wire["design"]);
-        let model = Model {
-            ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
-            ..base
-        };
-        let mut bodies = vec![("unit cube", prism_edges(&SQUARE, 0.0, 10.0))];
-        if twins {
-            bodies.push(("unit cube (2)", prism_edges(&SQUARE, 0.0, 10.0)));
-        }
-        // A curved input edge needs SolidCraft's faces for a 45-degree chamfer, so the replay
-        // answers a face request too: no faces, as the refusals here are decided on edges.
-        let faces = vec![Vec::new(); bodies.len()];
-        let cli = fake_cli_with_faces(&bodies, &faces, 0);
-        let (document, report) = convert(&model, &replaying(&cli.path));
+        let (document, report) = convert_changed_blend(kind, dimension, change, twins);
         assert_partial(&document, &report, 1);
         assert!(
             document["features"]
@@ -24400,9 +24412,56 @@ fn blends_refuse_changed_input_ends() {
 
 #[cfg(unix)]
 #[test]
-fn blends_refuse_two_bodies_sharing_an_input_edge() {
-    blends_refuse_input_geometry(|_| {},
-        "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: more than one rebuilt edge passes through it", true);
+fn blends_on_an_edge_two_bodies_share_take_the_body_that_held_it() {
+    let _integration_test = crate::parallel_test();
+    for (kind, dimension) in blend_cases() {
+        let (document, report) = convert_changed_blend(kind, dimension, |_| {}, true);
+        assert_eq!(
+            report.outcome().unwrap().mode,
+            Mode::History,
+            "{kind}: {report:?}"
+        );
+        let features = document["features"].as_array().unwrap();
+        let mut blends = features.iter().filter(|feature| feature["type"] == kind);
+        let blend = blends.next().unwrap();
+        assert!(blends.next().is_none(), "{document}");
+        // The input state holds the edge on the cube, and the history names that body.
+        assert_eq!(blend["body"], "unit cube", "{kind}");
+        assert_eq!(blend["edges"], json!([[0.0, 0.0, 5.0]]), "{kind}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn blends_refuse_an_edge_two_bodies_share_when_its_body_is_not_known() {
+    blends_refuse_input_geometry(
+        |design| {
+            // The faces beside the edge are in a shell that the state does not hold.
+            let records = blend_input_records(design);
+            let beside: Vec<Value> = records["coedges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|coedge| coedge["edge"] == "test:input:entity#near")
+                .map(|coedge| coedge["owner_loop"].clone())
+                .collect();
+            let faces: Vec<Value> = records["loops"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|ring| beside.contains(&ring["id"]))
+                .map(|ring| ring["face"].clone())
+                .collect();
+            assert_eq!(faces.len(), 2);
+            for face in records["faces"].as_array_mut().unwrap() {
+                if faces.contains(&face["id"]) {
+                    face["shell"] = json!("test:input:shell#unstated");
+                }
+            }
+        },
+        "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: more than one rebuilt edge passes through it",
+        true,
+    );
 }
 
 #[cfg(unix)]
