@@ -2917,8 +2917,9 @@ fn selection(
         }
         before = before.saturating_add(face.edges.len());
     }
-    if share_an_edge(faces) {
-        return match leave_a_hole(faces, origin, x, y) {
+    let sides = split_sides(faces);
+    if share_an_edge(&sides) {
+        return match leave_a_hole(&sides, origin, x, y) {
             Ok(true) => Err(
                 "its profile is several faces that share an edge and leave a hole, which is not \
                  supported yet"
@@ -2934,6 +2935,56 @@ fn selection(
     } else {
         Ok(json!({"type": "all"}))
     }
+}
+
+/// The faces with every straight edge parted where an edge of another face ends on it, so that
+/// sides that run together only in part have those parts in common.
+fn split_sides(faces: &[Boundary]) -> Vec<Boundary> {
+    let mut split = faces.to_vec();
+    if faces.len() < 2 {
+        return split;
+    }
+    for (i, face) in split.iter_mut().enumerate() {
+        let ends: Vec<V3> = faces
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| *j != i)
+            .flat_map(|(_, other)| &other.edges)
+            .filter(|edge| !matches!(edge, Edge::Circle { .. }))
+            .flat_map(|edge| {
+                let (start, end) = edge.ends();
+                [start, end]
+            })
+            .collect();
+        face.edges = std::mem::take(&mut face.edges)
+            .into_iter()
+            .flat_map(|edge| {
+                let Edge::Line { start, end } = edge else {
+                    return vec![edge];
+                };
+                let mut cuts: Vec<(f64, V3)> = ends
+                    .iter()
+                    .filter(|&&at| {
+                        !close(at, start) && !close(at, end) && on_segment(at, start, end)
+                    })
+                    .map(|&at| (norm(sub(at, start)), at))
+                    .collect();
+                cuts.sort_by(|a, b| a.0.total_cmp(&b.0));
+                cuts.dedup_by(|a, b| close(a.1, b.1));
+                let mut from = start;
+                let mut pieces = Vec::with_capacity(cuts.len().saturating_add(1));
+                for at in cuts.into_iter().map(|(_, at)| at).chain([end]) {
+                    pieces.push(Edge::Line {
+                        start: from,
+                        end: at,
+                    });
+                    from = at;
+                }
+                pieces
+            })
+            .collect();
+    }
+    split
 }
 
 /// Whether `faces` together leave a hole: the edges only one of them has bound what they cover
@@ -6260,11 +6311,14 @@ mod tests {
         let ring = picked(vec![half(4.0, 1.0), half(4.0, -1.0)]).unwrap_err();
         assert!(ring.contains("leave a hole"), "{ring}");
         assert_eq!(picked(vec![half(0.0, 1.0), half(0.0, -1.0)]), whole);
-        // Beside the first face, two faces share its side: the outline runs along it, or doesn't
-        // chain, and nothing stays open either way.
-        let beside = |low: f64, high: f64| {
+        let box_of = |low: [f64; 2], high: [f64; 2]| {
             let at = |x: f64, y: f64| [x, y, 0.0];
-            let corners = [at(10.0, low), at(20.0, low), at(20.0, high), at(10.0, high)];
+            let corners = [
+                at(low[0], low[1]),
+                at(high[0], low[1]),
+                at(high[0], high[1]),
+                at(low[0], high[1]),
+            ];
             face(
                 (0..4)
                     .map(|k| Edge::Line {
@@ -6274,13 +6328,28 @@ mod tests {
                     .collect(),
             )
         };
-        let upper = beside(5.0, 10.0);
-        for faces in [
-            vec![face(square(0.0)), beside(0.0, 5.0), upper.clone()],
-            vec![upper, beside(0.0, 5.0), face(square(0.0))],
-        ] {
-            assert_eq!(picked(faces), whole);
-        }
+        // Four strips around an opening, the end of each on a part of the next one's side.
+        let frame = vec![
+            box_of([0.0, 0.0], [7.0, 3.0]),
+            box_of([7.0, 0.0], [10.0, 7.0]),
+            box_of([3.0, 7.0], [10.0, 10.0]),
+            box_of([0.0, 3.0], [3.0, 10.0]),
+        ];
+        assert!(!share_an_edge(&frame));
+        let framed = picked(frame).unwrap_err();
+        assert!(framed.contains("leave a hole"), "{framed}");
+        // Two faces along one side of the first: nothing stays open.
+        let along = vec![
+            face(square(0.0)),
+            box_of([10.0, 0.0], [20.0, 5.0]),
+            box_of([10.0, 5.0], [20.0, 10.0]),
+        ];
+        let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        assert_eq!(
+            leave_a_hole(&split_sides(&along), [0.0; 3], x, y),
+            Ok(false)
+        );
+        assert_eq!(picked(along), whole);
         // The disc in the hole is a face of the selection too, so nothing stays open.
         let filled = vec![drilled(), face(square(10.0)), face(vec![hole.clone()])];
         assert_eq!(picked(filled), whole);
