@@ -394,12 +394,16 @@ fn face_in_hole(selection: &Value, ctx: &Context) -> bool {
             .pointer("/value/state")
             .and_then(Value::as_str)
             .and_then(|state| ctx.row("feature_input_topologies", state))
-            .and_then(|state| state.get("face_geometry"))
-            .and_then(Value::as_array)
-            .and_then(|rows| rows.iter().find(|row| row.get("face") == id))
-            .and_then(|row| row.get("reversed"))
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+            .map(|state| ctx.whole(state))
+            .is_some_and(|state| {
+                state
+                    .get("face_geometry")
+                    .and_then(Value::as_array)
+                    .and_then(|rows| rows.iter().find(|row| row.get("face") == id))
+                    .and_then(|row| row.get("reversed"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false)
+            });
     }
     id.and_then(Value::as_str)
         .and_then(|id| ctx.row("faces", id))
@@ -1580,6 +1584,25 @@ mod tests {
             &json!({"kind": "faces", "value": ["f"]}),
             &ctx
         ));
+    }
+
+    #[test]
+    fn a_hole_named_in_a_state_with_shared_rows_is_a_hole() {
+        // A state can name its faces by their place in the model's shared list.
+        let selection =
+            json!({"kind": "historical", "value": {"state": "state", "faces": ["wall"]}});
+        for reversed in [true, false] {
+            let row = json!({"face": "wall", "reversed": reversed});
+            let whole = json!({"feature_input_topologies": [
+                {"id": "state", "input_of": "thread", "face_geometry": [row]}]});
+            let mut shared = json!({"feature_input_topologies": [
+                {"id": "state", "input_of": "thread", "face_geometry": {"parts": [0]}}]});
+            shared[dutchman_core::state_parts::ARENA] = json!([row]);
+            for model in [&whole, &shared] {
+                let ctx = Context::testing(model);
+                assert_eq!(face_in_hole(&selection, &ctx), reversed, "{model}");
+            }
+        }
     }
 
     #[test]
