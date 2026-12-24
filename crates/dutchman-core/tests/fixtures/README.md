@@ -232,6 +232,10 @@ The plate is 20 × 10 × 2 mm with one 1 mm vertical-edge fillet; the ring is a 
 turn of a 5–10 mm radial rectangle; the hole has a 2 mm bore through a plate below
 XY. The unsupported custom feature is a synthetic no-op after the plate.
 
+`onshape-grooves.onshape-bundle` is an invented disk (radius 30, height 20 mm) with two round and
+two V grooves, turned in one step; `onshape.py --only onshape-grooves` makes it. SolidCraft CLI
+0.69.2 made its STEP another way, from a cylinder with each groove cut out of it.
+
 `onshape-default-plane-regions.onshape-bundle` is generated from scratch by
 `onshape-regions.py` with SolidCraft CLI 0.43.0: an invented 20 × 10 mm rectangle
 on Top, a construction point, and a 5 mm extrude. Its JSON uses the REST generic

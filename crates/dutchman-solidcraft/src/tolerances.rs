@@ -23,11 +23,12 @@ pub(crate) const EXACT_CENTROID: (f64, f64) = (1e-3, 1e-5);
 /// measures both the same way, so its mesh's error is in both alike.
 pub(crate) const STEP_IDLE: (f64, f64) = (1e-7, 1e-6);
 
-/// Surfaces of two exactly measured bodies: how far apart, in millimeters, two planes or
-/// cylinders may be, or two radii, and still be one surface.
+/// Surfaces of two exactly measured bodies: how far apart, in millimeters, two planes,
+/// cylinders, cones, spheres, or tori may be, or two radii, and still be one surface.
 pub(crate) const SURFACE_POSITION_MM: f64 = POSITION_MIN_MM;
 
-/// How far apart two unit directions of such a surface may be.
+/// How far apart two unit directions of such a surface may be, or two cones' half angles, in
+/// radians.
 pub(crate) const SURFACE_DIRECTION: f64 = 1e-4;
 
 /// The least, in square millimeters, and the share of the larger area that the faces on one

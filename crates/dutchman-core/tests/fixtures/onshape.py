@@ -7,6 +7,7 @@ Run: python3 onshape.py [--cli /path/to/solidcraft-cli]
 """
 import argparse
 import json
+import math
 from pathlib import Path
 import subprocess
 import tempfile
@@ -169,6 +170,58 @@ def hole_forms(cli):
                   command("solid.hole", position=[25, 5, 0], diameter="3.3 mm", depth="6 mm", type="drilled", tip_angle="118", name="Tapped")])
 
 
+def chain(fid, pieces, axis):
+    """A closed profile in mm, by piece name: a line's two ends, or an arc's center, radius,
+    and start and end angle in degrees (clockwise when the end is less)."""
+    entities = []
+    for name, piece in pieces:
+        if len(piece) == 2:
+            (x, y), (u, v) = piece
+            length = math.hypot(u-x, v-y)
+            geometry = {"btType": "BTCurveGeometryLine-117", "pntX": x/1000, "pntY": y/1000,
+                        "dirX": (u-x)/length, "dirY": (v-y)/length}
+            start, end = 0, length/1000
+        else:
+            (x, y), radius, start, end = piece
+            clockwise = end < start
+            start, end = (math.radians(-a if clockwise else a) for a in (start, end))
+            geometry = {"btType": "BTCurveGeometryCircle-115", "radius": radius/1000, "xCenter": x/1000,
+                        "yCenter": y/1000, "xDir": 1.0, "yDir": 0.0, "clockwise": clockwise}
+        entities.append({"btType": "BTMSketchCurveSegment-155", "entityId": name, "startPointId": f"{name}.start",
+                         "endPointId": f"{name}.end", "startParam": start, "endParam": end, "geometry": geometry,
+                         **({"isConstruction": True} if name == axis else {})})
+    return feature("newSketch", fid, [query("sketchPlane", btType="BTMIndividualCreatedByQuery-137", featureId="Top")],
+                   btType="BTMSketch-151", entities=entities, constraints=[])
+
+
+def grooves(cli):
+    """A disk of radius 30 and height 20 mm about Y, turned in one step, with round grooves of
+    radius 1 mm at heights 4 and 16 and 1 mm deep V grooves at heights 8 and 12. Its STEP is made
+    another way: a cylinder with each groove cut out of it."""
+    pieces, y = [("bottom", ((0, 0), (30, 0)))], 0
+    for at, kind in ((4, "round"), (8, "vee"), (12, "vee"), (16, "round")):
+        pieces.append((f"wall-{at}", ((30, y), (30, at-1))))
+        if kind == "round":
+            pieces.append((f"round-{at}", ((30, at), 1, 270, 90)))
+        else:
+            pieces += [(f"vee-{at}", ((30, at-1), (29, at))), (f"vee-{at}-back", ((29, at), (30, at+1)))]
+        y = at+1
+    pieces += [("wall-20", ((30, y), (30, 20))), ("top", ((30, 20), (0, 20))), ("middle", ((0, 20), (0, 0))),
+               ("axis-line", ((0, 0), (0, 15)))]
+    axis = ("query=qCompressed(1.0,\"%M5Sa$entityTypeS4$EDGESb$historyTypeS8$CREATION"
+            "Sb$operationIdA1Se$Profile.wireOpS9$queryTypeSd$SKETCH_ENTITYSe$sketchEntityIdS9$axis-line\",id);")
+    turn = feature("revolve", "Turn", [enum("bodyType", "SOLID"), enum("operationType", "NEW"), sketch_query("entities", "Profile"),
+                                       query("axis", btType="BTMIndividualQuery-138", queryString=axis), enum("revolveType", "FULL")])
+    up = [0, 1, 0]
+    commands = [command("solid.cylinder", radius=30, height=20, base=[0, 0, 0], axis=up, body_name="Disk")]
+    commands += [command("solid.torus", center=[0, at, 0], axis=up, major=30, minor=1, operation="cut", targets=["Disk"]) for at in (4, 16)]
+    for at in (8, 12):
+        commands += [command("sketch.create", plane="XY", name=f"Vee {at}"),
+                     command("sketch.line", points=[[30, at-1], [29, at], [30, at+1], [31, at+1], [31, at-1]], closed=True),
+                     command("sketch.finish"), command("solid.revolve", axis="Y", angle="360 deg", operation="cut", name=f"Groove {at}")]
+    write_bundle(cli, "onshape-grooves", [chain("Profile", pieces, "axis-line"), turn], commands)
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--cli", default="solidcraft-cli")
@@ -176,6 +229,9 @@ def main():
     args = parser.parse_args()
     if args.only == "onshape-hole-forms":
         hole_forms(args.cli)
+        return
+    if args.only == "onshape-grooves":
+        grooves(args.cli)
         return
     fillet = feature("fillet", "Corner round", [query("entities", btType="BTMIndividualQuery-138", deterministicIds=["upright"]), quantity("radius", "1 mm"), enum("crossSection", "CIRCULAR")])
     write_bundle(args.cli, "onshape-plate-fillet", [rectangle("Base sketch"), extrude(), fillet],
@@ -193,6 +249,7 @@ def main():
     write_bundle(args.cli, "onshape-hole", [rectangle("Base sketch"), extrude(True), points, hole],
                  plate_commands(True) + [command("solid.hole", position=[5, 5, 0], diameter="2 mm", type="simple", name="Bore")])
     hole_forms(args.cli)
+    grooves(args.cli)
     write_bundle(args.cli, "onshape-unsupported", [rectangle("Base sketch"), extrude(), feature("fixtureCustom", "Custom feature", [], namespace="synthetic")], plate_commands())
 
 
