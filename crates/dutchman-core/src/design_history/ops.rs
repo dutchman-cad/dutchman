@@ -123,6 +123,7 @@ fn project_operation(
     if let Some(marker) = body_free_marker(operation) {
         return Ok((json!({"kind":marker,"value":{}}), Vec::new()));
     }
+    super::stored_body::check(operation)?;
     if let Some(result) = plan.imported.get(feature) {
         return result.clone().map(|row| (row, Vec::new()));
     }
@@ -7726,6 +7727,17 @@ mod base_mesh_tests {
 
     fn base() -> Value {
         json!({"bodies":[],"tessellations":["test:model:tessellation#2","test:model:tessellation#1"],"origin":{"kind":"base"}})
+    }
+
+    #[test]
+    fn a_body_that_a_cut_and_paste_moved_is_never_written_twice() {
+        let moved = json!({"bodies":["b"],"tessellations":[],"origin":{"kind":"linked"},
+            "native_options":{"f3d:source_removed":{"kind":"bool",
+                "value":{"kind":"literal","value":true}}}});
+        assert!(stored(moved.clone()).unwrap_err().contains("both places"));
+        let mut copied = moved;
+        copied["native_options"] = json!({});
+        assert_eq!(stored(copied).unwrap().0["kind"], "base_feature");
     }
 
     #[test]
