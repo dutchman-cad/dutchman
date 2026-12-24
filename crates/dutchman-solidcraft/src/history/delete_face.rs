@@ -110,6 +110,9 @@ fn removed(feature: &Value, picked: &Value, ctx: &Context) -> Result<Value, Stri
 }
 
 #[cfg(test)]
+mod stored_tests;
+
+#[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
