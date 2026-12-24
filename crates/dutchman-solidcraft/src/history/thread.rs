@@ -141,10 +141,9 @@ pub(super) fn map(
         .filter(|after| {
             *after > 0.0 && (after - radius).abs() > 1e-4 && (after - radius).abs() <= 0.03 * radius
         });
-    if input_resize.is_none()
-        && number(definition.get(target_key))
-            .is_some_and(|diameter| diameter > 0.0 && (diameter / 2.0 - radius).abs() > 1e-4)
-    {
+    let other_size = number(definition.get(target_key))
+        .is_some_and(|diameter| diameter > 0.0 && (diameter / 2.0 - radius).abs() > 1e-4);
+    if input_resize.is_none() && other_size {
         report.push_coded(Severity::Degraded, describe(feature),
             "history/thread-face-resize-unproven",
             "The face was resized by the thread; its class diameter does not match the resolved face, so reconstructing that resize is not supported yet");
@@ -158,6 +157,16 @@ pub(super) fn map(
     // resize: exactly one coaxial cylinder just before it, within 3 % of the face.
     let from_input_only = number(definition.get(target_key)).is_none()
         && ctx.target_version >= crate::SolidCraftVersion::V0_54_1;
+    let maybe_resized = if in_hole {
+        // Nothing drawn tells what size a hole had before its thread, so it is reported
+        // unless the thread's input state shows the same size.
+        !other_size && !hole_kept_its_size(feature, definition, ctx, on_axis, axis, radius)
+    } else {
+        (class_radius
+            && (resized_by_thread(ctx, on_axis, axis, radius, nominal, true).is_some()
+                || input_radius(feature, ctx, on_axis, axis, radius).is_some()))
+            || (from_input_only && (radius - nominal / 2.0).abs() > 1e-4)
+    };
     if let Some(after) = input_resize {
         if in_hole {
             return Err(HOLE_RESIZE.to_owned());
@@ -219,11 +228,7 @@ pub(super) fn map(
             fields.insert("body".to_owned(), json!(body));
         }
         ctx.extra.push(resize);
-    } else if (class_radius
-        && (resized_by_thread(ctx, on_axis, axis, radius, nominal, true).is_some()
-            || input_radius(feature, ctx, on_axis, axis, radius).is_some()))
-        || (from_input_only && (radius - nominal / 2.0).abs() > 1e-4)
-    {
+    } else if maybe_resized {
         report.push_coded(Severity::Degraded, describe(feature),
             "history/thread-face-resize-unproven",
             "The face may have been resized by the thread; no supported resize from an earlier cylinder was proven, so the cosmetic annotation keeps today's geometry");
@@ -794,11 +799,9 @@ fn single_live_body(ctx: &Context) -> Option<String> {
     }
 }
 
-/// The radius the thread's face had just before the thread, from the thread's input state: the
-/// one radius among the cylinders coaxial with the face that lies within 3 % of the face's class
-/// radius `after` without equalling it. None when no input state is resolved, when a coaxial
-/// cylinder already has the class radius (nothing was resized), or when two radii qualify.
-fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f64) -> Option<f64> {
+/// The radii of the cylinders coaxial with the thread's face in the thread's one input state;
+/// none when no single input state is resolved.
+fn input_radii(feature: &Value, ctx: &Context, on_axis: V3, axis: V3) -> Option<Vec<f64>> {
     let states = ctx.arena("feature_input_topologies");
     let mut states = states
         .iter()
@@ -811,31 +814,32 @@ fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f6
     if rows.len() > 10_000 {
         return None;
     }
-    let mut candidates: Vec<f64> = Vec::new();
-    for row in rows {
-        let Some(surface) = row.get("surface") else {
-            continue;
-        };
+    let radii = rows.iter().filter_map(|row| {
+        let surface = row.get("surface")?;
         if surface.get("kind").and_then(Value::as_str) != Some("cylinder") {
-            continue;
+            return None;
         }
-        let (Some(direction), Some(origin), Some(radius)) = (
-            v3(surface.get("axis")).and_then(unit),
-            v3(surface.get("origin")),
-            number(surface.get("radius")),
-        ) else {
-            continue;
-        };
+        let direction = v3(surface.get("axis")).and_then(unit)?;
+        let origin = v3(surface.get("origin"))?;
+        let radius = number(surface.get("radius"))?;
         let delta = [0, 1, 2].map(|i| {
             origin.get(i).copied().unwrap_or(0.0) - on_axis.get(i).copied().unwrap_or(0.0)
         });
         let along = dot(delta, axis);
-        if dot(direction, axis).abs() < 1.0 - 1e-9 || dot(delta, delta) - along * along > 1e-8 {
-            continue;
-        }
-        if radius <= 0.0 {
-            continue;
-        }
+        let coaxial =
+            dot(direction, axis).abs() >= 1.0 - 1e-9 && dot(delta, delta) - along * along <= 1e-8;
+        (coaxial && radius > 0.0).then_some(radius)
+    });
+    Some(radii.collect())
+}
+
+/// The radius the thread's face had just before the thread, from the thread's input state: the
+/// one radius among the cylinders coaxial with the face that lies within 3 % of the face's class
+/// radius `after` without equalling it. None when no input state is resolved, when a coaxial
+/// cylinder already has the class radius (nothing was resized), or when two radii qualify.
+fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f64) -> Option<f64> {
+    let mut candidates: Vec<f64> = Vec::new();
+    for radius in input_radii(feature, ctx, on_axis, axis)? {
         let change = (after - radius).abs();
         if change <= 1e-4 {
             return None;
@@ -849,6 +853,29 @@ fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f6
         _ => None,
     }
 }
+
+/// Whether a threaded hole, `radius` wide and not at odds with its minor diameter, had that size
+/// before the thread. A face read from the thread's input state is the hole before the thread,
+/// so the stated minor diameter settles it. For a final face, a coaxial cylinder of the same
+/// radius in that state does.
+fn hole_kept_its_size(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+    on_axis: V3,
+    axis: V3,
+    radius: f64,
+) -> bool {
+    let face = definition.get("face").unwrap_or(&Value::Null);
+    if face.get("kind").and_then(Value::as_str) == Some("historical")
+        || input_witness(face, ctx).is_some()
+    {
+        return number(definition.get("minor_diameter")).is_some_and(|diameter| diameter > 0.0);
+    }
+    input_radii(feature, ctx, on_axis, axis)
+        .is_some_and(|radii| radii.iter().any(|before| (before - radius).abs() <= 1e-4))
+}
+
 /// Fusion can store a cosmetic thread's face at the thread class's diameter (Ø9.85 for an M10
 /// thread) while the sketch that made the cylinder keeps the nominal size (Ø10). A SolidCraft
 /// cosmetic thread changes nothing, so the sketch's size, not the stored face's, would be rebuilt
@@ -1593,23 +1620,76 @@ mod tests {
     }
 
     #[test]
-    fn a_line_at_the_nominal_size_does_not_resize_a_threaded_hole() {
-        // The line belongs to an 8 mm cylinder on the same axis, not to the 6.4455 mm hole.
-        let mut model = hole_model(3.22275, 9.0);
-        model["sketch_entities"] = json!([{"id": "e", "sketch": "s", "construction": false,
-            "geometry": {"kind": "line", "start": {"u": 4.0, "v": 0.0}, "end": {"u": 4.0, "v": 8.0}}}]);
-        let mut ctx = Context::testing(&model);
-        ctx.target_version = "0.54.1".parse().unwrap();
-        ctx.sketches
-            .insert("s".to_owned(), revolve_sketch([4.0, 0.0], [4.0, 8.0]));
-        map(
-            &json!({}),
-            &m8_in_a_hole(),
-            &mut ctx,
-            &mut Report::default(),
-        )
-        .unwrap();
-        assert!(ctx.extra.is_empty());
+    fn a_threaded_hole_is_silent_only_when_its_size_before_the_thread_is_known() {
+        // Stored at the class's minor diameter, 6.4455 mm. The line at 4 mm belongs to another
+        // cylinder on the same axis and never resizes the hole. Whether the hole was drilled at
+        // that size or at 6.4 mm shows in the input state alone; without one it is reported.
+        for (before, reported) in [(None, true), (Some(3.22275), false)] {
+            for target in ["0.53.0", "0.54.1"] {
+                let mut model = hole_model(3.22275, 9.0);
+                model["sketch_entities"] = json!([{"id": "e", "sketch": "s",
+                    "construction": false, "geometry": {"kind": "line",
+                        "start": {"u": 4.0, "v": 0.0}, "end": {"u": 4.0, "v": 8.0}}}]);
+                if let Some(before) = before {
+                    let mut surface = model["surfaces"][0]["geometry"]["value"].clone();
+                    surface["radius"] = json!(before);
+                    model["feature_input_topologies"] = json!([{"id": "state",
+                        "input_of": "thread",
+                        "face_geometry": [{"face": "old", "surface": surface, "reversed": true}]}]);
+                }
+                let mut ctx = Context::testing(&model);
+                ctx.target_version = target.parse().unwrap();
+                ctx.sketches
+                    .insert("s".to_owned(), revolve_sketch([4.0, 0.0], [4.0, 8.0]));
+                let mut report = Report::default();
+                map(
+                    &json!({"id": "thread"}),
+                    &m8_in_a_hole(),
+                    &mut ctx,
+                    &mut report,
+                )
+                .unwrap();
+                assert!(ctx.extra.is_empty());
+                assert_eq!(
+                    format!("{report:?}").contains("thread-face-resize-unproven"),
+                    reported,
+                    "{before:?} {target}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_threaded_hole_from_the_input_state_needs_a_minor_diameter_to_be_silent() {
+        // The input state's own hole, 6.4455 mm. What the thread left is known only from the
+        // minor diameter.
+        let model = {
+            let mut model = hole_model(3.22275, 9.0);
+            let surface = model["surfaces"][0]["geometry"]["value"].clone();
+            model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+                "face_geometry": [{"face": "old", "surface": surface, "reversed": true}]}]);
+            model
+        };
+        for stated in [true, false] {
+            let mut d = m8_in_a_hole();
+            d["face"] =
+                json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+            if !stated {
+                d["minor_diameter"] = Value::Null;
+            }
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.54.1".parse().unwrap();
+            ctx.named_bodies
+                .push(("body".to_owned(), "Body".to_owned()));
+            let mut report = Report::default();
+            map(&json!({"id": "thread"}), &d, &mut ctx, &mut report).unwrap();
+            assert!(ctx.extra.is_empty());
+            assert_eq!(
+                format!("{report:?}").contains("thread-face-resize-unproven"),
+                !stated,
+                "{report:?}"
+            );
+        }
     }
 
     /// A revolve profile drawn on the XZ plane: one line from `a` to `b` (sketch u = x, v = z).
