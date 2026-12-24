@@ -336,8 +336,10 @@ pub(in crate::sketchup) fn volume(ir: &CadIr) -> f64 {
         .measure(&context, &Selection::default())
         .unwrap();
     let volume = report.bodies()[0].volume().as_ref();
-    let volume = volume.and_then(Quantity::measured).unwrap();
-    volume.value().value.get()
+    let Some(measured) = volume.and_then(Quantity::measured) else {
+        panic!("no volume: {volume:?}");
+    };
+    measured.value().value.get()
 }
 
 /// The volume between the flat faces of a body.

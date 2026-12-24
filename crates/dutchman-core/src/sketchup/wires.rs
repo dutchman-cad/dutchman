@@ -342,7 +342,8 @@ fn write(
     ir.design.sketches.push(Sketch {
         id: sketch.clone(),
         owner: owner.clone(),
-        name: Some(name.clone()),
+        // Its feature has the name.
+        name: None,
         plane: SketchPlane::Placed(Box::new(Construction {
             inputs: Vec::new(),
             after: Vec::new(),
