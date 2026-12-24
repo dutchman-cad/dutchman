@@ -27,6 +27,9 @@ use crate::{
 /// The loss code for a part with surface bodies whose faces could not be compared.
 const FACES_NOT_COMPARED: &str = "geometry/faces-not-compared";
 
+/// The code for the note that bodies of the written design are open surfaces.
+const OPEN_SURFACE: &str = "geometry/open-surface";
+
 /// The loss code for an assembly that lacks surface faces no part lacks on its own.
 const ASSEMBLY_FACES_MISSING: &str = "geometry/assembly-faces-missing";
 
@@ -553,6 +556,34 @@ pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
     report.record_missing_geometry(found);
 }
 
+/// Says how many bodies of the written design are open surfaces. What was said of a design opened
+/// earlier no longer holds and goes, also when SolidCraft didn't open this one (`None`), and so does
+/// what was said of a part of the assembly by itself, whose note names the part. A surface model has
+/// open surfaces too, so this is a note and leaves the exit code alone.
+pub(crate) fn note_open_surfaces(opened: Option<&Opened>, report: &mut Report) {
+    let earlier: Vec<(String, String)> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(OPEN_SURFACE))
+        .map(|loss| (loss.subject.clone(), loss.detail.clone()))
+        .collect();
+    for (subject, detail) in earlier {
+        report.withdraw(&subject, &detail);
+    }
+    let detail = match opened.map_or(0, |opened| opened.open_surfaces) {
+        0 => return,
+        1 => "1 body is an open surface, not a solid.".to_owned(),
+        n => format!("{n} bodies are open surfaces, not solids."),
+    };
+    report.push_coded_at(
+        Stage::SolidCraft,
+        Severity::Info,
+        GEOMETRY,
+        OPEN_SURFACE,
+        detail,
+    );
+}
+
 /// [`opened`] for a part that a record can't tell from another part of the assembly. That it is
 /// whole then withdraws nothing, since what is recorded may be the other part's.
 pub(crate) fn opened_of_several(model: &Model, opened: &Opened, report: &mut Report) {
@@ -927,6 +958,7 @@ mod tests {
             faces: Some(faces),
             kernel_faces: None,
             open_faces: Some(0),
+            open_surfaces: 0,
             volume: 1000.0,
             size: None,
             area: None,
@@ -1763,6 +1795,71 @@ mod tests {
             open_faces,
             volume: 1000.0 * solids as f64,
             ..Opened::default()
+        }
+    }
+
+    #[test]
+    fn the_last_opened_design_says_how_many_surfaces_are_open() {
+        let surface_open = |open_surfaces| Opened {
+            open_surfaces,
+            ..surface(Some(6))
+        };
+        let mut report = Report::default();
+        for (count, said) in [
+            (0, None),
+            (2, Some("2 bodies are open surfaces, not solids.")),
+            (1, Some("1 body is an open surface, not a solid.")),
+            (0, None),
+        ] {
+            note_open_surfaces(Some(&surface_open(count)), &mut report);
+            let notes: Vec<_> = report
+                .losses()
+                .iter()
+                .map(|loss| (loss.severity, loss.detail.as_str()))
+                .collect();
+            let expected: Vec<_> = said
+                .map(|said| (Severity::Info, said))
+                .into_iter()
+                .collect();
+            assert_eq!(notes, expected);
+            assert_eq!(report.incomplete_message(), None);
+        }
+        note_open_surfaces(Some(&surface_open(1)), &mut report);
+        note_open_surfaces(None, &mut report);
+        assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn the_whole_assembly_replaces_what_a_part_said_of_its_open_surfaces() {
+        let surface_open = |open_surfaces| Opened {
+            open_surfaces,
+            ..surface(Some(6))
+        };
+        let with_part_notes = || {
+            let mut assembly = Report::default();
+            for part in ["Cover", "Base"] {
+                let mut report = Report::default();
+                note_open_surfaces(Some(&surface_open(1)), &mut report);
+                assembly.append_prefixed(report, part);
+            }
+            assert_eq!(assembly.losses().len(), 2);
+            assembly
+        };
+        let mut report = with_part_notes();
+        note_open_surfaces(Some(&surface_open(3)), &mut report);
+        let notes: Vec<_> = report
+            .losses()
+            .iter()
+            .map(|loss| (loss.subject.as_str(), loss.detail.as_str()))
+            .collect();
+        assert_eq!(
+            notes,
+            [(GEOMETRY, "3 bodies are open surfaces, not solids.")]
+        );
+        for opened in [None, Some(&surface_open(0))] {
+            let mut report = with_part_notes();
+            note_open_surfaces(opened, &mut report);
+            assert!(report.losses().is_empty());
         }
     }
 

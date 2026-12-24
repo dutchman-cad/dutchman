@@ -3260,6 +3260,8 @@ pub(crate) struct Opened {
     /// The faces of the bodies that are open surfaces (neither closed nor with a volume);
     /// `None` when SolidCraft doesn't count them for every such body.
     pub open_faces: Option<u64>,
+    /// The bodies with faces that SolidCraft measured and calls open.
+    pub open_surfaces: u64,
     /// The valid volumes together, in cubic millimeters.
     pub volume: f64,
     /// The sides of the box around all bodies, in millimeters; `None` when SolidCraft gives no
@@ -3328,6 +3330,9 @@ impl Opened {
                 .map(|(low, high)| crate::empty_bodies::has_extent(&low, &high));
             if crate::empty_bodies::is_suspect(body.faces, extent, body.unmeasured) {
                 opened.empty = opened.empty.saturating_add(1);
+            }
+            if body.closed == Some(false) && !body.unmeasured && body.faces > Some(0) {
+                opened.open_surfaces = opened.open_surfaces.saturating_add(1);
             }
             if body.volume.is_finite() && body.volume > NO_VOLUME {
                 opened.with_volume = opened.with_volume.saturating_add(1);
@@ -6837,6 +6842,7 @@ mod cli_tests {
                 faces: Some(15),
                 kernel_faces: None,
                 open_faces: Some(5),
+                open_surfaces: 1,
                 volume: 1000.0,
                 size: None,
                 area: None,
