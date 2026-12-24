@@ -29215,11 +29215,11 @@ fn solidcraft_extrudes_a_historical_face_along_its_outward_normal() {
     }
 }
 
-/// A 10 by 10 by 4 mm plate with one opening, and a join that extrudes the plate's top face, as
-/// it was before that step, by 3 mm. The face is known only by its stored edges: four lines
-/// around it and the edges of the opening. `opening` is a circle (center and radius) or the
-/// corners of an outline of lines.
-fn face_with_an_opening_extrude(opening: Result<([f64; 2], f64), &[[f64; 2]]>) -> Model {
+/// A 10 by 10 by 4 mm plate with one opening, and a join that extrudes the plate's top (`up`) or
+/// bottom face, as it was before that step, outward by 3 mm. The face is known only by its stored
+/// edges: four lines around it and the edges of the opening. `opening` is a circle (center and
+/// radius) or the corners of an outline of lines.
+fn face_with_an_opening_extrude(up: bool, opening: Result<([f64; 2], f64), &[[f64; 2]]>) -> Model {
     const PLATE: f64 = 4.0;
     let square = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
     let mut lines: Vec<([f64; 2], [f64; 2])> =
@@ -29251,7 +29251,7 @@ fn face_with_an_opening_extrude(opening: Result<([f64; 2], f64), &[[f64; 2]]>) -
     // The stored cube is not this plate, so no body measures the profile's area.
     wire["model"]["features"][1]["outputs"] = json!([]);
 
-    let join = face_wire_with_history(true, |definition| {
+    let join = face_wire_with_history(up, |definition| {
         definition["extent"]["side"]["termination"]["length"] = json!(3.0);
     });
     wire["model"]["features"]
@@ -29262,7 +29262,8 @@ fn face_with_an_opening_extrude(opening: Result<([f64; 2], f64), &[[f64; 2]]>) -
     let face = "test:face:historical-face#target";
     let edge = |k: usize| format!("test:face:historical-edge#{k}");
     let side = |k: usize| format!("test:face:historical-face#side{k}");
-    let point = |x: f64, y: f64| json!({"x": x, "y": y, "z": PLATE});
+    let z = if up { PLATE } else { 0.0 };
+    let point = |x: f64, y: f64| json!({"x": x, "y": y, "z": z});
     let mut geometry: Vec<Value> = lines
         .iter()
         .enumerate()
@@ -29306,11 +29307,16 @@ fn solidcraft_keeps_the_opening_of_a_face_it_extrudes() {
         [5.0, 7.0],
         [3.0, 7.0],
     ];
-    for (name, opening, area) in [
-        ("round", Ok(([4.0, 6.0], 2.0)), 4.0 * std::f64::consts::PI),
-        ("outline", Err(outline.as_slice()), 12.0),
+    let round = Ok(([4.0, 6.0], 2.0));
+    let round_area = 4.0 * std::f64::consts::PI;
+    // One of the two faces of the plate needs its sketch turned to the outward side.
+    for (name, up, opening, area) in [
+        ("round, top", true, round, round_area),
+        ("round, bottom", false, round, round_area),
+        ("outline, top", true, Err(outline.as_slice()), 12.0),
+        ("outline, bottom", false, Err(outline.as_slice()), 12.0),
     ] {
-        let model = face_with_an_opening_extrude(opening);
+        let model = face_with_an_opening_extrude(up, opening);
         let (bytes, report) = written_with(&model, &replaying(&cli));
         assert!(
             history_line(&report).starts_with("3 of 3 features rebuilt"),

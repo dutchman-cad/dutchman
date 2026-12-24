@@ -2917,20 +2917,23 @@ fn selection(
         }
         before = before.saturating_add(face.edges.len());
     }
-    if !holed {
-        return Ok(json!({"type": "all"}));
+    if share_an_edge(faces) {
+        return match leave_a_hole(faces, origin, x, y) {
+            Ok(true) => Err(
+                "its profile is several faces that share an edge and leave a hole, which is not \
+                 supported yet"
+                    .to_owned(),
+            ),
+            Err(reason) if holed => Err(reason),
+            // An outline that doesn't chain shows no hole between faces that have none.
+            _ => Ok(json!({"type": "all"})),
+        };
     }
-    if !share_an_edge(faces) {
-        return super::profile::whole_faces(profiles, mapped);
+    if holed {
+        super::profile::whole_faces(profiles, mapped)
+    } else {
+        Ok(json!({"type": "all"}))
     }
-    if leave_a_hole(faces, origin, x, y)? {
-        return Err(
-            "its profile is several faces that share an edge and leave a hole, which is not \
-             supported yet"
-                .to_owned(),
-        );
-    }
-    Ok(json!({"type": "all"}))
 }
 
 /// Whether `faces` together leave a hole: the edges only one of them has bound what they cover
@@ -2954,7 +2957,34 @@ fn leave_a_hole(faces: &[Boundary], origin: V3, x: V3, y: V3) -> Result<bool, St
         area: 0.0,
     };
     let rings = rings(&outline, origin, x, y)?;
-    Ok(depths(&rings)?.iter().any(|depth| *depth > 0))
+    Ok(rings.iter().enumerate().any(|(i, ring)| {
+        rings
+            .iter()
+            .enumerate()
+            .any(|(j, other)| i != j && lies_inside(&ring.polygon, &other.polygon))
+    }))
+}
+
+/// Whether one loop lies inside another, told by its first corner or side middle that is clear
+/// of the other's line: loops that only touch have points in common.
+fn lies_inside(ring: &[[f64; 2]], other: &[[f64; 2]]) -> bool {
+    let sides = |polygon: &[[f64; 2]]| -> Vec<([f64; 2], [f64; 2])> {
+        polygon
+            .iter()
+            .copied()
+            .zip(polygon.iter().copied().cycle().skip(1))
+            .collect()
+    };
+    let around = sides(other);
+    sides(ring)
+        .into_iter()
+        .flat_map(|(a, b)| [a, [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0]])
+        .find(|&at| {
+            around
+                .iter()
+                .all(|&(a, b)| segment_distance(at, a, b) > NEAR)
+        })
+        .is_some_and(|at| inside(other, at))
 }
 
 /// Whether two edges are in the same place.
@@ -6205,6 +6235,52 @@ mod tests {
         assert_eq!(picked(vec![face(square(0.0)), face(square(10.0))]), whole);
         let left = picked(vec![drilled(), face(square(10.0))]).unwrap_err();
         assert!(left.contains("leave a hole"), "{left}");
+        // Two half rings, neither with a hole of its own.
+        let arc = |radius: f64, side: f64| Edge::Arc {
+            start: [radius, 0.0, 0.0],
+            mid: [0.0, side * radius, 0.0],
+            end: [-radius, 0.0, 0.0],
+            center: [0.0, 0.0, 0.0],
+            radius,
+            axis: [0.0, 0.0, side],
+        };
+        let line = |from: f64, to: f64| Edge::Line {
+            start: [from, 0.0, 0.0],
+            end: [to, 0.0, 0.0],
+        };
+        let half = |inner: f64, side: f64| {
+            let mut edges = vec![arc(10.0, side)];
+            if inner > 0.0 {
+                edges.extend([line(-10.0, -inner), arc(inner, side), line(inner, 10.0)]);
+            } else {
+                edges.push(line(-10.0, 10.0));
+            }
+            face(edges)
+        };
+        let ring = picked(vec![half(4.0, 1.0), half(4.0, -1.0)]).unwrap_err();
+        assert!(ring.contains("leave a hole"), "{ring}");
+        assert_eq!(picked(vec![half(0.0, 1.0), half(0.0, -1.0)]), whole);
+        // Beside the first face, two faces share its side: the outline runs along it, or doesn't
+        // chain, and nothing stays open either way.
+        let beside = |low: f64, high: f64| {
+            let at = |x: f64, y: f64| [x, y, 0.0];
+            let corners = [at(10.0, low), at(20.0, low), at(20.0, high), at(10.0, high)];
+            face(
+                (0..4)
+                    .map(|k| Edge::Line {
+                        start: corners[k],
+                        end: corners[(k + 1) % 4],
+                    })
+                    .collect(),
+            )
+        };
+        let upper = beside(5.0, 10.0);
+        for faces in [
+            vec![face(square(0.0)), beside(0.0, 5.0), upper.clone()],
+            vec![upper, beside(0.0, 5.0), face(square(0.0))],
+        ] {
+            assert_eq!(picked(faces), whole);
+        }
         // The disc in the hole is a face of the selection too, so nothing stays open.
         let filled = vec![drilled(), face(square(10.0)), face(vec![hole.clone()])];
         assert_eq!(picked(filled), whole);
