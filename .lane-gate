@@ -1,0 +1,3 @@
+-p dutchman-fusion -p dutchman-gui -p dutchman-plugin -p dutchman-solidcraft
+all
+solidcraft newest
