@@ -260,7 +260,7 @@ fn stored_plane(
 }
 
 /// How far a plane parallel to the profile lies along `travel` from the profile's `origin`.
-fn plane_height(
+pub(super) fn plane_height(
     (point, normal): ([f64; 3], [f64; 3]),
     origin: [f64; 3],
     travel: [f64; 3],

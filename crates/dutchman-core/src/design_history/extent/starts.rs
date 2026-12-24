@@ -5,7 +5,8 @@
 
 use serde_json::{json, Value};
 
-use super::{datum_plane, faces, pinned_after, PINNED_PLANE};
+use super::fixed::plane_height;
+use super::{datum_plane, ends_at_a_symmetric_vertex, faces, pinned_after, PINNED_PLANE};
 use crate::design_history::json::{kind, payload, vector, xyz};
 use crate::design_history::Plan;
 
@@ -72,6 +73,46 @@ pub(in crate::design_history) fn moved(
         .ok_or(malformed)?
         .insert("origin".into(), xyz(origin));
     Ok(plane)
+}
+
+/// The point of the start plane straight above or below the profile's `origin`, for a projected
+/// `start` row. The lengths of `span` count from there.
+pub(in crate::design_history) fn start_point(
+    start: &Value,
+    span: &Value,
+    origin: [f64; 3],
+    normal: [f64; 3],
+) -> Result<[f64; 3], String> {
+    if kind(start) == Some("profile_plane") {
+        return Ok(origin);
+    }
+    if ends_at_a_symmetric_vertex(span) {
+        return Err(
+            "it runs to both sides of a start away from its sketch and ends at a vertex, which \
+             is not supported yet"
+                .into(),
+        );
+    }
+    let height = match kind(start) {
+        Some("offset_profile_plane") => start.get("offset").and_then(Value::as_f64),
+        Some("from_plane") => start.get("plane").and_then(|plane| {
+            let read = |key: &str| plane.get(key).and_then(vector);
+            plane_height((read("origin")?, read("normal")?), origin, normal).ok()
+        }),
+        _ => None,
+    }
+    .ok_or(
+        "it ends at a vertex, and how far its start lies from its sketch is not known, which is \
+         not supported yet",
+    )?;
+    let size = normal.iter().map(|n| n * n).sum::<f64>().sqrt();
+    let [x, y, z] = origin;
+    let [a, b, c] = normal.map(|n| height * n / size);
+    let point = [x + a, y + b, z + c];
+    if !point.iter().all(|value| value.is_finite()) {
+        return Err("the position of the plane it starts at is not usable".into());
+    }
+    Ok(point)
 }
 
 /// What to report about a start that keeps only the plane of what the source picked. A face

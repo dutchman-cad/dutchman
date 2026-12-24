@@ -404,6 +404,43 @@ fn a_symmetric_extrusion_to_a_vertex_becomes_a_fixed_length_and_says_so() {
 }
 
 #[test]
+fn a_vertex_end_counts_from_a_start_offset_along_the_direction() {
+    let project_with = |direction: &str, z: f64| {
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"to_point","value":{"inputs":[{
+                "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                    "picks":{"kind":"named","value":[{"target":{"kind":"native"},
+                        "witness":{"point":{"x":2.0,"y":3.0,"z":z},"curves":[]}}]}}}
+            }],"after":[],"resolved_in":{}}}});
+        let mut step = extrude(1, Some(span), new_body());
+        step["value"]["direction"] = json!({"kind": direction});
+        step["value"]["origin"] = json!({"kind":"offset","value":lit(json!(2.0))});
+        let mut ir = design_only(
+            vec![feature(1, "Block", step)],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        project(&mut ir, &mut Report::default()).unwrap();
+        operation(&rows(&ir)[1]).clone()
+    };
+    // The start is 2 mm along the direction, so a vertex 6 mm away leaves 4 mm.
+    for (direction, z, offset) in [
+        ("profile_normal", 6.0, 2.0),
+        ("reversed_profile_normal", -6.0, -2.0),
+    ] {
+        let row = project_with(direction, z);
+        assert_eq!(row["value"]["start"]["offset"], offset);
+        assert_eq!(
+            row["value"]["extent"],
+            json!({"kind":"one_sided","side":{"termination":{"kind":"blind","length":4.0}}})
+        );
+    }
+    // A vertex between the sketch and the start lies behind the extrusion.
+    assert_eq!(project_with("profile_normal", 1.0)["kind"], "native");
+}
+
+#[test]
 fn a_symmetric_amount_without_a_measure_is_refused_not_guessed() {
     let span = json!({"kind": "symmetric", "amount": lit(json!(4.0))});
     let mut ir = block(Some(span));

@@ -95,3 +95,46 @@ fn a_start_on_the_sketch_plane_has_no_link_to_report() {
         assert!(link_note(&json!({"origin":origin}), "block", &plan).is_none());
     }
 }
+
+fn to_vertex() -> Value {
+    json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"to_point"}})
+}
+
+#[test]
+fn a_vertex_is_measured_from_the_height_of_the_start() {
+    // The profile plane is at 2 mm, with a normal that is not of unit length.
+    let point = |start: Value| start_point(&start, &to_vertex(), [1.0, 1.0, 2.0], [0.0, 0.0, 4.0]);
+    for (start, height) in [
+        (json!({"kind":"profile_plane"}), 2.0),
+        (json!({"kind":"offset_profile_plane","offset":3.0}), 5.0),
+        (json!({"kind":"offset_profile_plane","offset":-3.0}), -1.0),
+        (json!({"kind":"from_plane","plane":plane()}), 7.0),
+    ] {
+        assert_eq!(point(start).unwrap(), [1.0, 1.0, height]);
+    }
+}
+
+#[test]
+fn a_vertex_end_needs_a_start_at_one_known_height() {
+    let mut slanted = plane();
+    slanted["normal"] = json!({"x":0.6,"y":0.0,"z":0.8});
+    for start in [
+        json!({"kind":"from_plane","plane":slanted}),
+        json!({"kind":"from_face","face":{"kind":"unresolved"},"offset":0.0}),
+        json!({"kind":"offset_profile_plane"}),
+    ] {
+        assert!(start_point(&start, &to_vertex(), [0.0; 3], [0.0, 0.0, 1.0])
+            .unwrap_err()
+            .contains("ends at a vertex"));
+    }
+}
+
+#[test]
+fn a_symmetric_vertex_end_keeps_to_the_sketch_plane() {
+    let span = json!({"kind":"symmetric","limit":{"kind":"to_point"}});
+    let point = |start: Value| start_point(&start, &span, [0.0; 3], [0.0, 0.0, 1.0]);
+    assert_eq!(point(json!({"kind":"profile_plane"})).unwrap(), [0.0; 3]);
+    assert!(point(json!({"kind":"offset_profile_plane","offset":3.0}))
+        .unwrap_err()
+        .contains("both sides"));
+}

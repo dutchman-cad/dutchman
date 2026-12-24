@@ -2649,7 +2649,7 @@ impl Rows {
                         Severity::Degraded,
                         &header.name,
                         "history/point-end-fixed",
-                        "The source extrusion ended at a vertex; it is now a fixed length measured from the profile plane.",
+                        "The source extrusion ended at a vertex; it is now a fixed length measured from where the extrusion starts.",
                     );
                 }
                 // A plane made from other geometry has its own note already.

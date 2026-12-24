@@ -1450,9 +1450,11 @@ end. Missing, stale, or failed captures, multiple cap heights, and unclassified
 new curved or slanted faces remain unsupported.
 
 An extrusion that ends at a vertex becomes a fixed length, measured from the
-profile plane to the stored point, and the report says so. It is not rebuilt
-when the point lies on the profile plane or on the other side of it, when the
-limit names more than one point, or when the limit has an offset or a taper. An
+plane it starts at to the stored point, and the report says so. It is not
+rebuilt when the point lies on that plane or behind it, when the limit names
+more than one point, or when the limit has an offset or a taper. With a start
+away from the sketch, that start needs a stored height: an offset, a construction
+plane, or a face of an earlier step. It can then not run symmetrically to a vertex. An
 extrusion can run to the next face on one side or on both.
 
 An extrusion can start at an offset from its sketch, or at a flat face or construction plane

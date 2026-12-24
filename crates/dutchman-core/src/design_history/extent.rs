@@ -18,7 +18,7 @@ mod placed;
 mod starts;
 pub(super) use fixed::fix_ends;
 pub(super) use placed::{place_planes, starts_at_a_constructed_plane, Profile};
-pub(super) use starts::{link_note, moved, origin, plane_of};
+pub(super) use starts::{link_note, moved, origin, plane_of, start_point};
 
 /// One end of a span.
 #[derive(Debug, Clone, Copy, PartialEq)]

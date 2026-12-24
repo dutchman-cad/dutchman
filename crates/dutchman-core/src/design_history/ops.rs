@@ -2619,10 +2619,11 @@ pub(super) fn extrude(
                     "plane":extent::moved(plane, offset, frame, reversed)?}),
                 None => json!({"kind":"from_face","face":face,"offset":offset}),
             };
-            if let (Some(name), Some(start)) = (
-                dimension.and_then(|v| binder.parameter(v)),
-                start.as_object_mut(),
-            ) {
+            // A plane carries its offset in its position, so no dimension is left to bind.
+            let named = dimension
+                .filter(|_| kind(&start) == Some("from_face"))
+                .and_then(|v| binder.parameter(v));
+            if let (Some(name), Some(start)) = (named, start.as_object_mut()) {
                 start.insert("parameter".to_owned(), json!(name));
                 start.insert(
                     "parameter_negated".to_owned(),
@@ -2672,20 +2673,22 @@ pub(super) fn extrude(
     if let Some(span) = operation.get("span") {
         let projected;
         let span = if extent::has_vertex(span) {
-            if operation.get("draft").is_some()
-                || operation.get("origin") != Some(&json!({"kind":"profile_plane"}))
-            {
-                return Err("its limit construction is not supported yet".into());
-            }
+            let start = row
+                .get("start")
+                .filter(|_| operation.get("draft").is_none())
+                .ok_or("its limit construction is not supported yet")?;
             let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
+            let origin = sketches
+                .origin(sketch)
+                .ok_or("its profile plane is not resolved")?;
+            let normal = sketches
+                .normal(sketch)
+                .ok_or("its profile normal is not resolved")?;
+            // Lengths count from the start, so the vertex is measured from there too.
             let (mapped, _) = extent::vertex_span(
                 span,
-                sketches
-                    .origin(sketch)
-                    .ok_or("its profile plane is not resolved")?,
-                sketches
-                    .normal(sketch)
-                    .ok_or("its profile normal is not resolved")?,
+                extent::start_point(start, span, origin, normal)?,
+                normal,
                 reversed.ok_or("its direction is not stated")?,
             )?;
             projected = mapped;
