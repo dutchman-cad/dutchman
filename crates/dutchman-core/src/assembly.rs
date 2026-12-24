@@ -6007,7 +6007,23 @@ fn slice(
         keep.insert(id, ());
     }
     if let Some(index) = state_index {
-        pastes.refuse_components(&model.ir.design, index, bodies, &keep)?;
+        let same_place = |body: &str| {
+            body_owners.get(body).is_some_and(|owners| {
+                let mut owners = owners.iter();
+                matches!((owners.next(), owners.next()), (Some(owner), None)
+                    if here_world
+                        .zip(world(owner))
+                        .is_some_and(|(here, there)| poses::close(&here, &there)))
+            })
+        };
+        pastes.refuse_components(
+            &model.ir.design,
+            index,
+            bodies,
+            &keep,
+            &body_owners,
+            &same_place,
+        )?;
     }
     taken.pasted = pastes.stored;
     taken.refused = pastes.refused;
@@ -8731,6 +8747,11 @@ mod tests {
     impl Pasting<'_> {
         /// The slices of Block and of the other component, where they hold a body.
         fn slices(self) -> [Option<Model>; 2] {
+            self.slices_at(30.0)
+        }
+
+        /// [`Self::slices`], with the other component `x` along X from Block.
+        fn slices_at(self, x: f64) -> [Option<Model>; 2] {
             use crate::design_history::tests as design;
             let mut sketches = vec![design::square_sketch(1, 1)];
             let extrudes = |step: &Value| step["definition"]["operation"]["kind"] == "extrude";
@@ -8797,6 +8818,11 @@ mod tests {
             {
                 let part = row["id"].as_str().unwrap().to_owned();
                 row["bodies"] = json!(held_by(&part));
+            }
+            for row in typed["model"]["occurrences"].as_array_mut().unwrap() {
+                if row["prototype"]["definition"] == PASTED_INTO {
+                    row["transform"][0][3] = json!(x);
+                }
             }
             // Only cadmpeg's Fusion steps are read as pastes.
             let text = typed
@@ -8948,6 +8974,38 @@ mod tests {
             }
             .slices();
             assert_eq!(paste_stops(&block.unwrap()), stops, "{owner}");
+        }
+    }
+
+    #[test]
+    fn an_extrude_to_a_pasted_component_stops_at_itself_and_not_at_the_paste() {
+        use crate::design_history::tests as design;
+        for (x, refused) in [(30.0, true), (0.0, false)] {
+            let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+            let face = cube.geometry.faces[0].id.as_str();
+            let face = face.replace("synthetic:cube:", "synthetic:pasted:");
+            let target = json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+                "target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [9]}},
+                "resolved": [{"kind": "face", "value": face}]}]}});
+            let span = json!({"kind": "between", "start": {"kind": "at_origin"},
+                "end": {"kind": "to_geometry", "value": {"target": target}}});
+            let up_to = design::extrude(3, Some(span), design::new_body());
+            let mut up_to = design::feature(3, "Up to", up_to);
+            up_to["component"] = json!(BLOCK);
+            let held: Owned = &[("cube", BLOCK), ("pasted", PASTED_INTO)];
+            let [block, _] = Pasting {
+                steps: with_a_pasted_component(vec![up_to]),
+                states: &[(1, &[("cube", BLOCK)][..]), (2, held), (3, held)],
+            }
+            .slices_at(x);
+            let block = block.unwrap();
+            assert!(!paste_stops(&block), "{x}");
+            let (operation, _) = step_in(&block, 3).unwrap();
+            let text = operation.to_string();
+            assert_eq!(text.contains("of a pasted component"), refused, "{text}");
+            // In the same place the step is read as it was, against the face it names.
+            assert_eq!(operation["kind"] == "extrude", !refused, "{text}");
         }
     }
 

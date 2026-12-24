@@ -502,14 +502,19 @@ impl Index {
                 if steps.next().is_some() {
                     continue;
                 }
-                // A pasted component between them made or took away part of the difference.
-                if self.pasted.keys().any(|id| {
-                    ranks
-                        .get(id.as_str())
-                        .is_some_and(|r| *r > a.min(b) && *r <= a.max(b))
-                }) {
-                    continue;
-                }
+                // A pasted component between them made or took away its part of the difference.
+                let pasted: BTreeSet<usize> = self
+                    .pasted
+                    .iter()
+                    .filter(|(id, _)| {
+                        ranks
+                            .get(id.as_str())
+                            .is_some_and(|r| *r > a.min(b) && *r <= a.max(b))
+                    })
+                    .flat_map(|(_, bodies)| bodies)
+                    .filter_map(|body| self.ids.get(body).copied())
+                    .collect();
+                let alone = pasted.is_empty();
                 let from_complete = match &content.base {
                     StateBase::Empty => true,
                     StateBase::Current(_) => !stored.omits_in(&history.definition),
@@ -519,11 +524,11 @@ impl Index {
                             .map_or_else(|| stored.complete(base), |state| state.complete)
                     }),
                 };
-                if state.complete && from_complete && !stored.rests_on_assumed(feature) {
+                if alone && state.complete && from_complete && !stored.rests_on_assumed(feature) {
                     self.settled.insert(feature.to_owned());
                 }
                 // A body the reader only assumed on one side shows nothing about the step.
-                if !stored.rests_on_assumed(feature) {
+                if alone && !stored.rests_on_assumed(feature) {
                     self.isolated.insert(feature.to_owned());
                 }
                 let mut changed = BTreeSet::new();
@@ -534,8 +539,8 @@ impl Index {
                     changed.extend(self.bodies(removed_id(record)));
                 }
                 let targets = self.feature_bodies.entry(feature.to_owned()).or_default();
-                for body in changed {
-                    targets.extend(descendants.get(&body).into_iter().flatten().cloned());
+                for body in changed.difference(&pasted) {
+                    targets.extend(descendants.get(body).into_iter().flatten().cloned());
                 }
             }
         }

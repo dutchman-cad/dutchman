@@ -78,6 +78,23 @@ impl StateIndex<'_> {
             .ok_or_else(|| "the stored states do not show for certain which component each pasted body and its source belong to, which is not supported yet".into())
     }
 
+    /// Whether a step after `place` on its timeline may move a body to another component. Such an
+    /// item does not say which body it moves.
+    fn may_be_given_after(&self, place: &super::Place<'_>) -> bool {
+        let positions = &self.outputs.positions;
+        let Some(here) = positions.get(&place.after) else {
+            return true;
+        };
+        self.ir
+            .design
+            .features
+            .iter()
+            .filter(|feature| super::measures::gives_bodies(&feature.definition.operation))
+            .filter_map(|feature| self.outputs.places.get(feature.id.as_str()))
+            .filter(|other| other.scope.definition == place.scope.definition)
+            .any(|other| positions.get(&other.after).is_none_or(|at| at > here))
+    }
+
     /// Reads the states around the paste `feature`. `sources` are the bodies it states as copied.
     /// A slice of one part (`sliced`) holds only copies that the whole design proved to lie in
     /// one component. Its own states name no owners, so they are not asked for any, nor whether
@@ -107,6 +124,7 @@ impl StateIndex<'_> {
             .places
             .get(feature)
             .filter(|_| !sliced && !touched.made.is_empty())
+            .filter(|place| !self.may_be_given_after(place))
             .and_then(|place| self.step_state(place, true).ok())
             .and_then(|state| self.sole_owner(&state, &touched.made).ok());
         Paste {
@@ -162,6 +180,11 @@ impl StateIndex<'_> {
             Some(from) => *from != self.sole_owner(&after, &touched.made)?,
             None => false,
         };
+        // cadmpeg gives a body its last owner at every earlier step, and does not say so where a
+        // later item moved it to another component.
+        if elsewhere && self.may_be_given_after(place) {
+            return Err("a later step can have moved the copy or its source to another component, so the component each was in here is not certain; this is not supported yet".into());
+        }
         if !elsewhere {
             let ([source], [made]) = (sources, touched.made.as_slice()) else {
                 return Err("copying several bodies in one paste is not supported yet".into());
@@ -214,15 +237,19 @@ fn sole_shape(
         return Err(OTHER.into());
     }
     let shape = carriers(after, &new, made).ok_or(UNREAD)?;
-    if !carriers(before, &old, source)
+    let same = carriers(before, &old, source)
         .ok_or(UNREAD)?
         .matches(&shape)
-    {
+        .ok_or("this copy has too many faces and edges alike to compare with its source")?;
+    if !same {
         return Err(OTHER.into());
     }
-    // One whose curves and surfaces are not read can be the same shape.
+    // One whose curves and surfaces are not read or compared can be the same shape.
     if beside.iter().any(|id| {
-        coincides(id) && carriers(before, &old, id).is_none_or(|held| held.matches(&shape))
+        coincides(id)
+            && carriers(before, &old, id)
+                .and_then(|held| held.matches(&shape))
+                .unwrap_or(true)
     }) {
         return Err("another body with the same shape lies where its source does, so the source is not certain; this is not supported yet".into());
     }
@@ -236,8 +263,9 @@ struct Carriers {
 }
 
 impl Carriers {
-    fn matches(&self, other: &Self) -> bool {
-        same_members(&self.faces, &other.faces) && same_members(&self.edges, &other.edges)
+    /// `None` when that takes too long to say.
+    fn matches(&self, other: &Self) -> Option<bool> {
+        Some(same_members(&self.faces, &other.faces)? && same_members(&self.edges, &other.edges)?)
     }
 }
 
@@ -298,17 +326,83 @@ fn curve(geometry: &SolvedCurveGeometry, by: Option<Transform>) -> Option<Value>
     }
 }
 
-/// Whether the two lists hold the same values, in any order.
-fn same_members(first: &[Value], second: &[Value]) -> bool {
+/// The most pairs of values [`same_members`] looks at.
+const PAIRS: usize = 20_000_000;
+
+/// Whether the two lists hold the same values, in any order. `None` when too many of them are
+/// too much alike to say.
+fn same_members(first: &[Value], second: &[Value]) -> Option<bool> {
     if first.len() != second.len() {
-        return false;
+        return Some(false);
     }
-    let mut left: Vec<&Value> = second.iter().collect();
-    first.iter().all(|value| {
-        // A copy keeps the order of its source, so the match is almost always the first one left.
-        let found = left.iter().position(|other| same_value(value, other));
-        found.map(|at| left.remove(at)).is_some()
-    })
+    let mut others: Vec<(Mark, &Value, bool)> = second
+        .iter()
+        .map(|value| (Mark::of(value), value, false))
+        .collect();
+    others.sort_by(|(a, ..), (b, ..)| a.sum.total_cmp(&b.sum));
+    let mut pairs = 0_usize;
+    for value in first {
+        let mark = Mark::of(value);
+        let slack = mark.slack();
+        let from = others.partition_point(|(other, ..)| other.sum < mark.sum - slack);
+        let mut found = false;
+        for (other, against, used) in others.iter_mut().skip(from) {
+            if other.sum > mark.sum + slack {
+                break;
+            }
+            pairs = pairs.saturating_add(1);
+            if pairs > PAIRS {
+                return None;
+            }
+            if !*used && same_value(value, against) {
+                *used = true;
+                found = true;
+                break;
+            }
+        }
+        if !found {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+/// A sum over the numbers of a value, by which equal values lie next to each other.
+#[derive(Default)]
+struct Mark {
+    sum: f64,
+    numbers: usize,
+    size: f64,
+}
+
+impl Mark {
+    fn of(value: &Value) -> Self {
+        let mut mark = Self::default();
+        mark.add(value);
+        mark
+    }
+
+    fn add(&mut self, value: &Value) {
+        // None is above one, so the sums of equal values differ by no more than their numbers do.
+        const SHARES: [f64; 3] = [0.67, 0.54, 0.41];
+        match value {
+            Value::Number(number) => {
+                let share = SHARES.iter().cycle().nth(self.numbers % 3).unwrap_or(&1.0);
+                let part = number.as_f64().unwrap_or(0.0) * share;
+                self.sum += part;
+                self.size += part.abs();
+                self.numbers = self.numbers.saturating_add(1);
+            }
+            Value::Array(values) => values.iter().for_each(|value| self.add(value)),
+            Value::Object(fields) => fields.values().for_each(|value| self.add(value)),
+            _ => {}
+        }
+    }
+
+    /// How far the sum of an equal value can lie from this one, rounding included.
+    fn slack(&self) -> f64 {
+        SAME * self.numbers as f64 + self.size * 1e-9 + SAME
+    }
 }
 
 /// Whether two stated values agree, their numbers to [`SAME`].
@@ -327,5 +421,36 @@ fn same_value(first: &Value, second: &Value) -> bool {
                     .all(|(key, a)| b.get(key).is_some_and(|b| same_value(a, b)))
         }
         _ => first == second,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn members_are_matched_in_any_order_and_each_once() {
+        let line = |x: f64| json!({"kind": "line", "origin": {"x": x, "y": 0.0}});
+        let many = |shift: f64| -> Vec<Value> {
+            (0..30_000_u32)
+                .map(|n| line(f64::from(n) + shift))
+                .collect()
+        };
+        let mut turned = many(1e-7);
+        turned.reverse();
+        assert_eq!(same_members(&many(0.0), &turned), Some(true));
+        assert_eq!(same_members(&many(0.0), &many(1e-3)), Some(false));
+        // One value cannot stand for two.
+        let twice = [line(1.0), line(1.0)];
+        assert_eq!(same_members(&twice, &[line(1.0), line(2.0)]), Some(false));
+        assert_eq!(same_members(&twice, &twice), Some(true));
+        // The sums are alike; the values are not.
+        let other = json!({"kind": "circle", "origin": {"x": 1.0, "y": 0.0}});
+        assert_eq!(same_members(&[line(1.0)], &[other]), Some(false));
+        // Too many of one value are not compared to the end.
+        let same = vec![line(1.0); 30_000];
+        assert_eq!(same_members(&same, &same), None);
     }
 }

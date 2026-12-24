@@ -14,6 +14,8 @@ pub(super) const SHARED: &str =
     "it pastes bodies into this part and into another, which is not supported yet";
 const UNPROVEN: &str = "the stored states of the whole design do not prove which body it copies, or into which component; this is not supported yet";
 
+const USES_PASTED: &str = "it uses a face, an edge or a body of a pasted component that lies elsewhere than this part, which is not supported yet";
+
 /// The pastes of a design, as one part of it sees them.
 #[derive(Default)]
 pub(super) struct Pastes<'a> {
@@ -81,50 +83,61 @@ impl<'a> Pastes<'a> {
         self.shared.contains(id) || self.elsewhere.contains(id)
     }
 
-    /// Refuses each pasted component of `keep` that made or took away a body this part ends with
-    /// or another of its steps works on or names.
+    /// Refuses each pasted component of `keep` that made or took away a body this part ends with,
+    /// or one that no part ends with and another of its steps works on. A step that only uses a
+    /// face, an edge or a body of a pasted component is refused itself, unless `same_place` says
+    /// that the component holding the body has the part's own coordinates: the states give the
+    /// body in the coordinates of its component.
     pub fn refuse_components(
         &mut self,
         design: &Design,
         index: &stored_states::Index,
         bodies: &[&str],
         keep: &BTreeMap<&str, ()>,
+        owners: &BTreeMap<&str, BTreeSet<&str>>,
+        same_place: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
-        if index
-            .pasted
-            .keys()
-            .all(|id| !keep.contains_key(id.as_str()))
-        {
-            return Ok(());
-        }
-        let mut steps = Vec::new();
-        for feature in &design.features {
-            let id = feature.id.as_str();
-            if keep.contains_key(id) && !index.pasted.contains_key(id) {
-                steps.push(serde_json::to_value(feature).map_err(|err| err.to_string())?);
-            }
-        }
-        let mut names = Vec::new();
-        for step in &steps {
-            strings(step, &mut names);
-        }
+        let mut foreign: BTreeSet<&str> = BTreeSet::new();
         for (id, changed) in &index.pasted {
             if !keep.contains_key(id.as_str()) {
                 continue;
             }
-            let concerns = |body: &String| {
-                index
+            for body in changed {
+                let ends: BTreeSet<String> = index
                     .holders(body)
-                    .iter()
-                    .chain(std::iter::once(body))
-                    .any(|body| bodies.contains(&body.as_str()))
-                    || names.iter().any(|name| index.is_of(name, body))
-                    || index.feature_bodies.iter().any(|(step, worked_on)| {
+                    .into_iter()
+                    .filter(|body| owners.contains_key(body.as_str()))
+                    .collect();
+                let worked_on = || {
+                    index.feature_bodies.iter().any(|(step, worked_on)| {
                         step != id && keep.contains_key(step.as_str()) && worked_on.contains(body)
                     })
-            };
-            if changed.iter().any(concerns) {
-                self.refused.insert(id.clone(), PASTE_CHANGES_BODIES);
+                };
+                if ends.iter().any(|body| bodies.contains(&body.as_str()))
+                    || (ends.is_empty() && worked_on())
+                {
+                    self.refused.insert(id.clone(), PASTE_CHANGES_BODIES);
+                } else if ends.is_empty() || !ends.iter().all(|body| same_place(body)) {
+                    foreign.insert(body);
+                }
+            }
+        }
+        if foreign.is_empty() {
+            return Ok(());
+        }
+        for feature in &design.features {
+            let id = feature.id.as_str();
+            if !keep.contains_key(id) || index.pasted.contains_key(id) {
+                continue;
+            }
+            let row = serde_json::to_value(feature).map_err(|err| err.to_string())?;
+            let mut names = Vec::new();
+            strings(&row, &mut names);
+            let uses = names
+                .iter()
+                .any(|name| foreign.iter().any(|body| index.is_of(name, body)));
+            if uses {
+                self.refused.entry(id.to_owned()).or_insert(USES_PASTED);
             }
         }
         Ok(())

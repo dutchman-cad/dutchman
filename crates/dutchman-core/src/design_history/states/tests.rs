@@ -4183,6 +4183,39 @@ fn an_assumed_owner_proves_no_component() {
 }
 
 #[test]
+fn a_later_item_that_can_move_a_body_leaves_the_components_open() {
+    let source = ("source", 20.0, Some(SCOPE));
+    let project = |later: &str, to: &str| {
+        let later = feature(3, "Later", native(later));
+        project_paste_with(
+            copy_of(Some(SOURCE)),
+            Some(&[source]),
+            &[source, ("pasted", 20.0, Some(to))],
+            &[],
+            move |wire| {
+                let member = json!({"kind":"feature","value":later["id"]});
+                let design = &mut wire["design"];
+                design["features"].as_array_mut().unwrap().push(later);
+                let members = &mut design["containers"][0]["value"]["members"];
+                members.as_array_mut().unwrap().push(member);
+            },
+        )
+    };
+    for (later, to, kind) in [
+        ("f3d:BodyToComponent", OTHER, "native"),
+        ("f3d:Ground", OTHER, "base_feature"),
+        // Both end in one component, so one part holds both.
+        ("f3d:BodyToComponent", SCOPE, "move_body"),
+    ] {
+        let (row, messages) = project(later, to);
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{later} {messages}");
+        let open = messages.contains("a later step can have moved");
+        assert_eq!(open, kind == "native", "{messages}");
+    }
+}
+
+#[test]
 fn a_pasted_component_stops_the_history_only_when_it_changes_its_own_component() {
     let source = |owner| ("source", 20.0, owner);
     let pasted = |owner| ("pasted", 20.0, owner);
