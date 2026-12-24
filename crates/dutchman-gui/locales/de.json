@@ -508,8 +508,8 @@
     "text": "Die Tag-Ordner der Datei konnten nicht gelesen werden, daher kann etwas sichtbar sein, das SketchUp ausblendet; blenden Sie es in SolidCraft aus, wenn Sie es nicht sehen möchten."
   },
   "result.sketchup_tag_unnamed": {
-    "source": "Some faces or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide their body or sketch in SolidCraft if you don't want to see it.",
-    "text": "Einige Flächen oder Linien haben ein Tag, das die Datei nicht benennt, und sind daher sichtbar, auch wenn SketchUp sie ausblendet; blenden Sie den Körper oder die Skizze bei Bedarf in SolidCraft aus."
+    "source": "Some components, faces, or lines have a tag that the file doesn't name, so they are visible even if SketchUp hides them; hide the component, body, or sketch in SolidCraft if you don't want to see it.",
+    "text": "Einige Komponenten, Flächen oder Linien haben ein Tag, das die Datei nicht benennt, und sind daher sichtbar, auch wenn SketchUp sie ausblendet; blenden Sie die Komponente, den Körper oder die Skizze bei Bedarf in SolidCraft aus."
   },
   "result.sketchup_tags_not_written": {
     "source": "SketchUp's tags weren't carried over, because SolidCraft designs have none; name the groups and components in SketchUp if you need to tell them apart.",

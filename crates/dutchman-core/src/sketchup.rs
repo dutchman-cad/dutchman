@@ -685,6 +685,14 @@ impl Definitions {
             "SketchUp tags are not in a SolidCraft design, which has no tags; a body they hide stays hidden when all its faces are",
         );
         say(
+            document.untagged_faces,
+            Severity::Degraded,
+            "tags",
+            TAGS_NOT_WRITTEN,
+            "tagged face, counted once per component, is in a body or a cavity whose faces do not all have that tag, so the tag is not kept with the body",
+            "tagged faces, counted once per component, are in bodies or cavities whose faces do not all have the same tag, so their tags are not kept with the body",
+        );
+        say(
             document.unnamed_wires,
             Severity::Degraded,
             "tags",
@@ -699,6 +707,14 @@ impl Definitions {
             TAG_UNNAMED,
             "face has a tag the file does not name: it is untagged, and shows even if SketchUp hides the tag",
             "faces have a tag the file does not name: they are untagged, and show even if SketchUp hides the tag",
+        );
+        say(
+            document.unnamed_placement_tags,
+            Severity::Degraded,
+            "tags",
+            TAG_UNNAMED,
+            "placed component or group has a tag the file does not name: it is untagged, and shows even if SketchUp hides the tag",
+            "placed components or groups have a tag the file does not name: they are untagged, and show even if SketchUp hides the tag",
         );
         say(
             self.copies,
@@ -1843,6 +1859,38 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_tag_that_is_lost_is_said_for_placements_and_faces() {
+        let mut document = dutchman_skp::Document {
+            parts: vec![part(cube(0.0, 1.0))],
+            instances: vec![placed(0, None, None)],
+            unnamed_placement_tags: 1,
+            untagged_faces: 5,
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        build(&document, &mut report).unwrap();
+        assert_eq!(report.losses().len(), 2, "{:?}", report.losses());
+        let [placement] = details(&report, TAG_UNNAMED).try_into().unwrap();
+        assert!(
+            placement.starts_with("1 placed component or group has a tag"),
+            "{placement}"
+        );
+        let [faces] = details(&report, TAGS_NOT_WRITTEN).try_into().unwrap();
+        assert!(faces.starts_with("5 tagged faces, counted"), "{faces}");
+
+        // Beside each kind that can have such a tag, each has its own count.
+        document.unnamed_tags = 2;
+        document.unnamed_wires = 3;
+        let mut report = Report::default();
+        build(&document, &mut report).unwrap();
+        let said = details(&report, TAG_UNNAMED);
+        assert_eq!(said.len(), 3, "{said:?}");
+        for count in ["3 drawn lines", "2 faces", "1 placed component"] {
+            assert!(said.iter().any(|note| note.starts_with(count)), "{said:?}");
+        }
+    }
+
     /// A block with one face gone, so that it stays open for `reason`.
     fn open_part(name: &str, reason: dutchman_skp::OpenReason) -> dutchman_skp::Part {
         let mut faces = cube(0.0, 1.0);
@@ -2038,6 +2086,28 @@ mod tests {
             said.contains("draw the edges again or place the components in the model"),
             "{said}"
         );
+    }
+
+    #[test]
+    fn each_kind_of_file_without_faces_has_its_own_refusal() {
+        for (edges, unplaced_components, pictures, wanted) in [
+            (0, 0, 1, sketchup_notes::NO_FACES),
+            (2, 0, 0, sketchup_notes::ONLY_EDGES),
+            (0, 3, 0, sketchup_notes::ONLY_UNPLACED),
+            (2, 3, 0, sketchup_notes::EDGES_AND_UNPLACED),
+        ] {
+            let left_out = dutchman_skp::LeftOut {
+                edges,
+                unplaced_components,
+                pictures,
+                ..Default::default()
+            };
+            let details = format!("{wanted} Details: it holds only {left_out}");
+            let Error::SketchUp(said) = refusal(dutchman_skp::Error::NoFaces(left_out)) else {
+                panic!("a refusal of a SketchUp file expected");
+            };
+            assert_eq!(said, details);
+        }
     }
 
     #[test]
