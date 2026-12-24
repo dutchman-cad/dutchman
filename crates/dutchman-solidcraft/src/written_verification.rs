@@ -177,14 +177,12 @@ impl SolidCraftWriter {
                 "verification/incomplete",
                 why,
             );
-            if let Some(outcome) = report.outcome_mut() {
-                outcome.check = match &outcome.check {
-                    Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
-                    Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
-                    Check::Differs(previous) => Check::Differs(format!("{previous}; {why}")),
-                    _ => Check::Unverified(why.clone()),
-                };
-            }
+            report.revise_check(|check| match check {
+                Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
+                Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
+                Check::Differs(previous) => Check::Differs(format!("{previous}; {why}")),
+                _ => Check::Unverified(why.clone()),
+            });
         }
         for one in failed.iter().take(NAMED_LOSSES) {
             report.push_coded(

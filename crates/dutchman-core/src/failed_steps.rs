@@ -53,9 +53,10 @@ impl Report {
             n => named.push(format!("and {n} more")),
         }
         Some(format!(
-            "{steps} in SolidCraft, so the shape can be wrong there ({}). Convert again with a \
-             longer --verify-timeout, or repair or suppress the step in SolidCraft.",
-            named.join("; ")
+            "{steps} in SolidCraft, so the shape can be wrong there ({}). Repair or suppress {} in \
+             SolidCraft.",
+            named.join("; "),
+            if count == 1 { "the step" } else { "the steps" }
         ))
     }
 }
@@ -88,11 +89,32 @@ mod tests {
             "{said}"
         );
         assert!(said.contains("\"Offset1\": no face there"), "{said}");
+        // The time to check has no part in how the design is built.
+        assert!(
+            said.ends_with("Repair or suppress the step in SolidCraft."),
+            "{said}"
+        );
         assert_eq!(report.outcome().unwrap().check, Check::Partial(said));
         // A later check that finds none withdraws it.
         report.record_failed_steps(Vec::new());
         assert_eq!(report.incomplete_message(), None);
         assert_eq!(report.outcome().unwrap().check, Check::Verified);
+    }
+
+    #[test]
+    fn a_check_revised_after_writing_outlasts_what_is_recorded_later() {
+        let mut report = Report::default();
+        report.set_outcome(Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        let revised = Check::Partial("a step was removed".to_owned());
+        report.revise_check(|_| revised.clone());
+        assert_eq!(report.outcome().unwrap().check, revised);
+        report.record_failed_steps(vec![step("Offset1")]);
+        report.record_failed_steps(Vec::new());
+        assert_eq!(report.outcome().unwrap().check, revised);
     }
 
     #[test]

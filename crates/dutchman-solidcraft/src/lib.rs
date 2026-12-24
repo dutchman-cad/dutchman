@@ -5643,6 +5643,7 @@ impl SolidCraftWriter {
             .part_check_timeout
             .unwrap_or_else(|| self.opening_budget());
         let mut alone = Vec::new();
+        let records: Vec<_> = parts.iter().map(|part| missing::record(part)).collect();
         for &(judged, part, source, placed, settled, surface) in &checks {
             let record = missing::record(part);
             let known = judged
@@ -5700,7 +5701,15 @@ impl SolidCraftWriter {
                     match opened {
                         Some(opened) => {
                             if judge {
-                                missing::opened(part, &opened, report);
+                                let alike = records
+                                    .iter()
+                                    .filter(|known| known.same_part(&record))
+                                    .count();
+                                if alike > 1 {
+                                    missing::opened_of_several(part, &opened, report);
+                                } else {
+                                    missing::opened(part, &opened, report);
+                                }
                                 if surface {
                                     explained |= report
                                         .missing_geometry()
@@ -6180,10 +6189,31 @@ impl SolidCraftWriter {
                         self.history_summary(history),
                     );
                     report.push(Severity::Degraded, HISTORY, &message);
-                    // The replay matched our own import; the source's volume is another witness.
-                    let opened = final_evaluator
-                        .as_ref()
-                        .and_then(|cli| verify::opened(cli.as_ref(), self.timeout, &written));
+                    // The replay matched our own import, which may itself lack geometry. The
+                    // source is another witness.
+                    let opened = if unverified.is_none() {
+                        // The written design shows the same bodies, and is opened anyway.
+                        let opened = final_evaluator
+                            .as_ref()
+                            .and_then(|cli| verify::opened(cli.as_ref(), self.timeout, &written));
+                        match &opened {
+                            Some(opened) => missing::opened(model, opened, report),
+                            None => missing::unchecked(model, report),
+                        }
+                        opened
+                    } else {
+                        // The hidden history's bodies would hide what the original lacks.
+                        let original =
+                            self.history_design(model, history, &step, Live::Original, false)?;
+                        self.check_import(
+                            model,
+                            &original,
+                            report,
+                            progress,
+                            final_evaluator.as_ref(),
+                        )
+                        .1
+                    };
                     self.compare_shape(model, opened.as_ref(), report);
                     let outcome = Outcome {
                         mode: Mode::PartialHistory,

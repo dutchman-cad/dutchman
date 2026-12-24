@@ -47051,6 +47051,14 @@ fn without_body_kinds(mut model: Model, edit: impl FnOnce(&mut Value)) -> Model 
 
 /// `convert` for a source whose reader reported "Unsupported step" as a custom feature.
 fn convert_custom(model: &Model) -> (Value, Report) {
+    convert_custom_with(model, std::sync::Arc::new(MeasuringEvaluator::default()))
+}
+
+/// [`convert_custom`], measured by `evaluator`.
+fn convert_custom_with(
+    model: &Model,
+    evaluator: std::sync::Arc<dyn dutchman_solidcraft::SolidCraftEvaluator>,
+) -> (Value, Report) {
     let mut report = Report::default();
     report.push_coded(
         Severity::Degraded,
@@ -47060,11 +47068,7 @@ fn convert_custom(model: &Model) -> (Value, Report) {
          feature's stored parameters do not say which operation it performs; kept the final STEP \
          geometry; subject: Unsupported step",
     );
-    convert_reporting(
-        model,
-        &SolidCraftWriter::new().evaluator(std::sync::Arc::new(MeasuringEvaluator::default())),
-        report,
-    )
+    convert_reporting(model, &SolidCraftWriter::new().evaluator(evaluator), report)
 }
 
 /// A custom feature that makes the cube, a sketch on the cube's bottom face, and an extrude that
@@ -47110,6 +47114,80 @@ fn custom_feature_first(stored: bool) -> Model {
     design["evaluations"] = json!([records]);
     *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     without_body_kinds(model, |_| {})
+}
+
+// The replay matches the import, so only the source's own preview shows that both lack a body.
+#[test]
+fn a_frozen_step_does_not_hide_that_the_import_is_smaller_than_the_preview() {
+    let _integration_test = crate::parallel_test();
+    let mut model = blocked_between_two_extrudes(
+        Some(2),
+        json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0]}}),
+    );
+    model.preview = Some(dutchman_core::Preview {
+        size: [10.0, 10.0, 40.0],
+        area: 1200.0,
+        corners: [10.0, 10.0, 40.0],
+        apart: 0.0,
+    });
+    let host = std::sync::Arc::new(MeasuringEvaluator::default());
+    let (_, report) = convert(&model, &SolidCraftWriter::new().evaluator(host.clone()));
+    assert_eq!(losses_coded(&report, "history/frozen-step").len(), 1);
+    assert_eq!(report.missing_geometry().count(), 1, "{report:?}");
+    let why = report.incomplete_message().unwrap();
+    assert!(why.contains("the preview in the file measures"), "{why}");
+    // The design's own opening answers this, without another run for the original.
+    assert!(!host
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|call| call == "import"));
+}
+
+/// A SolidCraft that can't replay a history, and opens the original alone without a body.
+#[derive(Debug, Default)]
+struct NoOriginalBody(MeasuringEvaluator);
+
+impl dutchman_solidcraft::SolidCraftEvaluator for NoOriginalBody {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        match label {
+            "history" => Err("no answer".to_owned()),
+            "import" => Ok(json!({"bodies": [], "timeline": []})),
+            _ => {
+                dutchman_solidcraft::SolidCraftEvaluator::evaluate(&self.0, design, timeout, label)
+            }
+        }
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        dutchman_solidcraft::SolidCraftEvaluator::run(&self.0, design, commands, timeout, label)
+    }
+}
+
+#[test]
+fn a_hidden_history_with_a_frozen_step_does_not_stand_in_for_a_missing_body() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = convert_custom_with(
+        &custom_feature_first(true),
+        std::sync::Arc::new(NoOriginalBody::default()),
+    );
+    assert_eq!(losses_coded(&report, "history/frozen-step").len(), 1);
+    let missing: Vec<_> = report.missing_geometry().collect();
+    assert_eq!(missing.len(), 1, "{report:?}");
+    assert_eq!(missing[0].bodies_missing, 1);
+    assert!(report.incomplete_message().is_some());
 }
 
 /// The type and name of each step of a document.

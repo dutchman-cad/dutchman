@@ -397,9 +397,9 @@ report schemas and field names are unchanged.
 
 | Code | Meaning |
 |---|---|
-| 0 | The design was converted with no unplaced parts and no missing geometry (`convert`) or read (`inspect`, `contents`). Other losses do not change this. `diagnose --narrow`, `--same-failure`, and `--make-report` say what their codes mean in their own schemas below. |
+| 0 | The design was converted with no unplaced parts, no missing geometry, no steps that fail to rebuild, and no edges far off their faces (`convert`) or read (`inspect`, `contents`). Other losses do not change this. `diagnose --narrow`, `--same-failure`, and `--make-report` say what their codes mean in their own schemas below. |
 | 1 | It could not be: unsupported or unreadable input, no geometry, or an output that could not be written. Partial outputs use code 3. With `--json`, the report has `"ok": false`. |
-| 3 | Partial conversion with unplaced parts or missing geometry; an output was produced and `verification.status` is `partial`. |
+| 3 | Partial conversion with unplaced parts, missing geometry, [steps that don't rebuild](#steps-that-dont-rebuild), or [edges far off their faces](#edges-off-their-faces); an output was produced and `verification.status` is `partial`. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
 A design with no geometry gives exit code 1, and no design is written. With `--json`,
@@ -493,7 +493,7 @@ Explicit output paths keep their given extension. The container format stays `so
 
 | Field | Meaning |
 |---|---|
-| `ok` | `true` when the design was written with no unplaced parts and no missing geometry. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI returns exit code 3. See `completeness`. |
+| `ok` | `true` when the design was written with no unplaced parts, no missing geometry, no steps that fail to rebuild, and no edges far off their faces. With any of these, an output can still be written with `ok: false` and partial verification; the conversion CLI returns exit code 3. See `completeness`, [steps that don't rebuild](#steps-that-dont-rebuild), and [edges off their faces](#edges-off-their-faces). |
 | `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `history_memory_uncertain` is `true` when history is kept and its memory is not measured well for the format (SolidWorks parts and assemblies): the peak can then be far above `peak_bytes` and `memory_band`. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion, and checking costs; other formats keep their combined heuristic. |
 | `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files only (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
 | `threads` | `{requested, used}` records the per-part worker limit (`0`: automatic, `1`: serial) and the bounded maximum used across component slicing and SolidCraft preparation. Counts are limited by part count and available memory, and never below `1`. Present on SolidCraft writes and on assembly reads that reach component slicing, including inspection and other output formats; omitted for pre-read estimates and reads/writers with no part-worker stage. Batch entries and watch reports carry it within each conversion report. Native decoding stays serial. |
@@ -3661,7 +3661,9 @@ geometry. The surfaces may be slightly wrong where they do, although every face 
 The `reason` code is `edges_off_faces`, or `missing_geometry` when faces or bodies are also
 missing; its `message` then has both sentences. Where a design's feature lists only its first
 warnings, the CLI reads that STEP import again for the whole list. A host that runs SolidCraft
-itself, such as the plugin, reads only the warnings listed.
+itself, such as the plugin, reads only the warnings listed. When the whole list can't be had, an
+informational loss says so, with the code `geometry/edge-gaps-not-listed`, or
+`verification/out-of-time` when time ran out.
 
 ### Volume compared with the source
 

@@ -142,11 +142,13 @@ fn judge(found: Vec<Found>, diagonals: &BTreeMap<String, f64>) -> Vec<EdgeGap> {
     gaps
 }
 
-/// The STEP payloads of the import features with these ids.
-fn step_blobs(design: &[u8], features: &BTreeSet<u64>) -> Option<Vec<Vec<u8>>> {
+/// The STEP payloads of the import features with these ids that can be read, and whether that
+/// is all of them.
+fn step_blobs(design: &[u8], features: &BTreeSet<u64>) -> Option<(Vec<Vec<u8>>, bool)> {
     let mut archive = zip::ZipArchive::new(Cursor::new(design)).ok()?;
     let doc: Value = serde_json::from_reader(archive.by_name("document.json").ok()?).ok()?;
-    let names: BTreeSet<&str> = doc
+    // An import that names no payload is one that can't be read.
+    let names: BTreeSet<Option<&str>> = doc
         .get("features")?
         .as_array()?
         .iter()
@@ -156,14 +158,19 @@ fn step_blobs(design: &[u8], features: &BTreeSet<u64>) -> Option<Vec<Vec<u8>>> {
                 .and_then(Value::as_u64)
                 .is_some_and(|id| features.contains(&id))
         })
-        .filter_map(|feature| feature.get("step_blob")?.as_str())
+        .filter(|feature| {
+            feature.get("step_blob").is_some()
+                || feature.get("type").and_then(Value::as_str) == Some("import")
+        })
+        .map(|feature| feature.get("step_blob")?.as_str())
         .collect();
-    let blobs = names
+    let wanted = names.len();
+    let blobs: Vec<Vec<u8>> = names
         .into_iter()
-        .map(|name| {
+        .filter_map(|name| {
             let mut bytes = Vec::new();
             archive
-                .by_name(name)
+                .by_name(name?)
                 .ok()?
                 .take(crate::step::MAX_STEP_BYTES as u64)
                 .read_to_end(&mut bytes)
@@ -171,7 +178,8 @@ fn step_blobs(design: &[u8], features: &BTreeSet<u64>) -> Option<Vec<Vec<u8>>> {
             Some(bytes)
         })
         .collect();
-    blobs
+    let all = blobs.len() == wanted;
+    Some((blobs, all))
 }
 
 /// Records what `result`, SolidCraft's evaluation of the finished `design`, says of edges off
@@ -207,7 +215,9 @@ pub(crate) fn record(
     if !cut.is_empty() {
         let started = Instant::now();
         let mut stopped = false;
-        for step in step_blobs(design, &cut).unwrap_or_default() {
+        let (steps, all) = step_blobs(design, &cut).unwrap_or_default();
+        let mut unanswered = !all;
+        for step in steps {
             let remaining = budget.saturating_sub(started.elapsed());
             if remaining.is_zero() {
                 stopped = true;
@@ -215,6 +225,7 @@ pub(crate) fn record(
             }
             let warnings = cli.import_warnings(&step, remaining, "edge-gaps");
             stopped |= warnings.is_none() && started.elapsed() >= budget;
+            unanswered |= warnings.is_none();
             for warning in warnings.unwrap_or_default() {
                 found.extend(parse(&warning));
             }
@@ -229,6 +240,15 @@ pub(crate) fn record(
                     "not every edge off its faces is listed: {}",
                     crate::evaluator::ran_out(started.elapsed())
                 ),
+            );
+        } else if unanswered {
+            report.push_coded_at(
+                Stage::SolidCraft,
+                Severity::Info,
+                GEOMETRY,
+                "geometry/edge-gaps-not-listed",
+                "not every edge off its faces is listed: SolidCraft gave no full list, so check \
+                 the edges of the imported bodies in SolidCraft",
             );
         }
     }

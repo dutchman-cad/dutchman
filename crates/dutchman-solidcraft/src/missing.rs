@@ -549,6 +549,21 @@ pub(crate) fn written(model: &Model, open: usize, report: &mut Report) {
 
 /// Records the part as SolidCraft opens it: what is missing, or that nothing is.
 pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
+    let found = found(model, opened, report);
+    report.record_missing_geometry(found);
+}
+
+/// [`opened`] for a part that a record can't tell from another part of the assembly. That it is
+/// whole then withdraws nothing, since what is recorded may be the other part's.
+pub(crate) fn opened_of_several(model: &Model, opened: &Opened, report: &mut Report) {
+    let found = found(model, opened, report);
+    if !found.is_none() {
+        report.record_missing_geometry(found);
+    }
+}
+
+/// What the part lacks as SolidCraft opens it.
+fn found(model: &Model, opened: &Opened, report: &mut Report) -> MissingGeometry {
     let (found, not_compared) = check(model, opened);
     if let Some(why) = not_compared {
         report.push_coded_at(
@@ -563,7 +578,7 @@ pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
             ),
         );
     }
-    report.record_missing_geometry(crate::preview::compare(model, opened, found));
+    crate::preview::compare(model, opened, found)
 }
 
 /// Whether `opened` holds everything `model` does.
@@ -1786,6 +1801,60 @@ mod tests {
         );
         // The part says it; the assembly doesn't say it again.
         assert_eq!(assembly_losses(&report), []);
+    }
+
+    /// A SolidCraft that opens the first part by itself with five open faces, and the later
+    /// ones with six; it counts them.
+    #[derive(Debug, Default)]
+    struct FirstLacksAFace(std::sync::Mutex<usize>);
+
+    impl crate::SolidCraftEvaluator for FirstLacksAFace {
+        fn evaluate(&self, _: &[u8], _: std::time::Duration, _: &str) -> Result<Value, String> {
+            let mut calls = self.0.lock().unwrap();
+            *calls += 1;
+            let faces = if *calls == 1 { 5 } else { 6 };
+            Ok(json!({"bodies": [{
+                "name": "Body", "volume_mm3": 0.0, "area_mm2": 500.0, "closed": false,
+                "faces": faces, "bbox": {"min": [0.0, 0.0, 0.0], "max": [10.0, 10.0, 10.0]},
+            }], "timeline": []}))
+        }
+
+        fn run(
+            &self,
+            _: &[u8],
+            _: &[Value],
+            _: std::time::Duration,
+            _: &str,
+        ) -> Result<Vec<Value>, String> {
+            Err("No commands expected".to_owned())
+        }
+    }
+
+    #[test]
+    fn a_whole_part_does_not_withdraw_what_another_of_its_name_lacks() {
+        // From one file, from a file that isn't known, and from another one.
+        for file in [Some("Set.par"), None, Some("Other.par")] {
+            let mut first = cube_as(BodyKind::Sheet);
+            first.source_file = Some("Set.par".to_owned());
+            let mut second = cube_as(BodyKind::Sheet);
+            second.source_file = file.map(str::to_owned);
+            let assembly = assembly_of(vec![(first, 1), (second, 1)]);
+            let host = std::sync::Arc::new(FirstLacksAFace::default());
+            let cli: std::sync::Arc<dyn crate::SolidCraftEvaluator> = host.clone();
+            let writer = crate::SolidCraftWriter::new()
+                .import_only(true)
+                .target_version(Some(crate::SolidCraftVersion::default()))
+                .opening_timeout(MINUTE);
+            let mut report = Report::default();
+            let whole = whole_assembly(0, 2, Some(10));
+            writer.check_parts(&assembly, Some(&whole), &mut report, Some(&cli));
+            assert_eq!(*host.0.lock().unwrap(), 2, "{file:?}");
+            assert_eq!(
+                report.missing_geometry_message().as_deref(),
+                Some("1 of 6 faces is missing from \"Cover\"."),
+                "{file:?}"
+            );
+        }
     }
 
     /// What the report says the assembly alone lacks, and how severe each is.
