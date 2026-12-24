@@ -119,24 +119,15 @@ impl OmittedBodies {
         self.0.iter().any(|omission| omission.hides(scope, records))
     }
 
-    /// Every body a stopped history of `scope` holds, whether a state leaves it out or not. `None`
-    /// when the decode doesn't name them all.
-    pub(super) fn named(&self, scope: &str) -> Option<BTreeSet<&str>> {
-        let mut found = BTreeSet::new();
-        for omission in &self.0 {
-            if omission
-                .scope
-                .as_deref()
-                .is_some_and(|named| named != scope)
-            {
-                continue;
-            }
-            if omission.bodies.is_empty() {
-                return None;
-            }
-            found.extend(omission.bodies.iter().map(String::as_str));
-        }
-        Some(found)
+    /// The bodies of the one stopped history of `scope`, whether a state leaves them out or not.
+    /// `None` when several are stopped, or the decode doesn't name its bodies.
+    pub(super) fn of_one_history(&self, scope: &str) -> Option<&BTreeSet<String>> {
+        let mut stopped = self
+            .0
+            .iter()
+            .filter(|omission| omission.scope.as_deref().is_none_or(|named| named == scope));
+        let one = stopped.next()?;
+        (stopped.next().is_none() && !one.bodies.is_empty()).then_some(&one.bodies)
     }
 
     /// The bodies a state of `scope` holding `records` leaves out, `None` when the decode doesn't

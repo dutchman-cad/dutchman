@@ -3431,7 +3431,7 @@ fn a_step_that_sweeps_one_region_names_its_body_beside_omitted_ones() {
             "region": {"outer": ring, "holes": []}}}})
     };
     let elsewhere = "synthetic:stopped:body#0";
-    let made = |omitted: &str, picks: Value, change: &dyn Fn(&mut Value)| {
+    let run = |omitted: &[&str], picks: Value, change: &dyn Fn(&mut Value)| {
         let (ir, _, _) = second_body_after_a_sketch();
         let mut wire = crate::ir_wire::to_value(&ir).unwrap();
         wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
@@ -3444,11 +3444,14 @@ fn a_step_that_sweeps_one_region_names_its_body_beside_omitted_ones() {
         step["definition"]["operation"]["value"]["profile"]["picks"]["value"] = picks;
         change(&mut wire);
         let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
-        crate::design_history::omitted::record(&mut ir, &[stopped(omitted)]);
+        let losses: Vec<_> = omitted.iter().map(|bodies| stopped(bodies)).collect();
+        crate::design_history::omitted::record(&mut ir, &losses);
         let index = super::StateIndex::new(&ir);
         assert!(index.omits_bodies(&feature_id(3)));
         crate::design_history::state_pass::step(&index, &feature_id(3), false).1
     };
+    let made =
+        |omitted: &str, picks: Value, change: &dyn Fn(&mut Value)| run(&[omitted], picks, change);
     let same = |_: &mut Value| {};
     let second = "synthetic:earlier:body#0";
     assert_eq!(made(elsewhere, json!([region(2)]), &same), [second]);
@@ -3459,6 +3462,19 @@ fn a_step_that_sweeps_one_region_names_its_body_beside_omitted_ones() {
     assert_eq!(made(elsewhere, whole, &same), none);
     // The body is one the earlier state left out.
     assert_eq!(made(second, json!([region(2)]), &same), none);
+    // With two stopped histories the new body can be one that returned.
+    let two = [elsewhere, "synthetic:other:body#0"];
+    assert_eq!(run(&two, json!([region(2)]), &same), none);
+    // A setting the reader could not place may part the solid.
+    let unread = |wire: &mut Value| {
+        for step in wire["design"]["features"].as_array_mut().unwrap() {
+            if step["id"] == json!(feature_id(3)) {
+                step["definition"]["operation"]["value"]["native_options"] =
+                    json!({"f3d:wall": {"kind": "integers", "value": [1]}});
+            }
+        }
+    };
+    assert_eq!(made(elsewhere, json!([region(2)]), &unread), none);
     // No state says what stood before the step.
     let unknown = |wire: &mut Value| {
         wire["design"]["evaluations"]
