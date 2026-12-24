@@ -2349,10 +2349,11 @@ impl SolidCraftWriter {
             &model.name,
             evaluator,
         );
-        match opened {
-            Some(opened) => missing::opened_alone(model, &opened, report),
+        match &opened {
+            Some(opened) => missing::opened_alone(model, opened, report),
             None => missing::unchecked_alone(model, report),
         }
+        missing::note_open_surfaces(opened.as_ref(), report);
     }
 
     /// Judges a part's history that SolidCraft verified. It matches the original, and the
@@ -2367,11 +2368,11 @@ impl SolidCraftWriter {
         if self.memory_refusal().is_some() {
             return;
         }
-        if let Some(opened) =
-            evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
-        {
-            missing::opened_alone(model, &opened, report);
+        let opened = evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design));
+        if let Some(opened) = &opened {
+            missing::opened_alone(model, opened, report);
         }
+        missing::note_open_surfaces(opened.as_ref(), report);
     }
 
     /// Judges the parts of an assembly one by one, when the opened design leaves a doubt.
@@ -2383,6 +2384,7 @@ impl SolidCraftWriter {
         report: &mut Report,
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
     ) {
+        missing::note_open_surfaces(opened, report);
         let repeats = repeats::find(assembly);
         let mut parts = Vec::new();
         repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);

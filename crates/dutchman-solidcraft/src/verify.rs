@@ -2747,6 +2747,8 @@ pub(crate) struct Opened {
     pub closed_without_volume: u64,
     /// The faces of all bodies; `None` when SolidCraft doesn't count them for every body.
     pub faces: Option<u64>,
+    /// The bodies with faces that SolidCraft calls open.
+    pub open_surfaces: u64,
     /// The valid volumes together, in cubic millimeters.
     pub volume: f64,
     /// SolidCraft says that it left out or couldn't import some of the geometry.
@@ -2766,6 +2768,9 @@ impl Opened {
         };
         for body in &eval.bodies {
             opened.bodies = opened.bodies.saturating_add(1);
+            if body.closed == Some(false) && body.faces > Some(0) {
+                opened.open_surfaces = opened.open_surfaces.saturating_add(1);
+            }
             if body.volume.is_finite() && body.volume > NO_VOLUME {
                 opened.with_volume = opened.with_volume.saturating_add(1);
                 opened.volume += body.volume;
@@ -5745,6 +5750,7 @@ mod cli_tests {
                 with_volume: 1,
                 closed_without_volume: 1,
                 faces: Some(15),
+                open_surfaces: 1,
                 volume: 1000.0,
                 omitted: true,
             }

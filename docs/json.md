@@ -2994,6 +2994,9 @@ Faces and edges that we couldn't read always give a loss with their count, with 
 `geometry/faces-not-read` or `geometry/edges-not-read`, even when the opened result is
 complete.
 
+When bodies of the written design are open surfaces and not solids, one Info loss with the code
+`geometry/open-surface` says how many. A surface model has them too, so the exit code doesn't change.
+
 ### Steps that don't rebuild
 
 After writing the file, we open it in SolidCraft once more. If a step fails there, `ok` is `false`,

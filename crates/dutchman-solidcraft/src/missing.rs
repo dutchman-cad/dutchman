@@ -11,6 +11,9 @@ use dutchman_core::{MissingGeometry, Model, Report, Severity, Stage};
 
 use crate::{verify::Opened, GEOMETRY};
 
+/// The code for the note that bodies of the written design are open surfaces.
+const OPEN_SURFACE: &str = "geometry/open-surface";
+
 /// What the source holds of one part.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Source {
@@ -252,6 +255,33 @@ pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
     report.record_missing_geometry(judge(&Source::of(model), opened));
 }
 
+/// Says how many bodies of the written design are open surfaces. What was said of a design opened
+/// earlier no longer holds and goes, also when SolidCraft didn't open this one (`None`). A surface
+/// model has open surfaces too, so this is a note and leaves the exit code alone.
+pub(crate) fn note_open_surfaces(opened: Option<&Opened>, report: &mut Report) {
+    let earlier: Vec<String> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(OPEN_SURFACE))
+        .map(|loss| loss.detail.clone())
+        .collect();
+    for detail in earlier {
+        report.withdraw(GEOMETRY, &detail);
+    }
+    let detail = match opened.map_or(0, |opened| opened.open_surfaces) {
+        0 => return,
+        1 => "1 body is an open surface, not a solid.".to_owned(),
+        n => format!("{n} bodies are open surfaces, not solids."),
+    };
+    report.push_coded_at(
+        Stage::SolidCraft,
+        Severity::Info,
+        GEOMETRY,
+        OPEN_SURFACE,
+        detail,
+    );
+}
+
 /// As [`opened`], for a part converted on its own.
 pub(crate) fn opened_alone(model: &Model, opened: &Opened, report: &mut Report) {
     let source = Source::alone(model, report);
@@ -373,6 +403,7 @@ mod tests {
             with_volume: 1,
             closed_without_volume: 0,
             faces: Some(faces),
+            open_surfaces: 0,
             volume: 1000.0,
             omitted: false,
         }
@@ -612,6 +643,34 @@ mod tests {
             report.missing_geometry_message().as_deref(),
             Some("3 of 3 faces are missing from \"Cover\".")
         );
+    }
+
+    #[test]
+    fn the_last_opened_design_says_how_many_surfaces_are_open() {
+        let surface_open = |open_surfaces| Opened {
+            open_surfaces,
+            ..open_surface(6)
+        };
+        let mut report = Report::default();
+        for (count, said) in [
+            (0, None),
+            (2, Some("2 bodies are open surfaces, not solids.")),
+            (1, Some("1 body is an open surface, not a solid.")),
+            (0, None),
+        ] {
+            note_open_surfaces(Some(&surface_open(count)), &mut report);
+            let notes: Vec<_> = report
+                .losses()
+                .iter()
+                .map(|loss| (loss.severity, loss.detail.as_str()))
+                .collect();
+            let expected: Vec<_> = said.map(|said| (Severity::Info, said)).into_iter().collect();
+            assert_eq!(notes, expected);
+            assert_eq!(report.incomplete_message(), None);
+        }
+        note_open_surfaces(Some(&surface_open(1)), &mut report);
+        note_open_surfaces(None, &mut report);
+        assert!(report.losses().is_empty());
     }
 
     #[test]
