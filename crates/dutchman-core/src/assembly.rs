@@ -7757,7 +7757,11 @@ mod tests {
                         "Block",
                         design::extrude(1, Some(design::blind(5.0)), design::new_body()),
                     ),
-                    design::feature(2, "Other", operation),
+                    design::feature(
+                        2,
+                        "Other",
+                        design::extrude(2, Some(design::blind(6.0)), design::new_body()),
+                    ),
                 ],
                 vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
                 &[2],
