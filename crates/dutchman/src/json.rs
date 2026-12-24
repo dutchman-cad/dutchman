@@ -2480,6 +2480,7 @@ mod tests {
             largest_mm: 0.36,
             needs_a_look: true,
         }]);
+        report.record_wrong_bodies(vec!["Test".into()]);
         report.record_failed_steps(vec![FailedStep {
             name: "Test".into(),
             reason: "Synthetic reason".into(),
