@@ -986,7 +986,8 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     if let Some(message) = report.wrong_body_message() {
         out.insert(
             "wrong_bodies".to_owned(),
-            json!({"message": message, "count": report.wrong_bodies()}),
+            json!({"message": message, "count": report.wrong_bodies().len(),
+                "names": report.wrong_bodies().iter().take(100).collect::<Vec<_>>()}),
         );
     }
     if let Some(message) = report.failed_step_message() {
@@ -2365,12 +2366,13 @@ mod tests {
     #[test]
     fn a_wrong_body_in_an_assembly_makes_the_result_partial() {
         let mut report = Report::default();
-        report.record_wrong_bodies(8);
+        report.record_wrong_bodies(vec!["Wall".to_owned(), "Lid".to_owned()]);
         let mut partial = Value::Object(success(CONVERT, input(Path::new("test.iam")), &report));
         ensure_reason(&mut partial);
         assert_eq!(partial["ok"], false);
         assert_eq!(partial["verification"]["status"], "partial");
-        assert_eq!(partial["wrong_bodies"]["count"], 8);
+        assert_eq!(partial["wrong_bodies"]["count"], 2);
+        assert_eq!(partial["wrong_bodies"]["names"], json!(["Wall", "Lid"]));
         assert_eq!(partial["reason"]["code"], "wrong_bodies");
         assert_eq!(
             partial["reason"]["message"],
