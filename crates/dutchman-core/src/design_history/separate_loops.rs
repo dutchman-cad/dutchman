@@ -482,12 +482,29 @@ fn counterclockwise(ring: &[Piece]) -> Result<bool, &'static str> {
             .max(piece.high.0 - piece.low.0)
             .max(piece.high.1 - piece.low.1)
     });
-    // Ends that meet only within the tolerance leave this much of the area open.
-    let open = 4. * EPS * reach * ring.len() as f64;
+    // Ends that meet only within the tolerance leave this much of the area open, and ends joined
+    // farther apart as much as their distance does.
+    let open: f64 = ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .map(|(piece, next)| {
+            let d = sub(next.ends().0, piece.ends().1);
+            (4. * EPS).max(2. * d.0.hypot(d.1)) * reach
+        })
+        .sum();
     if twice.is_nan() || twice.abs() <= open {
         return Err(UNPROVED);
     }
     Ok(twice > 0.)
+}
+
+/// Whether the uses form closed loops that each prove an area larger than their joints leave open.
+pub(super) fn enclose(uses: &[(Value, P, P)], spans: &[(Curve, Curve)]) -> bool {
+    chains(uses).is_some_and(|loops| {
+        loops.iter().all(|steps| {
+            pieces(steps, uses, spans).is_some_and(|ring| counterclockwise(&ring).is_ok())
+        })
+    })
 }
 
 /// The loop's rows, counterclockwise around a region and clockwise around a hole.

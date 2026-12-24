@@ -8584,6 +8584,81 @@ fn solidcraft_extrudes_the_square_without_the_hole_that_touches_it() {
     assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
 }
 
+/// Regions beside the cube's sketch that close only at a line's end `gap` off the inside of
+/// another curve: the lower half of a 20 mm square, and a quarter of a 5 mm disk.
+fn nearly_met_histories(gap: f64) -> [(Model, f64); 2] {
+    let use_ = |key: u32, to: f64, reversed: bool| {
+        json!({"entity": format!("f3d:model:sketch-entity#{key}"),
+        "parameter_range": [0.0, to], "reversed": reversed})
+    };
+    let quarter = std::f64::consts::FRAC_PI_2;
+    [
+        (
+            vec![
+                line(5, [20.0, 0.0], [40.0, 0.0]),
+                line(6, [40.0, 0.0], [40.0, 20.0]),
+                line(7, [20.0, 10.0], [40.0 + gap, 10.0]),
+                line(8, [20.0, 10.0], [20.0, 0.0]),
+                line(9, [40.0, 20.0], [20.0, 20.0]),
+                line(10, [20.0, 20.0], [20.0, 10.0]),
+            ],
+            vec![
+                use_(5, 1.0, false),
+                use_(6, 0.5, false),
+                use_(7, 1.0, true),
+                use_(8, 1.0, false),
+            ],
+            200.0,
+        ),
+        (
+            vec![
+                circle(5, [30.0, 10.0], 5.0),
+                line(6, [30.0, 10.0], [35.0 + gap, 10.0]),
+                line(7, [30.0, 10.0], [30.0, 15.0 + gap]),
+            ],
+            vec![
+                use_(6, 1.0, false),
+                use_(5, quarter, false),
+                use_(7, 1.0, true),
+            ],
+            12.5 * quarter,
+        ),
+    ]
+    .map(|(curves, outer, area)| {
+        let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
+            "regions": [{"kind": "trimmed", "outer_boundary": outer, "hole_boundaries": []}]}});
+        let mut wire = cube_wire_with_history(2.0, profile, None);
+        wire["model"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .extend(curves);
+        (cube_model(&wire), 2.0 * area)
+    })
+}
+
+#[test]
+fn solidcraft_closes_an_outline_whose_line_ends_just_beside_a_curve() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // The largest gap the design reader joins, short of the curve and past it.
+    for gap in [-1e-6, -3.5e-7, 3.5e-7, 1e-6] {
+        for (model, want) in nearly_met_histories(gap) {
+            let writer = SolidCraftWriter::new().verification(Verification::Off);
+            let (design, report) = written_with(&model, &writer);
+            assert!(
+                history_line(&report).starts_with("2 of 2 features rebuilt"),
+                "{gap}: {report:?}"
+            );
+            let got = volumes(&cli, &design);
+            assert_eq!(got.len(), 1, "{gap}: {got:?}");
+            assert!(
+                (got[0] - want).abs() / want < 1e-3,
+                "{gap}: {got:?} vs {want}"
+            );
+        }
+    }
+}
+
 /// The same square with a line that ends inside it and a circle on the end of that line, all
 /// stated as one boundary: it runs along the line both ways and around the circle once.
 fn bridged_hole_history() -> Model {
