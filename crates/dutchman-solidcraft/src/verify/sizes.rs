@@ -4,13 +4,22 @@
 //! A feature's size is how much it changes a body's volume, as SolidCraft measures the body
 //! right before and right after it in the rebuilt design: the timeline is rolled to each step.
 //! Where that can't be done, the report says so once.
-use super::surfaces::own_name;
+use super::surfaces::{own_name, OUT_OF_TIME};
 use super::*;
 use serde_json::json;
 use std::collections::BTreeMap;
 
-/// The most timeline steps to measure.
-const MAX_STEPS: usize = 64;
+/// The timeline types that hold no volume, as SolidCraft names them. Every other is measured.
+const NO_VOLUME: [&str; 4] = [
+    "Sketch",
+    "ConstructionPlane",
+    "ConstructionAxis",
+    "ConstructionPoint",
+];
+
+/// What a comparison says about a history whose bodies match: `Err` why it is not confirmed, or
+/// `Ok` with something to add to "verified".
+pub(crate) type Note = Option<Result<String, String>>;
 
 /// The most features to name.
 const NAMED: usize = 3;
@@ -48,19 +57,25 @@ fn too_small(steps: &[(String, Volumes)], allowed: &Volumes) -> Vec<String> {
     found
 }
 
-/// The volume of each body after each step of `design` that can change one.
+/// The volume of each body after each step, and why the steps after those are missing.
+type Steps = (Vec<(String, Volumes)>, Option<&'static str>);
+
+const FAILED: &str = "SolidCraft did not measure the design step by step";
+
+/// The volume of each body after each step of `design` that can change one, in batches while the
+/// check has time.
 fn steps(
     cli: &(impl SolidCraftEvaluator + ?Sized),
-    timeout: Duration,
+    allowance: Allowance,
     design: &[u8],
-) -> Result<Vec<(String, Volumes)>, &'static str> {
-    const FAILED: &str = "SolidCraft did not measure the design step by step";
+) -> Result<Steps, &'static str> {
     if !cli.supports_measured_rollbacks() {
         return Err(FAILED);
     }
     let inspect = json!({"command": "document.inspect", "params": {}});
+    let left = allowance.left().ok_or(OUT_OF_TIME)?;
     let listed = cli
-        .run(design, &[inspect], timeout, "feature-list")
+        .run(design, &[inspect], left, "feature-list")
         .map_err(|_| FAILED)?;
     let timeline = listed
         .first()
@@ -70,11 +85,8 @@ fn steps(
     let mut features = Vec::new();
     for entry in timeline {
         let kind = entry.get("type").and_then(Value::as_str).unwrap_or("");
-        // Sketches and construction geometry hold no volume.
         if entry.get("suppressed").and_then(Value::as_bool) == Some(true)
-            || ["Sketch", "Plane", "Axis", "Point"]
-                .iter()
-                .any(|other| kind.contains(other))
+            || NO_VOLUME.contains(&kind)
         {
             continue;
         }
@@ -82,9 +94,22 @@ fn steps(
         let name = entry.get("name").and_then(Value::as_str).ok_or(FAILED)?;
         features.push((id, name.to_owned()));
     }
-    if features.len() > MAX_STEPS {
-        return Err("the design has more steps than are measured");
+    let mut measured = Vec::new();
+    for batch in features.chunks(BATCH) {
+        match measure(cli, allowance, design, batch) {
+            Ok(steps) => measured.extend(steps),
+            Err(why) => return Ok((measured, Some(why))),
+        }
     }
+    Ok((measured, None))
+}
+
+fn measure(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    allowance: Allowance,
+    design: &[u8],
+    features: &[(u64, String)],
+) -> Result<Vec<(String, Volumes)>, &'static str> {
     let script: Vec<Value> = features
         .iter()
         .flat_map(|(id, _)| {
@@ -94,14 +119,15 @@ fn steps(
             ]
         })
         .collect();
+    let left = allowance.left().ok_or(OUT_OF_TIME)?;
     let results = cli
-        .run(design, &script, timeout, "feature-sizes")
+        .run(design, &script, left, "feature-sizes")
         .map_err(|_| FAILED)?;
     if results.len() != script.len() {
         return Err(FAILED);
     }
     features
-        .into_iter()
+        .iter()
         .zip(results.iter().skip(1).step_by(2))
         .map(|((_, feature), measured)| {
             let rows = measured
@@ -117,7 +143,7 @@ fn steps(
                     ))
                 })
                 .collect();
-            Ok((feature, volumes))
+            Ok((feature.clone(), volumes))
         })
         .collect()
 }
@@ -125,7 +151,7 @@ fn steps(
 /// Adds `feature_sizes` to `evidence` when a body pair in it was measured from a mesh.
 pub(super) fn check(
     cli: &(impl SolidCraftEvaluator + ?Sized),
-    timeout: Duration,
+    allowance: Allowance,
     history: &[u8],
     source: &Eval,
     written: &Eval,
@@ -171,27 +197,27 @@ pub(super) fn check(
     let found = if unnamed {
         Err("a body measured from a mesh has no name of its own")
     } else {
-        steps(cli, timeout, history).map(|steps| too_small(&steps, &allowed))
+        steps(cli, allowance, history)
+            .map(|(steps, missing)| (too_small(&steps, &allowed), missing))
     };
     let sizes = match found {
-        Ok(features) if features.is_empty() => json!({"status": "pass"}),
-        Ok(features) => json!({"status": "not_confirmed", "features": features}),
-        Err(reason) => json!({"status": "not_checked", "reason": reason}),
+        Ok((features, _)) if !features.is_empty() => {
+            json!({"status": "not_confirmed", "features": features})
+        }
+        Ok((_, None)) => json!({"status": "pass"}),
+        Ok((_, Some(reason))) | Err(reason) => {
+            json!({"status": "not_checked", "reason": reason})
+        }
     };
     if let Some(evidence) = evidence.as_object_mut() {
         evidence.insert("feature_sizes".to_owned(), sizes);
     }
 }
 
-/// What the last comparison of `part` in `report` says about its small features: `Err` when
-/// some are not confirmed, which a history must not be called verified with, and `Ok` with a
-/// note when their sizes could not be told.
-pub(crate) fn note(report: &dutchman_core::Report, part: &str) -> Option<Result<String, String>> {
-    let entry = report
-        .verification_checks()
-        .iter()
-        .rev()
-        .find(|entry| entry.get("part").and_then(Value::as_str) == Some(part))?;
+/// What the evidence of one comparison says about a history whose bodies match. Surfaces that
+/// were not compared, or may lie in a free-form face, and small features a mesh can't show leave
+/// it not confirmed. Feature sizes that could not be told are a note: the surfaces were compared.
+pub(crate) fn note(entry: &Value) -> Note {
     let checks: Vec<&Value> = entry
         .pointer("/geometry/bodies")
         .and_then(Value::as_array)
@@ -199,24 +225,33 @@ pub(crate) fn note(report: &dutchman_core::Report, part: &str) -> Option<Result<
         .flatten()
         .filter_map(|body| body.pointer("/checks/surfaces"))
         .collect();
-    let said = |status: &str, key: &str| {
+    let with = |status: &str| {
         checks
             .iter()
-            .filter(|check| check.get("status").and_then(Value::as_str) == Some(status))
-            .find_map(|check| check.get(key)?.as_str())
+            .find(|check| check.get("status").and_then(Value::as_str) == Some(status))
     };
-    if let Some(surface) = said("not_confirmed", "surface") {
+    let said = |check: &Value, key: &str| {
+        check
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("unknown")
+            .to_owned()
+    };
+    if let Some(check) = with("not_checked") {
         return Some(Err(format!(
-            "not confirmed: {surface} may lie in a free-form face"
+            "not confirmed: the surfaces of body {} were not compared: {}",
+            said(check, "body"),
+            said(check, "reason")
         )));
     }
-    // A body measured from a mesh has no surfaces to compare, which `feature_sizes` covers.
-    let skipped = said("not_checked", "reason")
-        .filter(|reason| *reason != super::surfaces::MESH)
-        .map(|reason| format!("the surfaces of a body were not compared: {reason}"));
-    let Some(sizes) = entry.pointer("/geometry/feature_sizes") else {
-        return skipped.map(Ok);
-    };
+    if let Some(check) = with("not_confirmed") {
+        return Some(Err(format!(
+            "not confirmed: on body {}, {} may lie in a free-form face",
+            said(check, "body"),
+            said(check, "surface")
+        )));
+    }
+    let sizes = entry.pointer("/geometry/feature_sizes")?;
     match sizes.get("status")?.as_str()? {
         "not_confirmed" => {
             let features: Vec<&str> = sizes
@@ -232,7 +267,7 @@ pub(crate) fn note(report: &dutchman_core::Report, part: &str) -> Option<Result<
              could not be told: {}",
             sizes.get("reason")?.as_str()?
         ))),
-        _ => skipped.map(Ok),
+        _ => None,
     }
 }
 
@@ -294,5 +329,101 @@ mod tests {
         assert!(unconfirmed(&["Hole1"]).starts_with("not confirmed: Hole1 changes "));
         assert!(unconfirmed(&["a", "b", "c", "d", "e"])
             .starts_with("not confirmed: a, b, c, and 2 more change "));
+    }
+
+    /// A timeline of the given types, recording which steps are rolled to.
+    #[derive(Debug, Default)]
+    struct Timeline {
+        types: Vec<&'static str>,
+        rolled: std::sync::Mutex<Vec<u64>>,
+    }
+
+    impl SolidCraftEvaluator for Timeline {
+        fn supports_measured_rollbacks(&self) -> bool {
+            true
+        }
+
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("not used".to_owned())
+        }
+
+        fn run(
+            &self,
+            _: &[u8],
+            commands: &[Value],
+            _: Duration,
+            _: &str,
+        ) -> Result<Vec<Value>, String> {
+            let timeline: Vec<Value> = (0u64..)
+                .zip(&self.types)
+                .map(|(id, kind)| json!({"id": id, "name": kind, "type": kind}))
+                .collect();
+            Ok(commands
+                .iter()
+                .map(|command| {
+                    if let Some(id) = command.pointer("/params/feature").and_then(Value::as_u64) {
+                        if let Ok(mut rolled) = self.rolled.lock() {
+                            rolled.push(id);
+                        }
+                    }
+                    json!({"timeline": timeline, "bodies": []})
+                })
+                .collect())
+        }
+    }
+
+    #[test]
+    fn only_the_types_that_hold_no_volume_are_skipped() {
+        let cli = Timeline {
+            types: vec![
+                "Sketch",
+                "ConstructionPlane",
+                "ConstructionAxis",
+                "ConstructionPoint",
+                "SplitBodyFeature",
+                "PointedSomethingNew",
+            ],
+            ..Timeline::default()
+        };
+        let measured = steps(&cli, Allowance::new(Duration::from_secs(60)), b"design");
+        assert!(measured.is_ok_and(|(steps, missing)| steps.len() == 2 && missing.is_none()));
+        assert_eq!(
+            cli.rolled.lock().map(|r| r.clone()).unwrap_or_default(),
+            [4, 5]
+        );
+    }
+
+    #[test]
+    fn more_steps_than_one_run_reads_are_read_in_batches() {
+        let cli = Timeline {
+            types: vec!["HoleFeature"; 100],
+            ..Timeline::default()
+        };
+        let measured = steps(&cli, Allowance::new(Duration::from_secs(60)), b"design");
+        assert!(measured.is_ok_and(|(steps, missing)| steps.len() == 100 && missing.is_none()));
+    }
+
+    fn entry(surfaces: Value, sizes: Option<Value>) -> Value {
+        let mut geometry = json!({"bodies": [{"checks": {"surfaces": surfaces}}]});
+        if let Some(sizes) = sizes {
+            geometry["feature_sizes"] = sizes;
+        }
+        json!({"part": "Bracket", "geometry": geometry})
+    }
+
+    #[test]
+    fn surfaces_not_compared_are_never_verified() {
+        let skipped = json!({"status": "not_checked", "body": "A", "reason": "why"});
+        let said = note(&entry(skipped, None));
+        assert_eq!(
+            said,
+            Some(Err(
+                "not confirmed: the surfaces of body A were not compared: why".to_owned()
+            ))
+        );
+        let untold = json!({"status": "not_checked", "reason": "why"});
+        let said = note(&entry(json!({"status": "pass"}), Some(untold)));
+        assert!(matches!(said, Some(Ok(_))));
+        assert_eq!(note(&entry(json!({"status": "pass"}), None)), None);
     }
 }

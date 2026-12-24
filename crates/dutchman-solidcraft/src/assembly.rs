@@ -1015,6 +1015,7 @@ pub(crate) struct PreparedHistory {
     pub(crate) mapping: history::Mapping,
     pub(crate) report: Report,
     pub(crate) checked: Option<verify::Outcome>,
+    pub(crate) note: verify::sizes::Note,
     partial_check: Option<Check>,
     /// The part the history is of, when it is not the part as sliced: the one with the steps
     /// other components hold that change only its bodies.
@@ -1164,6 +1165,7 @@ fn prepare_sliced_history(
         notes: mut part_report,
         checks,
         mut checked,
+        note,
         partial: mut partial_check,
     } = writer.build_history(
         part,
@@ -1219,6 +1221,7 @@ fn prepare_sliced_history(
         mapping,
         report: part_report,
         checked,
+        note,
         partial_check,
         visited: None,
     })
@@ -2235,6 +2238,7 @@ impl Builder<'_> {
             mapping,
             report: mut part_report,
             checked,
+            note,
             partial_check,
             visited,
         } = match prepared {
@@ -2335,7 +2339,6 @@ impl Builder<'_> {
         } else {
             match checked.unwrap_or(verify::Outcome::Unverified("not checked".to_owned())) {
                 verify::Outcome::Matches => {
-                    let note = verify::sizes::note(self.report, &part.name);
                     if let Some(Err(why)) = note {
                         self.report.push_at(
                             Stage::SolidCraft,
