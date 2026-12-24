@@ -33,10 +33,12 @@ use super::omitted::OmittedBodies;
 mod chains;
 mod hole_change;
 pub mod measures;
+mod moved;
 mod qualified;
 pub mod solid;
 
 use chains::Chains;
+pub use moved::BodyCopy;
 
 /// Stands in an input topology's body list for the bodies its state leaves out, so that no rule
 /// reads the listed bodies as all of them. No body has this id.
@@ -1495,12 +1497,7 @@ impl<'a> StateIndex<'a> {
     /// that appears or vanishes across the step leaves the answer open.
     pub(super) fn changed_bodies(&self, feature: &str) -> Result<Vec<String>, String> {
         let missing = "its input or output state is missing";
-        let place = self.outputs.places.get(feature).ok_or(missing)?;
-        if self.evaluations.any_stale(place.scope) {
-            return Err("a stored state of its component is not current".into());
-        }
-        let input = self.step_state(place, false)?;
-        let output = self.step_state(place, true)?;
+        let (input, output) = self.around_step(feature)?;
         let old = body_records(input.records()).ok_or(missing)?;
         let new = body_records(output.records()).ok_or(missing)?;
         if !old.keys().eq(new.keys()) {
@@ -1515,6 +1512,23 @@ impl<'a> StateIndex<'a> {
             return Err("the stored states show no body changed by this step".into());
         }
         Ok(changed)
+    }
+
+    /// The states just before a step and just after it, when every stored state of its component
+    /// is current.
+    fn around_step(&self, feature: &str) -> Result<(Rc<ResolvedState>, Rc<ResolvedState>), String> {
+        let place = self
+            .outputs
+            .places
+            .get(feature)
+            .ok_or("its input or output state is missing")?;
+        if self.evaluations.any_stale(place.scope) {
+            return Err("a stored state of its component is not current".into());
+        }
+        Ok((
+            self.step_state(place, false)?,
+            self.step_state(place, true)?,
+        ))
     }
 
     /// The state just before a step, or just after it. Only steps that never change a body

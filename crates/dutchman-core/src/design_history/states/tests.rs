@@ -3563,3 +3563,246 @@ fn a_missing_or_unchanged_result_shows_no_pieces() {
         .unwrap_err();
     assert!(why.contains("not in the state before"), "{why}");
 }
+
+/// `records` with the points, surfaces and curves whose ids start with `from` moved by
+/// `motion`, under ids that start with `to`.
+fn moved_records(
+    records: &Value,
+    from: &str,
+    to: &str,
+    motion: &crate::design_history::motion::Motion,
+) -> Value {
+    fn walk(value: &mut Value, motion: &crate::design_history::motion::Motion) {
+        let triple = |value: &Value| {
+            Some([
+                value.get("x")?.as_f64()?,
+                value.get("y")?.as_f64()?,
+                value.get("z")?.as_f64()?,
+            ])
+        };
+        match value {
+            Value::Array(items) => items.iter_mut().for_each(|item| walk(item, motion)),
+            Value::Object(fields) => {
+                for (key, field) in fields {
+                    let Some(at) = triple(field) else {
+                        walk(field, motion);
+                        continue;
+                    };
+                    let [x, y, z] = match key.as_str() {
+                        "position" | "origin" | "center" => motion.point(at),
+                        _ => motion.direction(at),
+                    };
+                    *field = json!({"x": x, "y": y, "z": z});
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = records.clone();
+    for arena in ["points", "surfaces", "curves"] {
+        for row in out[arena].as_array_mut().unwrap() {
+            if row["id"].as_str().unwrap().starts_with(from) {
+                walk(row, motion);
+            }
+        }
+    }
+    serde_json::from_str(&out.to_string().replace(from, to)).unwrap()
+}
+
+/// The rows of both.
+fn both_records(first: &Value, second: &Value) -> Value {
+    let mut both = first.clone();
+    for (arena, rows) in second.as_object().unwrap() {
+        both[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(rows.as_array().unwrap().iter().cloned());
+    }
+    both
+}
+
+const EARLIER: &str = "synthetic:earlier:";
+const EARLIER_BODY: &str = "synthetic:earlier:body#0";
+
+#[test]
+fn a_moved_body_states_its_motion_by_all_of_its_vertices() {
+    use crate::design_history::motion::Motion;
+    let turned = Motion::new(
+        Some(([0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_2)),
+        [3.0, 4.0, 5.0],
+    );
+    for motion in [
+        Motion::new(None, [3.0, -4.0, 0.5]).unwrap(),
+        turned.unwrap(),
+    ] {
+        let ir = history(|earlier, _| {
+            let after = moved_records(earlier, EARLIER, EARLIER, &motion);
+            vec![state(1, 1, earlier), state(2, 2, &after)]
+        });
+        let states = super::StateIndex::new(&ir);
+        let step = feature_id(2);
+        let found = states.body_motion(&step, EARLIER_BODY, None).unwrap();
+        assert!(found.same(&motion), "{found:?} is not {motion:?}");
+        // A stated result is used as it stands, once the states agree with it.
+        assert_eq!(
+            states.body_motion(&step, EARLIER_BODY, Some(&motion)),
+            Ok(motion)
+        );
+        let other = Motion::new(None, [1.0, 0.0, 0.0]).unwrap();
+        let error = states
+            .body_motion(&step, EARLIER_BODY, Some(&other))
+            .unwrap_err();
+        assert!(error.contains("stored place"), "{error}");
+        assert!(states.body_motion(&step, "no such body", None).is_err());
+    }
+}
+
+#[test]
+fn states_that_do_not_show_one_motion_state_none() {
+    use crate::design_history::motion::Motion;
+    let shift = Motion::new(None, [3.0, 0.0, 0.0]).unwrap();
+    for (case, reason) in [
+        ("one vertex elsewhere", "do not state one motion"),
+        ("one face elsewhere", "stored place"),
+        ("unmoved", "same place"),
+        ("a lost face", "does not keep its vertices and faces"),
+        ("no state before", "state is missing"),
+        ("stale", "not current"),
+    ] {
+        let ir = history(|earlier, _| {
+            let mut after = moved_records(earlier, EARLIER, EARLIER, &shift);
+            match case {
+                "one vertex elsewhere" => move_body(&mut after, EARLIER),
+                "one face elsewhere" => {
+                    let plane = &mut after["surfaces"][0]["geometry"]["value"];
+                    for axis in ["x", "y", "z"] {
+                        let at = plane["origin"][axis].as_f64().unwrap();
+                        plane["origin"][axis] = json!(at + 1.0);
+                    }
+                }
+                "unmoved" => after = earlier.clone(),
+                "a lost face" => {
+                    after["faces"].as_array_mut().unwrap().pop();
+                }
+                "no state before" => return vec![state(2, 2, &after)],
+                "stale" => {
+                    let mut late = state(2, 2, &after);
+                    late["status"] = json!("stale");
+                    return vec![state(1, 1, earlier), late];
+                }
+                _ => unreachable!(),
+            }
+            vec![state(1, 1, earlier), state(2, 2, &after)]
+        });
+        let error = super::StateIndex::new(&ir)
+            .body_motion(&feature_id(2), EARLIER_BODY, None)
+            .unwrap_err();
+        assert!(error.contains(reason), "{case}: {error}");
+    }
+}
+
+#[test]
+fn copies_are_paired_with_their_source_by_the_stated_motion() {
+    use crate::design_history::motion::Motion;
+    // Two equal cubes, 40 apart. The copies are stored in another order than their sources.
+    let apart = Motion::new(None, [0.0, 40.0, 0.0]).unwrap();
+    let motion = Motion::new(None, [3.0, 0.0, 0.0]).unwrap();
+    let ir = history(|earlier, _| {
+        let second = moved_records(earlier, EARLIER, "synthetic:second:", &apart);
+        let before = both_records(earlier, &second);
+        let copy = |of: &Value, from: &str, to: &str| moved_records(of, from, to, &motion);
+        let mut after = both_records(
+            &before,
+            &copy(&second, "synthetic:second:", "synthetic:copy-a:"),
+        );
+        after = both_records(&after, &copy(earlier, EARLIER, "synthetic:copy-b:"));
+        vec![state(1, 1, &before), state(2, 2, &after)]
+    });
+    let states = super::StateIndex::new(&ir);
+    let sources = [EARLIER_BODY, "synthetic:second:body#0"];
+    let found = states
+        .body_copies(&feature_id(2), &sources, &motion, 1)
+        .unwrap();
+    let ids: Vec<_> = found
+        .iter()
+        .map(|copy| (copy.source, copy.times, copy.body.as_str()))
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            (0, 1, "synthetic:copy-b:body#0"),
+            (1, 1, "synthetic:copy-a:body#0")
+        ]
+    );
+    // One source has two new bodies here, but the step states one copy of it.
+    let error = states
+        .body_copies(&feature_id(2), &sources[..1], &motion, 1)
+        .unwrap_err();
+    assert!(error.contains("2 new bodies"), "{error}");
+}
+
+#[test]
+fn several_copies_of_one_body_follow_the_motion_one_after_another() {
+    use crate::design_history::motion::Motion;
+    let motion = Motion::new(Some(([0.0, 0.0, 1.0], 0.5)), [30.0, 0.0, 0.0]).unwrap();
+    let ir = history(|earlier, _| {
+        let mut after = earlier.clone();
+        let mut last = earlier.clone();
+        let mut from = EARLIER.to_owned();
+        // The last copy is stored first.
+        let mut copies = Vec::new();
+        for n in 1..=3 {
+            let to = format!("synthetic:copy-{n}:");
+            last = moved_records(&last, &from, &to, &motion);
+            from = to;
+            copies.push(last.clone());
+        }
+        for copy in copies.iter().rev() {
+            after = both_records(&after, copy);
+        }
+        vec![state(1, 1, earlier), state(2, 2, &after)]
+    });
+    let found = super::StateIndex::new(&ir)
+        .body_copies(&feature_id(2), &[EARLIER_BODY], &motion, 3)
+        .unwrap();
+    for (n, copy) in found.iter().enumerate() {
+        assert_eq!(copy.times as usize, n + 1);
+        assert_eq!(copy.body, format!("synthetic:copy-{}:body#0", n + 1));
+    }
+    assert_eq!(found.len(), 3);
+}
+
+#[test]
+fn copies_that_do_not_pair_up_are_refused() {
+    use crate::design_history::motion::Motion;
+    let shift = |x: f64| Motion::new(None, [x, 0.0, 0.0]).unwrap();
+    for (case, motion, reason) in [
+        // Both copies stay where the source is.
+        ("same place", 0.0, "same place"),
+        ("elsewhere", 5.0, "not where its motion takes the copy"),
+        ("source moved", 3.0, "does not stay where it was"),
+        ("source gone", 3.0, "vanished"),
+    ] {
+        let ir = history(|earlier, _| {
+            let copy = |to: &str, x: f64| moved_records(earlier, EARLIER, to, &shift(x));
+            let step = if case == "same place" { 0.0 } else { 3.0 };
+            let copies = both_records(
+                &copy("synthetic:copy-1:", step),
+                &copy("synthetic:copy-2:", 2.0 * step),
+            );
+            let after = match case {
+                "source moved" => both_records(
+                    &moved_records(earlier, EARLIER, EARLIER, &shift(-9.0)),
+                    &copies,
+                ),
+                "source gone" => copies,
+                _ => both_records(earlier, &copies),
+            };
+            vec![state(1, 1, earlier), state(2, 2, &after)]
+        });
+        let error = super::StateIndex::new(&ir)
+            .body_copies(&feature_id(2), &[EARLIER_BODY], &shift(motion), 2)
+            .unwrap_err();
+        assert!(error.contains(reason), "{case}: {error}");
+    }
+}

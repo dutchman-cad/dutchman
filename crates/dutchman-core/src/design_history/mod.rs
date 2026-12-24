@@ -57,6 +57,7 @@ mod imported;
 mod json;
 pub(crate) mod left_out;
 mod loft;
+pub mod motion;
 mod native_picks;
 pub mod omitted;
 mod ops;
