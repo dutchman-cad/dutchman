@@ -5374,6 +5374,20 @@ mod blend_tests {
     }
 
     #[test]
+    fn an_onshape_chamfer_that_states_its_measure_is_refused() {
+        for measure in ["offset_faces", "along_faces"] {
+            let operation = json!({"sets":[{
+                "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+                "size":{"kind":"distance","value":{"kind":"literal","value":0.4}},
+                "measure":{"kind":measure}}]});
+            let binder = Binder::new(&Value::Null);
+            let read = |feature: &str| blend("chamfer", &operation, feature, &[], false, &binder);
+            assert!(read("onshape:model:feature#2").is_err());
+            assert!(read("test:design:feature#2").is_ok());
+        }
+    }
+
+    #[test]
     fn unread_input_edges_keep_the_chamfer_and_its_dimensions() {
         let operation = json!({"sets":[{
             "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},

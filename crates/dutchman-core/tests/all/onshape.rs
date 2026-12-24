@@ -1338,6 +1338,8 @@ fn chamfer_forms_keep_both_dimensions_and_direction() {
         }
         assert_eq!(actual, expected);
         assert_eq!(chamfer["flip_direction"], true);
+        // The writer takes this mark only where the faces meet square.
+        assert_eq!(chamfer["groups"][0]["measure"], "offset_faces");
     }
 }
 
