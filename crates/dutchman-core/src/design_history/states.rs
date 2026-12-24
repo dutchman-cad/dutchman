@@ -3249,7 +3249,7 @@ fn holds_later_body(
 /// Geometry sampling depends only on the resolved state, not the requesting feature.
 fn sample_input(state: &StoredState) -> Option<Value> {
     let records = state.state.records();
-    if records.faces.len() > SAMPLED_EDGES {
+    if records.faces.len() > SAMPLED_EDGES || records.edges.len() > SAMPLED_EDGES {
         return None;
     }
     let entity_names: Vec<Value> = if state.reads_names() {
