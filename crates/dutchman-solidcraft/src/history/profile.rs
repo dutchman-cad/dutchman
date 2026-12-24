@@ -1212,6 +1212,10 @@ pub(super) fn keep_holes(
     ctx: &mut Context,
 ) {
     match doubt(reference, selection, ctx) {
+        Some(Doubt::Holes) => {
+            ctx.holes_unknown = true;
+            return;
+        }
         Some(Doubt::Overlap) => {
             ctx.overlap_unknown = true;
             return;
@@ -2036,6 +2040,8 @@ fn any_pair(loops: &[Option<Picked>], test: impl Fn(&Picked, &Picked) -> bool) -
 /// source proves it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Doubt {
+    /// A picked loop lies inside another one: a hole of it, or material.
+    Holes,
     /// Picked loops share area, and not every region they divide each other into is taken.
     Overlap,
 }
@@ -2044,22 +2050,23 @@ enum Doubt {
 pub(super) const OVERLAPPING: &str = "its selected profile loops overlap each other, and it isn't \
      known that every area they cover together is taken";
 
-/// The sketch and the loops a selection of whole loops picks.
-fn whole_loops(reference: Option<&Value>) -> Option<(&str, Vec<Value>)> {
+/// The sketch and the loops a selection of whole loops picks, and whether it says of each that
+/// it has no hole: a region does, a list of loops doesn't.
+fn whole_loops(reference: Option<&Value>) -> Option<(&str, Vec<Value>, bool)> {
     let reference = planar(reference?);
     let value = reference.get("value")?;
     let list = |key: &str| value.get(key).and_then(Value::as_array);
-    let indices = match reference.get("kind")?.as_str()? {
-        "sketch_profiles" => list("profiles")?.clone(),
-        "sketch_regions" => whole_outers(list("regions")?)?,
+    let (indices, says_holes) = match reference.get("kind")?.as_str()? {
+        "sketch_profiles" => (list("profiles")?.clone(), false),
+        "sketch_regions" => (whole_outers(list("regions")?)?, true),
         _ => return None,
     };
-    Some((value.get("sketch")?.as_str()?, indices))
+    Some((value.get("sketch")?.as_str()?, indices, says_holes))
 }
 
 /// Whether two picked whole loops share area so that their regions are not the loops themselves.
 pub(super) fn picks_overlap(reference: Option<&Value>, ctx: &Context) -> bool {
-    whole_loops(reference).is_some_and(|(sketch, indices)| {
+    whole_loops(reference).is_some_and(|(sketch, indices, _)| {
         any_pair(&picked_loops(&indices, ctx, sketch), |a, b| {
             a.overlaps(b) || a.divides(b)
         })
@@ -2072,7 +2079,7 @@ fn doubt(reference: Option<&Value>, selection: &Value, ctx: &Context) -> Option<
     if selection.get("type").and_then(Value::as_str) == Some("all") {
         return None;
     }
-    let (sketch, indices) = whole_loops(reference)?;
+    let (sketch, indices, says_holes) = whole_loops(reference)?;
     if indices.len() < 2 {
         return None;
     }
@@ -2080,10 +2087,14 @@ fn doubt(reference: Option<&Value>, selection: &Value, ctx: &Context) -> Option<
     let loops = picked_loops(&indices, ctx, sketch);
     // Straight-sided loops are split into all their regions, or none are.
     let split = matches!(overlapped(&indices, ctx, sketch, mapped), Ok(Some(_)));
-    any_pair(&loops, |a, b| {
+    if any_pair(&loops, |a, b| {
         !(split && a.straight && b.straight) && (a.overlaps(b) || a.divides(b))
-    })
-    .then_some(Doubt::Overlap)
+    }) {
+        return Some(Doubt::Overlap);
+    }
+    // Loops that touch or cross no other one were already read as outlines and holes.
+    let inside = |a: &Picked, b: &Picked| a.touched_by(b) == Some(0) || b.touched_by(a) == Some(0);
+    (split && !says_holes && any_pair(&loops, inside)).then_some(Doubt::Holes)
 }
 
 /// Refuses a selection that only a stored body could prove, for a step that is not kept or
@@ -2095,6 +2106,11 @@ pub(super) fn settled(
 ) -> Result<(), String> {
     match doubt(reference, selection, ctx) {
         None => Ok(()),
+        Some(Doubt::Holes) => Err(
+            "one of its selected profile loops lies inside another, and its sketch doesn't say \
+             whether it is a hole; this is not supported yet"
+                .to_owned(),
+        ),
         Some(Doubt::Overlap) => Err(format!("{OVERLAPPING}; this is not supported yet")),
     }
 }
@@ -3394,6 +3410,25 @@ mod tests {
             assert_eq!(unknown, (false, true));
             assert!(refusal.is_err());
         }
+    }
+
+    #[test]
+    fn a_listed_loop_inside_two_crossing_ones_needs_a_proof() {
+        let mut curves = outline("a", &rectangle([0.0, 0.0], [8.0, 6.0]));
+        curves.extend(outline("b", &rectangle([6.0, 3.0], [14.0, 9.0])));
+        let crossing: [&[&str]; 2] = [&["a0", "a1", "a2", "a3"], &["b0", "b1", "b2", "b3"]];
+        let (_, unknown, refusal) = whole_picks(&curves, &crossing, false);
+        assert_eq!(unknown, (false, false));
+        assert!(refusal.is_ok());
+        curves.extend(outline("c", &rectangle([1.0, 1.0], [3.0, 2.0])));
+        let loops: [&[&str]; 3] = [crossing[0], crossing[1], &["c0", "c1", "c2", "c3"]];
+        let (_, unknown, refusal) = whole_picks(&curves, &loops, false);
+        assert_eq!(unknown, (true, false));
+        assert!(refusal.unwrap_err().contains("whether it is a hole"));
+        // Regions say that they have no hole, so the inner one is material.
+        let (_, unknown, refusal) = whole_picks(&curves, &loops, true);
+        assert_eq!(unknown, (false, false));
+        assert!(refusal.is_ok());
     }
 
     #[test]

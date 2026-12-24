@@ -879,8 +879,9 @@ straight sides are split where they cross, and every part is taken once. Where o
 circle or another curve, or their sides run along each other, the parts can't be split yet, so the
 step is kept only when the source's bodies prove it, and otherwise refused with `its selected
 profile loops overlap each other, and it isn't known that every area they cover together is taken,
-and nothing stored proves the result`. A loft, an emboss or a
-surface that takes such loops is refused.
+and nothing stored proves the result`. When loops that cross are listed together with one inside
+them, the list doesn't say if the inner one is a hole, so that step needs the proof too. A loft,
+an emboss or a surface that takes such loops is refused.
 
 Selected faces of two bodies that meet along an edge each of them lists on its own (two half
 rings around one hole) are refused: neither face's loops show the hole they surround together.

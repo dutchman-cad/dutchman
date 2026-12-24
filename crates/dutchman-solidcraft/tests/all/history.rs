@@ -41307,6 +41307,38 @@ fn picked_loops_that_overlap_with_an_arc_need_a_stored_body() {
 }
 
 #[test]
+fn picked_loops_inside_overlapping_ones_need_a_stored_body_when_only_listed() {
+    let _integration_test = crate::parallel_test();
+    let ring = |first: u32, [x, y]: [f64; 2], [w, h]: [f64; 2]| -> Vec<Value> {
+        let corners = [[x, y], [x + w, y], [x + w, y + h], [x, y + h]];
+        (0..4)
+            .map(|side| line(first + side as u32, corners[side], corners[(side + 1) % 4]))
+            .collect()
+    };
+    let rings = [
+        ring(1, [0.0, 0.0], [8.0, 6.0]),
+        ring(5, [6.0, 3.0], [8.0, 6.0]),
+        ring(9, [1.0, 1.0], [2.0, 1.0]),
+    ];
+    for regions in [false, true] {
+        let (_, report) = convert(
+            &picked_loops_history(&rings, regions),
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let line = history_line(&report);
+        if regions {
+            // Each region says that it has no hole.
+            assert!(line.starts_with("2 of 2 features rebuilt"), "{line}");
+        } else {
+            assert!(
+                line.contains("its sketch doesn't say which of its loops are holes"),
+                "{line}"
+            );
+        }
+    }
+}
+
+#[test]
 fn overlapping_loops_along_one_line_are_refused_by_name() {
     let _integration_test = crate::parallel_test();
     for regions in [false, true] {
