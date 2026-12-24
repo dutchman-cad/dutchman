@@ -273,9 +273,15 @@ pub(crate) fn legacy_joints_to_design(wire: &mut Value, scope: &str, timeline: &
             );
             continue;
         }
-        features.push(json!({"id": format!("synthetic:design:feature#joint{index}"), "name": id,
+        // A row can state its joint's name, or `null` for none; otherwise its id names it.
+        let name = row.get("name").cloned().unwrap_or_else(|| json!(id));
+        let mut feature = json!({"id": format!("synthetic:design:feature#joint{index}"),
             "suppressed": {"kind": "literal", "value": row["suppressed"].as_bool().unwrap_or(false)},
-            "definition": {"operation": {"kind": "joint", "value": design_joint(row)}}}));
+            "definition": {"operation": {"kind": "joint", "value": design_joint(row)}}});
+        if !name.is_null() {
+            feature["name"] = name;
+        }
+        features.push(feature);
     }
     let members: Vec<Value> = features
         .iter()

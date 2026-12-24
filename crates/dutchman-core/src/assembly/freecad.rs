@@ -250,14 +250,33 @@ pub(super) fn resolve(
                 .iter()
                 .any(|row| row.get("native_ref").and_then(Value::as_str) == id)
             {
+                let object = joint.get("object").and_then(Value::as_str);
+                let name = objects
+                    .iter()
+                    .find(|row| object.is_some() && row.get("id").and_then(Value::as_str) == object)
+                    .and_then(|row| row.get("name"))
+                    .and_then(Value::as_str);
                 assembly.joint_notes.push(JointNote {
-                    text: "FreeCAD Assembly joint not carried: its neutral operands and frames are not supported yet; stored part placements are retained".to_owned(),
+                    text: not_carried(name),
                     family: joint.get("kind").and_then(Value::as_str).map(str::to_owned),
                 });
             }
         }
     }
     Ok(assembly)
+}
+
+/// The note for a joint of a FreeCAD document that has no row in the design. FreeCAD gives each
+/// object of a document its own name, so the name alone tells which joint it is.
+pub(super) fn not_carried(name: Option<&str>) -> String {
+    let name = name
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map_or_else(String::new, |name| format!(" \"{name}\""));
+    format!(
+        "FreeCAD Assembly joint{name} not carried: its neutral operands and frames are not \
+         supported yet; stored part placements are retained"
+    )
 }
 
 /// Read a file that places nothing but loose PartDesign Bodies as a part.

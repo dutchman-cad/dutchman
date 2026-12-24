@@ -14,14 +14,12 @@ const FACING: [[f64; 4]; 3] = [
     [0.0, 0.0, -1.0, 0.0],
 ];
 
-fn note(report: &mut Report, index: usize, reason: &str) {
+/// Reports what became of one joint, named by `label` as the rest of the report names it.
+fn note(report: &mut Report, label: &str, reason: &str) {
     report.push(
         Severity::Degraded,
         "joints",
-        format!(
-            "FreeCAD joint {}: {reason}; stored part placements are retained",
-            index + 1
-        ),
+        format!("FreeCAD {label}: {reason}; stored part placements are retained"),
     );
 }
 
@@ -70,10 +68,11 @@ pub(crate) fn finish(
         // The converted joints carry the same resolved paths, frames and motions as the
         // SolidCraft output, through sub-assemblies too.
         for (index, joint) in assembly.joints.iter().enumerate() {
+            let label = joint.shown(index);
             match converted(joint, index) {
-                Ok(Converted::Pair(row)) => rows.push(row),
+                Ok(Converted::Pair(row)) => rows.push((label, row)),
                 Ok(Converted::Ground(path)) => held.push(path),
-                Err(reason) => note(report, index, &reason),
+                Err(reason) => note(report, &label, &reason),
             }
         }
         // The converted core type has only three motion families. Read the neutral wire for
@@ -86,7 +85,13 @@ pub(crate) fn finish(
             .and_then(Value::as_array);
         let raw = raw.map_or(&[][..], Vec::as_slice);
         let paths = direct_paths(&wire, assembly);
-        for (index, row) in raw.iter().enumerate() {
+        // Core numbers a design's joints with its grounded parts first.
+        let mut raw: Vec<&Value> = raw.iter().collect();
+        raw.sort_by_key(|row| {
+            row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
+        });
+        let labels = dutchman_core::joint_labels(&raw);
+        for (row, label) in raw.into_iter().zip(&labels) {
             let definition = row.pointer("/operands/value/kind");
             let family = definition
                 .and_then(|kind| kind.get("kind"))
@@ -102,20 +107,20 @@ pub(crate) fn finish(
                 {
                     note(
                         report,
-                        index,
+                        label,
                         "limits on a fixed joint have no FreeCAD degree of freedom to constrain",
                     );
                 }
             } else {
                 match raw_joint(row, &paths, &assembly.joints) {
-                    Ok((Some(mapped), None)) => rows.push(mapped),
+                    Ok((Some(mapped), None)) => rows.push((label.clone(), mapped)),
                     Ok((None, Some(path))) => held.push(path),
                     Ok(_) => {}
-                    Err(reason) => note(report, index, &reason),
+                    Err(reason) => note(report, label, &reason),
                 }
             }
             if row.get("driving_parameter").is_some() {
-                report.push(Severity::Degraded, "joints", format!("FreeCAD joint {}: driving parameter expressions are not supported yet; only evaluated values can be kept", index + 1));
+                report.push(Severity::Degraded, "joints", format!("FreeCAD {label}: driving parameter expressions are not supported yet; only evaluated values can be kept"));
             }
         }
     }
@@ -502,17 +507,17 @@ type Scope = (Vec<Value>, Vec<Vec<usize>>);
 
 /// Group joints and grounds by the deepest sub-assembly holding both sides: FreeCAD solves
 /// each sub-assembly's own joints, and moves a sub-assembly as one body in its parent.
-/// Paths inside a scope are relative to it, deepest scopes first.
-fn scopes(rows: Vec<Value>, mut held: Vec<Vec<usize>>, report: &mut Report) -> Vec<Value> {
+/// Paths inside a scope are relative to it, deepest scopes first. Each row comes with how the
+/// report names its joint.
+fn scopes(
+    rows: Vec<(String, Value)>,
+    mut held: Vec<Vec<usize>>,
+    report: &mut Report,
+) -> Vec<Value> {
     let mut grouped: BTreeMap<Vec<usize>, Scope> = BTreeMap::new();
-    for mut row in rows {
+    for (label, mut row) in rows {
         let (a, b) = (path_of(&row, "a"), path_of(&row, "b"));
         let shared = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
-        let name = row
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("a joint")
-            .to_owned();
         if shared == a.len() || shared == b.len() {
             // One side is a sub-assembly holding the other.
             let (outer, inner) = if a.len() < b.len() {
@@ -525,7 +530,7 @@ fn scopes(rows: Vec<Value>, mut held: Vec<Vec<usize>>, report: &mut Report) -> V
             if fixed && inner.len() == outer.len() + 1 {
                 held.push(inner.clone());
             } else {
-                report.push(Severity::Degraded, "joints", format!("FreeCAD {name}: a joint between a sub-assembly and a part inside it is not supported yet; stored part placements are retained"));
+                report.push(Severity::Degraded, "joints", format!("FreeCAD {label}: a joint between a sub-assembly and a part inside it is not supported yet; stored part placements are retained"));
             }
             continue;
         }
@@ -539,7 +544,7 @@ fn scopes(rows: Vec<Value>, mut held: Vec<Vec<usize>>, report: &mut Report) -> V
         if (local_a.len() > 1 || local_b.len() > 1)
             && row.get("kind").and_then(Value::as_str) != Some("Fixed")
         {
-            report.push(Severity::Info, "joints", format!("FreeCAD {name} moves a whole sub-assembly: FreeCAD sub-assemblies are rigid in the assembly that holds them"));
+            report.push(Severity::Info, "joints", format!("FreeCAD {label} moves a whole sub-assembly: FreeCAD sub-assemblies are rigid in the assembly that holds them"));
         }
         if let Some(fields) = row.as_object_mut() {
             fields.insert("a".to_owned(), json!(local_a));

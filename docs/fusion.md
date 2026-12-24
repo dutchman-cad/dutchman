@@ -895,6 +895,9 @@ transform, and each component as a product definition.
   revolute ones turning about the connector's z axis with their limits, slider ones along it.
   A joint that is suppressed in the file is written suppressed. It moves no part, and no
   part is grounded because of it.
+  A note about a joint names it as the original program does, such as `joint "Assemble1"`. A joint
+  without a name goes by its number, and joints with the same name get their number as well:
+  `joint "Assemble1" (joint 3)`.
   A joint's rest position isn't carried over. A joint whose limits can't be read is written
   without them. The report says both. A joint whose position an expression sets is written
   without the expression, so it can move.

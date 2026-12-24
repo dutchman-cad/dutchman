@@ -81,7 +81,8 @@ pub struct Assembly {
 /// Why a joint was left out or changed in [`Assembly::joints`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct JointNote {
-    /// What the report says (`joint 3: cylindrical joints are not converted yet`).
+    /// What the report says (`joint "Hinge": cylindrical joints are not converted yet`), with
+    /// the joint named as [`joint_labels`] does.
     pub text: String,
     /// The joint's kind in the file (`fixed`, `revolute`, `cylindrical`, `grounded`…), when
     /// the note is about one joint's kind.
@@ -226,6 +227,9 @@ impl Assembly {
 /// placements in the world.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Joint {
+    /// How the report names it (`joint "Hinge"`, or `joint 3` when the source gives it no name),
+    /// from [`joint_labels`]; `None` when it was not read from a source's rows.
+    pub label: Option<String>,
     /// Assigns an as-built group frame without moving descendants.
     pub as_built_group: bool,
     /// The first side: the indices of the placements leading to it, from the top assembly's
@@ -248,6 +252,50 @@ pub struct Joint {
     /// Whether the two frames meet with their z axes the same way (the source's frame sense
     /// `aligned`), rather than face to face as two snapped faces do.
     pub flip: bool,
+}
+
+impl Joint {
+    /// How the report names it. `index` is its place among the joints it is listed with, which
+    /// gives its number when it has no label of its own.
+    pub fn shown(&self, index: usize) -> String {
+        self.label.clone().unwrap_or_else(|| numbered_joint(index))
+    }
+}
+
+/// How the report names a joint by its place alone.
+fn numbered_joint(index: usize) -> String {
+    format!("joint {}", index.saturating_add(1))
+}
+
+/// How the report names each of a design's joint rows, in their order: by the name the source
+/// gives it, as that is what a person looks for there, or by its number when it has none. Joints
+/// with the same name also get their number, so each can be told from the others.
+pub fn joint_labels(rows: &[&Value]) -> Vec<String> {
+    let names: Vec<Option<&str>> = rows
+        .iter()
+        .map(|row| {
+            row.get("name")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+        })
+        .collect();
+    let mut uses: BTreeMap<&str, usize> = BTreeMap::new();
+    for name in names.iter().flatten().copied() {
+        let count = uses.entry(name).or_insert(0);
+        *count = count.saturating_add(1);
+    }
+    names
+        .iter()
+        .enumerate()
+        .map(|(index, name)| match name {
+            Some(name) if uses.get(name).is_some_and(|count| *count > 1) => {
+                format!("joint \"{name}\" ({})", numbered_joint(index))
+            }
+            Some(name) => format!("joint \"{name}\""),
+            None => numbered_joint(index),
+        })
+        .collect()
 }
 
 /// How a joint lets its second side move, and where it is now.
@@ -1641,8 +1689,8 @@ fn local_components_in_document(
     placing.extend(
         facing_assumed
             .iter()
-            .filter(|(index, _)| moved.contains(index))
-            .map(|(index, name)| assumed_facing(*index, name.as_deref())),
+            .filter(|index| moved.contains(*index))
+            .map(|index| assumed_facing(&joint_label(&assembly, *index))),
     );
     left_out.extend(
         placing
@@ -1714,14 +1762,20 @@ fn with_joint_aliases<'a>(
 }
 
 /// The note for a joint that moved a part although the source doesn't say which way its frames
-/// face. `name` is the joint's own, as the number may differ from the original program's.
-fn assumed_facing(index: usize, name: Option<&str>) -> String {
-    let name = name.map_or(String::new(), |name| format!(" (\"{name}\")"));
+/// face. `label` is how the report names the joint.
+fn assumed_facing(label: &str) -> String {
     format!(
-        "joint {}: it is written, but which way its parts face couldn't be read{name}, so they \
-         are put face to face; check that neither is the wrong way round",
-        index + 1
+        "{label}: it is written, but which way its parts face couldn't be read, so they are put \
+         face to face; check that neither is the wrong way round"
     )
+}
+
+/// How the report names one of an assembly's joints.
+fn joint_label(assembly: &Assembly, index: usize) -> String {
+    assembly
+        .joints
+        .get(index)
+        .map_or_else(|| numbered_joint(index), |joint| joint.shown(index))
 }
 
 /// Why a joint that names a component the design does not place is left out.
@@ -2459,7 +2513,7 @@ fn solve_joints(
                 row.frame_b = frame_b;
             }
             if let Some(note) = note {
-                notes.push(format!("joint {}: {note}", index + 1));
+                notes.push(format!("{}: {note}", joint_label(assembly, index)));
             }
             hold_in(&mut fixed, joint.a.clone(), &scope);
             hold_in(&mut fixed, joint.b.clone(), &scope);
@@ -2587,9 +2641,9 @@ fn solve_joints(
                         row.conflicting = true;
                     }
                     notes.push(format!(
-                        "joint {}: its parts are placed by other joints where it cannot hold them; \
+                        "{}: its parts are placed by other joints where it cannot hold them; \
                          it is kept suppressed, so they stay where the file places them",
-                        index + 1
+                        joint_label(assembly, index)
                     ));
                 }
             }
@@ -2646,9 +2700,9 @@ fn solve_joints(
             joint.conflicting = true;
         }
         notes.push(format!(
-            "joint {}: its parts are placed by other joints where it cannot hold them; \
+            "{}: its parts are placed by other joints where it cannot hold them; \
              it is kept suppressed, so they stay where the file places them",
-            index + 1
+            joint_label(assembly, index)
         ));
     }
     // A joint the source suppresses only records where its parts ended up, when it can hold
@@ -2666,7 +2720,7 @@ fn solve_joints(
                 row.frame_b = frame_b;
             }
             if let Some(note) = note {
-                notes.push(format!("joint {}: {note}", index + 1));
+                notes.push(format!("{}: {note}", joint_label(assembly, index)));
             }
         }
     }
@@ -3242,11 +3296,8 @@ fn group_member(id: &str) -> Option<(&str, u64)> {
     Some((&id[..id.len() - member.len() - 1], number))
 }
 
-/// The index and name of each written joint that the source gives no facing for.
-type AssumedFacings = Vec<(usize, Option<String>)>;
-
-/// The joints that can be written between placed parts, the index and name of each that the
-/// source gives no facing for, and a note for each that cannot be written.
+/// The joints that can be written between placed parts, the index of each that the source gives
+/// no facing for, and a note for each that cannot be written.
 /// `paths` gives where each occurrence is placed; `worlds`, its placement in the world as
 /// cadmpeg stores it.
 fn joints(
@@ -3254,7 +3305,8 @@ fn joints(
     paths: &BTreeMap<&str, Located>,
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
-) -> (Vec<Joint>, AssumedFacings, Vec<JointNote>) {
+) -> (Vec<Joint>, Vec<usize>, Vec<JointNote>) {
+    let labels = joint_labels(rows);
     let mut joints: Vec<Joint> = Vec::new();
     let mut facing_assumed = Vec::new();
     // Whether each joint is in a copy of a component placed more than once, other than the
@@ -3291,11 +3343,11 @@ fn joints(
             })
             .map(|(index, _)| *index)
     };
-    for (index, (row, result)) in rows.iter().zip(&resolved).enumerate() {
+    for ((row, result), label) in rows.iter().zip(&resolved).zip(&labels) {
         let family = family(row);
         let mut note = |text: String| {
             notes.push(JointNote {
-                text: format!("joint {}: {text}", index + 1),
+                text: format!("{label}: {text}"),
                 family: family.clone(),
             });
         };
@@ -3309,10 +3361,12 @@ fn joints(
             // already joins that copy itself to the same occurrence, it holds the copy, and
             // the part is where the copy puts it.
             Ok((joint, changed, _)) if lifted(changed) && joined_directly(joint).is_some() => {
-                let holder = joined_directly(joint).map_or(0, |other| other + 1);
+                let holder = joined_directly(joint)
+                    .and_then(|other| labels.get(other))
+                    .map_or("another joint", String::as_str);
                 note(format!(
                     "it is left out: the copy of the component placed more than once that its \
-                     part is in is held by joint {holder} itself"
+                     part is in is held by {holder} itself"
                 ));
             }
             Ok((joint, changed, copy)) => {
@@ -3335,11 +3389,12 @@ fn joints(
                     note(kept.to_owned());
                 }
                 if row.get("facing_assumed").and_then(Value::as_bool) == Some(true) {
-                    let name = row.get("name").and_then(Value::as_str);
-                    let name = name.map(str::trim).filter(|name| !name.is_empty());
-                    facing_assumed.push((joints.len(), name.map(str::to_owned)));
+                    facing_assumed.push(joints.len());
                 }
-                joints.push(joint.clone());
+                joints.push(Joint {
+                    label: Some(label.clone()),
+                    ..joint.clone()
+                });
                 copied.push(*copy);
             }
             Err(reason) => note(reason.clone()),
@@ -3520,6 +3575,7 @@ fn joint(
         // the design as a paired joint to the root, with frames that preserve its placement.
         return Ok((
             Joint {
+                label: None,
                 conflicting: false,
                 as_built_group: false,
                 a: Vec::new(),
@@ -3685,6 +3741,7 @@ fn joint(
     };
     Ok((
         Joint {
+            label: None,
             conflicting: false,
             as_built_group: row
                 .get("as_built_group")
@@ -8387,6 +8444,7 @@ mod tests {
                 (vec![0], vec![0, 0])
             };
             assembly.joints = vec![Joint {
+                label: None,
                 conflicting: false,
                 as_built_group: false,
                 a,
@@ -8447,8 +8505,8 @@ mod tests {
         assert_eq!(
             left_out,
             [
-                "joint 1: it is left out: the copy of the component placed more than once that \
-              its part is in is held by joint 2 itself"
+                "joint \"f3d:model:joint#1\": it is left out: the copy of the component placed \
+                 more than once that its part is in is held by joint \"f3d:model:joint#2\" itself"
             ]
         );
     }
@@ -8567,33 +8625,34 @@ mod tests {
             model.ir = serde_json::from_value(wire).unwrap();
             local_components(&model).unwrap().unwrap().1
         };
-        let said = |notes: &[String], number: u32, name: u32| {
+        let said = |notes: &[String], key: u32| {
             notes.iter().any(|note| {
                 note.starts_with(&format!(
-                    "joint {number}: it is written, but which way its parts face"
-                )) && note.contains(&format!("(\"f3d:model:joint#{name}\")"))
+                    "{}: it is written, but which way its parts face",
+                    named(key)
+                ))
             })
         };
         let placed_by_it = notes(json!([row(1, "fixed", 10.0)]), &[1]);
         assert_eq!(placed_by_it.len(), 1, "{placed_by_it:?}");
-        assert!(said(&placed_by_it, 1, 1), "{placed_by_it:?}");
+        assert!(said(&placed_by_it, 1), "{placed_by_it:?}");
         // With a stated facing, and where the parts already meet, nothing is assumed.
         assert!(notes(json!([row(1, "fixed", 10.0)]), &[]).is_empty());
         assert!(notes(json!([row(1, "fixed", 0.0)]), &[1]).is_empty());
         // The first joint moves the part to where the second holds it as well.
         let both = || json!([row(1, "fixed", 10.0), row(2, "revolute", 10.0)]);
         assert!(notes(both(), &[2]).is_empty());
-        assert!(said(&notes(both(), &[1]), 1, 1));
+        assert!(said(&notes(both(), &[1]), 1));
         let mut off = both();
         off[1]["suppressed"] = json!(true);
         assert!(notes(off, &[2]).is_empty());
-        // The number counts the joints that are written; the name tells which it is.
+        // The note names the joint itself, whatever is left out before it.
         let after = notes(
             json!([row(1, "cylindrical", 10.0), row(2, "fixed", 10.0)]),
             &[2],
         );
         assert_eq!(after.len(), 2, "{after:?}");
-        assert!(said(&after, 1, 2), "{after:?}");
+        assert!(said(&after, 2), "{after:?}");
     }
 
     #[test]
@@ -8610,11 +8669,14 @@ mod tests {
         assert_eq!(
             assembly.joint_notes,
             [JointNote {
-                text: "joint 1: cylindrical joints are not converted yet".to_owned(),
+                text: format!("{}: cylindrical joints are not converted yet", named(1)),
                 family: Some("cylindrical".to_owned()),
             }]
         );
-        assert_eq!(notes, ["joint 1: cylindrical joints are not converted yet"]);
+        assert_eq!(
+            notes,
+            [format!("{}: cylindrical joints are not converted yet", named(1))]
+        );
     }
 
     #[test]
@@ -8689,6 +8751,7 @@ mod tests {
                 );
                 let mut assembly = local_components(&model).unwrap().unwrap().0;
                 let mut joint = Joint {
+                    label: None,
                     conflicting: false,
                     as_built_group: false,
                     a: vec![0, 0],
@@ -8880,6 +8943,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            label: None,
             conflicting: false,
             as_built_group: false,
             a,
@@ -8928,6 +8992,7 @@ mod tests {
             ])),
         ));
         let rigid = |a, b, x: f64, suppressed| Joint {
+            label: None,
             conflicting: false,
             as_built_group: false,
             a,
@@ -8975,6 +9040,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            label: None,
             conflicting: false,
             as_built_group: false,
             a: vec![1],
@@ -9017,6 +9083,7 @@ mod tests {
             ])),
         ));
         let rigid = |a, b, x: f64, suppressed| Joint {
+            label: None,
             conflicting: false,
             as_built_group: false,
             a,
@@ -9068,6 +9135,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            label: None,
             conflicting: false,
             as_built_group: false,
             a: vec![0, 0, 0],
@@ -9112,6 +9180,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            label: None,
             conflicting: false,
             as_built_group: false,
             a,
@@ -9159,6 +9228,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let to_root = |part, x| Joint {
+            label: None,
             conflicting: false,
             as_built_group: false,
             a: vec![],
@@ -9206,6 +9276,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            label: None,
             conflicting: false,
             as_built_group: false,
             a: vec![0, 0],
@@ -9250,6 +9321,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                label: None,
                 conflicting: false,
                 as_built_group: false,
                 a: vec![0],
@@ -9318,6 +9390,7 @@ mod tests {
             };
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                label: None,
                 conflicting: false,
                 as_built_group: false,
                 a: vec![1],
@@ -9360,6 +9433,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let to_root = |part, x| Joint {
+                label: None,
                 conflicting: false,
                 as_built_group: false,
                 a: vec![],
@@ -9406,6 +9480,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let rigid = |a, b, frame_a| Joint {
+                label: None,
                 conflicting: false,
                 as_built_group: false,
                 a,
@@ -9746,6 +9821,7 @@ mod tests {
         let descendant = world_at(&assembly, &[0, 0, 0]).unwrap();
         let frame = at([17.0, 11.0, 4.0], 0.7);
         assembly.joints = vec![Joint {
+            label: None,
             conflicting: false,
             as_built_group: true,
             a: vec![],
@@ -10390,7 +10466,10 @@ mod tests {
             [true, false, false]
         );
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].starts_with("joint 1: its parts are placed by other joints"));
+        assert!(notes[0].starts_with(&format!(
+            "{}: its parts are placed by other joints",
+            named(1)
+        )));
     }
 
     #[test]
@@ -10494,7 +10573,10 @@ mod tests {
             joint.motion,
             Motion::Revolute { limits: None, .. }
         ));
-        assert_eq!(notes, ["joint 1: its limit on one side only is left out"]);
+        assert_eq!(
+            notes,
+            [format!("{}: its limit on one side only is left out", named(1))]
+        );
     }
 
     #[test]
@@ -10519,7 +10601,10 @@ mod tests {
         );
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].starts_with("joint 2: its parts are placed by other joints"));
+        assert!(notes[0].starts_with(&format!(
+            "{}: its parts are placed by other joints",
+            named(2)
+        )));
         let suppressed: Vec<bool> = assembly.joints.iter().map(|j| j.suppressed).collect();
         assert_eq!(suppressed, [false, true]);
     }
@@ -10544,6 +10629,12 @@ mod tests {
         assert!(notes.iter().all(|note| note.text.starts_with("joint 1:")));
         assert!(unsupported_drives(&json!({"drives": []})).is_empty());
         assert!(unsupported_drives(&json!({})).is_empty());
+    }
+
+    /// How a note names the joint [`joint`] makes for `key`: the fixtures name a joint by its id
+    /// when its row gives no name.
+    fn named(key: u32) -> String {
+        format!("joint \"f3d:model:joint#{key}\"")
     }
 
     fn joint(key: u32, kind: Value, a: Value, b: Value) -> Value {
@@ -10613,7 +10704,10 @@ mod tests {
         ));
         assert_eq!(
             notes,
-            ["joint 1: its limits are left out: its angle lies outside them"]
+            [format!(
+                "{}: its limits are left out: its angle lies outside them",
+                named(1)
+            )]
         );
     }
 
@@ -10748,7 +10842,10 @@ mod tests {
         )]));
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
         assert!(assembly.joints.is_empty());
-        assert_eq!(notes, ["joint 1: it joins a component of another design"]);
+        assert_eq!(
+            notes,
+            [format!("{}: it joins a component of another design", named(1))]
+        );
     }
 
     #[test]
@@ -10842,9 +10939,10 @@ mod tests {
         };
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
         assert_eq!(assembly.joints.len(), 1);
-        assert!(notes.iter().any(
-            |note| note.contains("joint 1: it is written, but its limits are not carried over")
-        ));
+        assert!(notes.iter().any(|note| note.starts_with(&format!(
+            "{}: it is written, but its limits are not carried over",
+            named(1)
+        ))));
     }
 
     #[test]
@@ -10885,12 +10983,130 @@ mod tests {
         assert_eq!(
             left_out,
             [
-                "joint 1: ball joints are not converted yet",
-                "joint 2: it joins a component to itself",
-                "joint 3: it joins a component the design does not place",
-                "joint 4: it joins a component of another design",
+                format!("{}: ball joints are not converted yet", named(1)),
+                format!("{}: it joins a component to itself", named(2)),
+                format!(
+                    "{}: it joins a component the design does not place",
+                    named(3)
+                ),
+                format!("{}: it joins a component of another design", named(4)),
             ]
         );
+    }
+
+    /// The notes of a design whose ball joints, none of which is converted, have these names.
+    fn notes_of_joints_named(names: &[Value]) -> Vec<String> {
+        let rows: Vec<Value> = (1..)
+            .zip(names)
+            .map(|(key, name)| {
+                let mut row = joint(
+                    key,
+                    json!({"kind": "ball"}),
+                    connector(Some((1, &[]))),
+                    connector(Some((2, &[]))),
+                );
+                row["name"] = name.clone();
+                row
+            })
+            .collect();
+        let model = with_joints(nested(false, None), json!(rows));
+        let (assembly, notes) = local_components(&model).unwrap().unwrap();
+        assert!(assembly.joints.is_empty());
+        notes
+    }
+
+    #[test]
+    fn a_joint_is_reported_by_the_name_its_source_gives_it() {
+        assert_eq!(
+            notes_of_joints_named(&[json!("Assemble1"), json!("Hinge")]),
+            [
+                "joint \"Assemble1\": ball joints are not converted yet",
+                "joint \"Hinge\": ball joints are not converted yet",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_joint_without_a_name_is_reported_by_its_number() {
+        assert_eq!(
+            notes_of_joints_named(&[json!("Assemble1"), Value::Null]),
+            [
+                "joint \"Assemble1\": ball joints are not converted yet",
+                "joint 2: ball joints are not converted yet",
+            ]
+        );
+        // A name of spaces alone would show nothing to look for.
+        let rows = [json!({"name": "  "}), json!({"name": " Hinge "}), json!({})];
+        let rows: Vec<&Value> = rows.iter().collect();
+        assert_eq!(
+            joint_labels(&rows),
+            ["joint 1", "joint \"Hinge\"", "joint 3"]
+        );
+    }
+
+    #[test]
+    fn joints_with_the_same_name_are_told_apart_by_their_numbers() {
+        assert_eq!(
+            notes_of_joints_named(&[json!("Assemble1"), json!("Hinge"), json!("Assemble1")]),
+            [
+                "joint \"Assemble1\" (joint 1): ball joints are not converted yet",
+                "joint \"Hinge\": ball joints are not converted yet",
+                "joint \"Assemble1\" (joint 3): ball joints are not converted yet",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_freecad_joint_that_is_not_carried_is_reported_by_its_name() {
+        assert!(freecad::not_carried(Some("Joint001"))
+            .starts_with("FreeCAD Assembly joint \"Joint001\" not carried: "));
+        for unnamed in [None, Some(" ")] {
+            assert!(freecad::not_carried(unnamed)
+                .starts_with("FreeCAD Assembly joint not carried: "));
+        }
+    }
+
+    #[test]
+    fn a_note_from_placing_the_parts_names_the_same_joint() {
+        // The first joint is left out, so the last one is the second that is written. Its note
+        // still gives its own name, or its own number when it has none.
+        for (name, label) in [
+            (json!("Assemble3"), "joint \"Assemble3\""),
+            (Value::Null, "joint 3"),
+        ] {
+            let row = |key: u32, kind: &str, name: Value, x: f64| {
+                let mut row = joint(
+                    key,
+                    json!({"kind": kind}),
+                    connector_at(1, &[], IDENTITY),
+                    connector_at(2, &[], at([x, 0.0, 0.0], 0.0)),
+                );
+                row["name"] = name;
+                row
+            };
+            let model = with_joints(
+                nested(false, None),
+                json!([
+                    row(1, "ball", json!("Assemble1"), 0.0),
+                    row(2, "fixed", json!("Assemble2"), 0.0),
+                    row(3, "fixed", name, 1.0),
+                ]),
+            );
+            let (assembly, notes) = local_components(&model).unwrap().unwrap();
+            assert_eq!(assembly.joints.len(), 2);
+            assert_eq!(assembly.joints[1].shown(1), label);
+            assert_eq!(notes.len(), 2, "{notes:?}");
+            assert_eq!(
+                notes[0],
+                "joint \"Assemble1\": ball joints are not converted yet"
+            );
+            assert!(
+                notes[1].starts_with(&format!(
+                    "{label}: its parts are placed by other joints where it cannot hold them"
+                )),
+                "{notes:?}"
+            );
+        }
     }
 
     #[test]
@@ -10957,8 +11173,8 @@ mod tests {
         assert_eq!(
             left_out,
             [
-                format!("joint 3: {WHOLE_COPY}"),
-                format!("joint 4: {WHOLE_COPY}"),
+                format!("{}: {WHOLE_COPY}", named(3)),
+                format!("{}: {WHOLE_COPY}", named(4)),
             ]
         );
         // The second frame is placed so that its first block meets the first frame's.

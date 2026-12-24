@@ -68,8 +68,8 @@ container.
   joint to the design; the assembly's revolute and slider joints keep their motion.
   Grounding recorded on an occurrence's CADIR v11 design state uses that same mapping.
   Assembly-workbench joints use the same mapping as Fusion joints when cadmpeg resolves
-  their operands and frames. Joints that cannot be carried are reported; the parts keep
-  their stored placements.
+  their operands and frames. Joints that cannot be carried are reported by name, or by number
+  when they have none; the parts keep their stored placements.
 - **Feature history**, when every feature maps: sketches, pads, simple, counterbored and
   countersunk holes, constant-radius fillets, equal-distance chamfers, and revolutions,
   replayed and checked in SolidCraft like a Fusion history. One-sided partial solid

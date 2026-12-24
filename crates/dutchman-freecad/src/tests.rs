@@ -692,6 +692,7 @@ fn joint_model() -> Model {
                 },
             ],
             joints: vec![dutchman_core::Joint {
+                label: None,
                 conflicting: false,
                 as_built_group: false,
                 a: vec![0],
@@ -991,6 +992,45 @@ fn unsupported_joint_families_and_fixed_limits_have_specific_notes() {
             report.losses()
         );
     }
+}
+
+#[test]
+fn joint_notes_name_the_joint_as_the_source_does() {
+    let details = |model: &Model| -> Vec<String> {
+        let (_, report) = written(model, FreeCadWriter::new());
+        report
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.clone())
+            .collect()
+    };
+    let noted = |model: &Model, start: &str| {
+        let details = details(model);
+        assert!(
+            details.iter().any(|detail| detail.starts_with(start)),
+            "{start}: {details:?}"
+        );
+    };
+    // A joint the macro reads from CADIR. The fixture's joint has its id as its name.
+    let mut model = raw_joint_model(json!({"kind": "screw"}));
+    noted(
+        &model,
+        "FreeCAD joint \"synthetic:test:joint#hinge\": screw coupling",
+    );
+    for feature in &mut model.ir.design.features {
+        feature.name = None;
+    }
+    noted(&model, "FreeCAD joint 1: screw coupling");
+    // A joint core converted, between a sub-assembly and a part inside it.
+    let mut model = nested_model();
+    let joints = &mut model.assembly.as_mut().unwrap().joints;
+    joints[0].a = vec![1];
+    noted(&model, "FreeCAD joint 1: a joint between a sub-assembly");
+    model.assembly.as_mut().unwrap().joints[0].label = Some("joint \"Hinge\"".to_owned());
+    noted(
+        &model,
+        "FreeCAD joint \"Hinge\": a joint between a sub-assembly",
+    );
 }
 
 #[test]
@@ -1314,6 +1354,7 @@ fn nested_model() -> Model {
         transform,
     };
     let joint = |a: Vec<usize>, b: Vec<usize>, frame_a, motion| dutchman_core::Joint {
+        label: None,
         conflicting: false,
         as_built_group: false,
         a,

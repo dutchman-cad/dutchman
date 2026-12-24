@@ -15,7 +15,7 @@ use cadmpeg_ir::transform::Transform;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::units::OrthonormalFrame3;
 use dutchman_core::placement::{compose, rigid, MIRROR_X};
-use dutchman_core::{Assembly, Error, Model, Report, Severity};
+use dutchman_core::{Assembly, Error, Joint, Model, Report, Severity};
 
 // Bound expansion when both parities of nested component definitions are needed.
 const MAX_DEFINITIONS: usize = 100_000;
@@ -182,14 +182,26 @@ impl Copies<'_> {
             }
         }
         let mut joints = Vec::new();
-        for joint in &source.joints {
+        for (index, joint) in source.joints.iter().enumerate() {
             if reflected
                 || changed_path(source, &joint.a, self.joints)
                 || changed_path(source, &joint.b, self.joints)
             {
-                self.report.push(Severity::Dropped, "joints", "A joint touching a mirrored component is left out; its stored placement is retained");
+                self.report.push(
+                    Severity::Dropped,
+                    "joints",
+                    format!(
+                        "{}: it is left out: it touches a mirrored component; its stored \
+                         placement is retained",
+                        joint.shown(index)
+                    ),
+                );
             } else {
-                joints.push(joint.clone());
+                // Its number stays its own when joints before it are left out.
+                joints.push(Joint {
+                    label: Some(joint.shown(index)),
+                    ..joint.clone()
+                });
             }
         }
         Ok(Assembly {
