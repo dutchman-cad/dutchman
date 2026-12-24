@@ -403,6 +403,10 @@ struct Faults {
 }
 
 fn convert(design: &Design<'_>, faults: Faults, off: bool) -> Converted {
+    convert_model(design, &design.model(), faults, off)
+}
+
+fn convert_model(design: &Design<'_>, model: &Model, faults: Faults, off: bool) -> Converted {
     let host = Arc::new(Boxes {
         original: vec![design.body],
         wrong: faults.wrong,
@@ -417,7 +421,7 @@ fn convert(design: &Design<'_>, faults: Faults, off: bool) -> Converted {
     let mut bytes = Vec::new();
     writer
         .evaluator(host)
-        .write(&design.model(), &mut bytes, &mut report)
+        .write(model, &mut bytes, &mut report)
         .unwrap();
     let mut document = Boxes::document(&bytes);
     let written = document["features"]
@@ -596,4 +600,40 @@ fn a_difference_nothing_places_imports_nothing() {
     let converted = convert(&design, open, false);
     assert!(!converted.written, "{converted:?}");
     assert!(converted.note.contains("not confirmed"), "{converted:?}");
+}
+
+/// A pattern that rebuilds each instance (Adjust), in a design that stores no state to import.
+#[test]
+fn an_adjusted_pattern_without_a_stored_result_stays_only_where_the_finished_shape_matches() {
+    let _integration_test = crate::parallel_test();
+    let design = Design {
+        sketch: &ONE,
+        body: square(0.0),
+        stored: &[],
+    };
+    let mut model = design.model();
+    let mut wire = dutchman_core::ir_wire::to_value(&*model.ir).unwrap();
+    wire["design"]["features"][2]["definition"]["operation"]["value"]["seeds"]["method"] =
+        json!({"kind": "adjust", "value": {}});
+    let source = model.ir.source.clone();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+
+    let borne_out = convert_model(&design, &model, Faults::default(), false);
+    assert!(borne_out.written, "{borne_out:?}");
+    assert_eq!(borne_out.status, FeatureStatus::Mapped, "{borne_out:?}");
+
+    let wrong = Faults {
+        wrong: Some("Bolt circle"),
+        ..Faults::default()
+    };
+    for (faults, off) in [(wrong, false), (Faults::default(), true)] {
+        let stopped = convert_model(&design, &model, faults, off);
+        assert!(!stopped.written, "{stopped:?}");
+        assert_eq!(stopped.status, FeatureStatus::Blocked, "{stopped:?}");
+        assert!(
+            stopped.reason.contains("Adjust re-evaluates each instance"),
+            "{stopped:?}"
+        );
+    }
 }

@@ -1844,6 +1844,9 @@ copies cannot be proven. The import replaces the resolved input bodies at that p
 the timeline, and later history continues on the retained bodies. This requires SolidCraft
 0.69 or newer and complete stored input and output states. A rectangular pattern with
 only its original slot keeps the native pattern because it makes no adjusted copies.
+Where no stored result can be imported, the pattern stays editable only if the finished
+solids, or the state stored after it, match its copies in number, volume and face count.
+Otherwise the history stops there.
 Patterns using identical compute keep their existing output.
 
 When the file's compute option of a feature pattern is not read, as for circular, mirror,

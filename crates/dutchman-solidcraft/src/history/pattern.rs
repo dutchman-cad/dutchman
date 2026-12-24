@@ -88,24 +88,7 @@ pub(super) fn unstated(
 ) -> Result<Value, String> {
     let (code, unknown) = copies_unproven(definition).ok_or(COPIES_UNKNOWN)?;
     let compared = ctx.copies == Copies::Compared;
-    // Writing a pattern can add to the sketches before it, so keep what there was.
-    let (before, extra) = (preceding.clone(), ctx.extra.len());
-    let flags = (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required);
-    let id = feature.get("id").and_then(Value::as_str);
-    let stages = id.and_then(|id| ctx.pattern_features.get(id).cloned());
-    let mapped = map(feature, definition, ctx, preceding);
-    if !compared || mapped.is_err() {
-        *preceding = before;
-        ctx.extra.truncate(extra);
-        (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required) = flags;
-        // A later pattern of this one must not name the stages that were taken back.
-        if let Some(id) = id {
-            match stages {
-                Some(stages) => ctx.pattern_features.insert(id.to_owned(), stages),
-                None => ctx.pattern_features.remove(id),
-            };
-        }
-    }
+    let mapped = attempt(feature, definition, ctx, preceding, compared);
     let stopped = |why: &str, report: &mut Report| {
         report.push_coded(
             Severity::Info,
@@ -158,6 +141,76 @@ pub(super) fn unstated(
             .to_owned())
         }
     }
+}
+
+/// Maps a pattern as [`map`] does. What that changed is taken back when it fails, and when the
+/// caller does not `keep` it.
+fn attempt(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &mut Vec<Value>,
+    keep: bool,
+) -> Result<Value, String> {
+    // Writing a pattern can add to the sketches before it, so keep what there was.
+    let (before, extra) = (preceding.clone(), ctx.extra.len());
+    let flags = (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required);
+    let id = feature.get("id").and_then(Value::as_str);
+    let stages = id.and_then(|id| ctx.pattern_features.get(id).cloned());
+    let mapped = map(feature, definition, ctx, preceding);
+    if !keep || mapped.is_err() {
+        *preceding = before;
+        ctx.extra.truncate(extra);
+        (ctx.builds, ctx.unnamed_bodies, ctx.pattern_replay_required) = flags;
+        // A later pattern of this one must not name the stages that were taken back.
+        if let Some(id) = id {
+            match stages {
+                Some(stages) => ctx.pattern_features.insert(id.to_owned(), stages),
+                None => ctx.pattern_features.remove(id),
+            };
+        }
+    }
+    mapped
+}
+
+/// A pattern that rebuilds each instance (Adjust): its stored result. Where that can't be
+/// imported, SolidCraft's pattern if the caller compares its copies with the original, else a
+/// stop that says why nothing is stored to import.
+pub(super) fn adjusted(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &mut Vec<Value>,
+    report: &mut Report,
+) -> Result<Value, String> {
+    let (code, unproven) = copies_unproven(definition).ok_or("its compute option is not read")?;
+    let extra = ctx.extra.len();
+    let refused = match super::base::adjusted_pattern(feature, ctx) {
+        Ok(imported) => {
+            report.push_coded(
+                Severity::Degraded,
+                super::describe(feature),
+                code,
+                format!("Stored result imported because {unproven}; later features continue on the retained bodies"),
+            );
+            return Ok(imported);
+        }
+        Err(why) => format!("{unproven}; {why}"),
+    };
+    ctx.extra.truncate(extra);
+    // Whether a frozen shape may stand in for this step does not depend on the comparison.
+    if std::mem::take(&mut ctx.copies) != Copies::Compared {
+        return Err(refused);
+    }
+    let mapped = attempt(feature, definition, ctx, preceding, true).map_err(|_| refused)?;
+    ctx.copies_unknown = feature.get("id").and_then(Value::as_str).map(str::to_owned);
+    report.push(
+        Severity::Info,
+        super::describe(feature),
+        "The design rebuilds each instance of this pattern (Adjust), and its result is not \
+         stored; it stays an editable pattern only where its copies match what the original stores",
+    );
+    Ok(mapped)
 }
 
 /// Maps a pattern feature whose operation is `definition`.
@@ -1354,6 +1407,49 @@ mod tests {
         );
         assert!(detail.contains(reason), "{detail}");
         assert!(copies_unproven(&json!({})).is_none());
+    }
+
+    #[test]
+    fn an_adjusted_pattern_without_a_stored_result_stays_only_for_a_caller_that_compares_it() {
+        let model = json!({});
+        let convert = |copies: Copies, seed: Value| {
+            let mut ctx = Context::testing(&model);
+            ctx.feature_names.insert("seed".into(), "Hole".into());
+            ctx.copies = copies;
+            let mapped = adjusted(
+                &json!({"id": "f3d:design:feature#2", "name": "Grid"}),
+                &json!({"compute": "adjust", "seeds": [seed],
+                    "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                        "count": 3, "spacing": 15.0}}),
+                &mut ctx,
+                &mut Vec::new(),
+                &mut Report::default(),
+            );
+            (mapped, ctx.copies_unknown, ctx.copies)
+        };
+        let hole = json!({"kind": "feature", "value": "seed"});
+        let (mapped, compared, _) = convert(Copies::Compared, hole.clone());
+        assert_eq!(mapped.unwrap()["type"], "pattern");
+        assert_eq!(compared.as_deref(), Some("f3d:design:feature#2"));
+        for copies in [
+            Copies::Refuted,
+            Copies::Unconfirmed,
+            Copies::Limit,
+            Copies::Unchecked,
+        ] {
+            let (mapped, compared, left) = convert(copies, hole.clone());
+            let why = mapped.unwrap_err();
+            assert!(
+                why.starts_with("Adjust re-evaluates each instance"),
+                "{why}"
+            );
+            assert!(compared.is_none());
+            assert_eq!(left, Copies::Unchecked);
+        }
+        // A pattern that can't be written stops with the same reason.
+        let (mapped, compared, _) = convert(Copies::Compared, json!({"kind": "occurrences"}));
+        assert!(mapped.unwrap_err().starts_with("Adjust re-evaluates"));
+        assert!(compared.is_none());
     }
 
     #[test]

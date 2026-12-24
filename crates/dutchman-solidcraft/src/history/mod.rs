@@ -3790,7 +3790,7 @@ fn map_into(
             .and_then(Value::as_str)
             .filter(|_| {
                 operation_kind(feature) == Some("pattern")
-                    && operation(feature).get("compute").and_then(Value::as_str) == Some("unstated")
+                    && pattern::copies_unproven(operation(feature)).is_some()
             })
             .map(|id| check.copies(id))
             .unwrap_or_default();
@@ -7744,13 +7744,7 @@ fn map_feature(
         }
         Some("pattern") if pattern::copies_unproven(definition).is_some()
             && !pattern::adjust_is_identity(definition) => {
-            let (code, unproven) = pattern::copies_unproven(definition)
-                .ok_or("its compute option is not read")?;
-            let mapped = base::adjusted_pattern(feature, ctx)
-                .map_err(|why| format!("{unproven}; {why}"))?;
-            report.push_coded(Severity::Degraded, describe(feature), code,
-                format!("Stored result imported because {unproven}; later features continue on the retained bodies"));
-            Ok(Mapped::Feature(mapped))
+            pattern::adjusted(feature, definition, ctx, preceding, report).map(Mapped::Feature)
         }
         Some("pattern") => pattern::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("fillet" | "chamfer") => {
