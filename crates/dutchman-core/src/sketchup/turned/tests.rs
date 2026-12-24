@@ -1,11 +1,13 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cadmpeg_ir::geometry::SurfaceGeometry;
+use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::CadIr;
-use dutchman_skp::{Body, Document, Face, Point};
+use dutchman_skp::{Body, Cavity, Document, Face, Point};
 
 use super::super::round::tests::{
-    arcs, checked, counts, document, flat, placed, reversed, solid, strips, upright, volume, SIDES,
+    arcs, block, checked, counts, document, flat, placed, reversed, solid, strips, upright, volume,
+    SIDES,
 };
 use super::super::ROUND_FACES;
 use super::*;
@@ -266,4 +268,58 @@ fn what_states_no_surface_refuses_its_whole_set() {
     assert!(grids(&[sound.clone(), crossed.clone()]).is_empty());
     crossed.set = 1;
     assert_eq!(grids(&[sound, crossed]).len(), 2);
+}
+
+/// A block of 120 x 90 x 40 mm with this hollow in it.
+fn around(mut hollow: Turned) -> Document {
+    hollow.outward = false;
+    let mut faces = block();
+    for at in faces.iter_mut().flat_map(|face| &mut face.outer) {
+        let [x, y, z] = *at;
+        *at = [3.0 * x, 3.0 * y, 4.0 * z];
+    }
+    document(Body {
+        cavities: vec![Cavity {
+            faces: facets(&hollow),
+            ..Default::default()
+        }],
+        turned: vec![hollow],
+        ..solid(faces, Vec::new())
+    })
+}
+
+const AROUND: f64 = 120.0 * 90.0 * 40.0;
+
+#[test]
+fn a_ball_shaped_hollow_is_found_in_its_own_shell() {
+    let ball = (-FRAC_PI_2, PI);
+    let hollow = about_z([60.0, 45.0, 20.0], 0.0, ball, SIDES / 2, TAU, 6);
+    let (ir, said) = written(&around(hollow));
+    assert_eq!(said, [0, 1]);
+    assert_eq!(ir.geometry.shells.len(), 2);
+    assert_eq!(counts(&ir), [6 + 2, 12 + 2, 8 + 2]);
+    assert_near(volume(&ir), AROUND - PI * 4000.0 / 3.0);
+}
+
+#[test]
+fn a_ring_shaped_hollow_is_found_in_its_own_shell() {
+    let hollow = about_z([60.0, 45.0, 20.0], 30.0, (0.0, TAU), SIDES, TAU, 6);
+    let (ir, said) = written(&around(hollow));
+    assert_eq!(said, [0, 1]);
+    assert_eq!(counts(&ir), [6 + 4, 12 + 8, 8 + 4]);
+    assert_eq!(tori(&ir), [(30.0, 10.0)]);
+    assert_near(volume(&ir), AROUND - TAU * 30.0 * PI * 100.0);
+}
+
+#[test]
+fn a_dome_without_a_floor_is_a_round_surface() {
+    let quarter = (0.0, FRAC_PI_2);
+    let dome = about_z([0.0; 3], 0.0, quarter, SIDES / 4, TAU, 0);
+    let mut body = with(dome, Vec::new());
+    body.closed = false;
+    let (ir, said) = written(&document(body));
+    assert_eq!(said, [0, 1]);
+    assert_eq!(ir.geometry.bodies[0].kind, BodyKind::Sheet);
+    // A circle of two arcs, and two arcs to the pole.
+    assert_eq!(counts(&ir), [2, 4, 3]);
 }

@@ -1,8 +1,9 @@
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 use cadmpeg_ir::geometry::SurfaceGeometry;
+use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::CadIr;
-use dutchman_skp::{Body, Face, Point};
+use dutchman_skp::{Body, Cavity, Face, Point};
 
 use super::super::round::tests::{
     arcs, assert_volume, block, checked, counts, document, flat, placed, reversed, solid, strips,
@@ -269,4 +270,52 @@ fn part_of_a_cone_is_one_face() {
     assert_eq!(counts(&ir), [5, 9, 6]);
     assert_eq!(arcs(&ir), 2);
     assert_volume(&ir, &document, PI * 20.0 * 175.0 / 12.0);
+}
+
+#[test]
+fn a_cone_in_two_colors_stays_flat() {
+    let mut body = pin(5.0);
+    body.faces[7].color = Some(RED);
+    let (ir, said) = written(&document(body));
+    assert_eq!((said, arcs(&ir)), ([0, 0], 0));
+    assert_eq!(ir.geometry.faces.len(), 2 + SIDES);
+    assert_eq!(ir.model.appearance_bindings.len(), 1);
+}
+
+#[test]
+fn a_tapered_hollow_is_found_in_its_own_shell() {
+    let ends = [(2.0, 5.0), (8.0, 2.0)];
+    let hollow = upright_cone([20.0, 15.0], ends, (0.0, TAU), false, 6 + 2);
+    let [low, high] = &hollow.rims;
+    // The faces look into the hollow.
+    let mut faces = vec![
+        flat(low.clone(), Vec::new()),
+        flat(reversed(high), Vec::new()),
+    ];
+    faces.extend(facets(&hollow));
+    let document = document(Body {
+        cones: vec![hollow],
+        cavities: vec![Cavity {
+            faces,
+            ..Default::default()
+        }],
+        ..solid(block(), Vec::new())
+    });
+    let (ir, said) = written(&document);
+    assert_eq!(said, [0, 1]);
+    assert_eq!(ir.geometry.shells.len(), 2);
+    assert_eq!(counts(&ir), [6 + 4, 12 + 6, 8 + 4]);
+    assert_volume(&ir, &document, 12_000.0 - PI * 6.0 * 39.0 / 3.0);
+}
+
+#[test]
+fn a_pin_without_a_top_is_a_round_surface() {
+    let mut body = pin(5.0);
+    body.closed = false;
+    body.faces.remove(1);
+    body.cones[0].faces = (1..=SIDES).collect();
+    let (ir, said) = written(&document(body));
+    assert_eq!(said, [0, 1]);
+    assert_eq!(ir.geometry.bodies[0].kind, BodyKind::Sheet);
+    assert_eq!(counts(&ir), [3, 6, 4]);
 }
