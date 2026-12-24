@@ -155,24 +155,40 @@ impl Bundle {
                 }
             }
         }
-        let prefixes: Vec<_> = json
-            .iter()
-            .filter_map(|(path, manifest)| {
-                let folder = path.strip_suffix("manifest.json")?;
-                let element = manifest
-                    .get("root_element")
-                    .or_else(|| manifest.pointer("/elements/0/id"))?
-                    .as_str()?;
-                if element.is_empty()
-                    || !element
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-                {
-                    return None;
+        let mut prefixes = Vec::new();
+        for (path, manifest) in &json {
+            let Some(folder) = path.strip_suffix("manifest.json") else {
+                continue;
+            };
+            let assembly = manifest
+                .get("elements")
+                .and_then(Value::as_array)
+                .is_some_and(|elements| {
+                    elements.iter().any(|element| {
+                        element.get("type").and_then(Value::as_str) == Some("ASSEMBLY")
+                    })
+                });
+            if assembly {
+                for element in super::rows(manifest, "elements").map_err(Error::Decode)? {
+                    if element.get("type").and_then(Value::as_str) == Some("PARTSTUDIO") {
+                        if let Some(id) = element
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .filter(|id| studio_id(id))
+                        {
+                            prefixes.push(format!("{folder}partstudios/{id}/"));
+                        }
+                    }
                 }
-                Some(format!("{folder}partstudios/{element}/"))
-            })
-            .collect();
+            } else if let Some(id) = manifest
+                .get("root_element")
+                .or_else(|| manifest.pointer("/elements/0/id"))
+                .and_then(Value::as_str)
+                .filter(|id| studio_id(id))
+            {
+                prefixes.push(format!("{folder}partstudios/{id}/"));
+            }
+        }
         for name in members.keys() {
             if prefixes.iter().any(|prefix| schema_response(name, prefix)) {
                 // Syntax is member-local. Resource refusals retain the caller's budget.
@@ -343,6 +359,29 @@ impl Bundle {
                     );
                 }
             }
+        }
+    }
+    /// Gives each Part Studio's sketches the geometry of its solved sketches, where captured.
+    pub(super) fn apply_solved_sketches(&mut self, report: &mut crate::Report) {
+        let studios: Vec<(String, String)> = self
+            .json
+            .keys()
+            .filter_map(|path| {
+                let folder = path.strip_suffix("features.json")?;
+                let solved = format!("{folder}sketches.json");
+                self.json
+                    .contains_key(&solved)
+                    .then(|| (path.clone(), solved))
+            })
+            .collect();
+        for (path, solved) in studios {
+            let Some(mut history) = self.json.remove(&path) else {
+                continue;
+            };
+            if let Some(response) = self.json.get(&solved) {
+                super::solved::apply(&mut history, response, report);
+            }
+            self.json.insert(path, history);
         }
     }
     pub(super) fn report_losses(&self, report: &mut crate::Report) {
@@ -551,6 +590,13 @@ fn schema_response(name: &str, prefix: &str) -> bool {
                 && !ordinal.is_empty()
                 && ordinal.bytes().all(|b| b.is_ascii_digit())
         })
+}
+
+fn studio_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 #[cfg(test)]

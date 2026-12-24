@@ -18,7 +18,12 @@ geometry. It uses no external design or fixture file.
 | `container_metadata_only.f3d` | A Fusion archive with container metadata and no geometry. | Copied unchanged from cadmpeg `main` at `5f01055eb1fd`, same folder. |
 | `design_sketch_constraints.f3d` | A Fusion design whose history is one sketch on XY: an arc, points, dimensions and two parameters. | Copied unchanged from cadmpeg `main` at `5d345a29ccd6`, same folder. |
 | `design_copy_paste.f3d` | A Fusion design placing one component twice (a copy and paste), whose component does not list its bodies. | Copied unchanged from cadmpeg `main` at `5d345a29ccd6`, same folder as the other Fusion files. |
+| `extrude_two_sided_signs.f3d` | A Fusion design (CC0-1.0, by tommrazek) of seven two-sided extrudes, each with a stored state. | Copied unchanged from cadmpeg's corpus, `corpus/f3d/` at `main` `8763b86798` (SHA-256 `0678d40f…d49f25`). |
+| `joint_revolute_limits.f3d` | A Fusion design (CC0-1.0, by tommrazek) of two components with one extruded body each, joined by a revolute joint. | As above (SHA-256 `b8b10e17…7eb7a`). |
 | `synthetic_cube.ipt` | An Inventor part envelope holding one solid 10 mm cube (one body, six faces) as its ASM kernel stream. | Generated (see below). |
+| `synthetic_cube.eprt` | A synthetic eDrawings part holding one solid 10 mm cube (one body, six faces) as a display mesh. | Copied unchanged from cadmpeg, `crates/cadmpeg-codec-edrawings/tests/golden/fixtures/`, written by that crate's synthetic test writer (`UPDATE_GOLDEN_FIXTURES=1`). |
+| `synthetic_assembly.easm` | A synthetic eDrawings assembly holding two bodies, three leaf instances, a group nested in a group, a turned shell instance and a display state hiding one instance, all in the one file. | Same folder and writer as `synthetic_cube.eprt`. |
+| `synthetic_sw_assembly.easm` | A synthetic eDrawings assembly in the dialect SolidWorks writes directly (stream version 18.00): three bodies, a part two groups deep, a two-body part, a second part re-using that body set, a shell instance taken from another body, a hidden group and a hidden part (default display state), a part hidden by default and a part with a colour override. | Same folder and writer as `synthetic_cube.eprt`, from cadmpeg's eDrawings test builder. |
 | `solidworks_cube.sldprt` | A SolidWorks part holding one solid 10 mm cube (one body, six faces) as a Parasolid partition in an authored native envelope, with no feature history. | Generated at cadmpeg `f4f0e51c299a556c3359be91e9e325100c25b0eb` (see below). |
 | `body_history.sldprt` | A SolidWorks part with a one-triangle body and an encoder-generated Keywords history summary, deliberately ignored by cadmpeg#2608 because SolidWorks does not store native history there. | Copied unchanged from cadmpeg `892efade6b496a0af7ac409568d4b165644b88d4`, `crates/cadmpeg-codec-sldprt/tests/golden/fixtures/authored_complete_history.sldprt` (introduced in PR #286, commit `3134762abc`). |
 | `container_metadata.sldprt` | An authored SolidWorks native envelope with a synthetic metadata token and no geometry. | Generated with cadmpeg's test helpers at the same commit (see below). |
@@ -526,6 +531,12 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+The assembly variants in `tests/onshape.rs` are ZIP bundles built in memory from the
+public synthetic `onshape-plate-fillet.onshape-bundle` above. They duplicate that
+studio under two invented element IDs and add invented instances, a quarter-turn,
+and optional missing references. No private document contributes geometry, names,
+identifiers or dimensions.
+
 Alibre assembly fixtures in `alibre-asm-cc0/` are copied from cadmpeg’s public
 `corpus/alibre`; dimensions, authorship, and SHA-256 hashes are recorded in that
 directory’s README, carried by Dutchman commit 631d9775 (PR #1569).

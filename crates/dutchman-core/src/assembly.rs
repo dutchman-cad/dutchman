@@ -17,6 +17,7 @@ pub(crate) mod products;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
+mod stored_states;
 
 pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;
@@ -68,7 +69,7 @@ pub struct Assembly {
     pub left_out: Vec<LeftOut>,
     /// The placements (paths, as [`Joint::a`]) held where they are in what holds them: a
     /// design's own root component, which Fusion holds to its document, or to the occurrence
-    /// that inserts the design.
+    /// that inserts the design, and a component Fusion grounds to the one it is in.
     pub held: Vec<Vec<usize>>,
     /// Why each joint the file records was left out or changed, for the writer to report: a
     /// writer that builds that joint some other way leaves its note out.
@@ -237,8 +238,11 @@ pub struct Joint {
     pub frame_a: crate::placement::Placement3x4,
     /// The joint's frame on the second side, in that side's own part.
     pub frame_b: crate::placement::Placement3x4,
-    /// Whether the source suppresses it.
+    /// Whether it is suppressed: by the source, or here, when `conflicting`.
     pub suppressed: bool,
+    /// Whether it is suppressed only because it cannot hold its parts where other joints
+    /// place them. The source has it active.
+    pub conflicting: bool,
     /// How the second side moves against the first, and where it is now.
     pub motion: Motion,
     /// Whether the two frames meet with their z axes the same way (the source's frame sense
@@ -1448,28 +1452,20 @@ fn local_components_in_document(
     let worlds = world_placements(&occurrences)?;
     let inserted = inserted_designs(&occurrences);
     let aliases = native_joint_aliases(&document);
-    let mut frame_paths = tree.paths.clone();
-    let mut frame_worlds = worlds.clone();
-    for (alias, actual) in &aliases {
-        if alias.rsplit('#').next() == actual.rsplit(['#', ':']).next() {
-            continue;
-        }
-        if let Some(located) = tree.paths.get(actual.as_str()) {
-            frame_paths.insert(alias.as_str(), located.clone());
-            if let Some(world) = worlds.get(actual.as_str()).copied() {
-                frame_worlds.insert(alias.as_str(), world);
-            }
-        }
-    }
+    let (frame_paths, frame_worlds) = with_joint_aliases(&aliases, &tree.paths, &worlds);
     let mut source_joints = arena("assembly_joints").to_vec();
     freecad_ground_rows(model, &mut source_joints);
     let member_joints = per_instance_member_joints(&source_joints, &occurrences);
+    let all: Vec<&Value> = all.iter().collect();
+    // A placement that doesn't read was refused with its part.
+    let stated = Stated::read(&all, world_placements(&all).unwrap_or_default());
     let normalized = joint_container_frames(
         &member_joints,
         &aliases,
         &frame_paths,
         &frame_worlds,
         &inserted,
+        &stated,
     );
     // The design reader already traverses the scoped timeline. Sorting its rows by
     // identity here would undo that order (joint features have no model-view row).
@@ -1489,7 +1485,8 @@ fn local_components_in_document(
     ordered.sort_by_key(|row| {
         row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
     });
-    let (joints, mut left_out) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
+    let (joints, facing_assumed, mut left_out) =
+        joints(&ordered, &frame_paths, &frame_worlds, &inserted);
 
     let own_part = if !loose.is_empty() {
         parts.push(tree.sliced(Slice::Loose, &loose, model.name.clone())?);
@@ -1507,7 +1504,8 @@ fn local_components_in_document(
         None
     };
     // A design's root component is held by what holds the design: the document, or the
-    // occurrence that inserts it. cadmpeg names its occurrence `root-…`.
+    // occurrence that inserts it. cadmpeg names its occurrence `root-…`. A Fusion component
+    // grounded to the one it is in is held there too.
     let mut held: Vec<Vec<usize>> = occurrences
         .iter()
         .filter(|row| is_root_component(row))
@@ -1515,6 +1513,19 @@ fn local_components_in_document(
         .filter_map(|id| tree.paths.get(id))
         .map(|located| located.path.clone())
         .collect();
+    held.extend(
+        model
+            .ir
+            .design
+            .scopes
+            .iter()
+            .flat_map(|scope| scope.occurrences.iter())
+            .filter(|(id, state)| {
+                state.grounded == Some(true) && crate::joints::grounded_to_parent(id.as_str())
+            })
+            .filter_map(|(id, _)| tree.paths.get(id.as_str()))
+            .map(|located| located.path.clone()),
+    );
     held.sort();
     held.dedup();
     // Occurrences the file places at the pose it shows them in: their joints are checked
@@ -1626,8 +1637,15 @@ fn local_components_in_document(
         }
     }
     assembly.remember_placements();
+    let (mut placing, moved) = solve_joints(&mut assembly, &posed, &world_posed, &unstored);
+    placing.extend(
+        facing_assumed
+            .iter()
+            .filter(|(index, _)| moved.contains(index))
+            .map(|(index, name)| assumed_facing(*index, name.as_deref())),
+    );
     left_out.extend(
-        place_by_joints_with(&mut assembly, &posed, &world_posed, &unstored)
+        placing
             .into_iter()
             .map(|text| JointNote { text, family: None }),
     );
@@ -1674,6 +1692,109 @@ fn native_joint_aliases(document: &Value) -> Vec<(String, String)> {
         .collect()
 }
 
+/// `paths` and `worlds` with the native names in `aliases` beside the occurrences' own ids.
+fn with_joint_aliases<'a>(
+    aliases: &'a [(String, String)],
+    paths: &BTreeMap<&'a str, Located>,
+    worlds: &BTreeMap<&'a str, Placement3x4>,
+) -> (BTreeMap<&'a str, Located>, BTreeMap<&'a str, Placement3x4>) {
+    let (mut frame_paths, mut frame_worlds) = (paths.clone(), worlds.clone());
+    for (alias, actual) in aliases {
+        if alias.rsplit('#').next() == actual.rsplit(['#', ':']).next() {
+            continue;
+        }
+        if let Some(located) = paths.get(actual.as_str()) {
+            frame_paths.insert(alias.as_str(), located.clone());
+            if let Some(world) = worlds.get(actual.as_str()).copied() {
+                frame_worlds.insert(alias.as_str(), world);
+            }
+        }
+    }
+    (frame_paths, frame_worlds)
+}
+
+/// The note for a joint that moved a part although the source doesn't say which way its frames
+/// face. `name` is the joint's own, as the number may differ from the original program's.
+fn assumed_facing(index: usize, name: Option<&str>) -> String {
+    let name = name.map_or(String::new(), |name| format!(" (\"{name}\")"));
+    format!(
+        "joint {}: it is written, but which way its parts face couldn't be read{name}, so they \
+         are put face to face; check that neither is the wrong way round",
+        index + 1
+    )
+}
+
+/// Why a joint that names a component the design does not place is left out.
+const NOT_PLACED: &str = "it joins a component the design does not place";
+
+/// What a joint holds when its part isn't written but the design says where the part is.
+const HOLDS_AROUND: &str = "it is written, but it holds the whole component around its part, \
+     because the part isn't written";
+
+/// Where the design has its occurrences, with those that aren't written, such as a linked
+/// design whose file is missing.
+#[derive(Default)]
+struct Stated<'a> {
+    worlds: BTreeMap<&'a str, Placement3x4>,
+    parents: BTreeMap<&'a str, &'a str>,
+}
+
+/// What [`Stated::inside`] finds.
+enum Inside {
+    At(Placement3x4),
+    /// The design has no such occurrence there.
+    Nowhere,
+    /// It has several, and nothing says which is meant.
+    Several,
+}
+
+impl<'a> Stated<'a> {
+    /// The occurrences `rows`, placed in the world at `worlds`.
+    fn read(rows: &[&'a Value], worlds: BTreeMap<&'a str, Placement3x4>) -> Self {
+        Self {
+            worlds,
+            parents: rows
+                .iter()
+                .filter_map(|row| {
+                    Some((
+                        row.get("id")?.as_str()?,
+                        row.pointer("/parent/occurrence")?.as_str()?,
+                    ))
+                })
+                .collect(),
+        }
+    }
+
+    /// The world placement of the occurrence that `keys` lead to from `holder`, outermost first.
+    fn inside(&self, holder: &str, keys: &[&str]) -> Inside {
+        let within = |id: &str, holder: &str| {
+            let mut at = self.parents.get(id);
+            for _ in 0..=MAX_DEPTH {
+                match at {
+                    Some(parent) if *parent == holder => return true,
+                    Some(parent) => at = self.parents.get(parent),
+                    None => return false,
+                }
+            }
+            false
+        };
+        let mut reached = (holder, None);
+        for key in keys {
+            let uses = products::Uses::of(key);
+            let mut found = self
+                .worlds
+                .iter()
+                .filter(|(id, _)| uses.include(id) && within(id, reached.0));
+            match (found.next(), found.next()) {
+                (Some((id, world)), None) => reached = (id, Some(*world)),
+                (None, _) => return Inside::Nowhere,
+                _ => return Inside::Several,
+            }
+        }
+        reached.1.map_or(Inside::Nowhere, Inside::At)
+    }
+}
+
 /// The v11 Fusion legacy projection states nested connector frames in the referenced
 /// occurrence, while the assembly builder consumes them in the explicitly named container.
 /// Rebase only when decoded UUID bindings identify that occurrence in this insertion.
@@ -1683,47 +1804,74 @@ fn joint_container_frames(
     paths: &BTreeMap<&str, Located>,
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
+    stated: &Stated<'_>,
 ) -> Vec<Value> {
     let mut normalized = joints.to_vec();
     for joint in &mut normalized {
         let mut unresolved = false;
+        let mut unplaced = false;
+        let mut around = false;
         if let Some(connectors) = joint
             .pointer_mut("/operands/value/connectors")
             .and_then(Value::as_array_mut)
         {
             for connector in connectors {
                 let operand = connector.get("operand").unwrap_or(&Value::Null);
-                let key = operand
-                    .pointer("/container/occurrence_path")
-                    .and_then(Value::as_array)
-                    .and_then(|path| path.last())
-                    .and_then(Value::as_str);
-                let Some(key) = key else { continue };
-                let design_path = paths.contains_key(key);
-                if !design_path
-                    && !aliases
-                        .iter()
-                        .any(|(alias, _)| alias.rsplit('#').next() == Some(key))
-                {
+                let keys: Vec<&str> = listed(operand.pointer("/container/occurrence_path"))
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .collect();
+                let Some(key) = keys.last().copied() else {
+                    continue;
+                };
+                let aliased = aliases
+                    .iter()
+                    .any(|(alias, _)| alias.rsplit('#').next() == Some(key));
+                // A native key alone can name an occurrence the file says no more about.
+                if !paths.contains_key(key) && !aliased && !key.contains('#') {
                     continue;
                 }
                 let frame = connector.get("frame").and_then(matrix);
-                let resolved = side_path(operand, paths, worlds, inserted).ok();
-                let Some((frame, (located, container, leaf))) = frame.zip(resolved) else {
+                let side = side_path(operand, paths, worlds, inserted);
+                unplaced |= side.as_ref().is_err_and(|reason| reason == NOT_PLACED);
+                let Some((frame, (located, container, leaf))) = frame.zip(side.ok()) else {
                     unresolved = true;
                     continue;
                 };
+                let uses = products::Uses::of(key);
                 let bound = paths.get(key).is_some_and(|path| path.own == located.own)
+                    || paths
+                        .iter()
+                        .any(|(id, path)| path.own == located.own && uses.include(id))
                     || aliases.iter().any(|(alias, actual)| {
                         alias.rsplit('#').next() == Some(key)
                             && paths
                                 .get(actual.as_str())
                                 .is_some_and(|path| path.own == located.own)
                     });
-                if !bound {
-                    unresolved = true;
-                    continue;
-                }
+                let leaf = if bound {
+                    leaf
+                } else {
+                    // The occurrence isn't written, but its holder is, and the design says where
+                    // in the holder it is: the joint then holds the holder there.
+                    let holder = operand
+                        .pointer("/container/occurrence")
+                        .and_then(Value::as_str);
+                    match holder.map_or(Inside::Nowhere, |holder| stated.inside(holder, &keys)) {
+                        Inside::At(leaf) => {
+                            around = true;
+                            leaf
+                        }
+                        Inside::Nowhere if !aliased => {
+                            unplaced = true;
+                            continue;
+                        }
+                        Inside::Nowhere | Inside::Several => {
+                            unresolved = true;
+                            continue;
+                        }
+                    }
+                };
                 let frame = compose(&compose(&inverse(&container), &leaf), &frame);
                 if !frame.iter().flatten().all(|value| value.is_finite()) {
                     unresolved = true;
@@ -1734,10 +1882,23 @@ fn joint_container_frames(
                 }
             }
         }
-        if unresolved {
-            if let Some(fields) = joint.as_object_mut() {
-                fields.insert("frame_projection_error".to_owned(),Value::String("a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements".to_owned()));
+        let reason = if unplaced {
+            NOT_PLACED
+        } else if unresolved {
+            "a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements"
+        } else {
+            if let Some(fields) = joint.as_object_mut().filter(|_| around) {
+                let notes = fields
+                    .entry("written_notes")
+                    .or_insert_with(|| Value::Array(Vec::new()));
+                if let Some(notes) = notes.as_array_mut() {
+                    notes.push(Value::from(HOLDS_AROUND));
+                }
             }
+            continue;
+        };
+        if let Some(fields) = joint.as_object_mut() {
+            fields.insert("frame_projection_error".to_owned(), Value::from(reason));
         }
     }
     normalized
@@ -2094,12 +2255,15 @@ fn lift_identity_joint_side(
 /// names that holds one is held at the pose the file stores for it, rather than solved. When
 /// the file stores none (`unstored`, see [`unstored_poses`]), the joint places it, and the
 /// world-posed occurrences inside it stay where they are.
-fn place_by_joints_with(
+///
+/// Returns the notes, and the joints that moved a part to where they hold it.
+fn solve_joints(
     assembly: &mut Assembly,
     posed: &BTreeSet<Vec<usize>>,
     world_posed: &BTreeSet<Vec<usize>>,
     unstored: &BTreeSet<Vec<usize>>,
-) -> Vec<String> {
+) -> (Vec<String>, BTreeSet<usize>) {
+    let mut moved = BTreeSet::new();
     let mut with_world_pose = posed.clone();
     // The holders of a world pose the file stores no pose for: they pose the parts inside them,
     // but nothing fixes them, so a joint places them.
@@ -2134,6 +2298,15 @@ fn place_by_joints_with(
         lift_identity_joint_side(assembly, &mut joint.b, &mut joint.frame_b, common);
     }
     keep_holders_the_joints_agree_on(assembly, posed, &mut joints);
+    // A joint the source suppresses neither places a part nor holds one. The solve below
+    // suppresses some itself, so this is read before it.
+    let active: Vec<usize> = assembly
+        .joints
+        .iter()
+        .enumerate()
+        .filter(|(_, joint)| !joint.suppressed)
+        .map(|(index, _)| index)
+        .collect();
     let mut notes = Vec::new();
     // A placement is held relative to the common ancestor of the joint that placed
     // it. Internal joints therefore do not anchor their holder in the outer design.
@@ -2150,7 +2323,8 @@ fn place_by_joints_with(
     // file places them, shows both placed in the design: no other joint moves them.
     for (index, row) in assembly.joints.iter().enumerate() {
         let poses_inside = |path: &[usize]| posed.iter().any(|pose| pose.starts_with(path));
-        if row.a.starts_with(&row.b)
+        if row.suppressed
+            || row.a.starts_with(&row.b)
             || row.b.starts_with(&row.a)
             || !poses_inside(&row.a)
             || !poses_inside(&row.b)
@@ -2200,8 +2374,9 @@ fn place_by_joints_with(
             }
         }
     }
-    let prefer_stored: BTreeSet<Vec<usize>> = joints
+    let prefer_stored: BTreeSet<Vec<usize>> = active
         .iter()
+        .filter_map(|&index| joints.get(index))
         .flat_map(|joint| [(&joint.a, &joint.b), (&joint.b, &joint.a)])
         .filter_map(|(side, other)| {
             if side.is_empty() || other.is_empty() {
@@ -2211,7 +2386,7 @@ fn place_by_joints_with(
             (!same(&at, &IDENTITY) && same(&partner, &IDENTITY)).then(|| side.clone())
         })
         .collect();
-    let mut pending: Vec<usize> = (0..joints.len()).collect();
+    let mut pending = active;
     while !pending.is_empty() {
         // Solve the component's joints before using an inner connector to place its
         // holder. Its connector must be measured after those internal joints solve.
@@ -2397,6 +2572,9 @@ fn place_by_joints_with(
         if recover_b {
             stay.push(joint.a.clone());
         }
+        if !(a_fixed && b_fixed) {
+            moved.insert(index);
+        }
         match (a_fixed, b_fixed) {
             (true, true) => {
                 let b_frame = compose(&b, &joint.frame_b);
@@ -2406,6 +2584,7 @@ fn place_by_joints_with(
                 if !same(&b_frame, &reach) && !joint.suppressed {
                     if let Some(row) = assembly.joints.get_mut(index) {
                         row.suppressed = true;
+                        row.conflicting = true;
                     }
                     notes.push(format!(
                         "joint {}: its parts are placed by other joints where it cannot hold them; \
@@ -2464,6 +2643,7 @@ fn place_by_joints_with(
     for index in conflicts {
         if let Some(joint) = assembly.joints.get_mut(index) {
             joint.suppressed = true;
+            joint.conflicting = true;
         }
         notes.push(format!(
             "joint {}: its parts are placed by other joints where it cannot hold them; \
@@ -2471,8 +2651,37 @@ fn place_by_joints_with(
             index + 1
         ));
     }
+    // A joint the source suppresses only records where its parts ended up, when it can hold
+    // them there, so that turning it back on moves nothing.
+    for (index, row) in assembly.joints.clone().iter().enumerate() {
+        if !row.suppressed || row.conflicting {
+            continue;
+        }
+        let (Some(a), Some(b)) = (world_at(assembly, &row.a), world_at(assembly, &row.b)) else {
+            continue;
+        };
+        if let Some((motion, frame_b, note)) = as_built(&a, &b, row) {
+            if let Some(row) = assembly.joints.get_mut(index) {
+                row.motion = motion;
+                row.frame_b = frame_b;
+            }
+            if let Some(note) = note {
+                notes.push(format!("joint {}: {note}", index + 1));
+            }
+        }
+    }
 
-    notes
+    (notes, moved)
+}
+
+/// [`solve_joints`] for its notes alone.
+fn place_by_joints_with(
+    assembly: &mut Assembly,
+    posed: &BTreeSet<Vec<usize>>,
+    world_posed: &BTreeSet<Vec<usize>>,
+    unstored: &BTreeSet<Vec<usize>>,
+) -> Vec<String> {
+    solve_joints(assembly, posed, world_posed, unstored).0
 }
 
 /// Puts back the exact part a joint names where moving its identity holder would not be right.
@@ -2515,7 +2724,8 @@ fn keep_holders_the_joints_agree_on(
     let mut asked: BTreeMap<Vec<usize>, Vec<(usize, bool, Placement3x4)>> = BTreeMap::new();
     let mut reverted: Vec<(usize, bool)> = Vec::new();
     for (index, joint) in joints.iter().enumerate() {
-        let Some(exact) = assembly.joints.get(index) else {
+        // A joint the source suppresses asks a holder for nothing.
+        let Some(exact) = assembly.joints.get(index).filter(|row| !row.suppressed) else {
             continue;
         };
         let (Some(wa), Some(wb)) = (world_at(assembly, &exact.a), world_at(assembly, &exact.b))
@@ -3032,7 +3242,11 @@ fn group_member(id: &str) -> Option<(&str, u64)> {
     Some((&id[..id.len() - member.len() - 1], number))
 }
 
-/// The joints that can be written between placed parts, and a note for each that cannot.
+/// The index and name of each written joint that the source gives no facing for.
+type AssumedFacings = Vec<(usize, Option<String>)>;
+
+/// The joints that can be written between placed parts, the index and name of each that the
+/// source gives no facing for, and a note for each that cannot be written.
 /// `paths` gives where each occurrence is placed; `worlds`, its placement in the world as
 /// cadmpeg stores it.
 fn joints(
@@ -3040,8 +3254,9 @@ fn joints(
     paths: &BTreeMap<&str, Located>,
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
-) -> (Vec<Joint>, Vec<JointNote>) {
+) -> (Vec<Joint>, AssumedFacings, Vec<JointNote>) {
     let mut joints: Vec<Joint> = Vec::new();
+    let mut facing_assumed = Vec::new();
     // Whether each joint is in a copy of a component placed more than once, other than the
     // first.
     let mut copied: Vec<bool> = Vec::new();
@@ -3056,22 +3271,27 @@ fn joints(
             .is_some_and(|text| text.starts_with(WHOLE_COPY))
     };
     // The joints that join two occurrences as they are, not through a whole copy.
-    let direct: Vec<(usize, Vec<usize>, Vec<usize>)> = resolved
+    let direct: Vec<(usize, &Joint)> = resolved
         .iter()
         .enumerate()
         .filter_map(|(index, result)| match result {
-            Ok((joint, changed, _)) if !lifted(changed) => {
-                Some((index, joint.a.clone(), joint.b.clone()))
-            }
+            Ok((joint, changed, _)) if !lifted(changed) => Some((index, joint)),
             _ => None,
         })
         .collect();
+    // A suppressed joint holds nothing, so it stands in for no active one.
+    let stands_in = |other: &Joint, joint: &Joint| !other.suppressed || joint.suppressed;
     let joined_directly = |joint: &Joint| {
         direct
             .iter()
-            .find(|(_, a, b)| (*a == joint.a && *b == joint.b) || (*a == joint.b && *b == joint.a))
+            .find(|(_, other)| {
+                stands_in(other, joint)
+                    && ((other.a == joint.a && other.b == joint.b)
+                        || (other.a == joint.b && other.b == joint.a))
+            })
+            .map(|(index, _)| *index)
     };
-    for (index, (row, result)) in rows.iter().zip(resolved).enumerate() {
+    for (index, (row, result)) in rows.iter().zip(&resolved).enumerate() {
         let family = family(row);
         let mut note = |text: String| {
             notes.push(JointNote {
@@ -3088,8 +3308,8 @@ fn joints(
             // A joint from a part inside a copy would hold the whole copy; when another joint
             // already joins that copy itself to the same occurrence, it holds the copy, and
             // the part is where the copy puts it.
-            Ok((joint, changed, _)) if lifted(&changed) && joined_directly(&joint).is_some() => {
-                let holder = joined_directly(&joint).map_or(0, |(other, _, _)| other + 1);
+            Ok((joint, changed, _)) if lifted(changed) && joined_directly(joint).is_some() => {
+                let holder = joined_directly(joint).map_or(0, |other| other + 1);
                 note(format!(
                     "it is left out: the copy of the component placed more than once that its \
                      part is in is held by joint {holder} itself"
@@ -3099,21 +3319,33 @@ fn joints(
                 // A component's own joint is stored again in each copy of the component; the
                 // copies hold one component, so they are one joint of it.
                 let again = joints.iter().zip(&copied).any(|(other, other_copy)| {
-                    (copy || *other_copy) && other.a == joint.a && other.b == joint.b
+                    (*copy || *other_copy)
+                        && other.a == joint.a
+                        && other.b == joint.b
+                        && stands_in(other, joint)
                 });
                 if again {
                     continue;
                 }
                 if let Some(changed) = changed {
-                    note(changed);
+                    note(changed.clone());
                 }
-                joints.push(joint);
-                copied.push(copy);
+                let kept = row.get("written_notes").and_then(Value::as_array);
+                for kept in kept.into_iter().flatten().filter_map(Value::as_str) {
+                    note(kept.to_owned());
+                }
+                if row.get("facing_assumed").and_then(Value::as_bool) == Some(true) {
+                    let name = row.get("name").and_then(Value::as_str);
+                    let name = name.map(str::trim).filter(|name| !name.is_empty());
+                    facing_assumed.push((joints.len(), name.map(str::to_owned)));
+                }
+                joints.push(joint.clone());
+                copied.push(*copy);
             }
-            Err(reason) => note(reason),
+            Err(reason) => note(reason.clone()),
         }
     }
-    (joints, notes)
+    (joints, facing_assumed, notes)
 }
 
 /// cadmpeg states the joints of a member document once, naming the occurrence that inserts the
@@ -3288,6 +3520,7 @@ fn joint(
         // the design as a paired joint to the root, with frames that preserve its placement.
         return Ok((
             Joint {
+                conflicting: false,
                 as_built_group: false,
                 a: Vec::new(),
                 b: located.path,
@@ -3452,6 +3685,7 @@ fn joint(
     };
     Ok((
         Joint {
+            conflicting: false,
             as_built_group: row
                 .get("as_built_group")
                 .and_then(Value::as_bool)
@@ -3545,18 +3779,29 @@ fn side_path(
                     .get_key_value(key)
                     .filter(|(_, located)| within(located))
                     .map(|(id, _)| *id);
-                let nested = exact.or_else(|| match (found.next(), found.next()) {
-                    (Some((nested, _)), None) => Some(*nested),
-                    (None, None) => prefixed,
-                    _ => None,
-                });
+                // A component placed again holds its parts under ids made up from their own.
+                let used = || {
+                    let uses = products::Uses::of(key);
+                    let mut found = paths
+                        .iter()
+                        .filter(|(id, located)| within(located) && uses.include(id));
+                    match (found.next(), found.next()) {
+                        (Some((id, _)), None) => Some(*id),
+                        _ => None,
+                    }
+                };
+                let nested = exact
+                    .or_else(used)
+                    .or_else(|| match (found.next(), found.next()) {
+                        (Some((nested, _)), None) => Some(*nested),
+                        (None, None) => prefixed,
+                        _ => None,
+                    });
                 if let Some(nested) = nested {
                     named = nested;
                 }
             }
-            let located = paths
-                .get(named)
-                .ok_or("it joins a component the design does not place")?;
+            let located = paths.get(named).ok_or(NOT_PLACED)?;
             let world = |id: &str| worlds.get(id).copied().unwrap_or(IDENTITY);
             Ok((located.clone(), world(id), world(named)))
         }
@@ -3581,9 +3826,7 @@ fn side_path(
                 })
                 .ok_or("it joins a component of another design")?;
             let holder = inserted.get(named).copied().unwrap_or(named);
-            let located = paths
-                .get(holder)
-                .ok_or("it joins a component the design does not place")?;
+            let located = paths.get(holder).ok_or(NOT_PLACED)?;
             let world = |id: &str| worlds.get(id).copied().unwrap_or(IDENTITY);
             Ok((located.clone(), world(named), world(holder)))
         }
@@ -4337,6 +4580,11 @@ fn slice(
         HistoryOwner::Definition(id) => Some(id).filter(|id| !root_definitions.contains(id)),
         HistoryOwner::Root | HistoryOwner::Unknown => None,
     };
+    // The component whose coordinates this part's bodies and features are in.
+    let frame_of = match owner {
+        HistoryOwner::Definition(id) => HistoryOwner::Definition(stored_frame_component(wire, id)),
+        owner => owner,
+    };
     // A Fusion root component folded into an embedded part has a file container beside it
     // (see `products::file_containers`). cadmpeg leaves the history of the document root
     // unowned. That history has exactly one owner: the folded root's slice when that slice
@@ -4371,7 +4619,7 @@ fn slice(
         }
         HistoryOwner::Unknown => false,
     };
-    let here_world = match owner {
+    let here_world = match frame_of {
         HistoryOwner::Definition(id) if root_definitions.contains(id) => Some(IDENTITY),
         HistoryOwner::Definition(id) => single_world(
             wire.get("occurrences")
@@ -4573,11 +4821,19 @@ fn slice(
             let [there] = owners.as_slice() else {
                 continue;
             };
-            let Some(there) = single_world(
-                occurrences,
-                there.as_deref().filter(|id| !root_definitions.contains(id)),
-            ) else {
-                continue;
+            let there = there.as_deref();
+            // The part's own component: one frame, wherever and however often it is placed.
+            let same = matches!((frame_of, there), (HistoryOwner::Definition(here), Some(there)) if here == there);
+            let there = if same {
+                None
+            } else {
+                match single_world(
+                    occurrences,
+                    there.filter(|id| !root_definitions.contains(id)),
+                ) {
+                    Some(there) => Some(there),
+                    None => continue,
+                }
             };
             let resolved = rows
                 .get(sketch)
@@ -4590,12 +4846,13 @@ fn slice(
             if !movable {
                 continue;
             }
-            let movement = match here {
-                Some(here) => Some(compose(&inverse(&here), &there)),
-                None => sketch_instance::choose(
+            let movement = match (here, there) {
+                (_, None) => Some(IDENTITY),
+                (Some(here), Some(there)) => Some(compose(&inverse(&here), &there)),
+                (None, Some(there)) => sketch_instance::choose(
                     slices,
                     bodies,
-                    owner,
+                    frame_of,
                     occurrences,
                     &there,
                     resolved.as_ref().map(|row| row.as_ref()),
@@ -4693,13 +4950,13 @@ fn typed_part(
     crate::ir_retain::drop_unowned_shells(&mut ir.geometry);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
     history_slice::retain(
-        &mut ir.design,
-        &source.design,
+        &mut ir,
+        source,
+        slices,
         carried,
         carried_features,
         definition,
     )?;
-    let _ = slices;
     ir.set_scope(source.scope());
     Ok(ir)
 }
@@ -4718,6 +4975,27 @@ pub(crate) fn strings<'v>(value: &'v Value, out: &mut Vec<&'v str>) {
         Value::Object(fields) => fields.values().for_each(|v| strings(v, out)),
         _ => {}
     }
+}
+
+/// The component whose coordinates `definition`'s bodies are in: itself, but for the part cadmpeg
+/// makes of a Fusion component's bodies whose owner it could not settle. Those bodies, and the
+/// features that build them, stay in that component's coordinates; the part's own placement, at
+/// the origin, is an assumption.
+fn stored_frame_component<'a>(
+    wire: &serde_json::Map<String, Value>,
+    definition: &'a str,
+) -> &'a str {
+    definition
+        .strip_suffix("/stored-frame")
+        .filter(|component| component.starts_with("f3d:"))
+        .filter(|component| {
+            wire.get("product_definitions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|row| row.get("id").and_then(Value::as_str) == Some(component))
+        })
+        .unwrap_or(definition)
 }
 
 /// Where the one instance of component `definition` sits in the world, when the design has
@@ -4887,7 +5165,14 @@ mod tests {
             "frame":at([3.0,0.0,0.0],0.0)
         }]}}})];
         let aliases = vec![("leaf#native-key".to_owned(), "leaf".to_owned())];
-        let converted = joint_container_frames(&rows, &aliases, &paths, &worlds, &BTreeMap::new());
+        let converted = joint_container_frames(
+            &rows,
+            &aliases,
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
         assert_eq!(
             converted[0]["operands"]["value"]["connectors"][0]["frame"],
             json!(at([13.0, 0.0, 0.0], 0.0))
@@ -4896,7 +5181,14 @@ mod tests {
             converted[0]["operands"]["value"]["connectors"][0]["operand"],
             rows[0]["operands"]["value"]["connectors"][0]["operand"]
         );
-        let legacy = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        let legacy = joint_container_frames(
+            &rows,
+            &[],
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
         assert_eq!(legacy, rows);
     }
 
@@ -4928,7 +5220,14 @@ mod tests {
             "operand":{"container":{"kind":"occurrence","occurrence":"assembly#parent","occurrence_path":["assembly#child"]}},
             "frame":at([3.0,0.0,0.0],0.0)
         }]}}})];
-        let converted = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        let converted = joint_container_frames(
+            &rows,
+            &[],
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
         let connector = &converted[0]["operands"]["value"]["connectors"][0];
         let (located, container, leaf) =
             side_path(&connector["operand"], &paths, &worlds, &BTreeMap::new()).unwrap();
@@ -4938,6 +5237,178 @@ mod tests {
             &compose(&container, &matrix(&connector["frame"]).unwrap()),
             &compose(&child, &at([3.0, 0.0, 0.0], 0.0))
         ));
+    }
+
+    #[test]
+    fn a_nested_joint_to_a_part_that_is_not_placed_is_not_put_on_its_holder() {
+        let paths = BTreeMap::from([(
+            "assembly#parent",
+            Located {
+                path: vec![0],
+                own: vec![0],
+                shared: None,
+            },
+        )]);
+        let worlds = BTreeMap::from([("assembly#parent", IDENTITY)]);
+        let rows = vec![json!({"operands":{"kind":"pair","value":{"connectors":[{
+            "operand":{"container":{"kind":"occurrence","occurrence":"assembly#parent","occurrence_path":["assembly#child"]}},
+            "frame":IDENTITY
+        }]}}})];
+        let framed = joint_container_frames(
+            &rows,
+            &[],
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+            &Stated::default(),
+        );
+        assert_eq!(
+            super::joint(&framed[0], &paths, &worlds, &BTreeMap::new()).unwrap_err(),
+            "it joins a component the design does not place"
+        );
+    }
+
+    #[test]
+    fn a_nested_joint_names_the_part_of_its_own_copy_even_when_that_is_not_written() {
+        // The holder is placed twice and holds a part at x = 10, which carries a made-up id in
+        // the second copy. Written, the joint is on that part; if not (its file is missing), on
+        // the second holder, where the part is.
+        // A linked part goes by its native key as well.
+        let again = "[\"assembly#child\",3]:child";
+        let alias = format!("{again}#GUID");
+        let row = |id: &str, parent: Option<&str>, x: f64| {
+            json!({"id": id, "transform": at([x, 0.0, 0.0], 0.0),
+                "parent": parent.map_or(json!({"kind": "root"}),
+                    |id| json!({"kind": "occurrence", "occurrence": id}))})
+        };
+        let occurrences = [
+            row("assembly#one", None, 100.0),
+            row("assembly#child", Some("assembly#one"), 10.0),
+            row("assembly#two", None, 200.0),
+            row(again, Some("assembly#two"), 10.0),
+        ];
+        let occurrences: Vec<&Value> = occurrences.iter().collect();
+        let stated = Stated::read(&occurrences, world_placements(&occurrences).unwrap());
+        let located = |own: &[usize]| Located {
+            path: own.to_vec(),
+            own: own.to_vec(),
+            shared: None,
+        };
+        let connector = |holder: &str, path: Value| {
+            json!({"operand": {"container": {"kind": "occurrence", "occurrence": holder,
+                "occurrence_path": path}}, "frame": at([3.0, 0.0, 0.0], 0.0)})
+        };
+        let rows = vec![json!({"operands": {"kind": "pair", "value": {
+            "kind": {"kind": "revolute"}, "connectors": [
+                connector("assembly#two", json!(["assembly#child"])),
+                connector("assembly#one", json!([]))]}}})];
+        for written in [true, false] {
+            let mut paths = BTreeMap::from([
+                ("assembly#one", located(&[0])),
+                ("assembly#two", located(&[1])),
+            ]);
+            if written {
+                paths.insert("assembly#child", located(&[0, 0]));
+                paths.insert(again, located(&[1, 0]));
+                paths.insert(alias.as_str(), located(&[1, 0]));
+            }
+            let worlds = world_placements(&occurrences).unwrap();
+            let none = BTreeMap::new();
+            let framed = joint_container_frames(&rows, &[], &paths, &worlds, &none, &stated);
+            assert!(framed[0].get("frame_projection_error").is_none());
+            let connector = &framed[0]["operands"]["value"]["connectors"][0];
+            assert_eq!(connector["frame"], json!(at([13.0, 0.0, 0.0], 0.0)));
+            let (side, ..) = side_path(&connector["operand"], &paths, &worlds, &none).unwrap();
+            assert_eq!(side.own, if written { vec![1, 0] } else { vec![1] });
+            // The joint then moves the whole holder, so the report names it.
+            let (kept, _, notes) = super::joints(&[&framed[0]], &paths, &worlds, &none);
+            assert_eq!(kept.len(), 1, "{notes:?}");
+            assert_eq!(kept[0].a, if written { vec![1, 0] } else { vec![1] });
+            let notes: Vec<_> = notes.iter().map(|note| note.text.as_str()).collect();
+            let expected = format!("joint 1: {HOLDS_AROUND}");
+            assert_eq!(
+                notes,
+                if written {
+                    vec![]
+                } else {
+                    vec![expected.as_str()]
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn an_unwritten_part_is_found_through_every_step_of_its_path() {
+        // The holder has a component twice, each with the same unwritten part in it.
+        let again = "[\"a#leaf\",4]:leaf";
+        let row = |id: &str, parent: &str, x: f64| {
+            json!({"id": id, "transform": at([x, 0.0, 0.0], 0.0),
+                "parent": {"kind": "occurrence", "occurrence": parent}})
+        };
+        let rows = [
+            json!({"id": "a#top", "transform": IDENTITY, "parent": {"kind": "root"}}),
+            row("a#one", "a#top", 10.0),
+            row("a#leaf", "a#one", 1.0),
+            row("a#two", "a#top", 20.0),
+            row(again, "a#two", 1.0),
+        ];
+        let rows: Vec<&Value> = rows.iter().collect();
+        let stated = Stated::read(&rows, world_placements(&rows).unwrap());
+        for (step, x) in [("a#one", 11.0), ("a#two", 21.0)] {
+            let Inside::At(world) = stated.inside("a#top", &[step, "a#leaf"]) else {
+                panic!("{step}");
+            };
+            assert!(near(&world, &at([x, 0.0, 0.0], 0.0)));
+        }
+        assert!(matches!(
+            stated.inside("a#top", &["a#leaf"]),
+            Inside::Several
+        ));
+        assert!(matches!(
+            stated.inside("a#top", &["a#gone"]),
+            Inside::Nowhere
+        ));
+    }
+
+    #[test]
+    fn a_joint_between_nested_parts_that_closes_moves_nothing_in_the_trial() {
+        // The inner part sits at x = 110 in a holder at x = 100, and its connector 3 mm further:
+        // where the other part's connector is. The connector is stated in the inner part's space,
+        // not in the holder's.
+        let row = |id: &str, ordinal: u32, parent: Value| {
+            json!({"id": id, "ordinal": ordinal, "parent": parent,
+                "prototype": {"kind": "local", "definition": "part"}})
+        };
+        let connector = |container: Value, frame: Placement3x4| json!({"operand": {"container": container, "subelements": []}, "frame": frame});
+        let document = json!({"model": {
+            "occurrences": [
+                row("a#holder", 0, json!({"kind": "root"})),
+                row("a#inner", 1, json!({"kind": "occurrence", "occurrence": "a#holder"})),
+                row("a#other", 2, json!({"kind": "root"}))
+            ],
+            "assembly_joints": [{"id": "j", "operands": {"kind": "pair", "value": {
+                "kind": {"kind": "fixed", "angle": 0.0, "translation_offset": [0.0, 0.0, 0.0]},
+                "frame_sense": "aligned",
+                "connectors": [
+                    connector(json!({"kind": "occurrence", "occurrence": "a#holder",
+                        "occurrence_path": ["a#inner"]}), at([3.0, 0.0, 0.0], 0.0)),
+                    connector(json!({"kind": "occurrence", "occurrence": "a#other",
+                        "occurrence_path": []}), IDENTITY)
+                ]}}}]
+        }});
+        let worlds = BTreeMap::from([
+            ("a#holder".to_owned(), at([100.0, 0.0, 0.0], 0.0)),
+            ("a#inner".to_owned(), at([110.0, 0.0, 0.0], 0.0)),
+            ("a#other".to_owned(), at([113.0, 0.0, 0.0], 0.0)),
+        ]);
+        let mut trial = position_skeleton::Skeleton::build(&document, &worlds).unwrap();
+        assert_eq!(trial.assembly.joints.len(), 1);
+        trial.solve(&BTreeSet::new());
+        let after = trial.worlds();
+        for (id, world) in &worlds {
+            assert!(near(&after[id], world), "{id}: {:?}", after[id]);
+        }
+        assert!(!trial.assembly.joints[0].suppressed);
     }
 
     #[test]
@@ -6306,6 +6777,97 @@ mod tests {
         assert!(!feature_ids(block).contains(&builder));
     }
 
+    #[test]
+    fn a_part_of_unsettled_bodies_keeps_its_own_components_sketch_in_place() {
+        // cadmpeg places such a part at the origin, wherever and however often its component is.
+        for extra in [0, 1] {
+            let (model, builder) = with_layout_sketch(extra);
+            let before = crate::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"][0]
+                ["placement"]["frame"]
+                .clone();
+            let wire = serde_json::to_string(&model.ir)
+                .unwrap()
+                .replace("component#block", "component#layout/stored-frame");
+            let model = Model {
+                ir: crate::ir_wire::from_str(&wire).unwrap(),
+                ..model
+            };
+            let assembly = local_assembly(&model).unwrap().unwrap();
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == "Block")
+                .unwrap();
+            assert!(feature_ids(part).contains(&builder), "{extra}");
+            let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+            let after = &wire["model"]["sketches"][0]["placement"]["frame"];
+            assert_eq!(*after, before, "{extra}");
+        }
+    }
+
+    #[test]
+    fn a_part_of_unsettled_bodies_takes_another_components_sketch_at_its_place() {
+        // Block's component stands at x = 10, Layout's at x = 30. The part of Block's unsettled
+        // bodies stands at the origin, but its bodies are in the coordinates of its component.
+        let (model, builder) = with_layout_sketch(0);
+        let frame = |ir: &cadmpeg_ir::CadIr| {
+            crate::ir_wire::to_value(ir).unwrap()["model"]["sketches"][0]["placement"]["frame"]
+                .clone()
+        };
+        let before = frame(&model.ir);
+        let block = "f3d:model:component#block";
+        let wire = serde_json::to_string(&model.ir)
+            .unwrap()
+            .replace(block, &format!("{block}/stored-frame"));
+        let mut wire: Value = serde_json::from_str(&wire).unwrap();
+        // The component itself, without bodies, placed beside the part.
+        let part = format!("{block}/stored-frame");
+        let rows = wire["model"]["occurrences"].as_array_mut().unwrap();
+        let mut placed = rows
+            .iter()
+            .find(|row| row["prototype"] == part.as_str())
+            .unwrap()
+            .clone();
+        let there = std::mem::replace(&mut placed["id"], json!("f3d:model:occurrence#9"));
+        placed["prototype"] = json!(block);
+        placed["transform"][0][3] = json!(10.0);
+        rows.push(placed);
+        let definitions = wire["model"]["product_definitions"].as_array_mut().unwrap();
+        for definition in definitions.iter_mut() {
+            if let Some(children) = definition["occurrences"].as_array_mut() {
+                if children.contains(&there) {
+                    children.push(json!("f3d:model:occurrence#9"));
+                }
+            }
+        }
+        let mut own = definitions
+            .iter()
+            .find(|row| row["id"] == part.as_str())
+            .unwrap()
+            .clone();
+        own["id"] = json!(block);
+        own["bodies"] = json!([]);
+        definitions.push(own);
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let part = assembly
+            .parts
+            .iter()
+            .find(|part| {
+                feature_ids(part).contains(&builder) && !part.ir.geometry.bodies.is_empty()
+            })
+            .expect("the sketch feature is carried in");
+        let after = frame(&part.ir);
+        let x = |frame: &Value| frame["origin"]["x"].as_f64().unwrap();
+        assert!(
+            (x(&after) - x(&before) - 20.0).abs() < 1e-9,
+            "{before} {after}"
+        );
+    }
+
     /// Hand-written CADIR: a root rectangle at x = 10 and a vertex-bounded part.
     /// A second, unused profile lies far away, so checking the whole sketch would fail.
     fn repeated_sketch_part(instances: [f64; 2], selection: Value) -> Model {
@@ -6890,6 +7452,259 @@ mod tests {
             crate::design_history::synthetic(&design::feature_id(n), &design::sketch_id(sketch)),
             design::feature_id(n),
         ]
+    }
+
+    #[test]
+    fn component_slices_keep_stored_input_evaluations() {
+        use crate::design_history::tests as design;
+        let features = (1..=4)
+            .map(|n| {
+                design::feature(
+                    n,
+                    "Step",
+                    design::extrude(
+                        if n % 2 == 1 { 1 } else { 2 },
+                        Some(design::blind(2.0)),
+                        design::new_body(),
+                    ),
+                )
+            })
+            .collect();
+        let mut model = component_histories(
+            design::two_scopes(
+                features,
+                vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                &[2, 4],
+            ),
+            "other",
+            true,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let records =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        let mut evaluations = Vec::new();
+        for (scope_index, first, second) in [(0, 1, 3), (1, 2, 4)] {
+            let scope = wire["design"]["scopes"][scope_index]["definition"].clone();
+            let at = json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(second)}});
+            wire["design"]["scopes"][scope_index]["current"] = json!([
+                {"at":at,"bodies":[],"poses":[],"status":"current"}]);
+            let later = format!("test:design:evaluation#later-{first}");
+            for (id, feature, base, records) in [
+                (
+                    format!("test:design:evaluation#input-{first}"),
+                    first,
+                    json!({"kind":"evaluation","value":later}),
+                    records.clone(),
+                ),
+                (
+                    later,
+                    second,
+                    json!({"kind":"current","value":at}),
+                    serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap(),
+                ),
+            ] {
+                evaluations.push(json!({"id":id,"scope":scope,"status":"current",
+                    "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":design::feature_id(feature)}}},
+                    "content":{"base":base,"delta":{"records":records,"removed":[],"names":[],
+                        "owners":{},"members":{},"instance_bodies":[],"poses":[]}}}));
+            }
+        }
+        wire["design"]["evaluations"] = json!(evaluations);
+        model.ir = crate::test_products::read(&wire);
+        assert_eq!(model.ir.design.evaluations.len(), 4);
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap()
+        .unwrap();
+        for (name, second) in [("Block", 3), ("Other", 4)] {
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == name)
+                .unwrap();
+            assert_eq!(part.ir.design.evaluations.len(), 2);
+            assert_eq!(part.ir.design.scopes.len(), 1);
+            assert!(part
+                .ir
+                .design
+                .evaluations
+                .iter()
+                .all(|evaluation| evaluation.scope == part.ir.design.scopes[0].definition));
+            let index = crate::design_history::states::StateIndex::new(&part.ir);
+            assert!(index.input_topology(&design::feature_id(second)).is_some());
+        }
+    }
+
+    /// One timeline of two components: Block's step, Other's step, then a second step of Block.
+    /// The states run back from the current bodies of both, as a Fusion design stores them.
+    #[test]
+    fn a_component_slice_restates_a_shared_timeline_over_its_own_bodies() {
+        use crate::design_history::tests as design;
+        let step = |n| {
+            design::feature(
+                n,
+                "Step",
+                design::extrude(1, Some(design::blind(2.0)), design::new_body()),
+            )
+        };
+        let mut model = component_histories(
+            design::scopes(
+                vec![step(1), step(2), step(3)],
+                vec![design::square_sketch(1, 1)],
+                &[],
+            ),
+            "other",
+            true,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let ours =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        let ids: Vec<String> = ours
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|rows| rows.as_array().unwrap())
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        let mut text = ours.to_string();
+        for id in &ids {
+            text = text.replace(&format!("\"{id}\""), &format!("\"{id}-other\""));
+        }
+        let theirs: Value = serde_json::from_str(&text).unwrap();
+        let mut both = ours.clone();
+        for (arena, rows) in both.as_object_mut().unwrap() {
+            rows.as_array_mut()
+                .unwrap()
+                .extend(theirs[arena].as_array().unwrap().iter().cloned());
+        }
+        wire["geometry"] = both;
+        let (block, other) = (
+            ours["bodies"][0]["id"].clone(),
+            theirs["bodies"][0]["id"].clone(),
+        );
+        let definitions = wire["model"]["product_definitions"].clone();
+        for (at, body) in [(0, &block), (1, &other)] {
+            wire["model"]["product_definitions"][at]["bodies"] = json!([body]);
+        }
+        for (at, owner) in [(0, 0), (1, 1), (2, 0)] {
+            wire["design"]["features"][at]["component"] = definitions[owner]["id"].clone();
+        }
+        let root = json!("synthetic:fixture:definition#file");
+        wire["design"]["scopes"][0]["definition"] = root.clone();
+        let after =
+            |n| json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(n)}});
+        wire["design"]["scopes"][0]["current"] = json!([
+            {"at": after(3), "bodies": [block, other], "poses": [], "status": "current"}]);
+        // Block's second step moved a point; Other's step made its whole body.
+        let mut moved = ours["points"][0].clone();
+        moved["position"]["x"] = json!(-4.0);
+        let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        let mut earlier = nothing.clone();
+        earlier["points"] = json!([moved]);
+        let removed: Vec<Value> = theirs
+            .as_object()
+            .unwrap()
+            .iter()
+            .flat_map(|(arena, rows)| {
+                let kind = match arena.as_str() {
+                    "bodies" => "body",
+                    "vertices" => "vertex",
+                    name => name.strip_suffix('s').unwrap(),
+                };
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(move |row| json!({"kind": kind, "value": row["id"]}))
+            })
+            .collect();
+        let state = |n: u32, base: Value, records: &Value, removed: &[Value]| {
+            json!({"id": format!("test:design:evaluation#after-{n}"), "scope": root,
+                "status": "current", "of": {"kind": "state", "value": after(n)},
+                "content": {"base": base, "delta": {"records": records, "removed": removed,
+                    "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+        };
+        wire["design"]["evaluations"] = json!([
+            state(
+                2,
+                json!({"kind": "current", "value": after(3)}),
+                &earlier,
+                &[]
+            ),
+            state(
+                1,
+                json!({"kind": "evaluation", "value": "test:design:evaluation#after-2"}),
+                &nothing,
+                &removed
+            ),
+        ]);
+        model.ir = crate::test_products::read(&wire);
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap()
+        .unwrap();
+        let held = |name: &str, n: u32| {
+            let part = &assembly
+                .parts
+                .iter()
+                .find(|part| part.name == name)
+                .unwrap()
+                .ir;
+            let state = cadmpeg_ir::design::refs::Evaluated::State(
+                serde_json::from_value(after(n)).unwrap(),
+            );
+            let row = part
+                .design
+                .evaluations
+                .iter()
+                .find(|row| row.of == state)
+                .unwrap_or_else(|| panic!("{name} holds no state after step {n}"));
+            let records = part
+                .resolved_evaluation_state(
+                    &row.id,
+                    &cadmpeg_core::decode::ResourceLimits::default(),
+                )
+                .unwrap()
+                .records()
+                .clone();
+            serde_json::to_value(records).unwrap()
+        };
+        let input = held("Block", 1);
+        assert_eq!(input["bodies"].as_array().unwrap().len(), 1);
+        assert_eq!(input["bodies"][0]["id"], block);
+        assert_eq!(
+            input["faces"].as_array().unwrap().len(),
+            ours["faces"].as_array().unwrap().len()
+        );
+        let point = input["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == moved["id"])
+            .unwrap();
+        assert_eq!(point["position"]["x"], json!(-4.0));
+        let theirs_after = held("Other", 2);
+        assert_eq!(theirs_after["bodies"].as_array().unwrap().len(), 1);
+        assert_eq!(theirs_after["bodies"][0]["id"], other);
+        let part = assembly
+            .parts
+            .iter()
+            .find(|part| part.name == "Block")
+            .unwrap();
+        let index = crate::design_history::states::StateIndex::new(&part.ir);
+        let topology = index.input_topology(&design::feature_id(3)).unwrap();
+        assert_eq!(topology["bodies"], json!([block]));
     }
 
     #[test]
@@ -7572,6 +8387,7 @@ mod tests {
                 (vec![0], vec![0, 0])
             };
             assembly.joints = vec![Joint {
+                conflicting: false,
                 as_built_group: false,
                 a,
                 b,
@@ -7638,6 +8454,36 @@ mod tests {
     }
 
     #[test]
+    fn a_suppressed_joint_does_not_stand_in_for_an_active_one() {
+        // As above, but the frame's own joint is suppressed: only the block's joint holds the
+        // frame, so it is kept. With both suppressed, one is enough again.
+        for (block_off, kept) in [(false, vec![false, true]), (true, vec![true])] {
+            let model = nested(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 0.0),
+                    placed(1, "frame", root(), 100.0),
+                    placed(2, "block", inside(0), 30.0),
+                    placed(3, "block", inside(1), 30.0),
+                ])),
+            );
+            let fixed = json!({"kind": "fixed"});
+            let mut block = joint(1, fixed.clone(), connector(None), connector(Some((3, &[]))));
+            block["suppressed"] = json!(block_off);
+            let mut frame = joint(2, fixed, connector(None), connector(Some((1, &[]))));
+            frame["suppressed"] = json!(true);
+            let model = with_joints(model, json!([block, frame]));
+            let (assembly, _) = local_components(&model).unwrap().unwrap();
+            let suppressed: Vec<bool> = assembly.joints.iter().map(|j| j.suppressed).collect();
+            assert_eq!(suppressed, kept);
+            assert!(assembly
+                .joints
+                .iter()
+                .all(|j| j.a.is_empty() && j.b == vec![1]));
+        }
+    }
+
+    #[test]
     fn an_aligned_joint_meets_its_frames_z_to_z() {
         // The same rigid joint with both frames pointing up: face to face, block 2 is turned
         // over to meet block 1; aligned, it is not turned.
@@ -7683,6 +8529,71 @@ mod tests {
         assert!(flip(Some("aligned")));
         assert!(!flip(Some("opposed")));
         assert!(!flip(None));
+    }
+
+    #[test]
+    fn a_joint_that_places_a_part_with_no_facing_stated_is_noted() {
+        let row = |key: u32, kind: &str, shift: f64| {
+            joint(
+                key,
+                json!({"kind": kind}),
+                connector_at(2, &[], IDENTITY),
+                connector_at(1, &[], at([shift, 0.0, 0.0], 0.0)),
+            )
+        };
+        // The notes of a design with these joints, those in `unstated` without a facing.
+        let notes = |joints: Value, unstated: &[u32]| {
+            let mut second = placed(2, "block", inside(0), 0.0);
+            second["transform"] = json!(IDENTITY);
+            let rows = json!([
+                placed(0, "frame", root(), 100.0),
+                placed(1, "block", inside(0), 0.0),
+                second
+            ]);
+            let mut model = with_joints(nested(false, Some(rows)), joints);
+            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            for key in unstated {
+                let name = format!("f3d:model:joint#{key}");
+                let removed = wire["design"]["features"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .filter(|feature| feature["name"] == name.as_str())
+                    .filter_map(|feature| feature.pointer_mut("/definition/operation/value"))
+                    .filter_map(|joint| joint.as_object_mut()?.remove("alignment"))
+                    .count();
+                assert_eq!(removed, 1);
+            }
+            model.ir = serde_json::from_value(wire).unwrap();
+            local_components(&model).unwrap().unwrap().1
+        };
+        let said = |notes: &[String], number: u32, name: u32| {
+            notes.iter().any(|note| {
+                note.starts_with(&format!(
+                    "joint {number}: it is written, but which way its parts face"
+                )) && note.contains(&format!("(\"f3d:model:joint#{name}\")"))
+            })
+        };
+        let placed_by_it = notes(json!([row(1, "fixed", 10.0)]), &[1]);
+        assert_eq!(placed_by_it.len(), 1, "{placed_by_it:?}");
+        assert!(said(&placed_by_it, 1, 1), "{placed_by_it:?}");
+        // With a stated facing, and where the parts already meet, nothing is assumed.
+        assert!(notes(json!([row(1, "fixed", 10.0)]), &[]).is_empty());
+        assert!(notes(json!([row(1, "fixed", 0.0)]), &[1]).is_empty());
+        // The first joint moves the part to where the second holds it as well.
+        let both = || json!([row(1, "fixed", 10.0), row(2, "revolute", 10.0)]);
+        assert!(notes(both(), &[2]).is_empty());
+        assert!(said(&notes(both(), &[1]), 1, 1));
+        let mut off = both();
+        off[1]["suppressed"] = json!(true);
+        assert!(notes(off, &[2]).is_empty());
+        // The number counts the joints that are written; the name tells which it is.
+        let after = notes(
+            json!([row(1, "cylindrical", 10.0), row(2, "fixed", 10.0)]),
+            &[2],
+        );
+        assert_eq!(after.len(), 2, "{after:?}");
+        assert!(said(&after, 1, 2), "{after:?}");
     }
 
     #[test]
@@ -7778,6 +8689,7 @@ mod tests {
                 );
                 let mut assembly = local_components(&model).unwrap().unwrap().0;
                 let mut joint = Joint {
+                    conflicting: false,
                     as_built_group: false,
                     a: vec![0, 0],
                     b: vec![0, 1],
@@ -7968,6 +8880,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            conflicting: false,
             as_built_group: false,
             a,
             b,
@@ -8004,6 +8917,143 @@ mod tests {
     }
 
     #[test]
+    fn a_joint_the_source_suppresses_moves_and_holds_nothing() {
+        let model = with_mid(nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                placed(1, "block", inside(0), 10.0),
+                placed(2, "block", root(), 20.0),
+                placed(3, "block", root(), 50.0),
+            ])),
+        ));
+        let rigid = |a, b, x: f64, suppressed| Joint {
+            conflicting: false,
+            as_built_group: false,
+            a,
+            b,
+            frame_a: at([x, 0.0, 0.0], 0.0),
+            frame_b: IDENTITY,
+            motion: Motion::Rigid,
+            flip: true,
+            suppressed,
+        };
+        let solve = |joints| {
+            let mut assembly = local_components(&model).unwrap().unwrap().0;
+            assembly.joints = joints;
+            assembly.remember_placements();
+            let notes = place_by_joints(&mut assembly, &BTreeSet::new());
+            assert!(notes.is_empty(), "{notes:?}");
+            let x = [1, 2].map(|part| world_at(&assembly, &[part]).unwrap()[0][3]);
+            let suppressed: Vec<bool> = assembly.joints.iter().map(|j| j.suppressed).collect();
+            (x, suppressed)
+        };
+        // The active joint moves its part, so the same joint shows what suppressing it changes.
+        let (moved, _) = solve(vec![rigid(vec![1], vec![2], 5.0, false)]);
+        assert!((moved[1] - moved[0] - 5.0).abs() < 1e-9, "{moved:?}");
+        let (stored, kept) = solve(vec![rigid(vec![1], vec![2], 5.0, true)]);
+        assert_eq!((stored, kept), ([20.0, 50.0], vec![true]));
+        // Beside an active joint it takes no part either, and stays suppressed.
+        let both = solve(vec![
+            rigid(vec![1], vec![2], 9.0, true),
+            rigid(vec![1], vec![2], 5.0, false),
+        ]);
+        assert_eq!(both, (moved, vec![true, false]));
+    }
+
+    #[test]
+    fn a_suppressed_joint_records_where_its_parts_are() {
+        // Block 2 is on the hinge's axis, not at the angle the joint starts from.
+        let model = with_mid(nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                placed(1, "block", inside(0), 10.0),
+                placed(2, "block", root(), 20.0),
+                placed(3, "block", root(), 50.0),
+            ])),
+        ));
+        let mut assembly = local_components(&model).unwrap().unwrap().0;
+        assembly.joints = vec![Joint {
+            conflicting: false,
+            as_built_group: false,
+            a: vec![1],
+            b: vec![2],
+            frame_a: at([30.0, 0.0, 0.0], 0.0),
+            frame_b: IDENTITY,
+            motion: Motion::Revolute {
+                angle: 1.0,
+                limits: None,
+            },
+            flip: true,
+            suppressed: true,
+        }];
+        assembly.remember_placements();
+        let notes = place_by_joints(&mut assembly, &BTreeSet::new());
+        assert!(notes.is_empty(), "{notes:?}");
+        let x = [1, 2].map(|part| world_at(&assembly, &[part]).unwrap()[0][3]);
+        assert_eq!(x, [20.0, 50.0]);
+        let joint = &assembly.joints[0];
+        assert!(joint.suppressed && !joint.conflicting);
+        assert!(
+            matches!(joint.motion, Motion::Revolute { angle, .. } if angle.abs() < 1e-9),
+            "{:?}",
+            joint.motion
+        );
+    }
+
+    #[test]
+    fn a_suppressed_joint_has_no_say_in_where_a_holder_goes() {
+        // The frame holds two blocks tied to each other. An active joint puts the first where
+        // block 1 is, which carries the frame; a suppressed one would ask for another place.
+        let model = with_mid(nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                placed(1, "block", inside(0), 10.0),
+                placed(2, "block", inside(0), 30.0),
+                placed(3, "block", root(), 20.0),
+                placed(4, "block", root(), 50.0),
+            ])),
+        ));
+        let rigid = |a, b, x: f64, suppressed| Joint {
+            conflicting: false,
+            as_built_group: false,
+            a,
+            b,
+            frame_a: at([x, 0.0, 0.0], 0.0),
+            frame_b: IDENTITY,
+            motion: Motion::Rigid,
+            flip: true,
+            suppressed,
+        };
+        let active = [
+            rigid(vec![0, 0], vec![0, 1], 20.0, false),
+            rigid(vec![1], vec![0, 0], 5.0, false),
+        ];
+        let off = rigid(vec![2], vec![0, 1], 0.0, true);
+        let [first, second] = active.clone();
+        for joints in [active.to_vec(), vec![off, first, second]] {
+            let mut assembly = local_components(&model).unwrap().unwrap().0;
+            assembly.joints = joints;
+            assembly.remember_placements();
+            let notes = place_by_joints(&mut assembly, &BTreeSet::new());
+            assert!(notes.is_empty(), "{notes:?}");
+            for (path, x) in [
+                (vec![0], 15.0),
+                (vec![0, 0], 25.0),
+                (vec![0, 1], 45.0),
+                (vec![1], 20.0),
+                (vec![2], 50.0),
+            ] {
+                let world = world_at(&assembly, &path).unwrap();
+                assert!(near(&world, &at([x, 0.0, 0.0], 0.0)), "{path:?} {world:?}");
+            }
+            assert!(assembly.joints.iter().all(|joint| !joint.conflicting));
+        }
+    }
+
+    #[test]
     fn a_joint_carries_a_holder_through_its_only_origin_body_connector() {
         let model = with_mid(nested(
             false,
@@ -8018,6 +9068,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            conflicting: false,
             as_built_group: false,
             a: vec![0, 0, 0],
             b: vec![1],
@@ -8061,6 +9112,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let rigid = |a, b, frame_a| Joint {
+            conflicting: false,
             as_built_group: false,
             a,
             b,
@@ -8107,6 +9159,7 @@ mod tests {
         ));
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         let to_root = |part, x| Joint {
+            conflicting: false,
             as_built_group: false,
             a: vec![],
             b: part,
@@ -8153,6 +9206,7 @@ mod tests {
         );
         let mut assembly = local_components(&model).unwrap().unwrap().0;
         assembly.joints = vec![Joint {
+            conflicting: false,
             as_built_group: false,
             a: vec![0, 0],
             b: vec![1],
@@ -8196,6 +9250,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                conflicting: false,
                 as_built_group: false,
                 a: vec![0],
                 b: vec![1],
@@ -8263,6 +9318,7 @@ mod tests {
             };
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             assembly.joints = vec![Joint {
+                conflicting: false,
                 as_built_group: false,
                 a: vec![1],
                 b: vec![0],
@@ -8304,6 +9360,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let to_root = |part, x| Joint {
+                conflicting: false,
                 as_built_group: false,
                 a: vec![],
                 b: part,
@@ -8349,6 +9406,7 @@ mod tests {
             );
             let mut assembly = local_components(&model).unwrap().unwrap().0;
             let rigid = |a, b, frame_a| Joint {
+                conflicting: false,
                 as_built_group: false,
                 a,
                 b,
@@ -8688,6 +9746,7 @@ mod tests {
         let descendant = world_at(&assembly, &[0, 0, 0]).unwrap();
         let frame = at([17.0, 11.0, 4.0], 0.7);
         assembly.joints = vec![Joint {
+            conflicting: false,
             as_built_group: true,
             a: vec![],
             b: vec![0],
@@ -9471,7 +10530,7 @@ mod tests {
         // codec's drive-law representation. Missing connectors deliberately refuse joints.
         let row = json!({"drives": [{"id": "synthetic:drive#1"}, {},
             {"name": "Travel"}]});
-        let (kept, notes) = joints(
+        let (kept, _, notes) = joints(
             &[&row],
             &BTreeMap::new(),
             &BTreeMap::new(),
@@ -9749,15 +10808,43 @@ mod tests {
         );
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
         assert!(notes.is_empty(), "{notes:?}");
-        assert_eq!(assembly.joints.len(), 1);
-        let ground = &assembly.joints[0];
-        assert!(ground.a.is_empty());
-        assert_eq!(ground.b, [0, 1]);
-        assert_eq!(ground.motion, Motion::Rigid);
+        // Held in the component it is in, which can still move: not joined to the design.
+        assert!(assembly.joints.is_empty(), "{:?}", assembly.joints);
+        assert_eq!(assembly.held, [vec![0, 1]]);
         let world = at([130.0, 0.0, 0.0], 0.0);
-        assert_eq!(world_at(&assembly, &ground.b), Some(world));
-        assert_eq!(ground.frame_a, world);
-        assert_eq!(ground.frame_b, FACING);
+        assert_eq!(world_at(&assembly, &[0, 1]), Some(world));
+    }
+
+    #[test]
+    fn written_joint_reports_limits_not_carried_over() {
+        let row = joint(
+            1,
+            json!({"kind":"revolute"}),
+            connector(Some((1, &[]))),
+            connector(Some((2, &[]))),
+        );
+        let model = with_joints(nested(false, None), json!([row]));
+        // The design states a limit that only its native settings hold.
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut stated = 0;
+        for feature in wire["design"]["features"].as_array_mut().unwrap() {
+            let operation = &mut feature["definition"]["operation"];
+            if operation["kind"] == "joint" {
+                operation["value"]["native_options"]["f3d:limit_maximum"] =
+                    json!({"kind": "real", "value": {"kind": "literal", "value": 1.0}});
+                stated += 1;
+            }
+        }
+        assert_eq!(stated, 1);
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let (assembly, notes) = local_components(&model).unwrap().unwrap();
+        assert_eq!(assembly.joints.len(), 1);
+        assert!(notes.iter().any(
+            |note| note.contains("joint 1: it is written, but its limits are not carried over")
+        ));
     }
 
     #[test]

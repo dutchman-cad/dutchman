@@ -177,6 +177,8 @@ const SUBJECT: &str = "design history";
 
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
+/// A target body that the source leaves unread, taken from a timeline that holds only one.
+pub const CODE_INFERRED_TARGET: &str = "design-history/target-body-inferred";
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
@@ -204,9 +206,21 @@ pub struct Projected {
 /// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
 /// An absent or unreadable timeline alone is insufficient evidence.
 pub fn without_design_history(ir: &CadIr) -> bool {
-    let Ok(design) = serde_json::to_value(&ir.design) else {
+    // Only these two arenas: the stored states can hold far more than the rest of the design.
+    let (Ok(containers), Ok(features)) = (
+        serde_json::to_value(&ir.design.containers),
+        serde_json::to_value(&ir.design.features),
+    ) else {
         return false;
     };
+    let design = Value::Object(
+        [
+            ("containers".to_owned(), containers),
+            ("features".to_owned(), features),
+        ]
+        .into_iter()
+        .collect(),
+    );
     let containers: Vec<_> = json::rows(&design, "containers").collect();
     let [container] = containers.as_slice() else {
         return false;
@@ -331,6 +345,27 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     {
         plan.references = reference::references(ir, &plan.features);
     }
+    plan.split_out = ir.fragment;
+    plan.saves_sheet = ir
+        .geometry
+        .bodies
+        .iter()
+        .any(|body| body.kind == cadmpeg_ir::topology::BodyKind::Sheet);
+    if plan.order.scopes.len() == 1 && ops::one_component_builds(&plan) {
+        plan.final_body_count = Some(
+            ir.geometry
+                .bodies
+                .iter()
+                .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::Solid)
+                .count(),
+        );
+        plan.saved_general_count = ir
+            .geometry
+            .bodies
+            .iter()
+            .filter(|body| body.kind == cadmpeg_ir::topology::BodyKind::General)
+            .count();
+    }
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
         .order
@@ -345,17 +380,15 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .filter(|id| outputs_index.has_current_input(id))
         .cloned()
         .collect();
-    plan.proven_joins = plan
-        .order
-        .members
-        .iter()
-        .filter_map(|id| outputs_index.unique_join(id).map(|body| (id.clone(), body)))
-        .collect();
+    plan.collect_join_proofs(&outputs_index);
+    plan.collect_target_producers(&outputs_index);
     // The faces and edges a pick can only name in the state just before its feature.
     plan.input_topologies = plan
         .order
         .members
         .iter()
+        // The states around a feature are its results too: read them while they are at hand.
+        .inspect(|id| outputs_index.read_results(id))
         .filter(|id| plan.reads_input_topology(id))
         .filter_map(|id| {
             if plan
@@ -456,7 +489,17 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
     }).collect();
-    let mut design = design.clone();
+    // The readers below take no stored state, which can outweigh the rest of the design.
+    let mut design = match design.as_object() {
+        Some(arenas) => Value::Object(
+            arenas
+                .iter()
+                .filter(|(arena, _)| *arena != "evaluations")
+                .map(|(arena, rows)| (arena.clone(), rows.clone()))
+                .collect(),
+        ),
+        None => design.clone(),
+    };
     // Attached sketches may pick a linked plane rather than carry a second
     // copy of its solved frame. Give the sketch reader the same proven plane.
     if let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) {
@@ -684,8 +727,19 @@ struct Plan {
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     proven_joins: BTreeMap<String, String>,
+    /// The bodies each feature made, for the features a Boolean or hole target names.
+    target_producers: BTreeMap<String, Vec<String>>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
+    /// How many solids the source saves, where one component builds them all.
+    final_body_count: Option<usize>,
+    /// How many bodies the source saves that are not proven to be a solid or a sheet, where
+    /// `final_body_count` is stated.
+    saved_general_count: usize,
+    /// The design is a part cut out of a larger one, whose other components it does not hold.
+    split_out: bool,
+    /// The source saves a sheet body.
+    saves_sheet: bool,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -704,6 +758,43 @@ struct Plan {
 }
 
 impl Plan {
+    fn collect_join_proofs(&mut self, index: &states::StateIndex<'_>) {
+        self.proven_joins = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features
+                    .get(*id)
+                    .and_then(|feature| feature.pointer("/definition/operation/value/output"))
+                    .is_some_and(ops::reads_join_proof)
+            })
+            .filter_map(|id| index.unique_join(id).map(|body| (id.clone(), body)))
+            .collect();
+    }
+
+    /// Reads the stored result of every feature that a Boolean or hole target names.
+    fn collect_target_producers(&mut self, index: &states::StateIndex<'_>) {
+        let named: BTreeSet<&str> = self
+            .features
+            .values()
+            .flat_map(|feature| {
+                [
+                    "/definition/operation/value/output/boolean/targets/picks/value",
+                    "/definition/operation/value/targets/picks/value",
+                ]
+                .into_iter()
+                .filter_map(|path| feature.pointer(path)?.as_array())
+            })
+            .flatten()
+            .filter_map(body::named_feature)
+            .collect();
+        self.target_producers = named
+            .into_iter()
+            .filter_map(|id| Some((id.to_owned(), index.new_bodies(id)?)))
+            .collect();
+    }
+
     fn new(design: &Value) -> Result<Self, String> {
         let mut order = timeline::order(design)?;
         let features: BTreeMap<String, Value> = json::rows(design, "features")
@@ -716,6 +807,31 @@ impl Plan {
                 ));
             }
         }
+        // Linked documents carry their own scopes for companion conversion. Their
+        // features must not also run in the host before the Insert Design.
+        let linked: BTreeSet<&str> = features
+            .values()
+            .filter_map(|feature| {
+                let origin = feature.pointer("/definition/operation/value/origin")?;
+                (text(origin, "kind") == Some("linked"))
+                    .then(|| {
+                        origin
+                            .pointer("/document/definition")
+                            .and_then(Value::as_str)
+                    })
+                    .flatten()
+            })
+            .collect();
+        let source_members: BTreeSet<String> = order
+            .scopes
+            .iter()
+            .filter(|scope| linked.contains(scope.definition.as_str()))
+            .flat_map(|scope| scope.members.iter().cloned())
+            .collect();
+        order
+            .scopes
+            .retain(|scope| !linked.contains(scope.definition.as_str()));
+        order.members.retain(|id| !source_members.contains(id));
         sort_scopes(design, &features, &mut order)?;
         let several = order.scopes.len() > 1;
         let mut owners = BTreeMap::new();
@@ -774,8 +890,13 @@ impl Plan {
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             proven_joins: BTreeMap::new(),
+            target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
+            final_body_count: None,
+            saved_general_count: 0,
+            split_out: false,
+            saves_sheet: false,
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
             positions,
@@ -1059,11 +1180,51 @@ impl Plan {
             Vec::new()
         };
         let (normalized, ignored) = ops::without_no_effect_options(operation);
-        let built = match refusal {
-            Some(reason) => Err(reason),
-            None if kind(operation) == Some("datum") => datum::project_in(feature, self)
-                .map(|projected| (projected, datum_dependencies.clone())),
-            None if self.references.contains_key(id) => self
+        // A piece of a sphere or torus is a revolve, so its section is a sketch of its own.
+        let piece = if refusal.is_none() && kind(operation) == Some("primitive") {
+            let label = format!("{} profile", header.name);
+            primitive::piece(
+                payload(&normalized),
+                &format!("{id}/profile"),
+                &label,
+                binder,
+            )
+            .map(|piece| piece.map(|piece| (label, piece)))
+        } else {
+            Ok(None)
+        };
+        let built = match (refusal, piece) {
+            (Some(reason), _) | (None, Err(reason)) => Err(reason),
+            (None, Ok(Some((label, piece)))) => {
+                let mut dependencies = vec![synthetic(id, "profile")];
+                if let Some(placement) = payload(operation).get("placement") {
+                    dependencies.extend(ops::datum_references(placement, &self.features));
+                }
+                out.sketch_feature(
+                    Header {
+                        id: synthetic(id, "profile"),
+                        name: label,
+                        suppressed: header.suppressed,
+                        rolled_back,
+                        native_ref: None,
+                        bound: piece.bound,
+                        owner: header.owner.clone(),
+                    },
+                    Ok((
+                        sketch_operation(&format!("{id}/profile")),
+                        piece.sketch,
+                        piece.entities,
+                        false,
+                    )),
+                    report,
+                );
+                Ok((piece.revolve, dependencies))
+            }
+            (None, Ok(None)) if kind(operation) == Some("datum") => {
+                datum::project_in(feature, self)
+                    .map(|projected| (projected, datum_dependencies.clone()))
+            }
+            (None, Ok(None)) if self.references.contains_key(id) => self
                 .references
                 .get(id)
                 .ok_or_else(|| "the linked design is missing".to_owned())
@@ -1073,13 +1234,21 @@ impl Plan {
                         .map(|_| (json!({"kind":"stored_geometry","value":{}}), Vec::new()))
                         .map_err(Clone::clone)
                 }),
-            None => ops::project(&normalized, id, self, sketches, binder),
+            (None, Ok(None)) => ops::project(&normalized, id, self, sketches, binder),
         };
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
+            if kind(operation) == Some("hole") && hole::takes_timeline_body(operation, id, self) {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    CODE_INFERRED_TARGET,
+                    "its target body is not stated in the file; Dutchman used the only body that exists at this point in the history",
+                );
+            }
             for option in ignored {
                 report.push_coded(
                     Severity::Info,

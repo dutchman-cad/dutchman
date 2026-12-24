@@ -26,6 +26,9 @@ use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+pub mod measures;
+mod qualified;
+
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateBody {
@@ -317,6 +320,8 @@ impl<'a> Evaluations<'a> {
 /// Stored evaluation records shared by all feature and body reads of one immutable document.
 /// The bounded cache lives only for the caller's conversion.
 pub struct StateIndex<'a> {
+    #[cfg(test)]
+    resolve_calls: std::cell::Cell<usize>,
     ir: &'a CadIr,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
@@ -324,7 +329,17 @@ pub struct StateIndex<'a> {
     cache_order: RefCell<VecDeque<String>>,
     resolver: RefCell<EvaluationResolver<'a>>,
     input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
+    /// The same evaluations by the scope that states them.
+    scope_evaluations: BTreeMap<&'a str, BTreeMap<usize, Option<&'a Evaluation>>>,
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
+    results: RefCell<BTreeMap<String, Results>>,
+}
+
+/// What [`StateIndex::read_results`] keeps of one feature.
+struct Results {
+    identity: Vec<String>,
+    made: Vec<StateBody>,
+    finals: Vec<String>,
 }
 
 struct StoredState {
@@ -352,6 +367,8 @@ impl<'a> StateIndex<'a> {
     pub fn new(ir: &'a CadIr) -> Self {
         let outputs = OutputIndex::new(ir);
         let mut input_evaluations = BTreeMap::new();
+        let mut scope_evaluations: BTreeMap<&str, BTreeMap<usize, Option<&Evaluation>>> =
+            BTreeMap::new();
         let mut pinned_evaluations = BTreeMap::new();
         let active_scopes: BTreeSet<_> = ir
             .design
@@ -380,8 +397,16 @@ impl<'a> StateIndex<'a> {
                 .entry(*rank)
                 .and_modify(|entry| *entry = None)
                 .or_insert(Some(evaluation));
+            scope_evaluations
+                .entry(evaluation.scope.as_str())
+                .or_default()
+                .entry(*rank)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(evaluation));
         }
         Self {
+            #[cfg(test)]
+            resolve_calls: std::cell::Cell::new(0),
             ir,
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
@@ -389,11 +414,30 @@ impl<'a> StateIndex<'a> {
             cache_order: RefCell::new(VecDeque::new()),
             resolver: RefCell::new(ir.evaluation_resolver().with_max_cached_states(0)),
             input_evaluations,
+            scope_evaluations,
             pinned_evaluations,
+            results: RefCell::new(BTreeMap::new()),
         }
     }
 
+    /// Reads what the states around `feature` say it made, and keeps the answers of
+    /// [`Self::identity_results`], [`Self::made_by`] and [`Self::final_outputs`]. The cache of
+    /// states is bounded, so asking each of them for a whole long timeline in turn would resolve
+    /// every state again each time; asking feature by feature resolves it once.
+    pub(super) fn read_results(&self, feature: &str) {
+        let results = Results {
+            identity: self.identity_results(feature),
+            made: self.made_by(feature),
+            finals: self.final_outputs(feature),
+        };
+        self.results
+            .borrow_mut()
+            .insert(feature.to_owned(), results);
+    }
+
     fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {
+        #[cfg(test)]
+        self.resolve_calls.set(self.resolve_calls.get() + 1);
         // Match cadmpeg's first-record semantics for duplicate evaluation ids.
         let evaluation = self.evaluations.ids.get(evaluation.id.as_str()).copied()?;
         if let Some(state) = self.resolved.borrow().get(evaluation.id.as_str()) {
@@ -491,6 +535,9 @@ impl<'a> StateIndex<'a> {
     /// The bodies a feature's tool result names without stating any geometry for them. They
     /// prove which body the feature made, and nothing about its shape.
     pub(super) fn identity_results(&self, feature: &str) -> Vec<String> {
+        if let Some(results) = self.results.borrow().get(feature) {
+            return results.identity.clone();
+        }
         let Some(place) = self.outputs.places.get(feature) else {
             return Vec::new();
         };
@@ -515,6 +562,9 @@ impl<'a> StateIndex<'a> {
     }
 
     pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
+        if let Some(results) = self.results.borrow().get(feature) {
+            return results.made.clone();
+        }
         if self.outputs.bodyless.contains(feature) {
             return Vec::new();
         }
@@ -606,6 +656,9 @@ impl<'a> StateIndex<'a> {
         Some(self.resolve(evaluation)?.state.records().clone())
     }
     pub(super) fn final_outputs(&self, feature: &str) -> Vec<String> {
+        if let Some(results) = self.results.borrow().get(feature) {
+            return results.finals.clone();
+        }
         if self.outputs.bodyless.contains(feature) {
             return Vec::new();
         }
@@ -703,6 +756,22 @@ impl<'a> StateIndex<'a> {
             (Some(before), Some(after)) => before.state == after.state,
             _ => false,
         }
+    }
+
+    /// The bodies that exist right after `feature` and not right before it, final or not.
+    /// Without a readable state before it, every body after it counts as new.
+    pub(super) fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, after, _) = bodies(self, place.scope, &place.after)?;
+        let before = bodies(self, place.scope, &place.before)
+            .map(|(_, bodies, _)| bodies)
+            .unwrap_or_default();
+        Some(
+            after
+                .into_keys()
+                .filter(|id| !before.contains_key(id))
+                .collect(),
+        )
     }
 
     /// Counts of the stored model bodies immediately before and after a feature.
@@ -989,7 +1058,14 @@ fn input_evaluation<'a>(
         }
         (*index.pinned_evaluations.get(position)?)?
     } else {
-        let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
+        // A scope that states its own evaluations has its input among them: the nearest
+        // earlier one of another component is that component's shape. Streams that state
+        // none are connected only by the global order.
+        let states = index
+            .scope_evaluations
+            .get(place.scope.definition.as_str())
+            .unwrap_or(&index.input_evaluations);
+        let (_, evaluation) = states.range(..=*rank).next_back()?;
         (*evaluation)?
     };
     Some(evaluation)
@@ -1017,6 +1093,7 @@ fn input_topology_in(
     if state.state.records().bodies.is_empty()
         || state.state.records().bodies.len() > SAMPLED_EDGES
         || state.state.records().faces.len() > SAMPLED_EDGES
+        || state.state.records().edges.len() > SAMPLED_EDGES
     {
         return None;
     }

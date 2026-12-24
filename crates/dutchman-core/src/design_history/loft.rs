@@ -179,9 +179,19 @@ impl Selections<'_> {
                 }) {
                     return Err("a loft section crosses sketches or mixes selection kinds".into());
                 }
-                return Ok(super::sketch::whole_loops_as_profiles(
-                    self.projected.selected(selection, owner),
-                ));
+                let selected = self.projected.selected(selection, owner);
+                // One stated boundary can turn out to be an outline with holes in it.
+                if selected
+                    .pointer("/value/regions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|r| r.get("holes").or_else(|| r.get("hole_boundaries")))
+                    .any(|holes| holes.as_array().is_some_and(|holes| !holes.is_empty()))
+                {
+                    return Err("loft regions with holes are not supported yet".into());
+                }
+                return Ok(super::sketch::whole_loops_as_profiles(selected));
             }
             if !path && kind(target) == Some("native") && picks.len() == 1 {
                 return Ok(json!({"kind":"native","value":"design native section"}));
@@ -231,6 +241,24 @@ fn absent(value: &Value, keys: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+/// Refuses a section of a loft whose surface has to leave it in a stated way. `plain` is the kind
+/// that asks for nothing, which a source may also leave unstated.
+fn plain_end(section: &Value, plain: &str) -> Result<(), String> {
+    let Some(condition) = section.get("condition") else {
+        return Ok(());
+    };
+    match kind(condition) {
+        Some(stated) if stated == plain && payload(condition).get("support").is_none() => Ok(()),
+        Some(stated @ ("tangent" | "curvature" | "normal_to_profile" | "tangent_to_plane")) => {
+            Err(format!(
+                "a loft section with the condition \"{}\" is not supported yet",
+                stated.replace('_', " ")
+            ))
+        }
+        _ => absent(section, &["condition"]),
+    }
+}
+
 fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     for key in ["native_options", "source_settings"] {
         if value.get(key).and_then(Value::as_object).is_none() {
@@ -247,7 +275,7 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
     absent(value, &["correspondence"])?;
     let mut sections = Vec::new();
     let point = |p: &Value| -> Result<Value, String> {
-        absent(p, &["condition"])?;
+        plain_end(p, "sharp")?;
         let p = p.get("point").ok_or("a loft point is missing")?;
         if p.get("resolved_in")
             .and_then(Value::as_object)
@@ -272,10 +300,8 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         .and_then(Value::as_array)
         .ok_or("loft sections are missing")?
     {
-        absent(
-            section,
-            &["flip", "seam", "condition", "trim_support", "spine_point"],
-        )?;
+        absent(section, &["flip", "seam", "trim_support", "spine_point"])?;
+        plain_end(section, "free")?;
         let form = section
             .get("form")
             .ok_or("a loft section form is missing")?;

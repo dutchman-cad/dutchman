@@ -182,8 +182,8 @@ conversion, history mapping, and component extraction.
   moves; the nightly build takes cadmpeg's `main` instead.
 - `cadmpeg-registry` with `default-features = false`; each crate turns on the codecs it
   needs. `dutchman-core` has a feature per input format (`fusion`, `inventor`, `solidworks`,
-  `catia`, `creo`, `nx`, `rhino`, `step`, `iges`, `sat`, `pvz`, `solidedge`, `alibre`), all of them in its default
-  `formats` feature, which `dutchman`, `dutchman-gui`, and `dutchman-web` turn on; its
+  `catia`, `creo`, `nx`, `rhino`, `step`, `iges`, `sat`, `pvz`, `solidedge`, `edrawings`, `alibre`), all of them in its default
+  `formats` feature, which `dutchman`, `dutchman-gui`, and `dutchman-web` turn on. Its
   `freecad` feature controls whether FreeCAD inputs are accepted. `dutchman-solidcraft` turns
   on the `step` codec for the STEP its Imports keep. A build that reads only some formats (the
   SolidCraft importer plugin) names just those and links only their codecs.
@@ -326,6 +326,10 @@ match is kept and the feature's outcome carries `Inferred`. The callback loads t
 beside a one-body replay at the last body-building feature for `inspect.compare`'s surface
 distance. The last blend whose input edges fail their proof is measured the same way over nearby
 rebuilt edges, from `prove_blends`.
+
+A join whose target body the file doesn't name takes it from the stored states just before and
+after the step, when exactly one body changed between them. Only such joins read the stored states
+for this; every other step skips them, because comparing them takes minutes in a large design.
 Curves that bound a selected trimmed sketch region stay solid (not
 construction), so SolidCraft splits the sketch there and sweeps that region, not the merged
 area around it. Complete-loop extrudes whose regions those curves subdivide use an editable
@@ -368,8 +372,11 @@ sketch curves (whole path, solid or surface, square to it, held as drawn or with
 binormal, optionally twisted up to four turns and scaled at the end by 0.01–100, or guided by
 one rail without other orientation, twist, or scale options; a whole-sketch path or rail maps
 when it has a single non-construction curve; taper, explicit corner transitions, changing
-sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, traveling up or down it, of round or square section,
+sections, tangent-path extension, and post-sweep simplification are not mapped); spheres, tori about the Z axis, partial spheres and tori (as a sketch and a revolve), and whole cylinders and cones placed by their feature frame (cones on SolidCraft 0.24.1 and newer; boxes whose frame lies along the model axes, placed by their minimum corner as cadmpeg gives it (SolidCraft's box is axis-aligned, so a box turned off the axes stays a blocker)); coils along any axis, traveling up or down it, of round or square section,
 turning either way (tapered coils, flat spirals, and triangular sections are not mapped);
+a new-body coil of hollow round section (a tube) as an outer coil and a coil of the inner
+diameter along the same center line, cut from that body only, on SolidCraft 0.60 and newer (one
+that joins, cuts, or intersects a body, or that a pattern repeats, is not mapped);
 simple, counterbore, and countersink
 holes drilled at the circle centers, arc centers, or points of a sketch (including explicit
 entity selections), or at a directed spatial placement, through all or to a depth, flat or
@@ -474,7 +481,14 @@ volume is allowed; areas must agree within 1e-3. A mismatch retains the editable
 timeline, then a Remove of its bodies and the original final shape as one Import
 (`partial_history`, verification `partial`). A replay error that identifies a feature shortens the prefix before that
 feature. When a retained prefix fails its body comparison and source checkpoints exist,
-replay checkpoints in order with the stored-body comparison's tolerances. A checkpoint
+replay checkpoints in order with the stored-body comparison's tolerances. The
+states a Fusion design stores are measured by `design_history::states::measures` in
+dutchman-core: once for the whole design, since a component's slice lacks the geometry its
+states build on, and shared by its components. `design_history::states::qualified` reads the
+losses in which cadmpeg says what it assumed about them, by their codes and, only where a code
+can't say which steps or bodies it means, by their texts. Nothing assumed counts as evidence,
+nor does anything a loss it can't read might be about.
+`verify::states` compares the replay with them before the checkpoints are walked. A checkpoint
 passes only on a positive match: every replayed body has a measured center and box, and each
 stored center has its own replayed body within tolerance (extra replayed bodies are allowed,
 as the source's list can leave bodies out). Keep the verified prefix and stop before the first
