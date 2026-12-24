@@ -297,7 +297,13 @@ Spatial sketch arcs also carry a `normal` defining positive angular travel and
 a `reference_direction` defining parameter zero. Negative sweeps keep their
 source start, midpoint, and end samples and reverse the written arc normal.
 Projection onto a planar profile accounts for opposing curve and plane normals.
-Multi-turn 3D sketch arcs are not supported yet and leave history reported.
+An arc of more than one turn becomes arcs of at most half a turn each, end to end;
+more than 64 turns are not supported yet. A spatial `ellipse` row has `center`,
+`normal`, `major_direction`, `major_radius` and `minor_radius`; an elliptical arc adds
+`start_angle` and `end_angle`, measured from the major axis about the normal. A spatial
+`nurbs` row of a trimmed spline has `range`, the two bounds of the drawn part in the
+curve's own parameter. A sweep path that joins curves of a 3D sketch with those of
+another sketch has the kind `mixed_chain`: a list of `sketch`, `curve` and `spatial`.
 
 Design-only profile selections at a feature's input may reference a preceding sketch
 or a sketch owned by that feature. A reference to a later sketch stops projection

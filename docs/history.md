@@ -638,22 +638,35 @@ yet, and the report says which.
 
 
 3D sketches (Fusion spatial sketches) become SolidCraft sketches with 3D Sketch on, written at
-their solved positions: lines, exact arcs, full circles (as two half arcs), NURBS splines and
-points. Fusion curves and points projected, intersected, or included from model geometry, such
+their solved positions: lines, exact arcs, full circles (as two half arcs), ellipses, elliptical
+arcs, NURBS splines (also rational, closed, and trimmed ones) and points. An arc of more than one
+turn becomes arcs of at most half a turn, end to end, up to 64 turns. Fusion curves and points projected, intersected, or included from model geometry, such
 as a model edge included in the sketch, are kept where the source last solved them and no longer
 follow the model; the report says how many. A curve projected onto a curved face comes in as a
 drawn curve, with no link to the model and no such note. A Fusion constraint that cannot be read is reported and does
 not drop the sketch. A spline is written as a dense curve through the source curve with fit points along
-it, so it keeps its shape but a moved fit point redraws it as a SolidCraft spline. Constraints,
+it, so it keeps its shape but a moved fit point redraws it as a SolidCraft spline. SolidCraft's 3D
+sketches have no exact ellipse, so one is written the same way, within 0.001 mm of the ellipse. The
+report states the distance for both. Curve ends that the source
+joins, up to 0.00001 mm apart, are moved to one point, and the report says how many. A spline
+through fit points or a conic arc is written as the curve the source solved it to. Constraints,
 links to model edges and vertices, construction styling, surfaces, and source-native geometry
 are not carried; each is reported with the sketch, and a curve that cannot be written leaves
 out only that curve. A sweep path or guide rail picked from the sketch's curves resolves to
 its wires; one given by native selection records is reported and keeps the original geometry.
+Curves picked out of order are put end to end. Curves that leave a gap or branch keep the
+original geometry, with the reason.
 
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
 sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
 may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.69
-or newer. Guide rails, surface sweeps, and 3D sketches across several sketches keep the original geometry.
+or newer. When some of the curves are in a 3D sketch, the whole path is drawn at its solved position
+in a 3D sketch of its own, in front of the sweep; the report says that it no longer follows the
+source sketches (`history/sweep-path-redrawn`). This also covers surface sweeps. A flat parabola,
+hyperbola, or closed curve in such a path is not mapped yet. Guide rails across several sketches,
+and surface sweeps across several flat sketches, keep the original geometry. A circular section
+stated by its diameter is drawn at a free end of the path: at a line or an arc when one is free,
+else square to the end of a spline or an elliptical arc.
 Taper, explicit right or round corners,
 changing sections, tangent-path extension, and post-sweep simplification keep the original
 geometry and report the unsupported option. Twist, end scale, and the supported orientations
