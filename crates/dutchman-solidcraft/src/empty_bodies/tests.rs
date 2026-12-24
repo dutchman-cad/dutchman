@@ -867,3 +867,38 @@ fn a_search_that_stops_leaves_nothing_out_and_says_so() {
     let said = coded(&report, "geometry/refused-body-search-stopped");
     assert_eq!(said.len(), 1);
 }
+
+#[test]
+fn a_body_named_like_a_stop_is_still_a_refusal() {
+    for name in ["Memory card", "Timeout switch", "a ` crashed ` b"] {
+        assert!(!stopped(&format!("body `{name}`: not a valid solid")));
+    }
+    for why in [
+        "out of memory",
+        "ran out of time after 60 s",
+        "body `A`: timed out",
+    ] {
+        assert!(stopped(why), "{why}");
+    }
+}
+
+/// Answers for one import only.
+#[derive(Debug)]
+struct Forgets;
+
+impl SolidCraftEvaluator for Forgets {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(json!({"bodies": [], "timeline": [{"id": 1, "error": "body `A`: refused"}]}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands expected".to_owned())
+    }
+}
+
+#[test]
+fn an_answer_that_lacks_a_body_leaves_nothing_out() {
+    let design = design_importing(&three_solids());
+    let rest = drop_refused(&Forgets, Duration::from_secs(60), &design).unwrap();
+    assert!(rest.bytes.is_none() && !rest.leaves_out() && rest.unsearched == 1);
+}

@@ -178,6 +178,8 @@ pub(crate) struct Filled {
     ran_out: Option<String>,
     /// The search was for refused bodies, not for empty ones.
     for_refused: bool,
+    /// The imports whose edge uses were split, without loss, and how many.
+    splits: Vec<(String, usize)>,
 }
 
 impl Filled {
@@ -262,6 +264,14 @@ impl Filled {
                 ),
             );
         }
+        for (name, count) in &self.splits {
+            say(
+                Severity::Info,
+                name,
+                "geometry/sheet-edges-split",
+                format!("Feature \"{name}\": split {count} excess shared edge uses without changing the source faces, curves, or vertices; the repaired source shape opens"),
+            );
+        }
         if self.unsearched > 0 && self.for_refused {
             let why = self
                 .ran_out
@@ -272,7 +282,7 @@ impl Filled {
                 "geometry",
                 "geometry/refused-body-search-stopped",
                 format!(
-                    "SolidCraft refuses a body of this design, and the search for it left out {} imports{why}. A computer that never opened the design may show those without any body. To be sure, {EXPORT_STEP}",
+                    "the search for bodies that SolidCraft refuses did not check {} imports{why}. If one of them holds such a body, a computer that never opened the design shows that import without any body. To be sure, {EXPORT_STEP}",
                     self.unsearched
                 ),
             );
@@ -826,6 +836,7 @@ pub(crate) fn drop_bare(design: &[u8]) -> Option<Filled> {
         unsearched: 0,
         ran_out: None,
         for_refused: false,
+        splits: Vec::new(),
     })
 }
 
@@ -1074,6 +1085,7 @@ pub(crate) fn fill(
         unsearched,
         ran_out,
         for_refused: false,
+        splits: Vec::new(),
     })
 }
 
@@ -1094,10 +1106,23 @@ fn refusal(error: &str) -> String {
 
 /// Whether an error of an import says that SolidCraft stopped, not that it refuses the body.
 fn stopped(error: &str) -> bool {
-    let error = error.to_ascii_lowercase();
-    ["memory", "timed out", "time limit", "cancel", "crash"]
-        .iter()
-        .any(|word| error.contains(word))
+    // It quotes the body's name, which can be anything.
+    let said = match (error.find('`'), error.rfind('`')) {
+        (Some(from), Some(to)) if from < to => {
+            let (before, after) = (error.get(..from), error.get(to..));
+            format!(
+                "{} {}",
+                before.unwrap_or_default(),
+                after.unwrap_or_default()
+            )
+        }
+        _ => error.to_owned(),
+    };
+    let lower = said.to_ascii_lowercase();
+    crate::evaluator::out_of_time(&said)
+        || ["memory", "cancelled", "canceled", "crashed"]
+            .iter()
+            .any(|word| lower.contains(word))
 }
 
 /// An import that is searched for refused bodies.
@@ -1105,10 +1130,10 @@ struct Searched {
     /// Where it is in the design's features.
     at: usize,
     text: String,
-    /// `text` is not what the design holds: its edges are split, without loss.
-    split: bool,
+    /// How many edge uses are split in `text`, without loss; the design holds it without that.
+    split: usize,
     items: Vec<step::Item>,
-    /// The trial import of each item, by the name of its STEP; empty for a single body.
+    /// The trial import of each item, by the name of its STEP.
     trials: Vec<String>,
 }
 
@@ -1135,36 +1160,35 @@ pub(crate) fn drop_refused(
             continue;
         };
         let (text, split) = match step::split_sheet_edges(&text) {
-            Some((text, _)) => (text, true),
-            None => (text, false),
+            Some((text, count)) => (text, count),
+            None => (text, 0),
         };
         let Some(items) = step::items(&text) else {
             continue;
         };
-        let mut trials = Vec::new();
-        if items.len() > 1 {
-            let more = text.len().saturating_mul(items.len());
-            if bytes.saturating_add(more) > MAX_REFUSED_BYTES
-                || alone.len().saturating_add(items.len()) > MAX_REFUSED_BODIES
-            {
-                unsearched = unsearched.saturating_add(1);
-                continue;
-            }
-            bytes = bytes.saturating_add(more);
-            for item in &items {
-                let others = items
-                    .iter()
-                    .map(|other| other.id)
-                    .filter(|other| *other != item.id)
-                    .collect();
-                let only = step::restate_items(&text, &none, &others, false)?;
-                let blob = container.add_step(only.as_bytes()).ok()?;
-                let next = alone.len().saturating_add(1) as u64;
-                alone.entry(blob.clone()).or_insert(next);
-                trials.push(blob);
-            }
-        } else if !split {
+        if items.len() < 2 && split == 0 {
             continue;
+        }
+        let more = text.len().saturating_mul(items.len());
+        if bytes.saturating_add(more) > MAX_REFUSED_BYTES
+            || alone.len().saturating_add(items.len()) > MAX_REFUSED_BODIES
+        {
+            unsearched = unsearched.saturating_add(1);
+            continue;
+        }
+        bytes = bytes.saturating_add(more);
+        let mut trials = Vec::new();
+        for item in &items {
+            let others = items
+                .iter()
+                .map(|other| other.id)
+                .filter(|other| *other != item.id)
+                .collect();
+            let only = step::restate_items(&text, &none, &others, false)?;
+            let blob = container.add_step(only.as_bytes()).ok()?;
+            let next = alone.len().saturating_add(1) as u64;
+            alone.entry(blob.clone()).or_insert(next);
+            trials.push(blob);
         }
         searched.push(Searched {
             at,
@@ -1184,14 +1208,16 @@ pub(crate) fn drop_refused(
                 if crate::evaluator::out_of_time(&why) {
                     ran_out = Some(crate::evaluator::ran_out(started.elapsed()));
                 }
-                let tried = searched.iter().filter(|one| !one.trials.is_empty()).count();
-                unsearched = unsearched.saturating_add(tried);
+                // Without an answer nothing is changed.
+                unsearched = unsearched.saturating_add(searched.len());
+                searched.clear();
             }
         }
     }
 
     let mut blobs = BTreeMap::new();
     let mut found = Vec::new();
+    let mut splits = Vec::new();
     for one in searched {
         let Searched {
             at, text, items, ..
@@ -1202,14 +1228,10 @@ pub(crate) fn drop_refused(
             .filter_map(|(item, trial)| Some((item.id, errors.get(alone.get(trial)?)?)))
             .collect();
         // An import without a good body stays: its failure is what the report has to say.
-        let remove: BTreeSet<u64> = if refused.len() == items.len() {
-            BTreeSet::new()
-        } else {
-            refused.keys().copied().collect()
-        };
-        if remove.is_empty() && !one.split {
+        if refused.len() == items.len() || (refused.is_empty() && one.split == 0) {
             continue;
         }
+        let remove: BTreeSet<u64> = refused.keys().copied().collect();
         let written = if remove.is_empty() {
             text.clone()
         } else {
@@ -1225,7 +1247,7 @@ pub(crate) fn drop_refused(
             .get_mut(*at)?
             .as_object_mut()?;
         for (index, item) in items.iter().enumerate() {
-            let Some(why) = refused.get(&item.id).filter(|_| remove.contains(&item.id)) else {
+            let Some(why) = refused.get(&item.id) else {
                 continue;
             };
             found.push(Body {
@@ -1239,6 +1261,10 @@ pub(crate) fn drop_refused(
                 component,
                 parts: parts.clone(),
             });
+        }
+        if one.split > 0 {
+            let name = feature.get("name").and_then(Value::as_str);
+            splits.push((name.unwrap_or("Import").to_owned(), one.split));
         }
         replace_step(feature, items, &remove, written, &mut blobs);
     }
@@ -1262,6 +1288,7 @@ pub(crate) fn drop_refused(
         unsearched,
         ran_out,
         for_refused: true,
+        splits,
     })
 }
 
@@ -1274,8 +1301,10 @@ fn refusals(
     container: Container,
     alone: &BTreeMap<String, u64>,
 ) -> Result<BTreeMap<u64, String>, String> {
-    let features: Vec<Value> = alone
-        .iter()
+    let mut trials: Vec<(&String, &u64)> = alone.iter().collect();
+    trials.sort_by_key(|(_, id)| **id);
+    let features: Vec<Value> = trials
+        .into_iter()
         .map(|(blob, id)| {
             json!({"id": id, "type": "import", "name": format!("Probe {id}"),
                 "file": "probe.step", "step": "", "step_blob": blob, "suppressed": false})
@@ -1296,16 +1325,21 @@ fn refusals(
         return Err(why.as_str().unwrap_or("no answer").to_owned());
     }
     let mut errors = BTreeMap::new();
+    let mut answered = BTreeSet::new();
     for row in rows(&result, "timeline") {
         let error = row.get("error").and_then(Value::as_str).unwrap_or_default();
         if stopped(error) {
             return Err(error.to_owned());
         }
         if let Some(id) = row.get("id").and_then(Value::as_u64) {
+            answered.insert(id);
             if !error.is_empty() {
                 errors.insert(id, refusal(error));
             }
         }
+    }
+    if alone.values().any(|id| !answered.contains(id)) {
+        return Err("SolidCraft didn't answer for every body".to_owned());
     }
     Ok(errors)
 }
