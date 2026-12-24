@@ -1123,13 +1123,16 @@ impl<'a> StateIndex<'a> {
         found
     }
 
-    /// The body `feature` made, where the states around it leave bodies out. The decode names
-    /// those bodies, so any other one that first stands after the step is new there. The step
-    /// can't have made a body left out as well, because it sweeps one region into one solid.
-    /// `None` where any of this is not certain.
+    /// The body `feature` made, where the states around it leave out the bodies of one stopped
+    /// history. The decode names those, so any other one that first stands after the step is new
+    /// there. The step can't have made a body left out as well, because it sweeps one region into
+    /// one solid. With several stopped histories, one can return with a body the decode doesn't
+    /// name while another leaves the step's own out. `None` where any of this is not certain.
     fn born_beside_omitted(&self, feature: &str) -> Option<String> {
         let place = self.outputs.places.get(feature)?;
-        let omitted = self.omitted.named(place.scope.definition.as_str())?;
+        let omitted = self
+            .omitted
+            .of_one_history(place.scope.definition.as_str())?;
         let before = if self.evaluations.at(place.scope, &place.before).is_some() {
             place.before.clone()
         } else {
@@ -1139,7 +1142,7 @@ impl<'a> StateIndex<'a> {
         let (_, after, _) = self.proven_bodies(place.scope, &place.after)?;
         let mut born = after
             .into_keys()
-            .filter(|id| !before.contains_key(id) && !omitted.contains(id.as_str()));
+            .filter(|id| !before.contains_key(id) && !omitted.contains(id));
         let body = born.next()?;
         if born.next().is_some() {
             return None;
@@ -3326,7 +3329,14 @@ fn sweeps_one_region(operation: &FeatureOperation) -> bool {
             matches!(picks.as_slice(), [pick]
                 if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_region"))
         });
+    // A setting without a place of its own could be a draft or a wall.
+    let nothing_unread = ["/native_options", "/source_settings"].iter().all(|at| {
+        value
+            .pointer(at)
+            .is_none_or(|kept| kept.as_object().is_some_and(serde_json::Map::is_empty))
+    });
     stated_span
+        && nothing_unread
         && one_region
         && kind("/profile/picks/kind") == Some("named")
         && kind("/output/body/kind") == Some("solid")
