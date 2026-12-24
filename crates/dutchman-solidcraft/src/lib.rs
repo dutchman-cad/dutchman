@@ -550,7 +550,9 @@ impl SolidCraftWriter {
     }
 
     fn keep_unverified_history_hidden(&self, history: &history::History) -> bool {
-        self.keep_unverified_hidden() || Self::replaces_only_when_confirmed(history)
+        self.keep_unverified_hidden()
+            || history.short_of_bodies.is_some()
+            || Self::replaces_only_when_confirmed(history)
     }
 
     /// Whether a history holds a step that can replace the original only where the check
@@ -6482,6 +6484,7 @@ impl SolidCraftWriter {
                         verify::Outcome::Unverified(why)
                             if self.keep_unverified_history_hidden(history) =>
                         {
+                            let why = history.with_shortage(why);
                             report.append(history_report);
                             let message = format!(
                                 "{summary}; unverified: {why}; kept hidden beside the original, which stays the visible model"

@@ -843,6 +843,7 @@ mod history_tests {
             not_needed: 0,
             reapplied: 0,
             total: 2,
+            short_of_bodies: None,
             blends: Vec::new(),
             next_ends: Default::default(),
             next_groups: Default::default(),

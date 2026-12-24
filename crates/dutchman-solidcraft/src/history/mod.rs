@@ -26,6 +26,7 @@ mod dof;
 mod draft;
 mod edge_path;
 mod emboss;
+mod end_bodies;
 pub(crate) use emboss::{naming_script, picked_name};
 mod extrude;
 mod face_profile;
@@ -216,6 +217,9 @@ pub(crate) struct History {
     /// history rebuilds has no STEP of its own, so the writer lists it in
     /// `visibility.hidden_bodies` instead.
     pub(crate) hidden_bodies: Vec<String>,
+    /// Why the steps cannot end with every body the source states ([`end_bodies`]). A check
+    /// that compares the whole replay decides instead where one ran.
+    pub(crate) short_of_bodies: Option<String>,
     /// Each feature that builds a stored surface body: (its id, the CADIR body id).
     pub(crate) surface_bodies: Vec<(u64, String)>,
     /// Ids of features whose source profile is the whole of a sketch with more than one
@@ -1104,6 +1108,14 @@ impl History {
             .map(Vec::as_slice)
     }
 
+    /// `why` nothing decided on this history, with the bodies its steps cannot end with.
+    pub(crate) fn with_shortage(&self, why: String) -> String {
+        match &self.short_of_bodies {
+            Some(short) => format!("{why}; {short}"),
+            None => why,
+        }
+    }
+
     /// The source row of the first kept feature that may fill a hole of its sketch, and why it
     /// is refused. `proven`: the rows after which the source's stored bodies agree with the
     /// replay in number, volume and face count.
@@ -1334,7 +1346,7 @@ pub(crate) fn imported_restated(
         .collect();
     let names = faces::import_names(&mut ctx, &ids, Some(step));
     let face_looks = faces::looks(&mut ctx, report);
-    let hidden_bodies = hidden_bodies(&ctx);
+    let hidden_bodies = hidden_bodies(&ctx, &Default::default()).0;
     Ok(History {
         features: if names.is_empty() {
             Vec::new()
@@ -1995,6 +2007,8 @@ pub(crate) struct Context<'a> {
     surface_bodies: Vec<(u64, String)>,
     /// Ids of bodies an earlier step removed.
     removed_bodies: std::collections::BTreeSet<String>,
+    /// Ids of bodies an earlier Combine used up as tools.
+    combined_bodies: BTreeSet<String>,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
     /// captured history body registered beside the final body it becomes. An alias shares
     /// its body's name without making that name ambiguous.
@@ -2203,6 +2217,7 @@ impl<'a> Context<'a> {
             shared_ids: Vec::new(),
             imported: BTreeMap::new(),
             removed_bodies: std::collections::BTreeSet::new(),
+            combined_bodies: BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
             body_groups: Vec::new(),
@@ -3394,20 +3409,30 @@ fn format_hides_absorbed_sketches(format: &str) -> bool {
     )
 }
 
-/// The names of the bodies the history builds whose source body is hidden, once each.
-fn hidden_bodies(ctx: &Context) -> Vec<String> {
+/// The names of the bodies the history builds whose source body is hidden, once each, and those
+/// left out because they are `unclear`: they may be another body, which the source shows.
+fn hidden_bodies(ctx: &Context, unclear: &BTreeSet<String>) -> (Vec<String>, Vec<String>) {
+    let visible = |id: &str| {
+        ctx.row("bodies", id)
+            .map(|row| row.get("visible").and_then(Value::as_bool) != Some(false))
+    };
     let mut names = ctx.hidden_surfaces.clone();
+    let mut shown = Vec::new();
     for (id, name) in &ctx.named_bodies {
-        let hidden = ctx
-            .row("bodies", id)
-            .and_then(|row| row.get("visible"))
-            .and_then(Value::as_bool)
-            == Some(false);
-        if hidden && !names.contains(name) {
+        if visible(id) != Some(false) || names.contains(name) || shown.contains(name) {
+            continue;
+        }
+        let stands_for_a_shown_one = ctx
+            .named_bodies
+            .iter()
+            .any(|(other, known)| known == name && visible(other) == Some(true));
+        if unclear.contains(name) || stands_for_a_shown_one {
+            shown.push(name.clone());
+        } else {
             names.push(name.clone());
         }
     }
-    names
+    (names, shown)
 }
 
 /// Why a history held only in a CADIR v11 design layer is not rebuilt.
@@ -4744,7 +4769,31 @@ fn map_into(
     if history.stop.is_none() {
         report.append(appearance_report);
     }
-    history.hidden_bodies = hidden_bodies(&ctx);
+    let end = end_bodies::read(
+        &history.features,
+        |feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            out.get(*history.sources.get(&id)?)?.source_id.as_deref()
+        },
+        &ctx,
+    );
+    let (hidden, shown) = hidden_bodies(&ctx, &end.unclear);
+    history.hidden_bodies = hidden;
+    // A part that ends before its last step holds other bodies than the source's final ones.
+    if history.stop.is_none() && history.marker.is_none() {
+        history.short_of_bodies = end.short;
+        if !shown.is_empty() {
+            report.push(
+                Severity::Info,
+                crate::HISTORY,
+                format!(
+                    "{} shown: the source hides a body with this history, and also shows one no \
+                     step names",
+                    crate::count(shown.len(), "rebuilt body is", "rebuilt bodies are")
+                ),
+            );
+        }
+    }
     history.surface_bodies = std::mem::take(&mut ctx.surface_bodies);
     history.hides_absorbed = hides_absorbed_sketches(model);
     history.looks = std::mem::take(&mut ctx.looks);
