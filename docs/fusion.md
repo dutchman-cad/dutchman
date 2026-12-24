@@ -5,7 +5,7 @@ cadmpeg's most complete native reader. This page says what Dutchman makes of wha
 gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dutchman when the
 pin is bumped.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`402cdd98bb`, `dutchman-pin-2026-12-09` with two Fusion commits reverted, and the thin-wall extrude decode and Solid Edge geometry, FreeCAD edge, and Fusion 2707 body name and color fixes added):
+State at the cadmpeg commit pinned in `Cargo.toml` (`3b7d67fed3`, `dutchman-pin-2026-12-09` with two Fusion commits reverted, and the thin-wall extrude decode and Solid Edge geometry, FreeCAD edge, and Fusion 2707 body name and color and inner torus face fixes added):
 tagged Fusion-history fork stack.
 More thread and hole forms, healed Delete Face operations, shell wall selections, loft
 sections and rails, circular pipes, and pattern placements decode for history mapping.

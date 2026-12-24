@@ -389,7 +389,7 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `402cdd98bbef0c0aeffab314709dc4770de63a2f`: tag
+Dutchman pins `raykholo/cadmpeg` at `3b7d67fed362b0fbc49d03d6590a4b4b991084d8`: tag
 `dutchman-pin-2026-12-09` with its two Fusion two-sided through-all Extrude commits reverted
 (the taper-owner binding and the decoding backport). Each mapped a two-sided extrude in a
 Fusion design by a route that left the rebuilt body short of the original's volume, which
