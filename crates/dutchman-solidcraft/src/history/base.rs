@@ -7,8 +7,10 @@
 //! Otherwise the bodies are the design's as it ends, so a base body a later feature changes is
 //! imported changed already. A later join, cut or intersection re-applies to it without changing
 //! the shape: those features are kept but marked as re-applied, not rebuilt, and the base feature as
-//! holding the final body. Any other later change (a move, a blend, a deleted face) would apply
-//! twice, so such a base feature is refused, naming the feature that changes its body.
+//! holding the final body. Moves of the whole body are taken back from the final body, when they
+//! are all that changes it and each states its motion. Any other later change (a blend, a
+//! deleted face) would apply twice, so such a base feature is refused, naming the feature that
+//! changes its body.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -16,9 +18,10 @@ use cadmpeg_ir::tessellation::Meshed;
 use cadmpeg_ir::topology::ShellMember;
 use serde_json::{json, Value};
 
+use dutchman_core::design_history::motion::Motion;
 use dutchman_core::{LinkedBody, LinkedCopy, Model, Report, Severity};
 
-use super::{describe, name, Context, History, Linked};
+use super::{describe, move_body, name, Context, History, Linked};
 use crate::container::Container;
 use crate::step;
 
@@ -151,7 +154,12 @@ pub(super) fn names_any<T>(value: &Value, ids: &BTreeMap<String, T>) -> Option<S
 }
 
 /// Maps a base feature whose operation is `definition`.
-pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+pub(super) fn map(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+) -> Result<Value, String> {
     let bodies = definition.get("bodies").unwrap_or(&Value::Null);
     let found = bodies.get("kind").and_then(Value::as_str);
     if found != Some("resolved") {
@@ -175,7 +183,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         // No state of any of them is missing evidence: the final bodies are imported, with
         // the same checks as one body. States of only some are never mixed with the others.
         if found.iter().all(|body| matches!(body, Stored::Missing)) {
-            return place(feature, &ids, ctx);
+            return place(feature, &ids, ctx, report);
         }
         let nests = found
             .into_iter()
@@ -190,7 +198,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     if let (Some(nest), [body]) = (history_body(feature, &ids, ctx), ids.as_slice()) {
         return import_history_body(feature, body, &nest, ctx);
     }
-    place(feature, &ids, ctx)
+    place(feature, &ids, ctx, report)
 }
 
 /// Maps a paste that inserts copies of bodies (`definition` is its operation): its outputs,
@@ -199,6 +207,7 @@ pub(super) fn insert(
     feature: &Value,
     definition: &Value,
     ctx: &mut Context,
+    report: &mut Report,
 ) -> Result<Value, String> {
     let found = definition.pointer("/bodies/kind").and_then(Value::as_str);
     if found != Some("resolved") {
@@ -212,7 +221,7 @@ pub(super) fn insert(
     if let Some(stood) = stood_elsewhere(feature, &ids, ctx) {
         return import_history_bodies(feature, &stood, ctx);
     }
-    place(feature, &ids, ctx)
+    place(feature, &ids, ctx, report)
 }
 
 /// The bodies `ids` as they stood right after `feature`, when a later step moved them or their
@@ -224,17 +233,25 @@ fn stood_elsewhere(feature: &Value, ids: &[&str], ctx: &Context) -> Option<Vec<S
 
 /// Imports the stored bodies `ids` at `feature`'s place in the timeline, unless a later
 /// feature changes them in a way that would apply twice.
-fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
+fn place(
+    feature: &Value,
+    ids: &[&str],
+    ctx: &mut Context,
+    report: &mut Report,
+) -> Result<Value, String> {
     let mut later = later_changes(feature, ids, ctx);
     // A step can list a body it left as it was, such as a split of another body. The stored
     // states can show that: then the final bodies are the ones this feature made.
+    let mut stood = Stood::AsTheDesignEnds;
     if !later.is_empty() && stands_as_final(feature, ids, ctx) {
         later.clear();
+        stood = Stood::Before(BTreeMap::new());
     }
     if let Some(twice) = later.iter().find(|row| !reapplies_to(row, ctx)) {
-        return Err(only_as_the_design_ends(twice));
+        return take_back(feature, ids, ctx, report)
+            .unwrap_or_else(|| Err(only_as_the_design_ends(twice)));
     }
-    let mapped = import(feature, ids, ctx)?;
+    let mapped = import(feature, ids, &stood, ctx)?;
     if !later.is_empty() {
         ctx.final_body = true;
         ctx.reapplied.extend(
@@ -245,6 +262,133 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
         );
     }
     Ok(mapped)
+}
+
+/// How the final bodies of an import relate to the bodies its feature held.
+enum Stood {
+    /// They are imported as the design ends with them, whatever later steps did to them.
+    AsTheDesignEnds,
+    /// They are the feature's own bodies once these later motions, by body id, are taken back.
+    Before(BTreeMap<String, Motion>),
+}
+
+/// Imports the final bodies `ids` where they stood at `feature`, before the later moves. `None`
+/// when more than moves with a stated motion can have changed them, or none did.
+fn take_back(
+    feature: &Value,
+    ids: &[&str],
+    ctx: &mut Context,
+    report: &mut Report,
+) -> Option<Result<Value, String>> {
+    let (motions, moves) = moved_since(feature, ids, ctx)?;
+    let mapped = import(feature, ids, &Stood::Before(motions), ctx);
+    if mapped.is_ok() {
+        report.push_coded(
+            Severity::Info,
+            describe(feature),
+            "history/body-taken-back",
+            format!(
+                "The file stores its body only as the design ends. Only moves changed it after \
+                 this step ({}), and each states its motion, so the body was taken back to where \
+                 it stood",
+                moves.join(", ")
+            ),
+        );
+    }
+    Some(mapped)
+}
+
+/// How far the features after `feature` moved each of the final bodies `ids`, and the names of
+/// those features, when whole moves are proven to be the only later change of these bodies.
+fn moved_since(
+    feature: &Value,
+    ids: &[&str],
+    ctx: &Context,
+) -> Option<(BTreeMap<String, Motion>, Vec<String>)> {
+    if !crate::VersionGate::MoveBody.supported(ctx.target_version) {
+        return None;
+    }
+    let geometry = &ctx.source?.ir.geometry;
+    let finals: HashSet<&str> = geometry.bodies.iter().map(|row| row.id.as_str()).collect();
+    if ids.is_empty() || !ids.iter().all(|id| finals.contains(id)) {
+        return None;
+    }
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let start = ordinal(feature)?;
+    let changes = later_changes(feature, ids, ctx);
+    let last = changes.iter().filter_map(|row| ordinal(row)).max()?;
+    let mut motions: BTreeMap<String, Motion> = BTreeMap::new();
+    let mut names = Vec::new();
+    // In timeline order.
+    for row in &changes {
+        let definition = super::operation(row);
+        if super::operation_kind(row) != Some("move_body") || move_body::copies(definition) != 0 {
+            return None;
+        }
+        let motion = move_body::stated(definition)?;
+        let moved: Vec<&str> = move_body::selected(definition)?
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<_>>()?;
+        // An id of a stored state only can be any of the bodies. A body the step puts out
+        // without selecting it was changed in some other way.
+        let distinct: HashSet<&str> = moved.iter().copied().collect();
+        if distinct.len() != moved.len()
+            || !moved.iter().all(|id| finals.contains(id))
+            || outputs(row).any(|out| ids.contains(&out) && !distinct.contains(out))
+        {
+            return None;
+        }
+        for id in moved.into_iter().filter(|id| ids.contains(id)) {
+            let so_far = motions.remove(id).unwrap_or_else(Motion::none);
+            motions.insert(id.to_owned(), so_far.then(&motion));
+        }
+        names.push(describe(row));
+    }
+    // Everything else on the timeline has to leave these bodies alone, by what it states. A
+    // step before the last move that picks final faces would find them in their new place.
+    let mut picks: HashSet<&str> = geometry.faces.iter().map(|row| row.id.as_str()).collect();
+    picks.extend(geometry.edges.iter().map(|row| row.id.as_str()));
+    picks.extend(geometry.vertices.iter().map(|row| row.id.as_str()));
+    for row in ctx.arena("features") {
+        if matches!(ctx.growth_of(row), super::Growth::Inert)
+            || changes.iter().any(|change| std::ptr::eq(*change, row))
+        {
+            continue;
+        }
+        let at = ordinal(row)?;
+        if at <= start {
+            continue;
+        }
+        let definition = super::operation(row);
+        let kind = super::operation_kind(row);
+        if kind == Some("base_feature") && holds_none(definition) {
+            continue;
+        }
+        let elsewhere = kind != Some("native")
+            && outputs(row).next().is_some()
+            && outputs(row).all(|out| finals.contains(out) && !ids.contains(&out));
+        if !elsewhere && !reads_only(row, ids) {
+            return None;
+        }
+        if at < last {
+            let mut named = BTreeSet::new();
+            identities(definition, &mut named);
+            if named.iter().any(|id| picks.contains(id.as_str())) {
+                return None;
+            }
+        }
+    }
+    Some((motions, names))
+}
+
+/// The body ids a feature states as its outputs.
+fn outputs(row: &Value) -> impl Iterator<Item = &str> {
+    row.get("outputs")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
 }
 
 /// The refusal of a body that the later feature `twice` would change a second time.
@@ -544,7 +688,11 @@ fn absent_reference(reference: &Value, ctx: &Context) -> bool {
 
 /// Keeps a failed recipe only when the source supplies its exact result.
 /// Never replace a join/cut, or a final body that later active features change.
-pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
+pub(super) fn fallback(
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+) -> Result<Value, String> {
     if !matches!(
         super::operation_kind(feature),
         Some("extrude" | "revolve" | "sweep" | "loft")
@@ -589,11 +737,12 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
         return Err("its unchanged result body is not available".to_owned());
     }
     // The source stores the body only as the design ends, so a later feature that changes it
-    // leaves no state of its own to import, and no face of it to read a profile from.
+    // leaves no state of its own to import, and no face of it to read a profile from. Whole
+    // moves can be taken back.
     if let Some(reason) = later_reason {
-        return Err(reason);
+        return take_back(feature, &ids, ctx, report).unwrap_or(Err(reason));
     }
-    import(feature, &ids, ctx)
+    import(feature, &ids, &Stood::AsTheDesignEnds, ctx)
 }
 
 /// What the source's stored states say about one body of a base feature.
@@ -1425,10 +1574,10 @@ fn reads_only(row: &Value, ids: &[&str]) -> bool {
             // its presence among `ids` says anything, never its absence.
             let own_ids =
                 definition.pointer("/bodies/kind").and_then(Value::as_str) != Some("historical");
-            moved_bodies(definition).is_some_and(|bodies| {
+            move_body::selected(definition).is_some_and(|bodies| {
                 !bodies.is_empty()
                     && bodies.iter().all(|body| body.as_str().is_some())
-                    && (definition.get("copies").and_then(Value::as_u64) == Some(1)
+                    && (move_body::copies(definition) > 0
                         || (own_ids
                             && bodies.iter().all(|body| {
                                 body.as_str().is_some_and(|body| !ids.contains(&body))
@@ -1437,16 +1586,6 @@ fn reads_only(row: &Value, ids: &[&str]) -> bool {
         }
         _ => false,
     }
-}
-
-/// The body ids a move selects, however the selection states them.
-fn moved_bodies(definition: &Value) -> Option<&Vec<Value>> {
-    match definition.pointer("/bodies/kind").and_then(Value::as_str)? {
-        "resolved" | "historical" => definition.pointer("/bodies/value/bodies"),
-        "bodies" => definition.pointer("/bodies/value"),
-        _ => None,
-    }?
-    .as_array()
 }
 
 /// Whether a feature states one of the bodies `ids` as its output.
@@ -1464,7 +1603,7 @@ fn outputs_any(row: &Value, ids: &[&str]) -> bool {
 /// names no bodies states no outputs for a move, so its selection is the only evidence.
 fn moves_any(row: &Value, ids: &[&str]) -> bool {
     super::operation_kind(row) == Some("move_body")
-        && moved_bodies(super::operation(row)).is_some_and(|bodies| {
+        && move_body::selected(super::operation(row)).is_some_and(|bodies| {
             bodies
                 .iter()
                 .any(|body| body.as_str().is_some_and(|body| ids.contains(&body)))
@@ -1492,7 +1631,8 @@ fn displaces(row: &Value, ids: &[&str], ctx: &Context) -> bool {
     let definition = super::operation(row);
     let picked: Vec<Option<String>> = match super::operation_kind(row) {
         Some("move_body") => {
-            let Some(bodies) = moved_bodies(definition).filter(|bodies| !bodies.is_empty()) else {
+            let bodies = move_body::selected(definition).filter(|bodies| !bodies.is_empty());
+            let Some(bodies) = bodies else {
                 return true;
             };
             bodies
@@ -1551,16 +1691,36 @@ fn picked_face_bodies(definition: &Value, ctx: &Context) -> Vec<Option<String>> 
             if let Some(body) = owned {
                 return Some(body.to_owned());
             }
-            let geometry = geometry?;
-            let face = geometry
-                .faces
-                .iter()
-                .find(|row| Some(row.id.as_str()) == face.as_str())?;
-            let shell = geometry.shells.iter().find(|row| row.id == face.shell)?;
-            let region = geometry.regions.iter().find(|row| row.id == shell.region)?;
-            Some(region.body.as_str().to_owned())
+            final_body_of(geometry?, face.as_str()?).map(str::to_owned)
         })
         .collect()
+}
+
+/// The body that holds `face` in the finished design.
+fn final_body_of<'g>(geometry: &'g cadmpeg_ir::document::Topology, face: &str) -> Option<&'g str> {
+    let face = geometry.faces.iter().find(|row| row.id.as_str() == face)?;
+    let shell = geometry.shells.iter().find(|row| row.id == face.shell)?;
+    let region = geometry.regions.iter().find(|row| row.id == shell.region)?;
+    Some(region.body.as_str())
+}
+
+/// Refuses a pick of a face the source states only as the design ends, when a step after
+/// `feature` moves its body: at `feature` the face was in another place.
+pub(super) fn in_final_place(feature: &Value, face: &str, ctx: &Context) -> Result<(), String> {
+    let body = ctx
+        .source
+        .and_then(|model| final_body_of(&model.ir.geometry, face));
+    let Some(body) = body else {
+        return Ok(());
+    };
+    match later_rows(feature, &[body], ctx, moves_any).first() {
+        None => Ok(()),
+        Some(later) => Err(format!(
+            "its face is stored only as the design ends, after the later feature \"{}\" moved \
+             its body; finding it where it was before is not supported yet",
+            name(later).unwrap_or("?")
+        )),
+    }
 }
 
 /// The active features after `feature` on the timeline that do more than read the bodies
@@ -1608,11 +1768,11 @@ pub(super) fn stored(
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
     let displaced = later_rows(feature, &ids, ctx, |row, ids| displaces(row, ids, ctx));
-    let mapped = match displaced
-        .first()
-        .filter(|_| !stands_as_final(feature, &ids, ctx))
-    {
-        None => import(feature, &ids, ctx)?,
+    let mapped = match displaced.first() {
+        None => import(feature, &ids, &Stood::AsTheDesignEnds, ctx)?,
+        Some(_) if stands_as_final(feature, &ids, ctx) => {
+            import(feature, &ids, &Stood::Before(BTreeMap::new()), ctx)?
+        }
         Some(later) => {
             let stood: Option<Vec<StoredBody>> = stored_bodies(feature, &ids, ctx)
                 .into_iter()
@@ -1624,7 +1784,8 @@ pub(super) fn stored(
             match (stood.as_deref(), ids.as_slice()) {
                 (Some([nest]), [body]) => import_history_body(feature, body, nest, ctx)?,
                 (Some(nests), [_, _, ..]) => import_history_bodies(feature, nests, ctx)?,
-                _ => return Err(only_as_the_design_ends(later)),
+                _ => take_back(feature, &ids, ctx, report)
+                    .unwrap_or_else(|| Err(only_as_the_design_ends(later)))?,
             }
         }
     };
@@ -1636,7 +1797,12 @@ pub(super) fn stored(
 const ONLY_IN_HISTORY: &str = "none of its bodies is a body of the finished design under the same \
     identity, and importing its shape from a state inside the history is not supported yet";
 
-fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
+fn import(
+    feature: &Value,
+    ids: &[&str],
+    stood: &Stood,
+    ctx: &mut Context,
+) -> Result<Value, String> {
     if ids.is_empty() {
         return Err("it holds no bodies".to_owned());
     }
@@ -1648,8 +1814,24 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     // Validate the emitted sequence before committing body names to later selections
     // or colors. A color correspondence gap must not discard usable history.
     let model = ctx.source.ok_or("its source geometry is not available")?;
-    let part = dutchman_core::with_bodies(model, ids, name.clone())
+    let mut part = dutchman_core::with_bodies(model, ids, name.clone())
         .map_err(|why| format!("base feature \"{name}\": {why}"))?;
+    if let Stood::Before(motions) = stood {
+        for body in &mut part.ir.geometry.bodies {
+            let Some(motion) = motions.get(body.id.as_str()) else {
+                continue;
+            };
+            let placed = body
+                .transform
+                .unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
+            body.transform = Some(
+                cadmpeg_ir::transform::Transform::affine(
+                    motion.undone().placing(placed.affine_rows()),
+                )
+                .ok_or("its body transform exceeds finite coordinates")?,
+            );
+        }
+    }
     let text = step::restate(&part, &mut Report::default()).map_err(|err| {
         let mut finished = model.ir.geometry.bodies.iter();
         if finished.any(|body| ids.contains(&body.id.as_str())) {
@@ -1667,9 +1849,12 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
         "suppressed": false,
         "file": format!("{name}.step"),
         "step": "",
-        BODIES: ids,
         STEP: text,
     });
+    // Without this mark the bodies are the feature's own, and later moves apply to them.
+    if let (Stood::AsTheDesignEnds, Some(fields)) = (stood, mapped.as_object_mut()) {
+        fields.insert(BODIES.to_owned(), json!(ids));
+    }
     if let (false, Some(fields)) = (names.is_empty(), mapped.as_object_mut()) {
         fields.insert("body_names".to_owned(), json!(names));
     }
@@ -1994,6 +2179,7 @@ mod tests {
         let why = import(
             &json!({"id":"insert","name":"Insert"}),
             &["test:body#absent"],
+            &Stood::AsTheDesignEnds,
             &mut ctx,
         )
         .unwrap_err();
@@ -2296,7 +2482,13 @@ mod tests {
             {"id": "m", "name": "Move 1", "kind": "move_body", "ordinal": 3, "definition": {"kind": "operation", "value": {"kind": "move_body", "value": {}}}, "outputs": ["body#1"], "dependencies": [], "source_properties": {}, "source_content": []},
         ]});
         let mut ctx = Context::testing(&model);
-        let err = map(&base(1), &definition, &mut ctx).unwrap_err();
+        let err = map(
+            &base(1),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap_err();
         assert_eq!(
             err,
             "its body is stored only as the design ends, and the later feature \"Move 1\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file"
@@ -2328,6 +2520,173 @@ mod tests {
             let ctx = Context::testing(&model);
             assert_eq!(later_changes(&base(1), &["body#1"], &ctx).is_empty(), empty);
         }
+    }
+
+    /// Maps a base feature that holds the finished cube, before the later steps `later`. Gives
+    /// the import, the placement of the body it holds, and whether the report has the note.
+    fn before(
+        later: &[Value],
+        target: crate::SolidCraftVersion,
+    ) -> Result<(Value, Option<[[f64; 4]; 3]>, bool), String> {
+        let source = crate::testing::cube();
+        let body = source.ir.geometry.bodies[0].id.to_string();
+        let geometry = serde_json::to_value(&source.ir.geometry).unwrap();
+        let first = json!({"id": "b", "name": "Base", "ordinal": 0, "outputs": [body]});
+        let mut features = vec![first.clone()];
+        features.extend(later.iter().cloned());
+        let model = json!({"features": features});
+        let mut ctx = Context::new(&model).with_geometry(&geometry);
+        ctx.set_source(&source);
+        ctx.target_version = target;
+        let definition = json!({"bodies": {"kind": "resolved", "value": {"bodies": [body]}}});
+        let mut report = Report::default();
+        let mapped = map(&first, &definition, &mut ctx, &mut report)?;
+        let name = mapped["body_names"][0].as_str().unwrap();
+        let placed = ctx.imported[name].bodies[0]
+            .transform
+            .map(|placed| placed.affine_rows());
+        let noted = report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("history/body-taken-back"));
+        Ok((mapped, placed, noted))
+    }
+
+    /// A later step of the timeline.
+    fn step(ordinal: u64, kind: &str, definition: Value, outputs: Value) -> Value {
+        json!({"id": format!("step#{ordinal}"), "name": format!("Step {ordinal}"),
+            "ordinal": ordinal, "outputs": outputs,
+            "definition": {"kind": "operation", "value": {"kind": kind, "value": definition}}})
+    }
+
+    /// A later move of the finished cube, after a turn about an axis along z, when it has one.
+    fn moving(ordinal: u64, translation: [f64; 3], turn: Option<([f64; 3], f64)>) -> Value {
+        let xyz = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+        let body = crate::testing::cube().ir.geometry.bodies[0].id.to_string();
+        let mut definition = json!({"copies": 0, "translation": xyz(translation),
+            "bodies": {"kind": "bodies", "value": [body]}});
+        if let Some((origin, angle)) = turn {
+            definition["rotation"] = json!({"origin": xyz(origin),
+                "direction": xyz([0.0, 0.0, 1.0]), "angle": angle});
+        }
+        step(ordinal, "move_body", definition, json!([body]))
+    }
+
+    #[test]
+    fn a_body_known_only_at_the_end_is_taken_back_by_the_later_moves() {
+        let target = crate::SolidCraftVersion::default();
+        let finished = crate::testing::cube();
+        let finished = finished.ir.geometry.bodies[0]
+            .transform
+            .map_or(Motion::none().rows(), |placed| placed.affine_rows());
+        let turn = Some(([10.0, 0.0, 0.0], std::f64::consts::FRAC_PI_2));
+        for later in [
+            vec![moving(1, [5.0, 0.0, 0.0], None)],
+            vec![moving(1, [5.0, 0.0, 0.0], None), moving(2, [0.0, 1.0, 2.0], turn)],
+            // There and back again.
+            vec![moving(1, [5.0, 0.0, 0.0], None), moving(2, [-5.0, 0.0, 0.0], None)],
+        ] {
+            let (mapped, placed, noted) = before(&later, target).unwrap();
+            // Not marked as the finished body: the moves have to find the body before them.
+            assert!(mapped.get(BODIES).is_none());
+            assert!(noted);
+            // The moves, one after another, bring it to where the design ends with it.
+            let mut rows = placed.unwrap();
+            for row in &later {
+                rows = move_body::stated(super::super::operation(row))
+                    .unwrap()
+                    .placing(rows);
+            }
+            for (found, end) in rows.iter().flatten().zip(finished.iter().flatten()) {
+                assert!((found - end).abs() < 1e-9, "{rows:?} is not {finished:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_that_more_than_stated_moves_changed_is_not_taken_back() {
+        let target = crate::SolidCraftVersion::default();
+        let source = crate::testing::cube();
+        let body = source.ir.geometry.bodies[0].id.to_string();
+        let face = source.ir.geometry.faces[0].id.to_string();
+        let shift = moving(1, [5.0, 0.0, 0.0], None);
+        let mut open = shift.clone();
+        open["definition"]["value"]["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("translation");
+        let mut earlier_id = shift.clone();
+        earlier_id["definition"]["value"]["value"]["bodies"] =
+            json!({"kind": "historical", "value": {"bodies": ["an earlier state's id"]}});
+        for (case, later) in [
+            ("a motion that is not stated", vec![open]),
+            ("a body under another id", vec![earlier_id]),
+            (
+                "a blend of the body",
+                vec![shift.clone(), step(2, "fillet", json!({}), json!([body]))],
+            ),
+            (
+                "a step that does not say what it changes",
+                vec![shift.clone(), step(2, "fillet", json!({}), json!([]))],
+            ),
+            (
+                "a pick of a face before the last move",
+                vec![
+                    step(
+                        1,
+                        "extrude",
+                        json!({"op": "new_body", "face": face}),
+                        json!([]),
+                    ),
+                    moving(2, [5.0, 0.0, 0.0], None),
+                ],
+            ),
+        ] {
+            let error = before(&later, target).unwrap_err();
+            assert!(
+                error.contains("stored only as the design ends"),
+                "{case}: {error}"
+            );
+        }
+        // The same pick after the move finds the face where the design ends with it.
+        let later = [
+            shift.clone(),
+            step(
+                2,
+                "extrude",
+                json!({"op": "new_body", "face": face}),
+                json!([]),
+            ),
+        ];
+        assert!(before(&later, target).is_ok());
+        // An older SolidCraft has no step that would move the body again.
+        assert!(before(&[shift], "0.44.1".parse().unwrap()).is_err());
+    }
+
+    #[test]
+    fn a_final_face_is_not_picked_before_a_later_move_of_its_body() {
+        let source = crate::testing::cube();
+        let body = source.ir.geometry.bodies[0].id.to_string();
+        let face = source.ir.geometry.faces[0].id.to_string();
+        let shift = moving(2, [5.0, 0.0, 0.0], None);
+        let mut other = shift.clone();
+        other["definition"]["value"]["value"]["bodies"]["value"] = json!(["another body"]);
+        let mut copied = shift.clone();
+        copied["definition"]["value"]["value"]["copies"] = json!(2);
+        let picks_at = |ordinal: u64, later: &Value| {
+            let picking = step(ordinal, "extrude", json!({"op": "new_body"}), json!([]));
+            let model = json!({"features": [picking, later]});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            in_final_place(&picking, &face, &ctx)
+        };
+        assert_eq!(outputs(&shift).collect::<Vec<_>>(), [body.as_str()]);
+        let error = picks_at(1, &shift).unwrap_err();
+        assert!(error.contains("\"Step 2\" moved its body"), "{error}");
+        // After the move the face is where the design ends with it, and a copy moves nothing.
+        assert!(picks_at(3, &shift).is_ok());
+        assert!(picks_at(1, &other).is_ok());
+        assert!(picks_at(1, &copied).is_ok());
     }
 
     #[test]

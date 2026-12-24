@@ -3525,7 +3525,7 @@ fn map_into(
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);
             history.features.truncate(before);
-            let imported = base::fallback(feature, &mut ctx).map_err(|why| {
+            let imported = base::fallback(feature, &mut ctx, report).map_err(|why| {
                 if absent {
                     format!(
                         "{reason}; the source states no sketch for its profile (it is absent from this design), and {why}"
@@ -7190,8 +7190,10 @@ fn map_feature(
         }
         Some("stored_geometry") => base::stored(feature, ctx, report).map(Mapped::Feature),
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
-        Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
-        Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        Some("base_feature") => base::map(feature, definition, ctx, report).map(Mapped::Feature),
+        Some("insert_bodies") => {
+            base::insert(feature, definition, ctx, report).map(Mapped::Feature)
+        }
         Some("native") if definition.get("projection_reason").and_then(Value::as_str).is_some() => {
             // Name unsupported typed thin operands even when solid-profile
             // projection refused before extrude dispatch. A successful bridge

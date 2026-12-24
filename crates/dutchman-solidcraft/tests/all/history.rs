@@ -35795,6 +35795,51 @@ fn a_resolved_selection_of_a_captured_base_body_is_not_ambiguous() {
     );
 }
 
+/// A body the source stores only as the design ends is imported where it stood before the later
+/// move, which is then a step of the design again.
+#[test]
+fn a_base_body_known_only_at_the_end_is_taken_back_before_its_move() {
+    let _integration_test = crate::parallel_test();
+    let (mut model, mut wire) = based_cube_changed_later_fixture(false);
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features.retain(|feature| feature["ordinal"] == 0 || feature["ordinal"] == 9);
+    let last = features.len() - 1;
+    features[last]["name"] = json!("Move");
+    features[last]["definition"]["value"] = body_move([5.0, 0.0, 0.0], None);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0));
+    let (document, report) = convert(&model, &writer);
+    assert!(
+        history_line(&report).contains("2 of 2 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][0]["type"], "import");
+    assert_eq!(document["features"][1]["type"], "move");
+    assert_eq!(
+        document["features"][1]["translate"],
+        json!(["5 mm", "0 mm", "0 mm"])
+    );
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("history/body-taken-back")));
+    // The replay ends with the cube where the design holds it.
+    if let Some(cli) = solidcraft().filter(|cli| {
+        dutchman_solidcraft::VersionGate::MoveBody.supported(
+            dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+        )
+    }) {
+        let (_, report) = convert(&model, &writer.verification(Verification::With(cli)));
+        assert!(
+            history_line(&report).contains("2 of 2 features rebuilt; verified"),
+            "{report:?}"
+        );
+    }
+}
+
 /// A copying move keeps its source and names the copy, its one output, for later features.
 #[test]
 fn copying_body_moves_keep_the_source_and_name_the_copy() {
@@ -35977,7 +36022,7 @@ fn each_of_several_copies_is_a_move_of_its_own() {
         .filter(|feature| feature["type"] == "move")
         .collect();
     assert_eq!(moves.len(), 2, "{}", history_line(&report));
-    let mut names = BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
     for (step, x) in moves.iter().zip(["20 mm", "40 mm"]) {
         assert_eq!(step["copy"], true);
         assert_eq!(step["bodies"], json!(["unit cube"]));
@@ -36033,7 +36078,7 @@ fn a_move_between_points_that_are_not_stated_is_read_from_the_stored_states() {
     assert_eq!(step["translate"], json!(["7 mm", "0 mm", "0 mm"]));
     let read = |report: &Report| {
         report
-            .losses
+            .losses()
             .iter()
             .any(|loss| loss.code.as_deref() == Some("history/move-read-from-states"))
     };
