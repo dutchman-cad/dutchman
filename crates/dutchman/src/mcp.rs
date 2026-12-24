@@ -544,7 +544,7 @@ fn tools() -> Value {
     );
     all.insert(
         "timeout".to_owned(),
-        json!({"type": "integer", "minimum": 1, "description": "Seconds one file may take before it is stopped and reported as failed (default 900)."}),
+        json!({"type": "integer", "minimum": 1, "description": "Seconds one file may take before it is stopped and reported as failed (default 1800)."}),
     );
     all.insert(
         "max_memory_mb".to_owned(),
