@@ -1908,7 +1908,8 @@ SolidCraft 0.60 and newer: Dutchman writes one hole for each point and measures 
 there. Where a point already lies on a face, the replay shows it and the hole is written as a
 plain hole there. Without a replay the history stops at the hole. A hole that ends on a plane
 square to its axis gets the depth to that plane, which then no longer follows the plane; a
-slanted plane keeps the original geometry.
+slanted plane keeps the original geometry. When such a hole also starts on a datum plane, the
+depth counts from where its axis meets that datum, also when its stated position lies off it.
 
 A hole at sketch points starts on its sketch plane, also inside the material, and SolidCraft
 drills it against the sketch normal there. Where a Solid Edge hole drills along the normal and

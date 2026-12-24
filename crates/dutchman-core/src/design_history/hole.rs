@@ -287,7 +287,7 @@ pub(super) fn project(
                         .to_owned(),
                 );
             }
-            let length = plane_depth(limit, positions, &row, direction, sketches)?;
+            let length = plane_depth(limit, positions, &row, direction, plan, sketches)?;
             // The row keeps a fixed depth, so the writer says that the plane no longer drives it.
             row.insert("plane_end".to_owned(), json!(true));
             (Some(json!({"kind": "blind", "length": length})), None)
@@ -1344,13 +1344,15 @@ fn form(bore: &Value, drill: &Drill, binder: &Binder<'_>) -> Result<Value, Strin
 }
 
 /// The depth of a hole that ends on a plane: the distance along its axis from where each of
-/// its positions starts to that plane. Only a plane square to the axis gives the flat end
-/// that a hole of one depth has.
+/// its positions starts to that plane. A hole that starts on a datum starts where its axis meets
+/// the datum, as the writer places it, and not at its stated position. Only an end plane square
+/// to the axis gives the flat end that a hole of one depth has.
 fn plane_depth(
     limit: &Value,
     positions: &Value,
     row: &Map<String, Value>,
     direction: Option<[f64; 3]>,
+    plan: &Plan,
     sketches: &Sketches<'_>,
 ) -> Result<f64, String> {
     const UNPLACED: &str = "the plane its hole ends at has no resolved position";
@@ -1380,8 +1382,18 @@ fn plane_depth(
                 .to_owned(),
         );
     }
-    let starts: Vec<[f64; 3]> = match kind(positions) {
-        Some("placed") => payload(positions)
+    let datum = row.get("face").filter(|face| kind(face) == Some("datum"));
+    let starts: Vec<[f64; 3]> = match (kind(positions), datum) {
+        (Some("placed"), Some(datum)) => {
+            let (on, normal) = start_datum(datum, plan)?;
+            row.get("placements")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(|placement| onto_datum(placement, axis, on, normal))
+                .collect::<Result<_, _>>()?
+        }
+        (Some("placed"), None) => payload(positions)
             .as_array()
             .into_iter()
             .flatten()
@@ -1392,7 +1404,7 @@ fn plane_depth(
                     .ok_or("a placed position is not resolved")
             })
             .collect::<Result<_, _>>()?,
-        Some("points") => {
+        (Some("points"), _) => {
             const SKETCH: &str =
                 "its hole ends at a plane, and the plane of its sketch is not resolved";
             let sketch = row
@@ -1428,6 +1440,61 @@ fn plane_depth(
         return Err("its positions start at different distances from its end plane".to_owned());
     }
     Ok(first)
+}
+
+/// A point and the normal of the datum plane a hole starts on.
+fn start_datum(target: &Value, plan: &Plan) -> Result<([f64; 3], [f64; 3]), String> {
+    const UNPLACED: &str =
+        "its hole ends at a plane, and the position of the plane it starts on is not resolved; not supported yet";
+    let target = payload(target);
+    if target.get("part").is_some_and(super::ops::stated) {
+        return Err("a hole started from a datum in another part is not supported yet".to_owned());
+    }
+    let datum = target
+        .get("feature")
+        .and_then(Value::as_str)
+        .and_then(|id| plan.features.get(id))
+        .ok_or(UNPLACED)?;
+    let plane =
+        super::datum::project_in(datum, plan).map_err(|why| format!("{UNPLACED}: {why}"))?;
+    if kind(&plane) != Some("datum_plane") {
+        return Err("its hole starts on a datum that is not a plane; not supported yet".to_owned());
+    }
+    let part = |path: &str| plane.pointer(path).and_then(vector);
+    part("/value/frame/origin")
+        .zip(part("/value/frame/normal").and_then(unit))
+        .ok_or_else(|| UNPLACED.to_owned())
+}
+
+/// Where the axis of one placed position meets the datum plane the hole starts on.
+fn onto_datum(
+    placement: &Value,
+    axis: [f64; 3],
+    on: [f64; 3],
+    normal: [f64; 3],
+) -> Result<[f64; 3], String> {
+    let dot = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>();
+    let position = placement
+        .get("position")
+        .and_then(vector)
+        .ok_or("a placed position is not resolved")?;
+    // The writer moves each position along its own direction.
+    if placement
+        .get("direction")
+        .and_then(vector)
+        .and_then(unit)
+        .is_none_or(|own| dot(own, axis) < 1.0 - 1e-9)
+    {
+        return Err("its hole ends at a plane, and a position drills in another direction than the hole; not supported yet".to_owned());
+    }
+    let cos = dot(normal, axis);
+    if cos.abs() < 1e-9 {
+        return Err("its hole direction is parallel to its start datum".to_owned());
+    }
+    let along = (dot(on, normal) - dot(position, normal)) / cos;
+    let [x, y, z] = position;
+    let [dx, dy, dz] = axis;
+    Ok([x + dx * along, y + dy * along, z + dz * along])
 }
 
 /// The extent of a hole, and the face a hole ending at a face names.
