@@ -580,18 +580,174 @@ fn sketches_alone_do_not_make_up_for_an_empty_solid() {
     assert!(without_solidcraft(&design).0.is_err());
 }
 
+fn held(names: &[&str], whole: bool, warned: bool) -> Held {
+    Held {
+        names: names.iter().map(|name| (*name).to_owned()).collect(),
+        whole,
+        warned,
+    }
+}
+
 #[test]
 fn only_the_imports_that_may_hold_a_suspect_are_searched() {
     let imports = [
-        (BTreeSet::from(["Good".to_owned()]), false),
-        (BTreeSet::from(["Odd".to_owned()]), false),
-        (BTreeSet::new(), true),
+        held(&["Good"], true, false),
+        held(&["Odd"], true, false),
+        held(&[], false, true),
     ];
     let unmeasured = [("Odd (2)".to_owned(), false)];
     assert_eq!(candidates(&imports, &unmeasured), [1, 2]);
     // A proven empty body that no import names may be in any of them.
     let lost = [("Elsewhere".to_owned(), true)];
     assert_eq!(candidates(&imports, &lost), [2, 0, 1]);
+}
+
+#[test]
+fn a_warned_import_that_names_no_suspect_is_searched_only_while_one_is_unexplained() {
+    let odd = |names: &[&str]| -> Vec<(String, bool)> {
+        names
+            .iter()
+            .map(|name| ((*name).to_owned(), false))
+            .collect()
+    };
+    let imports = [
+        held(&["Odd"], true, true),
+        held(&["Good"], true, true),
+        held(&["Body1"], true, true),
+        held(&["Body1", "Lid"], true, true),
+    ];
+    assert_eq!(candidates(&imports, &odd(&["Odd"])), [0]);
+    // Two parts have a body of that name, so both are searched, whichever is the empty one.
+    assert_eq!(candidates(&imports, &odd(&["Body1"])), [2, 3]);
+    assert_eq!(candidates(&imports, &odd(&["Body1", "Body1 (2)"])), [2, 3]);
+    // One more of that name than imports that hold it: another import may hold it.
+    assert_eq!(
+        candidates(&imports, &odd(&["Body1", "Body1 (2)", "Body1 (3)"])),
+        [2, 3, 0, 1]
+    );
+    // A name that no import holds, as that of another placement.
+    assert_eq!(
+        candidates(&imports, &odd(&["Odd", "Good (A/B)"])),
+        [0, 1, 2, 3]
+    );
+    // An import that doesn't name all its bodies may hold any.
+    let unnamed = [held(&["Odd"], true, true), held(&["Good"], false, true)];
+    assert_eq!(candidates(&unnamed, &odd(&["Odd"])), [0, 1]);
+}
+
+#[test]
+fn a_body_that_opens_empty_alone_is_a_suspect_of_the_design() {
+    // What a probe looks for is what the design's own bodies are asked for.
+    for (faces, extent, unmeasured) in [None, Some(0), Some(6)]
+        .into_iter()
+        .flat_map(|faces| [None, Some(false), Some(true)].map(|extent| (faces, extent)))
+        .flat_map(|(faces, extent)| [false, true].map(|unmeasured| (faces, extent, unmeasured)))
+    {
+        let seen = Seen {
+            faces,
+            extent,
+            unmeasured,
+        };
+        if seen.suspect() || seen.proven_empty() {
+            assert!(seen.unplaced(), "{seen:?}");
+        }
+    }
+}
+
+/// Shows each solid as [`Stub`] does, warns of every import, and records what it opens alone.
+#[derive(Debug)]
+struct Warns {
+    stub: Stub,
+    alone: std::sync::Mutex<Vec<String>>,
+}
+
+impl SolidCraftEvaluator for Warns {
+    fn evaluate(&self, design: &[u8], limit: Duration, label: &str) -> Result<Value, String> {
+        let (doc, items) = design_of(design);
+        if label == "empty-body" {
+            let faces: Vec<_> = items.iter().map(|item| item.faces.to_string()).collect();
+            self.alone.lock().unwrap().push(faces.join(","));
+        }
+        let mut result = self.stub.evaluate(design, limit, label)?;
+        if let Some(names) = rows(&doc, "features")
+            .map(|feature| feature.get("body_names").and_then(Value::as_array))
+            .collect::<Option<Vec<_>>>()
+        {
+            for (body, name) in result["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .zip(names.into_iter().flatten())
+            {
+                body["name"] = name.clone();
+            }
+        }
+        result["timeline"] = rows(&doc, "features")
+            .map(|feature| json!({"id": feature["id"], "warning": "an edge is off its face"}))
+            .collect();
+        Ok(result)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        limit: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.stub.run(design, commands, limit, label)
+    }
+}
+
+/// The imports opened alone, by their faces, when the solid with two faces opens empty beside
+/// a good one of one face, each in its own import under these names; and the losses said.
+fn opened_alone(empty: &str, good: &str) -> (Vec<String>, Vec<String>) {
+    let solid = |faces: &str| {
+        format!(
+            "ISO-10303-21;\nDATA;\n#1 = CLOSED_SHELL('',({faces}));\n\
+             #2 = MANIFOLD_SOLID_BREP('Solid',#1);\n#3 = ADVANCED_FACE('',(),#5,.T.);\n\
+             #4 = ADVANCED_FACE('',(),#5,.T.);\nENDSEC;\nEND-ISO-10303-21;\n"
+        )
+    };
+    let mut container = Container::empty();
+    let one = container.add_step(solid("#3,#4").as_bytes()).unwrap();
+    let two = container.add_step(solid("#3").as_bytes()).unwrap();
+    let import = |id: u64, name: &str, blob: &str| {
+        json!({"id": id, "type": "import", "name": format!("Import{id}"), "file": "part.step",
+            "step": "", "step_blob": blob, "suppressed": false, "body_names": [name]})
+    };
+    let design = container
+        .finish(
+            &json!({"format": crate::FORMAT, "name": "Parts", "units": "mm", "next_id": 3,
+            "params": [], "features": [import(1, empty, &one), import(2, good, &two)]}),
+        )
+        .unwrap();
+    let host = Warns {
+        stub: Stub {
+            solids: Shape::Empty,
+            surfaces: Shape::Empty,
+            only_faces: Some(2),
+        },
+        alone: std::sync::Mutex::default(),
+    };
+    let filled = fill(&host, Duration::from_secs(60), &design).unwrap();
+    let mut report = Report::default();
+    filled.report(&mut report);
+    let mut alone = host.alone.lock().unwrap().clone();
+    alone.dedup();
+    let codes = report.losses().iter().filter_map(|loss| loss.code.clone());
+    (alone, codes.collect())
+}
+
+#[test]
+fn a_warning_alone_does_not_have_an_import_searched() {
+    let (alone, codes) = opened_alone("Odd", "Good");
+    assert_eq!(alone, ["2"]);
+    assert!(codes.contains(&LEFT_OUT.to_owned()), "{codes:?}");
+    // The same body is found where the other import has one of that name.
+    let (alone, same) = opened_alone("Body1", "Body1");
+    assert_eq!(alone, ["2", "1"]);
+    assert_eq!(same, codes);
 }
 
 #[test]

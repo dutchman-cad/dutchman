@@ -744,30 +744,54 @@ fn unnumbered(name: &str) -> &str {
         .map_or(name, |(stem, _)| stem)
 }
 
+/// What the document and the evaluation say of one import.
+#[derive(Debug, Default)]
+struct Held {
+    /// The names of its bodies.
+    names: BTreeSet<String>,
+    /// Whether the document names each of its bodies, so that `names` lacks none.
+    whole: bool,
+    /// Whether SolidCraft warns of it.
+    warned: bool,
+}
+
+impl Held {
+    fn holds(&self, suspect: &str) -> bool {
+        self.names.contains(suspect) || self.names.contains(unnumbered(suspect))
+    }
+}
+
 /// Which imports to open alone, the likeliest first: those holding a suspect body by name,
-/// then those SolidCraft warns of. The others follow only when a body that is proven empty is
-/// in none of them by name, so a body that only can't be measured costs no search of good
-/// imports. `imports` gives each one's body names and whether it is warned of.
-fn candidates(imports: &[(BTreeSet<String>, bool)], suspects: &[(String, bool)]) -> Vec<usize> {
-    let holds = |names: &BTreeSet<String>, suspect: &str| {
-        names.contains(suspect) || names.contains(unnumbered(suspect))
-    };
+/// then those SolidCraft warns of. A warned one that names all its bodies is left out where
+/// each suspect is in others by name: the design lists a body that opens empty alone as a
+/// suspect too, under a name its import holds, and most warnings are of good geometry. The
+/// others follow only when a body that is proven empty is in none of them by name, so a body
+/// that only can't be measured costs no search of good imports.
+fn candidates(imports: &[Held], suspects: &[(String, bool)]) -> Vec<usize> {
+    // Several suspects of one name may come from as many imports.
+    let explained = suspects.iter().all(|(name, _)| {
+        let same = suspects
+            .iter()
+            .filter(|(other, _)| unnumbered(other) == unnumbered(name))
+            .count();
+        imports.iter().filter(|import| import.holds(name)).count() >= same
+    });
     let mut ranked: Vec<(u8, usize)> = imports
         .iter()
         .enumerate()
-        .filter_map(|(at, (names, warned))| {
-            let held = suspects.iter().any(|(name, _)| holds(names, name));
-            match (held, warned) {
+        .filter_map(|(at, import)| {
+            let held = suspects.iter().any(|(name, _)| import.holds(name));
+            match (held, import.warned) {
                 (true, true) => Some((0, at)),
                 (true, false) => Some((1, at)),
-                (false, true) => Some((2, at)),
-                (false, false) => None,
+                (false, true) if !(explained && import.whole) => Some((2, at)),
+                (false, _) => None,
             }
         })
         .collect();
     let lost = suspects
         .iter()
-        .any(|(name, proven)| *proven && !imports.iter().any(|(names, _)| holds(names, name)));
+        .any(|(name, proven)| *proven && !imports.iter().any(|import| import.holds(name)));
     if lost || imports.len() == 1 {
         for at in 0..imports.len() {
             if !ranked.iter().any(|(_, found)| *found == at) {
@@ -921,31 +945,46 @@ pub(crate) fn fill(
         .collect();
     let suspects: Vec<(String, bool)> = rows(&result, "bodies")
         .map(|body| (body, Seen::of(body)))
-        .filter(|(_, seen)| seen.suspect())
+        // What an import opened alone is searched for, so none it holds is missed here.
+        .filter(|(_, seen)| seen.unplaced())
         .filter_map(|(body, seen)| {
             Some((body.get("name")?.as_str()?.to_owned(), seen.proven_empty()))
         })
         .collect();
     let imports = imports(&doc);
-    let held: Vec<(BTreeSet<String>, bool)> = imports
+    let held: Vec<Held> = imports
         .iter()
         .map(|(at, id, path)| {
-            let listed = doc
-                .pointer(&format!("/features/{at}/body_names"))
-                .and_then(Value::as_array);
+            let feature = doc
+                .pointer(&format!("/features/{at}"))
+                .and_then(Value::as_object);
+            let listed = feature.and_then(|feature| feature.get("body_names")?.as_array());
+            let warned = warned.contains(id);
+            let items = if warned || listed.is_none() {
+                step_text(&mut archive, path).and_then(|text| step::items(&text))
+            } else {
+                None
+            };
+            let whole = feature
+                .zip(items.as_deref())
+                .and_then(|(feature, items)| body_names(feature, items))
+                .is_some_and(|names| {
+                    names
+                        .iter()
+                        .all(|name| name.as_str().is_some_and(|name| !name.is_empty()))
+                });
             let names = match listed {
                 Some(listed) => listed
                     .iter()
                     .filter_map(|name| name.as_str().map(str::to_owned))
                     .collect(),
-                None => step_text(&mut archive, path)
-                    .and_then(|text| step::items(&text))
-                    .into_iter()
-                    .flatten()
-                    .map(|item| item.name)
-                    .collect(),
+                None => items.into_iter().flatten().map(|item| item.name).collect(),
             };
-            (names, warned.contains(id))
+            Held {
+                names,
+                whole,
+                warned,
+            }
         })
         .collect();
     let order = candidates(&held, &suspects);
