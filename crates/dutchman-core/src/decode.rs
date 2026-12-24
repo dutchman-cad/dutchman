@@ -2310,6 +2310,12 @@ fn omit_inconsistent_history_states(
     });
 }
 
+/// The checks a decoded design goes through, for the tests of the SketchUp reader.
+#[cfg(all(test, feature = "import-skp"))]
+pub(crate) fn check_design(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) -> Result<(), Error> {
+    validate_decoded(ir, DecodeDepth::Design, &policy(), 0, report)
+}
+
 pub(crate) fn validate_decoded(
     ir: &mut cadmpeg_ir::CadIr,
     depth: DecodeDepth,
