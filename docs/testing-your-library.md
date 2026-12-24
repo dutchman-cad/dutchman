@@ -142,7 +142,7 @@ see which of your files it is. [The report's fields](report-anon.md) are all des
 
 | File | Share? |
 |---|---|
-| `report-anon.json` | **Yes**, after reading it. It holds no names, paths, or geometry. If you find a name in it, leave that part out and tell us: it is a bug. |
+| `report-anon.json` | **Yes**, after reading it. It holds no names, paths, or geometry. From 0.6.5 on, sizes and positions are taken out. Reports from older versions can quote single measurements; read them before you share them. If you find a name or a size in it, leave that part out and tell us: it is a bug. |
 | Parts of it (one cause, a few ids) | Yes. |
 | `report-key.json`, the salt | **No.** They turn ids back into your file paths. |
 | The journal, `dutchman.log`, `--json` output, the printed results | No. They hold your file paths and names. |
