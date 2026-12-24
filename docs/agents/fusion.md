@@ -36,8 +36,9 @@ When you have the small design from step 5, copy the reason from its report inst
 
    Exit code 3 means that a design was written, but not all of it.
 3. **Read one row.** In `part-direct.json`, look in `history.features` for the first row with
-   `"status": "blocked"` whose reason isn't "after the first blocking feature". Note its kind and
-   its reason. Leave the rest for later: later rows usually stop because of this one.
+   `"status": "blocked"` whose reason doesn't start with "after the first blocking feature". Note
+   its kind and its reason. Leave the rest for later: later rows usually stop because of this one.
+   If there is none, go on with step 4: a wrong shape without a blocked step is worth an issue too.
 4. **Compare it with the export.** Open both designs. Is the shape the same? Does the export have
    this step as an editable feature? Then its values are the ones that should have been read.
    A reason that names cadmpeg, or something unresolved, is usually about reading the file, which
