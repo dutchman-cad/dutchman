@@ -66,14 +66,15 @@ fn seeds(
             let selection = seeds
                 .get("features")
                 .ok_or("its seed features are missing")?;
-            match seeds.get("method").map(kind) {
-                None | Some(Some("identical")) => {}
-                Some(Some("adjust")) => {
-                    return Err("its instances are rebuilt against the model (an adjusting pattern), which is not projected yet".to_owned())
-                }
+            let adjusting = match seeds.get("method").map(kind) {
+                None | Some(Some("identical")) => false,
+                Some(Some("adjust")) => true,
                 Some(_) => return Err("its instance method is not projected yet".to_owned()),
-            }
+            };
             let ids = feature_picks(selection, feature, plan)?;
+            if adjusting {
+                super::adjust::agree(&ids, plan)?;
+            }
             let rows = ids
                 .iter()
                 .map(|id| json!({"kind": "feature", "value": id}))
@@ -1199,12 +1200,18 @@ mod tests {
         assert_eq!(value["seeds"][0]["value"], json!({"kind": "unresolved"}));
         let adjust = json!({"kind": "features", "features": picks(&[1]),
             "method": {"kind": "adjust", "value": {}}});
-        assert!(project_seeds(adjust, layout.clone())
-            .unwrap_err()
-            .contains("adjusting"));
         let identical = json!({"kind": "features", "features": picks(&[1]),
             "method": {"kind": "identical"}});
-        assert!(project_seeds(identical, layout.clone()).is_ok());
+        // A block of a stated height is the same block wherever it is built.
+        assert_eq!(
+            project_seeds(adjust, layout.clone()).unwrap(),
+            project_seeds(identical, layout.clone()).unwrap()
+        );
+        let native = json!({"kind": "features", "features": picks(&[1]),
+            "method": {"kind": "native", "value": "synthetic:method"}});
+        assert!(project_seeds(native, layout.clone())
+            .unwrap_err()
+            .contains("instance method"));
         let ahead = json!({"kind": "features", "features": picks(&[2])});
         assert!(project_seeds(ahead, layout.clone())
             .unwrap_err()

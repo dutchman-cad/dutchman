@@ -32,6 +32,7 @@
 //! the parameter in source property `bound_parameter`; a parameter with no resolved value
 //! declines the feature, naming the parameter.
 
+mod adjust;
 mod body;
 mod coil;
 pub(crate) mod configuration;
