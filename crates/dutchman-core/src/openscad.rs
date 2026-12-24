@@ -239,6 +239,45 @@ fn run(text: &str, root: PathBuf) -> Evaluated {
 fn read_as_openscad(text: &str, includes: &mut Includes) -> solidcraft_scad::Result<ir::Document> {
     // What the reader cannot parse at all, it explains itself.
     solidcraft_scad::parser::parse(text, &limits())?;
+    let mut result = read_reworded(text, words::Minus::Asks, includes);
+    if includes.asked {
+        let lists = matches!(&result, Err(error) if words::found_a_minus_list(&error.message));
+        let minus = if lists {
+            words::Minus::Multiplies
+        } else {
+            words::Minus::Stays
+        };
+        result = read_reworded(text, minus, includes);
+    }
+    let mut error = match result {
+        Ok(mut document) => {
+            words::unmarked(&mut document);
+            return Ok(document);
+        }
+        Err(error) => error,
+    };
+    if let Some((name, message)) = words::without_value(&error.message) {
+        let line = text
+            .lines()
+            .nth(error.span.line.saturating_sub(1))
+            .unwrap_or_default();
+        error.span.column = column_of(line, name);
+        error.message = message;
+        return Err(error);
+    }
+    includes.restart(words::Minus::Stays);
+    // Its place in the script as it was written.
+    Err(solidcraft_scad::read(text, limits(), includes)
+        .err()
+        .unwrap_or(error))
+}
+
+fn read_reworded(
+    text: &str,
+    minus: words::Minus,
+    includes: &mut Includes,
+) -> solidcraft_scad::Result<ir::Document> {
+    includes.restart(minus);
     let reworded =
         words::reworded(text, false, includes).map_err(|message| solidcraft_scad::Error {
             span: solidcraft_scad::Span {
@@ -248,31 +287,7 @@ fn read_as_openscad(text: &str, includes: &mut Includes) -> solidcraft_scad::Res
             },
             message,
         })?;
-    let mut error = match solidcraft_scad::read(&reworded, limits(), includes) {
-        Ok(mut document) => {
-            words::unmarked(&mut document);
-            return Ok(document);
-        }
-        Err(error) if reworded == text => return Err(error),
-        Err(error) => error,
-    };
-    let line = text
-        .lines()
-        .nth(error.span.line.saturating_sub(1))
-        .unwrap_or_default();
-    if let Some((column, message)) =
-        words::without_value(&error.message).map(|(name, message)| (column_of(line, name), message))
-    {
-        error.span.column = column;
-        error.message = message;
-        return Err(error);
-    }
-    includes.resolved = 0;
-    if let Err(first) = solidcraft_scad::read(text, limits(), includes) {
-        // Its place in the script as it was written.
-        return Err(first);
-    }
-    Err(error)
+    solidcraft_scad::read(&reworded, limits(), includes)
 }
 
 /// The column of a name in a line, or the first one.
@@ -302,6 +317,7 @@ fn column_of(line: &str, name: &str) -> usize {
 /// - An `include` that sets variables, or reads the script's, stands in the script itself.
 /// - A variable set twice has its last value from the start, and a function that a variable
 ///   calls stands in front of it.
+/// - A `linear_extrude` without a height has OpenSCAD's 100, and `-v` of a list is a list.
 /// - `PI` is its number, and any other name without a value stops the reading where it is used.
 ///
 /// A script that needs none of this stays as it is.
@@ -355,6 +371,22 @@ mod words {
         "surface",
     ];
     const MORE_SHAPES: [&str; 3] = ["text", "translate", "union"];
+
+    /// The same for a list with a minus in front of it.
+    const MINUS_LIST: &str = "dutchman_minus_list";
+
+    /// What becomes of a minus. For a list the reader gives no value, and whether something is a
+    /// list shows only while reading.
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    pub(super) enum Minus {
+        /// It stops the reader where a list follows.
+        #[default]
+        Asks,
+        /// It stays: no list follows one.
+        Stays,
+        /// It is a product with -1, which the reader works out for lists too.
+        Multiplies,
+    }
 
     type Words<T> = Result<T, String>;
 
@@ -530,6 +562,7 @@ mod words {
         let text = settled(&text)?;
         let text = defined(&text)?;
         let text = valued(&text, used)?;
+        let text = negated(&text, files)?;
         grouped(&text)
     }
 
@@ -860,6 +893,50 @@ mod words {
         Some((name, format!("`{name}` is a variable of a file read with `use`, and Dutchman does not read those. Read the file with `include` instead")))
     }
 
+    /// The text with each minus in front of more than a number as `files` says.
+    fn negated(text: &str, files: &mut Includes) -> Words<String> {
+        if files.minus == Minus::Stays {
+            return Ok(text.to_owned());
+        }
+        let list = tree(text)?;
+        let mut edits = Edits::default();
+        let mut open: Vec<&Expr> = everywhere(&list)
+            .into_iter()
+            .flat_map(expressions)
+            .collect();
+        while let Some(e) = open.pop() {
+            open.extend(inside(e));
+            let E::Unary(sign, of) = &e.kind else {
+                continue;
+            };
+            if sign != "-" || matches!(of.kind, E::Literal(_)) {
+                continue;
+            }
+            // Parentheses and comments can stand in front of the sign.
+            let from = e.span.start;
+            let sign = lex(slice(text, from, of.span.start)?, &limits())
+                .map_err(|error| error.message)?
+                .into_iter()
+                .find(|token| token.kind == Kind::Symbol("-".to_owned()))
+                .ok_or_else(too_large)?;
+            let (start, end) = (from + sign.span.start, from + sign.span.end);
+            if files.minus == Minus::Asks {
+                let own = one_line(slice(text, of.span.start, of.span.end)?)?;
+                edits.replace(start, end, format!("(is_list({own}) ? {MINUS_LIST}() : -"));
+                files.asked = true;
+            } else {
+                edits.replace(start, end, "((-1)*");
+            }
+            edits.insert(of.span.end, ")");
+        }
+        edits.apply(text)
+    }
+
+    /// Whether the reader stopped at a list with a minus in front of it.
+    pub(super) fn found_a_minus_list(message: &str) -> bool {
+        message.contains(MINUS_LIST)
+    }
+
     /// The text with each part of a shape as one part.
     fn grouped(text: &str) -> Words<String> {
         let list = tree(text)?;
@@ -884,6 +961,21 @@ mod words {
                 }
                 continue;
             };
+            if name == "linear_extrude" && !parts_of.modules.contains("linear_extrude") {
+                // OpenSCAD extrudes by 100 where the script gives no height.
+                let given = args.first().is_some_and(|a| a.name.is_none())
+                    || args.iter().any(|a| a.name.as_deref() == Some("height"));
+                if !given {
+                    let open = lex(slice(text, s.span.start, s.span.end)?, &limits())
+                        .map_err(|error| error.message)?
+                        .into_iter()
+                        .find(|token| token.kind == Kind::Symbol("(".to_owned()))
+                        .ok_or_else(too_large)?;
+                    let comma = if args.is_empty() { "" } else { ", " };
+                    let at = s.span.start + open.span.end;
+                    parts_of.edits.insert(at, format!("height = 100{comma}"));
+                }
+            }
             if name == "children" {
                 parts_of.picked(s, args, text)?;
             } else if name == "echo" || name == "assert" {
@@ -1183,6 +1275,9 @@ struct Includes {
     resolved: usize,
     placed: usize,
     loaded: BTreeMap<String, String>,
+    /// What becomes of a minus in this reading, and whether one asked for a list.
+    minus: words::Minus,
+    asked: bool,
     total: u64,
     /// Includes that were not read, each with its code and a plain sentence.
     skipped: Vec<(String, &'static str, String)>,
@@ -1202,10 +1297,19 @@ impl Includes {
             resolved: 0,
             placed: 0,
             loaded: BTreeMap::new(),
+            minus: words::Minus::default(),
+            asked: false,
             total: 0,
             skipped: Vec::new(),
             sources: BTreeMap::new(),
         }
+    }
+
+    /// Gets ready for another reading of the same files.
+    fn restart(&mut self, minus: words::Minus) {
+        self.resolved = 0;
+        self.placed = 0;
+        self.minus = minus;
     }
 
     /// Files that include each other several times add up faster than their number shows.
@@ -1874,6 +1978,61 @@ mod tests {
         assert!(error
             .message
             .starts_with("`wide` is a variable of a file read with `use`"));
+    }
+
+    #[test]
+    fn an_extrusion_without_a_height_is_100_high() {
+        for (call, expected) in [
+            ("linear_extrude()", 100.0),
+            ("linear_extrude(center = true)", 100.0),
+            ("linear_extrude /* ( */ (convexity = 2)", 100.0),
+            ("linear_extrude(5)", 5.0),
+            ("linear_extrude(center = false, height = 7)", 7.0),
+        ] {
+            let text = format!("{call} square(2);");
+            let document = run(&text, PathBuf::new()).0.unwrap();
+            let [ir::Node::LinearExtrude { height, .. }] = document.tree.as_slice() else {
+                panic!("{:?}", document.tree)
+            };
+            assert_eq!(*height, expected, "{call}");
+        }
+    }
+
+    #[test]
+    fn a_minus_in_front_of_a_list_turns_it_around() {
+        let place = |files: &[(&str, &str)], text: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            for (name, text) in files {
+                script(dir.path(), name, text);
+            }
+            let (result, _) = run(text, dir.path().to_path_buf());
+            let document = result.unwrap_or_else(|error| panic!("{text}: {}", error.message));
+            let [ir::Node::Transform {
+                matrix, sources, ..
+            }] = document.tree.as_slice()
+            else {
+                panic!("{:?}", document.tree)
+            };
+            let source = sources.get("v").and_then(|v| v.param_expr.clone());
+            ([matrix[0][3], matrix[1][3], matrix[2][3]], source)
+        };
+        for text in [
+            "v = [1, 2, 3];\ntranslate(-v) cube(2);",
+            "translate(-[1, 2, 3]) cube(2);",
+            "v = [1, 2, 3];\ntranslate((- /* - */ (v))) cube(2);",
+            "v = [2, 4, 6];\ntranslate(-v / 2) cube(2);",
+            "function back(a) = -a;\ntranslate(back([1, 2, 3])) cube(2);",
+            "v = [-1, -2, -3];\ntranslate(-(-v)) cube(2);",
+        ] {
+            assert_eq!(place(&[], text).0, [-1.0, -2.0, -3.0], "{text}");
+        }
+        let library = [("back.scad", "function back(a) = -a;\n")];
+        let used = "use <back.scad>\ntranslate(back([1, 2, 3])) cube(2);";
+        assert_eq!(place(&library, used).0, [-1.0, -2.0, -3.0]);
+        // A minus in front of numbers alone leaves the expression as the script has it.
+        let (at, source) = place(&[], "h = 4;\ntranslate([-h, 0, -h / 2]) cube(2);");
+        assert_eq!(at, [-4.0, 0.0, -2.0]);
+        assert_eq!(source.as_deref(), Some("[-h, 0, -h / 2]"));
     }
 
     #[test]
