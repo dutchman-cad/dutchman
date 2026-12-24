@@ -27,6 +27,9 @@
 //!   exactly one rebuilt edge across every body: within the segment
 //!   of a straight one (a length equal to its chord proves it straight), or at the midpoint of
 //!   a curved one. Anything else, including two rebuilt edges through it, is refused.
+//! - Two bodies can hold an edge each in one place, such as a body and its copy. Where that
+//!   leaves an open edge undecided and the input topology shows the body of the picked edge, the
+//!   same rules apply to the edges of that body alone.
 //! - That edge must have the input edge's ends, in either order, and its length. A line's is
 //!   its chord. SolidCraft measures a curved edge along its display polyline, whose points lie
 //!   on the curve, so an arc's rebuilt length must lie above the chord and at most the arc's
@@ -236,6 +239,15 @@ impl Pending {
         self.square_only() && self.square_faces
     }
 
+    /// The faces of body `b` that a 45-degree chamfer's edges may be proven square from.
+    fn faces_of<'f>(&self, faces: &'f [Vec<ReplayedFace>], b: usize) -> &'f [ReplayedFace] {
+        if self.square_faces {
+            faces.get(b).map_or(&[], Vec::as_slice)
+        } else {
+            &[]
+        }
+    }
+
     /// Whether it maps only where its edges' faces meet square.
     fn square_only(&self) -> bool {
         self.angle_chamfer || self.offset_chamfer
@@ -334,6 +346,9 @@ pub(super) struct Input {
     slack: f64,
     /// Set for an elliptical or spline edge.
     curve: Option<curve::Curve>,
+    /// The rebuilt body that holds the edge, where the input topology shows which body does and
+    /// the history makes that body under a name of its own.
+    body: Option<String>,
 }
 
 impl Input {
@@ -1719,6 +1734,7 @@ fn stored_inputs(
                 circle: Some((circle, owner.clone())),
                 slack,
                 curve: None,
+                body: None,
             }
         } else if on_segment(point, ends) && parallel(sub(ends.1, ends.0), tangent) {
             Input {
@@ -1730,6 +1746,7 @@ fn stored_inputs(
                 circle: None,
                 slack,
                 curve: None,
+                body: None,
             }
         } else if let Some(length) =
             arc_length(point, ends, tangent).filter(|_| !on_segment(point, ends))
@@ -1743,6 +1760,7 @@ fn stored_inputs(
                 circle: None,
                 slack,
                 curve: None,
+                body: None,
             }
         } else if let Some(curve) = curve::read(sample, point, ends) {
             // Only what neither proof above takes is read by its carrier.
@@ -1755,6 +1773,7 @@ fn stored_inputs(
                 circle: None,
                 slack,
                 curve: Some(curve),
+                body: None,
             }
         } else if on_segment(point, ends) {
             return Err(INPUT_SOURCE.to_owned());
@@ -1765,10 +1784,33 @@ fn stored_inputs(
             );
         };
         // A curved edge's faces are proven square on SolidCraft's replay ([`prove`]).
-        inputs.push(input);
+        inputs.push(Input {
+            body: edge_body(sample, state, ctx),
+            ..input
+        });
         points.push(point);
     }
     Ok((inputs, points))
+}
+
+/// The rebuilt body that holds the sampled edge: the one body of all faces beside it in `state`,
+/// under the name the history gave it. `None` where the state does not show one body, or where
+/// the history has no name for it or gives that name to another body too.
+fn edge_body(sample: &Value, state: &Value, ctx: &Context) -> Option<String> {
+    let owners = state.get("face_owners")?.as_array()?;
+    let mut body: Option<&str> = None;
+    for face in sample.get("faces")?.as_array()? {
+        let mut held = owners.iter().filter(|row| row.get("face") == Some(face));
+        let owner = held.next()?.get("body")?.as_str()?;
+        if held.next().is_some() || body.is_some_and(|known| known != owner) {
+            return None;
+        }
+        body = Some(owner);
+    }
+    let body = body?;
+    let mut names = ctx.named_bodies.iter().filter(|(id, _)| id == body);
+    let (_, name) = names.next()?;
+    (names.next().is_none() && !ctx.body_name_shared(body, name)).then(|| name.clone())
 }
 
 /// Establish one open traversal in source order. Carriers may run against traversal;
@@ -2408,6 +2450,7 @@ fn generated(selection: &Value, ctx: &Context) -> Result<(Vec<Input>, Vec<V3>), 
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         });
         points.push(point);
     }
@@ -2520,14 +2563,7 @@ pub(crate) fn prove(
     if let Some(Err(why)) = pending.unequal.as_ref().and_then(|u| u.binding.as_ref()) {
         return Err(why.clone());
     }
-    // The faces a 45-degree chamfer's edges may be proven square from.
-    let square_faces = |b: usize| -> &[ReplayedFace] {
-        if pending.square_faces {
-            faces.get(b).map_or(&[], Vec::as_slice)
-        } else {
-            &[]
-        }
-    };
+    let square_faces = |b: usize| pending.faces_of(faces, b);
     if !pending.named_edges.is_empty() || !pending.carriers.is_empty() {
         let selections = if pending.named_edges.is_empty() {
             prove_carriers(&pending.carriers, bodies)?
@@ -2546,203 +2582,17 @@ pub(crate) fn prove(
     let mut chosen: Vec<(usize, usize)> = Vec::new();
     let mut picks = Vec::new();
     for input in &pending.edges {
-        if chosen.len() >= LIMIT {
-            return Err("its rebuilt edge path exceeds the blend limit".to_owned());
-        }
-        if near(input.ends.0, input.ends.1) {
-            let (circle, body) = input.circle.as_ref().ok_or(INPUT_SOURCE)?;
-            for (b, e, point) in circle.prove(bodies, body.as_deref())? {
-                if chosen.len() >= LIMIT {
-                    return Err("its rebuilt edge path exceeds the blend limit".to_owned());
-                }
-                if chosen.contains(&(b, e)) {
-                    return Err("its input edge selection repeats a rebuilt edge".to_owned());
-                }
-                if pending.square_only() || pending.unequal.is_some() {
-                    let edge = bodies
-                        .get(b)
-                        .and_then(|(_, edges)| edges.get(e))
-                        .ok_or(INPUT)?;
-                    if circle_sides(
-                        CutCircle::from(circle),
-                        input.point,
-                        edge,
-                        faces.get(b).map_or(&[], Vec::as_slice),
-                    )
-                    .is_none()
-                    {
-                        return Err(if pending.unequal.is_some() {
-                            RING_SIDES.to_owned()
-                        } else {
-                            pending.not_square().to_owned()
-                        });
-                    }
-                }
-                chosen.push((b, e));
-                picks.push(point);
-            }
-            continue;
-        }
-        if let Some(curve) = &input.curve {
-            let (b, e) = curve::select(input, curve, bodies)?;
-            let edges = &bodies.get(b).ok_or(INPUT)?.1;
-            let edge = edges.get(e).ok_or(INPUT)?;
-            if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
-                return Err("its input edge selection repeats a rebuilt edge".to_owned());
-            }
-            if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
-                return Err(unsquare(pending, input, edge, edges));
-            }
-            chosen.push((b, e));
-            picks.push(input.point);
-            continue;
-        }
-        if input.straight && !pending.path && !pending.trimmed && pending.unequal.is_none() {
-            if let Some(chain) = straight_chain(input, bodies)? {
-                for (b, e) in chain {
-                    let edges = &bodies.get(b).ok_or(INPUT)?.1;
-                    let edge = edges.get(e).ok_or(INPUT)?;
-                    if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
-                        return Err(
-                            "its rebuilt edge path exceeds the blend limit or repeats an edge"
-                                .to_owned(),
-                        );
-                    }
-                    if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
-                        return Err(unsquare(pending, input, edge, edges));
-                    }
-                    let hits = bodies
-                        .iter()
-                        .flat_map(|(_, edges)| edges)
-                        .filter(|other| {
-                            if straight(other) {
-                                on_segment(edge.mid, (other.start, other.end))
-                            } else {
-                                near(edge.mid, other.mid)
-                            }
-                        })
-                        .count();
-                    if hits != 1 {
-                        return Err(INPUT_MANY.to_owned());
-                    }
-                    chosen.push((b, e));
-                    picks.push(edge.mid);
-                }
-                continue;
-            }
-        }
-        if !input.straight && !pending.path && !pending.trimmed && pending.unequal.is_none() {
-            if let Some(chain) = open_arc_chain(input, bodies)? {
-                for (b, e) in chain {
-                    let edges = &bodies.get(b).ok_or(INPUT)?.1;
-                    let edge = edges.get(e).ok_or(INPUT)?;
-                    if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
-                        return Err(INPUT_MANY.to_owned());
-                    }
-                    if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
-                        return Err(unsquare(pending, input, edge, edges));
-                    }
-                    let hits = bodies
-                        .iter()
-                        .flat_map(|(_, edges)| edges)
-                        .filter(|other| {
-                            if straight(other) {
-                                on_segment(edge.mid, (other.start, other.end))
-                            } else {
-                                near(edge.mid, other.mid)
-                                    || measured_open_arc_point(edge.mid, other)
-                            }
-                        })
-                        .count();
-                    if hits != 1 {
-                        return Err(INPUT_MANY.to_owned());
-                    }
-                    chosen.push((b, e));
-                    picks.push(edge.mid);
-                }
-                continue;
-            }
-        }
-        let mut on = Vec::new();
-        for (b, (_, edges)) in bodies.iter().enumerate() {
-            for (e, edge) in edges.iter().enumerate() {
-                let hit = if straight(edge) {
-                    on_segment(input.point, (edge.start, edge.end))
-                } else {
-                    near(input.point, edge.mid) || measured_open_arc(input, edge)
-                };
-                if hit {
-                    on.push((b, e));
-                }
-            }
-        }
-        let [(b, e)] = on.as_slice() else {
-            return Err(match nearest(input.point, bodies) {
-                _ if !on.is_empty() => INPUT_MANY.to_owned(),
-                Some(far) if far > NEAR => format!(
-                    "{INPUT_NONE}; the nearest rebuilt edge is {far:.1} mm away, so the body \
-                     SolidCraft rebuilds before it differs from the source there"
-                ),
-                Some(far) => format!(
-                    "{INPUT_NONE}; the nearest rebuilt edge is {far:.1e} mm away, outside the \
-                     {TOLERANCE:e} mm tolerance"
-                ),
-                None => format!("{INPUT_NONE}; the rebuilt history has no edges"),
-            });
-        };
-        let edges = bodies
-            .get(*b)
-            .map(|(_, edges)| edges.as_slice())
-            .ok_or(INPUT)?;
-        let edge = edges.get(*e).ok_or(INPUT)?;
-        // A straight edge an earlier group shortened still runs along the input edge, inside it.
-        let shortened = pending.trimmed
-            && input.straight
-            && straight(edge)
-            && on_segment(edge.start, input.ends)
-            && on_segment(edge.end, input.ends);
-        if !shortened {
-            if straight(edge) != input.straight {
-                return Err(INPUT_KIND.to_owned());
-            }
-            let slack = if same(input.ends, (edge.start, edge.end)) {
-                0.0
-            } else if !pending.path && stored_ends_fit(input, edge) {
-                input.slack
-            } else {
-                return Err(INPUT_ENDS.to_owned());
-            };
-            // A curved sweep path needs its exact measured arc; other edges use the rebuilt
-            // length check, which allows a curve's displayed polyline.
-            let fits = if pending.path && !input.straight {
-                let measured = measured_arc_length(edge).ok_or(
-                    "its curved input path edge has no proven rebuilt circular arc measurement yet",
-                )?;
-                same_length(measured, input.length)
-            } else {
-                rebuilt_length(edge, input, slack)
-            };
-            if !fits {
-                return Err(INPUT_LENGTH.to_owned());
-            }
-        }
-        if input.straight && !parallel(sub(edge.end, edge.start), input.tangent) {
-            return Err(INPUT_TANGENT.to_owned());
-        }
-        // A 45-degree chamfer has equal setbacks only where its faces meet square, and an
-        // offset-face chamfer has its distances along the faces only there.
-        if pending.square_only() && !square(input, edge, edges, square_faces(*b)) {
-            return Err(unsquare(pending, input, edge, edges));
-        }
-        if chosen.contains(&(*b, *e)) {
-            return Err("its input edge selection repeats a rebuilt edge".to_owned());
-        }
-        chosen.push((*b, *e));
-        picks.push(if measured_open_arc(input, edge) {
-            edge.mid
-        } else {
-            input.point
-        });
+        let before = chosen.len();
+        let found = prove_edge(pending, input, bodies, faces, &mut chosen, &mut picks);
+        let Err(why) = found else { continue };
+        // Edges of two bodies in one place: the picked one is on the body that held it.
+        let own = (why == INPUT_MANY)
+            .then(|| only_own_body(pending, input, bodies))
+            .flatten()
+            .ok_or_else(|| why.clone())?;
+        chosen.truncate(before);
+        picks.truncate(before);
+        prove_edge(pending, input, &own, faces, &mut chosen, &mut picks).map_err(|_| why)?;
     }
     if chosen.is_empty() {
         return Err(INPUT.to_owned());
@@ -2786,6 +2636,246 @@ pub(crate) fn prove(
     Ok(selections)
 }
 
+/// `bodies` with only the edges of the body that holds `input`, each body in its place. `None`
+/// where that body is not known, and for what later compares the edge with every body: a sweep
+/// path, a chain, and a chamfer or fillet with unequal setbacks.
+fn only_own_body(
+    pending: &Pending,
+    input: &Input,
+    bodies: &ReplayedBodies,
+) -> Option<ReplayedBodies> {
+    let own = input.body.as_ref()?;
+    if pending.path || pending.chain || pending.unequal.is_some() {
+        return None;
+    }
+    if bodies.iter().filter(|(name, _)| name == own).count() != 1 {
+        return None;
+    }
+    Some(
+        bodies
+            .iter()
+            .map(|(name, edges)| {
+                let edges = if name == own {
+                    edges.clone()
+                } else {
+                    Vec::new()
+                };
+                (name.clone(), edges)
+            })
+            .collect(),
+    )
+}
+
+/// Finds one input edge among the edges of `bodies`, and adds each rebuilt edge that is it to
+/// `chosen` with the point that picks it in `picks`.
+fn prove_edge(
+    pending: &Pending,
+    input: &Input,
+    bodies: &ReplayedBodies,
+    faces: &[Vec<ReplayedFace>],
+    chosen: &mut Vec<(usize, usize)>,
+    picks: &mut Vec<V3>,
+) -> Result<(), String> {
+    let square_faces = |b: usize| pending.faces_of(faces, b);
+    if chosen.len() >= LIMIT {
+        return Err("its rebuilt edge path exceeds the blend limit".to_owned());
+    }
+    if near(input.ends.0, input.ends.1) {
+        let (circle, body) = input.circle.as_ref().ok_or(INPUT_SOURCE)?;
+        for (b, e, point) in circle.prove(bodies, body.as_deref())? {
+            if chosen.len() >= LIMIT {
+                return Err("its rebuilt edge path exceeds the blend limit".to_owned());
+            }
+            if chosen.contains(&(b, e)) {
+                return Err("its input edge selection repeats a rebuilt edge".to_owned());
+            }
+            if pending.square_only() || pending.unequal.is_some() {
+                let edge = bodies
+                    .get(b)
+                    .and_then(|(_, edges)| edges.get(e))
+                    .ok_or(INPUT)?;
+                if circle_sides(
+                    CutCircle::from(circle),
+                    input.point,
+                    edge,
+                    faces.get(b).map_or(&[], Vec::as_slice),
+                )
+                .is_none()
+                {
+                    return Err(if pending.unequal.is_some() {
+                        RING_SIDES.to_owned()
+                    } else {
+                        pending.not_square().to_owned()
+                    });
+                }
+            }
+            chosen.push((b, e));
+            picks.push(point);
+        }
+        return Ok(());
+    }
+    if let Some(curve) = &input.curve {
+        let (b, e) = curve::select(input, curve, bodies)?;
+        let edges = &bodies.get(b).ok_or(INPUT)?.1;
+        let edge = edges.get(e).ok_or(INPUT)?;
+        if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
+            return Err("its input edge selection repeats a rebuilt edge".to_owned());
+        }
+        if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
+            return Err(unsquare(pending, input, edge, edges));
+        }
+        chosen.push((b, e));
+        picks.push(input.point);
+        return Ok(());
+    }
+    if input.straight && !pending.path && !pending.trimmed && pending.unequal.is_none() {
+        if let Some(chain) = straight_chain(input, bodies)? {
+            for (b, e) in chain {
+                let edges = &bodies.get(b).ok_or(INPUT)?.1;
+                let edge = edges.get(e).ok_or(INPUT)?;
+                if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
+                    return Err(
+                        "its rebuilt edge path exceeds the blend limit or repeats an edge"
+                            .to_owned(),
+                    );
+                }
+                if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
+                    return Err(unsquare(pending, input, edge, edges));
+                }
+                let hits = bodies
+                    .iter()
+                    .flat_map(|(_, edges)| edges)
+                    .filter(|other| {
+                        if straight(other) {
+                            on_segment(edge.mid, (other.start, other.end))
+                        } else {
+                            near(edge.mid, other.mid)
+                        }
+                    })
+                    .count();
+                if hits != 1 {
+                    return Err(INPUT_MANY.to_owned());
+                }
+                chosen.push((b, e));
+                picks.push(edge.mid);
+            }
+            return Ok(());
+        }
+    }
+    if !input.straight && !pending.path && !pending.trimmed && pending.unequal.is_none() {
+        if let Some(chain) = open_arc_chain(input, bodies)? {
+            for (b, e) in chain {
+                let edges = &bodies.get(b).ok_or(INPUT)?.1;
+                let edge = edges.get(e).ok_or(INPUT)?;
+                if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
+                    return Err(INPUT_MANY.to_owned());
+                }
+                if pending.square_only() && !square(input, edge, edges, square_faces(b)) {
+                    return Err(unsquare(pending, input, edge, edges));
+                }
+                let hits = bodies
+                    .iter()
+                    .flat_map(|(_, edges)| edges)
+                    .filter(|other| {
+                        if straight(other) {
+                            on_segment(edge.mid, (other.start, other.end))
+                        } else {
+                            near(edge.mid, other.mid) || measured_open_arc_point(edge.mid, other)
+                        }
+                    })
+                    .count();
+                if hits != 1 {
+                    return Err(INPUT_MANY.to_owned());
+                }
+                chosen.push((b, e));
+                picks.push(edge.mid);
+            }
+            return Ok(());
+        }
+    }
+    let mut on = Vec::new();
+    for (b, (_, edges)) in bodies.iter().enumerate() {
+        for (e, edge) in edges.iter().enumerate() {
+            let hit = if straight(edge) {
+                on_segment(input.point, (edge.start, edge.end))
+            } else {
+                near(input.point, edge.mid) || measured_open_arc(input, edge)
+            };
+            if hit {
+                on.push((b, e));
+            }
+        }
+    }
+    let [(b, e)] = on.as_slice() else {
+        return Err(match nearest(input.point, bodies) {
+            _ if !on.is_empty() => INPUT_MANY.to_owned(),
+            Some(far) if far > NEAR => format!(
+                "{INPUT_NONE}; the nearest rebuilt edge is {far:.1} mm away, so the body \
+                 SolidCraft rebuilds before it differs from the source there"
+            ),
+            Some(far) => format!(
+                "{INPUT_NONE}; the nearest rebuilt edge is {far:.1e} mm away, outside the \
+                 {TOLERANCE:e} mm tolerance"
+            ),
+            None => format!("{INPUT_NONE}; the rebuilt history has no edges"),
+        });
+    };
+    let edges = bodies
+        .get(*b)
+        .map(|(_, edges)| edges.as_slice())
+        .ok_or(INPUT)?;
+    let edge = edges.get(*e).ok_or(INPUT)?;
+    // A straight edge an earlier group shortened still runs along the input edge, inside it.
+    let shortened = pending.trimmed
+        && input.straight
+        && straight(edge)
+        && on_segment(edge.start, input.ends)
+        && on_segment(edge.end, input.ends);
+    if !shortened {
+        if straight(edge) != input.straight {
+            return Err(INPUT_KIND.to_owned());
+        }
+        let slack = if same(input.ends, (edge.start, edge.end)) {
+            0.0
+        } else if !pending.path && stored_ends_fit(input, edge) {
+            input.slack
+        } else {
+            return Err(INPUT_ENDS.to_owned());
+        };
+        // A curved sweep path needs its exact measured arc; other edges use the rebuilt
+        // length check, which allows a curve's displayed polyline.
+        let fits = if pending.path && !input.straight {
+            let measured = measured_arc_length(edge).ok_or(
+                "its curved input path edge has no proven rebuilt circular arc measurement yet",
+            )?;
+            same_length(measured, input.length)
+        } else {
+            rebuilt_length(edge, input, slack)
+        };
+        if !fits {
+            return Err(INPUT_LENGTH.to_owned());
+        }
+    }
+    if input.straight && !parallel(sub(edge.end, edge.start), input.tangent) {
+        return Err(INPUT_TANGENT.to_owned());
+    }
+    // A 45-degree chamfer has equal setbacks only where its faces meet square, and an
+    // offset-face chamfer has its distances along the faces only there.
+    if pending.square_only() && !square(input, edge, edges, square_faces(*b)) {
+        return Err(unsquare(pending, input, edge, edges));
+    }
+    if chosen.contains(&(*b, *e)) {
+        return Err("its input edge selection repeats a rebuilt edge".to_owned());
+    }
+    chosen.push((*b, *e));
+    picks.push(if measured_open_arc(input, edge) {
+        edge.mid
+    } else {
+        input.point
+    });
+    Ok(())
+}
+
 type Picked<'a> = (usize, Input, &'a ReplayedEdge, &'a [ReplayedEdge]);
 
 /// Each selected rebuilt edge: its body's index, the edge as an input edge, the edge itself and
@@ -2814,6 +2904,7 @@ fn picked<'a>(
                 circle: None,
                 slack: 0.0,
                 curve: None,
+                body: None,
             };
             found.push((index, input, edge, edges));
         }
@@ -4406,6 +4497,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         }
     }
 
@@ -4440,6 +4532,7 @@ mod tests {
             )),
             slack: 0.0,
             curve: None,
+            body: None,
         }
     }
 
@@ -4795,6 +4888,136 @@ mod tests {
         assert_eq!(selected[0].body, "Rim");
     }
 
+    /// The upright edge of [`straight_input`] at x = 0 in the shape before a chamfer, where
+    /// a plate and its copy lie in one place. The picked edge is the copy's.
+    fn doubled_plate() -> Value {
+        let at = |z: f64| json!({"x": 0.0, "y": 0.0, "z": z});
+        let edge = |id: &str, faces: [&str; 2]| {
+            json!({"edge": id, "start": at(0.0), "end": at(10.0), "interior": at(5.0),
+                "tangent": at(1.0), "faces": faces})
+        };
+        json!({"feature_input_topologies": [{"id": "state", "input_of": "blend",
+            "edges": ["plate", "copy"], "bodies": ["a", "b"],
+            "face_owners": [{"face": "a1", "body": "a"}, {"face": "a2", "body": "a"},
+                {"face": "b1", "body": "b"}, {"face": "b2", "body": "b"}],
+            "edge_geometry": [edge("plate", ["a1", "a2"]), edge("copy", ["b1", "b2"])]}]})
+    }
+
+    fn doubled_input(model: &Value, names: &[(&str, &str)], aliases: &[&str]) -> super::Input {
+        let mut ctx = Context::testing(model);
+        ctx.named_bodies = names
+            .iter()
+            .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+            .collect();
+        ctx.body_aliases = aliases.iter().map(|id| (*id).to_owned()).collect();
+        let selection = json!({"value": {"state": "state", "edges": ["copy"]}});
+        let (mut inputs, _) = super::historical(&json!({"id": "blend"}), &selection, &ctx).unwrap();
+        inputs.remove(0)
+    }
+
+    #[test]
+    fn an_edge_of_a_body_and_its_copy_is_picked_on_the_body_that_held_it() {
+        let names = [("a", "Plate"), ("b", "Copy")];
+        let input = doubled_input(&doubled_plate(), &names, &[]);
+        assert_eq!(input.body.as_deref(), Some("Copy"));
+        let edge = rebuilt(&input);
+        let bodies = vec![
+            ("Plate".to_owned(), vec![edge.clone()]),
+            ("Copy".to_owned(), vec![edge.clone()]),
+        ];
+        let selected = super::prove(&proof(vec![input.clone()]), &bodies, &[]).unwrap();
+        assert_eq!(
+            selected,
+            [super::Selection {
+                body: "Copy".to_owned(),
+                points: vec![[0.0, 0.0, 5.0]],
+            }]
+        );
+
+        // The copy holds its edge in two pieces.
+        let half = |from: f64, to: f64| crate::verify::ReplayedEdge {
+            start: [0.0, 0.0, from],
+            end: [0.0, 0.0, to],
+            mid: [0.0, 0.0, (from + to) / 2.0],
+            length: to - from,
+            ..edge.clone()
+        };
+        let pieces = vec![
+            ("Plate".to_owned(), vec![edge.clone()]),
+            ("Copy".to_owned(), vec![half(0.0, 4.0), half(4.0, 10.0)]),
+        ];
+        let selected = super::prove(&proof(vec![input]), &pieces, &[]).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].body, "Copy");
+        assert_eq!(selected[0].points, [[0.0, 0.0, 2.0], [0.0, 0.0, 7.0]]);
+    }
+
+    #[test]
+    fn an_edge_in_one_place_with_another_stays_refused_when_its_body_does_not_settle_it() {
+        let names = [("a", "Plate"), ("b", "Copy")];
+        let input = doubled_input(&doubled_plate(), &names, &[]);
+        let edge = rebuilt(&input);
+        let twins = vec![
+            ("Plate".to_owned(), vec![edge.clone()]),
+            ("Copy".to_owned(), vec![edge.clone()]),
+        ];
+        let many = |pending: &super::Pending, bodies: &crate::verify::ReplayedBodies| {
+            let refused = super::prove(pending, bodies, &[]).unwrap_err();
+            assert_eq!(refused, super::INPUT_MANY);
+        };
+        // The body holds two edges there itself.
+        let twice = vec![("Copy".to_owned(), vec![edge.clone(), edge.clone()])];
+        many(&proof(vec![input.clone()]), &twice);
+        // The body has no edge there, or is not among the rebuilt ones.
+        let mut away = edge.clone();
+        for point in [&mut away.start, &mut away.mid, &mut away.end] {
+            point[0] += 1.0;
+        }
+        for copy in ["Copy", "Other"] {
+            let bodies = vec![
+                ("Plate".to_owned(), vec![edge.clone()]),
+                ("Third".to_owned(), vec![edge.clone()]),
+                (copy.to_owned(), vec![away.clone()]),
+            ];
+            many(&proof(vec![input.clone()]), &bodies);
+        }
+        // A sweep path is compared with every body.
+        let mut path = proof(vec![input.clone()]);
+        path.path = true;
+        many(&path, &twins);
+        // The body is not known.
+        let mut unknown = input;
+        unknown.body = None;
+        many(&proof(vec![unknown]), &twins);
+    }
+
+    #[test]
+    fn the_body_of_a_picked_edge_is_known_only_under_a_name_of_its_own() {
+        let body = |model: &Value, names: &[(&str, &str)], aliases: &[&str]| {
+            doubled_input(model, names, aliases).body
+        };
+        let model = doubled_plate();
+        let names = [("a", "Plate"), ("b", "Copy")];
+        assert_eq!(body(&model, &names, &[]).as_deref(), Some("Copy"));
+        // A second id of the same body does not make its name ambiguous.
+        let second = [("a", "Plate"), ("final", "Copy"), ("b", "Copy")];
+        assert_eq!(body(&model, &second, &["b"]).as_deref(), Some("Copy"));
+        assert_eq!(body(&model, &second, &[]), None);
+        assert_eq!(body(&model, &[("a", "Plate")], &[]), None);
+
+        let owners = "/feature_input_topologies/0/face_owners";
+        let mut split = model.clone();
+        split.pointer_mut(owners).unwrap()[3]["body"] = json!("a");
+        assert_eq!(body(&split, &names, &[]), None);
+        let mut unowned = model;
+        unowned
+            .pointer_mut(owners)
+            .and_then(Value::as_array_mut)
+            .unwrap()
+            .pop();
+        assert_eq!(body(&unowned, &names, &[]), None);
+    }
+
     #[test]
     fn a_closed_circle_needs_its_plane_even_when_its_two_sample_positions_match() {
         let input = circle_input();
@@ -5068,6 +5291,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         };
         let bodies = vec![("B".to_owned(), vec![long.clone(), short.clone()])];
         let found = super::candidates(&proof(vec![between]), &bodies, 24).unwrap();
@@ -5393,6 +5617,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
             length: 12.0,
             ..a.clone()
         }]);
@@ -5445,6 +5670,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         };
         let polyline = 24.0 * (std::f64::consts::PI / 16.0).sin();
         let edge = |length: f64| crate::verify::ReplayedEdge {
@@ -5560,6 +5786,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         };
         let line = super::Input {
             point: [6.0, -4.0, 0.0],
@@ -5570,6 +5797,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         };
         let mut replayed_arc = rebuilt(&arc);
         replayed_arc.length = 48.0 * (std::f64::consts::PI / 16.0).sin();
@@ -7112,6 +7340,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         };
         let along = |end: [f64; 3], direction: [f64; 3]| {
             super::end_tangent(&quarter, end).is_some_and(|t| super::parallel(t, direction))
@@ -7256,6 +7485,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         }
     }
 
@@ -7521,6 +7751,7 @@ mod tests {
                 circle: None,
                 slack: 0.0,
                 curve: None,
+                body: None,
             }
         };
         assert!(super::runs_on_from_straight(&[arc(0.0), top_front(0.0)]));
@@ -7754,6 +7985,7 @@ mod tests {
             straight: false,
             slack: 0.0,
             curve: None,
+            body: None,
             circle: Some((
                 super::Circle {
                     center: circle.centre,
@@ -8113,6 +8345,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         }
     }
 
@@ -8349,6 +8582,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         };
         let edge = crate::verify::ReplayedEdge {
             name: "F1:+z|F1:-y".to_owned(),
@@ -8381,6 +8615,7 @@ mod tests {
             circle: None,
             slack: 0.0,
             curve: None,
+            body: None,
         }
     }
 
