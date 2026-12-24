@@ -30245,20 +30245,17 @@ fn solidcraft_keeps_the_bevel_of_a_mirrored_copy_on_its_own_part() {
 
 /// A stand-in for SolidCraft that numbers bodies across the whole design, as SolidCraft does.
 /// `made` gives the steps that make more than one body, and `consumed` the joins that take in
-/// the body at a position among those that are there. Every other step makes one.
+/// the last body of a step. Every other step makes one.
 #[derive(Debug)]
 struct NumberingEvaluator {
     made: &'static [(&'static str, usize)],
-    consumed: &'static [(&'static str, usize)],
+    consumed: &'static [(&'static str, &'static str)],
 }
 
 impl NumberingEvaluator {
     /// The bodies a design holds at its end, each as (name, the step that made it). An error
     /// when a Remove names a body that is not there.
     fn held(&self, document: &Value) -> Result<Vec<(String, String)>, String> {
-        let find = |list: &[(&str, usize)], step: &str| {
-            list.iter().find(|(name, _)| *name == step).map(|(_, n)| *n)
-        };
         let mut live: Vec<(String, String)> = Vec::new();
         for feature in document["features"].as_array().unwrap() {
             if feature["suppressed"] == true {
@@ -30268,7 +30265,8 @@ impl NumberingEvaluator {
             let makes = feature["type"] == "import" || feature["operation"] == "new_body";
             if makes {
                 let stated = names_made(feature);
-                for at in 0..find(self.made, step).unwrap_or(1) {
+                let count = self.made.iter().find(|(name, _)| *name == step);
+                for at in 0..count.map_or(1, |(_, n)| *n) {
                     let free = |name: &String| !live.iter().any(|(known, _)| known == name);
                     let name = match (stated.get(at), stated.first()) {
                         (Some(name), _) if free(name) => name.clone(),
@@ -30279,8 +30277,9 @@ impl NumberingEvaluator {
                     };
                     live.push((name, step.to_owned()));
                 }
-            } else if let Some(at) = find(self.consumed, step) {
-                live.remove(at);
+            } else if let Some((_, from)) = self.consumed.iter().find(|(name, _)| *name == step) {
+                let at = live.iter().rposition(|(_, step)| step == from);
+                live.remove(at.unwrap());
             } else if feature["type"] == "remove" {
                 for name in names_used(feature) {
                     let at = live.iter().position(|(known, _)| *known == name);
@@ -30447,7 +30446,7 @@ fn cleanup_names_are_not_given_to_a_step_that_did_not_make_the_body() {
         ),
         NumberingEvaluator {
             made: &[("Pair", 2)],
-            consumed: &[("Tie", 2)],
+            consumed: &[("Tie", "Third")],
         },
         "two bodies of one step, and one a join took in",
     );
@@ -30472,7 +30471,7 @@ fn ten_and_more_cleanup_names_go_to_their_steps_in_order() {
         .iter()
         .filter(|f| f["name"].as_str().is_some_and(|n| n.starts_with("Step ")))
         .map(|f| {
-            let [name] = names_made(f).try_into().unwrap();
+            let [name]: [String; 1] = names_made(f).try_into().unwrap();
             let digits: String = name
                 .chars()
                 .skip_while(|c| !c.is_ascii_digit())
