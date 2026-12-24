@@ -82,6 +82,10 @@ pub(crate) fn finish(
             .map_err(|error| Error::Encode(error.to_string()))?;
         let paths = direct_paths(&wire, assembly);
         for (label, row) in &dutchman_core::reported_joints(model, &wire) {
+            // A joint that can't be read has only the reason, which core's note above gives.
+            if row.get("frame_projection_error").is_some() {
+                continue;
+            }
             let definition = row.pointer("/operands/value/kind");
             let family = definition
                 .and_then(|kind| kind.get("kind"))

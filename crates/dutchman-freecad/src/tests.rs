@@ -1034,6 +1034,37 @@ fn joint_notes_name_the_joint_as_the_source_does() {
 }
 
 #[test]
+fn a_joint_that_cannot_be_read_is_reported_once_with_its_reason() {
+    let mut model = raw_joint_model(json!({"kind": "ball"}));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let joint = &mut wire["design"]["features"][0]["definition"]["operation"]["value"];
+    // Its first side is on a part of another design.
+    let pick = &mut joint["connectors"][0]["inputs"][0]["reference"]["value"]["picks"]["value"][0];
+    pick["context"]["value"][0]["occurrence"] = json!({"kind": "native", "value": {"codec": "fcstd",
+        "value": {"kind": "text", "value": "external"}}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let document = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let rows = dutchman_core::reported_joints(&model, &document);
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    let (label, row) = &rows[0];
+    let reason = row["frame_projection_error"].as_str().unwrap();
+    // As core notes it when it makes the assembly.
+    let text = format!("{label}: {reason}");
+    model.assembly.as_mut().unwrap().joint_notes = vec![dutchman_core::JointNote {
+        text: text.clone(),
+        family: None,
+    }];
+    let (_, report) = written(&model, FreeCadWriter::new());
+    let notes: Vec<&str> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.detail.contains(label.as_str()))
+        .map(|loss| loss.detail.as_str())
+        .collect();
+    assert_eq!(notes, [text]);
+}
+
+#[test]
 fn freecad_solves_synthetic_joints_and_moves_only_the_hinge_arm() {
     let Some(command) = configured_freecad() else {
         return;
