@@ -214,15 +214,18 @@ fn project_operation(
                 if let Some(fields) = operands.as_object_mut() {
                     fields.remove("start");
                 }
-                let (mut row, mut dependencies) =
-                    super::hole::project(&operands, feature, plan, sketches, binder)?;
-                if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
-                    fields.insert("start".into(), datum.clone());
-                }
+                let (row, mut dependencies) = super::hole::project(
+                    &operands,
+                    Some(datum),
+                    feature,
+                    plan,
+                    sketches,
+                    binder,
+                )?;
                 dependencies.push(source.to_owned());
                 Ok((row, dependencies))
             } else {
-                super::hole::project(operation, feature, plan, sketches, binder)
+                super::hole::project(operation, None, feature, plan, sketches, binder)
             }
         }
         Some("thread") => super::hole::thread(payload(operation), feature),

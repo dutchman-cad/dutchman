@@ -69,6 +69,8 @@ fn both_sides(operation: &Value) -> Result<bool, String> {
 /// A hole of the design as a `hole` row, with the feature rows it reads.
 pub(super) fn project(
     operation: &Value,
+    // The datum plane the hole starts on, which the caller takes out of `operation`.
+    datum: Option<&Value>,
     feature: &str,
     plan: &Plan,
     sketches: &Sketches<'_>,
@@ -243,6 +245,10 @@ pub(super) fn project(
     }
     if let Some(face) = face {
         row.insert("face".to_owned(), face?);
+    }
+    if let Some(datum) = datum {
+        // Before the extent: a depth to a plane counts from this datum.
+        row.insert("start".to_owned(), datum.clone());
     }
 
     // The Creo reader takes a placed hole's direction from the sign of its stored axis,
@@ -1382,7 +1388,10 @@ fn plane_depth(
                 .to_owned(),
         );
     }
-    let datum = row.get("face").filter(|face| kind(face) == Some("datum"));
+    let datum = row
+        .get("start")
+        .or_else(|| row.get("face"))
+        .filter(|start| kind(start) == Some("datum"));
     let starts: Vec<[f64; 3]> = match (kind(positions), datum) {
         (Some("placed"), Some(datum)) => {
             let (on, normal) = start_datum(datum, plan)?;
