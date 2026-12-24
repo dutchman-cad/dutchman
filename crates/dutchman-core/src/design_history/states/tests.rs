@@ -3447,7 +3447,7 @@ fn a_step_that_sweeps_one_region_names_its_body_beside_omitted_ones() {
         let losses: Vec<_> = omitted.iter().map(|bodies| stopped(bodies)).collect();
         crate::design_history::omitted::record(&mut ir, &losses);
         let index = super::StateIndex::new(&ir);
-        assert!(index.omits_bodies(&feature_id(3)));
+        assert!(index.omits_bodies(&feature_id(3)), "{omitted:?}");
         crate::design_history::state_pass::step(&index, &feature_id(3), false).1
     };
     let made =

@@ -1049,6 +1049,27 @@ impl<'a> StateIndex<'a> {
         self.omits_at(place.scope, &place.before) || self.omits_at(place.scope, &place.after)
     }
 
+    /// Where the state right before a step stands when only sketches and datums, which store none,
+    /// lie between: after the step they follow, or at the start of the timeline when no step that
+    /// can build a body comes before.
+    fn earlier_position(&self, place: &Place<'_>) -> Option<Position> {
+        match &place.input_after {
+            Some(previous) => Some(Position::After(Member::Feature(previous.clone()))),
+            None if self.opens_history(place) => timeline_start(place),
+            None => None,
+        }
+    }
+
+    /// Whether the state right before a step leaves bodies out and stands before the sketches and
+    /// datums the step follows.
+    fn omits_earlier(&self, place: &Place<'_>) -> bool {
+        !self.omitted.is_empty()
+            && self.evaluations.at(place.scope, &place.before).is_none()
+            && self
+                .earlier_position(place)
+                .is_some_and(|earlier| self.omits_at(place.scope, &earlier))
+    }
+
     /// Whether `evaluation` states every body of the model at its position: it and the states it
     /// builds on are current, and it leaves no body out.
     pub(crate) fn complete(&self, evaluation: &Evaluation) -> bool {
@@ -1070,7 +1091,7 @@ impl<'a> StateIndex<'a> {
         self.outputs
             .places
             .get(feature)
-            .is_some_and(|place| self.omits_around(place))
+            .is_some_and(|place| self.omits_around(place) || self.omits_earlier(place))
     }
 
     /// Bodies made by a feature, using the shared state resolutions.
@@ -1183,11 +1204,7 @@ impl<'a> StateIndex<'a> {
         if self.evaluations.at(place.scope, &place.before).is_some() {
             return bodies(self, place.scope, &place.before);
         }
-        let earlier = match &place.input_after {
-            Some(previous) => Position::After(Member::Feature(previous.clone())),
-            None if self.opens_history(place) => timeline_start(place)?,
-            None => return None,
-        };
+        let earlier = self.earlier_position(place)?;
         if self.omits_at(place.scope, &earlier) {
             return None;
         }
