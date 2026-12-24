@@ -808,6 +808,7 @@ mod history_tests {
             next_id: 3,
             pattern_replay_required: false,
             topological_replay_required: false,
+            input_resizes: Default::default(),
             mapped: 2,
             not_needed: 0,
             reapplied: 0,

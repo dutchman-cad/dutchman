@@ -183,6 +183,7 @@ pub(super) fn map(
         if let (Some(body), Some(fields)) = (body, resize.as_object_mut()) {
             fields.insert("body".to_owned(), json!(body));
         }
+        ctx.input_resizes.insert(id);
         ctx.extra.push(resize);
         // The annotation picks the face where the resize leaves it.
         face = std::array::from_fn(|i| {
@@ -226,6 +227,9 @@ pub(super) fn map(
             "faces": [nominal_point], "distance": format!("{radial_offset} mm")});
         if let (Some(body), Some(fields)) = (body, resize.as_object_mut()) {
             fields.insert("body".to_owned(), json!(body));
+        }
+        if before_thread {
+            ctx.input_resizes.insert(id);
         }
         ctx.extra.push(resize);
     } else if maybe_resized {
