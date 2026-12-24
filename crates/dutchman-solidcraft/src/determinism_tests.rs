@@ -451,16 +451,17 @@ impl SolidCraftEvaluator for NotesOpenings {
     fn answers_alike(&self) -> bool {
         self.alike
     }
-    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+    fn evaluate(&self, design: &[u8], _: Duration, label: &str) -> Result<Value, String> {
         self.asked.lock().unwrap().push(label.to_owned());
         if design == b"changed" {
             return Err("no design".to_owned());
         }
-        historical_profiles::tests::Measurement {
-            tie: true,
-            unavailable: false,
-        }
-        .evaluate(b"history", timeout, label)
+        Ok(serde_json::json!({
+            "bodies": [{"volume_mm3": 1000.0, "area_mm2": 600.0, "faces": 6,
+                "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+            "timeline": [],
+            "total": {"faces": 6}
+        }))
     }
     fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
         Err("synthetic host has no script transport".to_owned())
