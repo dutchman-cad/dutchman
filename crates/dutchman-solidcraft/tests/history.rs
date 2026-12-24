@@ -29894,3 +29894,25 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         history_line(&report)
     );
 }
+
+/// A made-up 100 x 100 x 10 mm plate with a 3 mm bore 5 mm deep. In the second file the history
+/// states 7 mm while the stored shape keeps 5 mm, which versions up to 0.6.4 called verified.
+#[test]
+fn a_bore_deeper_than_the_stored_shape_is_not_verified() {
+    let Some(cli) = solidcraft() else { return };
+    for (name, verified) in [("bore_plate", true), ("bore_plate_deep", false)] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(format!("{name}.FCStd"));
+        let mut report = Report::default();
+        let format = dutchman_core::Format::from_path(&path).unwrap();
+        let model = dutchman_core::read(format, &path, &mut report).unwrap();
+        let mut bytes = Vec::new();
+        SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        let check = &report.outcome().unwrap().check;
+        assert_eq!(*check == Check::Verified, verified, "{name}: {check:?}");
+    }
+}

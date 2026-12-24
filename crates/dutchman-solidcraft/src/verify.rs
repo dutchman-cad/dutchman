@@ -8,6 +8,7 @@ use crate::SolidCraftEvaluator;
 pub(crate) mod checkpoints;
 mod evidence;
 mod regions;
+pub(crate) mod sizes;
 mod surfaces;
 #[cfg(not(target_family = "wasm"))]
 use dutchman_core::activity::Process;
@@ -1631,16 +1632,18 @@ fn compare_measurements(
         match_bodies(&replayed.bodies, &expected.bodies)
     };
     // The check of a finished history also looks at the surfaces of bodies whose measures match.
+    // It names the small features of a body whose measures can't tell.
     match evidence {
-        Some(evidence) if outcome == Outcome::Matches => surfaces::check(
-            cli,
-            timeout,
-            (history, original),
-            &expected,
-            &replayed,
-            evidence,
-        )
-        .map_or(outcome, Outcome::Differs),
+        Some(evidence) if outcome == Outcome::Matches => {
+            let designs = (history, original);
+            match surfaces::check(cli, timeout, designs, &expected, &replayed, evidence) {
+                Some(why) => Outcome::Differs(why),
+                None => {
+                    sizes::check(cli, timeout, history, &expected, &replayed, evidence);
+                    outcome
+                }
+            }
+        }
         _ => outcome,
     }
 }
@@ -6970,6 +6973,26 @@ mod exact_measure_tests {
     fn exact_measures_leave_room_for_rounding() {
         let exact = (Some("smlib"), Some("smlib"));
         assert!(matches!(compare(5.0 + 1e-9, 5.0, exact), Outcome::Matches));
+    }
+
+    #[test]
+    fn a_countersink_a_little_too_shallow_differs_by_volume() {
+        // What a 90 degree countersink on a 3 mm bore cuts beyond the bore, 1.5 mm deep in the
+        // source and 1.3 mm in the replay.
+        let cut = |depth: f64| {
+            let (inner, outer) = (1.5_f64, 1.5 + depth);
+            std::f64::consts::PI * depth / 3.0 * (outer * outer + outer * inner + inner * inner)
+                - std::f64::consts::PI * inner * inner * depth
+        };
+        let body = |countersink: f64| {
+            let mut body = plate(5.0, Some("smlib")).bodies.remove(0);
+            body.volume -= cut(countersink);
+            body
+        };
+        assert!(matches!(
+            match_bodies(&[body(1.3)], &[body(1.5)]),
+            Outcome::Differs(why) if why.starts_with("a body's volume is ")
+        ));
     }
 
     #[test]

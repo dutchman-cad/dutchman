@@ -1781,12 +1781,29 @@ impl Builder<'_> {
         } else {
             match checked.unwrap_or(verify::Outcome::Unverified("not checked".to_owned())) {
                 verify::Outcome::Matches => {
-                    self.report.push(
-                        Severity::Info,
-                        HISTORY,
-                        format!("{file}: {summary}; verified against the original in SolidCraft"),
-                    );
-                    Check::Verified
+                    let note = verify::sizes::note(self.report, &part.name);
+                    if let Some(Err(why)) = note {
+                        self.report.push_at(
+                            Stage::SolidCraft,
+                            Severity::Degraded,
+                            HISTORY,
+                            format!("{file}: {summary}; {why}"),
+                        );
+                        Check::Unverified(why)
+                    } else {
+                        self.report.push(
+                            Severity::Info,
+                            HISTORY,
+                            format!(
+                                "{file}: {summary}; verified against the original in SolidCraft"
+                            ),
+                        );
+                        if let Some(Ok(note)) = note {
+                            self.report
+                                .push(Severity::Info, HISTORY, format!("{file}: {note}"));
+                        }
+                        Check::Verified
+                    }
                 }
                 verify::Outcome::Unverified(why)
                     if self.writer.keep_unverified_history_hidden(&history) =>

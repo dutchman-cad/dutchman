@@ -96,3 +96,10 @@ The verification evidence unit tests build all inputs in Rust: a synthetic 10 mm
 measurements and a generated box command script. Scale, face removal, shell opening and
 parameter mutations are made in memory. The source parameter model uses the public example
 cube already used by Dutchman's tests. No external design files are added.
+
+## Bored plate
+
+`bore_plate.FCStd` is a made-up 100 x 100 x 10 mm plate with a 3 mm bore 5 mm deep, made for
+these tests with a FreeCAD 26.3 script and dedicated to the public domain under CC0-1.0.
+`bore_plate_deep.FCStd` is the same file with the pocket's `Length` set to 7 mm in
+`Document.xml` and nothing recomputed, so its history and its stored shape disagree.

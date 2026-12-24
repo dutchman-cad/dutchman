@@ -2844,12 +2844,28 @@ impl SolidCraftWriter {
                     match checked.unwrap_or(verify::Outcome::Unverified("not checked".to_owned())) {
                         verify::Outcome::Matches => {
                             report.append(history_report);
-                            report.push(
-                                Severity::Info,
-                                HISTORY,
-                                format!("{summary}; verified against the original in SolidCraft"),
-                            );
-                            (written, written_as(Check::Verified))
+                            let note = verify::sizes::note(report, &model.name);
+                            if let Some(Err(why)) = note {
+                                report.push_at(
+                                    Stage::SolidCraft,
+                                    Severity::Degraded,
+                                    HISTORY,
+                                    format!("{summary}; {why}"),
+                                );
+                                (written, written_as(Check::Unverified(why)))
+                            } else {
+                                report.push(
+                                    Severity::Info,
+                                    HISTORY,
+                                    format!(
+                                        "{summary}; verified against the original in SolidCraft"
+                                    ),
+                                );
+                                if let Some(Ok(note)) = note {
+                                    report.push(Severity::Info, HISTORY, note);
+                                }
+                                (written, written_as(Check::Verified))
+                            }
                         }
                         verify::Outcome::Unverified(why)
                             if self.keep_unverified_history_hidden(history) =>

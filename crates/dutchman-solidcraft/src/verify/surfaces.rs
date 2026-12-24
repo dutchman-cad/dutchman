@@ -1,11 +1,15 @@
-//! A second look at a body whose measures match: the planes and cylinders it is made of. Faces
-//! on one surface are joined first, so a face split in pieces or cut at a seam reads as one.
+//! A second look at a body whose measures match: the surfaces it is made of. All faces on one
+//! plane or cylinder count together, so a face split in pieces or cut at a seam reads as one;
+//! cones, spheres, and tori are compared by their total area.
 use super::*;
 use crate::tolerances::{SURFACE_AREA, SURFACE_DIRECTION, SURFACE_POSITION_MM};
 use serde_json::json;
 
 /// The most faces of one body to look at.
 const MAX_FACES: usize = 5_000;
+
+/// Why a body measured from a mesh has no surfaces to compare.
+pub(super) const MESH: &str = "a body was measured from a mesh";
 
 /// The most bodies of one design to look at.
 const MAX_BODIES: usize = 64;
@@ -18,13 +22,6 @@ enum Shape {
         point: [f64; 3],
     },
     Cylinder(ReplayedCylinder),
-}
-
-/// One surface of a body and the area of its faces on it.
-#[derive(Clone, Copy, Debug)]
-struct Surface {
-    shape: Shape,
-    area: f64,
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -85,87 +82,107 @@ impl Shape {
     }
 }
 
+/// The kinds of surface SolidCraft names that are neither a plane nor a cylinder, nor free-form.
+const KINDS: [&str; 3] = ["cone", "sphere", "torus"];
+
 /// One face as SolidCraft lists it.
 #[derive(Clone, Debug)]
 struct Face {
-    face: ReplayedFace,
-    /// Whether it may hold a plane or a cylinder that the other body states as such: a
-    /// free-form face, not a cone, sphere, or torus.
-    free_form: bool,
+    area: f64,
+    /// Its surface, when it is a plane or a cylinder.
+    shape: Option<Shape>,
+    /// Its kind, when it is one of [`KINDS`].
+    kind: Option<&'static str>,
 }
 
 impl Face {
     fn of(row: &Value) -> Option<Self> {
         let face = replayed_face(row).ok()?;
-        let kind = row.get("surface_type").and_then(Value::as_str);
-        let free_form = face.normal.is_none()
-            && face.cylinder.is_none()
-            && !matches!(kind, Some("cone" | "sphere" | "torus"));
-        Some(Self { face, free_form })
-    }
-}
-
-/// The planes and cylinders of `faces`, and whether any face is free-form.
-fn surfaces(faces: &[Face]) -> (Vec<Surface>, bool) {
-    let mut found: Vec<Surface> = Vec::new();
-    let mut free_form = false;
-    for Face {
-        face,
-        free_form: free,
-    } in faces
-    {
-        free_form |= free;
         let shape = match (face.normal, face.cylinder) {
-            (Some(normal), _) => Shape::Plane {
+            (Some(normal), _) => Some(Shape::Plane {
                 normal,
                 point: face.point,
-            },
-            (None, Some(cylinder)) => Shape::Cylinder(cylinder),
-            (None, None) => continue,
-        };
-        match found.iter_mut().find(|surface| surface.shape.same(&shape)) {
-            Some(surface) => surface.area += face.area,
-            None => found.push(Surface {
-                shape,
-                area: face.area,
             }),
-        }
+            (None, cylinder) => cylinder.map(Shape::Cylinder),
+        };
+        let named = row.get("surface_type").and_then(Value::as_str);
+        Some(Self {
+            area: face.area,
+            shape,
+            kind: KINDS.into_iter().find(|kind| named == Some(*kind)),
+        })
     }
-    (found, free_form)
+
+    /// Whether it may hold any surface at all: neither a plane, a cylinder, nor a known kind.
+    fn free_form(&self) -> bool {
+        self.shape.is_none() && self.kind.is_none()
+    }
 }
 
-/// How one surface of a body differs from the other body's: what the source has, and what the
-/// replay has in its place. A body with free-form faces can hold part of the other's plane or
-/// cylinder in them, so what it lacks there says nothing; what it has beyond the other does.
-fn difference(source: &[Face], written: &[Face]) -> Option<(String, String)> {
-    let ((source, source_free), (written, written_free)) = (surfaces(source), surfaces(written));
-    for want in &source {
-        let Some(got) = written.iter().find(|got| got.shape.same(&want.shape)) else {
-            if written_free {
-                continue;
-            }
-            return Some((want.shape.describe(), "none".to_owned()));
-        };
-        let allowed = (SURFACE_AREA.1 * want.area.max(got.area)).max(SURFACE_AREA.0);
-        let less_in_free_form = if got.area < want.area {
-            written_free
+fn area(faces: &[Face], counts: impl Fn(&Face) -> bool) -> f64 {
+    faces
+        .iter()
+        .filter(|face| counts(face))
+        .map(|face| face.area)
+        .sum()
+}
+
+/// How the surfaces of two bodies compare.
+#[derive(Debug, PartialEq)]
+enum Surfaces {
+    Same,
+    /// What the source has, and what the replay has in its place.
+    Differ(String, String),
+    /// A surface that may lie in a free-form face of the body that lacks it.
+    Open(String),
+}
+
+/// Compares the area each body has on every plane and cylinder of either, and of each other
+/// known kind. A body can lack area only where it has that much more free-form area than the
+/// other, and that is left open rather than passed.
+fn compare(source: &[Face], written: &[Face]) -> Surfaces {
+    let free_source = area(source, Face::free_form);
+    let free_written = area(written, Face::free_form);
+    let mut open = None;
+    let mut weigh = |want: f64, got: f64, what: &dyn Fn() -> String| {
+        let allowed = (SURFACE_AREA.1 * want.max(got)).max(SURFACE_AREA.0);
+        let missing = (want - got).abs();
+        if missing <= allowed {
+            return None;
+        }
+        let spare = if got < want {
+            free_written - free_source
         } else {
-            source_free
+            free_source - free_written
         };
-        if (want.area - got.area).abs() > allowed && !less_in_free_form {
-            return Some((
-                format!("{:.3} mm² on {}", want.area, want.shape.describe()),
-                format!("{:.3} mm²", got.area),
-            ));
+        if spare >= missing - allowed {
+            open.get_or_insert_with(what);
+            return None;
+        }
+        Some(Surfaces::Differ(
+            format!("{want:.3} mm² on {}", what()),
+            format!("{got:.3} mm²"),
+        ))
+    };
+    for face in source.iter().chain(written) {
+        let Some(shape) = face.shape else { continue };
+        // Every face within the limits, so the order of the faces can't matter.
+        let on = |other: &Face| other.shape.is_some_and(|other| shape.same(&other));
+        let differs = weigh(area(source, on), area(written, on), &|| shape.describe());
+        if let Some(differs) = differs {
+            return differs;
         }
     }
-    if source_free {
-        return None;
+    for kind in KINDS {
+        let of_kind = |face: &Face| face.kind == Some(kind);
+        let differs = weigh(area(source, of_kind), area(written, of_kind), &|| {
+            format!("its {kind} faces")
+        });
+        if let Some(differs) = differs {
+            return differs;
+        }
     }
-    written
-        .iter()
-        .find(|got| !source.iter().any(|want| want.shape.same(&got.shape)))
-        .map(|got| ("none".to_owned(), got.shape.describe()))
+    open.map_or(Surfaces::Same, Surfaces::Open)
 }
 
 /// The faces of each of `names` in `design`, in one SolidCraft run; a body's are `Err` when
@@ -182,12 +199,18 @@ fn faces(
         .map(|name| json!({"command": "model.faces", "params": {"body": name}}))
         .collect();
     let failed = "SolidCraft did not list the faces";
-    let Some(results) = cli
-        .run(design, &script, timeout, label)
-        .ok()
-        .filter(|results| results.len() == script.len())
-    else {
-        return names.iter().map(|_| Err(failed)).collect();
+    let unreadable = "the list of faces could not be read";
+    let results = match cli.run(design, &script, timeout, label) {
+        Ok(results) if results.len() == script.len() => results,
+        other => {
+            let why = match other {
+                Err(why) if why.ends_with("timed out") => {
+                    "SolidCraft ran out of time listing the faces"
+                }
+                _ => failed,
+            };
+            return names.iter().map(|_| Err(why)).collect();
+        }
     };
     results
         .iter()
@@ -203,18 +226,20 @@ fn faces(
             let rows = result
                 .get("faces")
                 .and_then(Value::as_array)
-                .ok_or(failed)?;
+                .ok_or(unreadable)?;
             if rows.len() > MAX_FACES {
-                return Err("the body has too many faces to compare");
+                return Err("the body has more than 5,000 faces");
             }
-            rows.iter().map(|row| Face::of(row).ok_or(failed)).collect()
+            rows.iter()
+                .map(|row| Face::of(row).ok_or(unreadable))
+                .collect()
         })
         .collect()
 }
 
 /// The name of body `index` of `eval`, when no other body of it has the same one: SolidCraft is
 /// asked for a body's faces by name.
-fn own_name(eval: &Eval, index: &Value) -> Option<String> {
+pub(super) fn own_name(eval: &Eval, index: &Value) -> Option<String> {
     let index = usize::try_from(index.as_u64()?).ok()?;
     let bodies = eval.raw.get("bodies")?.as_array()?;
     let name = bodies.get(index)?.get("name")?.as_str()?;
@@ -250,11 +275,14 @@ pub(super) fn check(
             );
         match names {
             _ if body.get("measured").and_then(Value::as_str) != Some("exact") => {
-                checks.push((at, not_checked("a body was measured from a mesh")));
+                checks.push((at, not_checked(MESH)));
             }
-            None => checks.push((at, not_checked("the body has no name of its own"))),
+            None => checks.push((
+                at,
+                not_checked("the body has no name, or another has the same"),
+            )),
             Some(_) if pairs.len() == MAX_BODIES => {
-                checks.push((at, not_checked("more bodies than are compared")));
+                checks.push((at, not_checked("more than 64 bodies")));
             }
             Some((source, written)) => pairs.push((at, source, written)),
         }
@@ -269,8 +297,8 @@ pub(super) fn check(
         for ((at, _, _), (want, got)) in pairs.iter().zip(want.into_iter().zip(got)) {
             let check = match (want, got) {
                 (Err(reason), _) | (_, Err(reason)) => not_checked(reason),
-                (Ok(want), Ok(got)) => match difference(&want, &got) {
-                    Some((source, written)) => {
+                (Ok(want), Ok(got)) => match compare(&want, &got) {
+                    Surfaces::Differ(source, written) => {
                         if first.is_none() {
                             first = Some(format!(
                                 "a body's surfaces differ: the original has {source}, the replay \
@@ -279,7 +307,10 @@ pub(super) fn check(
                         }
                         json!({"status": "fail", "source": source, "written": written})
                     }
-                    None => json!({"status": "pass"}),
+                    Surfaces::Open(surface) => {
+                        json!({"status": "not_confirmed", "surface": surface})
+                    }
+                    Surfaces::Same => json!({"status": "pass"}),
                 },
             };
             checks.push((*at, check));
@@ -301,35 +332,29 @@ pub(super) fn check(
 mod tests {
     use super::*;
 
-    fn face(face: ReplayedFace) -> Face {
-        Face {
-            face,
-            free_form: false,
-        }
+    fn face(shape: Option<Shape>, kind: Option<&'static str>, area: f64) -> Face {
+        Face { area, shape, kind }
     }
 
     fn plane(z: f64, up: f64, area: f64) -> Face {
-        face(ReplayedFace {
-            name: String::new(),
-            area,
-            normal: Some([0.0, 0.0, up]),
-            cylinder: None,
+        let shape = Shape::Plane {
+            normal: [0.0, 0.0, up],
             point: [1.0, 2.0, z],
-        })
+        };
+        face(Some(shape), None, area)
     }
 
     fn bore(radius: f64, x: f64, along: f64, area: f64) -> Face {
-        face(ReplayedFace {
-            name: String::new(),
-            area,
-            normal: None,
-            cylinder: Some(ReplayedCylinder {
-                origin: [x, 40.0, 3.0],
-                axis: [0.0, 0.0, along],
-                radius,
-            }),
-            point: [x + radius, 40.0, 7.0],
-        })
+        let shape = Shape::Cylinder(ReplayedCylinder {
+            origin: [x, 40.0, 3.0],
+            axis: [0.0, 0.0, along],
+            radius,
+        });
+        face(Some(shape), None, area)
+    }
+
+    fn differ(source: &[Face], written: &[Face]) -> bool {
+        matches!(compare(source, written), Surfaces::Differ(..))
     }
 
     #[test]
@@ -341,7 +366,14 @@ mod tests {
             plane(0.0, -1.0, 60.0),
             bore(1.5, 30.0, -1.0, 23.5),
         ];
-        assert_eq!(difference(&whole, &pieces), None);
+        assert_eq!(compare(&whole, &pieces), Surfaces::Same);
+    }
+
+    #[test]
+    fn the_order_of_near_surfaces_does_not_matter() {
+        let near = [plane(0.0, 1.0, 10.0), plane(0.008, 1.0, 20.0)];
+        let turned = [near[1].clone(), near[0].clone()];
+        assert_eq!(compare(&near, &turned), Surfaces::Same);
     }
 
     #[test]
@@ -353,23 +385,56 @@ mod tests {
             [plane(5.0, 1.0, 7.1), bore(1.6, 30.0, 1.0, 47.1)],
             [plane(5.0, 1.0, 7.1), bore(1.5, 30.0, 1.0, 66.0)],
         ] {
-            assert!(difference(&source, &written).is_some(), "{written:?}");
+            assert!(differ(&source, &written), "{written:?}");
         }
     }
 
     #[test]
-    fn a_free_form_face_excuses_only_what_it_could_hold() {
-        let mut spline = plane(0.0, 1.0, 5.0);
-        spline.face.normal = None;
-        spline.free_form = true;
+    fn a_hole_one_millimeter_off_differs_though_no_total_does() {
+        // Its volume, area, and box are the source's, and the center of mass of a large part
+        // moves less than its limit.
+        let source = [plane(10.0, 1.0, 9_992.9), bore(1.5, 30.0, 1.0, 47.1)];
+        let written = [plane(10.0, 1.0, 9_992.9), bore(1.5, 31.0, 1.0, 47.1)];
+        assert!(differ(&source, &written));
+    }
+
+    #[test]
+    fn a_rounding_does_not_excuse_a_bore_too_deep() {
+        // A large plate with one rounded corner and a hole whose flat bottom is 1% too deep.
+        let rounding = || face(None, Some("torus"), 50.0);
+        let source = [
+            rounding(),
+            plane(-50.0, 1.0, 314.16),
+            bore(10.0, 30.0, 1.0, 3141.6),
+        ];
+        let written = [
+            rounding(),
+            plane(-50.5, 1.0, 314.16),
+            bore(10.0, 30.0, 1.0, 3173.0),
+        ];
+        assert!(differ(&source, &written));
+    }
+
+    #[test]
+    fn a_cone_of_another_size_differs() {
+        let cone = |area: f64| [face(None, Some("cone"), area)];
+        assert!(differ(&cone(40.0), &cone(30.0)));
+    }
+
+    #[test]
+    fn a_free_form_face_leaves_open_only_what_it_could_hold() {
+        let spline = |area: f64| face(None, None, area);
         let flat = [plane(5.0, 1.0, 10.0)];
-        let with_spline = [plane(5.0, 1.0, 5.0), spline.clone()];
+        let held = [plane(5.0, 1.0, 5.0), spline(5.0)];
         // Part of the plane may be in the free-form face, on either side.
-        assert_eq!(difference(&with_spline, &flat), None);
-        assert_eq!(difference(&flat, &with_spline), None);
-        // It excuses nothing that its own side has beyond the other.
-        let beyond = [plane(5.0, 1.0, 5.0), plane(2.0, 1.0, 1.0), spline];
-        assert!(difference(&flat, &beyond).is_some());
+        assert!(matches!(compare(&held, &flat), Surfaces::Open(_)));
+        assert!(matches!(compare(&flat, &held), Surfaces::Open(_)));
+        // A free-form face too small to hold the plane excuses nothing.
+        assert!(differ(&flat, &[spline(1.0)]));
+        // Nor does one on both sides.
+        let source = [plane(5.0, 1.0, 10.0), spline(100.0)];
+        let written = [plane(3.0, 1.0, 10.0), spline(100.0)];
+        assert!(differ(&source, &written));
     }
 
     #[test]
