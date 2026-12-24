@@ -9287,7 +9287,8 @@ mod tests {
     /// after `last`, where Block's body has changed when `changes` says so.
     fn consumed_history(last: impl FnOnce(&str) -> Value, changes: bool, x: f64) -> Model {
         use crate::design_history::tests as design;
-        let block = with_components(true).ir.geometry.bodies[0]
+        // The body of the cube the design is built on, which component_histories gives to Block.
+        let block = cadmpeg_ir::examples::unit_cube().unwrap().geometry.bodies[0]
             .id
             .as_str()
             .to_owned();
@@ -9317,7 +9318,14 @@ mod tests {
         wire["model"]["occurrences"][1]["transform"][0][3] = json!(x);
         let mut gone = wire["geometry"]["bodies"][0].clone();
         gone["id"] = json!(GONE);
-        let mut own = wire["geometry"]["bodies"][0].clone();
+        // Found by its id: the bodies are written in id order, so Block's need not be first.
+        let mut own = wire["geometry"]["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|body| body["id"] == block.as_str())
+            .unwrap()
+            .clone();
         own["name"] = json!("Before the cut");
         let state = |n: u32, base: Value, bodies: Value, removed: Value| {
             let mut records =
