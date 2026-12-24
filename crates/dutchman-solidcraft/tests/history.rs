@@ -29426,54 +29426,6 @@ fn imported_thread_class_resize_uses_the_input_cylinder() {
     evaluated(&cli, &bytes);
 }
 
-/// With a complete, confirmed replay the same thread keeps its resize
-/// ([`imported_thread_class_resize_uses_the_input_cylinder`]).
-#[test]
-fn a_thread_resize_nobody_confirmed_ends_the_history_before_it() {
-    let mut model = thread_base_cylinder(true);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    // A step no history can carry, behind the thread: the full replay never runs.
-    wire["model"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({
-        "id": "synthetic:thread:feature#2", "ordinal": 2, "name": "Unknown1", "suppressed": false,
-        "definition": {"kind": "operation", "value": {"kind": "native",
-            "value": {"kind": "synthetic", "parameters": {}}}},
-        "dependencies": [], "outputs": [], "source_properties": {}, "source_content": []}));
-    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    let mut checks = vec![(Verification::Off, Verification::Off)];
-    if let Some(cli) = solidcraft() {
-        checks.push((Verification::With(cli.clone()), Verification::With(cli)));
-    }
-    for (verification, replay) in checks {
-        let writer = SolidCraftWriter::new()
-            .verification(verification)
-            .replay(replay)
-            .target_version(Some("0.54.1".parse().unwrap()));
-        let (document, report) = convert(&model, &writer);
-        for feature in document["features"].as_array().unwrap() {
-            assert!(
-                feature["type"] != "offset_face" && feature["type"] != "thread",
-                "{feature} {report:?}"
-            );
-        }
-        let rows = &report.outcome().unwrap().features;
-        let thread = rows
-            .iter()
-            .find(|row| row.name.as_deref() == Some("Thread1"))
-            .unwrap();
-        assert_eq!(thread.status, dutchman_core::FeatureStatus::Blocked);
-        assert!(
-            thread
-                .reason
-                .as_deref()
-                .is_some_and(|why| why.contains("Thread1") && why.contains("could confirm")),
-            "{thread:?}"
-        );
-    }
-}
-
 #[test]
 fn imported_thread_without_input_keeps_the_unproven_note() {
     let (document, report) = convert(

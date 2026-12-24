@@ -147,6 +147,92 @@ fn fixture() -> (Model, String, history::History) {
     (model, step, history)
 }
 
+/// A base, an extrude, a thread with its resize, and a step no history can carry: the full
+/// replay never runs, and nothing compares the kept steps.
+#[test]
+fn a_thread_resize_nobody_confirmed_ends_the_history_before_it() {
+    use dutchman_core::FeatureStatus::{Blocked, Mapped};
+    let (model, step, _) = fixture();
+    let writer = SolidCraftWriter::default()
+        .verification(Verification::Off)
+        .replay(Verification::Off)
+        .target_version(Some(SolidCraftVersion::default()));
+    for from_input in [false, true] {
+        let mut mapping = history::map_with_sketches(
+            &model,
+            &mut Report::default(),
+            SolidCraftVersion::default(),
+            true,
+        );
+        mapping.features = [
+            ("Base", Mapped, None),
+            ("Extrude1", Mapped, None),
+            ("Thread1", Mapped, None),
+            ("Chamfer1", Blocked, Some("not supported yet")),
+        ]
+        .map(|(name, status, reason)| dutchman_core::FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            output: Default::default(),
+            name: Some(name.to_owned()),
+            kind: "synthetic".to_owned(),
+            status,
+            reason: reason.map(str::to_owned),
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+        })
+        .into();
+        mapping.result = Ok(history::History {
+            features: vec![
+                json!({"id": 1, "type": "import", "name": "Base"}),
+                json!({"id": 2, "type": "extrude", "name": "Extrude1"}),
+                json!({"id": 3, "type": "offset_face", "name": "Thread1 size"}),
+                json!({"id": 4, "type": "thread", "name": "Thread1"}),
+            ],
+            sources: [(1, 0), (2, 1), (3, 2), (4, 2)].into(),
+            input_resizes: if from_input { [3].into() } else { [].into() },
+            next_id: 5,
+            total: 4,
+            stop: Some("Chamfer1: not supported yet".to_owned()),
+            ..Default::default()
+        });
+        let check = writer
+            .partial(
+                &model,
+                &mut mapping,
+                &step,
+                None,
+                &mut Report::default(),
+                None,
+            )
+            .unwrap();
+        assert!(matches!(check, Check::Partial(_)), "{check:?}");
+        let history = mapping.result.as_ref().unwrap();
+        let ids: Vec<_> = history.features.iter().map(|f| f["id"].clone()).collect();
+        let thread = &mapping.features[2];
+        if from_input {
+            assert_eq!(ids, [1, 2]);
+            assert_eq!(thread.status, Blocked);
+            for said in [thread.reason.as_ref(), history.stop.as_ref()] {
+                assert!(said.unwrap().contains("\"Thread1\""), "{said:?}");
+            }
+        } else {
+            assert_eq!(ids, [1, 2, 3, 4]);
+            assert_eq!(thread.status, Mapped);
+        }
+        assert_eq!(mapping.features[1].status, Mapped);
+        assert_eq!(
+            mapping.features[3].reason.as_deref(),
+            Some("not supported yet")
+        );
+    }
+}
+
 #[test]
 fn checkpoint_batches_preserve_fixture_stops_and_skip_helper_states() {
     let (model, step, history) = fixture();
