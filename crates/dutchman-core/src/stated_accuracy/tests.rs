@@ -1,5 +1,5 @@
 use cadmpeg_ir::geometry::analytic::{
-    CircleCurve, ConeSurface, CylinderSurface, LineCurve, PlaneSurface, SphereSurface, TorusSurface,
+    ConeSurface, CylinderSurface, LineCurve, PlaneSurface, SphereSurface, TorusSurface,
 };
 
 use super::*;
@@ -61,6 +61,21 @@ fn the_distance_to_each_curve_is_the_shortest_one() {
     assert_near(from_curve(&SolvedCurveGeometry::Line(line), at), 5.0);
     let at = Point3::new(8.0, 0.0, 4.0);
     assert_near(from_curve(&SolvedCurveGeometry::Circle(circle), at), 5.0);
+}
+
+#[test]
+fn the_points_of_an_arc_are_on_it_and_between_its_ends() {
+    let center = Point3::new(10.0, 20.0, 30.0);
+    let circle = CircleCurve::try_new(center, UP, ACROSS, 5.0).unwrap();
+    let found: Vec<Point3> = between(&circle, [0.0, std::f64::consts::PI]).collect();
+    assert_eq!(found.len(), 15);
+    // It runs counterclockwise about the axis, so it is on the side of Y at half its way.
+    assert!(found[7].distance(Point3::new(10.0, 25.0, 30.0)) < 1e-12);
+    for at in found {
+        assert!(at.y > 20.0);
+        let curve = SolvedCurveGeometry::Circle(circle);
+        assert!(from_curve(&curve, at).unwrap() < 1e-12);
+    }
 }
 
 #[test]
