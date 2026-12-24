@@ -2063,8 +2063,8 @@ pub(crate) fn whole(history: &History, model: &Model) -> bool {
             .all(|body| held.contains(body.id.as_str()))
 }
 
-/// Names the one product in the STEP text of each stored body of `features` as the part `part` is
-/// named in its own text, where the feature names all its bodies itself. SolidCraft keeps an
+/// Names the one product in the STEP text of each stored body of `features`, and the text itself,
+/// as the part `part` is named in its own text, where the feature names all its bodies itself. SolidCraft keeps an
 /// imported body with its measures by the exact text, so a body the history holds as the part
 /// ends is then computed once for both. A feature without names takes them from its text, which
 /// stays.
@@ -2083,7 +2083,7 @@ pub(crate) fn share_text(features: &mut [Value], part: &str) {
             continue;
         };
         if named == Some(super::faces::shape_count(text)) {
-            *text = step::component_product_name(std::mem::take(text), part);
+            *text = step::renamed_component(std::mem::take(text), part);
         }
     }
 }
@@ -2114,7 +2114,9 @@ mod tests {
 
     #[test]
     fn a_text_takes_the_parts_name_only_where_the_step_names_every_body() {
-        let text = "#1 = PRODUCT('Base 1','Base 1','',());\n#2 = MANIFOLD_SOLID_BREP('',#3);\n";
+        let text = "FILE_NAME('Base 1','',(''),(''),'','','');\n\
+                    #1 = PRODUCT('Base 1','Base 1','',());\n\
+                    #2 = MANIFOLD_SOLID_BREP('Base 1',#3);\n";
         let step = |names: Value| json!({"type": "import", STEP: text, "body_names": names});
         let mut features = [
             step(json!(["Lid"])),
@@ -2124,7 +2126,8 @@ mod tests {
         ];
         share_text(&mut features, "Part");
         let texts = features.each_ref().map(|feature| feature[STEP].as_str());
-        let shared = text.replace("Base 1", "Part");
+        // The shape keeps its own name.
+        let shared = text.replacen("Base 1", "Part", 3);
         assert_eq!(
             texts,
             [Some(shared.as_str()), Some(text), Some(text), Some(text)]
