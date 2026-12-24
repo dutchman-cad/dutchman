@@ -5626,14 +5626,18 @@ impl SolidCraftWriter {
         let imported = report
             .outcome()
             .is_some_and(|outcome| outcome.mode == Mode::Import);
-        if left_out.is_empty() || !imported {
+        // Another import that stays refused opens here from the store without its error.
+        if left_out.is_empty()
+            || !imported
+            || !empty_bodies::one_import(design)
+            || self.memory_refusal().is_some()
+        {
             return;
         }
-        if let Some(mut opened) =
+        if let Some(opened) =
             evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
         {
-            opened.refused = left_out;
-            missing::opened(model, &opened, report);
+            missing::opened_without(model, &opened, &left_out, report);
         }
     }
 

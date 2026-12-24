@@ -371,6 +371,16 @@ impl Filled {
     }
 }
 
+/// Whether `design` holds one import and no other.
+pub(crate) fn one_import(design: &[u8]) -> bool {
+    let doc = zip::ZipArchive::new(Cursor::new(design))
+        .ok()
+        .and_then(|mut archive| {
+            serde_json::from_reader(archive.by_name("document.json").ok()?).ok()
+        });
+    doc.is_some_and(|doc: Value| imports(&doc).len() == 1)
+}
+
 /// The bodies the report says are left out because SolidCraft refuses them.
 pub(crate) fn refused(report: &Report) -> Vec<MissingBody> {
     report
