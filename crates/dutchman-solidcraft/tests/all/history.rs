@@ -8604,7 +8604,7 @@ fn walked_tangent_hole(circle: &[Value]) -> Model {
 }
 
 #[test]
-fn a_circle_walked_whole_and_in_two_halves_gives_the_same_extrude() {
+fn a_circle_walked_whole_and_in_two_halves_cuts_the_same_hole() {
     let _integration_test = crate::parallel_test();
     let circle = "f3d:model:sketch-entity#7";
     let half = |index: u32, from: [f64; 2], to: [f64; 2]| {
@@ -8621,22 +8621,27 @@ fn a_circle_walked_whole_and_in_two_halves_gives_the_same_extrude() {
         vec![json!({"entity": circle})],
     ];
     let writer = pinched_region_writer("0.69.0".parse().unwrap());
-    let mut written: Option<Value> = None;
-    for form in &forms {
-        let (document, report) = convert(&walked_tangent_hole(form), &writer);
+    let written = forms.map(|form| {
+        let model = walked_tangent_hole(&form);
+        let (document, report) = convert(&model, &writer);
         assert!(
             history_line(&report).starts_with("2 of 2 features rebuilt"),
             "{report:?}"
         );
-        let features = document["features"].clone();
-        assert_eq!(*written.get_or_insert_with(|| features.clone()), features);
-    }
+        (
+            document["features"].clone(),
+            written_with(&model, &writer).0,
+        )
+    });
+    // The direction of the whole circle follows from where it lies.
+    assert_eq!(written[1].0, written[2].0);
     let Some(cli) = solidcraft() else { return };
-    let (design, _) = written_with(&walked_tangent_hole(&forms[1]), &writer);
-    let got = volumes(&cli, &design);
     let want = 2.0 * (400.0 - 25.0 * std::f64::consts::PI);
-    assert_eq!(got.len(), 1, "{got:?}");
-    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+    for (_, design) in &written {
+        let got = volumes(&cli, design);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+    }
 }
 
 /// Regions beside the cube's sketch that close only at a line's end `gap` off the inside of

@@ -1104,47 +1104,61 @@ pub(super) fn region_loops(
         })
 }
 
-/// Whether a whole closed curve of a boundary meets its other uses where they join.
+/// Whether a whole closed curve of a boundary meets its other uses where they join. Never for a
+/// boundary of whole curves with one of another family, which [`whole_loops`] keeps as stated.
 pub(super) fn turns_at_a_joint(boundary: &Value, geometries: &BTreeMap<String, Value>) -> bool {
     let paths = paths(geometries);
     boundary.as_array().is_some_and(|edges| edges.len() > 1)
+        && matches!(whole_carriers(boundary, geometries), Ok(Some(_)))
         && uses(boundary, geometries, &paths)
             .is_ok_and(|read| separate::restarted(&read.rows, &read.spans).is_some())
 }
 
-/// A boundary in which a circle or ellipse touches the outline, or another one, in the point
-/// where the walk goes once around it. The curves decide, not the order: the closed curve has
-/// one point in common with the ends of the other uses, and must be proved to meet them nowhere
-/// else. The pieces of such a circle, where the source states them, mean the same. `None` when
-/// no closed curve meets the others like this, so that they can still be separate loops.
+/// A boundary in which a whole circle or ellipse touches the outline, or another closed curve, in
+/// the point where the walk goes once around it. The curves decide, not the order: the closed
+/// curve has one point in common with the ends of the other uses, and must be proved to meet them
+/// nowhere else. `None` when no whole curve meets the others like this, so that they can still be
+/// separate loops.
 fn read_turns(read: &Uses, hole: bool) -> Option<Result<(Loops, bool), String>> {
-    let (rows, spans) = separate::whole_turns(&read.rows, &read.spans);
-    let (rows, spans) = separate::restarted(&rows, &spans)?;
+    let (rows, spans) = separate::restarted(&read.rows, &read.spans)?;
     // Two picks of one piece leave no proof that every loop was meant once.
     let found = (read.duplicates == 0)
         .then(|| separate::touching_turns(&rows, &spans, hole))
         .flatten();
-    if let Some(separate::Touching::Read(loops)) = found {
-        return Some(Ok((loops, true)));
-    }
-    // A boundary in pieces keeps the reading of its pieces. A full turn is a loop of its own, so
-    // with one the boundary is never a single loop, even where its ends follow on.
-    separate::restarted(&read.rows, &read.spans)?;
-    Some(Err(match found {
-        Some(separate::Touching::NotOneRegion(why) | separate::Touching::Unproved(why)) => {
-            format!("the fragment boundary is not one region's: {why}; this is not supported yet")
-        }
-        _ => match separate::read(&read.rows, &read.spans) {
+    // A full turn is a loop of its own, so this boundary is never a single loop, even where its
+    // ends follow on.
+    Some(match found {
+        Some(separate::Touching::Read(loops)) => Ok((loops, true)),
+        Some(separate::Touching::NotOneRegion(why) | separate::Touching::Unproved(why)) => Err(
+            format!("the fragment boundary is not one region's: {why}; this is not supported yet"),
+        ),
+        None => Err(match separate::read(&read.rows, &read.spans) {
             Some(Err(why)) if read.duplicates == 0 => why,
             _ => boundary_failure(&rows, read.duplicates),
-        },
-    }))
+        }),
+    })
 }
 
 fn read_region(read: &Uses, hole: bool, joined: bool) -> Result<(Loops, bool), String> {
-    if let Some(found) = joined.then(|| read_turns(read, hole)).flatten() {
+    if !joined {
+        return read_pieces(read, hole);
+    }
+    if let Some(found) = read_turns(read, hole) {
         return found;
     }
+    // What the pieces already give stands. Only a refusal is read again, with ellipses measured.
+    read_pieces(read, hole).or_else(|reason| {
+        let found = (read.duplicates == 0)
+            .then(|| separate::touching_turns(&read.rows, &read.spans, hole))
+            .flatten();
+        match found {
+            Some(separate::Touching::Read(loops)) => Ok((loops, true)),
+            _ => Err(reason),
+        }
+    })
+}
+
+fn read_pieces(read: &Uses, hole: bool) -> Result<(Loops, bool), String> {
     let found = read_loops(read);
     let touching = || separate::touching(&read.rows, &read.spans, hole);
     match found {

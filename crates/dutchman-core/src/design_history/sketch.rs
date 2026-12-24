@@ -4091,6 +4091,38 @@ mod separate_loop_tests {
     }
 
     #[test]
+    fn whole_curves_with_a_spline_stay_as_stated_beside_a_circle_at_a_joint() {
+        let side = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id":id,"sketch":"s","construction":false,"definition":{"kind":"free","value":{
+                "kind":"line","value":{"start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}})
+        };
+        // The circle passes through (3, 4), where two sides join; the third is a spline.
+        let entities = vec![
+            side("right", [20., 4.], [3., 4.]),
+            side("up", [3., 4.], [3., 20.]),
+            json!({"id":"arch","sketch":"s","construction":false,"definition":{"kind":"free",
+                "value":{"kind":"nurbs","value":{"degree":2,"periodic":false,
+                    "knots":[0.,0.,0.,1.,1.,1.],"poles":{"kind":"polynomial","points":[
+                        {"u":3.,"v":20.},{"u":-60.,"v":-60.},{"u":20.,"v":4.}]}}}}}),
+            round("touching", 0., 5.),
+        ];
+        let region = json!({"outer":edges(&["right", "touching", "up", "arch"]),"holes":[]});
+        let read = |sketch: &str| {
+            let (design, selection) = design(entities.clone(), region.clone());
+            let named = |value: Value| -> Value {
+                let text = value.to_string().replace("\"s\"", &format!("\"{sketch}\""));
+                serde_json::from_str(&text).unwrap()
+            };
+            let (design, selection) = (named(design), named(selection));
+            let selected = Sketches::new(&design).selected_regions(&selection, sketch, false);
+            selected["value"]["regions"].clone()
+        };
+        let regions = read("f3d:model:sketch#1");
+        assert_eq!(regions[0]["kind"], "loops", "{regions}");
+        assert_eq!(regions, read("sldprt:model:sketch#1"));
+    }
+
+    #[test]
     fn a_whole_sketch_with_a_point_keeps_its_hole() {
         let mut entities = vec![round("out", 0., 5.), round("in", 0., 1.)];
         entities.push(
