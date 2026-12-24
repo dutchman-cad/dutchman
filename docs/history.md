@@ -760,6 +760,9 @@ read as the one where the hole starts, so a tapered hole replaces the original s
 finished check finds the same shape. A thread on a tapered bore is left out and listed as
 Degraded.
 
+Such a hole can also end at the first face it meets. Its end is then fixed at the proven exit
+face; with an exit treatment this needs the only body before the hole.
+
 The history stops with a named reason at a blind hole with an exit treatment, a taper of 90
 degrees or more, a taper that closes the bore before its end, a tapered hole with a counterbore
 or countersink, and an exit treatment that reaches the entry of the hole.

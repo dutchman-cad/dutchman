@@ -30,6 +30,7 @@ const NEWER: &str = "a tapered hole, or a hole with an exit treatment, needs Sol
 const BLIND: &str = "a blind hole with an exit treatment is not supported yet: it does not leave the part, so it has no exit face to treat";
 const ENDS: &str =
     "an exit treatment on a hole that does not run through all is not supported yet: the file does not settle where the bore leaves the part";
+const POINTED: &str = "a tapered hole, or a hole with an exit treatment, that ends at the first encountered face with a drill point is not supported yet: the file does not settle whether the point or the full width reaches that face";
 const STEEP: &str = "a hole taper of 90 degrees or more leaves no bore; not supported yet";
 const RECESS: &str = "a tapered hole with a counterbore or countersink is not supported yet: the file does not settle where along the bore its diameter is measured";
 const AWAY: &str = "a tapered hole, or a hole with an exit treatment, that points away from the material is not supported yet";
@@ -81,7 +82,7 @@ pub(super) fn map(
     if exit.is_some() {
         match ends {
             // An end that is not resolved keeps the reason that a plain hole gives.
-            Some("through_all" | "unresolved") | None => {}
+            Some("through_all" | "to_first" | "unresolved") | None => {}
             Some("blind") => return Err(BLIND.to_owned()),
             Some(_) => return Err(ENDS.to_owned()),
         }
@@ -94,9 +95,18 @@ pub(super) fn map(
         return Err(NEWER.to_owned());
     }
     let definition = hole::datum_start(definition, ctx)?;
+    // The first face is the exit face once its place is proven below. Until then the bore is
+    // mapped as one through all, which needs no depth.
+    let to_first = changed && ends == Some("to_first");
+    if to_first && drill_point(&definition)?.is_some() {
+        return Err(POINTED.to_owned());
+    }
     let proofs = ctx.blends.len();
     let written = ctx.extra.len();
-    let straight = straight(&definition, taper.is_some());
+    let mut straight = straight(&definition, taper.is_some());
+    if let Some(fields) = straight.as_object_mut().filter(|_| to_first) {
+        fields.insert("extent".to_owned(), json!({"kind": "through_all"}));
+    }
     if !changed {
         return hole::map(feature, &straight, ctx, report);
     }
@@ -123,7 +133,15 @@ pub(super) fn map(
     if unstated && hole::only_body_span(feature, direction, ctx).is_none() {
         return Err(TARGET.to_owned());
     }
-    let through = ends == Some("through_all");
+    // Inside one body with two flat ends the first face is the far end. Elsewhere the wall of
+    // the treatment can belong to a later stretch of the bore.
+    if to_first
+        && exit.is_some()
+        && !hole::only_body_span(feature, direction, ctx).is_some_and(|span| span.square)
+    {
+        return Err(ENDS.to_owned());
+    }
+    let through = to_first || ends == Some("through_all");
     let lengths = if through {
         exits(feature, &hole, exit.as_ref(), ctx)?
     } else {
@@ -185,6 +203,13 @@ pub(super) fn map(
             ),
         ));
     }
+    if to_first {
+        notes.push((
+            Severity::Info,
+            "it ends at the first face it meets in the source; that end is now fixed and no longer follows the face"
+                .to_owned(),
+        ));
+    }
     let (last, earlier) = cuts.split_last_mut().ok_or(PLACES)?;
     if let Some(targets) = targets {
         for cut in earlier.iter_mut().chain(std::iter::once(&mut *last)) {
@@ -240,7 +265,7 @@ fn taper(definition: &Value) -> Result<Option<f64>, String> {
     Ok(Some(angle).filter(|angle| angle.abs() > 1e-12))
 }
 
-/// Refuses the forms and ends of a tapered hole that these cuts cannot state.
+/// Refuses the entry forms of a tapered hole that these cuts cannot state.
 fn untapered_form(definition: &Value) -> Result<(), String> {
     let form = definition
         .pointer("/shape/construction/value/kind/kind")
@@ -250,11 +275,6 @@ fn untapered_form(definition: &Value) -> Result<(), String> {
         Some("counterbore" | "counterbore_drilled" | "countersink" | "chamfer")
     ) {
         return Err(RECESS.to_owned());
-    }
-    if definition.pointer("/extent/kind").and_then(Value::as_str) == Some("to_first") {
-        return Err(
-            "a tapered hole ending at the first encountered face is not supported yet".to_owned(),
-        );
     }
     Ok(())
 }

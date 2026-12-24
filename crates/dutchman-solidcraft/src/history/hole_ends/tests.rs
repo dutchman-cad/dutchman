@@ -304,7 +304,10 @@ fn a_blind_hole_with_an_exit_treatment_stays_refused() {
     let exit = json!({"kind": "chamfer", "diameter": 4.0, "angle": FRAC_PI_2});
     for (extent, reason) in [
         (json!({"kind": "blind", "length": 6.0}), "a blind hole"),
-        (json!({"kind": "to_first"}), "does not run through all"),
+        (
+            json!({"kind": "to_point", "point": [2.5, 3.0, 4.0]}),
+            "does not run through all",
+        ),
     ] {
         let mut definition = treated(exit.clone());
         definition["extent"] = extent;
@@ -462,6 +465,34 @@ fn a_stored_tapered_wall_proves_its_exit_only_as_the_last_step() {
     // A wall of another taper is not this bore.
     let other = stored(&[[(0.0, 0.7), (10.0, 1.0)]]);
     assert!(steps_for(&other, &tapered, &TWO[..1], "0.69.0").is_err());
+}
+
+#[test]
+fn a_hole_to_the_first_face_ends_at_the_proven_exit() {
+    let to_first = |mut definition: Value| {
+        definition["extent"] = json!({"kind": "to_first"});
+        definition
+    };
+    let tapered = to_first(down(|hole| hole["taper_angle"] = json!(0.05_f64.atan())));
+    let exit = json!({"kind": "chamfer", "diameter": 4.0, "angle": FRAC_PI_2});
+    let treated = to_first(treated(exit));
+    // In the plate the first face is the far side.
+    assert_volume(&steps(&tapered, &TWO), TWO[1], frustum(1.0, 0.5, 10.0));
+    let both = steps(&treated, &TWO[..1]);
+    assert_eq!(types(&both), ["hole", "sketch", "extrude"]);
+    assert_volume(&both, TWO[0], PI * 9.0 + frustum(1.0, 2.0, 1.0));
+    // Elsewhere the stored wall ends there: 4 mm down, where the bore is 0.8 wide.
+    let model = stored(&[[(6.0, 0.8), (10.0, 1.0)]]);
+    let (short, _) = steps_for(&model, &tapered, &TWO[..1], "0.69.0").unwrap();
+    assert_volume(&short, TWO[0], frustum(1.0, 0.8, 4.0));
+    // The wall of a treatment does not say that it is at the first face.
+    let model = stored(&[[(3.0, 1.0), (10.0, 1.0)], [(2.0, 2.0), (3.0, 1.0)]]);
+    let why = steps_for(&model, &treated, &TWO[..1], "0.69.0").unwrap_err();
+    assert!(why.contains("does not run through all"), "{why}");
+    for mut pointed in [tapered, treated] {
+        pointed["bottom"] = json!({"kind": "angled", "included_angle": 2.0});
+        assert!(refused(&pointed).contains("with a drill point"));
+    }
 }
 
 #[test]
