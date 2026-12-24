@@ -25,6 +25,12 @@ mod thin_ring;
 
 const SKETCH: &str = "f3d:model:sketch#1";
 
+/// What a scripted host answers when it is asked for the faces of a body: one flat face.
+fn one_face(command: &Value) -> Value {
+    json!({"body": command["params"]["body"], "faces": [{"name": "top", "area": 100.0,
+        "point": [5.0, 5.0, 10.0], "plane_normal": [0.0, 0.0, 1.0]}]})
+}
+
 /// The projected document with every topology row whole, for a test that edits the rows.
 fn unshared_value(ir: &cadmpeg_ir::CadIr) -> Result<Value, serde_json::Error> {
     let mut document = dutchman_core::ir_wire::to_value(ir)?;
@@ -481,7 +487,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for SweptBox {
                 if command["command"] != "model.faces" {
                     return Err("scripted host without other commands".to_owned());
                 }
-                Ok(json!({"body": command["params"]["body"], "faces": []}))
+                Ok(one_face(command))
             })
             .collect()
     }
@@ -30650,7 +30656,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
                     "document.inspect" => {
                         json!({"bodies": [{"name": "unit cube"}], "timeline": []})
                     }
-                    "model.faces" => json!({"body": command["params"]["body"], "faces": []}),
+                    "model.faces" => one_face(command),
                     "model.edges" => json!({"body": "unit cube", "edges": [{
                         "name": "front|left", "start": [0, 0, 0], "end": [0, 0, 10],
                         "mid": [0, 0, 5], "length": 10.0
@@ -33730,7 +33736,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
             .map(|command| {
                 Ok(match command["command"].as_str().unwrap() {
                     "timeline.suppress" => json!({"suppressed": false}),
-                    "model.faces" => json!({"body": command["params"]["body"], "faces": []}),
+                    "model.faces" => one_face(command),
                     "inspect.compare" => json!({
                         "a": {"faces": (!self.missing_face_counts).then_some(if self.faces && !first { 7 } else { 6 })},
                         "b": {"faces": (!self.missing_face_counts).then_some(6), "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}},

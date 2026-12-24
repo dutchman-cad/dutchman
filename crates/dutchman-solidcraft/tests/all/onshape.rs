@@ -145,6 +145,12 @@ struct Measurements {
     mismatch: &'static str,
 }
 
+/// What a scripted host answers when it is asked for the faces of a body: one flat face.
+fn one_face(command: &Value) -> Value {
+    json!({"body": command["params"]["body"], "faces": [{"name": "top", "area": 100.0,
+        "point": [5.0, 5.0, 10.0], "plane_normal": [0.0, 0.0, 1.0]}]})
+}
+
 impl SolidCraftEvaluator for Measurements {
     fn evaluate(&self, design: &[u8], _: Duration, label: &str) -> Result<Value, String> {
         self.calls.lock().unwrap().push(label.to_owned());
@@ -196,7 +202,7 @@ impl SolidCraftEvaluator for Measurements {
         commands.iter().map(|command| Ok(match command["command"].as_str().unwrap() {
             "timeline.roll_to" => json!({"marker": command["params"]["feature"]}),
             "document.inspect" => json!({"bodies": [{"name": "Plate"}], "timeline": []}),
-            "model.faces" => json!({"body": command["params"]["body"], "faces": []}),
+            "model.faces" => one_face(command),
             "model.edges" => json!({"body": "Plate", "edges": [{"name": "upright", "start": [0,0,0], "end": [0,0,2], "mid": [0,0,1], "length": 2.0}]}),
             other => return Err(format!("Unexpected command {other}")),
         })).collect()
