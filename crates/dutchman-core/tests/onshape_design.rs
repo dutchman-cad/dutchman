@@ -872,11 +872,11 @@ fn projected_row(bytes: &[u8], name: &str) -> (Value, bool) {
 #[test]
 fn a_variable_fillet_is_refused_for_its_setting() {
     for (smooth, refusal) in [
-        (false, "isVariable is not supported yet"),
         (
-            true,
+            false,
             "this Onshape step has a setting that is not supported yet",
         ),
+        (true, "isVariable is not supported yet"),
     ] {
         let (row, _) = projected_row(&variable_fillet(smooth, |_| {}), "Corner round");
         let definition = &row["definition"]["value"];
