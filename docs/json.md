@@ -3719,7 +3719,7 @@ These codes use subject `geometry` and stage `solidcraft`:
 | --- | --- | --- |
 | `geometry/volume-differs` | Degraded | A solid's volume clearly differs from the source's. The detail has both volumes, and `missing_geometry` lists the solid. |
 | `geometry/shape-not-compared` | Info | The file has no reliable reference; the detail says why. The exit code doesn't change. |
-| `geometry/open-surface` | Info | How many bodies of the written design are open surfaces, not solids. A surface model has them too, so the exit code doesn't change. |
+| `geometry/open-surface` | Info | How many bodies of the geometry shown are open surfaces, not solids. A surface model has them too, so the exit code doesn't change. |
 | `geometry/mesh-size-differs` | Info | The display mesh has another size than the converted solid, so the mesh may be older than the model and the volume was not compared. The exit code doesn't change. |
 
 ### Wrong bodies in an assembly
