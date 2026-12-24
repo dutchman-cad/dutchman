@@ -348,6 +348,9 @@ a root that is not one timeline), so conversion keeps the final geometry.
 producer binding; timeline rows remain, but part identities and colors are unbound.
 `design-history/rolled-back` (Degraded) says the source rolled its history back and the
 rolled-back features are written as active features.
+`history/foreign-plane-unsure` (Degraded, subject `components`) names a part and a step that uses a
+plane, axis, or point of another component where the step states it or where the components are
+now, and says why that isn't certain to be its place. The step is converted.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
 not state which entities of that sketch are construction geometry and they were read as
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema

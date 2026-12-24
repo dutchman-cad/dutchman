@@ -144,6 +144,8 @@ pub(super) struct Index<'a> {
     pub nests: BTreeMap<String, Vec<String>>,
     /// The records of the stored history states, read when the first slice with a history asks.
     states: std::sync::OnceLock<Result<super::stored_states::Index, String>>,
+    /// What the report says of planes of other components whose place is not certain.
+    pub unsure: std::sync::Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl<'a> Index<'a> {
@@ -179,6 +181,7 @@ impl<'a> Index<'a> {
             bindings,
             nests: BTreeMap::new(),
             states: std::sync::OnceLock::new(),
+            unsure: std::sync::Mutex::new(std::collections::BTreeSet::new()),
         }
     }
 
