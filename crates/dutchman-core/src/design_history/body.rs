@@ -460,7 +460,10 @@ pub(super) fn project(
                 Some("extend") => true,
                 _ => return Err("whether it heals the gap is not given".into()),
             };
-            json!({"kind":"delete_face","value":{"faces":super::unresolved_topology(historical_or_carried(value.get("faces"), feature, plan), value.get("faces"), "faces")?,"heal":heal}})
+            // A face an earlier step split or merged has another identity in the input state.
+            let refound = super::refound_faces::settle(value.get("faces"), feature, plan)?;
+            let faces = refound.as_ref().or(value.get("faces"));
+            json!({"kind":"delete_face","value":{"faces":super::unresolved_topology(historical_or_carried(faces, feature, plan), value.get("faces"), "faces")?,"heal":heal}})
         }
         "replace_faces" => {
             super::ops::refuse_stated(

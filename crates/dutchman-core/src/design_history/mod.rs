@@ -72,6 +72,7 @@ mod profile_reference;
 #[cfg(feature = "onshape")]
 mod reference;
 pub(crate) mod references;
+mod refound_faces;
 pub mod retention;
 mod shape_binder;
 mod sheet;
