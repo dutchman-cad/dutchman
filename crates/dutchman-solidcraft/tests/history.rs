@@ -30200,3 +30200,45 @@ fn a_chamfer_stays_on_its_own_part_beside_a_body_of_the_same_name() {
         }
     }
 }
+
+#[test]
+fn solidcraft_keeps_the_bevel_of_a_mirrored_copy_on_its_own_part() {
+    let Some(cli) = solidcraft() else { return };
+    let chamfer = json!({"kind": "distance", "distance": 1.0});
+    let ring = [
+        [1.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [0.0, 1.0],
+    ];
+    let blended = input_blend("chamfer", chamfer, false);
+    let blended = with_prism_body(blended, &ring, 0.0, 10.0, |p| p);
+    let mut model = assembly_of_histories();
+    let assembly = model.assembly.as_mut().unwrap();
+    assembly.parts[0].ir = cadmpeg_ir::examples::unit_cube().unwrap().into();
+    assembly.parts[1].ir = blended.ir;
+    // The second copy of the chamfered part is mirrored.
+    assembly.placements[2].transform = [
+        [-1.0, 0.0, 0.0, 70.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let writer = replaying(&cli).verification(Verification::With(cli.clone()));
+    let (bytes, report) = written_with(&model, &writer);
+    let beveled = 1000.0 - 0.5 * 10.0;
+    let built = volumes(&cli, &bytes);
+    let found = built
+        .iter()
+        .filter(|volume| (**volume - beveled).abs() < 0.05)
+        .count();
+    assert_eq!(found, 2, "{built:?}: {:?}", report.losses());
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("at their place")),
+        "{:?}",
+        report.losses()
+    );
+}

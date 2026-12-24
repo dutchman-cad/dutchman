@@ -3703,6 +3703,20 @@ mod tests {
     use crate::testing::{cube, feature, with};
 
     #[test]
+    fn a_cleanup_name_no_step_states_is_not_the_parts_own() {
+        let part = History {
+            features: vec![json!({"type": "extrude", "body_names": ["Block"]})],
+            ..History::default()
+        };
+        let own = ["Block".to_owned(), "Block (2)".to_owned()];
+        assert!(part.owns_bodies(&own, |_| false));
+        // Another part's body has the numbered name.
+        assert!(!part.owns_bodies(&own, |name| name == "Block (2)"));
+        // SolidCraft's own name, which in an assembly can be another part's body.
+        assert!(!part.owns_bodies(&["Body1".to_owned()], |_| false));
+    }
+
+    #[test]
     fn a_stopped_prefix_is_unreachable_only_when_nothing_after_it_builds() {
         let mut history = History {
             features: vec![
