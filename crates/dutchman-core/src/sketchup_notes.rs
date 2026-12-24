@@ -46,7 +46,7 @@ pub const SCENES_NOT_WRITTEN: &str = "sketchup/scenes-not-written";
 pub const SPHERES_AND_TORI: &str = "sketchup/spheres-and-tori";
 /// Code for a file whose tag folders could not be read.
 pub const TAG_FOLDERS_UNREAD: &str = "sketchup/tag-folders-unread";
-/// Code for faces or drawn lines whose tag the file does not name.
+/// Code for placements, faces, or drawn lines whose tag the file does not name.
 pub const TAG_UNNAMED: &str = "sketchup/tag-unnamed";
 /// Code for tags, which a SolidCraft design has no place for.
 pub const TAGS_NOT_WRITTEN: &str = "sketchup/tags-not-written";
