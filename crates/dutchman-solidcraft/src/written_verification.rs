@@ -22,6 +22,17 @@ struct Opened {
     /// The same design with the Parts library picture added, which no opening reads.
     pictured: Option<[u8; 32]>,
     answer: Value,
+    /// How long the build's longest opening took, which had the most bodies to compute.
+    took: Duration,
+}
+
+/// What the build's own opening says of a finished design.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Built {
+    pub(crate) answer: Value,
+    /// Whether it was opened exactly as it is, and not before the picture was added.
+    pub(crate) same: bool,
+    pub(crate) took: Duration,
 }
 
 /// The answer the last opening check of a conversion got, with the hash of the bytes it opened.
@@ -30,12 +41,13 @@ struct Opened {
 pub(crate) struct LastOpening(Arc<Mutex<Option<Opened>>>);
 
 impl LastOpening {
-    pub(crate) fn keep(&self, design: &[u8], answer: Value) {
+    pub(crate) fn keep(&self, design: &[u8], answer: Value, took: Duration) {
         if let Ok(mut last) = self.0.lock() {
             *last = Some(Opened {
                 design: Sha256::digest(design).into(),
                 pictured: None,
                 answer,
+                took,
             });
         }
     }
@@ -51,13 +63,16 @@ impl LastOpening {
         }
     }
 
-    /// The answer, when it was for these bytes, and whether they were opened exactly as they
-    /// are, or before the picture was added.
-    pub(crate) fn of(&self, design: &[u8]) -> Option<(Value, bool)> {
+    /// The answer, when it was for these bytes, with or without the picture.
+    pub(crate) fn of(&self, design: &[u8]) -> Option<Built> {
         let hash: [u8; 32] = Sha256::digest(design).into();
         let last = self.0.lock().ok()?.take()?;
         let same = last.design == hash;
-        (same || last.pictured == Some(hash)).then_some((last.answer, same))
+        (same || last.pictured == Some(hash)).then_some(Built {
+            answer: last.answer,
+            same,
+            took: last.took,
+        })
     }
 }
 
@@ -154,13 +169,25 @@ impl SolidCraftWriter {
             let steps_follow = rolls && !features.is_empty();
             let result = match built {
                 // The file with its picture is opened by the check of its steps.
-                Some((answer, same)) if (same || steps_follow) && cli.answers_alike(bytes) => {
+                Some(built) if (built.same || steps_follow) && cli.answers_alike(bytes) => {
                     from_build = true;
-                    answer
+                    built.answer
+                }
+                // This opening computes every body again. Where the build's took longer than this
+                // one may, asking would only run out of time.
+                Some(built) if steps_follow && built.took > opening_limit(allowance) => {
+                    unconfirmed = Some(format!(
+                        "SolidCraft took {:.0} s to open it while it was built, and the opening \
+                         that would show it may take {:.0} s, so it was not started",
+                        built.took.as_secs_f64(),
+                        opening_limit(allowance).as_secs_f64()
+                    ));
+                    from_build = true;
+                    built.answer
                 }
                 // The build saw every step rebuild. What is left to learn is whether another
                 // computer sees the same, and that has a time of its own: the steps keep theirs.
-                Some((answer, _)) if steps_follow => {
+                Some(built) if steps_follow => {
                     let opened = cli
                         .first_opening(bytes, opening_share(allowance), "saved design opening")
                         .map_err(|why| limit_reason(why, started.elapsed()));
@@ -171,7 +198,7 @@ impl SolidCraftWriter {
                         Err(why) if why.starts_with("time limit") => {
                             unconfirmed = Some(why);
                             from_build = true;
-                            answer
+                            built.answer
                         }
                         opened => opened?,
                     }
@@ -346,6 +373,12 @@ fn opening_share(allowance: Duration) -> Duration {
         half.saturating_sub(crate::evaluator::INSPECTION_TIME)
             .max(half / 2)
     }
+}
+
+/// The longest that opening can run: its share, with the grace an opening gets beyond it.
+fn opening_limit(allowance: Duration) -> Duration {
+    let share = opening_share(allowance);
+    share.saturating_add(share.min(crate::evaluator::INSPECTION_TIME))
 }
 
 fn remaining(

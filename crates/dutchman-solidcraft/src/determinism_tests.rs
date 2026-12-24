@@ -487,7 +487,7 @@ fn a_finished_design_is_opened_once_where_the_same_bytes_give_the_same_answer() 
         let writer = SolidCraftWriter::new().evaluator(host.clone());
         let answer = host.evaluate(design, DEFAULT_TIMEOUT, "opening").unwrap();
         let built = written_verification::LastOpening::default();
-        built.keep(design, answer);
+        built.keep(design, answer, Duration::ZERO);
         let mut report = Report::default();
         writer.verify_written(&model, design, &built, &mut report, None);
         let asked = host.asked.lock().unwrap().clone();
@@ -512,9 +512,9 @@ fn a_finished_design_is_opened_once_where_the_same_bytes_give_the_same_answer() 
 #[test]
 fn an_opening_answers_only_for_its_own_bytes_and_only_once() {
     let last = written_verification::LastOpening::default();
-    last.keep(b"design", serde_json::json!({"bodies": []}));
+    last.keep(b"design", serde_json::json!({"bodies": []}), Duration::ZERO);
     assert_eq!(last.of(b"other design"), None);
-    last.keep(b"design", serde_json::json!({"bodies": []}));
+    last.keep(b"design", serde_json::json!({"bodies": []}), Duration::ZERO);
     assert!(last.of(b"design").is_some());
     assert_eq!(last.of(b"design"), None);
 }
@@ -522,15 +522,22 @@ fn an_opening_answers_only_for_its_own_bytes_and_only_once() {
 #[test]
 fn the_picture_changes_nothing_of_an_answer_for_the_same_design() {
     let answer = || serde_json::json!({"bodies": []});
+    let built = |same| {
+        Some(written_verification::Built {
+            answer: answer(),
+            same,
+            took: Duration::ZERO,
+        })
+    };
     let last = written_verification::LastOpening::default();
-    last.keep(b"design", answer());
+    last.keep(b"design", answer(), Duration::ZERO);
     last.picture_added(b"design", b"pictured");
-    assert_eq!(last.of(b"pictured"), Some((answer(), false)));
-    last.keep(b"design", answer());
+    assert_eq!(last.of(b"pictured"), built(false));
+    last.keep(b"design", answer(), Duration::ZERO);
     last.picture_added(b"design", b"pictured");
-    assert_eq!(last.of(b"design"), Some((answer(), true)));
+    assert_eq!(last.of(b"design"), built(true));
     // The picture of another design, and one from before the last answer, say nothing.
-    last.keep(b"design", answer());
+    last.keep(b"design", answer(), Duration::ZERO);
     last.picture_added(b"other", b"pictured");
     assert_eq!(last.of(b"pictured"), None);
 }
@@ -678,10 +685,60 @@ fn a_design_with_its_picture_is_opened_by_the_check_of_its_steps() {
     let built = written_verification::LastOpening::default();
     // Without a step to check, nothing else would open the file as it is given out.
     for (mut report, openings) in [(report, 0), (Report::default(), 1)] {
-        built.keep(b"design", serde_json::json!({"bodies":[],"timeline":[]}));
+        built.keep(
+            b"design",
+            serde_json::json!({"bodies":[],"timeline":[]}),
+            Duration::ZERO,
+        );
         built.picture_added(b"design", b"pictured");
         writer.verify_written(&model, b"pictured", &built, &mut report, None);
         assert_eq!(host.given("saved design opening").len(), openings);
+    }
+}
+
+#[test]
+fn a_design_that_opened_too_slowly_while_built_is_not_opened_again_for_another_computer() {
+    let model = many_steps();
+    let allowance = Duration::from_secs(120);
+    // This opening may take 60 s.
+    for (seconds, openings) in [(1, 1), (60, 1), (61, 0)] {
+        let host = OpensElsewhere::new(false, Elsewhere::Same);
+        let writer = SolidCraftWriter::new()
+            .evaluator(host.clone())
+            .opening_timeout(allowance);
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        let before = host.given("saved design opening").len();
+        let steps = host.given("saved design checkpoints").len();
+        let built = written_verification::LastOpening::default();
+        built.keep(
+            &bytes,
+            serde_json::json!({"bodies": [{"name": "Body"}], "timeline": []}),
+            Duration::from_secs(seconds),
+        );
+        writer.verify_written(&model, &bytes, &built, &mut report, None);
+        let opened = host.given("saved design opening").len() - before;
+        assert_eq!(opened, openings, "{seconds} s");
+        // The steps are checked in both cases.
+        assert!(host.given("saved design checkpoints").len() > steps);
+        let evidence = report.verification_checks().last().unwrap();
+        assert_eq!(evidence["not_checked"], 0, "{evidence}");
+        if openings == 1 {
+            assert_eq!(evidence["opening"], "own");
+            assert_eq!(evidence["status"], "complete");
+        } else {
+            assert_eq!(evidence["opening"], "not_confirmed");
+            let why = evidence["reason"].as_str().unwrap();
+            assert!(
+                why.contains("opens the same on another computer")
+                    && why.contains("took 61 s to open it while it was built")
+                    && why.contains("may take 60 s, so it was not started")
+                    && why.contains("its steps were checked as they open here"),
+                "{why}"
+            );
+            assert!(!matches!(report.outcome().unwrap().check, Check::Verified));
+        }
     }
 }
 
@@ -796,7 +853,7 @@ esac > "$last"
         assert!(said.contains("opens without any body"), "{said}");
         // An answer kept from the build is not a first opening of a design with such a body.
         let kept = written_verification::LastOpening::default();
-        kept.keep(DESIGN, stored);
+        kept.keep(DESIGN, stored, Duration::ZERO);
         let mut report = Report::default();
         writer.verify_written(&model, DESIGN, &kept, &mut report, None);
         assert_eq!(report.failed_steps().len(), 1, "{first}");
