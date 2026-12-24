@@ -50186,11 +50186,23 @@ fn a_name_whose_replay_fails_is_not_stated() {
     let mut model = assembly_of_histories();
     let parts = &mut model.assembly.as_mut().unwrap().parts;
     for at in 0..2 {
-        parts[at].ir = unnamed_filleted_part().ir;
+        // The stored state after the block lists two bodies the source holds no record of, so
+        // the block states no name by itself.
+        let mut wire = unshared_value(&unnamed_filleted_part().ir).unwrap();
+        wire["model"]["feature_result_topologies"] = json!([{
+            "id": "synthetic:result:state#0", "output_of": "f3d:model:feature#2",
+            "members": [{"kind": "body", "id": "synthetic:gone:body#1"},
+                {"kind": "body", "id": "synthetic:gone:body#2"}],
+        }]);
+        parts[at].ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
     }
     let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RefusesStatedNames));
     let (document, report) = convert(&model, &writer);
     let features = document["features"].as_array().unwrap();
+    assert!(
+        features.iter().any(|f| f["type"] == "extrude"),
+        "{report:?}"
+    );
     assert!(
         features
             .iter()
