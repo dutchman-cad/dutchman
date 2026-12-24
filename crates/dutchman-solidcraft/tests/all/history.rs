@@ -41548,6 +41548,10 @@ fn a_hole_to_a_plane_from_a_datum_bores_as_deep_as_the_source() {
     operation["extent"] = json!({"kind":"to_plane","value":{"inputs":[],"after":[],
         "resolved_in":{},"resolved":{"origin":xyz([0.0, 0.0, 6.0]),
             "normal":xyz([0.0, 0.0, 1.0]),"x_axis":xyz([1.0, 0.0, 0.0])}}});
+    // A source that places a hole states which way it drills; the history rows the fixture
+    // is rebuilt from keep that on the placement only.
+    operation["direction"] = json!({"inputs":[],"after":[],"resolved_in":{},
+        "resolved":xyz([0.0, 0.0, -1.0])});
     *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let writer = SolidCraftWriter::new()
         .verification(Verification::Off)
