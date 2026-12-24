@@ -3415,7 +3415,9 @@ pub(super) fn final_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
 }
 
 fn final_outputs_at<'a>(index: &StateIndex<'a>, place: Option<&Place<'a>>) -> Vec<String> {
-    let Some(place) = place.filter(|place| !index.omits_around(place)) else {
+    let Some(place) =
+        place.filter(|place| !index.omits_around(place) && !index.omits_earlier(place))
+    else {
         return Vec::new();
     };
     let Some((_, after, records)) = bodies(index, place.scope, &place.after) else {

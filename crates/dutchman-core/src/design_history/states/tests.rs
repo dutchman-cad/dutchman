@@ -3422,6 +3422,26 @@ fn a_body_left_out_of_the_state_before_a_sketch_is_not_new_after_it() {
 }
 
 #[test]
+fn a_final_body_left_out_of_the_state_before_a_sketch_is_no_output_of_the_step_after_it() {
+    let (ir, last, other) = second_body_after_a_sketch();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+    // The state before the sketch holds the other body alone, the one after the step both.
+    wire["design"]["evaluations"][0] = state(1, 1, &elsewhere(&ir));
+    let outputs = |omitted: &[&str]| {
+        let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let losses: Vec<_> = omitted.iter().map(|bodies| stopped(bodies)).collect();
+        crate::design_history::omitted::record(&mut ir, &losses);
+        super::StateIndex::new(&ir).final_outputs(&feature_id(3))
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(outputs(&[&last]), none);
+    // A state that leaves nothing out says that the step made the body.
+    assert_eq!(outputs(&[]), [last.as_str()]);
+    assert_eq!(outputs(&[&other]), [last.as_str()]);
+}
+
+#[test]
 fn a_step_that_sweeps_one_region_names_its_body_beside_omitted_ones() {
     let region = |n: u32| {
         let ring: Vec<Value> = (0..4)
