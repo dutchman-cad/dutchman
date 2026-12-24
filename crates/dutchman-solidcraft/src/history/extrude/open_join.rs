@@ -730,9 +730,9 @@ mod tests {
     fn at_plane(height: f64, slope: f64) -> Value {
         let length = slope.hypot(1.0);
         json!({"termination":{"kind":"to_plane","plane":{
-            "origin":[0.0,0.0,height],
-            "normal":[0.0,-slope / length,1.0 / length],
-            "u_axis":[1.0,0.0,0.0]}}})
+            "origin":{"x":0.0,"y":0.0,"z":height},
+            "normal":{"x":0.0,"y":-slope / length,"z":1.0 / length},
+            "u_axis":{"x":1.0,"y":0.0,"z":0.0}}}})
     }
 
     /// A join with `extent` on the rectangle extruded by 6.
