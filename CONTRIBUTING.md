@@ -373,7 +373,8 @@ Release promotion also stops on every open issue labeled `0.7-blocker` (the labe
 version being released). It checks the tagged sources before selecting artifacts, including
 on dry runs, which use the workspace version and never publish. An approved known
 issue can ship using `--allow-file scripts/release-blockers-allowed.txt`; each line
-must be `#1234: Reason to ship`, with `//` for comments. Stale entries fail the check.
+must be `#1234: Reason to ship`, with `//` for comments. An entry that matches no
+blocker is only pointed out.
 Malformed markers always fail, including allowed issues.
 
 ### Use CI-built binaries instead of building locally

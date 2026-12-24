@@ -63,8 +63,14 @@ const TEXT: &str = r##"#[ignore = "0.7-blocker"]"##;
                 allow.write_text('#1234: Ship as a known issue.\n')
                 self.assertFalse(GUARD.check(root, 'v0.7.2', allow)[1])
                 self.assertTrue(GUARD.check(root, 'v0.8.0', allow)[1])
-                allow.write_text('#9999: Stale entry.\n')
-                self.assertTrue(GUARD.check(root, allow_file=allow)[1])
+                # Allowed, then fixed: the line is out of date, and the release isn't at fault.
+                allow.write_text('#1234: Ship as a known issue.\n#9999: Stale entry.\n')
+                with contextlib.redirect_stderr(io.StringIO()) as said:
+                    self.assertFalse(GUARD.check(root, 'v0.7.2', allow)[1])
+                self.assertIn('#9999 matches no blocker', said.getvalue())
+                # An older branch has no such file. Nothing is allowed then, and nothing breaks.
+                self.assertFalse(GUARD.check(root, 'v0.6.9', root / 'none.txt')[1])
+                self.assertTrue(GUARD.check(root, 'v0.7.2', root / 'none.txt')[1])
                 allow.write_text('#1234\n')
                 self.assertTrue(GUARD.check(root, allow_file=allow)[1])
                 with self.assertRaises(ValueError):

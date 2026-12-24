@@ -97,7 +97,8 @@ def check(root, tag=None, allow_file=None, open_issues=()):
         blockers.extend(found)
         errors.extend(bad)
     allowed = set()
-    if allow_file:
+    # A release tagged on an older branch may not have the file yet: then nothing is allowed.
+    if allow_file and allow_file.exists():
         for line, text in enumerate(allow_file.read_text().splitlines(), 1):
             if not text.strip() or text.lstrip().startswith('//'):
                 continue
@@ -109,8 +110,9 @@ def check(root, tag=None, allow_file=None, open_issues=()):
             else:
                 allowed.add(match[1])
         known = {b['issue'] for b in blockers} | {f"#{i['number']}" for i in open_issues}
+        # Fixed since it was allowed, or it blocks another version. That's no reason to stop a release.
         for issue in sorted(allowed - known):
-            errors.append(f'{allow_file}: {issue} matches no blocker')
+            print(f'note: {allow_file}: {issue} matches no blocker, so its line can go', file=sys.stderr)
     if tag:
         if re.fullmatch(r'v0\.0\.0-dryrun[\w.-]*', tag):
             version = tomllib.loads((root / 'Cargo.toml').read_text())['workspace']['package']['version']
@@ -150,6 +152,10 @@ def main():
             print(f"{b['file']}:{b['line']}: {b['test']} {b['issue']}: {b['version']}-blocker: {b['reason']}")
     for error in errors:
         print(error, file=sys.stderr)
+    if args.tag:
+        looked = f'{len(blockers)} marked tests and {len(issues)} open issues'
+        print(f'{args.tag}: stopped by known regressions ({looked} read).' if errors else
+              f'{args.tag}: no known regression stops it ({looked} read).', file=sys.stderr)
     return bool(errors)
 
 
