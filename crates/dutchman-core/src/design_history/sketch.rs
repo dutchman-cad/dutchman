@@ -415,6 +415,13 @@ impl<'a> Sketches<'a> {
         else {
             return Ok(selected);
         };
+        // The caller has proved that this producer carries exactly this sketch, so its result
+        // is a pick of the whole sketch.
+        for pick in picks.iter_mut() {
+            if pick.pointer("/target/kind").and_then(Value::as_str) == Some("feature_result") {
+                *pick = json!({"target":{"kind":"sketch","value":sketch}});
+            }
+        }
         let entity_picks = picks
             .iter()
             .all(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
@@ -458,10 +465,6 @@ impl<'a> Sketches<'a> {
             }
         }
         for pick in picks {
-            // The caller has proved that this producer carries exactly this sketch.
-            if pick.pointer("/target/kind").and_then(Value::as_str) == Some("feature_result") {
-                *pick = json!({"target":{"kind":"sketch","value":sketch}});
-            }
             if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_loop_region") {
                 let target = pick.get("target").ok_or("a loop region has no target")?;
                 let region = self.loop_region(target)?;
