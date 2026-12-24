@@ -3,15 +3,17 @@
 //! SketchUp takes points nearer than 0.001 inch as one, and the reader keeps a face flat when its
 //! corners are off the plane by a little. A target told that such a shape is exact to a millionth
 //! of a millimeter works hard to repair every corner. So we measure how far the corners are from
-//! the surfaces and the curves that meet there, and state a value with room above that. Nothing is moved, and the model's own tolerances
-//! stay as they are, since our checks and the STEP writer decide by them.
+//! the surfaces and the curves that meet there, and how far an arc is from the faces beside it, and
+//! state a value with room above that. Nothing is moved, and the model's own tolerances stay as they
+//! are, since our checks and the STEP writer decide by them.
 
 #[cfg(test)]
-#[allow(clippy::unwrap_used)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests;
 
 use std::collections::HashMap;
 
+use cadmpeg_ir::geometry::analytic::CircleCurve;
 use cadmpeg_ir::geometry::{
     CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry,
 };
@@ -33,11 +35,15 @@ const ROOM: f64 = 20.0;
 /// nearer than the accuracy as one.
 const BELOW_EDGES: f64 = 4.0;
 
-/// The accuracy to state for a SketchUp model, in millimeters: 20 times how far its corners are from
-/// the surfaces and curves they lie on, rounded up to two digits, and at most 0.0254. It is less
-/// where an edge is so short that its ends could be taken as one, but never less than that distance.
-/// `None` when the model's own tolerance already covers the distance, and for a model of any other
-/// format.
+/// How many equal steps we divide an arc into, to measure it where they meet. Few arcs are longer
+/// than half a turn, so hardly any of one is farther off than the farthest of those points.
+const ARC_STEPS: u32 = 16;
+
+/// The accuracy to state for a SketchUp model, in millimeters: 20 times how far its corners and arcs
+/// are from the surfaces and curves they lie on, rounded up to two digits, and at most 0.0254. It is
+/// less where an edge is so short that its ends could be taken as one, but never less than that
+/// distance. `None` when the model's own tolerance already covers the distance, and for a model of
+/// any other format.
 pub fn stated_accuracy(ir: &CadIr) -> Option<f64> {
     let mut bodies = ir.geometry.bodies.iter();
     if ir.geometry.bodies.is_empty() || !bodies.all(|body| body.id.as_str().starts_with(SKETCHUP)) {
@@ -58,9 +64,18 @@ fn rounded_up(value: f64) -> f64 {
     ((value / step).ceil() * step).max(value).min(MOST)
 }
 
-/// The farthest that a corner is from the curve of an edge that ends there, or from the surface
-/// of a face that the edge bounds, and how far apart the ends of the shortest edge are. What has no
-/// place, or a shape we can't measure, is passed over.
+/// Where an edge is measured.
+struct Along<'a> {
+    ends: [Point3; 2],
+    /// The circle and the angles at the ends, for an arc. A straight edge is no farther from a
+    /// flat face than its ends are.
+    arc: Option<(&'a CircleCurve, [f64; 2])>,
+}
+
+/// The farthest that a corner is from the curve of an edge that ends there, or that an edge is from
+/// the surface of a face it bounds, and how far apart the ends of the shortest edge are. A round rim
+/// keeps only two of its corners, so its arcs are measured between them too. What has no place, or a
+/// shape we can't measure, is passed over.
 fn measured(ir: &CadIr) -> (f64, f64) {
     let geometry = &ir.geometry;
     let points: HashMap<&str, Point3> = geometry
@@ -79,7 +94,7 @@ fn measured(ir: &CadIr) -> (f64, f64) {
         .map(|curve| (curve.id.as_str(), &curve.geometry))
         .collect();
     let (mut off, mut shortest) = (0.0_f64, f64::INFINITY);
-    let mut edges: HashMap<&str, [Point3; 2]> = HashMap::with_capacity(geometry.edges.len());
+    let mut edges: HashMap<&str, Along> = HashMap::with_capacity(geometry.edges.len());
     for edge in &geometry.edges {
         let Some(ends) = &edge.ends else { continue };
         let start = corners.get(ends.start.as_str()).copied();
@@ -93,12 +108,17 @@ fn measured(ir: &CadIr) -> (f64, f64) {
         }
         let curve = edge.carrier.curve();
         let curve = curve.and_then(|curve| curves.get(curve.as_str()).copied());
+        let mut arc = None;
         if let Some(CurveGeometry::Solved(curve)) = curve {
             for at in [start, end] {
                 off = off.max(from_curve(curve, at).unwrap_or(0.0));
             }
+            if let SolvedCurveGeometry::Circle(circle) = curve {
+                arc = edge.param_range().map(|range| (circle, range.get()));
+            }
         }
-        edges.insert(edge.id.as_str(), [start, end]);
+        let ends = [start, end];
+        edges.insert(edge.id.as_str(), Along { ends, arc });
     }
     let surfaces: HashMap<&str, &SurfaceGeometry> = geometry
         .surfaces
@@ -117,15 +137,30 @@ fn measured(ir: &CadIr) -> (f64, f64) {
         .collect();
     for coedge in &geometry.coedges {
         let surface = loops.get(coedge.owner_loop.as_str()).copied();
-        let ends = edges.get(coedge.edge.as_str());
-        let Some((SurfaceGeometry::Solved(surface), ends)) = surface.zip(ends) else {
+        let edge = edges.get(coedge.edge.as_str());
+        let Some((SurfaceGeometry::Solved(surface), edge)) = surface.zip(edge) else {
             continue;
         };
-        for &at in ends {
+        let arc = edge.arc.into_iter();
+        let between = arc.flat_map(|(circle, range)| between(circle, range));
+        for at in edge.ends.into_iter().chain(between) {
             off = off.max(from_surface(surface, at).unwrap_or(0.0));
         }
     }
     (off, shortest)
+}
+
+/// The points between the ends of an arc, which is given by the angles there.
+fn between(circle: &CircleCurve, [from, to]: [f64; 2]) -> impl Iterator<Item = Point3> {
+    let (center, radius) = (circle.center().get(), circle.radius().get());
+    let axis = *circle.frame().axis().as_raw();
+    let start = *circle.frame().reference().as_raw();
+    let (out, side) = (start.scale(radius), axis.cross(start).scale(radius));
+    (1..ARC_STEPS).map(move |step| {
+        let angle = from + (to - from) * f64::from(step) / f64::from(ARC_STEPS);
+        let (sin, cos) = angle.sin_cos();
+        center.translated(out, cos).translated(side, sin)
+    })
 }
 
 /// How far a point is from an axis, and how far along it.

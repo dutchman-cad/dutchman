@@ -1,7 +1,10 @@
 //! The accuracy stated for models that this adapter builds.
 
+use std::f64::consts::{FRAC_PI_2, TAU};
+
 use dutchman_skp::{Body, Cavity, Document, Face, Instance, Limits, Part, Point};
 
+use super::round::tests::{block, reversed, strips, upright};
 use super::{build, with_rigid_placements};
 use crate::{stated_accuracy, Model, Report};
 
@@ -140,6 +143,31 @@ fn a_cavity_counts_too() {
     }];
     let model = loose(vec![hollow]);
     assert_states(stated_accuracy(&model.ir), RAISED / 2.0);
+}
+
+#[test]
+fn an_arc_counts_between_its_ends() {
+    // The top leans along X by 0.0001, about the line across the middle of the hole.
+    let mut faces = block();
+    for point in faces.iter_mut().flat_map(|face| &mut face.outer) {
+        if point[2] == 10.0 {
+            point[2] += (point[0] - 20.0) * 1e-4;
+        }
+    }
+    // The two corners that the rim keeps are on that line, and so on the face.
+    let place = [20.0, 15.0, 0.0];
+    let hole = upright(place, (5.0, 10.0), (FRAC_PI_2, TAU), false, faces.len());
+    let [low, high] = &hole.rims;
+    faces[0].holes.push(low.clone());
+    faces[1].holes.push(reversed(high));
+    faces.extend(strips(&hole));
+    let model = loose(vec![Body {
+        cylinders: vec![hole],
+        ..solid(faces)
+    }]);
+    // The hole is round, in two halves.
+    assert_eq!(model.ir.geometry.faces.len(), 8);
+    assert_states(stated_accuracy(&model.ir), 5.0 * 1e-4);
 }
 
 #[test]
