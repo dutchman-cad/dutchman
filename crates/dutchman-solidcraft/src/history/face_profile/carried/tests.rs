@@ -182,7 +182,34 @@ fn written_in(
         .enumerate()
         .map(|(at, row)| (row["id"].as_u64().unwrap(), at.min(1)))
         .collect();
-    let outcome = |kind: &str| FeatureOutcome {
+    let mut mapping = Mapping {
+        withdrawn: Vec::new(),
+        notes: Report::default(),
+        result: Ok(History {
+            features,
+            sources,
+            blends,
+            next_id: 1001,
+            ..History::default()
+        }),
+        features: vec![outcome("extrude"), outcome(kind)],
+        references: History::default(),
+        keep_sketches: true,
+    };
+    prove(&mut mapping, before);
+    let history = mapping.result.unwrap();
+    match mapping.features[1].reason.clone() {
+        Some(reason) => {
+            assert_eq!(history.features.len(), 1, "{:?}", history.features);
+            assert!(history.stop.is_some());
+            Err(reason)
+        }
+        None => Ok(history.features),
+    }
+}
+
+fn outcome(kind: &str) -> FeatureOutcome {
+    FeatureOutcome {
         body_unchecked: false,
         source_id: None,
         selected_face_ids: Vec::new(),
@@ -200,23 +227,13 @@ fn written_in(
         final_body: false,
         inferred: None,
         stated: None,
-    };
-    let mut mapping = Mapping {
-        withdrawn: Vec::new(),
-        notes: Report::default(),
-        result: Ok(History {
-            features,
-            sources,
-            blends,
-            next_id: 1001,
-            ..History::default()
-        }),
-        features: vec![outcome("extrude"), outcome(kind)],
-        references: History::default(),
-        keep_sketches: true,
-    };
+    }
+}
+
+/// Runs the waiting proofs of `mapping` where every step starts from `before`.
+fn prove(mapping: &mut Mapping, before: &Replay) {
     prove_blends(
-        &mut mapping,
+        mapping,
         |_, after, faces| {
             assert!(faces, "finding a face needs the rebuilt faces");
             Ok(after.iter().map(|_| Ok(before.clone())).collect())
@@ -226,15 +243,6 @@ fn written_in(
         |_, _, _| Ok(infer::Fit::Unknown),
         |_, _| Err(String::new()),
     );
-    let history = mapping.result.unwrap();
-    match mapping.features[1].reason.clone() {
-        Some(reason) => {
-            assert_eq!(history.features.len(), 1, "{:?}", history.features);
-            assert!(history.stop.is_some());
-            Err(reason)
-        }
-        None => Ok(history.features),
-    }
 }
 
 fn refused(kind: &str, definition: &Value, before: &Replay, expected: &str) {
@@ -628,5 +636,133 @@ fn an_arc_of_the_boundary_keeps_its_turn_whichever_way_its_axis_points() {
             panic!("{boundary:?}");
         };
         assert!(axis[2] > 0.0);
+    }
+}
+
+/// A stored state of one step's bodies `a` and `b`, each known by its top: a rectangle from its
+/// low to its high corner at a height.
+fn tops(bodies: [([f64; 2], [f64; 2], f64); 2]) -> Value {
+    let mut state = json!({"bodies": ["a", "b"], "faces": [], "edge_geometry": [],
+        "face_owners": [], "face_geometry": []});
+    for (id, (low, high, z)) in ["a", "b"].into_iter().zip(bodies) {
+        let face = format!("{id}-top");
+        let one = unnamed_owner(low, high, z);
+        for edge in one["feature_input_topologies"][0]["edge_geometry"]
+            .as_array()
+            .unwrap()
+        {
+            let mut edge = edge.clone();
+            edge["edge"] = json!(format!("{id}-{}", edge["edge"].as_str().unwrap()));
+            edge["faces"] = json!([face]);
+            state["edge_geometry"].as_array_mut().unwrap().push(edge);
+        }
+        for (key, row) in [
+            ("faces", json!(face)),
+            ("face_owners", json!({"face": face, "body": id})),
+            (
+                "face_geometry",
+                json!({"face": face, "surface": {"kind": "plane"}}),
+            ),
+        ] {
+            state[key].as_array_mut().unwrap().push(row);
+        }
+    }
+    state
+}
+
+/// An extrude that makes two solids, a fillet of the first of them, and a cut that picks the
+/// stored body `b`, after the proof on `before`. The error is why the cut stops.
+fn told_apart(state: &Value, before: &Replay) -> Result<Vec<Value>, (String, Vec<Value>)> {
+    let bodies = [("a", "Body 1"), ("b", "Body 2")].map(|(id, name)| (id.into(), name.into()));
+    let names = vec!["Body 1".to_owned(), "Body 2".to_owned()];
+    let mut proof = solids(state, &bodies, names).unwrap();
+    proof.feature = 2;
+    proof.outcome = 2;
+    let mut mapping = Mapping {
+        withdrawn: Vec::new(),
+        notes: Report::default(),
+        result: Ok(History {
+            features: vec![
+                json!({"id": 1, "type": "extrude", "operation": "new_body",
+                    "body_names": ["Body 1", "Body 2"]}),
+                // The replay gave this name: it is that of the solid, whichever body it is.
+                json!({"id": 2, "type": "fillet", "body": "Body 1"}),
+                json!({"id": 3, "type": "extrude", "operation": "cut", "targets": ["Body 2"]}),
+            ],
+            sources: BTreeMap::from([(1, 0), (2, 1), (3, 2)]),
+            blends: vec![proof],
+            next_id: 4,
+            ..History::default()
+        }),
+        features: vec![outcome("extrude"), outcome("fillet"), outcome("extrude")],
+        references: History::default(),
+        keep_sketches: true,
+    };
+    prove(&mut mapping, before);
+    let features = mapping.result.unwrap().features;
+    match mapping.features[2].reason.clone() {
+        Some(reason) => Err((reason, features)),
+        None => Ok(features),
+    }
+}
+
+#[test]
+fn bodies_made_together_get_the_names_of_the_solids_they_are() {
+    let left = ([0.0; 2], [10.0; 2], 10.0);
+    let right = ([20.0, 0.0], [34.0, 10.0], 10.0);
+    let before = replay(&[
+        ("Body 1", &[("", [0.0; 3], [10.0; 3])]),
+        ("Body 2", &[("", [20.0, 0.0, 0.0], [34.0, 10.0, 10.0])]),
+    ]);
+    // The solids come in the order of the ids: nothing changes.
+    let features = told_apart(&tops([left, right]), &before).unwrap();
+    assert_eq!(features[0]["body_names"], json!(["Body 1", "Body 2"]));
+    assert_eq!(features[1]["body"], "Body 1");
+    assert_eq!(features[2]["targets"], json!(["Body 2"]));
+    // They come the other way round: body `b` is the first solid.
+    let features = told_apart(&tops([right, left]), &before).unwrap();
+    assert_eq!(features[0]["body_names"], json!(["Body 2", "Body 1"]));
+    assert_eq!(features[1]["body"], "Body 2");
+    assert_eq!(features[2]["targets"], json!(["Body 2"]));
+}
+
+#[test]
+fn bodies_made_together_that_the_replay_does_not_tell_apart_stop_the_step() {
+    let left = ([0.0; 2], [10.0; 2], 10.0);
+    let right = ([20.0, 0.0], [34.0, 10.0], 10.0);
+    let right_block: Block<'_> = ("", [20.0, 0.0, 0.0], [34.0, 10.0, 10.0]);
+    let below: Block<'_> = ("", [0.0; 3], [10.0; 3]);
+    let above: Block<'_> = ("", [0.0, 0.0, 10.0], [10.0, 10.0, 15.0]);
+    for (state, before, expected) in [
+        // No solid has the top of the second body.
+        (
+            tops([left, ([20.0, 0.0], [33.0, 10.0], 10.0)]),
+            replay(&[("Body 1", &[below]), ("Body 2", &[right_block])]),
+            "is not among the faces SolidCraft rebuilds",
+        ),
+        // Two solids that touch both have the only face known of the first.
+        (
+            tops([left, right]),
+            replay(&[
+                ("Body 1", &[below]),
+                ("Body 2", &[above]),
+                ("Body 3", &[right_block]),
+            ]),
+            "not found on exactly one rebuilt body",
+        ),
+        // The body with that face is one another step made.
+        (
+            tops([left, right]),
+            replay(&[("Body 1", &[below]), ("Other", &[right_block])]),
+            "on a body another step made",
+        ),
+    ] {
+        let (reason, features) = told_apart(&state, &before).unwrap_err();
+        assert!(reason.contains("that one step made together"), "{reason}");
+        assert!(reason.contains(expected), "{reason}");
+        // The cut is gone, and the fillet still finds its solid.
+        assert_eq!(features.len(), 2);
+        assert_eq!(features[0]["body_names"], json!(["Body 1", "Body 2"]));
+        assert_eq!(features[1]["body"], "Body 1");
     }
 }

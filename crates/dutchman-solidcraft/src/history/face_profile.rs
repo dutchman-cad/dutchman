@@ -3138,116 +3138,7 @@ fn prove_selected(
     let mut sides = Vec::new();
     let mut identities = Vec::new();
     for face in &proof.faces {
-        // SolidCraft measures a face with curved edges from its mesh, a little under the exact
-        // area, so those faces are compared to a percent and the edges decide.
-        let curved = face
-            .edges
-            .iter()
-            .any(|edge| !matches!(edge, Edge::Line { .. }));
-        let slack = if curved {
-            crate::tolerances::FACE_AREA_CURVED
-        } else {
-            crate::tolerances::FACE_AREA_STRAIGHT
-        };
-        let mut found = Vec::new();
-        // The nearest in area of the faces on its plane, for the reason a face is not found.
-        let mut nearest: Option<Nearest<'_>> = None;
-        for (body_index, ((_, edges), faces)) in replay.bodies.iter().zip(&replay.faces).enumerate()
-        {
-            for (face_index, candidate) in faces.iter().enumerate() {
-                let cylindrical = if proof.cylindrical_terminal {
-                    Some(cylinder_carrier(face, false)?)
-                } else {
-                    None
-                };
-                let outward = if let Some(source) = &cylindrical {
-                    let Some(rebuilt) = candidate.cylinder else {
-                        continue;
-                    };
-                    let delta = sub(rebuilt.origin, source.origin);
-                    if (dot(rebuilt.axis, source.axis).abs() - 1.0).abs() > ANGLE
-                        || (rebuilt.radius - source.radius).abs() > NEAR
-                        || norm(sub(delta, scale(source.axis, dot(delta, source.axis)))) > NEAR
-                    {
-                        continue;
-                    }
-                    normal
-                } else {
-                    let Some(outward) = candidate.normal.and_then(unit) else {
-                        continue;
-                    };
-                    if (dot(outward, normal).abs() - 1.0).abs() > ANGLE
-                        || dot(sub(candidate.point, proof.origin), normal).abs()
-                            > crate::tolerances::FACE_PLANE_MM
-                    {
-                        continue;
-                    }
-                    outward
-                };
-                let off = (candidate.area - face.area).abs();
-                if nearest.is_none_or(|(best, _, _, _)| off < best) {
-                    nearest = Some((off, candidate, edges, faces));
-                }
-
-                // Its edges are the face's, no more and no fewer.
-                let named: Vec<&ReplayedEdge> = edges
-                    .iter()
-                    .filter(|rebuilt| {
-                        joins_face(&rebuilt.name, &candidate.name, faces)
-                            || (cylindrical.is_none()
-                                && inherited_side(face, candidate, outward, rebuilt))
-                    })
-                    .collect();
-                if proof.entry.is_some()
-                    && !proof.placements.is_empty()
-                    && candidate.area >= face.area
-                    && contains_hole_face(proof, face, candidate, &named)
-                {
-                    found.push((dot(outward, normal) < 0.0, (body_index, face_index)));
-                    continue;
-                }
-                if off > slack * face.area.max(1.0) {
-                    continue;
-                }
-                // Part of a cylinder has straight sides, and those are edges like any other.
-                let whole = |source: &&Cylinder| source.curved.iter().any(|c| c.3);
-                let bounded = if let Some(source) = cylindrical.as_ref().filter(whole) {
-                    // A whole cylinder has no physical axial boundary. Kernels may
-                    // expose a parameter seam, whose azimuth is arbitrary on replay.
-                    // Prove such edges lie on the same carrier between its two rims.
-                    let physical: Vec<&ReplayedEdge> = named
-                        .iter()
-                        .copied()
-                        .filter(|edge| {
-                            let delta = sub(edge.end, edge.start);
-                            let axial =
-                                norm(cross(delta, source.axis)) <= NEAR && norm(delta) > NEAR;
-                            let on = |p: V3| {
-                                let d = sub(p, source.origin);
-                                let h = dot(d, source.axis);
-                                h >= source.low - NEAR
-                                    && h <= source.high + NEAR
-                                    && (norm(sub(d, scale(source.axis, h))) - source.radius).abs()
-                                        <= NEAR
-                            };
-                            !(source.curved.iter().all(|c| c.3)
-                                && axial
-                                && on(edge.start)
-                                && on(edge.mid)
-                                && on(edge.end))
-                        })
-                        .collect();
-                    let mut rims = face.clone();
-                    rims.edges.retain(|edge| !matches!(edge, Edge::Line { .. }));
-                    bounds(&rims, &physical)
-                } else {
-                    bounds(face, &named)
-                };
-                if bounded {
-                    found.push((dot(outward, normal) < 0.0, (body_index, face_index)));
-                }
-            }
-        }
+        let (found, nearest) = found_faces(proof, face, normal, replay)?;
         match found.as_slice() {
             [(side, identity)] => {
                 sides.push(*side);
@@ -3269,6 +3160,128 @@ fn prove_selected(
         return Err("its faces do not face the same way".to_owned());
     }
     Ok((mirrored, identities))
+}
+
+/// The rebuilt faces that are one source face: whether each faces the other way, and the index of
+/// its body and of itself. With them, the nearest in area of the faces on its plane.
+type Matches<'a> = (Vec<(bool, (usize, usize))>, Option<Nearest<'a>>);
+
+/// Every rebuilt face that is `face` of `proof`, whose plane has this `normal`.
+fn found_faces<'a>(
+    proof: &Proof,
+    face: &Boundary,
+    normal: V3,
+    replay: &'a Replay,
+) -> Result<Matches<'a>, String> {
+    // SolidCraft measures a face with curved edges from its mesh, a little under the exact
+    // area, so those faces are compared to a percent and the edges decide.
+    let curved = face
+        .edges
+        .iter()
+        .any(|edge| !matches!(edge, Edge::Line { .. }));
+    let slack = if curved {
+        crate::tolerances::FACE_AREA_CURVED
+    } else {
+        crate::tolerances::FACE_AREA_STRAIGHT
+    };
+    let mut found = Vec::new();
+    // The nearest in area of the faces on its plane, for the reason a face is not found.
+    let mut nearest: Option<Nearest<'_>> = None;
+    for (body_index, ((_, edges), faces)) in replay.bodies.iter().zip(&replay.faces).enumerate() {
+        for (face_index, candidate) in faces.iter().enumerate() {
+            let cylindrical = if proof.cylindrical_terminal {
+                Some(cylinder_carrier(face, false)?)
+            } else {
+                None
+            };
+            let outward = if let Some(source) = &cylindrical {
+                let Some(rebuilt) = candidate.cylinder else {
+                    continue;
+                };
+                let delta = sub(rebuilt.origin, source.origin);
+                if (dot(rebuilt.axis, source.axis).abs() - 1.0).abs() > ANGLE
+                    || (rebuilt.radius - source.radius).abs() > NEAR
+                    || norm(sub(delta, scale(source.axis, dot(delta, source.axis)))) > NEAR
+                {
+                    continue;
+                }
+                normal
+            } else {
+                let Some(outward) = candidate.normal.and_then(unit) else {
+                    continue;
+                };
+                if (dot(outward, normal).abs() - 1.0).abs() > ANGLE
+                    || dot(sub(candidate.point, proof.origin), normal).abs()
+                        > crate::tolerances::FACE_PLANE_MM
+                {
+                    continue;
+                }
+                outward
+            };
+            let off = (candidate.area - face.area).abs();
+            if nearest.is_none_or(|(best, _, _, _)| off < best) {
+                nearest = Some((off, candidate, edges, faces));
+            }
+
+            // Its edges are the face's, no more and no fewer.
+            let named: Vec<&ReplayedEdge> = edges
+                .iter()
+                .filter(|rebuilt| {
+                    joins_face(&rebuilt.name, &candidate.name, faces)
+                        || (cylindrical.is_none()
+                            && inherited_side(face, candidate, outward, rebuilt))
+                })
+                .collect();
+            if proof.entry.is_some()
+                && !proof.placements.is_empty()
+                && candidate.area >= face.area
+                && contains_hole_face(proof, face, candidate, &named)
+            {
+                found.push((dot(outward, normal) < 0.0, (body_index, face_index)));
+                continue;
+            }
+            if off > slack * face.area.max(1.0) {
+                continue;
+            }
+            // Part of a cylinder has straight sides, and those are edges like any other.
+            let whole = |source: &&Cylinder| source.curved.iter().any(|c| c.3);
+            let bounded = if let Some(source) = cylindrical.as_ref().filter(whole) {
+                // A whole cylinder has no physical axial boundary. Kernels may
+                // expose a parameter seam, whose azimuth is arbitrary on replay.
+                // Prove such edges lie on the same carrier between its two rims.
+                let physical: Vec<&ReplayedEdge> = named
+                    .iter()
+                    .copied()
+                    .filter(|edge| {
+                        let delta = sub(edge.end, edge.start);
+                        let axial = norm(cross(delta, source.axis)) <= NEAR && norm(delta) > NEAR;
+                        let on = |p: V3| {
+                            let d = sub(p, source.origin);
+                            let h = dot(d, source.axis);
+                            h >= source.low - NEAR
+                                && h <= source.high + NEAR
+                                && (norm(sub(d, scale(source.axis, h))) - source.radius).abs()
+                                    <= NEAR
+                        };
+                        !(source.curved.iter().all(|c| c.3)
+                            && axial
+                            && on(edge.start)
+                            && on(edge.mid)
+                            && on(edge.end))
+                    })
+                    .collect();
+                let mut rims = face.clone();
+                rims.edges.retain(|edge| !matches!(edge, Edge::Line { .. }));
+                bounds(&rims, &physical)
+            } else {
+                bounds(face, &named)
+            };
+            if bounded {
+                found.push((dot(outward, normal) < 0.0, (body_index, face_index)));
+            }
+        }
+    }
+    Ok((found, nearest))
 }
 
 /// Reuse the planar boundary and clearance checks for a merged hole entry.

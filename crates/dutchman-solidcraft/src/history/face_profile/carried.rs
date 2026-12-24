@@ -14,12 +14,14 @@
 //! point and the profile sketch.
 //!
 //! A step whose faces an input state does resolve may still not know what their body is called
-//! here. [`queue_owner`] finds that body the same way, by the faces' complete boundaries.
+//! here. [`queue_owner`] finds that body the same way, by the faces' complete boundaries. So does
+//! [`solids`] for the bodies one step made together, whose ids no step ties to its solids.
 
 use super::super::blend::Carrier;
 use super::*;
 
 const INCOMPLETE: &str = "the plane its face pick states is incomplete";
+const TOGETHER: &str = "it picks one of several bodies that one step made together, and which of the rebuilt bodies that is can't be shown yet";
 
 /// The faces to find, and what finding them fills in.
 #[derive(Clone, Debug)]
@@ -27,7 +29,18 @@ pub(crate) struct Carried {
     faces: Vec<CarriedFace>,
     /// Faces known by their complete boundaries, when only their body is to be found.
     stored: Vec<Proof>,
+    /// The bodies one step made together, when it is to be found which rebuilt body each is.
+    solids: Option<Solids>,
     fill: Fill,
+}
+
+/// Bodies one step made together, and the names that step gives its solids.
+#[derive(Clone, Debug)]
+pub(crate) struct Solids {
+    /// Every name the step gives, in the order it is written with.
+    pub(in super::super) names: Vec<String>,
+    /// The name later steps call each body by, and flat faces of it with their whole boundary.
+    bodies: Vec<(String, Vec<Proof>)>,
 }
 
 #[derive(Clone, Debug)]
@@ -51,6 +64,8 @@ pub(in super::super) enum Fill {
     Face,
     /// Only the step's body, and why the step stops when it is not found.
     Body { unnamed: &'static str },
+    /// The names of the solids an earlier step made ([`Solids`]).
+    Solids,
 }
 
 /// What the replay found, ready to write.
@@ -62,6 +77,8 @@ pub(crate) enum Found {
         profiles: Value,
     },
     Fields(Vec<(&'static str, Value)>),
+    /// For each body of [`Solids`], the name its rebuilt body has and the name it is to have.
+    Names(Vec<(String, String)>),
 }
 
 impl Proof {
@@ -72,6 +89,11 @@ impl Proof {
             .as_ref()
             .filter(|carried| carried.fill == Fill::Sketch)
             .map(|_| self.sketch)
+    }
+
+    /// The bodies made together that wait to be told apart.
+    pub(in super::super) fn solids(&self) -> Option<&Solids> {
+        self.carried.as_ref()?.solids.as_ref()
     }
 }
 
@@ -117,9 +139,80 @@ pub(in super::super) fn queue_owner(
     let carried = Carried {
         faces: Vec::new(),
         stored,
+        solids: None,
         fill: Fill::Body { unnamed },
     };
     queue_at(ctx, at, carried, 0, String::new())
+}
+
+/// Most flat faces of one body that are looked for.
+const SOLID_FACES: usize = 8;
+
+/// The proof that tells which rebuilt body each of `bodies` is: its id in the stored `state`,
+/// and the name later steps call it by. `names` are the names the step that made them gives its
+/// solids. `None` when a body has no flat face whose whole boundary can be read.
+pub(in super::super) fn solids(
+    state: &Value,
+    bodies: &[(String, String)],
+    names: Vec<String>,
+) -> Option<super::super::blend::Pending> {
+    let rows = |key: &str| state.get(key).and_then(Value::as_array);
+    let owners = rows("face_owners")?;
+    let edges = rows("edge_geometry")?;
+    let flat: std::collections::BTreeSet<&str> = rows("face_geometry")?
+        .iter()
+        .filter(|row| row.pointer("/surface/kind").and_then(Value::as_str) == Some("plane"))
+        .filter_map(|row| row.get("face")?.as_str())
+        .collect();
+    let mut found = Vec::with_capacity(bodies.len());
+    for (id, name) in bodies {
+        let faces: Vec<Proof> = owners
+            .iter()
+            .filter(|row| row.get("body").and_then(Value::as_str) == Some(id.as_str()))
+            .filter_map(|row| row.get("face")?.as_str())
+            .filter(|face| flat.contains(face))
+            .filter_map(|face| whole_face(face, edges))
+            .take(SOLID_FACES)
+            .collect();
+        if faces.is_empty() {
+            return None;
+        }
+        found.push((name.clone(), faces));
+    }
+    let first = found.first().and_then(|(_, faces)| faces.first())?;
+    let at = (first.origin, first.x, first.y);
+    let carried = Carried {
+        faces: Vec::new(),
+        stored: Vec::new(),
+        solids: Some(Solids {
+            names,
+            bodies: found,
+        }),
+        fill: Fill::Solids,
+    };
+    pending_at(at, carried, 0, String::new()).ok()
+}
+
+/// The stored flat face `id` with its whole boundary, or `None` when an edge of it can't be read.
+fn whole_face(id: &str, edges: &[Value]) -> Option<Proof> {
+    let edges = edges
+        .iter()
+        .filter(|row| {
+            row.get("faces")
+                .and_then(Value::as_array)
+                .is_some_and(|faces| faces.iter().any(|face| face.as_str() == Some(id)))
+        })
+        .take(EDGES)
+        .map(edge)
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    stored_proof(Boundary {
+        source_id: Some(id.to_owned()),
+        edges,
+        area: 0.0,
+    })
+    .ok()
+    .filter(|proof| !proof.cylindrical_terminal)
 }
 
 /// Maps the one face of a `carrier_face` profile to a sketch without curves, and returns its
@@ -160,6 +253,7 @@ fn push(
     let carried = Carried {
         faces,
         stored: Vec::new(),
+        solids: None,
         fill,
     };
     queue_at(ctx, at, carried, sketch, name)
@@ -168,42 +262,50 @@ fn push(
 /// Queues `carried`, with the origin and axes of its first face.
 fn queue_at(
     ctx: &mut Context,
-    (origin, x, y): (V3, V3, V3),
+    at: (V3, V3, V3),
     carried: Carried,
     sketch: u64,
     name: String,
 ) -> Result<(), String> {
-    let normal = unit(cross(x, y)).ok_or(INCOMPLETE)?;
-    ctx.blends.push(
-        EntryFace {
-            point: origin,
-            normal,
-            rings: Vec::new(),
-            sagitta: 0.0,
-            proof: Proof {
-                sketch,
-                name,
-                origin,
-                x,
-                y,
-                faces: Vec::new(),
-                entry: None,
-                placements: Vec::new(),
-                cylindrical_terminal: false,
-                transform_refusal: None,
-                mirrored_start: None,
-                world_side: false,
-                input_faces: Vec::new(),
-                inferred_target: false,
-                inferred_body: false,
-                inferred_point_side: false,
-                datum_entry: false,
-                carried: Some(carried),
-            },
-        }
-        .existing(),
-    );
+    ctx.blends.push(pending_at(at, carried, sketch, name)?);
     Ok(())
+}
+
+/// The proof of `carried`, with the origin and axes of its first face.
+fn pending_at(
+    (origin, x, y): (V3, V3, V3),
+    carried: Carried,
+    sketch: u64,
+    name: String,
+) -> Result<super::super::blend::Pending, String> {
+    let normal = unit(cross(x, y)).ok_or(INCOMPLETE)?;
+    Ok(EntryFace {
+        point: origin,
+        normal,
+        rings: Vec::new(),
+        sagitta: 0.0,
+        proof: Proof {
+            sketch,
+            name,
+            origin,
+            x,
+            y,
+            faces: Vec::new(),
+            entry: None,
+            placements: Vec::new(),
+            cylindrical_terminal: false,
+            transform_refusal: None,
+            mirrored_start: None,
+            world_side: false,
+            input_faces: Vec::new(),
+            inferred_target: false,
+            inferred_body: false,
+            inferred_point_side: false,
+            datum_entry: false,
+            carried: Some(carried),
+        },
+    }
+    .existing())
 }
 
 fn read(selection: &Value, ctx: &Context) -> Result<Vec<CarriedFace>, String> {
@@ -272,6 +374,11 @@ fn frame(normal: V3) -> Result<(V3, V3), String> {
 pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<Found, String> {
     if replay.faces.len() != replay.bodies.len() {
         return Err("SolidCraft's replay of the history before it has no faces".to_owned());
+    }
+    if let Some(solids) = &carried.solids {
+        return found_solids(solids, replay)
+            .map(Found::Names)
+            .map_err(|why| format!("{TOGETHER}: {why}"));
     }
     let mut chosen = std::collections::BTreeSet::new();
     let mut owner = match carried.fill {
@@ -350,7 +457,49 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
             ("body", json!(name)),
         ]),
         Fill::Body { .. } => Found::Fields(vec![("body", json!(name))]),
+        Fill::Solids => return Err(INCOMPLETE.to_owned()),
     })
+}
+
+/// The rebuilt body each of `solids` is: the only one that has every stored face looked for. It
+/// must be one the step made, by its name, and no two of them may be the same.
+fn found_solids(solids: &Solids, replay: &Replay) -> Result<Vec<(String, String)>, String> {
+    let mut taken = std::collections::BTreeSet::new();
+    let mut names = Vec::with_capacity(solids.bodies.len());
+    for (name, faces) in &solids.bodies {
+        let mut candidates: Option<std::collections::BTreeSet<usize>> = None;
+        for proof in faces {
+            let normal = unit(cross(proof.x, proof.y)).ok_or(INCOMPLETE)?;
+            let face = proof.faces.first().ok_or(INCOMPLETE)?;
+            let (found, nearest) = found_faces(proof, face, normal, replay)?;
+            if found.is_empty() {
+                return Err(not_found(face, nearest));
+            }
+            // Bodies that touch can have the same face, so one face may leave several.
+            let with: std::collections::BTreeSet<usize> =
+                found.iter().map(|(_, (body, _))| *body).collect();
+            candidates = Some(match candidates {
+                Some(known) => known.intersection(&with).copied().collect(),
+                None => with,
+            });
+        }
+        let candidates = candidates.unwrap_or_default();
+        let mut candidates = candidates.into_iter();
+        let (Some(body), None) = (candidates.next(), candidates.next()) else {
+            return Err("its faces are not found on exactly one rebuilt body".to_owned());
+        };
+        let built = replay
+            .bodies
+            .get(body)
+            .map(|(name, _)| name)
+            .filter(|name| solids.names.contains(name))
+            .ok_or("its faces are found on a body another step made")?;
+        if !taken.insert(body) {
+            return Err("two of the bodies are the same rebuilt body".to_owned());
+        }
+        names.push((built.clone(), name.clone()));
+    }
+    Ok(names)
 }
 
 /// The index of the one rebuilt body that has every face of `stored`. A face two bodies share,
