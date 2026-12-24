@@ -2612,6 +2612,7 @@ impl SolidCraftWriter {
                 ),
                 features: Vec::new(),
             });
+            missing::behind_mesh(model, report);
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
@@ -3282,6 +3283,26 @@ mod mesh_only_tests {
             .unwrap();
         assert!(part.starts_with("blobs/") && part.ends_with(".mesh"));
         assert!(archive.by_name(part).is_ok());
+        assert_eq!(report.missing_geometry_message(), None);
+
+        // The reader named faces that it left out: the mesh is not the whole part.
+        let mut report = Report::default();
+        for faces in ["[56, 65, 74]", "[74, 80]"] {
+            report.push_coded_at(
+                Stage::Project,
+                Severity::Degraded,
+                GEOMETRY,
+                "creo/geometry.brep-compact-frame-component-unresolved",
+                format!("source component has unresolved faces {faces}; its admitted face set is incomplete"),
+            );
+        }
+        SolidCraftWriter::default()
+            .write(&model, &mut Vec::new(), &mut report)
+            .unwrap();
+        assert_eq!(
+            report.missing_geometry_message().as_deref(),
+            Some("4 of 4 faces are missing from \"mesh\".")
+        );
     }
 }
 

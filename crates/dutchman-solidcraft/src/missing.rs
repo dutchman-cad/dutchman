@@ -147,6 +147,28 @@ fn stated_volume(model: &Model) -> Option<f64> {
     (volumes.next().is_none() && volume > 0.0).then_some(volume)
 }
 
+/// Records the faces that the reader names as left out of a part written as its display mesh alone.
+pub(crate) fn behind_mesh(model: &Model, report: &mut Report) {
+    const LEFT_OUT: &str = "creo/geometry.brep-compact-frame-component-unresolved";
+    let faces: std::collections::BTreeSet<u32> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(LEFT_OUT))
+        .filter_map(|loss| loss.detail.split_once('[')?.1.split_once(']'))
+        .flat_map(|(list, _)| list.split(','))
+        .filter_map(|face| face.trim().parse().ok())
+        .collect();
+    if faces.is_empty() {
+        return;
+    }
+    let faces = faces.len() as u64;
+    report.record_missing_geometry(MissingGeometry {
+        faces,
+        faces_missing: faces,
+        ..Source::of(model).record()
+    });
+}
+
 /// Records what is already known to be missing when the part is written: faces whose surface
 /// was not read, and `open` solids written as open surfaces. SolidCraft's own measure
 /// replaces this when it opens the part.
