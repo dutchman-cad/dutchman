@@ -1399,6 +1399,8 @@ impl<'a> Context<'a> {
             }
             Some("boundary_fill") => operation.get("operation").is_none(),
             Some("thicken") => operation.get("result").is_none(),
+            // What a step the source does not name did to its bodies is not known.
+            Some("native" | "unresolved") | None => true,
             _ => false,
         };
         if unsaid {
@@ -3989,6 +3991,9 @@ mod tests {
             (json!({"kind": "pattern", "value": {}}), Value::Null),
             (extrude("new_body"), thin),
             (extrude("join"), Value::Null),
+            (json!({"kind": "native", "value": {}}), Value::Null),
+            (json!({"kind": "unresolved", "value": {}}), Value::Null),
+            (json!({"value": {}}), Value::Null),
         ];
         for (last, design) in cases {
             let model = json!({
