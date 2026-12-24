@@ -105,7 +105,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.changes.outputs.dutchman }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - id: probe
         run: |
           set +e
@@ -142,7 +142,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.changes.outputs.dutchman }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - shell: bash
         if: needs.probe.outputs.mode == 'main'
         run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
@@ -166,7 +166,7 @@ jobs:
           sudo mkswap /plugin-swap
           sudo swapon /plugin-swap
           free -h
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: wasm32-unknown-unknown
       - if: needs.probe.outputs.mode == 'main'
@@ -202,7 +202,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.changes.outputs.dutchman }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       - if: needs.probe.outputs.mode == 'main'
         run: scripts/use-cadmpeg-main.sh "${{ needs.changes.outputs.cadmpeg }}"
       - run: cargo build -p dutchman --bin dutchman
@@ -223,7 +223,10 @@ jobs:
             "$fixtures/generated_unit_cube.f3d=$cube" \
             "$fixtures/synthetic_cube.ipt=$cube" \
             "$fixtures/solidworks_cube.sldprt=1000:6:0,-10,0:10,0,10" \
-            "$fixtures/placed_cubes.sldasm=2000:12:0,-10,0:30,0,10"
+            "$fixtures/placed_cubes.sldasm=2000:12:0,-10,0:30,0,10" \
+            "$fixtures/synthetic_cube.eprt=$cube" \
+            "$fixtures/synthetic_assembly.easm=3000:18:0,0,0:50,40,15" \
+            "$fixtures/synthetic_sw_assembly.easm=9000:48:0,0,0:110.0000013,39.9999991,80.0000001"
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
@@ -265,7 +268,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.changes.outputs.dutchman }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
       # Saved for release-build.yml's tag builds of this target (see the note at the top).
@@ -315,7 +318,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.changes.outputs.dutchman }}
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
         with:
           targets: ${{ matrix.target }}
       # Saved for release-build.yml's tag builds of this target (see the note at the top).

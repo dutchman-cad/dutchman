@@ -192,6 +192,14 @@ error is above 1e-4 can show a difference but can't confirm a shape. When only t
 differs, the history stops after the last confirmed step. If that is the last step of all, it is
 given up, and the history stops after the confirmed one before it.
 
+A join, cut, intersection, or hole can be given the wrong body and change nothing, by less than the
+table can show. So the states on both sides of such a step are compared with each other too. When
+the step leaves every rebuilt body as it was (volumes within 1e-7, boxes within 1e-6 mm) and the
+source's states show a body's volume changed by more than 1e-6 of it plus the errors stated for
+both volumes, the history stops at that step, and the reason gives the two volumes. The replay must
+also hold that body as it was before the step. A step that changes nothing in the source either
+stays. Nothing is said where either state is missing or the body's volume isn't known in both.
+
 The stored states of a design are measured once, the first time a partial history or an
 unresolved profile needs them. A history that maps and matches without them doesn't measure them.
 
@@ -500,8 +508,8 @@ geometry and report the unsupported option. Twist, end scale, and the supported 
 remain editable; a guide rail requires the default orientation without twist or scale.
 
 Revolves keep one-sided partial solid sweeps about the oriented source axis when the selected
-profile curves can be bounded on one side of it: lines, circles, ellipses, and arcs whose
-whole carrier circle lies on that side. Reversing the source axis reverses the sweep.
+profile curves can be bounded on one side of it: lines, arcs, and circles and ellipses that lie
+on that side whole. Reversing the source axis reverses the sweep.
 They also keep symmetric angles, equal angles on two sides, and full turns, including unequal
 sides that add up to a full turn. An axis that is a line of the profile's sketch stays that
 line; an edge or datum axis becomes a fixed line in the sketch plane. Surface revolves keep
@@ -512,6 +520,14 @@ partial surface sweeps, unequal partial two-sided angles, ends at a face, vertex
 full-turn surface revolves, and faces built other than
 the way FreeCAD's default (bullseye) face maker builds them stop the history, and the report
 names which.
+
+A piece of a sphere or torus, which SolidCraft's own sphere and torus cannot make, becomes a
+sketch of its section and a revolve of that sketch about the piece's axis, by the angle the
+piece turns. The sketch takes the feature's name followed by "profile", and the revolve keeps
+the feature's join, cut, or intersect. A sphere's piece ends in flat faces across its axis, and
+a torus's in faces that run to the center of its tube. Angles that make no solid stop the
+history, and so does a torus piece that crosses its own axis. A sphere or torus whose source
+states angles that leave it whole stays a sphere or torus.
 
 Whole-sketch hole placements exclude construction entities; explicit entity selections
 can still use construction points or circle centers.
