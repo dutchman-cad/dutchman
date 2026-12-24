@@ -278,7 +278,7 @@ fn input_state_body_with<'a>(
     if selected != held {
         return Err("it selects a body its input state does not hold".to_owned());
     }
-    if ctx.unnamed() {
+    if ctx.unnamed_bodies {
         return Err(
             "its one input body cannot be matched to a named body: an earlier feature made a body the history could not name"
                 .to_owned(),
@@ -390,7 +390,7 @@ fn remaining_name<'a>(
     written: &[Value],
     ctx: &Context<'a>,
 ) -> Option<String> {
-    if ctx.unnamed()
+    if ctx.unnamed_bodies
         || !ctx.unnamed_mirror_copies.is_empty()
         || held.len() > MAX_HELD
         || held.iter().filter(|other| *other == body).count() != 1
@@ -1298,7 +1298,7 @@ pub(super) fn split_face(
         names.extend(ctx.generated_bodies.iter().map(|(_, name)| name));
     }
     let body = match names.into_iter().collect::<Vec<_>>().as_slice() {
-        [name] if !ctx.unnamed() => Some((*name).clone()),
+        [name] if !ctx.unnamed_bodies => Some((*name).clone()),
         _ if all => face_owner(source, selection.get("value"), ctx),
         _ => None,
     }
@@ -1756,7 +1756,7 @@ fn selected_id(selection: &Value) -> Option<&str> {
 /// several and each is one live body by its id. A body divided or merged by an earlier feature
 /// leaves more bodies than names, or more names than bodies, and proves nothing.
 fn body_by_id(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {
-    if selection.get("kind").and_then(Value::as_str) != Some("historical") || ctx.unnamed() {
+    if selection.get("kind").and_then(Value::as_str) != Some("historical") || ctx.unnamed_bodies {
         return None;
     }
     let state = ctx.row(
@@ -2028,7 +2028,7 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
             .map(|(_, name)| name.clone())
             .chain(ctx.generated_bodies.iter().map(|(_, name)| name.clone()))
             .collect();
-        if ctx.unnamed() || names.len() != 1 {
+        if ctx.unnamed_bodies || names.len() != 1 {
             return Err("its split target is not the only earlier named body".into());
         }
         names.into_iter().collect::<Vec<_>>()

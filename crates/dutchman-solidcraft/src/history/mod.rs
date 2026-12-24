@@ -39,7 +39,7 @@ mod late_join;
 mod live;
 pub(crate) use live::{drop_names, names_time, settle, NAMES};
 mod loft;
-mod made_together;
+pub(crate) mod made_together;
 mod modify;
 mod move_body;
 mod move_face;
@@ -1655,8 +1655,33 @@ impl History {
 
     /// Gives each body `renamed` answers for its new name, everywhere the history names it.
     fn map_body_names(&mut self, renamed: &impl Fn(&str) -> Option<String>) {
-        rename_bodies_in(&mut self.features, renamed);
         let rename = |name: &str| renamed(name).unwrap_or_else(|| name.to_owned());
+        for feature in &mut self.features {
+            for key in std::iter::once("body_names").chain(BODY_LISTS) {
+                if let Some(names) = feature.get_mut(key).and_then(Value::as_array_mut) {
+                    for name in names {
+                        if let Some(old) = name.as_str() {
+                            *name = Value::String(rename(old));
+                        }
+                    }
+                }
+            }
+            for key in BODY_FIELDS {
+                if let Some(value) = feature.get_mut(key) {
+                    if let Some(old) = value.as_str() {
+                        *value = Value::String(rename(old));
+                    }
+                }
+            }
+            // An emboss also names the body of the face it is on.
+            if feature.get("type").and_then(Value::as_str) == Some("emboss") {
+                if let Some(value) = feature.pointer_mut("/face/body") {
+                    if let Some(old) = value.as_str() {
+                        *value = Value::String(rename(old));
+                    }
+                }
+            }
+        }
         self.looks = std::mem::take(&mut self.looks)
             .into_iter()
             .map(|(name, look)| (rename(&name), look))
@@ -1679,37 +1704,6 @@ impl History {
             .into_iter()
             .map(|(name, base)| (rename(&name), base))
             .collect();
-    }
-}
-
-/// Gives each body `renamed` answers for its new name, in `features` alone.
-fn rename_bodies_in(features: &mut [Value], renamed: &impl Fn(&str) -> Option<String>) {
-    let rename = |name: &str| renamed(name).unwrap_or_else(|| name.to_owned());
-    for feature in features {
-        for key in std::iter::once("body_names").chain(BODY_LISTS) {
-            if let Some(names) = feature.get_mut(key).and_then(Value::as_array_mut) {
-                for name in names {
-                    if let Some(old) = name.as_str() {
-                        *name = Value::String(rename(old));
-                    }
-                }
-            }
-        }
-        for key in BODY_FIELDS {
-            if let Some(value) = feature.get_mut(key) {
-                if let Some(old) = value.as_str() {
-                    *value = Value::String(rename(old));
-                }
-            }
-        }
-        // An emboss also names the body of the face it is on.
-        if feature.get("type").and_then(Value::as_str) == Some("emboss") {
-            if let Some(value) = feature.pointer_mut("/face/body") {
-                if let Some(old) = value.as_str() {
-                    *value = Value::String(rename(old));
-                }
-            }
-        }
     }
 }
 
@@ -1819,10 +1813,6 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
-    /// Bodies steps made together, until a later step picks one of them.
-    body_groups: Vec<made_together::Group>,
-    /// Names of such bodies bound for the step being mapped, whose proof is not queued yet.
-    released: Option<made_together::Released>,
     /// Mirrors whose copy goes without a name only because the target is too old to give it one.
     unnamed_mirror_copies: Vec<String>,
     /// The source names of split bodies whose extrude could only number them.
@@ -1998,8 +1988,6 @@ impl<'a> Context<'a> {
             removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
-            body_groups: Vec::new(),
-            released: None,
             unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
@@ -2111,17 +2099,7 @@ impl<'a> Context<'a> {
             .iter()
             .map(|(_, known)| known)
             .chain(self.generated_bodies.iter().map(|(_, known)| known))
-            .chain(
-                self.body_groups
-                    .iter()
-                    .flat_map(made_together::Group::names),
-            )
             .any(|known| known == name)
-    }
-
-    /// Whether an earlier feature made a body that no name is bound to.
-    fn unnamed(&self) -> bool {
-        self.unnamed_bodies || !self.body_groups.is_empty()
     }
 
     /// A feature's output in current geometry, or its own uniquely bound history state.
@@ -3530,7 +3508,6 @@ fn map_into(
             &mut history,
             references,
         );
-        made_together::release(feature, &mut ctx);
         let builds = ctx.builds;
         let named_bodies = ctx.named_bodies.len();
         let unnamed_bodies = ctx.unnamed_bodies;
@@ -4055,13 +4032,18 @@ fn map_into(
                     pending.outcome = out.len().saturating_sub(1);
                     pending.subject = describe(feature);
                 }
-                made_together::queue(
-                    &mut ctx,
-                    blends,
-                    before,
-                    out.len().saturating_sub(1),
-                    &describe(feature),
-                );
+                // A step that waits for a proof of its own may still change its solids.
+                if ctx.blends.len() == blends && out.last().is_some_and(as_mapped) {
+                    made_together::tell_apart(
+                        feature,
+                        before,
+                        unnamed_bodies,
+                        &mut ctx,
+                        &mut history,
+                        &params,
+                        check,
+                    );
+                }
             }
             // A Split Face only partitions faces; the body's shape is unchanged. When its
             // tool can't be mapped, the step is left out and later features continue on the
@@ -4377,7 +4359,6 @@ fn map_into(
         .map(|sketch| (sketch.feature, [sketch.origin, sketch.x_dir, sketch.y_dir]))
         .collect();
     history.blends = std::mem::take(&mut ctx.blends);
-    made_together::unname_rest(&mut ctx, &mut history.features);
     history.name_split_bodies(std::mem::take(&mut ctx.split_names));
     history.frozen_notes = std::mem::take(&mut ctx.frozen_notes);
     Ok(history)
@@ -4712,8 +4693,6 @@ enum Proven {
     InferredHole(String),
     /// Fields of a step on faces found by their planes: the face points and their body.
     Faces(Vec<(&'static str, Value)>),
-    /// The bodies an earlier step made together told apart, and whether its solids changed names.
-    Names(bool),
 }
 
 /// `replay` of the history at `steps` for proving `blends`, with SolidCraft's faces when one of
@@ -4753,6 +4732,11 @@ fn replay_for(
         return replay(history, steps, false);
     }
     replayed
+}
+
+/// Whether a step was written as its own feature, not as the shape the source stores after it.
+fn as_mapped(outcome: &FeatureOutcome) -> bool {
+    outcome.status == FeatureStatus::Mapped
 }
 
 /// Whether `mapped` is kept only if its result matches the source's.
@@ -5189,23 +5173,15 @@ fn prove_blend_inputs(
                                 carried: Some(carried),
                                 ..
                             },
-                        ) => face_profile::carried::find(face, carried, before).and_then(|found| {
-                            Ok(match found {
+                        ) => face_profile::carried::find(face, carried, before).map(|found| {
+                            match found {
                                 face_profile::carried::Found::Sketch { sketch, profiles } => {
                                     Proven::Sketch(Some((sketch, Some(profiles))))
                                 }
                                 face_profile::carried::Found::Fields(fields) => {
                                     Proven::Faces(fields)
                                 }
-                                face_profile::carried::Found::Names(found) => {
-                                    let names =
-                                        face.solids().map_or(&[][..], |solids| solids.names.as_slice());
-                                    let end = pending.feature.saturating_add(inserted);
-                                    Proven::Names(made_together::settle(
-                                        history, end, names, &found,
-                                    )?)
-                                }
-                            })
+                            }
                         }),
                         Some(face) if face.inferred_target => {
                             face_profile::infer_hole_target(face, before).map(Proven::InferredHole)
@@ -5481,22 +5457,6 @@ fn prove_blend_inputs(
                     replayed = replay_for(&mut replay, history, &remaining, later);
                     step = 0;
                 }
-            }
-            Ok(Proven::Names(changed)) => {
-                if changed && index.saturating_add(1) < blends.len() {
-                    // Later proofs need the solids under the names they have from now on.
-                    let remaining: Vec<u64> = after
-                        .iter()
-                        .skip(index.saturating_add(1))
-                        .flatten()
-                        .copied()
-                        .collect();
-                    let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
-                    replayed = replay_for(&mut replay, history, &remaining, later);
-                    step = 0;
-                }
-                // The step itself still waits for its own proofs and its result.
-                continue;
             }
             Ok(Proven::Hole(direction)) => {
                 let target = history
@@ -6132,14 +6092,7 @@ fn cut_at(mapping: &mut Mapping, source: usize, reason: String) {
     if first_blocker.is_none_or(|first| source <= first) {
         history.stop = Some(reason.clone());
     }
-    for pending in std::mem::take(&mut history.blends) {
-        // A step that is gone can't show which of the bodies made together it picked.
-        if let Some(solids) = pending.face.as_ref().and_then(|face| face.solids()) {
-            if pending.outcome >= source {
-                made_together::unname(&mut history.features, &solids.names);
-            }
-        }
-    }
+    history.blends.clear();
     if history
         .features
         .iter()

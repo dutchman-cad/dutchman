@@ -42,9 +42,10 @@ no stored body between the steps. Dutchman follows those bodies through the time
 - When the stored shape before the step holds several bodies, each picked body is named by the one
   earlier step whose stored result lists it and that did not have it before. With no such step, or
   with more than one, the history stops.
-- When that step made several bodies at once, SolidCraft's replay before the picking step shows
-  which solid each of them is, by the flat faces the source stores for it. When it does not, the
-  history stops.
+- When that step made several bodies at once, SolidCraft's replay up to it shows which solid each
+  of them is, by the flat faces the source stores for it. Without a SolidCraft CLI, with
+  verification off, or when the replay does not show it, a picked body without a name stops the
+  history.
 - Copies that a pattern or mirror made of the only body count as that body, and the Info code
   `design-history/target-with-copies` says so.
 - When the design does not state what an earlier step does to the bodies, the history stops at

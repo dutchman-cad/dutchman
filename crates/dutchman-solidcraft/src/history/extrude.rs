@@ -3057,9 +3057,6 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         ctx.named_bodies.extend(bindings);
         return Some(names);
     }
-    if let Some(names) = super::made_together::form(feature, ctx) {
-        return Some(names);
-    }
     let Some(outputs) = feature
         .get("outputs")
         .and_then(Value::as_array)
