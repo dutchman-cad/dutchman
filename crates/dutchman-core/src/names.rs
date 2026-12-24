@@ -59,6 +59,9 @@ pub(crate) fn saw_model(model: &Model, report: &mut Report) {
 }
 
 fn saw_serialized(value: &impl serde::Serialize, report: &mut Report) {
+    if report.names_full() {
+        return;
+    }
     // The old value tree expanded every coordinate and native payload just to visit
     // names. Walk compact JSON instead, retaining only names in the report.
     if let Ok(text) = serde_json::to_vec(value) {
@@ -369,6 +372,22 @@ mod tests {
         assert!(saw_all(br#"{"name":"Bolt"}"#, &mut report));
         assert!(!saw_all(br#"{"name":"Washer"}"#, &mut report));
         assert!(!report.names().contains("Washer"));
+    }
+
+    #[test]
+    fn a_full_report_does_not_read_the_design() {
+        struct Unread;
+        impl serde::Serialize for Unread {
+            fn serialize<S: serde::Serializer>(&self, _: S) -> Result<S::Ok, S::Error> {
+                panic!("the design was read")
+            }
+        }
+        let mut report = Report::default();
+        for i in 0..100_000 {
+            report.saw(&format!("existing{i:06}"));
+        }
+        saw_serialized(&Unread, &mut report);
+        assert_eq!(report.names().len(), 100_000);
     }
 
     #[test]

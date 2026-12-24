@@ -15,21 +15,30 @@ use crate::design_history::Projection;
 
 /// `ir` as a JSON document.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
-    to_value_projected(ir, None)
+    to_value_reported(ir, &mut crate::Report::default())
 }
 
-/// [`to_value`], with the history rows already projected from `ir` as it stands, if they are.
+/// [`to_value`], with what [`crate::design_history::project`] says of the history in `report`.
+pub fn to_value_reported(
+    ir: &CadIr,
+    report: &mut crate::Report,
+) -> Result<Value, serde_json::Error> {
+    to_value_projected(ir, None, report)
+}
+
+/// [`to_value`], with the history rows already projected from `ir` as it stands, if they are;
+/// else what projecting them says goes to `report`.
 fn to_value_projected(
     ir: &CadIr,
     projection: Option<Projection>,
+    report: &mut crate::Report,
 ) -> Result<Value, serde_json::Error> {
     debug_assert!(
         projection.as_ref().is_none_or(|rows| rows.matches(ir)),
         "the document changed after its history was projected"
     );
     let mut document = serde_json::to_value(ir)?;
-    let projection =
-        projection.unwrap_or_else(|| Projection::new(ir, &mut crate::Report::default()));
+    let projection = projection.unwrap_or_else(|| Projection::new(ir, report));
     if let Some(rows) = projection.into_rows() {
         if let (Some(model), Value::Object(rows)) = (
             document.get_mut("model").and_then(Value::as_object_mut),
@@ -209,7 +218,11 @@ pub(crate) fn to_string_projected(
     ir: &CadIr,
     projection: Option<Projection>,
 ) -> Result<String, serde_json::Error> {
-    serde_json::to_string(&to_value_projected(ir, projection)?)
+    serde_json::to_string(&to_value_projected(
+        ir,
+        projection,
+        &mut crate::Report::default(),
+    )?)
 }
 
 /// The document `value` states, read as `CadIr::from_json` reads it.
@@ -409,6 +422,30 @@ mod tests {
             wire["design"]["containers"][0]["members"],
             serde_json::json!(["z", "a"])
         );
+    }
+
+    #[test]
+    fn a_reported_view_projects_once_with_the_same_rows_and_notes() {
+        use crate::design_history::{project, PROJECTIONS};
+        let model = crate::read(
+            crate::Format::FusionArchive,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/extrude_two_sided_signs.f3d"),
+            &mut crate::Report::default(),
+        )
+        .unwrap();
+        let mut separate = crate::Report::default();
+        project(&model.ir, &mut separate);
+        assert!(!separate.losses().is_empty());
+        let expected = to_value(&model.ir).unwrap();
+        let before = PROJECTIONS.with(std::cell::Cell::get);
+        let mut together = crate::Report::default();
+        assert_eq!(
+            to_value_reported(&model.ir, &mut together).unwrap(),
+            expected
+        );
+        assert_eq!(PROJECTIONS.with(std::cell::Cell::get), before + 1);
+        assert_eq!(together.losses(), separate.losses());
     }
 
     #[test]

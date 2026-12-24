@@ -4589,6 +4589,40 @@ mod tests {
         assert!(assembly.completeness().placed >= 3);
     }
 
+    /// Reading a file hands the decoder's history rows on; reading the same bytes projects anew.
+    #[test]
+    fn an_archive_with_inserted_designs_reads_the_same_with_shared_and_fresh_history() {
+        let count = || crate::design_history::PROJECTIONS.with(std::cell::Cell::get);
+        let bytes = referencing_archive(false);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.f3z");
+        std::fs::write(&path, &bytes).unwrap();
+        let search = crate::PartSearch {
+            threads: 1,
+            ..Default::default()
+        };
+        let (mut shared, mut fresh) = (Report::default(), Report::default());
+        let start = count();
+        let by_path =
+            crate::read_in(Format::FusionMultiDocument, &path, &search, &mut shared).unwrap();
+        let once = count() - start;
+        let by_bytes = crate::read_bytes(
+            Format::FusionMultiDocument,
+            Path::new("synthetic.f3z"),
+            &bytes,
+            &mut fresh,
+        )
+        .unwrap();
+        assert_eq!(count() - start - once, once + 1);
+        assert!(by_path.assembly.is_some());
+        assert_eq!(
+            format!("{:?}", by_path.assembly),
+            format!("{:?}", by_bytes.assembly)
+        );
+        assert_eq!(by_path.ir, by_bytes.ir);
+        assert_eq!(shared.losses(), fresh.losses());
+    }
+
     #[test]
     fn parallel_archive_phases_stay_paired_with_one_composition() {
         use crate::{MemberEvent, MemberObserver};

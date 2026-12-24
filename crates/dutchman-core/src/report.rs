@@ -1361,6 +1361,11 @@ impl Report {
         }
     }
 
+    /// Whether [`Report::saw`] has no room left, so that no further name is recorded.
+    pub(crate) fn names_full(&self) -> bool {
+        self.names.len() >= MAX_NAMES
+    }
+
     /// Records every name `seen` holds, or none and `false` when either report may lack the
     /// room for all of them.
     pub(crate) fn saw_every(&mut self, seen: Self) -> bool {

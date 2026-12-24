@@ -329,6 +329,10 @@ thread_local! {
 /// The rows [`project`] gave one document, `None` when it gave none. The decoder projects the
 /// history to say what it holds; the assembly reader takes the same rows instead of projecting
 /// them again. They stand only for that document as it was: whoever changes it drops them.
+///
+/// This serves a Fusion file read by its path that inserts no design from an export folder and
+/// has no hidden body to leave out. Other readers, the slices of an assembly and the writers
+/// still project the documents they work on.
 pub(crate) struct Projection(Option<Value>);
 
 /// Where the decoder leaves the projection for a caller that wants it.

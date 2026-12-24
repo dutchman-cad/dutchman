@@ -202,7 +202,15 @@ struct Plan {
 /// `None` when `filtered` leaves the model as it is.
 fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     let bodies = &model.ir.geometry.bodies;
-    let mut document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
+    // Only `hidden_bodies`, which Fusion does not use, reads history rows. The rest reads the
+    // geometry, product structure, tessellations and native records, so Fusion's history, which
+    // can take far longer to project than all of this, is not projected here.
+    let document = if fusion {
+        serde_json::to_value(&model.ir)
+    } else {
+        crate::ir_wire::to_value(&model.ir)
+    };
+    let mut document = document.map_err(|err| err.to_string())?;
     // FreeCAD hides what a hidden container holds. Other formats say each body's and each
     // occurrence's own visibility, and the assembly writer keeps hidden occurrences hidden.
     let freecad = document.pointer("/native/fcstd").is_some();
@@ -723,6 +731,26 @@ mod tests {
                     "tools": {"kind": "bodies", "value": [id("body", 0)]}}, "destination": "target_component"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
         model.ir = crate::test_products::read(&wire);
         model
+    }
+
+    #[test]
+    fn leaving_out_a_fusion_tool_projects_no_history_and_drops_the_kept_rows() {
+        use crate::design_history::{Projection, PROJECTIONS};
+        let model = fusion_cut();
+        let kept = std::cell::Cell::new(Some(Projection::new(&model.ir, &mut Report::default())));
+        let before = PROJECTIONS.with(std::cell::Cell::get);
+        let shown = crate::source::finish_decoded(
+            Format::FusionArchive,
+            model,
+            false,
+            &mut Report::default(),
+            Some(&kept),
+        )
+        .unwrap();
+        assert_eq!(PROJECTIONS.with(std::cell::Cell::get), before);
+        assert_eq!(shown.ir.geometry.bodies.len(), 1);
+        // The rows were made with the tool in the geometry: the next reader makes its own.
+        assert!(kept.take().is_none());
     }
 
     #[test]
