@@ -311,7 +311,6 @@ fn add<'s>(
         let Some(entry) = slices.rows.get(at) else {
             continue;
         };
-        let whole = slices.whole(entry.row);
         let mut refs: Vec<&str> = slices
             .children
             .get(at)
@@ -319,15 +318,7 @@ fn add<'s>(
             .flatten()
             .map(String::as_str)
             .collect();
-        if entry.arena == "features" {
-            for (key, value) in whole.as_object().into_iter().flatten() {
-                if key != "dependencies" && key != "regeneration_parent" {
-                    strings(value, &mut refs);
-                }
-            }
-        } else {
-            strings(whole.as_ref(), &mut refs);
-        }
+        slices.texts(entry, &mut refs);
         for reference in refs {
             if let Some((next, entry)) = slices.rows.get_key_value(reference) {
                 if entry.arena != "sketches"

@@ -110,3 +110,18 @@ fn inferred_profile_retained_cache_bases_resolve_and_survive_both_snapshot_paths
     assert_eq!(value["design"]["evaluations"], expected);
     assert_eq!(text["design"]["evaluations"], expected);
 }
+
+#[test]
+fn a_design_without_its_evaluations_says_which_they_are() {
+    let source = fixture();
+    let keep = |id: &str| id == FEATURE;
+    let whole = design(&source, &keep);
+    let (mut beside, stated) = super::design_without_evaluations(&source, &keep);
+    assert!(beside.evaluations.is_empty());
+    assert_eq!(stated, [0, 1, 2, 3]);
+    beside.evaluations = super::evaluations(&source, &stated);
+    assert_eq!(
+        serde_json::to_value(&beside).unwrap(),
+        serde_json::to_value(&whole).unwrap()
+    );
+}

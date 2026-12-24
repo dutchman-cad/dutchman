@@ -20,7 +20,14 @@ use crate::text_values::each_text;
 /// Keep parameter bindings from the design itself even when the projected parameter table
 /// declines a scope. Parameter IDs are opaque: stream paths and member qualifiers remain part
 /// of the identity. Follow parameter expressions too, without copying unrelated parameters.
-pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), String> {
+/// `evaluations` are those of the slice, by their place in `ir`: they name parameters too.
+pub(super) fn parameters(
+    slice: &mut Design,
+    ir: &CadIr,
+    slices: &super::slicing::Index<'_>,
+    evaluations: &[usize],
+) -> Result<(), String> {
+    let source = &ir.design;
     if source.parameters.len() > 100_000 {
         return Err("the design has too many parameter records".into());
     }
@@ -48,6 +55,12 @@ pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), Stri
         }
     };
     each_text(&*slice, &mut |id| name(id, &mut pending)).map_err(|err| err.to_string())?;
+    if !evaluations.is_empty() {
+        let named = slices.evaluated_parameters(ir)?;
+        for id in evaluations.iter().filter_map(|at| named.get(*at)).flatten() {
+            name(id, &mut pending);
+        }
+    }
     while let Some(parameter) = pending.pop() {
         each_text(parameter, &mut |id| name(id, &mut pending)).map_err(|err| err.to_string())?;
     }
@@ -88,7 +101,8 @@ const TIMELINE: &str = "dutchman:slice:container#timeline";
 /// Writes the history of the kept features of `design` into `slice`, whose design records were
 /// picked by identity from `design`. `carried` maps the sketches carried in from another
 /// component to the movement of their plane, and `carried_features` are the features that build
-/// them, which become `definition`'s own.
+/// them, which become `definition`'s own. Returns whether the slice's states were written with it:
+/// without a history they are the source's own.
 pub(super) fn retain(
     slice: &mut CadIr,
     source: &CadIr,
@@ -96,12 +110,12 @@ pub(super) fn retain(
     carried: &BTreeMap<String, Placement3x4>,
     carried_features: &BTreeSet<String>,
     definition: Option<&str>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let design = &source.design;
     let bodies = &slice.geometry;
     let slice = &mut slice.design;
     if slice.features.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     // A sketch a feature of another component owns, carried in, is built by a sketch feature of
     // this component's own: the source states none, so one is written. It takes the id the
@@ -128,7 +142,7 @@ pub(super) fn retain(
     // leaves the slice without one, as before.
     let Some(histories) = slices.histories(source) else {
         return if carried.is_empty() {
-            Ok(())
+            Ok(false)
         } else {
             Err("the history a carried sketch comes from is not stated completely".to_owned())
         };
@@ -150,7 +164,7 @@ pub(super) fn retain(
         });
     let Some(primary) = primary else {
         return if carried.is_empty() {
-            Ok(())
+            Ok(false)
         } else {
             Err("the history a carried sketch comes from is not stated completely".to_owned())
         };
@@ -231,7 +245,7 @@ pub(super) fn retain(
         *sketch = serde_json::from_value(row)
             .map_err(|_| "a carried sketch's plane is malformed".to_owned())?;
     }
-    Ok(())
+    Ok(true)
 }
 
 /// The resolved frame of a placed sketch moved by `by`: its origin carried over, its axes

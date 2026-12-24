@@ -201,6 +201,38 @@ pub fn list<'a>(model: &'a Value, row: &'a Value, key: &str) -> Option<Vec<&'a V
     )
 }
 
+/// Adds every text of `row` to `out`, the fields `skip` names aside, as [`whole`] would hold them.
+/// They are borrowed from the row and from `model`'s store, without building the row whole.
+pub(crate) fn texts<'a>(model: &'a Value, row: &'a Value, skip: &[&str], out: &mut Vec<&'a str>) {
+    let Some(fields) = row.as_object() else {
+        crate::assembly::strings(row, out);
+        return;
+    };
+    let entries = model
+        .get(ARENA)
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for (key, value) in fields {
+        if skip.contains(&key.as_str()) {
+            continue;
+        }
+        let list = SHARED
+            .contains(&key.as_str())
+            .then(|| held(value))
+            .flatten();
+        if let Some(places) = list {
+            places
+                .iter()
+                .filter_map(|at| entries.get(usize::try_from(at.as_u64()?).ok()?))
+                .for_each(|entry| crate::assembly::strings(entry, out));
+        } else if key == NESTED {
+            texts(model, value, &[], out);
+        } else {
+            crate::assembly::strings(value, out);
+        }
+    }
+}
+
 /// The entry numbers of a list that names shared entries.
 fn held(list: &Value) -> Option<&Vec<Value>> {
     list.get(HELD).and_then(Value::as_array)

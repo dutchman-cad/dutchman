@@ -5448,8 +5448,6 @@ fn slice(
             continue;
         };
         let arena = entry.arena;
-        let row = slices.whole(entry.row);
-        let row = row.as_ref();
         let mut refs: Vec<&str> = slices
             .children
             .get(id)
@@ -5457,15 +5455,7 @@ fn slice(
             .flatten()
             .map(String::as_str)
             .collect();
-        if arena == "features" {
-            for (key, value) in row.as_object().into_iter().flatten() {
-                if key != "dependencies" && key != "regeneration_parent" {
-                    strings(value, &mut refs);
-                }
-            }
-        } else {
-            strings(row, &mut refs);
-        }
+        slices.texts(entry, &mut refs);
         if history && arena == "sketches" {
             refs.extend(binders.get(id).into_iter().flatten().copied());
         }
@@ -5742,7 +5732,6 @@ fn slice(
                 let Some(entry) = rows.get(id) else {
                     continue;
                 };
-                let value = slices.whole(entry.row);
                 let mut refs: Vec<&str> = slices
                     .children
                     .get(id)
@@ -5750,7 +5739,7 @@ fn slice(
                     .flatten()
                     .map(String::as_str)
                     .collect();
-                strings(value.as_ref(), &mut refs);
+                crate::state_parts::texts(slices.shared(), entry.row, &[], &mut refs);
                 for reference in refs {
                     if let Some((id, entry)) = rows.get_key_value(reference) {
                         if !NOT_GEOMETRY.contains(&entry.arena)
@@ -6106,7 +6095,10 @@ fn typed_part(
     ir.tolerances = source.tolerances;
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
-    ir.design = crate::ir_retain::design(&source.design, &kept);
+    // The states of its scope are only pointed at: most parts restate them below.
+    let (design, evaluations) =
+        crate::ir_retain::design_without_evaluations(&source.design, &kept);
+    ir.design = design;
     history_slice::refuse(&mut ir.design, refused)?;
     for feature in &mut ir.design.features {
         if let Some(row) = taken.datums.get(feature.id.as_str()) {
@@ -6133,11 +6125,11 @@ fn typed_part(
         .cloned()
         .collect();
     // After the sketch entities: a sketch text can take its height from a parameter.
-    history_slice::parameters(&mut ir.design, &source.design)?;
+    history_slice::parameters(&mut ir.design, source, slices, &evaluations)?;
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
     crate::ir_retain::drop_unowned_shells(&mut ir.geometry);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
-    history_slice::retain(
+    let restated = history_slice::retain(
         &mut ir,
         source,
         slices,
@@ -6145,6 +6137,9 @@ fn typed_part(
         carried_features,
         definition,
     )?;
+    if !restated {
+        ir.design.evaluations = crate::ir_retain::evaluations(&source.design, &evaluations);
+    }
     ir.set_scope(source.scope());
     Ok(ir)
 }

@@ -2,7 +2,7 @@
 //! the document's JSON view, history from the projection kept with the model.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value};
@@ -304,6 +304,8 @@ pub(super) struct Index<'a> {
     histories: std::sync::OnceLock<Option<Vec<ScopeHistory>>>,
     /// What they say of its steps, read when a slice asks.
     timeline: std::sync::OnceLock<Result<Timeline, String>>,
+    /// The parameters each evaluation of the design names, read when a slice asks.
+    evaluated: std::sync::OnceLock<Result<Vec<Vec<String>>, String>>,
     /// Whether anything places a definition, and where its one instance is, by its id.
     worlds: std::sync::Mutex<HashMap<String, (bool, Option<Placement3x4>)>>,
     /// What the report says of sketches taken over from another component.
@@ -354,6 +356,7 @@ impl<'a> Index<'a> {
             lookup: std::sync::OnceLock::new(),
             histories: std::sync::OnceLock::new(),
             timeline: std::sync::OnceLock::new(),
+            evaluated: std::sync::OnceLock::new(),
             worlds: std::sync::Mutex::default(),
             notes: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             refused: std::sync::Mutex::new(Vec::new()),
@@ -402,6 +405,36 @@ impl<'a> Index<'a> {
             .map_err(Clone::clone)
     }
 
+    /// The parameters each evaluation of `ir`, the document this index was made from, names.
+    pub fn evaluated_parameters(
+        &self,
+        ir: &cadmpeg_ir::CadIr,
+    ) -> Result<&[Vec<String>], String> {
+        self.evaluated
+            .get_or_init(|| {
+                let parameters: HashSet<&str> = ir
+                    .design
+                    .parameters
+                    .iter()
+                    .map(|parameter| parameter.id.as_str())
+                    .collect();
+                let rows = ir.design.evaluations.iter();
+                rows.map(|evaluation| {
+                    let mut named = BTreeSet::new();
+                    crate::text_values::each_text(evaluation, &mut |text| {
+                        if parameters.contains(text) && !named.contains(text) {
+                            named.insert(text.to_owned());
+                        }
+                    })
+                    .map_err(|err| err.to_string())?;
+                    Ok::<Vec<String>, String>(named.into_iter().collect())
+                })
+                .collect()
+            })
+            .as_deref()
+            .map_err(Clone::clone)
+    }
+
     /// Whether an occurrence places the definition `id`, and where it is when it has one place
     /// in the world.
     pub fn world(&self, id: &str) -> (bool, Option<Placement3x4>) {
@@ -438,9 +471,25 @@ impl<'a> Index<'a> {
         )]));
     }
 
+    /// The store of the entries the topology rows share.
+    pub fn shared(&self) -> &Value {
+        &self.shared
+    }
+
     /// `row` with the lists a topology row shares in place, so a walk sees every id it names.
     pub fn whole<'v>(&self, row: &'v Value) -> Cow<'v, Value> {
         crate::state_parts::whole(&self.shared, row)
+    }
+
+    /// Adds every text of `row` to `out`, those of the lists it shares included. The fields of a
+    /// feature that only order it are left out.
+    pub fn texts<'s>(&'s self, entry: &'s Entry<'a>, out: &mut Vec<&'s str>) {
+        let skip: &[&str] = if entry.arena == "features" {
+            &["dependencies", "regeneration_parent"]
+        } else {
+            &[]
+        };
+        crate::state_parts::texts(&self.shared, entry.row, skip, out);
     }
 
     /// Every row of `source`, with the features of `document` in the place of its own:

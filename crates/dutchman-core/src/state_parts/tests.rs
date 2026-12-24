@@ -2,7 +2,7 @@
 
 use serde_json::{json, Value};
 
-use super::{whole, Parts, ARENA};
+use super::{texts, whole, Parts, ARENA};
 
 /// The state before a step of a body of `faces` faces, where face `changed` has moved.
 fn row(step: usize, faces: usize, changed: usize) -> Value {
@@ -45,6 +45,14 @@ fn a_nested_shell_result_is_shared_and_read_back() {
     parts.share(&mut shared);
     assert_ne!(shared, full);
     assert_eq!(*parts.whole(&shared), full);
+    let model = json!({ ARENA: parts.into_entries() });
+    let mut found = Vec::new();
+    texts(&model, &shared, &["bodies"], &mut found);
+    full["bodies"] = json!([]);
+    let mut expected = Vec::new();
+    crate::assembly::strings(&full, &mut expected);
+    assert_eq!(found, expected);
+    assert!(found.contains(&"plane"));
 }
 
 #[test]

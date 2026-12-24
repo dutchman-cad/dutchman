@@ -188,9 +188,21 @@ macro_rules! design_arenas {
         /// caches instead follow their scope and position references. Naming every arena here
         /// keeps the selection explicit.
         pub(crate) fn design(source: &Design, keep: &dyn Fn(&str) -> bool) -> Design {
+            let (mut selected, stated) = design_without_evaluations(source, keep);
+            selected.evaluations = evaluations(source, &stated);
+            selected
+        }
+
+        /// [`design`] without its evaluations, and which of `source`'s those are. They hold the
+        /// geometry of every stored state, so a caller that restates them copies none.
+        pub(crate) fn design_without_evaluations(
+            source: &Design,
+            keep: &dyn Fn(&str) -> bool,
+        ) -> (Design, Vec<usize>) {
             let mut selected = Design::default();
             $(selected.$field = pick(&source.$field, keep);)*
-            selected.evaluations = evaluation_scope_closure(source, &selected, keep);
+            selected.evaluations = Vec::new();
+            let stated = evaluation_scope_closure(source, &selected, keep);
             selected.names = source.names
                     .entries()
                     .iter()
@@ -198,7 +210,7 @@ macro_rules! design_arenas {
                     .map(|(entity, entry)| (entity.clone(), entry.clone()))
                     .collect::<BTreeMap<_, _>>()
                     .into();
-            selected
+            (selected, stated)
         }
     };
 }
@@ -223,13 +235,14 @@ design_arenas!(
     evaluations,
 );
 
-/// Cache identities differ from the model identities a component slice keeps.
-/// Retain complete scope cohorts so evaluation bases and historical body versions survive.
+/// Where the evaluations a component slice keeps stand in `source`. Cache identities differ from
+/// the model identities it keeps, so complete scope cohorts are retained: evaluation bases and
+/// historical body versions survive.
 fn evaluation_scope_closure(
     source: &Design,
     selected: &Design,
     keep: &dyn Fn(&str) -> bool,
-) -> Vec<cadmpeg_ir::design::evaluation::Evaluation> {
+) -> Vec<usize> {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let mut scopes: std::collections::BTreeSet<_> = selected
         .scopes
@@ -251,8 +264,20 @@ fn evaluation_scope_closure(
     source
         .evaluations
         .iter()
-        .filter(|evaluation| scopes.contains(evaluation.scope.as_str()))
-        .cloned()
+        .enumerate()
+        .filter(|(_, evaluation)| scopes.contains(evaluation.scope.as_str()))
+        .map(|(at, _)| at)
+        .collect()
+}
+
+/// The evaluations of `source` at `places`.
+pub(crate) fn evaluations(
+    source: &Design,
+    places: &[usize],
+) -> Vec<cadmpeg_ir::design::evaluation::Evaluation> {
+    places
+        .iter()
+        .filter_map(|at| source.evaluations.get(*at).cloned())
         .collect()
 }
 
