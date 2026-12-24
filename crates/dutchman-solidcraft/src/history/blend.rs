@@ -1651,7 +1651,11 @@ fn stored_inputs(
         .filter(|bodies| bodies.len() == 1)
         .and_then(|bodies| bodies.first())
         .and_then(Value::as_str)
-        .and_then(|body| ctx.named_bodies.iter().find(|(known, _)| known == body))
+        .and_then(|body| {
+            ctx.named_bodies
+                .iter()
+                .find(|(known, _)| known == body && !ctx.either_of_two(known, feature))
+        })
         .map(|(_, name)| name)
         .filter(|name| ctx.named_bodies.iter().filter(|(_, n)| n == *name).count() == 1)
         .cloned();

@@ -1180,11 +1180,23 @@ fn prepare_sliced_history(
     if let Ok(history) = &mut mapping.result {
         state_body_names(writer, part, history, step);
     }
-    let one_body =
+    let mut one_body =
         part.ir.geometry.bodies.len() == 1 && matches!(checked, Some(verify::Outcome::Matches));
     if let Ok(history) = &mut mapping.result {
-        if history.stop.is_some() {
-            history.state_cleanup_bodies(&part.name);
+        let before = history.clone();
+        // A name stated without a replay is measured before it is written.
+        if one_body && history.state_only_body() {
+            match measured_bodies(writer, part, history, step) {
+                Some(bodies) if history.replayed_bodies.is_some() => {
+                    history.replayed_bodies =
+                        Some(bodies.into_iter().map(|(name, _)| name).collect());
+                }
+                Some(_) => {}
+                None => {
+                    *history = before;
+                    one_body = false;
+                }
+            }
         }
     }
     match history::automatic::keep_own_bodies(&mut mapping, one_body) {
@@ -1237,37 +1249,43 @@ fn state_body_names(
     history: &mut history::History,
     step: &str,
 ) {
+    let replay = |history: &history::History| measured_bodies(writer, part, history, step);
+    // What was stated is measured once more: the bodies to take away again are those this
+    // replay gives, and none where it does not match.
+    if history.state_automatic_names(replay) && history.replayed_bodies.is_some() {
+        history.replayed_bodies = measured_bodies(writer, part, history, step)
+            .map(|bodies| bodies.into_iter().map(|(name, _)| name).collect());
+    }
+}
+
+/// The bodies of a replay of `history` that matches its part, by name. `None` where none does.
+fn measured_bodies(
+    writer: &SolidCraftWriter,
+    part: &Model,
+    history: &history::History,
+    step: &str,
+) -> Option<history::automatic::NamedBodies> {
     if writer.memory_refusal().is_some() {
-        return;
+        return None;
     }
     // The proof of a blend may be the only check that runs, and is what names its body.
-    let Ok(cli) = writer
+    let cli = writer
         .selected_evaluator(&writer.verification)
         .or_else(|_| writer.selected_evaluator(&writer.replay))
-    else {
-        return;
-    };
+        .ok()?;
     let work = crate::work::Budget::calls(writer.timeout, "assembly body names");
     let counted = crate::evaluator::Counted {
         evaluator: cli.as_ref(),
         work: &work,
     };
-    let replay = |history: &history::History| {
-        let design = writer
-            .history_design(part, history, step, Live::History, false)
-            .ok()?;
-        match verify::replay_named(&counted, writer.timeout, &design) {
-            (verify::Outcome::Matches, Some(bodies), Some(names)) => {
-                Some(names.into_iter().zip(bodies).collect())
-            }
-            _ => None,
+    let design = writer
+        .history_design(part, history, step, Live::History, false)
+        .ok()?;
+    match verify::replay_named(&counted, writer.timeout, &design) {
+        (verify::Outcome::Matches, Some(bodies), Some(names)) => {
+            Some(names.into_iter().zip(bodies).collect())
         }
-    };
-    // An automatic suffix follows the name it is put after, so it must be measured again.
-    if history.state_automatic_names(replay) && history.unstated_cleanup() {
-        history.replayed_bodies = replay(history).map(|bodies: history::automatic::NamedBodies| {
-            bodies.into_iter().map(|(name, _)| name).collect()
-        });
+        _ => None,
     }
 }
 

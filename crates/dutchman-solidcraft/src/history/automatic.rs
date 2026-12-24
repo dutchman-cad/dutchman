@@ -203,7 +203,7 @@ impl History {
 
     /// States the name of a part's only body without a replay. Where one step makes the body
     /// and every other step only reshapes it, the one automatic name used can mean no other.
-    fn state_only_body(&mut self) -> bool {
+    pub(crate) fn state_only_body(&mut self) -> bool {
         let open = self.unstated_operands();
         let (Some(old), 1) = (open.first(), open.len()) else {
             return false;
