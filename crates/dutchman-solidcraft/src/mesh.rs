@@ -415,14 +415,20 @@ fn stow(doc: &mut Value) -> Result<Vec<(String, Vec<u8>)>, Error> {
     Ok(parts)
 }
 
-/// What tells a mesh of a document apart, beside its numbers.
-fn identity(mesh: &Value) -> [Value; 2] {
-    ["name", "color"].map(|key| mesh.get(key).cloned().unwrap_or(Value::Null))
+/// What tells a mesh of a document apart, beside its numbers. A color is compared as the `f32`
+/// the source gives, which reading the document back need not keep to the last bit of an `f64`.
+fn identity(mesh: &Value) -> Value {
+    let color = mesh.get("color").and_then(Value::as_array).map(|rgb| {
+        rgb.iter()
+            .map(|c| c.as_f64().map(|c| (c as f32).to_bits()))
+            .collect::<Vec<_>>()
+    });
+    json!([mesh.get("name"), color])
 }
 
 /// The [`identity`] the mesh of `body` has.
-fn expected_identity(body: &MeshBody) -> [Value; 2] {
-    [json!(body.name), json!(body.color)]
+fn expected_identity(body: &MeshBody) -> Value {
+    json!([body.name, body.color.map(|rgb| rgb.map(f32::to_bits))])
 }
 
 /// Whether the design in `bytes` shows each of `bodies` once and no other mesh.
@@ -879,6 +885,40 @@ mod tests {
         names.sort_unstable();
         assert_eq!(names, ["Mesh 1", "Mesh 2"]);
         assert_eq!(parts.len(), 1);
+    }
+
+    #[test]
+    fn equal_shapes_keep_their_own_names_and_colors() {
+        let mut model = mesh_design(vec![mesh_step()]);
+        // The step names the second body.
+        model
+            .ir
+            .model
+            .tessellations
+            .insert(0, tetrahedron("test:model:tessellation#copy"));
+        let definition = model.ir.model.product_definitions[0].id.clone();
+        let given = [("Copy", [0.9, 0.2, 0.4]), ("Scanned", [0.1, 0.3, 0.7])];
+        for (mesh, (name, [r, g, b])) in model.ir.model.tessellations.iter_mut().zip(given) {
+            mesh.of = serde_json::from_value(json!({"kind": "definition",
+                "definition": definition, "name": name,
+                "color": {"r": r, "g": g, "b": b, "a": 1.0}}))
+            .unwrap();
+        }
+        let (doc, _, _) = written(&model);
+        let mut shown: Vec<(String, [f32; 3])> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "mesh_import")
+            .flat_map(|feature| feature["meshes"].as_array().unwrap())
+            .map(|mesh| {
+                let color = [0, 1, 2].map(|i| mesh["color"][i].as_f64().unwrap() as f32);
+                (mesh["name"].as_str().unwrap().to_owned(), color)
+            })
+            .collect();
+        shown.sort_by(|a, b| a.0.cmp(&b.0));
+        let expected = given.map(|(name, color)| (name.to_owned(), color.map(|c| c as f32)));
+        assert_eq!(shown, expected);
     }
 
     #[test]
