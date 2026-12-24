@@ -88,6 +88,9 @@ fn hex(handle: &str) -> u64 {
     u64::from_str_radix(handle, 16).unwrap_or_else(|_| panic!("{handle} is not a handle"))
 }
 
+/// The groups of each header variable, by its name.
+type Header = BTreeMap<String, Vec<(u16, String)>>;
+
 /// The groups of the file, each a code and its value.
 fn groups(bytes: &[u8]) -> Vec<(u16, String)> {
     assert!(bytes.is_ascii());
@@ -101,8 +104,8 @@ fn groups(bytes: &[u8]) -> Vec<(u16, String)> {
 }
 
 /// Reads the file into records, checking the order of its sections.
-fn records(bytes: &[u8]) -> (BTreeMap<String, Vec<(u16, String)>>, Vec<Record>) {
-    let mut header = BTreeMap::<String, Vec<(u16, String)>>::new();
+fn records(bytes: &[u8]) -> (Header, Vec<Record>) {
+    let mut header = Header::new();
     let mut variable = None;
     let mut found: Vec<Record> = Vec::new();
     let mut sections = Vec::new();
