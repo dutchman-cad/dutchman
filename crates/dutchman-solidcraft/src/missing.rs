@@ -119,10 +119,12 @@ impl Source {
         let source = Self::of(model);
         let named = left_out_faces(report);
         // Faces of a feature that the reader rebuilt itself are there, though it names them.
-        let rebuilt = named > 0 && rebuilt_from_a_feature(model);
-        let left_out = if rebuilt { 0 } else { named };
+        let any_rebuilt = named > 0 && model.ir.geometry.bodies.iter().any(rebuilt);
+        let left_out = if any_rebuilt { 0 } else { named };
         Self {
-            first_feature_only: rebuilt && !only_feature(model),
+            // A body that was read beside a rebuilt one may lack some of the faces named.
+            first_feature_only: any_rebuilt
+                && !(only_feature(model) && model.ir.geometry.bodies.iter().all(rebuilt)),
             faces: source.faces.saturating_add(left_out),
             unread_faces: source.unread_faces.saturating_add(left_out),
             ..source
@@ -141,14 +143,12 @@ impl Source {
     }
 }
 
-/// Whether the reader built the shape of the part itself, from its first feature. It does so only
-/// when it gave the stored faces of that feature up, so these are no missing faces.
-fn rebuilt_from_a_feature(model: &Model) -> bool {
-    model.ir.geometry.bodies.iter().any(|body| {
-        ["creo:feature:extrusion#", "creo:feature:revolution#"]
-            .iter()
-            .any(|built| body.id.as_str().starts_with(built))
-    })
+/// Whether the reader built `body` itself, from the first feature of the part. It does so only when
+/// it gave the stored faces of that feature up, so these are no missing faces.
+fn rebuilt(body: &cadmpeg_ir::topology::Body) -> bool {
+    ["creo:feature:extrusion#", "creo:feature:revolution#"]
+        .iter()
+        .any(|built| body.id.as_str().starts_with(built))
 }
 
 /// Whether the history in `rows` has exactly one feature that can shape the part. A suppressed
@@ -875,6 +875,13 @@ mod tests {
             report.missing_geometry_message().as_deref(),
             Some("only the first feature of \"Cover\" could be read, so later changes to its shape may be missing.")
         );
+        // Beside a rebuilt body, one that was read may lack the faces that the reader names.
+        let mut mixed = single;
+        let mut read = mixed.ir.geometry.bodies.first().unwrap().clone();
+        read.id = cadmpeg_ir::ids::BodyId::mint("creo:brep:body#1").unwrap();
+        mixed.ir.geometry.bodies.push(read);
+        opened_alone(&mixed, &solid(faces), &mut report);
+        assert!(report.incomplete_message().is_some());
     }
 
     #[test]
