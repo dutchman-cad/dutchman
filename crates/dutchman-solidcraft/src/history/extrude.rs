@@ -2628,7 +2628,7 @@ fn side(
             let mut settled = place::Settled::default();
             let mut half = None;
             let inset = inset(termination);
-            let (mut point, surface) = match super::faces::end_pick(
+            let (point, surface) = match super::faces::end_pick(
                 ctx,
                 feature,
                 selection,
@@ -2728,6 +2728,7 @@ fn side(
                     (point, super::faces::EndSurface::Curved)
                 }
             };
+            let mut point = point;
             // ToShape carries only a face selection in CADIR; it has no offset or flip.
             // Keep the same face proof and replay checks as a ToFace termination.
             if let Some(half) = half {
