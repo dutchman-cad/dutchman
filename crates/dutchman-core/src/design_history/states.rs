@@ -144,6 +144,26 @@ pub struct StateBody {
     pub state_of: Option<String>,
 }
 
+/// What the stored states say of a body as it stood right after a step.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SettledBody {
+    /// No state shows it.
+    Missing,
+    /// This state holds it.
+    Held(StateBody),
+    /// The nearest states disagree on it.
+    Conflicting,
+}
+
+/// What the states stored at one position say of a body.
+enum Shape {
+    Unstated,
+    /// A state that holds other bodies does not hold this one.
+    Absent,
+    Held(StateBody),
+    Conflicting,
+}
+
 /// A body a stored state holds after a step, with what places it beside a plane. Everything is
 /// placed by the body's own transform.
 #[derive(Clone, Debug, PartialEq)]
@@ -645,7 +665,7 @@ pub struct StateIndex<'a> {
     resolve_calls: std::cell::Cell<usize>,
     ir: &'a CadIr,
     omitted: OmittedBodies,
-    /// What the reader only assumed of the bodies in the stored states.
+    /// What the reader only assumed of the stored states.
     doubts: Doubts,
     /// The records of each body of the current geometry, read when a doubt asks.
     ends: OnceCell<Option<BTreeMap<String, BTreeMap<String, Value>>>>,
@@ -1272,9 +1292,16 @@ impl<'a> StateIndex<'a> {
 
     /// Whether each body of `ids` stood right after `feature` exactly as the final geometry holds
     /// it, with every record it reaches. A later step that lists such a body as its result left
-    /// it, in the end, as this feature made it. `false` when no state says.
+    /// it, in the end, as this feature made it. `false` when no state says, when the source
+    /// inferred that state, or when it gave one of them to every state as the design ends with it.
     pub fn stands_as_final(&self, feature: &str, ids: &[&str]) -> bool {
-        if ids.is_empty() || self.omits_bodies(feature) {
+        if ids.is_empty()
+            || self.omits_bodies(feature)
+            || !self.usable(feature)
+            || ids
+                .iter()
+                .any(|id| self.doubts.inherits(id) || self.doubts.filled(feature, id))
+        {
             return false;
         }
         let Some((then, last)) = self
@@ -1292,9 +1319,63 @@ impl<'a> StateIndex<'a> {
         })
     }
 
+    /// Whether the states of the scope of `feature` are evidence.
+    fn usable(&self, feature: &str) -> bool {
+        self.outputs
+            .places
+            .get(feature)
+            .is_some_and(|place| self.doubts.usable(place.scope.definition.as_str()))
+    }
+
+    /// Whether the state that holds `body` shows it as the steps up to there left it, as far as
+    /// the source read that state itself.
+    pub fn is_evidence(&self, body: &StateBody) -> bool {
+        self.evaluations
+            .ids
+            .get(body.evaluation.as_str())
+            .is_some_and(|evaluation| {
+                self.doubts.usable(evaluation.scope.as_str())
+                    && !matches!(&evaluation.of,
+                        Evaluated::State(Position::After(Member::Feature(step)))
+                            if self.doubts.filled(step.as_str(), &body.id))
+            })
+    }
+
+    /// Whether the states before `feature` can hold `body` although nothing had made it yet.
+    pub fn may_hold_early(&self, feature: &str, body: &str) -> bool {
+        self.doubts.inherits(body) || self.doubts.unborn(feature, body)
+    }
+
+    /// Whether the states right before and right after `feature` hold `body` with the same
+    /// records. `false` when no state says.
+    pub fn unchanged_by(&self, feature: &str, body: &str) -> bool {
+        let held = |state: Option<StateBodies>| {
+            let (evaluation, _, state) = state?;
+            let held = StateBody {
+                id: body.to_owned(),
+                name: None,
+                evaluation,
+                state_of: None,
+            };
+            if !self.is_evidence(&held) || state.faces(body).is_empty() {
+                return None;
+            }
+            body_records(state.state.records())?.remove(body)
+        };
+        self.outputs
+            .places
+            .get(feature)
+            .filter(|place| !self.may_hold_early(feature, body) && !self.omits_around(place))
+            .and_then(|place| {
+                held(self.bodies_before(place)).zip(held(bodies(self, place.scope, &place.after)))
+            })
+            .is_some_and(|(before, after)| before == after)
+    }
+
     /// The bodies `ids` as they stood right after `feature`, when a later step moved them or
     /// faces of them: the state holds the faces of the final geometry, some on another surface,
-    /// or a body at another place. A step that moves faces keeps their identities, so the identities alone show no change. `None`
+    /// or a body at another place. Such a step keeps the identities of the faces, so the
+    /// identities alone show no change. `None`
     /// when the state doesn't hold every one of the bodies that way.
     pub fn stood_elsewhere(&self, feature: &str, ids: &[&str]) -> Option<Vec<StateBody>> {
         if self.omits_bodies(feature) {
@@ -1317,22 +1398,9 @@ impl<'a> StateIndex<'a> {
                 state_of: Some((*id).to_owned()),
             });
         }
-        let placed = |topology: &Topology| {
-            topology
-                .bodies
-                .iter()
-                .filter(|body| ids.contains(&body.id.as_str()))
-                .map(|body| {
-                    Some((
-                        body.id.to_string(),
-                        serde_json::to_value(&body.transform).ok()?,
-                    ))
-                })
-                .collect::<Option<BTreeMap<String, Value>>>()
-        };
-        let shown =
-            |topology: &Topology| Some((placed(topology)?, face_surfaces(topology, &held)?));
-        (shown(records.state.records())? != shown(&self.ir.geometry)?).then_some(found)
+        let then = placed_faces(records.state.records(), ids, &held)?;
+        let last = placed_faces(&self.ir.geometry, ids, &held)?;
+        (then != last).then_some(found)
     }
 
     /// The records of the state right after `feature`. `None` when no state says.
@@ -1400,32 +1468,154 @@ impl<'a> StateIndex<'a> {
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
         consumed_by_in(self, feature)
     }
-    /// A decoded body at the exact input position of a feature. This establishes
-    /// its shape there; callers must prove it was unchanged at an earlier position.
-    pub fn captured_input_body(&self, feature: &str, body: &str) -> Option<StateBody> {
-        let place = self.outputs.places.get(feature)?;
-        let mut captures = self.ir.design.evaluations.iter().filter(|evaluation| {
-            evaluation.scope == place.scope.definition
-                && evaluation.configuration == place.scope.active_configuration
-                && evaluation.of == Evaluated::State(place.before.clone())
-        });
-        let capture = captures.next()?;
-        if captures.next().is_some()
-            || capture.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
-        {
-            return None;
+    /// `body` as it stood right after `feature`: from the feature's own captured result, or else
+    /// from the nearest state stored after it. `leaving` names the later steps, in order, that
+    /// leave the body as it is, and `changer` the first one after them that may change it, whose
+    /// input state still counts. A state of another scope says nothing, and neither does any state
+    /// of a body the source gave to all of them as the design ends with it.
+    pub fn settled_body(
+        &self,
+        feature: &str,
+        leaving: &[&str],
+        changer: Option<&str>,
+        body: &str,
+    ) -> SettledBody {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return SettledBody::Missing;
+        };
+        if self.doubts.inherits(body) || !self.usable(feature) {
+            return SettledBody::Missing;
         }
-        let (evaluation, held, records) = bodies(self, place.scope, &place.before)?;
-        let name = held.get(body)?.clone();
-        if records.faces(body).is_empty() {
-            return None;
+        let tools = self
+            .evaluations
+            .tools
+            .get(feature)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|evaluation| {
+                evaluation.scope == place.scope.definition
+                    && evaluation.configuration == place.scope.active_configuration
+            });
+        // A tool's result need not hold every body, so one that lacks this body says nothing.
+        // Neither does one that shows it with its final faces: it can be a copy of the finished
+        // body, which holds the later steps already.
+        match self.sole_shape(tools, body) {
+            Shape::Held(held) if !self.faced_as_final(&held) => return SettledBody::Held(held),
+            Shape::Conflicting => return SettledBody::Conflicting,
+            Shape::Held(_) | Shape::Absent | Shape::Unstated => {}
         }
-        Some(StateBody {
-            id: body.to_owned(),
-            name,
-            evaluation,
-            state_of: Some(body.to_owned()),
-        })
+        let Some(start) = self.outputs.positions.get(&place.after) else {
+            return SettledBody::Missing;
+        };
+        let same_scope = |id: &str| {
+            self.outputs
+                .places
+                .get(id)
+                .filter(|other| other.scope.definition == place.scope.definition)
+        };
+        let between = leaving
+            .iter()
+            .filter_map(|id| same_scope(id))
+            .flat_map(|other| [&other.before, &other.after]);
+        let last = changer.and_then(same_scope).map(|other| &other.before);
+        let mut read = None;
+        for position in std::iter::once(&place.after).chain(between).chain(last) {
+            if read == Some(position)
+                || self
+                    .outputs
+                    .positions
+                    .get(position)
+                    .is_none_or(|rank| rank < start)
+            {
+                continue;
+            }
+            read = Some(position);
+            // From here on, the states can hold a change of this body whose step is not known.
+            // That step may come later, and would then apply twice.
+            if matches!(position, Position::After(Member::Feature(id)) if self.doubts.filled(id.as_str(), body))
+            {
+                return SettledBody::Missing;
+            }
+            match self.sole_shape(self.evaluations.states_at(place.scope, position), body) {
+                Shape::Held(held) => return SettledBody::Held(held),
+                Shape::Conflicting => return SettledBody::Conflicting,
+                // The body was not there yet, so no later state shows it as this step left it.
+                Shape::Absent => return SettledBody::Missing,
+                Shape::Unstated => {}
+            }
+        }
+        SettledBody::Missing
+    }
+
+    /// Whether nothing in the faces of `held` tells it from the body the design ends with: they are
+    /// the same ones, on the same surfaces, and the body is at the same place.
+    fn faced_as_final(&self, held: &StateBody) -> bool {
+        self.evaluations
+            .ids
+            .get(held.evaluation.as_str())
+            .and_then(|evaluation| self.resolve(evaluation))
+            .is_none_or(|state| {
+                let faces = state.faces(&held.id);
+                self.final_faces().same(&held.id, &faces)
+                    && placed_faces(state.state.records(), &[held.id.as_str()], &faces)
+                        == placed_faces(&self.ir.geometry, &[held.id.as_str()], &faces)
+            })
+    }
+
+    /// What `evaluations`, all of one position, say of the shape of `body`. States that are not
+    /// current, do not resolve, or name the body without a face are no evidence.
+    fn sole_shape(&self, evaluations: impl Iterator<Item = &'a Evaluation>, body: &str) -> Shape {
+        let mut held: Option<(StateBody, Rc<StoredState>)> = None;
+        let mut absent = false;
+        for evaluation in evaluations {
+            if self.evaluations.repeated.contains(evaluation.id.as_str())
+                || !self.current(evaluation)
+            {
+                continue;
+            }
+            let Some(state) = self.resolve(evaluation) else {
+                continue;
+            };
+            let bodies = &state.state.records().bodies;
+            let Some(row) = bodies.iter().find(|row| row.id.as_str() == body) else {
+                absent |= !bodies.is_empty() && !self.hides(evaluation, &state);
+                continue;
+            };
+            if state.faces(body).is_empty() {
+                continue;
+            }
+            match &held {
+                None => {
+                    let found = StateBody {
+                        id: body.to_owned(),
+                        name: row.name.clone(),
+                        evaluation: evaluation.id.as_str().to_owned(),
+                        state_of: Some(body.to_owned()),
+                    };
+                    held = Some((found, state));
+                }
+                Some((_, first)) => {
+                    let records = |state: &StoredState| {
+                        body_records(state.state.records())
+                            .and_then(|mut bodies| bodies.remove(body))
+                    };
+                    let same = Rc::ptr_eq(first, &state)
+                        || records(first)
+                            .zip(records(&state))
+                            .is_some_and(|(first, second)| first == second);
+                    if !same {
+                        return Shape::Conflicting;
+                    }
+                }
+            }
+        }
+        match (held, absent) {
+            (Some(_), true) => Shape::Conflicting,
+            (Some((found, _)), false) => Shape::Held(found),
+            (None, true) => Shape::Absent,
+            (None, false) => Shape::Unstated,
+        }
     }
 
     /// Records of a stored evaluation, resolved once for this index.
@@ -1584,7 +1774,7 @@ impl<'a> StateIndex<'a> {
         Ok(touched.changed)
     }
 
-    /// Takes what the reader reported as assumed, for [`Self::rests_on_assumed`].
+    /// Takes what the reader reported as assumed in the stored states.
     pub(crate) fn doubt(&mut self, doubts: Doubts) {
         self.doubts = doubts;
     }
@@ -1592,7 +1782,7 @@ impl<'a> StateIndex<'a> {
     /// Whether a comparison of the stored shapes on both sides of `feature` rests on a body the
     /// reader only assumed there. A body that both sides state in a shape of its own counts.
     pub fn rests_on_assumed(&self, feature: &str) -> bool {
-        if self.doubts.is_empty() {
+        if self.doubts.doubts_no_body() {
             return false;
         }
         if self.doubts.unread() {
@@ -2994,6 +3184,31 @@ fn body_records(topology: &Topology) -> Option<BTreeMap<String, BTreeMap<String,
         result.insert(body.id.as_str().to_owned(), records);
     }
     Some(result)
+}
+
+/// Where the bodies `ids` stand, and the surfaces of `faces`: what a step changes when it moves
+/// bodies or their faces and leaves every identity.
+fn placed_faces(
+    topology: &Topology,
+    ids: &[&str],
+    faces: &BTreeSet<String>,
+) -> Option<(BTreeMap<String, Value>, BTreeMap<String, Value>)> {
+    let places = topology
+        .bodies
+        .iter()
+        .filter(|body| ids.contains(&body.id.as_str()))
+        .map(|body| {
+            // A body without a transform stands where one with the identity does.
+            let place = body
+                .transform
+                .unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
+            Some((
+                body.id.as_str().to_owned(),
+                serde_json::to_value(place).ok()?,
+            ))
+        })
+        .collect::<Option<BTreeMap<_, _>>>()?;
+    Some((places, face_surfaces(topology, faces)?))
 }
 
 /// The surface each face of `faces` lies on, by the face's identity.

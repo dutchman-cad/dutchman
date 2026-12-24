@@ -1546,9 +1546,7 @@ fn decode_native(
     // The history the mappers read comes from the design layer; say what it holds. Its rows
     // stay with the document for them.
     let mut ir = crate::ModelIr::from(ir);
-    ir.doubt(std::sync::Arc::new(
-        crate::design_history::states::Doubts::read(report.losses()),
-    ));
+    ir.read_doubts(report.losses());
     ir.keep_history().tell(report);
 
     let source_step = (format == Format::Step)

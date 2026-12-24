@@ -3061,13 +3061,135 @@ fn a_sole_result_is_refused_without_one_current_state_of_its_own_step() {
     absent(&history(|_, _| vec![state(1, 1, &geometry)]), 1);
 }
 
+/// `ir` as the decode that stated `losses` leaves it.
+fn with_losses(ir: &CadIr, losses: &[cadmpeg_ir::report::loss::LossNote]) -> crate::ModelIr {
+    let mut report = crate::Report::default();
+    report.extend_from_cadmpeg(losses);
+    let mut ir = crate::ModelIr::from(ir.clone());
+    ir.read_doubts(report.losses());
+    ir
+}
+
+#[test]
+fn a_step_leaves_a_body_alone_only_when_both_states_hold_the_same_records() {
+    let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+    let mut elsewhere = geometry.clone();
+    elsewhere["points"][0]["position"] = geometry["points"][1]["position"].clone();
+    let unchanged = |ir: &CadIr, step: u32| {
+        super::StateIndex::of_model(&with_losses(ir, &[])).unchanged_by(&feature_id(step), CUBE)
+    };
+    let same = history(|_, _| vec![state(1, 1, &geometry), state(2, 2, &geometry)]);
+    assert!(unchanged(&same, 2));
+    // No state before the first step holds it.
+    assert!(!unchanged(&same, 1));
+    let other = history(|_, _| vec![state(1, 1, &elsewhere), state(2, 2, &geometry)]);
+    assert!(!unchanged(&other, 2));
+    let alone = history(|_, _| vec![state(2, 2, &geometry)]);
+    assert!(!unchanged(&alone, 2));
+    let given = loss_of(
+        "history.state-body-inherited",
+        format!("scope {SCOPE}: the states after its timeline items hold the current bodies {CUBE} as the current geometry does, also before the item that makes them."),
+    );
+    let given = with_losses(&same, &[given]);
+    assert!(!super::StateIndex::of_model(&given).unchanged_by(&feature_id(2), CUBE));
+}
+
+/// A body the source gave to every state shows nothing of any step.
+#[test]
+fn a_body_given_to_every_state_is_no_evidence() {
+    let geometry = serde_json::to_value(&history(|_, _| Vec::new()).geometry).unwrap();
+    let ir = history(|_, _| vec![state(1, 1, &geometry)]);
+    let given = |body: &str| {
+        format!("scope {SCOPE}: the states after its timeline items hold the current bodies {body} as the current geometry does, also before the item that makes them: they lie in no model blob with a history, and no timeline item is joined to them.")
+    };
+    for (code, text, shown) in [
+        ("history.state-body-inherited", given(CUBE), false),
+        ("history.state-member-body-inherited", given(CUBE), false),
+        (
+            "history.state-body-inherited",
+            given("synthetic:other:body#0"),
+            true,
+        ),
+        // Words that no longer read can mean any body.
+        (
+            "history.state-body-inherited",
+            format!("scope {SCOPE}: some bodies are inherited."),
+            false,
+        ),
+    ] {
+        let ir = with_losses(&ir, &[loss_of(code, text.clone())]);
+        let index = super::StateIndex::of_model(&ir);
+        assert_eq!(
+            index.stands_as_final(&feature_id(1), &[CUBE]),
+            shown,
+            "{text}"
+        );
+        let settled = index.settled_body(&feature_id(1), &[], None, CUBE);
+        assert_eq!(
+            matches!(settled, super::SettledBody::Held(_)),
+            shown,
+            "{text}"
+        );
+    }
+}
+
+/// The states from one that fills a gap on can hold the change of a step that comes later.
+#[test]
+fn a_state_that_fills_a_gap_settles_no_body() {
+    let ir = |at: u32| cut_after_a_sketch(|ir| vec![state(1, at, &cube_at(ir, 3.0))]);
+    let sketch = feature_id(2);
+    let held = |ir: &CadIr, losses: &[_]| {
+        let ir = with_losses(ir, losses);
+        let settled = settled_in(&super::StateIndex::of_model(&ir));
+        matches!(settled, super::SettledBody::Held(_))
+    };
+    let filled = loss_of(
+        "history.state-inferred",
+        format!("scope {SCOPE}: the states after features {sketch} are inferred: no timeline item joins the states of Design/BREP.x after state 1."),
+    );
+    assert!(held(&ir(2), &[]));
+    assert!(!held(&ir(2), std::slice::from_ref(&filled)));
+    // The state before that step still counts.
+    assert!(held(&ir(1), &[filled]));
+    // What a step does is known from its kind, also when its own state is not read.
+    let unread = loss_of(
+        "history.state-unread",
+        format!("scope {SCOPE}: the state after feature {sketch} is not stated: its scope tail is not read."),
+    );
+    assert!(held(&ir(2), &[unread]));
+    // These make every state unusable, as they do for the measures of the states.
+    for (code, text) in [
+        (
+            "history.record-framing-failed",
+            "a record is cut short.".to_owned(),
+        ),
+        (
+            "history.rollback-unread",
+            format!(
+                "timeline {}: its marker is not read.",
+                ir(2).design.scopes[0].roots[0].as_str()
+            ),
+        ),
+        (
+            "history.state-of-a-new-kind",
+            format!("scope {SCOPE}: some words."),
+        ),
+    ] {
+        assert!(!held(&ir(2), &[loss_of(code, text)]), "{code}");
+    }
+}
+
 /// The loss a Fusion decode states, with `message`.
 fn loss(message: String) -> cadmpeg_ir::report::loss::LossNote {
+    loss_of("history.state-body-omitted", message)
+}
+
+fn loss_of(code: &str, message: String) -> cadmpeg_ir::report::loss::LossNote {
     use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
     LossNote::new(
         NamespacedLossKind::new_owned(
             "f3d".to_owned(),
-            "history.state-body-omitted".to_owned(),
+            code.to_owned(),
             LossTaxonomy::GeometryNotTransferred,
         )
         .unwrap(),
@@ -3920,6 +4042,126 @@ fn a_move_with_an_unresolved_end_point_names_it() {
     );
 }
 
+/// The final cube's records, moved along x, as a state of the same body holds them.
+fn cube_at(ir: &CadIr, x: f64) -> Value {
+    let mut records = serde_json::to_value(&ir.geometry).unwrap();
+    for point in records["points"].as_array_mut().unwrap() {
+        point["position"]["x"] = json!(point["position"]["x"].as_f64().unwrap() + x);
+    }
+    records
+}
+
+const CUBE: &str = "synthetic:cube:body#0";
+
+/// A body-making step, a sketch, and a cut, with the states `evaluations` gives.
+fn cut_after_a_sketch(evaluations: impl FnOnce(&CadIr) -> Vec<Value>) -> CadIr {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            sketch_feature(2),
+            feature(3, "Hole", extrude(2, Some(blind(2.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = Value::Array(evaluations(&ir));
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+fn settled(ir: &CadIr) -> super::SettledBody {
+    settled_in(&super::StateIndex::new(ir))
+}
+
+fn settled_in(index: &super::StateIndex<'_>) -> super::SettledBody {
+    let (sketch, hole) = (feature_id(2), feature_id(3));
+    index.settled_body(&feature_id(1), &[&sketch], Some(&hole), CUBE)
+}
+
+#[test]
+fn a_body_is_settled_by_the_nearest_state_before_a_step_that_changes_it() {
+    // Right after the step, or after the sketch that follows it. The body has the same faces in
+    // the final geometry, elsewhere.
+    for at in [1, 2] {
+        let ir = cut_after_a_sketch(|ir| {
+            vec![
+                state(1, at, &cube_at(ir, 3.0)),
+                state(2, 3, &cube_at(ir, 0.0)),
+            ]
+        });
+        assert!(made_by(&ir, &feature_id(1)).is_empty());
+        let super::SettledBody::Held(body) = settled(&ir) else {
+            panic!("{at}: {:?}", settled(&ir));
+        };
+        assert_eq!(body.evaluation, "test:design:evaluation#1");
+        assert_eq!(body.id, CUBE);
+    }
+    // A state after the change shows nothing of the body before it.
+    let ir = cut_after_a_sketch(|ir| vec![state(1, 3, &cube_at(ir, 3.0))]);
+    assert_eq!(settled(&ir), super::SettledBody::Missing);
+    // Neither does one that is out of date.
+    let ir = cut_after_a_sketch(|ir| {
+        let mut stale = state(1, 1, &cube_at(ir, 3.0));
+        stale["status"] = json!("stale");
+        vec![stale]
+    });
+    assert_eq!(settled(&ir), super::SettledBody::Missing);
+    // Nor a later one, when the body was not there right after the step.
+    let ir =
+        cut_after_a_sketch(|ir| vec![state(1, 1, &elsewhere(ir)), state(2, 2, &cube_at(ir, 3.0))]);
+    assert_eq!(settled(&ir), super::SettledBody::Missing);
+}
+
+/// A step's own captured result can be a copy of the finished body.
+#[test]
+fn a_captured_result_that_looks_like_the_finished_body_settles_nothing() {
+    let with_result = |shift: f64, after: bool| {
+        cut_after_a_sketch(move |ir| {
+            let mut records = cube_at(ir, shift);
+            for surface in records["surfaces"].as_array_mut().unwrap() {
+                let x = &mut surface["geometry"]["value"]["origin"]["x"];
+                *x = json!(x.as_f64().unwrap() + shift);
+            }
+            let mut result = state(1, 1, &records);
+            result["of"] = json!({"kind": "tool", "value": feature_id(1)});
+            let mut states = vec![result];
+            if after {
+                states.push(state(2, 1, &cube_at(ir, 3.0)));
+            }
+            states
+        })
+    };
+    let held_by = |ir: &CadIr| match settled(ir) {
+        super::SettledBody::Held(body) => Some(body.evaluation),
+        _ => None,
+    };
+    assert_eq!(
+        settled(&with_result(0.0, false)),
+        super::SettledBody::Missing
+    );
+    // It does settle the body when the design ends with it elsewhere.
+    let own = Some("test:design:evaluation#1".to_owned());
+    assert_eq!(held_by(&with_result(3.0, false)), own);
+    // And it hides no state stored after the step.
+    let stored = Some("test:design:evaluation#2".to_owned());
+    assert_eq!(held_by(&with_result(0.0, true)), stored);
+}
+
+#[test]
+fn a_body_two_states_of_one_place_show_differently_is_not_settled() {
+    let twice = |second: f64| {
+        cut_after_a_sketch(move |ir| {
+            vec![
+                state(1, 1, &cube_at(ir, 3.0)),
+                state(2, 1, &cube_at(ir, second)),
+            ]
+        })
+    };
+    assert_eq!(settled(&twice(4.0)), super::SettledBody::Conflicting);
+    // Two states that agree in every record are one shape.
+    assert!(matches!(settled(&twice(3.0)), super::SettledBody::Held(_)));
+}
+
 #[test]
 fn a_missing_or_unchanged_result_shows_no_pieces() {
     let body = "synthetic:earlier:body#0";
@@ -3990,7 +4232,7 @@ fn a_body_a_state_only_assumes_proves_nothing_about_a_step() {
         });
         let mut index = super::StateIndex::new(&ir);
         assert!(!index.rests_on_assumed(&feature_id(2)));
-        index.doubt(super::Doubts::read(report.losses()));
+        index.doubt(super::Doubts::read(report.losses(), &ir));
         assert_eq!(
             index.rests_on_assumed(&feature_id(2)),
             assumed,
