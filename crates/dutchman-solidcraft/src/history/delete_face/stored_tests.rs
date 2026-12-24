@@ -544,3 +544,21 @@ fn a_ball_corner_is_refused_without_its_neighbors_or_its_edges() {
     };
     assert_refused(deleted(stored(&block()), &["ball"], unread), ROUND);
 }
+
+#[test]
+fn each_face_of_a_step_gets_its_own_point() {
+    let out = 8.0 + 2.0 * FRAC_1_SQRT_2;
+    let third = 8.0 + 2.0 / 3.0_f64.sqrt();
+    let (row, compared) = deleted(stored(&block()), &["round_z", "ball"], |_| {});
+    assert_points(&row.unwrap(), &[[out, out, 4.0], [third; 3]]);
+    assert!(compared);
+    let all = ["ball", "round_y", "round_x", "round_z"];
+    let (row, _) = deleted(stored(&block()), &all, |_| {});
+    let expected = [
+        [third; 3],
+        [out, 4.0, out],
+        [4.0, out, out],
+        [out, out, 4.0],
+    ];
+    assert_points(&row.unwrap(), &expected);
+}
