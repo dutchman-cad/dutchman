@@ -93,7 +93,7 @@ fn a_loss_belongs_to_the_part_that_holds_the_step_it_names() {
         .map(|text| (AMBIGUOUS, text.as_str()))
         .collect();
     for (id, text) in [FIRST, SECOND, BOLT, PIN].into_iter().zip(&texts) {
-        assert_eq!(got(&whole, &rows, &[id]), [text.clone()]);
+        assert_eq!(got(&whole, &rows, &[id]), std::slice::from_ref(text));
     }
     assert_eq!(got(&whole, &rows, &[FIRST, SECOND]), texts[..2]);
 }
@@ -130,7 +130,7 @@ fn a_scope_record_names_one_extrude_of_its_own_document() {
     let inserted = format!("xref Bolt: M4: {said}");
     let rows = [(ABSENT, said), (ABSENT, inserted.as_str())];
     assert_eq!(got(&whole, &rows, &[own]), [said]);
-    assert_eq!(got(&whole, &rows, &[bolt]), [inserted.clone()]);
+    assert_eq!(got(&whole, &rows, &[bolt]), std::slice::from_ref(&inserted));
     assert!(got(&whole, &rows, &[other]).is_empty());
     // Two steps of the document have that record number.
     let twice = "f3d:model:feature#53:Extrude1:950";
