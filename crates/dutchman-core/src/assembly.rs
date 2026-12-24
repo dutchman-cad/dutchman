@@ -3488,7 +3488,8 @@ fn own_joints_elsewhere(
     }
     let mut out = Vec::new();
     for joint in joints {
-        let [Some(a), Some(b)] = SIDES.map(|side| joint.pointer(side).and_then(Value::as_str)) else {
+        let [Some(a), Some(b)] = SIDES.map(|side| joint.pointer(side).and_then(Value::as_str))
+        else {
             continue;
         };
         // Both sides start inside one component, so it is that component's own joint.
