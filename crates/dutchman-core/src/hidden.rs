@@ -34,6 +34,24 @@ const BREP: [&str; 15] = [
     "tessellations",
 ];
 
+/// Whether [`fusion`] may leave anything of `model` out. When not, it returns the model as it is.
+pub(crate) fn fusion_filters(model: &Model) -> bool {
+    let owned: BTreeSet<_> = model
+        .ir
+        .model
+        .product_definitions
+        .iter()
+        .flat_map(|definition| definition.bodies.iter().map(|body| body.as_str()))
+        .collect();
+    model.ir.native.namespace("fcstd").is_some()
+        || model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .any(|body| body.visible == Some(false) && !owned.contains(body.id.as_str()))
+}
+
 /// Fusion keeps consumed tools and removed bodies outside every component's body list.
 /// User-hidden component members remain available, even when their visibility cannot be
 /// represented separately by a writer's single geometry import.
@@ -60,14 +78,7 @@ pub(crate) fn fusion(model: Model, report: &mut Report) -> Model {
     // Fusion needs no visibility rewrite when it has no unowned hidden bodies.
     // Avoid expanding all geometry and native records just to discover that.
     // A mixed namespace still follows the existing FreeCAD container handling.
-    if model.ir.native.namespace("fcstd").is_none()
-        && !model
-            .ir
-            .geometry
-            .bodies
-            .iter()
-            .any(|body| body.visible == Some(false) && !owned.contains(body.id.as_str()))
-    {
+    if !fusion_filters(&model) {
         return model;
     }
     match filtered(&model, true) {

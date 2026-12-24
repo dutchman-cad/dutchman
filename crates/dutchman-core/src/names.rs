@@ -62,6 +62,9 @@ fn saw_serialized(value: &impl serde::Serialize, report: &mut Report) {
     // The old value tree expanded every coordinate and native payload just to visit
     // names. Walk compact JSON instead, retaining only names in the report.
     if let Ok(text) = serde_json::to_vec(value) {
+        if saw_all(&text, report) {
+            return;
+        }
         let mut reader = serde_json::Deserializer::from_slice(&text);
         if (Names {
             report,
@@ -77,6 +80,101 @@ fn saw_serialized(value: &impl serde::Serialize, report: &mut Report) {
     // the original behavior for those; any names already seen are the same set.
     if let Ok(document) = serde_json::to_value(value) {
         walk(&document, None, report);
+    }
+}
+
+/// Records every name of the JSON `text` in one pass, in the order it states them. That order
+/// shows only when the report has no room for all of them, or an object repeats a key: then
+/// nothing is recorded, and the ordered walk, which reads each level of nesting again, decides.
+fn saw_all(text: &[u8], report: &mut Report) -> bool {
+    let mut seen = Report::default();
+    let mut reader = serde_json::Deserializer::from_slice(text);
+    let read = AllNames {
+        seen: &mut seen,
+        named: false,
+    }
+    .deserialize(&mut reader);
+    read.is_ok() && report.saw_every(seen)
+}
+
+struct AllNames<'a> {
+    seen: &'a mut Report,
+    named: bool,
+}
+
+/// An object's key, borrowed from the text unless it holds an escape.
+#[derive(serde::Deserialize)]
+struct Key<'a>(#[serde(borrow)] std::borrow::Cow<'a, str>);
+
+impl<'de> DeserializeSeed<'de> for AllNames<'_> {
+    type Value = ();
+
+    fn deserialize<D: serde::Deserializer<'de>>(self, reader: D) -> Result<(), D::Error> {
+        reader.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for AllNames<'_> {
+    type Value = ();
+
+    fn expecting(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        out.write_str("a serialized design")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, text: &str) -> Result<(), E> {
+        if self.named {
+            saw_stored(text, self.seen);
+        }
+        Ok(())
+    }
+
+    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+        Ok(())
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut rows: A) -> Result<(), A::Error> {
+        while rows
+            .next_element_seed(AllNames {
+                seen: self.seen,
+                named: self.named,
+            })?
+            .is_some()
+        {}
+        Ok(())
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<(), A::Error> {
+        let mut keys = Vec::new();
+        while let Some(Key(key)) = fields.next_key()? {
+            fields.next_value_seed(AllNames {
+                seen: self.seen,
+                named: naming(&key),
+            })?;
+            keys.push(key);
+        }
+        keys.sort_unstable();
+        let stated = keys.len();
+        keys.dedup();
+        if keys.len() != stated {
+            return Err(serde::de::Error::custom("an object repeats a key"));
+        }
+        Ok(())
     }
 }
 
@@ -248,6 +346,29 @@ mod tests {
             saw_serialized(&document, &mut actual);
             assert_eq!(actual.names(), expected.names());
         }
+    }
+
+    #[test]
+    fn one_pass_leaves_repeated_keys_and_full_reports_to_the_ordered_walk() {
+        let mut report = Report::default();
+        // A JSON object keeps the last value of a repeated key, so one pass can't decide.
+        assert!(!saw_all(
+            br#"{"a":{"name":"First","name":"Last"}}"#,
+            &mut report
+        ));
+        assert!(report.names().is_empty());
+        assert!(saw_all(
+            br#"{"a":{"name":"Bolt","n\u0061me2":"Nut","id":"x"}}"#,
+            &mut report
+        ));
+        assert_eq!(report.names().iter().collect::<Vec<_>>(), ["Bolt", "Nut"]);
+        for i in 0..99_998 {
+            report.saw(&format!("existing{i:06}"));
+        }
+        // Full: names it already holds still fit, a new one doesn't.
+        assert!(saw_all(br#"{"name":"Bolt"}"#, &mut report));
+        assert!(!saw_all(br#"{"name":"Washer"}"#, &mut report));
+        assert!(!report.names().contains("Washer"));
     }
 
     #[test]

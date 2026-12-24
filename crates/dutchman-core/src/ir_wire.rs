@@ -11,10 +11,26 @@
 use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
+use crate::design_history::Projection;
+
 /// `ir` as a JSON document.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    to_value_projected(ir, None)
+}
+
+/// [`to_value`], with the history rows already projected from `ir` as it stands, if they are.
+fn to_value_projected(
+    ir: &CadIr,
+    projection: Option<Projection>,
+) -> Result<Value, serde_json::Error> {
+    debug_assert!(
+        projection.as_ref().is_none_or(|rows| rows.matches(ir)),
+        "the document changed after its history was projected"
+    );
     let mut document = serde_json::to_value(ir)?;
-    if let Some((rows, _)) = crate::design_history::project(ir, &mut crate::Report::default()) {
+    let projection =
+        projection.unwrap_or_else(|| Projection::new(ir, &mut crate::Report::default()));
+    if let Some(rows) = projection.into_rows() {
         if let (Some(model), Value::Object(rows)) = (
             document.get_mut("model").and_then(Value::as_object_mut),
             rows,
@@ -185,7 +201,15 @@ fn design_joints(document: &mut Value) -> Vec<Value> {
 
 /// [`to_value`], as text.
 pub fn to_string(ir: &CadIr) -> Result<String, serde_json::Error> {
-    serde_json::to_string(&to_value(ir)?)
+    to_string_projected(ir, None)
+}
+
+/// [`to_string`], with the history rows already projected from `ir` as it stands, if they are.
+pub(crate) fn to_string_projected(
+    ir: &CadIr,
+    projection: Option<Projection>,
+) -> Result<String, serde_json::Error> {
+    serde_json::to_string(&to_value_projected(ir, projection)?)
 }
 
 /// The document `value` states, read as `CadIr::from_json` reads it.

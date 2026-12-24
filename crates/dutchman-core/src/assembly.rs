@@ -28,6 +28,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
+use crate::design_history::Projection;
 use crate::locate::Finder;
 #[cfg(test)]
 use crate::locate::PartSearch;
@@ -961,8 +962,9 @@ pub(crate) fn local(
     threads: usize,
     positions: crate::PartPositions,
     report: &mut Report,
+    projection: Option<Projection>,
 ) -> Components {
-    match local_components_with_threads(model, external, threads, positions, report) {
+    match local_components_projected(model, external, threads, positions, report, projection) {
         Ok(Some((assembly, _))) => Components::Assembly(Box::new(assembly)),
         Ok(None) => Components::None,
         Err(reason) => Components::Unplaceable(reason),
@@ -1031,7 +1033,20 @@ fn local_components_with_threads(
     positions: crate::PartPositions,
     report: &mut Report,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
-    let packed = crate::ir_wire::to_string(&model.ir).map_err(|err| err.to_string())?;
+    local_components_projected(model, external, threads, positions, report, None)
+}
+
+/// [`local_components_with_threads`], with the history rows of `model` where they are at hand.
+fn local_components_projected(
+    model: &Model,
+    external: &ExternalParts,
+    threads: usize,
+    positions: crate::PartPositions,
+    report: &mut Report,
+    projection: Option<Projection>,
+) -> Result<Option<(Assembly, Vec<String>)>, String> {
+    let packed = crate::ir_wire::to_string_projected(&model.ir, projection)
+        .map_err(|err| err.to_string())?;
     let source = slicing::Packed::read(&packed)?;
     let mut document = source.document()?;
     restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);

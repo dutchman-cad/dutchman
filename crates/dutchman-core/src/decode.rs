@@ -206,6 +206,7 @@ pub(crate) fn decode_with_progress(
     bytes: &[u8],
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
+    keep: crate::design_history::KeepProjection<'_>,
 ) -> Result<Model, Error> {
     let codec_id = format.codec_id().ok_or(Error::NotSupportedYet { format })?;
     let original = bytes;
@@ -225,6 +226,7 @@ pub(crate) fn decode_with_progress(
             false,
             report,
             progress,
+            keep,
         )
     }))
     .unwrap_or_else(|_| {
@@ -374,6 +376,7 @@ pub(crate) fn planned(
             Some(&limits),
             false,
             report,
+            None,
             None,
         )
     }))
@@ -659,6 +662,7 @@ pub(crate) fn drawings(
             true,
             report,
             None,
+            None,
         )
     }))
     .unwrap_or_else(|_| {
@@ -732,6 +736,7 @@ fn decode_onshape(
         false,
         report,
         progress,
+        None,
         &mut refusal,
     );
     let reason = match routed {
@@ -885,6 +890,7 @@ fn decode_unguarded(
     drawings: bool,
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
+    keep: crate::design_history::KeepProjection<'_>,
 ) -> Result<Model, Error> {
     #[cfg(feature = "onshape")]
     if !drawings && format == Format::OnshapeBundle {
@@ -893,7 +899,7 @@ fn decode_unguarded(
         );
     }
     decode_native(
-        format, codec_id, path, bytes, depth, policy, planning, drawings, report, progress,
+        format, codec_id, path, bytes, depth, policy, planning, drawings, report, progress, keep,
         &mut None,
     )
 }
@@ -918,6 +924,7 @@ pub fn read_onshape_codec(path: &Path, bytes: &[u8], report: &mut Report) -> Res
             None,
             false,
             report,
+            None,
             None,
             &mut None,
         )
@@ -950,6 +957,7 @@ fn decode_native(
     drawings: bool,
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
+    keep: crate::design_history::KeepProjection<'_>,
     _refusal: &mut Option<String>,
 ) -> Result<Model, Error> {
     if let Some(planning) = planning {
@@ -1180,7 +1188,13 @@ fn decode_native(
     };
     report_left_out_configurations(&ir, report);
     // The history the mappers read comes from the design layer; say what it holds.
-    crate::design_history::project(&ir, report);
+    let projection = crate::design_history::Projection::new(&ir, report);
+    // Only a Fusion document holds its whole assembly and is read on as it is from here.
+    if let (Some(keep), Format::FusionArchive | Format::FusionMultiDocument) = (keep, format) {
+        keep.set(Some(projection));
+    } else {
+        drop(projection);
+    }
 
     let source_step = (format == Format::Step)
         .then(|| String::from_utf8(bytes.to_vec()).ok())
@@ -4566,6 +4580,7 @@ mod tests {
             1,
             crate::PartPositions::FirstPlaced,
             &mut report,
+            None,
         );
         let crate::assembly::Components::Assembly(assembly) = components else {
             panic!("expected the synthetic archive's assembly");

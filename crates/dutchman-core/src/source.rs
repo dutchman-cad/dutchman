@@ -1,4 +1,5 @@
 //! Capability-based reading for front ends that have no ambient filesystem.
+use crate::design_history::KeepProjection;
 use crate::{assembly, hidden, names, Error, Format, Model, Progress, Report, Severity, Stage};
 use std::path::Path;
 #[cfg(feature = "source-reader")]
@@ -66,7 +67,7 @@ pub fn read_with_progress(
                 });
             }
             names::saw_path(path, report);
-            decode_source_bytes(format, path, &bytes, include_hidden, report, progress)
+            decode_source_bytes(format, path, &bytes, include_hidden, report, progress, None)
         },
         resolve,
         report,
@@ -97,12 +98,13 @@ pub(crate) fn decode_source_bytes(
     include_hidden: bool,
     report: &mut Report,
     progress: Option<&Progress<'_>>,
+    keep: KeepProjection<'_>,
 ) -> Result<Model, Error> {
     if let Some(progress) = progress {
         progress.stage(Stage::Decode);
     }
-    let model = crate::decode::decode_with_progress(format, input, bytes, report, progress)?;
-    finish_decoded(format, model, include_hidden, report)
+    let model = crate::decode::decode_with_progress(format, input, bytes, report, progress, keep)?;
+    finish_decoded(format, model, include_hidden, report, keep)
 }
 
 pub(crate) fn finish_decoded(
@@ -110,6 +112,7 @@ pub(crate) fn finish_decoded(
     mut model: Model,
     include_hidden: bool,
     report: &mut Report,
+    keep: KeepProjection<'_>,
 ) -> Result<Model, Error> {
     if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
         assembly::release_solidworks_display(&mut model, report);
@@ -119,6 +122,9 @@ pub(crate) fn finish_decoded(
         return Ok(model);
     }
     if matches!(format, Format::FusionArchive | Format::FusionMultiDocument) {
+        if let (Some(keep), true) = (keep, hidden::fusion_filters(&model)) {
+            keep.set(None);
+        }
         return Ok(hidden::fusion(model, report));
     }
     if format != Format::FreeCadDocument {
@@ -156,6 +162,39 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn the_projection_is_kept_only_for_the_document_it_was_made_from() {
+        let kept = std::cell::Cell::new(None);
+        let mut model = crate::decode::decode_with_progress(
+            Format::FusionArchive,
+            Path::new("cube.f3d"),
+            include_bytes!("../tests/fixtures/generated_unit_cube.f3d"),
+            &mut Report::default(),
+            None,
+            Some(&kept),
+        )
+        .unwrap();
+        let finish = |model: &Model| {
+            finish_decoded(
+                Format::FusionArchive,
+                model.clone(),
+                false,
+                &mut Report::default(),
+                Some(&kept),
+            )
+            .unwrap()
+        };
+        let whole = finish(&model);
+        let projection = kept.take().expect("the decoder's own projection");
+        assert!(projection.matches(&whole.ir));
+        // A hidden body no component owns may be left out, and its history changes with it.
+        kept.set(Some(projection));
+        model.ir.model.product_definitions.clear();
+        model.ir.geometry.bodies[0].visible = Some(false);
+        finish(&model);
+        assert!(kept.take().is_none());
+    }
+
+    #[test]
     fn source_positions_reach_external_and_nested_assembly_placements() {
         // Synthetic neutral assembly records, as in assembly::solidworks tests. The
         // decoder seam avoids inventing native bytes for displayed pose metadata.
@@ -166,6 +205,7 @@ mod tests {
                 include_bytes!("../tests/fixtures/solidworks_cube.sldprt"),
                 false,
                 report,
+                None,
                 None,
             )?;
             if format == Format::SolidWorksPart {
