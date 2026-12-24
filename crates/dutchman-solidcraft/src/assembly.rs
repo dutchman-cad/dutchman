@@ -1861,6 +1861,7 @@ impl Builder<'_> {
             self.histories.push((part.name.clone(), check));
             return Ok(Replay::None);
         }
+        history.state_cleanup_bodies(name);
         if history.rename_bodies(name, &mut self.bodies) && partial {
             let names = match self.writer.selected_evaluator(&self.writer.verification) {
                 Ok(cli) => {
