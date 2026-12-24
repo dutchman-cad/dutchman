@@ -225,6 +225,7 @@ pub(crate) fn write(
         face_looks: Vec::new(),
         has_appearances,
         bodies: history::BodyNames::default(),
+        step_names: history::order::StepNames::default(),
         names: Vec::new(),
         placed: BTreeMap::new(),
         repeats,
@@ -1502,6 +1503,8 @@ struct Builder<'r> {
     has_appearances: bool,
     /// Body names the parts' histories use so far, kept unique across parts.
     bodies: history::BodyNames,
+    /// Step names given so far, kept apart where a pattern or a mirror repeats a step.
+    step_names: history::order::StepNames,
     /// What became of each part's history.
     histories: Vec<(String, Check)>,
     /// Every part's features, for the outcome.
@@ -2537,6 +2540,8 @@ impl Builder<'_> {
         } else {
             component
         };
+        self.step_names
+            .keep_apart(&self.features, &mut history.features);
         if let Some(rows) = self.outcomes.get_mut(outcome_start..) {
             for (row, source) in rows.iter_mut().zip(&mapping.features) {
                 row.output = source.output.clone();

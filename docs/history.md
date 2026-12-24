@@ -908,6 +908,10 @@ second new body, a pattern of whole bodies, or a step that Dutchman cannot follo
 An open profile cut of such a part that states no target takes from every one of those
 copies its region meets.
 
+In an assembly, a step that a pattern or mirror repeats gets a number after its name, such as
+`Cutout 1 (2)`, where a step of another part has the same name. SolidCraft looks the name up in the
+whole design, so each pattern or mirror then repeats the step of its own part.
+
 An open profile cut that states no target, with several bodies before it, is otherwise written
 only when its sweep can reach exactly one of them. A body is out of reach when its box lies
 wholly before or past the sweep (a blind, symmetric, or one-sided through-all sweep without
