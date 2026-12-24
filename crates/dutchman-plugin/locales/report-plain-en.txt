@@ -1,6 +1,7 @@
 This part's feature history couldn't be read, so it was imported as a solid shape you can look at but not edit feature by feature.
 A feature couldn't be rebuilt from its sketch, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.
 A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.
+A body that a Combine uses up couldn't be rebuilt here, so its stored shape was imported as a solid; that body can't be edited.
 Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.
 SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept instead.
 Which part of a sketch a feature uses could not be matched with the source, so that feature was not kept as an editable feature.
@@ -9,6 +10,8 @@ Dutchman worked out which part of a sketch a feature uses by trying the candidat
 Dutchman worked out which edge a flange is on, and its bend position or width where those weren't read, and the result matched the source; check it if the shape looks wrong.
 Dutchman worked out which faces a flange's height is measured from, because the file doesn't state it, and the result matched the source; check it if the shape looks wrong.
 Dutchman read on which side of its sketch a flat sheet lies from the faces of the saved body, because the file doesn't state it; check it if the shape looks wrong.
+A cut reaches a bend where SolidCraft can't keep the sheet, so the part is a plain solid from that step on, with no flat pattern.
+A cut was made with the sheet unfolded and folded back; there is nothing to do.
 Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.
 A modeled thread was kept in the shape but is not an editable thread feature yet.
 Dutchman confirmed which bodies a feature acts on; there is nothing to do.

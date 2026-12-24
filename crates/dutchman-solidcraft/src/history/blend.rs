@@ -5290,9 +5290,15 @@ mod tests {
         pending.path = true;
         assert!(super::prove(&pending, &bodies, &[]).is_err());
         pending.path = false;
+        // After an earlier group, every piece of the edge is picked, and a second edge at the
+        // input point is still refused.
         pending.trimmed = true;
         let selected = super::prove(&pending, &bodies, &[]).unwrap();
-        assert_eq!(selected[0].points, vec![input.point]);
+        assert_eq!(
+            selected[0].points,
+            edges.iter().map(|e| e.mid).collect::<Vec<_>>()
+        );
+        assert!(super::prove(&pending, &ambiguous, &[]).is_err());
         pending.trimmed = false;
         pending.unequal = Some(unequal(super::Second::Distance(2.0), Vec::new()));
         assert!(super::prove(&pending, &bodies, &[]).is_err());
@@ -6762,7 +6768,7 @@ mod tests {
             // A curve that is neither a line nor a circular arc.
             (
                 |sample| sample["interior"] = json!({"x": 4.0, "y": 1.0, "z": 1.0}),
-                "blends on curved input edges other than circular arcs are not supported yet",
+                "blends on curved input edges other than circular arcs, ellipses and splines are not supported yet",
             ),
         ];
         let read = |model: &Value| {

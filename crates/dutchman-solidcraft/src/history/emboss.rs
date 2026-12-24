@@ -211,6 +211,14 @@ mod tests {
     }
 
     fn model(surface: &str, edges: Vec<Value>) -> Value {
+        let mut stated = json!({"kind": surface});
+        if surface == "cylinder" {
+            // The reader states a cylinder with its axis and radius, which place the pick on
+            // a wall that has no seam.
+            stated = json!({"kind": surface, "radius": 10.0,
+                "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "axis": {"x": 0.0, "y": 0.0, "z": 1.0}});
+        }
         json!({
             "sketches": [{"id": "mark"}],
             "sketch_entities": [{"id": "ring", "sketch": "mark", "construction": false,
@@ -218,7 +226,7 @@ mod tests {
             "feature_input_topologies": [{"id": "state", "input_of": "emboss",
                 "faces": ["face"], "bodies": ["body"],
                 "face_owners": [{"face": "face", "body": "body"}],
-                "face_geometry": [{"face": "face", "surface": {"kind": surface}}],
+                "face_geometry": [{"face": "face", "surface": stated}],
                 "edge_geometry": edges}],
         })
     }
