@@ -280,3 +280,63 @@ fn an_assembly_with_all_linked_files_missing_still_reports_each_omission() {
     assert_eq!(completeness.left_out.len(), 2);
     assert!(completeness.left_out.iter().all(|left| left.count == 1));
 }
+
+/// Where each part of a file in `freecad-own-links` is along X, and how long it is.
+fn own_links(file: &str) -> (Vec<(f64, f64)>, bool) {
+    let mut report = Report::default();
+    let model = read(
+        Format::FreeCadDocument,
+        &fixtures()
+            .parent()
+            .unwrap()
+            .join("freecad-own-links")
+            .join(file),
+        &mut report,
+    )
+    .unwrap();
+    let mut parts = Vec::new();
+    leaves(&model, 0.0, &mut parts);
+    let mut placed: Vec<(f64, f64)> = parts
+        .iter()
+        .map(|(part, x)| {
+            let along: Vec<f64> = part
+                .ir
+                .geometry
+                .points
+                .iter()
+                .map(|point| point.position().get().x)
+                .collect();
+            let low = along.iter().copied().fold(f64::INFINITY, f64::min);
+            let high = along.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            (*x, high - low)
+        })
+        .collect();
+    placed.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let said = report.losses().iter().any(|loss| {
+        loss.to_string()
+            .contains("placed once, through their links")
+    });
+    (placed, said)
+}
+
+#[test]
+fn a_body_an_assembly_links_from_its_own_file_is_placed_once() {
+    // The 20 mm block only where its link is; the 5 mm body nothing links stays.
+    assert_eq!(
+        own_links("linked_body_own_file.FCStd"),
+        (vec![(0.0, 5.0), (60.0, 20.0)], true)
+    );
+    // Two links are two placements, without a third at the original.
+    assert_eq!(
+        own_links("linked_body_twice.FCStd"),
+        (vec![(60.0, 20.0), (120.0, 20.0)], true)
+    );
+}
+
+#[test]
+fn a_link_to_another_file_takes_no_body_of_this_file_away() {
+    assert_eq!(
+        own_links("linked_body_other_file.FCStd"),
+        (vec![(0.0, 5.0), (60.0, 20.0)], false)
+    );
+}

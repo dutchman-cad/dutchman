@@ -37,6 +37,16 @@ scrubbed in place:
 |---|---|---|
 | `P01a.AD_PRT` | P01a: a 20 x 30 mm rectangle sketch extruded 10 mm. | `c29e5781a594201b8ed4eec4768f6a99489d66891d4c02eb6428476c020f6f73` |
 
+`freecad-own-links/` contains our own CC0-1.0 files, authored in FreeCAD 1.1.4. Each has an
+Assembly with links to a PartDesign Body, a 20 by 30 by 10 mm block:
+
+| File | Purpose | SHA-256 |
+|---|---|---|
+| `linked_body_own_file.FCStd` | One link, 60 mm along X, to a Body of the same file; a second Body, a 5 mm cube, has no link. | `547c99c9b70eb57f6295b0c2599c1537ff591f82f2345b4ba1eea9892b282e01` |
+| `linked_body_twice.FCStd` | Two links to one Body of the same file, 60 and 120 mm along X. | `1f00659ff452b07dbe9d9abba2afb0b3148e19fa3768ba106045a69f75a64fbe` |
+| `linked_body_other_file.FCStd` | A link to the Body of `linked_body_part.FCStd`, 60 mm along X, beside a 5 mm cube of this file. | `f91fec1df75e5554c4a1549f2078949fb34eaa00495eaea94fe3c9c86f5dc958` |
+| `linked_body_part.FCStd` | The block the previous file links. | `de543a723e3ae4b42d55437a373cbc053c94e10edd46b7350fc4cc4c0c4baeb5` |
+
 `freecad-1.1.4-A01/` contains unchanged CC0-1.0 CAD Fixture Recipes booklet 1.30 files,
 authored in FreeCAD 1.1.4 (`generated/freecad-1.1.4/manifest.json`):
 
