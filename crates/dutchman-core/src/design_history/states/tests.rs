@@ -1248,7 +1248,8 @@ fn a_rewrite_lists_the_changed_bodies_and_leaves_the_others_and_the_wires_out() 
         rewritten.results,
         [
             (earlier.to_owned(), Some("Grid".to_owned())),
-            (made.to_owned(), None)
+            // The copy keeps the name of the cube it was made from.
+            (made.to_owned(), Some("unit cube".to_owned()))
         ]
     );
 }
@@ -1256,7 +1257,14 @@ fn a_rewrite_lists_the_changed_bodies_and_leaves_the_others_and_the_wires_out() 
 #[test]
 fn a_rewritten_body_of_another_component_is_refused() {
     let ir = history(|_, _| Vec::new());
-    let other = ir.model.product_definitions[0].id.as_str().to_owned();
+    let other = ir
+        .model
+        .product_definitions
+        .iter()
+        .map(|definition| definition.id.as_str())
+        .find(|id| *id != SCOPE)
+        .unwrap()
+        .to_owned();
     for (owner, own) in [(None, true), (Some(other), false)] {
         let ir = history(|earlier, _| {
             let mut after = earlier.clone();

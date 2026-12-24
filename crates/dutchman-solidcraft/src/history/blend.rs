@@ -3908,13 +3908,14 @@ fn own_result(feature: &Value, ctx: &Context) -> Option<std::sync::Arc<Shown>> {
 }
 
 /// The faces and circles of the bodies `id` leaves changed, from the states stored on both sides
-/// of it: nothing where it changed none. `None` where the states cannot be compared, or where a
-/// body stands away from its own coordinates.
+/// of it. `None` where the states cannot be compared, where the later one holds no body the
+/// chamfer changed, which is no result of it, or where a body stands away from its own
+/// coordinates.
 fn right_after(id: &str, ctx: &Context) -> Option<Shown> {
     let change = ctx.states()?.rewritten(id).ok()?;
     let ids: Vec<&str> = change.results.iter().map(|(id, _)| id.as_str()).collect();
     if ids.is_empty() {
-        return Some(Shown::default());
+        return None;
     }
     let part = super::base::records_model(ctx.source?, change.records, "Chamfer");
     let part = dutchman_core::with_bodies(&part, &ids, "Chamfer".to_owned()).ok()?;
@@ -8003,6 +8004,10 @@ mod tests {
         ]);
         let source = stored_steps(&block, &moved);
         assert!(mapped_order(&source, "f3d:design:feature#2").is_err());
+        // States that hold no body the chamfer changed are not its result either.
+        let source = stored_steps(&block, &block);
+        let why = mapped_order(&source, "f3d:design:feature#2").unwrap_err();
+        assert_eq!(why, super::UNSHOWN);
         // A state without the chamfer's face says that it is the one that lacks it.
         let source = stored_steps(&block, &prism(&BLOCK, 12.0));
         let why = mapped_order(&source, "f3d:design:feature#2").unwrap_err();

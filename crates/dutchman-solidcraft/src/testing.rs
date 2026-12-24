@@ -155,14 +155,18 @@ pub(crate) fn designed(
 }
 
 /// The records of a prism `length` mm along X from X = 0, whose section is the closed outline
-/// `profile` in (Y, Z), counterclockwise seen from +X. Its one body is the example cube's.
+/// `profile` in (Y, Z), counterclockwise seen from +X. Its one body is `synthetic:cube:body#0`.
 #[allow(clippy::indexing_slicing)]
 pub(crate) fn prism(profile: &[[f64; 2]], length: f64) -> Value {
     use serde_json::json;
     let n = profile.len();
     let id = |arena: &str, key: &dyn std::fmt::Display| format!("synthetic:cube:{arena}#{key}");
     let p = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
-    let mut records = dutchman_core::ir_wire::to_value(&cube().ir).unwrap()["geometry"].take();
+    let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    records["bodies"] = json!([{"id": id("body", &0), "kind": "solid"}]);
+    records["regions"] =
+        json!([{"id": id("region", &0), "body": id("body", &0), "shells": [id("shell", &0)]}]);
+    records["shells"] = json!([{"id": id("shell", &0), "region": id("region", &0), "members": []}]);
     let corner = |i: usize| {
         let [y, z] = profile[i % n];
         [if i < n { 0.0 } else { length }, y, z]
@@ -267,7 +271,7 @@ pub(crate) fn prism(profile: &[[f64; 2]], length: f64) -> Value {
     records
 }
 
-/// `records` of the example cube, or of [`prism`], under ids that start with `prefix`.
+/// `records` of a [`prism`], under ids that start with `prefix`.
 pub(crate) fn renamed(records: &Value, prefix: &str) -> Value {
     let text = records.to_string().replace("synthetic:cube:", prefix);
     serde_json::from_str(&text).unwrap()
