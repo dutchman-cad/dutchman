@@ -1214,7 +1214,7 @@ fn contents_inner(
     }
     let writer = SolidCraftWriter::new()
         .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()));
-    let parts = writer.verdicts(&model);
+    let parts = writer.verdicts(&model, &report);
     Ok(json::contents(
         input,
         &report,

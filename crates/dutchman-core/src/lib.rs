@@ -1013,8 +1013,10 @@ fn convert_impl(
     let mut model = read_with_progress(format, input, search, &mut report, progress)?;
     if let Some(part) = part {
         let total = parts::catalog(&model).len();
-        model = parts::select(&model, part.number, part.children)
+        let selected = parts::select(&model, part.number, part.children)
             .map_err(|why| Error::Assembly(why.to_string()))?;
+        report.choose_part(&model, &selected);
+        model = selected;
         if let Some(number) = part.stop_at_feature {
             let features = parts::history_length(&model);
             model = parts::stop_at_feature(&model, number)

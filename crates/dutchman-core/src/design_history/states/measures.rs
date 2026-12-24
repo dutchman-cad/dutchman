@@ -29,7 +29,7 @@ use serde_json::Value;
 use super::qualified::{history_of, Assumed, At as AssumedAt, Qualifiers};
 use super::StateIndex;
 use crate::assembly::part_losses::PartLosses;
-use crate::{Loss, Model};
+use crate::{Loss, Model, Report};
 
 /// Ceilings against a hostile file, for a whole design: the records one state may hold, the
 /// records all states may hold together, and the faces measured over all of them. Past them a
@@ -156,14 +156,19 @@ impl<'a> DesignStates<'a> {
     pub fn new(design: &'a Model, losses: &[Loss], top: bool) -> Self {
         Self {
             design,
-            losses: if top {
-                PartLosses::new(design, losses)
-            } else {
-                PartLosses::default()
-            },
+            losses: PartLosses::default(),
             qualifiers: Qualifiers::read(losses, &design.ir, &design.name, top),
             limits: LIMITS,
             measured: OnceLock::new(),
+        }
+    }
+
+    /// The states of `design`, the converted design itself, with what `report` says was reported
+    /// while it was read.
+    pub fn of_report(design: &'a Model, report: &Report) -> Self {
+        Self {
+            losses: PartLosses::new(design, &report.history_losses()),
+            ..Self::new(design, report.losses(), true)
         }
     }
 
@@ -171,9 +176,6 @@ impl<'a> DesignStates<'a> {
     /// its steps or sketches, and those that can be about no other part. None for a part read
     /// from a file of its own, or cut from one.
     pub fn losses_of(&self, part: &Model) -> Vec<Loss> {
-        if !part.ir.fragment || part.source_file != self.design.source_file {
-            return Vec::new();
-        }
         self.losses.of(part)
     }
 

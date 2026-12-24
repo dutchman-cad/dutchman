@@ -303,6 +303,9 @@ pub struct Report {
     /// refused them; only `--write-replay` reads them, they are not part of the report.
     refused_commands: Vec<serde_json::Value>,
     losses: Vec<Loss>,
+    /// Once one part was chosen from a design: the losses until then that are about it, and how
+    /// many there were in all.
+    chosen: Option<(Vec<Loss>, usize)>,
     source_errors: Vec<SourceError>,
     source_error_total: u64,
     outcome: Option<Outcome>,
@@ -1128,7 +1131,12 @@ impl Report {
     pub(crate) fn forget_part_positions(&mut self) {
         self.part_positions = None;
         self.placement_assumptions.clear();
-        self.losses.retain(|loss| loss.subject != "part positions");
+        let gone = |loss: &Loss| loss.subject == "part positions";
+        if let Some((_, until)) = &mut self.chosen {
+            let earlier = self.losses.iter().take(*until);
+            *until = until.saturating_sub(earlier.filter(|loss| gone(loss)).count());
+        }
+        self.losses.retain(|loss| !gone(loss));
     }
     /// Records a part placed by an assumption, by the names the design gives it.
     pub(crate) fn assume_placement(&mut self, part: String, why: crate::PlacementAssumption) {
@@ -1643,6 +1651,34 @@ impl Report {
     /// The recorded losses, in the order they occurred.
     pub fn losses(&self) -> &[Loss] {
         &self.losses
+    }
+
+    /// Notes that only `part` of `design` is converted from here on: of the losses so far, its
+    /// history is judged by those about it. All of them stay in the report.
+    pub(crate) fn choose_part(&mut self, design: &crate::Model, part: &crate::Model) {
+        if design.assembly.is_none() {
+            return;
+        }
+        let read_with_it = part.ir.fragment && part.source_file == design.source_file;
+        if part.assembly.is_some() && read_with_it {
+            // The parts below it are told apart when they are converted.
+            return;
+        }
+        let own = crate::assembly::part_losses::PartLosses::new(design, &self.losses).of(part);
+        self.chosen = Some((own, self.losses.len()));
+    }
+
+    /// The losses that can be about the history being converted: all of them, unless one part
+    /// was chosen from a design with several.
+    pub fn history_losses(&self) -> std::borrow::Cow<'_, [Loss]> {
+        match &self.chosen {
+            None => std::borrow::Cow::Borrowed(&self.losses),
+            Some((own, until)) => own
+                .iter()
+                .chain(self.losses.iter().skip(*until))
+                .cloned()
+                .collect(),
+        }
     }
 
     /// Whether the conversion was lossless.

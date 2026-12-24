@@ -198,7 +198,7 @@ pub(crate) fn write(
     if let Some(p) = progress {
         p.begin_assembly_for(0, &model.name, assembly.parts.len() as u64);
     }
-    let stored = DesignStates::new(model, &source_losses, true);
+    let stored = DesignStates::of_report(model, report);
     let prepared = prepare_parts(
         writer,
         &stored,
@@ -594,7 +594,7 @@ pub(crate) fn plan(
     let repeats = repeats::find(assembly);
     let mut parts = Vec::new();
     repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
-    let design = DesignStates::new(model, report.losses(), true);
+    let design = DesignStates::of_report(model, report);
     plan_parts(writer, &design, &parts, report, &mut checks, &mut features);
     if writer.sketches && !writer.import_only {
         let (kept, _) = history::sketches(model, report);

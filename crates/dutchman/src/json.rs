@@ -3351,7 +3351,7 @@ mod compact_loss_tests {
             },
         ]));
         let writer = dutchman_solidcraft::SolidCraftWriter::new();
-        let parts = writer.verdicts(&root);
+        let parts = writer.verdicts(&root, &Report::default());
         let report = contents(&path, &Report::default(), &parts, "0.43.0", Some((2, 2)));
         assert_eq!(report["bodies"]["count"], 2);
         assert_eq!(report["features"]["count"], 4);

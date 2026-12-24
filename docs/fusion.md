@@ -646,7 +646,8 @@ timeline is in the file, but cadmpeg could not decode it, followed by what it co
 In a design with components, what cadmpeg reports about a step counts for the component that holds
 the step, found by the step's id. That goes for the opened design and for the designs an `.f3z`
 stores beside it, at any depth. A report that names no step counts for a component only when it
-can be about no other one, and an undecoded timeline only for the components of that design. What
+can be about no other one, and an undecoded timeline only for the components of that design, or of
+every inserted design with its name. `--part` and the contents list go by the same rule. What
 is reported about an inserted design read from a file of its own is not used for its steps yet.
 
 ## Trimmed and unresolved profile regions

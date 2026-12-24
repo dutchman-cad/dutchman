@@ -22,11 +22,10 @@ fn design(steps: &[&str], inserted: &[(&str, &str)]) -> Model {
                 "kind": "test:operation", "native_options": {}, "source_settings": {}}}}})
         })
         .collect();
-    let mut ir: cadmpeg_ir::CadIr = {
-        // The steps stand in no timeline, as in a slice.
-        wire["fragment"] = json!(true);
-        crate::ir_wire::from_value(wire).unwrap()
-    };
+    // The steps stand in no timeline, as in a slice.
+    wire["fragment"] = json!(true);
+    let mut ir: cadmpeg_ir::CadIr = crate::ir_wire::from_value(wire).unwrap();
+    ir.fragment = false;
     ir.model.product_definitions = inserted
         .iter()
         .map(|(key, name)| {
@@ -49,14 +48,25 @@ fn design(steps: &[&str], inserted: &[(&str, &str)]) -> Model {
     }
 }
 
-/// The texts of the losses `rows` (code and text) that the part with `steps` gets.
-fn got(design: &Model, rows: &[(&str, &str)], steps: &[&str]) -> Vec<String> {
+/// A slice with the steps `steps`.
+fn part(steps: &[&str]) -> Model {
+    let mut part = design(steps, &[]);
+    part.ir.fragment = true;
+    part
+}
+
+fn reported(rows: &[(&str, &str)]) -> Report {
     let mut report = Report::default();
     for (code, detail) in rows {
         report.push_coded(Severity::Degraded, *code, code, *detail);
     }
-    PartLosses::new(design, report.losses())
-        .of(&self::design(steps, &[]))
+    report
+}
+
+/// The texts of the losses `rows` (code and text) that the part with `steps` gets.
+fn got(design: &Model, rows: &[(&str, &str)], steps: &[&str]) -> Vec<String> {
+    PartLosses::new(design, reported(rows).losses())
+        .of(&part(steps))
         .into_iter()
         .map(|loss| loss.detail)
         .collect()
@@ -97,8 +107,15 @@ fn a_loss_of_a_file_read_on_its_own_is_no_loss_of_a_step_with_the_same_id() {
     report.append_prefixed(own, "Bolt.f3d");
     let whole = design(&[FIRST], &[]);
     assert!(PartLosses::new(&whole, report.losses())
-        .of(&whole)
+        .of(&part(&[FIRST]))
         .is_empty());
+    // Nor does such a part get a loss of the opened design.
+    let mut other = part(&[FIRST]);
+    other.source_file = Some("Bolt.f3d".to_owned());
+    let named = format!("feature {FIRST}: assumed");
+    let sorted = PartLosses::new(&whole, reported(&[(AMBIGUOUS, named.as_str())]).losses());
+    assert!(sorted.of(&other).is_empty());
+    assert_eq!(sorted.of(&part(&[FIRST])).len(), 1);
 }
 
 #[test]
@@ -139,23 +156,86 @@ fn a_loss_that_names_no_step_goes_only_where_it_can_be_about_nothing_else() {
     assert!(got(&whole, &named, &[BOLT]).is_empty());
 }
 
+/// A part with a body and no step, of the opened design or of the inserted design `key`.
+fn bare(key: Option<&str>) -> Model {
+    let mut part = part(&[]);
+    let geometry = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+    let mut rows = serde_json::to_value(&geometry).unwrap().to_string();
+    if let Some(key) = key {
+        rows = rows.replace("synthetic:cube:", &format!("f3d:{key}@cube:"));
+    }
+    part.ir.geometry = serde_json::from_str(&rows).unwrap();
+    part
+}
+
 #[test]
 fn a_timeline_that_did_not_decode_is_said_of_every_part_of_its_document_only() {
     let whole = design(&[BOLT], &[("bolt", "Bolt")]);
-    let rows = [(UNDECODED, "damaged")];
-    let sorted = |rows: &[(&str, &str)]| {
-        let mut report = Report::default();
-        for (code, detail) in rows {
-            report.push_coded(Severity::Degraded, *code, code, *detail);
-        }
-        PartLosses::new(&whole, report.losses())
+    let sorted = |rows: &[(&str, &str)]| PartLosses::new(&whole, reported(rows).losses());
+    let own = sorted(&[(UNDECODED, "damaged")]);
+    assert_eq!(own.of(&bare(None)).len(), 1);
+    assert!(own.of(&part(&[BOLT])).is_empty());
+    let inserted = sorted(&[(UNDECODED, "xref Bolt: damaged")]);
+    assert!(inserted.of(&bare(None)).is_empty());
+}
+
+#[test]
+fn inserted_designs_of_one_name_share_the_reason_their_timeline_did_not_decode() {
+    let named = [("bolt", "Bolt"), ("pin", "Bolt"), ("nut", "Bolt")];
+    let rows = [(UNDECODED, "xref Bolt: damaged")];
+    let said = |whole: &Model, key: &str| -> Vec<String> {
+        PartLosses::new(whole, reported(&rows).losses())
+            .of(&bare(Some(key)))
+            .into_iter()
+            .map(|loss| loss.detail)
+            .collect()
     };
-    // A part of the opened design has a body and no step.
-    let mut bare = design(&[], &[]);
-    bare.ir.geometry = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
-    assert_eq!(sorted(&rows).of(&bare).len(), 1);
-    assert!(sorted(&rows).of(&design(&[BOLT], &[])).is_empty());
-    assert!(sorted(&[(UNDECODED, "xref Bolt: damaged")])
-        .of(&bare)
-        .is_empty());
+    let whole = design(&[FIRST], &named);
+    for key in ["bolt", "pin", "nut"] {
+        assert_eq!(said(&whole, key), ["xref Bolt: damaged"]);
+    }
+    // One of them has steps, so the name alone doesn't say which the loss is about.
+    let whole = design(&[FIRST, BOLT], &named);
+    assert!(said(&whole, "bolt").is_empty());
+    for key in ["pin", "nut"] {
+        let texts = said(&whole, key);
+        assert_eq!(texts.len(), 1);
+        assert!(texts[0].contains("can't be told"), "{texts:?}");
+    }
+}
+
+#[test]
+fn a_chosen_part_is_judged_by_its_own_losses_and_what_is_reported_later() {
+    let assembly = |parts: Vec<Model>| crate::Assembly {
+        own_part: None,
+        parts,
+        definitions: Vec::new(),
+        identities: Vec::new(),
+        placements: Vec::new(),
+        joints: Vec::new(),
+        left_out: Vec::new(),
+        held: Vec::new(),
+        joint_notes: Vec::new(),
+        stored_placements: Vec::new(),
+    };
+    let mut whole = design(&[FIRST, SECOND], &[]);
+    whole.assembly = Some(assembly(vec![part(&[FIRST]), part(&[SECOND])]));
+    let texts = [FIRST, SECOND].map(|id| format!("feature {id}: assumed"));
+    let rows = [
+        (AMBIGUOUS, texts[0].as_str()),
+        (AMBIGUOUS, texts[1].as_str()),
+        (ABSENT, "Profile sketch absent"),
+    ];
+    let mut report = reported(&rows);
+    assert_eq!(report.history_losses().len(), 3);
+    let chosen = crate::parts::select(&whole, 2, false).unwrap();
+    report.choose_part(&whole, &chosen);
+    report.push_coded(Severity::Info, "part", crate::HISTORY_CUT, "stops at 1");
+    let judged: Vec<_> = report
+        .history_losses()
+        .iter()
+        .map(|loss| loss.detail.clone())
+        .collect();
+    assert_eq!(judged, [texts[1].as_str(), "stops at 1"]);
+    assert_eq!(report.losses().len(), 4);
 }

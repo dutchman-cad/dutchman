@@ -25,6 +25,8 @@ type Document<'a> = Option<&'a str>;
 /// The losses of one read design, by what they are about.
 #[derive(Debug, Default)]
 pub(crate) struct PartLosses {
+    /// The file the design was read from, which its slices state too.
+    file: Option<String>,
     losses: Vec<Loss>,
     /// By the id of a step or sketch, the losses that name it.
     named: BTreeMap<String, Vec<usize>>,
@@ -45,18 +47,21 @@ struct Unnamed {
 impl PartLosses {
     /// Sorts `losses`, what was reported while `design` was read.
     pub(crate) fn new(design: &Model, losses: &[Loss]) -> Self {
-        let history = &design.ir.design;
+        let mut held = (BTreeSet::new(), BTreeSet::new());
+        records(design, design, &mut held);
+        let (features, sketches) = held;
         let mut steps: BTreeMap<Document<'_>, BTreeSet<&str>> = BTreeMap::new();
-        for feature in &history.features {
-            let id = feature.id.as_str();
-            steps.entry(member_key(id)).or_default().insert(id);
+        // The steps built from each scope record. Its number is unique only within one stream of
+        // a document.
+        let mut built: BTreeMap<(Document<'_>, u64), Vec<&str>> = BTreeMap::new();
+        for id in &features {
+            let document = member_key(id);
+            steps.entry(document).or_default().insert(id);
+            if let Some(record) = built_from(id) {
+                built.entry((document, record)).or_default().push(id);
+            }
         }
-        let ids: BTreeSet<&str> = steps
-            .values()
-            .flatten()
-            .copied()
-            .chain(history.sketches.iter().map(|sketch| sketch.id.as_str()))
-            .collect();
+        let ids: BTreeSet<&str> = features.union(&sketches).copied().collect();
         let mut inserted: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for definition in &design.ir.model.product_definitions {
             if let (Some(label), Some(key)) = (
@@ -66,7 +71,10 @@ impl PartLosses {
                 inserted.entry(label).or_default().insert(key);
             }
         }
-        let mut sorted = Self::default();
+        let mut sorted = Self {
+            file: design.source_file.clone(),
+            ..Self::default()
+        };
         for (document, steps) in &steps {
             let own = sorted
                 .unnamed
@@ -90,50 +98,67 @@ impl PartLosses {
                         .copied()
                 }));
             }
+            let mut kept = loss.clone();
             if named.is_empty() {
-                let Some(document) = raised
-                    .then(|| document_of(&loss.detail, &inserted))
-                    .flatten()
-                else {
+                // A part of the design doesn't show what else a document holds.
+                if !raised || design.ir.fragment {
                     continue;
-                };
-                let held = steps.get(&document);
+                }
+                let documents = documents_of(&loss.detail, &inserted);
                 if let Some(record) = extrude_record(&loss.detail) {
-                    // The record number is unique only within a stream of the document.
-                    let mut built = held
-                        .into_iter()
-                        .flatten()
-                        .filter(|id| built_from(id, record));
+                    let mut built = documents
+                        .iter()
+                        .filter_map(|document| built.get(&(*document, record)))
+                        .flatten();
                     let (Some(id), None) = (built.next(), built.next()) else {
                         continue;
                     };
-                    named.insert(id);
-                } else {
-                    let unnamed = sorted
-                        .unnamed
-                        .entry(document.map(str::to_owned))
-                        .or_default();
-                    let timeline = loss
-                        .code
-                        .as_deref()
-                        .is_some_and(|code| NO_TIMELINE.iter().any(|end| code.ends_with(*end)));
-                    if timeline {
-                        unnamed.timeline.push(at);
-                    } else {
-                        unnamed.any.push(at);
+                    named.insert(*id);
+                } else if loss
+                    .code
+                    .as_deref()
+                    .is_some_and(|code| NO_TIMELINE.iter().any(|end| code.ends_with(*end)))
+                {
+                    // It is about a document without steps. Several of one name share the reason.
+                    let bare: Vec<_> = documents
+                        .iter()
+                        .filter(|document| !steps.contains_key(*document))
+                        .collect();
+                    if bare.is_empty() {
+                        continue;
                     }
+                    if bare.len() < documents.len() {
+                        kept.detail = format!(
+                            "{}; several inserted designs have this name, and which one this is \
+                             about can't be told",
+                            loss.detail.trim().trim_end_matches('.')
+                        );
+                    }
+                    for document in bare {
+                        let unnamed = sorted.unnamed.entry(document.map(str::to_owned));
+                        unnamed.or_default().timeline.push(at);
+                    }
+                } else if let [document] = documents.as_slice() {
+                    let unnamed = sorted.unnamed.entry(document.map(str::to_owned));
+                    unnamed.or_default().any.push(at);
+                } else {
+                    continue;
                 }
             }
             for id in named {
                 sorted.named.entry(id.to_owned()).or_default().push(at);
             }
-            sorted.losses.push(loss.clone());
+            sorted.losses.push(kept);
         }
         sorted
     }
 
-    /// The losses that are about `part`, a slice of the design.
+    /// The losses that are about `part`, a slice of the design. None for a part read from a file
+    /// of its own, or cut from one: its ids can be those of other steps here.
     pub(crate) fn of(&self, part: &Model) -> Vec<Loss> {
+        if !part.ir.fragment || part.source_file != self.file {
+            return Vec::new();
+        }
         let history = &part.ir.design;
         let steps: BTreeSet<&str> = history.features.iter().map(|row| row.id.as_str()).collect();
         let mut own: BTreeSet<usize> = steps
@@ -168,28 +193,42 @@ impl PartLosses {
     }
 }
 
-/// The document a loss without a step is about. `None` when two inserted designs have the name it
-/// gives, or none has.
-fn document_of<'a>(
+/// Collects the steps and sketches of `model` and of the slices of `design` below it.
+fn records<'a>(
+    design: &Model,
+    model: &'a Model,
+    found: &mut (BTreeSet<&'a str>, BTreeSet<&'a str>),
+) {
+    let history = &model.ir.design;
+    let (features, sketches) = found;
+    features.extend(history.features.iter().map(|row| row.id.as_str()));
+    sketches.extend(history.sketches.iter().map(|row| row.id.as_str()));
+    for part in model.assembly.iter().flat_map(|held| &held.parts) {
+        if part.ir.fragment && part.source_file == design.source_file {
+            records(design, part, found);
+        }
+    }
+}
+
+/// The documents a loss without a step can be about: the opened one, or the inserted designs of
+/// the name it gives.
+fn documents_of<'a>(
     detail: &str,
     inserted: &BTreeMap<&'a str, BTreeSet<&'a str>>,
-) -> Option<Document<'a>> {
+) -> Vec<Document<'a>> {
     let Some(rest) = detail.strip_prefix("xref ") else {
-        return Some(None);
+        return vec![None];
     };
     // A name can hold ": " itself, so the longest one the text starts with is meant.
-    let (_, keys) = inserted
+    inserted
         .iter()
         .filter(|(label, _)| {
             rest.strip_prefix(**label)
                 .is_some_and(|rest| rest.starts_with(": "))
         })
-        .max_by_key(|(label, _)| label.len())?;
-    let mut keys = keys.iter();
-    match (keys.next(), keys.next()) {
-        (Some(key), None) => Some(Some(*key)),
-        _ => None,
-    }
+        .max_by_key(|(label, _)| label.len())
+        .map(|(_, keys)| keys.iter().map(|key| Some(*key)).collect())
+        .unwrap_or_default()
 }
 
 /// The number of the record a loss calls `Extrude scope record <number>`.
@@ -199,12 +238,11 @@ fn extrude_record(detail: &str) -> Option<u64> {
     digits.parse().ok()
 }
 
-/// Whether the step `id` is the extrude of scope record `record`: its id ends with
-/// `:Extrude<number>:<record>`.
-fn built_from(id: &str, record: u64) -> bool {
+/// The scope record the extrude `id` is built from: its id ends with `:Extrude<number>:<record>`.
+fn built_from(id: &str) -> Option<u64> {
     let mut ends = id.rsplit(':');
-    ends.next().and_then(|end| end.parse().ok()) == Some(record)
-        && ends.next().is_some_and(|kind| kind.starts_with("Extrude"))
+    let record = ends.next()?.parse().ok()?;
+    ends.next()?.starts_with("Extrude").then_some(record)
 }
 
 #[cfg(test)]
