@@ -3331,6 +3331,7 @@ A build with the `import-skp` feature reports these for SketchUp files:
 | Code | Meaning |
 |---|---|
 | `sketchup/color-limit` | A component placement shows the color of an earlier copy, as its own would take too many faces. |
+| `sketchup/cones` | Countersinks, chamfered rims, and tapered pins are written as true cones, read from SketchUp's own arcs. The message gives how many, and each copy written counts. The volume differs slightly from SketchUp's faceted model. |
 | `sketchup/copied-for-color` | A component placed in more than one color is written once per color. |
 | `sketchup/face-degenerate` | A face too thin to have a plane is left out. Each copy written counts, such as one for another size or color. |
 | `sketchup/face-faults` | Faces the reader found a fault in, counted by kind, once per component: too thin to have a plane and not counted by `sketchup/face-degenerate`, corners out of one plane, and outlines that cross or touch or have a hole outside. Faces it could not check for such outlines are counted too. A face can be in more than one count. |

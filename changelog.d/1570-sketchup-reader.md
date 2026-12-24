@@ -3,6 +3,7 @@
 - For a SketchUp model, say why bodies stay surfaces and where to look, count the faces with a
   fault and what is not read, and say what a file without faces holds.
 - Write round holes, rods, and rounded edges of a SketchUp model as true cylinders, read from its own
-  arcs, so a hole can be picked and has a radius. Other faces stay flat.
+  arcs, so a hole can be picked and has a radius. Countersinks, chamfered rims, and tapered pins are
+  true cones in the same way. Other faces stay flat.
 - Write the drawn lines, arcs, and circles of a SketchUp model that belong to no face as sketches of
   their component, so a drawing without faces converts too.

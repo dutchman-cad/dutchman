@@ -3,7 +3,7 @@
 //! The crate returns planar faces, parts, and placements in millimeters. This module states them
 //! as the neutral model: every body is a B-rep, solid when its faces close (its cavities as inner
 //! shells) and a sheet when they don't. Its faces are flat, except where the file's own arcs say
-//! that a row of flat strips is a cylinder, which then takes their place. Colors are appearance
+//! that a row of flat strips is a cylinder or a cone, which then takes their place. Colors are appearance
 //! bindings on faces, tags are presentation layers, and hidden bodies and placements are marked not
 //! visible. Lines that no face uses are sketches of their component. The unit the file shows lengths
 //! in is stated on each component definition; every length stays in millimeters.
@@ -16,6 +16,7 @@
 //! agree. A body here is hidden when its outside and all its cavities are, so a single hidden face
 //! shows. It has the tag of its outside and those of its cavities.
 
+mod cones;
 mod round;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -46,7 +47,8 @@ use cadmpeg_ir::{identity_key, identity_namespace, CadIr};
 
 use crate::{Error, Report, Severity, MAX_INPUT_BYTES};
 
-use round::{corner, RoundFace, Rounds};
+pub use cones::CONES;
+use round::{corner, Counts, Grid, RoundFace, Rounds};
 use wires::Drawings;
 
 /// Code for a face too thin to have a plane.
@@ -490,7 +492,7 @@ struct Definitions {
     paints: BTreeSet<Paint>,
     tagged: Vec<(BodyId, String)>,
     degenerate: usize,
-    round: usize,
+    round: Counts,
     copies: usize,
     repainted_faces: usize,
     unpainted_copies: usize,
@@ -553,7 +555,7 @@ impl Definitions {
             let key = IdentityKey::from(number as u64).colon(at as u64);
             let (dropped, round) = add_body(ir, &key, body, paint, &mut self.paints)?;
             self.degenerate += dropped;
-            self.round += round;
+            self.round.add(round);
             let body_id = id!(BodyId, "body", key);
             let hollows = body.cavities.iter().map(|cavity| &cavity.layer);
             for tag in std::iter::once(&body.layer).chain(hollows).flatten() {
@@ -583,12 +585,20 @@ impl Definitions {
             "faces left out, counting each copy written: too thin to have a plane",
         );
         say(
-            self.round,
+            self.round.cylinders,
             Severity::Info,
             "faces",
             ROUND_FACES,
             "round hole, rod, or rounded edge, counting each copy written, is a true cylinder, read from SketchUp's own arcs, so the volume differs slightly from SketchUp's faceted model",
             "round holes, rods, or rounded edges, counting each copy written, are true cylinders, read from SketchUp's own arcs, so the volume differs slightly from SketchUp's faceted model",
+        );
+        say(
+            self.round.cones,
+            Severity::Info,
+            "faces",
+            CONES,
+            "countersink, chamfered rim, or tapered pin, counting each copy written, is a true cone, read from SketchUp's own arcs, so the volume differs slightly from SketchUp's faceted model",
+            "countersinks, chamfered rims, or tapered pins, counting each copy written, are true cones, read from SketchUp's own arcs, so the volume differs slightly from SketchUp's faceted model",
         );
         say(
             ir.model.presentation_layers.len(),
@@ -684,7 +694,7 @@ struct Side {
     inward: Option<Vector3>,
 }
 
-/// Adds a body and returns how many faces had no plane, and how many cylinders were written.
+/// Adds a body and returns how many faces had no plane, and how many round surfaces were written.
 /// Unpainted faces take `paint`.
 fn add_body(
     ir: &mut CadIr,
@@ -692,12 +702,12 @@ fn add_body(
     body: &dutchman_skp::Body,
     paint: Option<Paint>,
     paints: &mut BTreeSet<Paint>,
-) -> Result<(usize, usize), Error> {
+) -> Result<(usize, Counts), Error> {
     let region = id!(RegionId, "region", key.clone());
     let body_id = id!(BodyId, "body", key.clone());
     let mut shells = Vec::with_capacity(body.cavities.len() + 1);
-    let (mut dropped, mut round) = (0, 0);
-    let mut cylinders = cylinders_by_shell(body).into_iter();
+    let (mut dropped, mut round) = (0, Counts::default());
+    let mut grids = grids_by_shell(body).into_iter();
     let mut start = 0;
     // The outside first, then each cavity, whose faces already look into the hollow.
     for (number, faces) in std::iter::once(&body.faces)
@@ -710,10 +720,10 @@ fn add_body(
             key.clone().colon(number as u64)
         };
         let shell = id!(ShellId, "shell", shell_key.clone());
-        let on_shell = cylinders.next().unwrap_or_default();
+        let on_shell = grids.next().unwrap_or_default();
         let rounds = Rounds::of(faces, start, body.closed, &on_shell);
         start += faces.len();
-        round += rounds.count;
+        round.add(rounds.counts);
         let lost = add_shell(ir, &shell_key, &shell, faces, (paint, &mut *paints), rounds)?;
         dropped += lost;
         if number == 0 || lost < faces.len() {
@@ -742,9 +752,14 @@ fn add_body(
     Ok((dropped, round))
 }
 
-/// The cylinders on each shell of a body, the outside first.
-fn cylinders_by_shell(body: &dutchman_skp::Body) -> Vec<Vec<&dutchman_skp::Cylinder>> {
-    if body.cylinders.is_empty() {
+/// The round surfaces on each shell of a body, the outside first.
+fn grids_by_shell(body: &dutchman_skp::Body) -> Vec<Vec<Grid<'_>>> {
+    let cylinders = body.cylinders.iter();
+    let mut grids: Vec<Grid<'_>> = cylinders
+        .filter_map(|cylinder| round::cylinder(cylinder, None))
+        .collect();
+    grids.extend(body.cones.iter().filter_map(cones::cone));
+    if grids.is_empty() {
         return Vec::new();
     }
     // Where the faces of each shell start among all of the body.
@@ -755,12 +770,12 @@ fn cylinders_by_shell(body: &dutchman_skp::Body) -> Vec<Vec<&dutchman_skp::Cylin
         end += cavity.faces.len();
     }
     let mut shells = vec![Vec::new(); starts.len()];
-    for cylinder in &body.cylinders {
-        let first = cylinder.faces.first();
+    for grid in grids {
+        let first = grid.strips.first();
         let after = first.map_or(0, |&face| starts.partition_point(|&start| start <= face));
         let shell = after.checked_sub(1).and_then(|at| shells.get_mut(at));
         if let Some(on_shell) = shell {
-            on_shell.push(cylinder);
+            on_shell.push(grid);
         }
     }
     shells
@@ -977,7 +992,7 @@ fn add_face(
     )
 }
 
-/// Adds a face on a cylinder. Its surface is stated with the first face on it.
+/// Adds a face on a round surface. Its surface is stated with the first face on it.
 fn add_round_face(
     ir: &mut CadIr,
     body: &IdentityKey,
@@ -991,11 +1006,11 @@ fn add_round_face(
     if named_after == key {
         ir.geometry.surfaces.push(Surface {
             id: surface.clone(),
-            geometry: SurfaceGeometry::Solved(SolvedSurfaceGeometry::Cylinder(round.surface)),
+            geometry: SurfaceGeometry::Solved(round.surface.clone()),
             source_object: None,
         });
     }
-    // The surface looks away from its axis.
+    // The surface looks away from its axis, or from the middle of its profile.
     let sense = if round.outward {
         Sense::Forward
     } else {
@@ -1332,6 +1347,7 @@ mod tests {
                 faces,
                 cavities: Vec::new(),
                 cylinders: Vec::new(),
+                cones: Vec::new(),
                 closed: true,
                 open: None,
                 layer: None,

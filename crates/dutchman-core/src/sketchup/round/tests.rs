@@ -10,16 +10,16 @@ use cadmpeg_ir::topology::{BodyKind, Coedge, Sense};
 use cadmpeg_ir::CadIr;
 use cadmpeg_measure::value::Quantity;
 use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection};
-use dutchman_skp::{Body, Cavity, Document, Instance, Limits, Part};
+use dutchman_skp::{Body, Cavity, Cone, Document, Instance, Limits, Part};
 
 use super::super::{build, with_rigid_placements, ROUND_FACES};
 use super::*;
 use crate::Report;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
-const SIDES: usize = 24;
+pub(in crate::sketchup) const SIDES: usize = 24;
 
-fn flat(outer: Vec<Point>, holes: Vec<Vec<Point>>) -> Face {
+pub(in crate::sketchup) fn flat(outer: Vec<Point>, holes: Vec<Vec<Point>>) -> Face {
     Face {
         outer,
         holes,
@@ -27,12 +27,12 @@ fn flat(outer: Vec<Point>, holes: Vec<Vec<Point>>) -> Face {
     }
 }
 
-fn reversed(points: &[Point]) -> Vec<Point> {
+pub(in crate::sketchup) fn reversed(points: &[Point]) -> Vec<Point> {
     points.iter().rev().copied().collect()
 }
 
 /// A cylinder standing on `base`, whose strips are the faces from number `first` on.
-fn upright(
+pub(in crate::sketchup) fn upright(
     base: Point,
     (radius, height): (f64, f64),
     (from, sweep): (f64, f64),
@@ -60,11 +60,12 @@ fn upright(
         outward,
         faces: (first..first + count).collect(),
         rims: [rim(z), rim(z + height)],
+        shared: [false; 2],
     }
 }
 
 /// The flat strips a cylinder stands for.
-fn strips(cylinder: &Cylinder) -> Vec<Face> {
+pub(in crate::sketchup) fn strips(cylinder: &Cylinder) -> Vec<Face> {
     let [low, high] = &cylinder.rims;
     (0..cylinder.faces.len())
         .map(|i| {
@@ -78,7 +79,7 @@ fn strips(cylinder: &Cylinder) -> Vec<Face> {
         .collect()
 }
 
-fn solid(faces: Vec<Face>, cylinders: Vec<Cylinder>) -> Body {
+pub(in crate::sketchup) fn solid(faces: Vec<Face>, cylinders: Vec<Cylinder>) -> Body {
     Body {
         faces,
         cylinders,
@@ -100,7 +101,7 @@ fn rod() -> Body {
 }
 
 /// The bottom, the top, and the four sides of a block of 40 x 30 x 10 mm.
-fn block() -> Vec<Face> {
+pub(in crate::sketchup) fn block() -> Vec<Face> {
     let outline =
         |z: f64| [[0.0, 0.0], [40.0, 0.0], [40.0, 30.0], [0.0, 30.0]].map(|[x, y]| [x, y, z]);
     let (low, high) = (outline(0.0), outline(10.0));
@@ -155,7 +156,7 @@ fn rounded() -> Body {
     solid(faces, vec![edge])
 }
 
-fn document(body: Body) -> Document {
+pub(in crate::sketchup) fn document(body: Body) -> Document {
     Document {
         parts: vec![Part {
             name: "Part".to_owned(),
@@ -169,7 +170,7 @@ fn document(body: Body) -> Document {
 }
 
 /// The body in one placement with these three columns, as it is after scales are taken out.
-fn placed([x, y, z]: [Point; 3], body: Body) -> Document {
+pub(in crate::sketchup) fn placed([x, y, z]: [Point; 3], body: Body) -> Document {
     let [[a, b, c], [d, e, f], [g, h, i]] = [x, y, z];
     let mut document = document(body);
     document.root = None;
@@ -199,23 +200,29 @@ fn said(report: &Report) -> usize {
     })
 }
 
-/// The model, after the checks every decoded design goes through and our own.
-fn written(document: &Document) -> (CadIr, usize) {
+/// The model, after the checks every decoded design goes through and our own. All notes have one of
+/// these codes.
+pub(in crate::sketchup) fn checked(document: &Document, codes: &[&str]) -> (CadIr, Report) {
     let mut report = Report::default();
     let mut ir = build(document, &mut report).unwrap();
     let bodies = ir.geometry.bodies.len();
     crate::decode::check_design(&mut ir, &mut report).unwrap();
     assert_eq!(ir.geometry.bodies.len(), bodies);
-    let codes: Vec<_> = report.losses().iter().map(|loss| &loss.code).collect();
+    let known = |code: &Option<String>| code.as_deref().is_some_and(|code| codes.contains(&code));
+    let mut losses = report.losses().iter();
     assert!(
-        codes
-            .iter()
-            .all(|code| code.as_deref() == Some(ROUND_FACES)),
+        losses.all(|loss| known(&loss.code)),
         "{:?}",
         report.losses()
     );
     assert_sound(&ir);
-    (ir, said(&report))
+    (ir, report)
+}
+
+fn written(document: &Document) -> (CadIr, usize) {
+    let (ir, report) = checked(document, &[ROUND_FACES]);
+    let said = said(&report);
+    (ir, said)
 }
 
 fn position(ir: &CadIr, vertex: &VertexId) -> Point3 {
@@ -228,7 +235,7 @@ fn position(ir: &CadIr, vertex: &VertexId) -> Point3 {
 
 /// Every arc meets its corners, every loop is connected, and in a solid every edge has two coedges
 /// in opposite directions.
-fn assert_sound(ir: &CadIr) {
+pub(in crate::sketchup) fn assert_sound(ir: &CadIr) {
     let geometry = &ir.geometry;
     for edge in &geometry.edges {
         let uses = geometry.coedges.iter().filter(|row| row.edge == edge.id);
@@ -277,7 +284,7 @@ fn assert_sound(ir: &CadIr) {
     }
 }
 
-fn arcs(ir: &CadIr) -> usize {
+pub(in crate::sketchup) fn arcs(ir: &CadIr) -> usize {
     let curves = ir.geometry.curves.iter();
     let circle = |geometry: &CurveGeometry| {
         matches!(
@@ -306,7 +313,7 @@ fn round_faces(ir: &CadIr) -> Vec<(f64, Sense)> {
 }
 
 /// Faces, edges, and vertices.
-fn counts(ir: &CadIr) -> [usize; 3] {
+pub(in crate::sketchup) fn counts(ir: &CadIr) -> [usize; 3] {
     let geometry = &ir.geometry;
     [
         geometry.faces.len(),
@@ -316,7 +323,7 @@ fn counts(ir: &CadIr) -> [usize; 3] {
 }
 
 /// The volume of the only body, measured on its true surfaces.
-fn volume(ir: &CadIr) -> f64 {
+pub(in crate::sketchup) fn volume(ir: &CadIr) -> f64 {
     let arena = DecodeArena::new();
     let context = DecodeContext::for_loaded_input(&arena, &DecodePolicy::service(), 0).unwrap();
     let input = MeasureInput {
@@ -333,7 +340,7 @@ fn volume(ir: &CadIr) -> f64 {
 }
 
 /// The volume between the flat faces of a body.
-fn faceted(body: &Body) -> f64 {
+pub(in crate::sketchup) fn faceted(body: &Body) -> f64 {
     let mut sum = 0.0;
     for face in body.all_faces() {
         for points in std::iter::once(&face.outer).chain(&face.holes) {
@@ -346,10 +353,12 @@ fn faceted(body: &Body) -> f64 {
     sum
 }
 
-/// The measured volume is that of the flat faces with what the reader says each cylinder changes.
-fn assert_volume(ir: &CadIr, document: &Document, wanted: f64) {
+/// The measured volume is that of the flat faces with what the reader says each surface changes.
+pub(in crate::sketchup) fn assert_volume(ir: &CadIr, document: &Document, wanted: f64) {
     let body = &document.parts[0].bodies[0];
-    let change: f64 = body.cylinders.iter().map(Cylinder::volume_change).sum();
+    let cylinders: f64 = body.cylinders.iter().map(Cylinder::volume_change).sum();
+    let cones: f64 = body.cones.iter().map(Cone::volume_change).sum();
+    let change = cylinders + cones;
     let measured = volume(ir);
     for expected in [wanted, faceted(body) + change] {
         assert!(
@@ -528,8 +537,10 @@ fn a_rod_without_a_top_is_a_round_surface() {
 
 /// How many cylinders of the outside of `body` can be written.
 fn passing(body: &Body) -> usize {
-    let cylinders: Vec<_> = body.cylinders.iter().collect();
-    Rounds::of(&body.faces, 0, body.closed, &cylinders).count
+    let cylinders = body.cylinders.iter();
+    let grids: Vec<_> = cylinders.filter_map(|c| cylinder(c, None)).collect();
+    let rounds = Rounds::of(&body.faces, 0, body.closed, &grids);
+    rounds.counts.cylinders
 }
 
 #[test]
