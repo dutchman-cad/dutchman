@@ -82,7 +82,6 @@ pub fn same_surface(first: &Value, second: &Value) -> bool {
 
 /// `poles` as JSON text. Equal values have equal texts: both zeros are written alike.
 fn poles_text(poles: &Value) -> Option<String> {
-    use serde_json::ser::Formatter as _;
     struct Plain;
     impl serde_json::ser::Formatter for Plain {
         fn write_f64<W: ?Sized + std::io::Write>(

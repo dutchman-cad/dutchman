@@ -2724,7 +2724,7 @@ mod reversed_tests {
         let binder = Binder::new(&design);
         match kind {
             "linear" => linear(&value, Vec::new(), PATTERN, &plan, &binder),
-            _ => circular(&value, PATTERN, &plan, &binder),
+            _ => circular(&value, Vec::new(), PATTERN, &plan, &binder),
         }
     }
 
