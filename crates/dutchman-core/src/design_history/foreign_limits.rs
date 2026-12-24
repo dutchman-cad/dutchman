@@ -37,24 +37,41 @@ const END_PLACE: &str = "end place";
 const START_FACE: &str = "start face";
 const END_FACE: &str = "end face";
 
-/// What a loss leaves open. `true` for the place of the face, `false` for the face itself.
-///
-/// The code decides. Only the operands that an operation leaves unstated share one code, so there
-/// the operand has to be a placement, and not that of the profile, which has rules of its own.
-fn open_place(code: &str, message: &str) -> Option<bool> {
-    match code {
+/// What a loss leaves open of a step's limits.
+struct Open<'a> {
+    message: &'a str,
+    /// Whether it is the place of the face, or else the face itself.
+    place: bool,
+    /// Which limits it is about, as [`side_of`] reads them.
+    sides: Vec<Option<bool>>,
+}
+
+/// Reads a loss. The code decides what is open. Only the operands that an operation leaves
+/// unstated share one code, and one text can list several. So there an operand has to be a
+/// placement, and not that of the profile, which has rules of its own, and it alone says which
+/// limit is meant: the others can be about another one.
+fn read<'a>(code: &str, message: &'a str) -> Option<Open<'a>> {
+    let (place, sides) = match code {
         "f3d/feature.face-recipe-own-name-assumed"
-        | "f3d/feature.extrude-target-direction-assumed" => Some(false),
-        "f3d/feature.design-operand-omitted" => message
-            .split(", ")
-            .any(|operand| {
+        | "f3d/feature.extrude-target-direction-assumed" => (false, vec![side_of(message)]),
+        "f3d/feature.design-operand-omitted" => {
+            let operands = message
+                .split_once(" does not state ")
+                .map_or(message, |(_, operands)| operands);
+            let placements = operands.split(", ").filter(|operand| {
                 operand.contains("placement")
                     && !operand.contains("profile")
                     && !operand.contains("ketch")
-            })
-            .then_some(true),
-        _ => None,
-    }
+            });
+            (true, placements.map(side_of).collect())
+        }
+        _ => return None,
+    };
+    (!sides.is_empty()).then_some(Open {
+        message,
+        place,
+        sides,
+    })
 }
 
 /// The words of a loss, without the punctuation after them.
@@ -64,7 +81,7 @@ fn words(message: &str) -> impl Iterator<Item = &str> {
         .map(|word| word.trim_end_matches(|c: char| c.is_ascii_punctuation()))
 }
 
-/// Whether a loss is about the start, `true`, or about an end. Only its text says so. `None` when
+/// Whether a text is about the start, `true`, or about an end. Only its words say so. `None` when
 /// that names neither or both.
 fn side_of(message: &str) -> Option<bool> {
     let start = words(message).any(|word| matches!(word, "start" | "starts"));
@@ -122,12 +139,9 @@ impl Sides {
 
 /// Keeps on each extrude of the document what the decode's `losses` say of its limits.
 pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
-    let found: Vec<(&str, bool)> = losses
+    let found: Vec<Open<'_>> = losses
         .iter()
-        .filter_map(|note| {
-            let message = note.message.as_str();
-            Some((message, open_place(&note.code.to_string(), message)?))
-        })
+        .filter_map(|note| read(&note.code.to_string(), note.message.as_str()))
         .collect();
     if found.is_empty() {
         return;
@@ -137,9 +151,9 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
         let FeatureOperation::Extrude(extrude) = &mut feature.definition.operation else {
             continue;
         };
-        let about: Vec<&(&str, bool)> = found
+        let about: Vec<&Open<'_>> = found
             .iter()
-            .filter(|(message, _)| words(message).any(|word| word == id))
+            .filter(|open| words(open.message).any(|word| word == id))
             .collect();
         if about.is_empty() {
             continue;
@@ -147,7 +161,7 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
         let Ok(operation) = serde_json::to_value(&*extrude) else {
             continue;
         };
-        let doubts = open(&Sides::of(&operation), &about);
+        let doubts = doubts_of(&Sides::of(&operation), &about);
         if doubts.is_empty() {
             continue;
         }
@@ -160,26 +174,26 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
 }
 
 /// What the losses `about` a step leave open of the faces on its `sides`.
-fn open(sides: &Sides, about: &[&(&str, bool)]) -> Vec<&'static str> {
-    let elsewhere = sides.start.1 + sides.end.1 > 0;
+fn doubts_of(sides: &Sides, about: &[&Open<'_>]) -> Vec<&'static str> {
     let mut doubts = Vec::new();
-    for (message, place) in about {
-        let side = side_of(message);
-        for (start, place_doubt, face_doubt) in [
-            (true, START_PLACE, START_FACE),
-            (false, END_PLACE, END_FACE),
-        ] {
-            let (faces, named) = sides.at(start);
-            let open = match (*place, side) {
-                // A face that names no component can still lie in another copy of its own.
-                (true, Some(side)) => side == start,
-                // On a step with a face of another component a text that can't be read counts for
-                // every face, so that no doubt is lost.
-                (true, None) => elsewhere && faces > 0,
-                (false, side) => named > 0 && side.is_none_or(|side| side == start),
-            };
-            if open {
-                doubts.push(if *place { place_doubt } else { face_doubt });
+    for open in about {
+        for side in &open.sides {
+            for (start, place_doubt, face_doubt) in [
+                (true, START_PLACE, START_FACE),
+                (false, END_PLACE, END_FACE),
+            ] {
+                let (faces, named) = sides.at(start);
+                let held = match (open.place, *side) {
+                    // A face that names no component can still lie in another copy of its own.
+                    (true, Some(side)) => side == start,
+                    // Without a side it can be about every face, so that no doubt is lost.
+                    (true, None) => faces > 0,
+                    (false, side) => named > 0 && side.is_none_or(|side| side == start),
+                };
+                let doubt = if open.place { place_doubt } else { face_doubt };
+                if held && !doubts.contains(&doubt) {
+                    doubts.push(doubt);
+                }
             }
         }
     }
@@ -434,10 +448,8 @@ mod tests {
         // Beside a face of another component it can be about the other one too.
         let beside = after(OMITTED, text, Some(true), false);
         assert!(unmatched(&beside).is_some());
-        assert_eq!(
-            doubts(&after(OMITTED, text, None, false)),
-            Doubts::default()
-        );
+        // It counts for a face that names no component as well.
+        assert!(doubts(&after(OMITTED, text, None, false)).end_place);
         // The place of the profile has rules of its own.
         for operand in [
             "the stored placement of the component of the profile",
@@ -460,5 +472,35 @@ mod tests {
         assert!(unmatched(&step).is_some());
         forget(&mut step, true, false);
         assert!(refusal(&step).is_some());
+    }
+
+    #[test]
+    fn a_placement_listed_with_other_operands_says_itself_which_limit_it_is_of() {
+        const END: &str = "the stored placement of the component of a target of the extent";
+        const START: &str = "the stored placement of the component of the start face";
+        for (operands, start, end) in [
+            (format!("the start offset, {END}"), false, true),
+            (format!("{END}, the start offset"), false, true),
+            (format!("the side of a target offset, {START}"), true, false),
+            (format!("{START}, {END}"), true, true),
+            (
+                "the start offset, the side of a target offset".to_owned(),
+                false,
+                false,
+            ),
+        ] {
+            let text = format!("feature STEP: the design operation does not state {operands}.");
+            // Also where no face of the step names a component.
+            for elsewhere in [true, false] {
+                let step = after(OMITTED, &text, Some(elsewhere), elsewhere);
+                let expected = Doubts {
+                    start_place: start,
+                    end_place: end,
+                    ..Doubts::default()
+                };
+                assert_eq!(doubts(&step), expected, "{text}");
+                assert_eq!(refusal(&step).is_some(), start || end, "{text}");
+            }
+        }
     }
 }
