@@ -178,7 +178,10 @@ impl SolidCraftWriter {
             add(&bytes, &png)
         };
         match render() {
-            Ok(pictured) => pictured,
+            Ok(pictured) => {
+                self.last_opening.picture_added(&bytes, &pictured);
+                pictured
+            }
             Err(why) => {
                 report.push(
                     Severity::Info,

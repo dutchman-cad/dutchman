@@ -3537,8 +3537,12 @@ A `verification_checks` entry with `kind: "saved_design_replay"` describes repor
 verification of the finished SolidCraft archive. `status` is `complete` or `incomplete`;
 `step` names the current check and `reason` explains an interruption, including a time
 or memory limit. `opening` is `from_build` when the answer of the last opening during the
-conversion was used, because it was for exactly the same bytes and no step failed, and `own`
-when this check opened the design itself. After saving, the file is compared with those bytes;
+conversion was used, because it was for the same design and no step failed, and `own`
+when this check opened the design itself. It is `not_confirmed` when the design had to be opened
+once more as a computer that never opened it, and the time for that ran out. That opening has a
+time of its own, at most half the time for the steps, so the steps are still checked. `status` is then
+`incomplete`, `reason` says that it isn't confirmed that the design opens the same on another
+computer, and an `Info` loss has the code `verification/opening-not-confirmed`. After saving, the file is compared with those bytes;
 if it differs, it is
 opened again, a second entry follows, and an `Info` loss has the code `verification/file-changed`.
 A file that can't be read for that comparison gives `verification/file-not-read`. `checked` and `not_checked` count source features with saved output IDs.

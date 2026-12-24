@@ -15,8 +15,14 @@ const MAX_FEATURES: usize = 100_000;
 /// The most failed steps that get a loss of their own; the count names them all.
 const NAMED_LOSSES: usize = 100;
 
-/// The hash of the bytes that were opened, and the answer.
-type Opened = ([u8; 32], Value);
+/// The bytes that were opened, by their hash, and the answer.
+#[derive(Clone, Debug)]
+struct Opened {
+    design: [u8; 32],
+    /// The same design with the Parts library picture added, which no opening reads.
+    pictured: Option<[u8; 32]>,
+    answer: Value,
+}
 
 /// The answer the last opening check of a conversion got, with the hash of the bytes it opened.
 /// Only an answer without a failed step is kept.
@@ -26,15 +32,31 @@ pub(crate) struct LastOpening(Arc<Mutex<Option<Opened>>>);
 impl LastOpening {
     pub(crate) fn keep(&self, design: &[u8], answer: Value) {
         if let Ok(mut last) = self.0.lock() {
-            *last = Some((Sha256::digest(design).into(), answer));
+            *last = Some(Opened {
+                design: Sha256::digest(design).into(),
+                pictured: None,
+                answer,
+            });
         }
     }
 
-    /// The answer, when it was for exactly these bytes.
-    pub(crate) fn of(&self, design: &[u8]) -> Option<Value> {
+    /// Notes that `pictured` is `design` with nothing but its picture added.
+    pub(crate) fn picture_added(&self, design: &[u8], pictured: &[u8]) {
+        let hash: [u8; 32] = Sha256::digest(design).into();
+        if let Ok(mut last) = self.0.lock() {
+            if let Some(last) = last.as_mut().filter(|last| last.design == hash) {
+                last.pictured = Some(Sha256::digest(pictured).into());
+            }
+        }
+    }
+
+    /// The answer, when it was for these bytes, and whether they were opened exactly as they
+    /// are, or before the picture was added.
+    pub(crate) fn of(&self, design: &[u8]) -> Option<(Value, bool)> {
         let hash: [u8; 32] = Sha256::digest(design).into();
         let last = self.0.lock().ok()?.take()?;
-        (last.0 == hash).then_some(last.1)
+        let same = last.design == hash;
+        (same || last.pictured == Some(hash)).then_some((last.answer, same))
     }
 }
 
@@ -93,7 +115,7 @@ impl SolidCraftWriter {
             })
         });
         let allowance = self.opening_timeout.unwrap_or(self.timeout);
-        let started = dutchman_core::time::Instant::now();
+        let mut started = dutchman_core::time::Instant::now();
         let _checking = progress.map(|p| {
             p.step(
                 StepKind::Checking,
@@ -106,6 +128,8 @@ impl SolidCraftWriter {
         let mut failed: Vec<FailedStep> = Vec::new();
         let mut from_build = false;
         let mut empty = false;
+        // Why it isn't known whether the design opens the same on another computer.
+        let mut unconfirmed: Option<String> = None;
         let result = (|| -> Result<(), String> {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
@@ -122,13 +146,31 @@ impl SolidCraftWriter {
             let time = remaining(allowance, started)?;
             // The build's openings may have taken an imported body from SolidCraft's store,
             // where it is kept even when SolidCraft's check refused it.
-            let known = opening.of(bytes).filter(|_| cli.answers_alike(bytes));
-            let result = match known {
-                Some(answer) => {
+            let built = opening.of(bytes);
+            let steps_follow = rolls && !features.is_empty();
+            let result = match built {
+                // The file with its picture is opened by the check of its steps.
+                Some((answer, same)) if (same || steps_follow) && cli.answers_alike(bytes) => {
                     from_build = true;
                     answer
                 }
-                None => cli
+                // The build saw every step rebuild. What is left to learn is whether another
+                // computer sees the same, and that has a time of its own: the steps keep theirs.
+                Some((answer, _)) if steps_follow => {
+                    let opened = cli
+                        .first_opening(bytes, opening_share(allowance), "saved design opening")
+                        .map_err(|why| limit_reason(why, started.elapsed()));
+                    started = dutchman_core::time::Instant::now();
+                    match opened {
+                        Err(why) if why.starts_with("time limit") => {
+                            unconfirmed = Some(why);
+                            from_build = true;
+                            answer
+                        }
+                        opened => opened?,
+                    }
+                }
+                _ => cli
                     .first_opening(bytes, time, "saved design opening")
                     .map_err(|why| limit_reason(why, started.elapsed()))?,
             };
@@ -213,12 +255,6 @@ impl SolidCraftWriter {
                 "verification/incomplete",
                 why,
             );
-            report.revise_check(|check| match check {
-                Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
-                Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
-                Check::Differs(previous) => Check::Differs(format!("{previous}; {why}")),
-                _ => Check::Unverified(why.clone()),
-            });
         }
         for one in failed.iter().take(NAMED_LOSSES) {
             report.push_coded(
@@ -238,6 +274,33 @@ impl SolidCraftWriter {
             crate::missing::left_out(model, report);
             report.record_opens_empty(true);
         }
+        let unconfirmed = unconfirmed.map(|why| {
+            format!(
+                "It isn't confirmed that this design opens the same on another computer: {why}; \
+                 its steps were checked as they open here"
+            )
+        });
+        if let Some(why) = &unconfirmed {
+            report.push_coded(
+                Severity::Info,
+                "verification",
+                "verification/opening-not-confirmed",
+                why,
+            );
+        }
+        let open: Vec<&str> = [&unconfirmed, &incomplete]
+            .into_iter()
+            .filter_map(|why| why.as_deref())
+            .collect();
+        let why = open.join("; ");
+        if !why.is_empty() {
+            report.revise_check(|check| match check {
+                Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
+                Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
+                Check::Differs(previous) => Check::Differs(format!("{previous}; {why}")),
+                _ => Check::Unverified(why.clone()),
+            });
+        }
         let checked = features
             .iter()
             .filter(|feature| feature.get("status").and_then(Value::as_str) == Some("checked"))
@@ -252,10 +315,22 @@ impl SolidCraftWriter {
         ));
         report.record_verification_checks(
             json!({"subject":"saved design", "kind":"saved_design_replay",
-            "status":if incomplete.is_some() {"incomplete"} else {"complete"},
-            "opening":if from_build {"from_build"} else {"own"},
-            "step":step,"reason":incomplete,"checked":checked,"not_checked":total_features.saturating_sub(checked),"features":features}),
+            "status":if why.is_empty() {"complete"} else {"incomplete"},
+            "opening":if unconfirmed.is_some() {"not_confirmed"} else if from_build {"from_build"} else {"own"},
+            "step":step,"reason":(!why.is_empty()).then_some(why),"checked":checked,"not_checked":total_features.saturating_sub(checked),"features":features}),
         );
+    }
+}
+
+/// The time of the opening that only asks whether another computer sees the same. With the grace
+/// an opening gets beyond it, it takes at most half of what the check of the steps has.
+fn opening_share(allowance: Duration) -> Duration {
+    let half = allowance / 2;
+    if allowance == Duration::MAX {
+        allowance
+    } else {
+        half.saturating_sub(crate::evaluator::INSPECTION_TIME)
+            .max(half / 2)
     }
 }
 

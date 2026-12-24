@@ -182,7 +182,13 @@ impl SolidCraftEvaluator for CliEvaluator {
         if !self.inspects() {
             return self.evaluate(design, timeout, label);
         }
-        measure_within(self, design, timeout, label)
+        measure_within(
+            self,
+            design,
+            timeout,
+            label,
+            crate::verify::measured_evaluation,
+        )
     }
 
     fn first_opening(
@@ -191,31 +197,29 @@ impl SolidCraftEvaluator for CliEvaluator {
         timeout: Duration,
         label: &str,
     ) -> Result<Value, String> {
-        let started = dutchman_core::time::Instant::now();
-        // Only one start may use the store: it can keep a body that this start is the first to
-        // see, and a second start would take that one without its error.
-        if self.inspects() && self.knows_first_opening(design) {
-            let limit = timeout.saturating_add(timeout.min(INSPECTION_TIME));
-            let inspected = inspect(self, design, limit, label)
-                .map_err(|why| whole_check(why, started.elapsed()))?;
-            if let Some(result) = inspected {
-                return Ok(result);
-            }
-        }
-        let left = if timeout == Duration::MAX {
-            timeout
-        } else {
-            timeout.saturating_sub(started.elapsed())
-        };
-        if left.is_zero() {
-            return Err(ran_out(started.elapsed()));
-        }
         let fresh = Self {
             path: self.path.clone(),
             unstored: true,
             own_store: None,
         };
-        fresh.measure(design, left, label)
+        if !self.inspects() {
+            return fresh.evaluate(design, timeout, label);
+        }
+        // Each start has its own view of the store, so what a start without a usable answer saw
+        // first doesn't count as taken for the next one.
+        let opened = if self.knows_first_opening(design) {
+            self
+        } else {
+            &fresh
+        };
+        // Whether it opens doesn't depend on sizes, which an open body has none of.
+        measure_within(
+            opened,
+            design,
+            timeout,
+            label,
+            crate::verify::opened_evaluation,
+        )
     }
 
     fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
@@ -261,16 +265,16 @@ impl SolidCraftEvaluator for CliEvaluator {
 }
 
 /// The part of a check's time that its measured inspection adds to the full evaluation's.
-#[cfg(not(target_family = "wasm"))]
-const INSPECTION_TIME: Duration = Duration::from_secs(30);
+pub(crate) const INSPECTION_TIME: Duration = Duration::from_secs(30);
 
-/// The answer of one measured inspection. `None` when it gave no usable measurement.
+/// The answer of one measured inspection. `None` when it isn't `usable`.
 #[cfg(not(target_family = "wasm"))]
 fn inspect(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     design: &[u8],
     timeout: Duration,
     label: &str,
+    usable: fn(&Value) -> bool,
 ) -> Result<Option<Value>, String> {
     let command = serde_json::json!({"command":"document.inspect","params":{"measure":true}});
     let measured = match cli.run(design, &[command], timeout, label) {
@@ -280,11 +284,11 @@ fn inspect(
     Ok(measured
         .filter(|results| results.len() == 1)
         .and_then(|mut results| results.pop())
-        .filter(crate::verify::measured_evaluation))
+        .filter(usable))
 }
 
 /// Measures `design` with one inspection, and with a full evaluation only when the inspection
-/// gave no usable measurement. Both starts share one deadline, so a slow first start may use
+/// gave no `usable` answer. Both starts share one deadline, so a slow first start may use
 /// the time of both, and one that ran out of time is never followed by a second.
 #[cfg(not(target_family = "wasm"))]
 fn measure_within(
@@ -292,12 +296,13 @@ fn measure_within(
     design: &[u8],
     timeout: Duration,
     label: &str,
+    usable: fn(&Value) -> bool,
 ) -> Result<Value, String> {
     let started = dutchman_core::time::Instant::now();
     let shared = timeout.saturating_add(timeout.min(INSPECTION_TIME));
     // The time of the whole check, not only what was left for its last start.
     let whole = |why: String| whole_check(why, started.elapsed());
-    if let Some(result) = inspect(cli, design, shared, label).map_err(whole)? {
+    if let Some(result) = inspect(cli, design, shared, label, usable).map_err(whole)? {
         return Ok(result);
     }
     let left = if timeout == Duration::MAX {
