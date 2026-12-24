@@ -91,14 +91,16 @@ macro_rules! topology_arenas {
             $(for row in &topology.$field { read(row.record_identity()); })*
         }
 
-        /// Calls `read` with the identity and the JSON form of every record of `topology`.
-        pub(crate) fn each_record(
+        /// Calls `read` with the identity of every record of `topology` and each text the record
+        /// has as a value in its JSON.
+        pub(crate) fn each_text(
             topology: &Topology,
-            read: &mut dyn FnMut(&str, serde_json::Value),
+            read: &mut dyn FnMut(&str, &str),
         ) -> Result<(), String> {
             $(for row in &topology.$field {
-                let value = serde_json::to_value(row).map_err(|err| err.to_string())?;
-                read(row.record_identity(), value);
+                let own = row.record_identity();
+                crate::text_values::each_text(row, &mut |text| read(own, text))
+                    .map_err(|err| err.to_string())?;
             })*
             Ok(())
         }

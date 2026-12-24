@@ -7,7 +7,8 @@
 //! with. Selecting the same records from every state keeps each difference exact: a record is
 //! stated, removed or inherited in the slice where it is in the source.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ops::Bound;
 
 use cadmpeg_ir::design::evaluation::{
     Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
@@ -19,8 +20,8 @@ use cadmpeg_ir::document::{Design, Topology};
 use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
-use super::strings;
 use crate::ir_retain;
+use crate::text_values::each_text;
 
 /// The records of a whole document by the bodies they belong to, in every state that holds them.
 /// Built once and shared by all component slices.
@@ -48,6 +49,13 @@ pub(super) struct Index {
     touched: Vec<Vec<usize>>,
     /// The records of each current state an evaluation starts from, by that evaluation.
     extents: BTreeMap<usize, Extent>,
+    /// The bodies each evaluation changes: those that reach a record it states or removes.
+    changes: Vec<Vec<usize>>,
+    /// The evaluation each one is stated from, when it is stated from one the design holds.
+    bases: Vec<Option<usize>>,
+    /// How many evaluations each one is composed of, itself included. `None` for one that
+    /// can't be composed.
+    depths: Vec<Option<usize>>,
 }
 
 /// One question to the stored states.
@@ -146,6 +154,84 @@ fn owners(topology: &Topology) -> Vec<(&str, &str)> {
     out
 }
 
+/// Calls `read` with every record of `topology` that belongs to a body, down to the coedges, and
+/// that body.
+fn each_in_body<'t>(topology: &'t Topology, read: &mut dyn FnMut(&'t str, &'t str)) {
+    let bodies: HashSet<&str> = topology.bodies.iter().map(|b| b.id.as_str()).collect();
+    let rows = owners(topology);
+    // The rows come from the regions down, so a row's owner is known before the row. Unless an
+    // id repeats or an owner is missing, that says it all.
+    let mut found: HashMap<&str, &str> = HashMap::with_capacity(rows.len());
+    let plain = rows.iter().all(|(id, owner)| {
+        let body = bodies.get(owner).or_else(|| found.get(owner)).copied();
+        !bodies.contains(id) && body.is_some_and(|body| found.insert(*id, body).is_none())
+    });
+    if plain {
+        for body in bodies {
+            read(body, body);
+        }
+        for (record, body) in found {
+            read(record, body);
+        }
+        return;
+    }
+    let owner_of: HashMap<&str, &str> = rows.into_iter().collect();
+    for &record in owner_of.keys().chain(bodies.iter()) {
+        let mut at = record;
+        for _ in 0..super::MAX_DEPTH {
+            if bodies.contains(at) {
+                read(record, at);
+                break;
+            }
+            let Some(owner) = owner_of.get(at) else { break };
+            at = owner;
+        }
+    }
+}
+
+/// The number of evaluations each of `rows` is composed of, itself included. `bases` holds the
+/// row each is stated from, and `current` says whether the current state one starts from can be
+/// read. `None` for a row whose chain ends nowhere, or in itself.
+fn depths(
+    rows: &[Evaluation],
+    bases: &[Option<usize>],
+    current: &dyn Fn(usize) -> bool,
+) -> Vec<Option<usize>> {
+    let mut known: HashMap<usize, Option<usize>> = HashMap::with_capacity(rows.len());
+    for start in 0..rows.len() {
+        let mut path = Vec::new();
+        let mut met = HashSet::new();
+        let mut at = start;
+        let mut depth = loop {
+            if let Some(depth) = known.get(&at) {
+                break *depth;
+            }
+            if !met.insert(at) {
+                break None;
+            }
+            path.push(at);
+            match rows.get(at).and_then(|row| row.content.as_ref()) {
+                None => break None,
+                Some(content) => match &content.base {
+                    StateBase::Empty => break Some(0),
+                    StateBase::Current(_) => break current(at).then_some(0),
+                    StateBase::Evaluation(_) => match bases.get(at).copied().flatten() {
+                        Some(base) => at = base,
+                        None => break None,
+                    },
+                },
+            }
+        };
+        for at in path.into_iter().rev() {
+            depth = depth.map(|below: usize| below.saturating_add(1));
+            known.insert(at, depth);
+        }
+    }
+    (0..rows.len())
+        .map(|at| known.get(&at).copied().flatten())
+        .collect()
+}
+
 fn removed_id(record: &RecordRef) -> &str {
     match record {
         RecordRef::Body(id) => id.as_str(),
@@ -179,6 +265,9 @@ impl Index {
             reach: BTreeMap::new(),
             touched: Vec::new(),
             extents: BTreeMap::new(),
+            changes: Vec::new(),
+            bases: Vec::new(),
+            depths: Vec::new(),
         };
         if ir
             .design
@@ -226,8 +315,41 @@ impl Index {
         }
         index.reaches(&held)?;
         index.current_extents(ir);
+        index.follow(&ir.design.evaluations);
         index.attribute_features(ir);
         Ok(index)
+    }
+
+    /// Reads what each of `rows` changes and is stated from.
+    fn follow(&mut self, rows: &[Evaluation]) {
+        self.changes = rows
+            .iter()
+            .map(|row| {
+                let mut changed = BTreeSet::new();
+                if let Some(content) = &row.content {
+                    ir_retain::each_identity(&content.delta.records, &mut |id| {
+                        changed.extend(self.bodies(id));
+                    });
+                    for record in &content.delta.removed {
+                        changed.extend(self.bodies(removed_id(record)));
+                    }
+                }
+                changed.into_iter().collect()
+            })
+            .collect();
+        // The first of a repeated id is the one meant.
+        let mut by_id: HashMap<&str, usize> = HashMap::with_capacity(rows.len());
+        for (at, row) in rows.iter().enumerate() {
+            by_id.entry(row.id.as_str()).or_insert(at);
+        }
+        self.bases = rows
+            .iter()
+            .map(|row| match &row.content.as_ref()?.base {
+                StateBase::Evaluation(id) => by_id.get(id.as_str()).copied(),
+                StateBase::Empty | StateBase::Current(_) => None,
+            })
+            .collect();
+        self.depths = depths(rows, &self.bases, &|at| self.extents.contains_key(&at));
     }
 
     /// A stored difference proves ownership only when exactly one shape step lies between
@@ -264,24 +386,21 @@ impl Index {
             .map(|f| f.id.as_str())
             .collect();
         let stored = crate::design_history::states::StateIndex::new(ir);
-        let mut record_bodies: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        let mut record_bodies: HashMap<String, BTreeSet<String>> = HashMap::new();
         let mut observe = |topology: &Topology| {
-            let parents: BTreeMap<&str, &str> = owners(topology).into_iter().collect();
-            let bodies: BTreeSet<&str> = topology.bodies.iter().map(|b| b.id.as_str()).collect();
-            for &record in parents.keys().chain(bodies.iter()) {
-                let mut at = record;
-                for _ in 0..super::MAX_DEPTH {
-                    if bodies.contains(at) {
-                        record_bodies
-                            .entry(record.to_owned())
-                            .or_default()
-                            .insert(at.to_owned());
-                        break;
+            // Most records stand in one state as they did in the last.
+            each_in_body(topology, &mut |record, body| {
+                match record_bodies.get_mut(record) {
+                    Some(known) if known.contains(body) => {}
+                    Some(known) => {
+                        known.insert(body.to_owned());
                     }
-                    let Some(parent) = parents.get(at) else { break };
-                    at = parent;
+                    None => {
+                        let bodies = BTreeSet::from([body.to_owned()]);
+                        record_bodies.insert(record.to_owned(), bodies);
+                    }
                 }
-            }
+            });
         };
         observe(&ir.geometry);
         // A state is a copy of the whole model, composed from the one it is stored as a change
@@ -385,6 +504,12 @@ impl Index {
                 .enumerate()
                 .map(|(i, id)| (id.as_str(), i.saturating_add(1)))
                 .collect();
+            let mut shaping: Vec<(usize, &str)> = ranks
+                .iter()
+                .filter(|(id, _)| shape.contains(**id))
+                .map(|(id, rank)| (*rank, *id))
+                .collect();
+            shaping.sort_unstable();
             let rank = |p: &Position| match p {
                 Position::Start(id) => ir
                     .design
@@ -396,7 +521,7 @@ impl Index {
                 Position::After(Member::Feature(id)) => ranks.get(id.as_str()).copied(),
                 Position::After(Member::Container(_)) => None,
             };
-            for evaluation in &ir.design.evaluations {
+            for (at, evaluation) in ir.design.evaluations.iter().enumerate() {
                 if evaluation.scope.as_str() != history.definition
                     || !ir.design.scopes.iter().any(|scope| {
                         scope.definition == evaluation.scope
@@ -431,26 +556,25 @@ impl Index {
                 let (Some(a), Some(b)) = (rank(position), base) else {
                     continue;
                 };
-                let mut steps = ranks
+                let first = shaping.partition_point(|(rank, _)| *rank <= a.min(b));
+                let mut steps = shaping
+                    .get(first..)
+                    .unwrap_or_default()
                     .iter()
-                    .filter(|(id, r)| **r > a.min(b) && **r <= a.max(b) && shape.contains(**id));
-                let Some((&feature, _)) = steps.next() else {
+                    .take_while(|(rank, _)| *rank <= a.max(b));
+                let Some((_, feature)) = steps.next() else {
                     continue;
                 };
                 if steps.next().is_some() {
                     continue;
                 }
-                self.isolated.insert(feature.to_owned());
-                let mut changed = BTreeSet::new();
-                ir_retain::each_identity(&content.delta.records, &mut |id| {
-                    changed.extend(self.bodies(id));
-                });
-                for record in &content.delta.removed {
-                    changed.extend(self.bodies(removed_id(record)));
-                }
-                let targets = self.feature_bodies.entry(feature.to_owned()).or_default();
-                for body in changed {
-                    targets.extend(descendants.get(&body).into_iter().flatten().cloned());
+                self.isolated.insert((*feature).to_owned());
+                let targets = self
+                    .feature_bodies
+                    .entry((*feature).to_owned())
+                    .or_default();
+                for body in self.changes.get(at).into_iter().flatten() {
+                    targets.extend(descendants.get(body).into_iter().flatten().cloned());
                 }
             }
         }
@@ -607,20 +731,18 @@ impl Index {
             }
         }
         for topology in held {
-            ir_retain::each_record(topology, &mut |id, row: Value| {
-                let Some(&from) = self.ids.get(id) else {
+            ir_retain::each_text(topology, &mut |own, text| {
+                let Some(&to) = self.ids.get(text) else {
                     return;
                 };
-                let mut refs = Vec::new();
-                strings(&row, &mut refs);
+                if owned.get(to).copied().unwrap_or_default() {
+                    return;
+                }
+                let Some(&from) = self.ids.get(own).filter(|from| **from != to) else {
+                    return;
+                };
                 if let Some(list) = below.get_mut(from) {
-                    list.extend(
-                        refs.into_iter()
-                            .filter_map(|to| self.ids.get(to).copied())
-                            .filter(|to| {
-                                *to != from && !owned.get(*to).copied().unwrap_or_default()
-                            }),
-                    );
+                    list.push(to);
                 }
             })?;
         }
@@ -789,12 +911,6 @@ pub(super) fn retain(
             && row.configuration.as_ref() == timeline.configuration)
             .then_some((row, row.content.as_ref()?, position))
     };
-    let by_id: HashMap<&str, usize> = rows
-        .iter()
-        .enumerate()
-        .rev()
-        .map(|(at, row)| (row.id.as_str(), at))
-        .collect();
     let kept: BTreeMap<usize, &str> = slice
         .features
         .iter()
@@ -812,12 +928,8 @@ pub(super) fn retain(
         .filter_map(|body| index.ids.get(body.id.as_str()).copied())
         .collect();
     for feature in &slice.features {
-        let row = serde_json::to_value(feature).map_err(|err| err.to_string())?;
-        let mut refs = Vec::new();
-        strings(&row, &mut refs);
-        for id in refs {
-            bodies.extend(index.bodies(id));
-        }
+        each_text(feature, &mut |id| bodies.extend(index.bodies(id)))
+            .map_err(|err| err.to_string())?;
     }
     let mut candidates = Vec::new();
     for at in 0..rows.len() {
@@ -831,9 +943,12 @@ pub(super) fn retain(
         let base = match &content.base {
             StateBase::Empty => Some(0),
             StateBase::Current(position) => rank(position),
-            StateBase::Evaluation(id) => by_id
-                .get(id.as_str())
-                .and_then(|at| state(*at))
+            StateBase::Evaluation(_) => index
+                .bases
+                .get(at)
+                .copied()
+                .flatten()
+                .and_then(state)
                 .and_then(|(_, _, position)| rank(position)),
         };
         // The difference between two states is the work of the members between them.
@@ -841,18 +956,11 @@ pub(super) fn retain(
             continue;
         };
         let (from, to) = (here.min(base), here.max(base));
-        if !kept
-            .keys()
-            .any(|rank| (from..to).contains(&rank.saturating_sub(1)))
-        {
+        let mut between = kept.range((Bound::Excluded(from), Bound::Included(to)));
+        if between.next().is_none() {
             continue;
         }
-        ir_retain::each_identity(&content.delta.records, &mut |id| {
-            bodies.extend(index.bodies(id));
-        });
-        for record in &content.delta.removed {
-            bodies.extend(index.bodies(removed_id(record)));
-        }
+        bodies.extend(index.changes.get(at).into_iter().flatten());
     }
     candidates.sort_unstable();
     let ids: BTreeSet<usize> = bodies
@@ -890,50 +998,35 @@ pub(super) fn retain(
         }
     }
 
-    // Each chosen state's chain back to the state its source chain starts from.
-    let mut chains = Vec::new();
-    for (at, position) in chosen.into_values() {
-        let mut chain = vec![at];
-        let mut seen = BTreeSet::from([at]);
-        let mut current = at;
-        let complete = loop {
-            let Some(content) = rows.get(current).and_then(|row| row.content.as_ref()) else {
-                break false;
-            };
-            match &content.base {
-                StateBase::Empty => break true,
-                StateBase::Current(_) => break index.extents.contains_key(&current),
-                StateBase::Evaluation(id) => {
-                    let Some(&base) = by_id.get(id.as_str()) else {
-                        break false;
-                    };
-                    if !seen.insert(base) {
-                        break false;
-                    }
-                    chain.push(base);
-                    current = base;
-                }
-            }
-        };
-        if complete {
-            chains.push((chain, position));
-        }
-    }
-    // A state is written after the one it builds on, so a base is always one already written.
-    chains.sort_by_key(|(chain, _)| chain.len());
+    // The chosen states whose chain of differences is complete. A state is written after the one
+    // it builds on, so a base is always one already written.
+    let mut chains: Vec<(usize, usize, Position)> = chosen
+        .into_values()
+        .filter_map(|(at, position)| {
+            let depth = index.depths.get(at).copied().flatten()?;
+            Some((depth, at, position))
+        })
+        .collect();
+    chains.sort_by_key(|(depth, ..)| *depth);
     let mut written: BTreeSet<usize> = BTreeSet::new();
     let mut out = Vec::new();
-    for (chain, position) in chains {
-        let Some(&at) = chain.first() else { continue };
+    for (_, at, position) in chains {
         let Some(row) = rows.get(at) else { continue };
-        let split = chain
-            .iter()
-            .position(|link| written.contains(link))
-            .unwrap_or(chain.len());
-        let base = chain.get(split).and_then(|link| rows.get(*link));
+        // Its differences back to the nearest state already written, or to the start.
+        let mut links = Vec::new();
+        let mut next = Some(at);
+        let mut base = None;
+        while let Some(link) = next {
+            if written.contains(&link) {
+                base = rows.get(link);
+                break;
+            }
+            links.push(link);
+            next = index.bases.get(link).copied().flatten();
+        }
         let mut difference = Difference::default();
         if base.is_none() {
-            if let Some(extent) = chain.last().and_then(|root| index.extents.get(root)) {
+            if let Some(extent) = links.last().and_then(|root| index.extents.get(root)) {
                 difference.records = ir_retain::geometry(&source.geometry, &|id| {
                     keep(id)
                         && index
@@ -949,7 +1042,7 @@ pub(super) fn retain(
                     .collect();
             }
         }
-        for link in chain.iter().take(split).rev() {
+        for link in links.iter().rev() {
             if !touched.contains(link) {
                 continue;
             }
@@ -974,4 +1067,99 @@ pub(super) fn retain(
         written.insert(at);
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use std::collections::BTreeSet;
+
+    use cadmpeg_ir::design::evaluation::Evaluation;
+    use cadmpeg_ir::document::Topology;
+    use serde_json::{json, Value};
+
+    use super::{depths, each_in_body};
+
+    fn row(n: u32, base: &Value) -> Evaluation {
+        let nothing = serde_json::to_value(Topology::default()).unwrap();
+        serde_json::from_value(json!({
+            "id": format!("test:design:evaluation#{n}"),
+            "scope": "test:design:product-definition#1", "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": format!("test:design:feature#{n}")}}},
+            "content": {"base": base, "delta": {"records": nothing, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_state_is_composed_of_its_whole_chain() {
+        let on = |n: u32| json!({"kind": "evaluation", "value": format!("test:design:evaluation#{n}")});
+        let current = json!({"kind": "current", "value": {"kind": "after",
+            "value": {"kind": "feature", "value": "test:design:feature#9"}}});
+        let rows = [
+            row(0, &on(1)),
+            row(1, &on(2)),
+            row(2, &current),
+            row(3, &json!({"kind": "empty"})),
+            // Two that are stated from each other, and one from them.
+            row(4, &on(5)),
+            row(5, &on(4)),
+            row(6, &on(4)),
+            // From one the design doesn't hold.
+            row(7, &on(99)),
+        ];
+        let bases = [
+            Some(1),
+            Some(2),
+            None,
+            None,
+            Some(5),
+            Some(4),
+            Some(4),
+            None,
+        ];
+        assert_eq!(
+            depths(&rows, &bases, &|at| at == 2),
+            [Some(3), Some(2), Some(1), Some(1), None, None, None, None]
+        );
+        // A current state that can't be read takes all built on it along.
+        assert_eq!(
+            depths(&rows, &bases, &|_| false)[..4],
+            [None, None, None, Some(1)]
+        );
+    }
+
+    #[test]
+    fn every_record_is_told_with_its_body() {
+        let cube = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        let told = |topology: &Topology| {
+            let mut found = BTreeSet::new();
+            each_in_body(topology, &mut |record, body| {
+                found.insert((record.to_owned(), body.to_owned()));
+            });
+            found
+        };
+        let all = told(&cube);
+        let records = [
+            cube.bodies.len(),
+            cube.regions.len(),
+            cube.shells.len(),
+            cube.faces.len(),
+            cube.loops.len(),
+            cube.coedges.len(),
+        ];
+        assert_eq!(all.len(), records.iter().sum::<usize>());
+        assert!(all.iter().all(|(_, body)| *body == cube.bodies[0].id.as_str()));
+        // A repeated record is looked up the long way, with the same answer.
+        let mut twice = cube.clone();
+        twice.faces.push(cube.faces[0].clone());
+        assert_eq!(told(&twice), all);
+        // Without its shell nothing says whose the faces are.
+        let mut apart = cube.clone();
+        apart.shells.clear();
+        assert_eq!(told(&apart).len(), 1 + cube.regions.len());
+    }
 }
