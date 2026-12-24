@@ -154,6 +154,23 @@ impl Writer for OutputWriter {
         }
     }
 
+    fn check_again(
+        &self,
+        model: &Model,
+        written: &[u8],
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) {
+        match self {
+            Self::Configured { writer, .. } => writer.check_again(model, written, report, progress),
+            Self::SolidCraft(writer) => writer.check_again(model, written, report, progress),
+            Self::FreeCad(writer) => writer.check_again(model, written, report, progress),
+            Self::Dxf => {}
+            Self::SolidWorks(writer) => writer.check_again(model, written, report, progress),
+            Self::Fusion(writer) => writer.check_again(model, written, report, progress),
+        }
+    }
+
     fn write(
         &self,
         model: &Model,
@@ -607,6 +624,16 @@ impl Writer for PreparedWriter {
 
     fn accepts_extension(&self, extension: &str) -> bool {
         self.writer.accepts_extension(extension)
+    }
+
+    fn check_again(
+        &self,
+        model: &Model,
+        written: &[u8],
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) {
+        self.writer.check_again(model, written, report, progress);
     }
 
     fn write(
