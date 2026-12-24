@@ -18,6 +18,17 @@ pub(crate) const EXACT_MEASURE_RELATIVE: f64 = 1e-5;
 /// larger box diagonal.
 pub(crate) const EXACT_CENTROID: (f64, f64) = (1e-3, 1e-5);
 
+/// Surfaces of two exactly measured bodies: how far apart, in millimeters, two planes or
+/// cylinders may be, or two radii, and still be one surface.
+pub(crate) const SURFACE_POSITION_MM: f64 = 1e-3;
+
+/// How far apart two unit directions of such a surface may be.
+pub(crate) const SURFACE_DIRECTION: f64 = 1e-4;
+
+/// The least, in square millimeters, and the share of the larger area that the faces on one
+/// surface may differ by.
+pub(crate) const SURFACE_AREA: (f64, f64) = (0.01, FACE_AREA_CURVED);
+
 /// SolidCraft measures a body from a mesh whose chords keep within this fraction of the body's
 /// box diagonal from its faces.
 pub(crate) const MESH_CHORD_RELATIVE: f64 = 5e-5;
@@ -111,6 +122,10 @@ pub fn report() -> Value {
             "exact_measure_relative": EXACT_MEASURE_RELATIVE,
             "exact_centroid_min_mm": EXACT_CENTROID.0,
             "exact_centroid_diagonal_relative": EXACT_CENTROID.1,
+            "surface_position_mm": SURFACE_POSITION_MM,
+            "surface_direction": SURFACE_DIRECTION,
+            "surface_area_min_mm2": SURFACE_AREA.0,
+            "surface_area_relative": SURFACE_AREA.1,
             "exact": "where SolidCraft measures both bodies from their exact surfaces, the exact numbers apply to volume, area, and center of mass, with no allowance for a measuring mesh",
             "position_min_mm": POSITION_MIN_MM,
             "position_diagonal_relative": POSITION_DIAGONAL_RELATIVE,
@@ -174,6 +189,8 @@ mod tests {
         assert_eq!(AREA_RELATIVE, 1e-3);
         assert_eq!(EXACT_MEASURE_RELATIVE, 1e-5);
         assert_eq!(EXACT_CENTROID, (1e-3, 1e-5));
+        assert_eq!((SURFACE_POSITION_MM, SURFACE_DIRECTION), (1e-3, 1e-4));
+        assert_eq!(SURFACE_AREA, (0.01, 0.02));
         assert_eq!(STORED_EXACT, (0.5, 0.01));
         assert_eq!(STORED_SAMPLED, (1.0, 0.02));
         assert_eq!(NO_VOLUME_MM3, 1e-6);
