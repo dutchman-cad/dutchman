@@ -5643,6 +5643,7 @@ impl SolidCraftWriter {
             .part_check_timeout
             .unwrap_or_else(|| self.opening_budget());
         let mut alone = Vec::new();
+        let records: Vec<_> = parts.iter().map(|part| missing::record(part)).collect();
         for &(judged, part, source, placed, settled, surface) in &checks {
             let record = missing::record(part);
             let known = judged
@@ -5700,7 +5701,15 @@ impl SolidCraftWriter {
                     match opened {
                         Some(opened) => {
                             if judge {
-                                missing::opened(part, &opened, report);
+                                let alike = records
+                                    .iter()
+                                    .filter(|known| known.same_part(&record))
+                                    .count();
+                                if alike > 1 {
+                                    missing::opened_of_several(part, &opened, report);
+                                } else {
+                                    missing::opened(part, &opened, report);
+                                }
                                 if surface {
                                     explained |= report
                                         .missing_geometry()
