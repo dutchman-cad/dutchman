@@ -512,6 +512,35 @@ reason, and the original geometry is kept. A pattern or mirror that repeats a dr
 the history there for now. Drafts need SolidCraft 0.46.1 or newer; older
 targets keep the original geometry with a named version reason.
 
+### Adjusting patterns
+
+Fusion's Adjust compute option builds every copy of a pattern against the model where that
+copy lands. When a seed takes nothing from the model around it, its copies are the seed moved,
+and the pattern stays an editable SolidCraft pattern. That holds for an extrusion of stated
+length from its sketch plane or a distance from it, a revolution of stated angle, a primitive,
+and a hole of stated depth or through everything.
+
+Other extrusions that join or cut are rebuilt copy by copy, for rectangular and circular
+patterns. Each copy becomes its own sketch and extrusion, and the last one keeps the pattern's
+name. A cut through everything stays one. An end at a plane, at one flat face, or at the next
+face becomes the distance from the copy's own sketch, measured in the model the file stores for
+that step. The report says so with code `design-history/pattern-copies`. Later changes to the
+seed don't change these copies.
+
+The history stops at the pattern with the reason, and the original geometry is kept, when a
+copy's end isn't certain:
+
+- no single flat face covers the copy's whole profile, or another face is in the way of part
+  of it;
+- the file stores no model just before the step, or that model has a face that can't be
+  measured;
+- copies that end at the next face overlap, or point in different directions;
+- a tapered extrusion ends at a plane or a face;
+- the seed is any other kind of step, makes a new body, or keeps only what it shares with the
+  model, or the pattern would become more than 200 steps.
+
+A later pattern or mirror of a pattern rebuilt copy by copy is not supported yet.
+
 ### Split Body history
 
 Fusion Split Body keeps editable history when its tool is a resolved datum plane or

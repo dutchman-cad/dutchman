@@ -533,7 +533,9 @@ impl<'p> Seed<'p> {
         let value = payload(profile);
         let loops = self.sketch.get("profiles")?.as_array()?;
         let ring = |ring: &'_ Value| -> Option<Vec<String>> {
-            ring.as_array()?
+            // A loop the source left unread is stored empty, and says nothing of its size.
+            ring.as_array()
+                .filter(|edges| !edges.is_empty())?
                 .iter()
                 .map(|edge| text(edge, "entity").map(str::to_owned))
                 .collect()
