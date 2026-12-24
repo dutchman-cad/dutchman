@@ -1486,7 +1486,7 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
     let held = state
         .get("bodies")
         .and_then(Value::as_array)
-        .and_then(|bodies| drillable(bodies, plan.hole_wires.get(feature)));
+        .and_then(|bodies| drillable(bodies, plan.input_wires.get(feature)));
     match plan.hole_changes.get(feature) {
         Some(Ok(_)) => return Ok(true),
         Some(Err(NoChange::Refused(reason))) => return Err(format!("{UNSTATED_TARGET}; {reason}")),

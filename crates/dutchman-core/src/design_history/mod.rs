@@ -942,8 +942,9 @@ struct Plan<'a> {
     /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
     /// and axis still have to confirm it.
     hole_changes: BTreeMap<String, Result<states::HoleChange, states::NoChange>>,
-    /// The bodies of saved free edges in the input states of those holes.
-    hole_wires: BTreeMap<String, BTreeSet<String>>,
+    /// The bodies of saved free edges in the input states of those holes and of the features
+    /// that name their Boolean targets.
+    input_wires: BTreeMap<String, BTreeSet<String>>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
     /// The bodies each extrude or revolve changed, for one whose target names a feature that made
@@ -1015,6 +1016,17 @@ impl<'a> Plan<'a> {
                         "kind":"selected", "at":{"kind":"input"}, "picks":{"kind":"unread"}
                     }))
         })
+    }
+
+    /// Whether the feature names the bodies its Boolean changes.
+    fn names_boolean_targets(&self, id: &str) -> bool {
+        self.features
+            .get(id)
+            .and_then(|feature| {
+                feature.pointer("/definition/operation/value/output/boolean/targets/picks/kind")
+            })
+            .and_then(Value::as_str)
+            == Some("named")
     }
 
     /// Whether the feature is a join whose target picks the source does not state.
@@ -1370,7 +1382,7 @@ impl<'a> Plan<'a> {
             touched_bodies: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             hole_changes: BTreeMap::new(),
-            hole_wires: BTreeMap::new(),
+            input_wires: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             step_changes: BTreeMap::new(),
             target_windows: BTreeMap::new(),

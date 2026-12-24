@@ -64,6 +64,7 @@ enum Read<'r> {
     Result(usize, &'r Evaluation),
     Flats(usize),
     Hole(usize),
+    Wires(usize),
     Moved(usize),
     MayHoldBodies(usize),
     Step(usize),
@@ -124,6 +125,9 @@ pub(super) fn read(
             // After the hole's own input row, which says whether the states are asked.
             let visit = index.input_visit(id).max(index.step_visit(id));
             holes.push((visit, Read::Hole(at)));
+        } else if plan.names_boolean_targets(id) {
+            // After its own input row, which says how many bodies the state holds.
+            holes.push((visit.max(index.input_visit(id)), Read::Wires(at)));
         }
         if operation(plan, id).and_then(kind) == Some("transform_bodies") {
             // After the move's own input row, which says whether its picks are in it.
@@ -199,7 +203,7 @@ pub(super) fn read(
     let mut touched_bodies = BTreeMap::new();
     let mut hole_targets = BTreeMap::new();
     let mut hole_changes = BTreeMap::new();
-    let mut hole_wires = BTreeMap::new();
+    let mut input_wires = BTreeMap::new();
     let mut seed_solids = BTreeMap::new();
     let mut made_flats = BTreeMap::new();
     let mut entities = BTreeMap::new();
@@ -304,7 +308,20 @@ pub(super) fn read(
                     hole_targets.insert(id.clone(), index.unique_hole_target(id));
                 }
                 if !wires.is_empty() {
-                    hole_wires.insert(id.clone(), wires);
+                    input_wires.insert(id.clone(), wires);
+                }
+            }
+            Read::Wires(at) => {
+                let several = inputs
+                    .get(&at)
+                    .and_then(|state| state.get("bodies"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|bodies| bodies.len() > 1);
+                if let Some(id) = members.get(at).filter(|_| several) {
+                    let wires = index.input_wires(id);
+                    if !wires.is_empty() {
+                        input_wires.insert(id.clone(), wires);
+                    }
                 }
             }
             Read::Moved(at) => {
@@ -456,7 +473,7 @@ pub(super) fn read(
     plan.touched_bodies = touched_bodies;
     plan.hole_targets = hole_targets;
     plan.hole_changes = hole_changes;
-    plan.hole_wires = hole_wires;
+    plan.input_wires = input_wires;
     plan.seed_solids = seed_solids;
     plan.made_flats = made_flats;
     plan.target_producers = target_producers;

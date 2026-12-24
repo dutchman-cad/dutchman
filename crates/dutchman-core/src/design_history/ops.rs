@@ -863,6 +863,16 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
         .get("bodies")
         .and_then(Value::as_array)
         .ok_or("its Boolean input bodies are missing")?;
+    // A body of free sketch edges is no Boolean operand, so a target list may leave it out.
+    let wires = plan.input_wires.get(feature);
+    let held: Vec<&Value> = held
+        .iter()
+        .filter(|body| {
+            body.as_str().is_none_or(|id| {
+                !wires.is_some_and(|wires| wires.contains(id)) || selected.iter().any(|s| s == id)
+            })
+        })
+        .collect();
     // The mapper applies to every input body. This is equivalent only when
     // the explicit selection names exactly that set, never a subset.
     if held.len() != selected.len()
@@ -6971,6 +6981,32 @@ mod boolean_target_tests {
         );
         let error = coil_op(&output, "consumer", &plan).unwrap_err();
         assert!(error.contains("only some input bodies"), "{error}");
+    }
+
+    #[test]
+    fn a_coil_may_leave_out_only_a_body_of_free_edges() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+            "bodies":["test:geometry:body#1","test:geometry:body#2"]})];
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[
+                {"target":{"kind":"body","value":"test:geometry:body#1"}}]}}}});
+        let targets = output.pointer("/boolean/targets").unwrap();
+        let refused = |plan: &Plan| {
+            let error = all_input_bodies(targets, "consumer", plan).unwrap_err();
+            assert!(error.contains("only some input bodies"), "{error}");
+        };
+        refused(&plan);
+        let wire = |body: &str| [("consumer".to_owned(), [body.to_owned()].into())].into();
+        plan.input_wires = wire("test:geometry:body#2");
+        all_input_bodies(targets, "consumer", &plan).unwrap();
+        assert_eq!(boolean_subset(&output, "consumer", &plan).unwrap(), None);
+        // The list names the free edges and leaves the solid out.
+        plan.input_wires = wire("test:geometry:body#1");
+        refused(&plan);
     }
 
     #[test]
