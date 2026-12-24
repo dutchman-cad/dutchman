@@ -200,6 +200,13 @@ pub(crate) fn map(
         }
         Some(other) => return Err(format!("a hole that ends {other} is not mapped yet")),
     }
+    if definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
+        && depth.is_some()
+        && hole.get("type").and_then(Value::as_str) == Some("simple")
+        && ctx.target_version < crate::SolidCraftVersion::V0_60_0
+    {
+        return Err("a blind hole starting on a datum needs SolidCraft 0.60 or newer to preserve its end position".to_owned());
+    }
     // A selected entry face already proves where the hole starts; a datum does not.
     let from_datum = definition.pointer("/start/kind").and_then(Value::as_str) == Some("datum")
         && definition.get("face").is_none_or(Value::is_null);
@@ -221,8 +228,10 @@ pub(crate) fn map(
                 .push(super::face_profile::datum_hole_entry(placements)?);
         }
     } else if let Some(length) = depth.filter(|_| from_datum) {
-        if !crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version) {
-            return Err("a blind hole starting on a datum needs SolidCraft 0.60 or newer to preserve its end position".to_owned());
+        if hole.get("type").and_then(Value::as_str) != Some("simple")
+            && !crate::VersionGate::DatumHoleShoulder.supported(ctx.target_version)
+        {
+            return Err("a hole with a drill point starting on a datum needs SolidCraft 0.68 or newer to preserve its end position".to_owned());
         }
         // SolidCraft measures a depth from the body's entry face. An absolute end point
         // keeps the bore's end, or its shoulder when it has a drill point, across the gap
@@ -2067,13 +2076,13 @@ mod tests {
         for (to_tip, end) in [(false, 7.0), (true, 9.5)] {
             let bottom = json!({"bottom": {"kind": "angled", "included_angle": angle,
                 "depth_to_tip": to_tip}});
-            let (mapped, _) = on_datum(bottom.clone(), "0.60.0");
+            let (mapped, _) = on_datum(bottom.clone(), "0.68.0");
             let mapped = mapped.unwrap();
             assert_eq!(mapped["hole"]["type"], "drilled");
             assert!(mapped.get("depth").is_none(), "{mapped}");
             let z = mapped["to"][2].as_f64().unwrap();
             assert!((z - end).abs() < 1e-9, "{mapped}");
-            assert!(on_datum(bottom, "0.59.0")
+            assert!(on_datum(bottom, "0.67.1")
                 .0
                 .unwrap_err()
                 .contains("preserve its end position"));
@@ -2099,6 +2108,9 @@ mod tests {
             }
         }
         assert_eq!(on_datum(json!({}), "0.60.0").1, 0);
+        // A flat blind hole keeps the older release it already worked with.
+        assert!(on_datum(json!({}), "0.60.0").0.unwrap()["to"].is_array());
+        assert!(on_datum(json!({}), "0.59.0").0.is_err());
     }
 
     #[test]

@@ -32394,7 +32394,7 @@ fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::Off)
-            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0)),
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_68_0)),
     );
     assert!(
         history_line(&report).starts_with("4 of 4 features rebuilt"),
@@ -32409,7 +32409,9 @@ fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
         .unwrap();
     assert_eq!(hole["to"], json!([5.0, 5.0, 6.0]));
     assert!(hole.get("depth").is_none(), "{hole}");
-    let Some(cli) = datum_hole_cli() else { return };
+    let Some(cli) = datum_hole_cli(dutchman_solidcraft::SolidCraftVersion::V0_68_0) else {
+        return;
+    };
     let got = volumes(&cli, &written(&model).0);
     let expected = 6000.0 - std::f64::consts::PI * 4.0 * (4.0 + 2.0 / 3.0);
     assert_eq!(got.len(), 1);
@@ -32423,7 +32425,9 @@ fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
 #[test]
 fn a_counterbore_from_a_datum_needs_the_datum_on_its_entry_face() {
     let _integration_test = crate::parallel_test();
-    let Some(cli) = datum_hole_cli() else { return };
+    let Some(cli) = datum_hole_cli(dutchman_solidcraft::SolidCraftVersion::V0_60_0) else {
+        return;
+    };
     let writer = replaying(&cli).target_version(Some(
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
     ));
@@ -32469,12 +32473,13 @@ fn a_counterbore_from_a_datum_needs_the_datum_on_its_entry_face() {
     }
 }
 
-/// Holes that start on a datum keep their end position from SolidCraft 0.60 on.
-fn datum_hole_cli() -> Option<PathBuf> {
+/// Holes that start on a datum keep their end position from SolidCraft 0.60 on, and those with a
+/// drill point are written so from 0.68 on.
+fn datum_hole_cli(oldest: dutchman_solidcraft::SolidCraftVersion) -> Option<PathBuf> {
     let cli = solidcraft()?;
     let version = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
-    if version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
-        eprintln!("skipped: holes from a datum need SolidCraft 0.60.0 or newer");
+    if version < oldest {
+        eprintln!("skipped: this hole from a datum needs SolidCraft {oldest} or newer");
         return None;
     }
     Some(cli)

@@ -783,6 +783,9 @@ pub enum VersionGate {
     /// New work, so it starts at the default target, inside the support window; older targets keep
     /// SolidCraft's legacy single placement.
     DirectedThroughHoleSide,
+    /// Blind holes with a drill point measured from a datum, written with an absolute end point at
+    /// their shoulder. New work, so it starts inside the support window.
+    DatumHoleShoulder,
     /// Thread features named by an inch Unified designation such as `1/4-20 UNC-2A`
     /// (solidcraft#20136). No release carries it yet, so it has no minimum version and no
     /// known target supports it. When a release does, give it that release here.
@@ -825,7 +828,7 @@ impl VersionGate {
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
             Self::SignedRevolve => SolidCraftVersion::V0_60_0,
-            Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
+            Self::TwoDistanceFillet | Self::DatumHoleShoulder => SolidCraftVersion::V0_68_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
