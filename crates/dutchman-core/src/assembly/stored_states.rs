@@ -49,6 +49,11 @@ pub(super) struct Index {
     pub pasted: BTreeMap<String, BTreeSet<String>>,
     /// The bodies each stored-body step of Fusion took out of the design.
     pub taken: BTreeMap<String, BTreeSet<String>>,
+    /// The bodies each step of `taken` made.
+    pub brought: BTreeMap<String, BTreeSet<String>>,
+    /// The steps of `taken` that put back the one body they took, with the same coordinates: that
+    /// body, and the one it goes on as. The two can be in different components.
+    pub put_back: BTreeMap<String, (String, String)>,
     /// The features with two stored states that only they stand between, beside steps that change
     /// no body, so that the difference shows everything they change.
     pub isolated: BTreeSet<String>,
@@ -219,6 +224,8 @@ impl Index {
             patterned: BTreeMap::new(),
             pasted: BTreeMap::new(),
             taken: BTreeMap::new(),
+            brought: BTreeMap::new(),
+            put_back: BTreeMap::new(),
             descendants: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
@@ -399,6 +406,10 @@ impl Index {
                             .map(|taken| taken.body)
                             .collect();
                         if !taken.is_empty() {
+                            self.brought.insert(id.to_owned(), stored.brought_by(id));
+                            if let Some(back) = stored.put_back(id) {
+                                self.put_back.insert(id.to_owned(), back);
+                            }
                             self.taken.insert(id.to_owned(), taken);
                         }
                     }
@@ -945,12 +956,15 @@ pub(super) struct Timeline<'a> {
 }
 
 /// The stored states of `timeline` over the bodies of `slice`, for the features `slice` keeps.
+/// The bodies `departed` left the part for another one with a step the slice keeps: they are not
+/// the slice's because that step made them there.
 pub(super) fn retain(
     slice: &Design,
     kept_bodies: &Topology,
     source: &CadIr,
     index: &Index,
     timeline: &Timeline<'_>,
+    departed: &BTreeSet<String>,
 ) -> Result<Vec<Evaluation>, String> {
     let rows = &source.design.evaluations;
     // The number of members of the source history that stand before a position.
@@ -1018,6 +1032,11 @@ pub(super) fn retain(
             bodies.extend(index.bodies(id));
         }
     }
+    let gone: BTreeSet<usize> = departed
+        .iter()
+        .filter_map(|body| index.ids.get(body).copied())
+        .filter(|body| !bodies.contains(body))
+        .collect();
     let mut candidates = Vec::new();
     for at in 0..rows.len() {
         let Some((_, content, position)) = state(at) else {
@@ -1054,6 +1073,7 @@ pub(super) fn retain(
         }
     }
     candidates.sort_unstable();
+    bodies.retain(|body| !gone.contains(body));
     let ids: BTreeSet<usize> = bodies
         .iter()
         .filter_map(|body| index.reach.get(body))

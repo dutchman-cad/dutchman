@@ -639,7 +639,10 @@ fn maker<'a>(source: &Value, body: &str, ctx: &Context<'a>) -> Option<&'a str> {
 /// The names of bodies an input state holds under the ids their producers' results list: a body
 /// a later step consumes has no other name. An id two producers list, or a name two ids share,
 /// leaves the whole selection unresolved.
-fn held_bodies_by_id(selected: &[Value], ctx: &Context) -> Option<Vec<(Option<String>, String)>> {
+pub(super) fn held_bodies_by_id(
+    selected: &[Value],
+    ctx: &Context,
+) -> Option<Vec<(Option<String>, String)>> {
     let mut found: Vec<(Option<String>, String)> = Vec::new();
     for body in selected {
         let id = body.as_str()?;

@@ -19,7 +19,8 @@ pub(super) const SHARED: &str =
 const UNPROVEN: &str = "the stored states of the whole design do not prove which body it copies, or into which component; this is not supported yet";
 
 const UNPROVEN_CUT: &str = "the stored states of the whole design do not prove which body it moves, or into which component; this is not supported yet";
-/// Why the part a body leaves stops at the step that takes it.
+/// Why the part a body leaves stops at the step that takes it, when the stored states do not
+/// show which of its bodies goes.
 pub(super) const LEAVES: &str =
     "it moves a body of this part into another component, which is not supported yet";
 const USES_PASTED: &str = "it uses a face, an edge or a body of a pasted component that lies elsewhere than this part, which is not supported yet";
@@ -36,8 +37,16 @@ pub(super) struct Pastes<'a> {
     pub refused: BTreeMap<String, &'static str>,
     /// Those that made a body of this part and one of another.
     pub shared: BTreeSet<&'a str>,
-    /// Steps of other parts that take away a body this part's steps work on.
+    /// Steps of other parts that take away a body this part's steps work on, where the stored
+    /// states do not show it.
     pub leaving: BTreeSet<&'a str>,
+    /// Such steps where they do, with the bodies that leave this part.
+    pub removed: BTreeMap<&'a str, Vec<String>>,
+    /// The bodies the steps in `removed` made in other parts.
+    pub departed: BTreeSet<String>,
+    /// The part's own steps that put a body it works on back where it was: that body, and the one
+    /// it goes on as.
+    pub put_back: BTreeMap<String, (String, String)>,
     /// Those that made only bodies of other parts.
     elsewhere: BTreeSet<&'a str>,
 }
@@ -169,6 +178,11 @@ impl<'a> Pastes<'a> {
     /// the part goes on from it. Without them the part would keep that body. The stored states
     /// show which bodies go, also where the step does not say so; one that says only that a body
     /// goes, and not which, stops no part.
+    ///
+    /// A step of another part becomes the removal of those bodies. One of the part itself is kept
+    /// where the states prove that the body only went back to its place; `unmoved` says whether
+    /// the part has a step where the states have it.
+    #[allow(clippy::too_many_arguments)]
     pub fn follow_cuts(
         &mut self,
         design: &Design,
@@ -177,6 +191,7 @@ impl<'a> Pastes<'a> {
         bodies: &[&str],
         keep: &BTreeMap<&str, ()>,
         scopes: &BTreeMap<String, &str>,
+        unmoved: &dyn Fn(&str) -> bool,
     ) -> Result<(), String> {
         for feature in &design.features {
             let Some((id, entry)) = rows.get_key_value(feature.id.as_str()) else {
@@ -190,36 +205,67 @@ impl<'a> Pastes<'a> {
             {
                 continue;
             }
-            let mut taken = index.taken.get(id).cloned().unwrap_or_default();
+            let shown = index.taken.get(id);
+            let mut taken = shown.cloned().unwrap_or_default();
             if let Some(operation) = paste_operation(feature)?.filter(is_cut) {
                 taken.extend(paste_sources(&operation).unwrap_or_default());
             }
-            let gone: BTreeSet<String> = taken
-                .into_iter()
-                .filter_map(|body| {
-                    let mut lines = index.holders(&body);
-                    if lines.iter().any(|body| bodies.contains(&body.as_str())) {
-                        return None;
-                    }
-                    lines.insert(body);
-                    Some(lines)
-                })
-                .flatten()
-                .collect();
-            let works_on = |step: &&str| {
-                *step != id.as_str()
-                    && scopes.get(*step) == scopes.get(id)
-                    && index
-                        .feature_bodies
-                        .get(*step)
-                        .is_some_and(|changed| !changed.is_disjoint(&gone))
-            };
-            if gone.is_empty() || !keep.keys().any(works_on) {
+            // Each body that goes, with the steps of the part that work on it.
+            let mut gone: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+            for body in taken {
+                let mut lines = index.holders(&body);
+                if lines.iter().any(|body| bodies.contains(&body.as_str())) {
+                    continue;
+                }
+                lines.insert(body.clone());
+                let steps: Vec<&str> = keep
+                    .keys()
+                    .copied()
+                    .filter(|step| {
+                        *step != id.as_str()
+                            && scopes.get(*step) == scopes.get(id)
+                            && index
+                                .feature_bodies
+                                .get(*step)
+                                .is_some_and(|changed| !changed.is_disjoint(&lines))
+                    })
+                    .collect();
+                if !steps.is_empty() {
+                    gone.insert(body, steps);
+                }
+            }
+            if gone.is_empty() {
                 continue;
             }
             if keep.contains_key(id.as_str()) {
-                self.refused.entry(id.clone()).or_insert(CUT_WITHIN);
                 self.stored.remove(id);
+                let goes_on = index.put_back.get(id).filter(|(source, made)| {
+                    let ends = index.holders(made);
+                    !ends.is_empty()
+                        && ends.iter().all(|body| bodies.contains(&body.as_str()))
+                        && gone
+                            .get(source)
+                            .is_some_and(|steps| steps.iter().all(|step| unmoved(step)))
+                });
+                if let Some(pair) = goes_on {
+                    self.refused.remove(id);
+                    self.put_back.insert(id.clone(), pair.clone());
+                } else {
+                    self.refused.entry(id.clone()).or_insert(CUT_WITHIN);
+                }
+                continue;
+            }
+            let brought = index.brought.get(id);
+            let lands_here = brought.into_iter().flatten().any(|body| {
+                let ends = index.holders(body);
+                ends.iter().any(|body| bodies.contains(&body.as_str()))
+            });
+            let all_shown = gone
+                .keys()
+                .all(|body| shown.is_some_and(|shown| shown.contains(body)));
+            if all_shown && !lands_here {
+                self.departed.extend(brought.into_iter().flatten().cloned());
+                self.removed.insert(id, gone.into_keys().collect());
             } else {
                 self.leaving.insert(id);
             }

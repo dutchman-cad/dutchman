@@ -6047,7 +6047,20 @@ fn slice(
             &same_place,
         )?;
         if !saved_edges_only && !bodies.is_empty() {
-            pastes.follow_cuts(&model.ir.design, rows, index, bodies, &keep, &scopes)?;
+            let unmoved = |step: &str| {
+                placed
+                    .get(step)
+                    .is_none_or(|by| poses::close(by, &IDENTITY))
+            };
+            pastes.follow_cuts(
+                &model.ir.design,
+                rows,
+                index,
+                bodies,
+                &keep,
+                &scopes,
+                &unmoved,
+            )?;
         }
         for id in &pastes.leaving {
             let id = *id;
@@ -6055,10 +6068,22 @@ fn slice(
             carried_features.insert(id.to_owned());
             keep.insert(id, ());
         }
+        for id in pastes.removed.keys() {
+            let id = *id;
+            carried_features.insert(id.to_owned());
+            keep.insert(id, ());
+        }
     }
     taken.pasted = pastes.stored;
     taken.paste_notes = pastes.notes;
     taken.refused = pastes.refused;
+    taken.removed = pastes
+        .removed
+        .into_iter()
+        .map(|(id, bodies)| (id.to_owned(), bodies))
+        .collect();
+    taken.departed = pastes.departed;
+    taken.put_back = pastes.put_back;
     // The steps this part takes over, and the sketches they use, become its own.
     for id in keep.keys() {
         let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
@@ -6265,6 +6290,12 @@ struct Taken {
     paste_notes: BTreeMap<String, String>,
     /// The pastes the part refuses for what the states of the whole design show of them.
     refused: BTreeMap<String, &'static str>,
+    /// The steps that move bodies of the part to another one, with those bodies.
+    removed: BTreeMap<String, Vec<String>>,
+    /// The bodies those steps made in the other parts.
+    departed: BTreeSet<String>,
+    /// The pastes that put a body back where it was: that body, and the one it goes on as.
+    put_back: BTreeMap<String, (String, String)>,
 }
 
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
@@ -6294,6 +6325,8 @@ fn typed_part(
     history_slice::refuse(&mut ir.design, &taken.refused)?;
     history_slice::keep_as_stored(&mut ir.design, &taken.pasted, refused)?;
     history_slice::note_pastes(&mut ir.design, &taken.paste_notes)?;
+    history_slice::take_out(&mut ir.design, &taken.removed, refused)?;
+    history_slice::put_back(&mut ir.design, &taken.put_back, refused)?;
     for feature in &mut ir.design.features {
         if let Some(row) = taken.datums.get(feature.id.as_str()) {
             *feature = serde_json::from_value(row.clone()).map_err(|err| err.to_string())?;
@@ -6330,6 +6363,7 @@ fn typed_part(
         carried,
         carried_features,
         definition,
+        &taken.departed,
     )?;
     if let Some(own) = definition {
         let adjusts = |feature: &cadmpeg_ir::design::feature::Feature| {
@@ -9060,27 +9094,67 @@ mod tests {
         let before: Owned = &[("cube", BLOCK), ("gone", BLOCK)];
         let moved: Owned = &[("cube", BLOCK), ("pasted", PASTED_INTO)];
         let copied: Owned = &[("cube", BLOCK), ("gone", BLOCK), ("pasted", PASTED_INTO)];
+        let [removes, refuses, none] = ["delete_bodies", "native", ""];
         for (source, after, leaves, lands) in [
-            (Some(body_pick(gone)), moved, true, true),
+            (Some(body_pick(gone)), moved, removes, true),
             // The states alone show that the body goes, and that none does.
-            (None, moved, true, true),
-            (None, copied, false, true),
+            (None, moved, removes, true),
+            (None, copied, none, true),
+            // The step says that the body goes, and the states still hold it.
+            (Some(body_pick(gone)), copied, refuses, false),
             // Neither the step nor the states say which body goes: Block is not stopped for it.
-            (Some(unread), copied, false, false),
+            (Some(unread), copied, none, false),
         ] {
             let steps = vec![block_step(), cut_step(source)];
             let states = &[(1, before), (2, after)];
             let [from, to] = Pasting { steps, states }.slices().map(Option::unwrap);
-            // The history of the part it leaves stops there, so its final shape stands.
-            let left = step_in(&from, 2).map(|(operation, _)| operation.to_string());
-            let named = left.as_ref().is_some_and(|left| {
-                left.contains("dutchman:validation-refused") && left.contains("of this part into")
-            });
-            assert_eq!((left.is_some(), named), (leaves, leaves), "{left:?}");
+            let left = step_in(&from, 2);
+            let kind = left
+                .as_ref()
+                .map_or(&Value::Null, |(left, _)| &left["kind"]);
+            assert_eq!(kind.as_str().unwrap_or_default(), leaves, "{left:?}");
+            if let Some((left, row)) = &left {
+                if leaves == refuses {
+                    // The history of the part it leaves stops there, so its final shape stands.
+                    assert!(left.to_string().contains("of this part into"), "{left}");
+                } else {
+                    let removed = &row["definition"]["value"];
+                    assert_eq!(removed["kind"], "delete_body", "{row}");
+                    let bodies = &removed["value"]["bodies"]["value"]["bodies"];
+                    assert_eq!(bodies, &json!([gone]));
+                    // No state of the part holds the body it went on as.
+                    let wire = crate::ir_wire::to_value(&from.ir).unwrap();
+                    let states = &wire["design"]["evaluations"];
+                    assert!(states.to_string().contains(gone), "{states}");
+                    assert!(!states.to_string().contains(PASTED), "{states}");
+                }
+            }
             let (landed, _) = step_in(&to, 2).unwrap();
             let stored = landed["kind"] == "stored" && landed["value"]["origin"]["kind"] == "base";
             assert_eq!(stored, lands, "{landed}");
             assert!(!landed.to_string().contains(gone), "{landed}");
+        }
+    }
+
+    #[test]
+    fn a_body_cut_and_put_back_in_its_part_goes_on_there() {
+        let gone = "synthetic:gone:body#0";
+        for source in [Some(body_pick(gone)), None] {
+            let mut paste = cut_step(source);
+            paste["component"] = json!(BLOCK);
+            let [part, _] = Pasting {
+                steps: vec![block_step(), paste],
+                states: &[
+                    (1, &[("cube", BLOCK), ("gone", BLOCK)][..]),
+                    (2, &[("cube", BLOCK), ("pasted", BLOCK)][..]),
+                ],
+            }
+            .slices();
+            let (operation, row) = step_in(&part.unwrap(), 2).unwrap();
+            let step = &row["definition"]["value"];
+            assert_eq!(step["kind"], "move_body", "{operation} {row}");
+            assert_eq!(step["value"]["bodies"]["value"], json!([gone]));
+            assert_eq!(step["value"]["goes_on_as"], PASTED);
         }
     }
 

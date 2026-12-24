@@ -136,6 +136,65 @@ pub(super) fn note_pastes(
     Ok(())
 }
 
+/// Turns each step in `removed` that is not in `refused` into the removal of those bodies: it
+/// moved them to another part, and this one goes on without them.
+pub(super) fn take_out(
+    slice: &mut Design,
+    removed: &BTreeMap<String, Vec<String>>,
+    refused: &BTreeMap<String, &'static str>,
+) -> Result<(), String> {
+    for feature in &mut slice.features {
+        let id = feature.id.as_str();
+        let Some(bodies) = removed.get(id).filter(|_| !refused.contains_key(id)) else {
+            continue;
+        };
+        feature.definition = serde_json::from_value(json!({"operation": {"kind": "delete_bodies",
+            "value": {"bodies": picks(bodies), "retain": "delete_selected",
+                "native_options": {}, "source_settings": {}}}}))
+        .map_err(|err| err.to_string())?;
+        feature.placement = None;
+        feature.driven_by = None;
+    }
+    Ok(())
+}
+
+/// States for each step in `put_back` that is not in `refused` the body it took out, as cadmpeg
+/// states a cut and paste whose source it reads. The slice's own states prove it again.
+pub(super) fn put_back(
+    slice: &mut Design,
+    put_back: &BTreeMap<String, (String, String)>,
+    refused: &BTreeMap<String, &'static str>,
+) -> Result<(), String> {
+    for feature in &mut slice.features {
+        let id = feature.id.as_str();
+        let Some((source, made)) = put_back.get(id).filter(|_| !refused.contains_key(id)) else {
+            continue;
+        };
+        feature.definition = serde_json::from_value(json!({"operation": {"kind": "stored",
+            "value": {"bodies": [made], "tessellations": [],
+                "origin": {"kind": "linked", "source": picks(std::slice::from_ref(source))},
+                "native_options": {"f3d:source_removed":
+                    {"kind": "bool", "value": {"kind": "literal", "value": true}}},
+                "source_settings": {}}}}))
+        .map_err(|err| err.to_string())?;
+        feature.placement = None;
+        feature.driven_by = None;
+    }
+    Ok(())
+}
+
+/// A selection of `bodies` in the state before a step.
+fn picks(bodies: &[String]) -> Value {
+    let picks: Vec<Value> = bodies
+        .iter()
+        .map(|body| {
+            json!({"target": {"kind": "native", "value": {}},
+                "resolved": [{"kind": "body", "value": body}]})
+        })
+        .collect();
+    json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}})
+}
+
 /// The identity of the timeline a slice writes.
 const TIMELINE: &str = "dutchman:slice:container#timeline";
 
@@ -149,7 +208,8 @@ pub(crate) fn is_slice(design: &Design) -> bool {
 /// Writes the history of the kept features of `design` into `slice`, whose design records were
 /// picked by identity from `design`. `carried` maps the sketches carried in from another
 /// component to the movement of their plane, and `carried_features` are the features that build
-/// them, which become `definition`'s own.
+/// them, which become `definition`'s own. `departed` are the bodies that kept steps made in
+/// another part of bodies of this one.
 pub(super) fn retain(
     slice: &mut CadIr,
     source: &CadIr,
@@ -157,6 +217,7 @@ pub(super) fn retain(
     carried: &BTreeMap<String, Placement3x4>,
     carried_features: &BTreeSet<String>,
     definition: Option<&str>,
+    departed: &BTreeSet<String>,
 ) -> Result<(), String> {
     let design = &source.design;
     let bodies = &slice.geometry;
@@ -271,6 +332,7 @@ pub(super) fn retain(
             members: &primary.members,
             container: scope.roots.first().ok_or("the slice has no timeline")?,
         },
+        departed,
     )?;
     slice.scopes = vec![scope];
     slice.containers = vec![container];

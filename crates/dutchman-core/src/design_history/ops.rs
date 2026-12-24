@@ -257,7 +257,11 @@ fn project_operation(
         }
         Some("stored") => {
             if super::body::pasted::is_cut(operation) {
-                return Err(super::body::pasted::cut_refusal(operation, feature, plan));
+                return super::body::pasted::cut(operation, feature, plan)
+                    .map(|row| (row, Vec::new()));
+            }
+            if let Some((source, made)) = plan.put_back.get(feature) {
+                return Ok((super::body::pasted::put_back(source, made), Vec::new()));
             }
             if let Some(reason) = plan.cuts.get(feature) {
                 return Err(reason.clone());
