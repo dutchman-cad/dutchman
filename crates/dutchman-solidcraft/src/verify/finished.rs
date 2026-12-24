@@ -173,6 +173,7 @@ mod tests {
                 size: Some(300.0_f64.sqrt()),
                 center: Some([x + 5.0, 5.0, 5.0]),
                 bounds: Some(([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0])),
+                exact_centroid: None,
             },
             centroid: Some([x + 5.0, 5.0, 5.0]),
         }

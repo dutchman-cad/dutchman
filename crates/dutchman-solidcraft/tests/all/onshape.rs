@@ -174,12 +174,15 @@ impl SolidCraftEvaluator for Measurements {
         }
         let shifted = label == "history" && self.mismatch == "position";
         let resized = label == "history" && self.mismatch == "box";
-        Ok(
-            json!({"bodies": [{"volume_mm3": if label == "history" && self.mismatch == "volume" { 300.0 } else { 400.0 },
+        let mut result = json!({"bodies": [{"volume_mm3": if label == "history" && self.mismatch == "volume" { 300.0 } else { 400.0 },
             "area_mm2": 520.0, "bbox": {"min": if shifted { [30,0,0] } else { [0,0,0] },
                 "max": if shifted { [50,10,2] } else if resized { [21,10,2] } else { [20,10,2] }}}],
-            "timeline": [], "total": {"faces": 6}}),
-        )
+            "timeline": [], "total": {"faces": 6}});
+        // The comparison asks for a body's faces by its name.
+        if matches!(label, "original" | "history") {
+            result["bodies"][0]["name"] = json!("Plate");
+        }
+        Ok(result)
     }
 
     fn run(
@@ -193,6 +196,7 @@ impl SolidCraftEvaluator for Measurements {
         commands.iter().map(|command| Ok(match command["command"].as_str().unwrap() {
             "timeline.roll_to" => json!({"marker": command["params"]["feature"]}),
             "document.inspect" => json!({"bodies": [{"name": "Plate"}], "timeline": []}),
+            "model.faces" => json!({"body": command["params"]["body"], "faces": []}),
             "model.edges" => json!({"body": "Plate", "edges": [{"name": "upright", "start": [0,0,0], "end": [0,0,2], "mid": [0,0,1], "length": 2.0}]}),
             other => return Err(format!("Unexpected command {other}")),
         })).collect()
@@ -694,6 +698,80 @@ fn real_solidcraft_replays_the_synthetic_bodies_against_the_step_exports() {
             "{name}: {:?}",
             report.losses()
         );
+    }
+}
+
+/// Moves one groove of the `grooves` profile up by `by` meters: its pieces, the end of the wall
+/// below it, and the start of the wall above it.
+fn move_groove(response: &mut Value, groove: &str, below: &str, above: &str, by: f64) {
+    let add = |value: &mut Value, by: f64| *value = json!(value.as_f64().unwrap() + by);
+    let mut moved = 0;
+    for piece in response["features"][0]["entities"].as_array_mut().unwrap() {
+        let name = piece["entityId"].as_str().unwrap().to_owned();
+        if name == below {
+            add(&mut piece["endParam"], by);
+        } else if name == above {
+            add(&mut piece["geometry"]["pntY"], by);
+            add(&mut piece["endParam"], -by);
+        } else if name.strip_suffix("-back").unwrap_or(&name) == groove {
+            let height = if groove.starts_with("round") {
+                "yCenter"
+            } else {
+                "pntY"
+            };
+            add(&mut piece["geometry"][height], by);
+        } else {
+            continue;
+        }
+        moved += 1;
+    }
+    assert!(moved >= 3, "{groove}");
+}
+
+#[test]
+fn a_groove_the_history_puts_elsewhere_is_never_verified() {
+    let Some(cli) = std::env::var_os(dutchman_solidcraft::CLI_ENV).map(PathBuf::from) else {
+        eprintln!("Set SOLIDCRAFT_CLI to replay Onshape fixture histories");
+        return;
+    };
+    let outcome = |edit: &dyn Fn(&mut Value)| {
+        let (model, mut report) = synthetic_bundle_named("grooves", edit);
+        let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
+        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        (report.outcome().unwrap().check.clone(), report)
+    };
+    let (check, report) = outcome(&|_| {});
+    assert_eq!(check, Check::Verified, "{:?}", report.losses());
+    // Volume, area, and box stay the same. One groove moves the center of mass by less than a
+    // thousandth of a millimeter, and two moved apart alike do not move it at all.
+    type Moves<'a> = &'a [(&'a str, &'a str, &'a str, f64)];
+    let cases: [(Moves, &str); 4] = [
+        (&[("round-4", "wall-4", "wall-8", 5e-5)], "the torus of"),
+        (&[("round-4", "wall-4", "wall-8", 1.5e-4)], "the torus of"),
+        (
+            &[
+                ("round-4", "wall-4", "wall-8", -1e-3),
+                ("round-16", "wall-16", "wall-20", 1e-3),
+            ],
+            "the torus of",
+        ),
+        (
+            &[
+                ("vee-8", "wall-8", "wall-12", -5e-5),
+                ("vee-12", "wall-12", "wall-16", 5e-5),
+            ],
+            "the cone of",
+        ),
+    ];
+    for (moves, surface) in cases {
+        let (check, report) = outcome(&|response| {
+            for (groove, below, above, by) in moves {
+                move_groove(response, groove, below, above, *by);
+            }
+        });
+        assert_ne!(check, Check::Verified, "{moves:?}");
+        let said = format!("{:?}", report.losses());
+        assert!(said.contains(surface), "{moves:?}: {said}");
     }
 }
 

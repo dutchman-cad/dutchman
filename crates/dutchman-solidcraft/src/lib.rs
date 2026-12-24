@@ -4087,8 +4087,11 @@ impl SolidCraftWriter {
         let wanted = retry.as_ref().map(|step| step.feature.clone());
         let linked = self.try_linked_copies(model, step, progress, stored, losses)?;
         let mut checked = None;
+        // What the check that was accepted says, from the entry it added last.
+        let mut note = None;
         let (mut mapping, mut notes) = if let linked_copy::Trial::Confirmed(confirmed) = linked {
             checked = Some(verify::Outcome::Matches);
+            note = note_of(&confirmed.1);
             *confirmed
         } else {
             let mut notes = Report::default();
@@ -4120,6 +4123,7 @@ impl SolidCraftWriter {
             && (part || !only_stored_geometry(&mapping.features))
         {
             checked = self.check_whole(model, &mut mapping, step, progress, &mut checks)?;
+            note = note_of(&checks);
         }
         if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
             if let Some((confirmed, confirmed_notes)) =
@@ -4128,6 +4132,7 @@ impl SolidCraftWriter {
                 mapping = confirmed;
                 notes = confirmed_notes;
                 checked = Some(verify::Outcome::Matches);
+                note = note_of(&notes);
             }
         }
         if !part {
@@ -4137,6 +4142,7 @@ impl SolidCraftWriter {
                 mapping = continued;
                 notes = continued_notes;
                 checked = outcome;
+                note = note_of(&notes);
             }
         }
         let unproven = self.unproven_copies(model, &mut mapping, checked.as_ref(), stored, step);
@@ -4195,6 +4201,7 @@ impl SolidCraftWriter {
                 notes,
                 checks,
                 checked,
+                note,
                 partial,
             },
             rejected,
@@ -4416,6 +4423,14 @@ fn refutable_patterns(
         .collect()
 }
 
+/// What the last comparison in `report` says about a history whose bodies match.
+fn note_of(report: &Report) -> verify::sizes::Note {
+    match report.verification_checks().last() {
+        Some(entry) => verify::sizes::note(entry),
+        None => Some(Err("not confirmed: the check was not recorded".to_owned())),
+    }
+}
+
 /// A history as mapped, proved and checked, for a design or a part of an assembly.
 pub(crate) struct BuiltHistory {
     pub(crate) mapping: history::Mapping,
@@ -4425,6 +4440,8 @@ pub(crate) struct BuiltHistory {
     pub(crate) checks: Report,
     /// How the whole history compares with the original, when it maps to its end.
     pub(crate) checked: Option<verify::Outcome>,
+    /// What that comparison leaves unconfirmed, or has to add, when the bodies match.
+    pub(crate) note: verify::sizes::Note,
     /// What the check of a partial history found.
     pub(crate) partial: Option<Check>,
 }
@@ -6121,6 +6138,7 @@ impl SolidCraftWriter {
                 notes: mut history_report,
                 checks,
                 checked,
+                note,
                 partial: partial_check,
             } = built;
             report.append(checks);
@@ -6313,12 +6331,27 @@ impl SolidCraftWriter {
                     match checked.unwrap_or(verify::Outcome::Unverified("not checked".to_owned())) {
                         verify::Outcome::Matches => {
                             report.append(history_report);
-                            report.push(
-                                Severity::Info,
-                                HISTORY,
-                                format!("{summary}; verified against the original in SolidCraft"),
-                            );
-                            (written, written_as(Check::Verified))
+                            if let Some(Err(why)) = note {
+                                report.push_at(
+                                    Stage::SolidCraft,
+                                    Severity::Degraded,
+                                    HISTORY,
+                                    format!("{summary}; {why}"),
+                                );
+                                (written, written_as(Check::Unverified(why)))
+                            } else {
+                                report.push(
+                                    Severity::Info,
+                                    HISTORY,
+                                    format!(
+                                        "{summary}; verified against the original in SolidCraft"
+                                    ),
+                                );
+                                if let Some(Ok(note)) = note {
+                                    report.push(Severity::Info, HISTORY, note);
+                                }
+                                (written, written_as(Check::Verified))
+                            }
                         }
                         verify::Outcome::Unverified(why)
                             if self.keep_unverified_history_hidden(history) =>

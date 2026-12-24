@@ -4663,7 +4663,7 @@ fn helical_handedness_and_reversal_replay_on_the_correct_side_of_the_axis() {
 }
 
 #[test]
-fn freecad_f13a_keeps_its_helix_and_replays_at_the_recipe_volume() {
+fn freecad_f13a_maps_its_helix_and_keeps_the_original_for_its_tilted_ends() {
     let _integration_test = crate::parallel_test();
     let input =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/F13a-freecad-1.1.4.FCStd");
@@ -4696,8 +4696,15 @@ fn freecad_f13a_keeps_its_helix_and_replays_at_the_recipe_volume() {
         &model,
         &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
     );
-    assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
-    assert_eq!(report.outcome().unwrap().check, Check::Verified);
+    // FreeCAD cuts the ends square to the wire, which climbs at 4.55 degrees; a SolidCraft coil
+    // cuts them in a plane through its axis. That is up to 0.08 mm at the edge of a wire of 1 mm
+    // radius. At each end one half gains what the other loses, so only the area tells.
+    assert_eq!(report.outcome().unwrap().mode, Mode::Import, "{report:?}");
+    assert!(
+        history_line(&report).contains("a body's area is "),
+        "{}",
+        history_line(&report)
+    );
     let volume = volumes(&cli, &bytes);
     assert_eq!(volume.len(), 1);
     // The existing replay bound is area times mesh chord (5e-5 of the body's size).
@@ -26016,6 +26023,8 @@ fn a_fillet_remains_mapped_when_standing_up() {
             "edges",
             "original",
             "history",
+            "original-faces",
+            "history-faces",
             "verification-parameters",
             "opening",
             "saved design opening"
@@ -30586,13 +30595,18 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
                             == Some("curves")
                 });
         self.calls.lock().unwrap().push(label.to_owned());
-        Ok(json!({
+        let mut result = json!({
             "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
                 "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
             "timeline": [{"name": "Original geometry", "error": if rejected { json!("Synthetic candidate refusal") } else { Value::Null },
                 "warning": if self.warning { "1 face could not be meshed" } else { "" }}],
             "total": {"faces": 6}
-        }))
+        });
+        // The comparison asks for a body's faces by its name.
+        if matches!(label, "original" | "history") {
+            result["bodies"][0]["name"] = json!("unit cube");
+        }
+        Ok(result)
     }
 
     fn run(
@@ -30613,6 +30627,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
                     "document.inspect" => {
                         json!({"bodies": [{"name": "unit cube"}], "timeline": []})
                     }
+                    "model.faces" => json!({"body": command["params"]["body"], "faces": []}),
                     "model.edges" => json!({"body": "unit cube", "edges": [{
                         "name": "front|left", "start": [0, 0, 0], "end": [0, 0, 10],
                         "mid": [0, 0, 5], "length": 10.0
@@ -30646,6 +30661,8 @@ fn a_host_evaluator_proves_a_blend_and_verifies_the_fixture() {
             "edges",
             "original",
             "history",
+            "original-faces",
+            "history-faces",
             "verification-parameters",
             "opening",
             "saved design opening"
@@ -30667,7 +30684,14 @@ fn a_host_evaluator_skips_parameter_verification_for_history_without_parameters(
     assert_eq!(report.outcome().unwrap().check, Check::Verified);
     assert_eq!(
         *host.calls.lock().unwrap(),
-        ["original", "history", "opening", "saved design opening"]
+        [
+            "original",
+            "history",
+            "original-faces",
+            "history-faces",
+            "opening",
+            "saved design opening"
+        ]
     );
 }
 
@@ -33639,6 +33663,16 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
                 }
             }
         }
+        if matches!(label, "original" | "history") {
+            for (at, body) in result["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .enumerate()
+            {
+                body["name"] = json!(format!("Body{at}"));
+            }
+        }
         Ok(result)
     }
 
@@ -33673,6 +33707,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
             .map(|command| {
                 Ok(match command["command"].as_str().unwrap() {
                     "timeline.suppress" => json!({"suppressed": false}),
+                    "model.faces" => json!({"body": command["params"]["body"], "faces": []}),
                     "inspect.compare" => json!({
                         "a": {"faces": (!self.missing_face_counts).then_some(if self.faces && !first { 7 } else { 6 })},
                         "b": {"faces": (!self.missing_face_counts).then_some(6), "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}},
@@ -34339,9 +34374,11 @@ fn intermediate_coincident_join_does_not_confirm_scope_from_centers() {
             .any(|loss| loss.code.as_deref() == Some("history/body-scope-confirmed")),
         "{report:?}"
     );
-    assert_eq!(
-        report.outcome().unwrap().check,
-        Check::Verified,
+    // The host gives both cubes one name and answers no question about their surfaces, so the
+    // history can match by its measures but not be confirmed.
+    assert!(
+        matches!(&report.outcome().unwrap().check,
+            Check::Unverified(why) if why.starts_with("not confirmed: the surfaces of body ")),
         "{report:?}"
     );
 }
@@ -51045,4 +51082,148 @@ fn a_shell_without_a_stated_body_is_refused_beside_a_second_body() {
         "{}",
         history_line(&report)
     );
+}
+
+/// A made-up 100 x 100 x 10 mm plate with a 3 mm bore 5 mm deep. In the second file the history
+/// states 7 mm while the stored shape keeps 5 mm, which versions up to 0.6.4 called verified.
+#[test]
+fn a_bore_deeper_than_the_stored_shape_is_not_verified() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    for (name, verified) in [("bore_plate", true), ("bore_plate_deep", false)] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(format!("{name}.FCStd"));
+        let mut report = Report::default();
+        let format = dutchman_core::Format::from_path(&path).unwrap();
+        let model = dutchman_core::read(format, &path, &mut report).unwrap();
+        let mut bytes = Vec::new();
+        SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        let check = &report.outcome().unwrap().check;
+        assert_eq!(*check == Check::Verified, verified, "{name}: {check:?}");
+    }
+}
+
+/// A made-up plate, a 22 x 16 mm parallelogram with 60 and 120 degree corners, 10 mm thick, with a
+/// 0.2 mm chamfer on one 120 degree edge. In the second file the history states 0.285 mm while the
+/// stored shape keeps 0.2 mm, which 0.6.4 called verified.
+///
+/// The chamfer cuts a triangle of `d`, `d`, and 120 degrees: `d^2 * sqrt(3) / 4` of section.
+/// Volume: 176 * sqrt(3) * 10 = 3048.409 mm3, less 0.173 (stored) or 0.352 (history), so
+/// 3048.236 against 3048.058: 0.179 mm3, 5.86e-5 of it. Up to 0.6.4 the allowance was the larger
+/// of 1e-4 (0.305 mm3) and both areas times 5e-5 of the 34.53 mm box diagonal (4.73 mm3), so it
+/// passed; 1e-5 allows 0.030 mm3. Area: 1369.111 against 1368.848 mm2, 0.263 apart: the old 1e-3
+/// allowed 1.37, 1e-5 allows 0.014. The chamfer's plane is `d / 2` from the corner's edge, so it
+/// is 0.0425 mm off, and surfaces must be within 0.01 mm. The center of mass moves 0.0006 mm,
+/// within the 0.001 allowed.
+#[test]
+fn a_chamfer_wider_than_the_stored_shape_is_not_verified() {
+    let Some(cli) = solidcraft() else { return };
+    for (name, verified) in [("chamfer_plate", true), ("chamfer_plate_wide", false)] {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(format!("{name}.FCStd"));
+        let mut report = Report::default();
+        let format = dutchman_core::Format::from_path(&path).unwrap();
+        let model = dutchman_core::read(format, &path, &mut report).unwrap();
+        let mut bytes = Vec::new();
+        SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        let check = &report.outcome().unwrap().check;
+        assert_eq!(*check == Check::Verified, verified, "{name}: {check:?}");
+    }
+}
+
+/// Answers as `RecordedEvaluator` does, but can't list the faces the first time it is asked for
+/// a history's.
+#[derive(Debug, Default)]
+struct FirstFacesFail {
+    inner: RecordedEvaluator,
+    failed: std::sync::atomic::AtomicBool,
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for FirstFacesFail {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        self.inner.evaluate(design, timeout, label)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        if label == "history-faces" && !self.failed.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err("synthetic refusal".to_owned());
+        }
+        self.inner.run(design, commands, timeout, label)
+    }
+}
+
+#[test]
+fn parts_of_one_name_each_get_their_own_checks_answer() {
+    let _integration_test = crate::parallel_test();
+    let mut model = assembly_of_histories();
+    let parts = &mut model.assembly.as_mut().unwrap().parts;
+    parts.set(
+        1,
+        Model {
+            source_file: Some("Second.ipt".to_owned()),
+            source_step: None,
+            configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+            ..cube_with_history(12.0, first_profile(), None)
+        },
+    );
+    for part in parts.iter_mut() {
+        part.name = "Bracket".to_owned();
+    }
+    let writer = SolidCraftWriter::new()
+        .threads(1)
+        .evaluator(std::sync::Arc::new(FirstFacesFail::default()));
+    let (_, report) = convert(&model, &writer);
+    let checks: Vec<&Check> = report.parts().iter().map(|part| &part.check).collect();
+    assert!(
+        matches!(checks[..], [Check::Unverified(why), Check::Verified]
+            if why.starts_with("not confirmed: the surfaces of body unit cube")),
+        "{checks:?}"
+    );
+}
+
+#[test]
+fn a_partial_history_is_never_said_to_be_verified() {
+    let _integration_test = crate::parallel_test();
+    let host = std::sync::Arc::new(RecordedEvaluator::default());
+    let writer = SolidCraftWriter::new()
+        .evaluator(host.clone())
+        .target_version(Some("0.18.2".parse().unwrap()));
+    let mirror = json!({"kind": "mirror",
+        "plane_origin": {"x": 20.0, "y": 0.0, "z": 0.0},
+        "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}});
+    let stages = json!([{"pattern": mirror}, {"pattern": mirror}]);
+    let (_, report) = convert(
+        &patterned(json!({"kind": "composite", "stages": stages})),
+        &writer,
+    );
+    assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
+    assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
+    assert!(report
+        .losses()
+        .iter()
+        .all(|loss| !loss.detail.contains("verified against the original")));
 }
