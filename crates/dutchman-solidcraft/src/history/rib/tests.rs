@@ -34,8 +34,12 @@ fn flat(origin: V3, normal: V3, corners: &[V3], arc: Option<(V3, f64)>) -> Value
 
 /// Whether a rib along x at y = 0 is proven to fill the side y < 0 of a solid with one face.
 fn fills_down(solid: &Value) -> bool {
+    along(&[[0.0; 3], [10.0, 0.0, 0.0]], solid)
+}
+
+fn along(points: &[V3], solid: &Value) -> bool {
     toward(
-        &[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+        points,
         [0.0; 3],
         [0.0, 0.0, 1.0],
         [0.0, -1.0, 0.0],
@@ -77,6 +81,19 @@ fn material_on_the_other_side_of_the_whole_rib_leaves_its_side_unproven() {
         &square(10.0, 5.0),
         None
     )));
+}
+
+/// The rays are spread along the whole chain, not along each line: a short line beside the face
+/// is no proof, because SolidCraft may try no ray there.
+#[test]
+fn a_short_clear_line_does_not_prove_the_side() {
+    let above = |x: f64| flat([0.0, 5.0, 0.0], UP, &square(x, 5.0), None);
+    let chain = |x: f64| [[0.0; 3], [x, 0.0, 0.0], [10.0, 0.0, 0.0]];
+    // The face ends at x = 9.5, where the second line starts.
+    assert!(!along(&chain(9.5), &above(-5.5)));
+    // It ends at x = 6: the last 4 mm of 10 are clear, in one line or in two.
+    assert!(along(&chain(6.0), &above(-9.0)));
+    assert!(along(&chain(8.0), &above(-9.0)));
 }
 
 #[test]

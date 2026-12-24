@@ -6,8 +6,9 @@
 //!
 //! SolidCraft chooses the side of the curves that a rib fills: the side where more of the curve
 //! faces the part. The rib is written only where that is the side the source states. The proof is
-//! a ray from the curve, away from the stated side, that meets no face of the solid before the rib,
-//! or of the final solid where the source stores no state before it.
+//! a stretch of the curve whose rays away from the stated side meet no face of the solid before the rib,
+//! or of the final solid where the source stores no state before it and no later step removes
+//! material.
 
 use std::collections::BTreeMap;
 
@@ -20,8 +21,12 @@ use super::{name, Context};
 const SAME: f64 = 1e-6;
 /// The least cosine between the stated direction and the normal of the curves' chord.
 const TOWARD: f64 = 1e-3;
-/// Rays tried from the curves.
-const RAYS: u32 = 24;
+/// Rays tried from the curves, spread evenly along the whole chain.
+const RAYS: u32 = 48;
+/// The rays in a row that must meet nothing. SolidCraft spreads its own rays evenly along the
+/// chain, at most a quarter of its length apart, so one of them lies between the first and the
+/// last of these.
+const CLEAR: usize = 13;
 /// The most curves of one rib, and the most faces a ray is tested against.
 const CURVES: usize = 1000;
 const FACES: usize = 20_000;
@@ -102,6 +107,9 @@ pub(super) fn map(
         .and_then(Value::as_str)
         .and_then(|id| ctx.states()?.records_before(id))
         .and_then(|records| serde_json::to_value(&*records).ok());
+    if before.is_none() && !only_grows_after(feature, ctx) {
+        return Err("the source stores no state of the part before the rib, and a later step may have removed material beside it, so the side SolidCraft fills cannot be proven".into());
+    }
     let solid = Solid::new(before.as_ref().unwrap_or(ctx.geometry));
     toward(&points, middle, normal, direction, &solid)?;
 
@@ -138,6 +146,30 @@ pub(super) fn map(
         "extend": true,
         "whole_curves": true,
     }))
+}
+
+/// Whether no active step after `feature` can remove material, so that the final solid still holds
+/// all of the solid before it.
+fn only_grows_after(feature: &Value, ctx: &Context) -> bool {
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let Some(own) = ordinal(feature) else {
+        return false;
+    };
+    ctx.arena("features")
+        .iter()
+        .filter(|row| ordinal(row).is_none_or(|at| at > own))
+        .all(|row| match super::growth_of(row) {
+            super::Growth::Inert => true,
+            super::Growth::Builds => match super::operation_kind(row) {
+                Some("rib") => true,
+                Some("extrude" | "revolve") => matches!(
+                    super::operation(row).get("op").and_then(Value::as_str),
+                    Some("join" | "new_body")
+                ),
+                _ => false,
+            },
+            _ => false,
+        })
 }
 
 /// Copies the SolidCraft sketch `sketch` to a plane that stands off by `distance`, and gives the
@@ -251,8 +283,8 @@ fn chain(sketch: &str, ctx: &Context) -> Result<Chain, String> {
 }
 
 /// Proves that SolidCraft fills the side `direction` of the chain `points`, moved by `middle` to
-/// the middle of the wall. The wall faces the part along the whole chain there, so one point of
-/// the chain that faces nothing on the other side decides SolidCraft's choice.
+/// the middle of the wall. The wall faces the part along the whole chain there, so one of
+/// SolidCraft's rays that meets nothing on the other side decides its choice.
 fn toward(
     points: &[V3],
     middle: V3,
@@ -283,19 +315,45 @@ fn toward(
     if carriers.is_empty() || carriers.len() > FACES || moved {
         return Err("the file states no solid that proves which side SolidCraft fills".into());
     }
-    let clear = points.windows(2).any(|ends| {
-        let [start, stop] = ends else { return false };
-        (0..RAYS).any(|ray| {
-            let at = (f64::from(ray) + 0.5) / f64::from(RAYS);
-            let from = add(add(*start, sub(*stop, *start), at), middle, 1.0);
-            carriers.iter().all(|carrier| !carrier.may_meet(from, away))
-        })
-    });
-    if clear {
+    let starts = spread(points)
+        .ok_or("the lines of its sketch have no length")?
+        .into_iter()
+        .map(|at| add(at, middle, 1.0));
+    let mut run = 0;
+    let mut longest = 0;
+    for from in starts {
+        let free = carriers.iter().all(|carrier| !carrier.may_meet(from, away));
+        run = if free { run + 1 } else { 0 };
+        longest = longest.max(run);
+    }
+    if longest >= CLEAR {
         Ok(())
     } else {
         Err("the part has material on both sides of the rib's curves, and SolidCraft chooses the side a rib fills itself, so the stated side cannot be proven".into())
     }
+}
+
+/// `RAYS` points spread evenly along the length of the chain `points`.
+fn spread(points: &[V3]) -> Option<Vec<V3>> {
+    let mut lines = Vec::new();
+    let mut length = 0.0;
+    for ends in points.windows(2) {
+        let [start, stop] = ends else { return None };
+        let run = sub(*stop, *start);
+        let long = dot(run, run).sqrt();
+        lines.push((*start, run, length, long));
+        length += long;
+    }
+    (0..RAYS)
+        .map(|ray| {
+            let at = (f64::from(ray) + 0.5) / f64::from(RAYS) * length;
+            let (start, run, before, long) = lines
+                .iter()
+                .find(|(_, _, before, long)| *long > 0.0 && at <= before + long)
+                .or(lines.last())?;
+            (*long > 0.0).then(|| add(*start, *run, ((at - before) / long).min(1.0)))
+        })
+        .collect()
 }
 
 /// What a ray can meet of one face. Where the trimmed face is not known, it is at least the face.

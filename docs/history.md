@@ -515,7 +515,8 @@ of the part. SolidCraft centers a rib on its sketch plane, so a rib on one side 
 sketch on a plane that stands off by half of the thickness parameter: a new thickness keeps the
 rib on its side. SolidCraft chooses the side of the curves that a rib fills. Dutchman writes the
 rib only where the solid before it proves that this is the stated side, and otherwise keeps the
-original geometry with that reason. Draft angles, curves other than lines, and ribs that grow out
+original geometry with that reason. Where the source stores no state of the part before the rib,
+any later step that can remove material also keeps the original geometry. Draft angles, curves other than lines, and ribs that grow out
 of their sketch plane are not supported yet.
 
 Revolves keep one-sided partial solid sweeps about the oriented source axis when the selected

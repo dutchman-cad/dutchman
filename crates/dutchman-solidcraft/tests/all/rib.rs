@@ -17,8 +17,8 @@ use serde_json::{json, Value};
 use zip::ZipArchive;
 
 use crate::common::{
-    blind, datum_plane, extrude, feature, line, lit, new_body, parameter, parameter_id, sketch_on,
-    whole_sketch, with_design, xyz,
+    blind, cut, datum_plane, extrude, feature, line, lit, new_body, parameter, parameter_id,
+    sketch_on, whole_sketch, with_design, xyz,
 };
 use crate::history::{evaluated, with_param};
 
@@ -225,6 +225,19 @@ fn bracket_on(
     thickness: Value,
     change: impl FnOnce(&mut Value),
 ) -> Model {
+    history(normal, points, thickness, change, &OUTLINE, Vec::new())
+}
+
+/// [`bracket_on`] with a first solid on `outline` and the features `later` after the rib. The
+/// final solid is the bracket.
+fn history(
+    normal: f64,
+    points: &[[f64; 2]],
+    thickness: Value,
+    change: impl FnOnce(&mut Value),
+    outline: &[[f64; 2]],
+    later: Vec<Value>,
+) -> Model {
     let mut rib = json!({"kind": "rib", "value": {
         "profile": whole_sketch(2), "thickness": thickness, "growth": along(INWARD),
         "extent": {"kind": "next"},
@@ -232,14 +245,10 @@ fn bracket_on(
             "targets": {"kind": "selected", "at": {"kind": "input"}, "picks": {"kind": "unread"}}},
         "native_options": {}, "source_settings": {}}});
     change(&mut rib["value"]);
-    let outline = (0..OUTLINE.len())
+    let outline = (0..outline.len())
         .map(|k| {
-            line(
-                1,
-                u32::try_from(k).unwrap(),
-                OUTLINE[k],
-                OUTLINE[(k + 1) % OUTLINE.len()],
-            )
+            let next = outline[(k + 1) % outline.len()];
+            line(1, u32::try_from(k).unwrap(), outline[k], next)
         })
         .collect();
     let lines = points
@@ -255,18 +264,20 @@ fn bracket_on(
         row["suppressed"] = lit(json!(false));
         row
     };
+    let mut features = vec![
+        datum_plane(1, "Side", [0.0, 0.0, -WIDTH / 2.0], [0.0, 0.0, 1.0], x),
+        active(feature(
+            2,
+            "Bracket",
+            extrude(1, Some(blind(WIDTH)), new_body()),
+        )),
+        datum_plane(3, "Middle", [0.0; 3], [0.0, 0.0, normal], x),
+        active(feature(4, "Rib1", rib)),
+    ];
+    features.extend(later.into_iter().map(active));
     with_design(
         model(&OUTLINE),
-        vec![
-            datum_plane(1, "Side", [0.0, 0.0, -WIDTH / 2.0], [0.0, 0.0, 1.0], x),
-            active(feature(
-                2,
-                "Bracket",
-                extrude(1, Some(blind(WIDTH)), new_body()),
-            )),
-            datum_plane(3, "Middle", [0.0; 3], [0.0, 0.0, normal], x),
-            active(feature(4, "Rib1", rib)),
-        ],
+        features,
         vec![
             (
                 sketch_on(
@@ -416,6 +427,32 @@ fn a_rib_that_solidcraft_would_grow_to_the_other_side_is_refused() {
     let away = along(INWARD.map(|value| -value));
     let reason = refusal(&bracket(symmetric(), |rib| rib["growth"] = away), "0.70.0");
     assert!(reason.contains("material on both sides"), "{reason}");
+}
+
+/// The first solid has a wall and a roof on the other side of the rib's line. A later cut takes
+/// them away, so the final solid no longer shows what SolidCraft meets when it builds the rib.
+#[test]
+fn a_rib_before_a_step_that_can_remove_material_is_refused_without_a_stored_state() {
+    let _integration_test = crate::parallel_test();
+    let closed = [
+        [0.0, 0.0],
+        [40.0, 0.0],
+        [40.0, 60.0],
+        [0.0, 60.0],
+        [0.0, 54.0],
+        [34.0, 54.0],
+        [34.0, 6.0],
+        [6.0, 6.0],
+        [6.0, 35.0],
+        [0.0, 35.0],
+    ];
+    let cut = feature(5, "Cut", extrude(1, Some(blind(WIDTH)), cut()));
+    let model = history(1.0, &LINE, symmetric(), |_| {}, &closed, vec![cut]);
+    let reason = refusal(&model, "0.70.0");
+    assert!(
+        reason.contains("a later step may have removed material"),
+        "{reason}"
+    );
 }
 
 #[test]
