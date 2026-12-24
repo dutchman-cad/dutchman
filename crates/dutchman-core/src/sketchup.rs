@@ -7,7 +7,8 @@
 //! place. Colors are appearance bindings on faces, tags are presentation layers, and hidden bodies
 //! and placements are marked not visible. Lines that no face uses are sketches of their component.
 //! The unit the file shows lengths in is stated on each component definition; every length stays in
-//! millimeters.
+//! millimeters. When a history is asked for, bodies that are outlines pushed along one direction also
+//! have sketches and extrusions, worked out from the shape.
 //!
 //! A component is one definition however often it is placed, except where placements give its
 //! unpainted faces different colors: the model has no color for one placement that a writer
@@ -19,6 +20,7 @@
 
 mod cones;
 mod contents;
+mod history;
 mod round;
 mod scenes;
 mod turned;
@@ -27,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use cadmpeg_ir::appearance::{Appearance, AppearanceBinding, AppearanceTarget};
 use cadmpeg_ir::design::units::{UnitSymbol, UnitSystem};
+use cadmpeg_ir::document::Design;
 use cadmpeg_ir::geometry::analytic::{LineCurve, PlaneSurface};
 use cadmpeg_ir::geometry::{
     derive_reference_direction, Curve, CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry,
@@ -86,6 +89,10 @@ pub const COPIED_FOR_COLOR: &str = "sketchup/copied-for-color";
 pub const COLOR_LIMIT: &str = "sketchup/color-limit";
 /// Code for round holes, rods, and rounded edges written as true cylinders.
 pub const ROUND_FACES: &str = "sketchup/round-faces";
+/// Code for sketches and extrusions that are worked out from the shape and are not in the file.
+pub const HISTORY_WORKED_OUT: &str = "sketchup/history-worked-out";
+/// Code for parts that keep their shape without such a history, though it was asked for.
+pub const HISTORY_LEFT_OUT: &str = "sketchup/history-left-out";
 
 /// Faces that copies made for their colors may add, as painted copies multiply a small file.
 const MOST_REPAINTED_FACES: usize = 1_000_000;
@@ -105,8 +112,14 @@ mod wires;
 pub use wires::{HIDDEN_LINES, LINES_IN_SKETCHES, LINES_NOT_WRITTEN};
 
 /// Reads the file into the neutral model, before Dutchman's own checks. `name` is what the design
-/// is called.
-pub(crate) fn read(bytes: &[u8], name: &str, report: &mut Report) -> Result<CadIr, Error> {
+/// is called. With `with_history`, sketches and extrusions are worked out from the shape. Where there
+/// are any, the design as it is without them comes with the model.
+pub(crate) fn read(
+    bytes: &[u8],
+    name: &str,
+    with_history: bool,
+    report: &mut Report,
+) -> Result<(CadIr, Option<Design>), Error> {
     let limits = dutchman_skp::Limits {
         max_bytes: MAX_INPUT_BYTES,
         ..Default::default()
@@ -116,6 +129,7 @@ pub(crate) fn read(bytes: &[u8], name: &str, report: &mut Report) -> Result<CadI
         wires: true,
         sew: true,
         cells: true,
+        slabs: with_history,
         ..Default::default()
     };
     let document = dutchman_skp::read_with(bytes, &limits, &options)
@@ -124,11 +138,11 @@ pub(crate) fn read(bytes: &[u8], name: &str, report: &mut Report) -> Result<CadI
     if let Some(faces) = document.older_faces {
         report_older(faces, bytes.len(), name, report);
     }
-    let ir = build(&document, report)?;
+    let (ir, plain) = build_with(&document, with_history, report)?;
     if ir.geometry.bodies.is_empty() && ir.design.sketches.is_empty() {
         return Err(Error::SketchUp(NO_SKETCH.to_owned()));
     }
-    Ok(ir)
+    Ok((ir, plain))
 }
 
 /// The refusal for a drawing without faces when no sketch can hold any of its lines.
@@ -214,7 +228,18 @@ fn no_faces(left_out: &dutchman_skp::LeftOut) -> String {
     )
 }
 
+/// The model without a history.
+#[cfg(test)]
 fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr, Error> {
+    build_with(document, false, report).map(|(ir, _)| ir)
+}
+
+/// The model, and its design as it is without a history when it has one.
+fn build_with(
+    document: &dutchman_skp::Document,
+    with_history: bool,
+    report: &mut Report,
+) -> Result<(CadIr, Option<Design>), Error> {
     let mut ir = CadIr::empty();
     let mut written = Definitions {
         unit: document.unit.map(unit_symbol),
@@ -296,7 +321,13 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
             native_ref: None,
         });
     }
-    written.drawings.file(&mut ir, &written.list);
+    let plain = if with_history {
+        history::file(&mut ir, document, &written, report)
+    } else {
+        let none = history::Steps::new();
+        written.drawings.file(&mut ir, &written.list, &none);
+        None
+    };
     ir.model.product_definitions = std::mem::take(&mut written.list);
     written.report(&ir, document, report);
     written.drawings.report(report);
@@ -307,7 +338,7 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
     contents::report(document, report);
     report_left_out(&document.left_out, report);
     ir.finalize();
-    Ok(ir)
+    Ok((ir, plain))
 }
 
 fn unit_symbol(unit: dutchman_skp::Unit) -> UnitSymbol {
@@ -509,6 +540,8 @@ struct Definitions {
     repainted_faces: usize,
     unpainted_copies: usize,
     drawings: Drawings,
+    /// Where each definition with a part comes from.
+    origins: Vec<history::Origin>,
     /// The unit the file shows lengths in, for each component definition. The root definition
     /// does not state it, as writers would then take it for a component of its own.
     unit: Option<UnitSymbol>,
@@ -563,11 +596,13 @@ impl Definitions {
     ) -> Result<usize, Error> {
         let source = document.parts.get(part).ok_or_else(missing_part)?;
         let number = self.list.len();
+        let mut bodies = Vec::with_capacity(source.bodies.len());
         for (at, body) in source.bodies.iter().enumerate() {
             let key = IdentityKey::from(number as u64).colon(at as u64);
-            let (dropped, round) = add_body(ir, &key, body, paint, &mut self.paints)?;
+            let (dropped, round, cylinders) = add_body(ir, &key, body, paint, &mut self.paints)?;
             self.degenerate += dropped;
             self.round.add(round);
+            bodies.push((body.closed && dropped == 0).then_some(cylinders));
             let body_id = id!(BodyId, "body", key);
             let hollows = body.cavities.iter().map(|cavity| &cavity.layer);
             for tag in std::iter::once(&body.layer).chain(hollows).flatten() {
@@ -576,6 +611,11 @@ impl Definitions {
             definition.bodies.push(body_id);
         }
         self.drawings.add(ir, number, &source.wires)?;
+        self.origins.push(history::Origin {
+            definition: number,
+            part,
+            bodies,
+        });
         self.list.push(definition);
         Ok(number)
     }
@@ -714,19 +754,20 @@ struct Side {
     inward: Option<Vector3>,
 }
 
-/// Adds a body and returns how many faces had no plane, and how many round surfaces were written.
-/// Unpainted faces take `paint`.
+/// Adds a body and returns how many faces had no plane, how many round surfaces were written, and the
+/// first strip of each cylinder among these. Unpainted faces take `paint`.
 fn add_body(
     ir: &mut CadIr,
     key: &IdentityKey,
     body: &dutchman_skp::Body,
     paint: Option<Paint>,
     paints: &mut BTreeSet<Paint>,
-) -> Result<(usize, Counts), Error> {
+) -> Result<(usize, Counts, BTreeSet<usize>), Error> {
     let region = id!(RegionId, "region", key.clone());
     let body_id = id!(BodyId, "body", key.clone());
     let mut shells = Vec::with_capacity(body.cavities.len() + 1);
     let (mut dropped, mut round) = (0, Counts::default());
+    let mut cylinders = BTreeSet::new();
     let mut grids = grids_by_shell(body).into_iter();
     let mut start = 0;
     // The outside first, then each cavity, whose faces already look into the hollow.
@@ -744,6 +785,7 @@ fn add_body(
         let rounds = Rounds::of(faces, start, body.closed, &on_shell);
         start += faces.len();
         round.add(rounds.counts);
+        cylinders.extend(rounds.cylinders.iter().copied());
         let lost = add_shell(ir, &shell_key, &shell, faces, (paint, &mut *paints), rounds)?;
         dropped += lost;
         if number == 0 || lost < faces.len() {
@@ -769,7 +811,7 @@ fn add_body(
         visible: Some(!(body.hidden && body.cavities.iter().all(|cavity| cavity.hidden))),
         unstated: None,
     });
-    Ok((dropped, round))
+    Ok((dropped, round, cylinders))
 }
 
 /// The round surfaces on each shell of a body, the outside first.

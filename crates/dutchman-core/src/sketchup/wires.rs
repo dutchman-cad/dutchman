@@ -6,13 +6,14 @@
 //!
 //! The neutral model holds sketches in a design scope, and such a scope answers for the bodies of
 //! what it places. So as soon as one component has a sketch, each one with bodies has a scope too,
-//! which says that its bodies are stored as they are.
+//! which says that its bodies are stored as they are. A component whose steps were worked out from
+//! its shape, in [`super::history`], has them there instead, after its sketches.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
 
 use cadmpeg_ir::design::construction::{Construction, FrameValue};
-use cadmpeg_ir::design::container::{Container, UnorderedKind};
+use cadmpeg_ir::design::container::{Container, OrderedKind, Rollback, UnorderedKind};
 use cadmpeg_ir::design::evaluation::{CurrentState, EvaluationStatus};
 use cadmpeg_ir::design::feature::{Feature, FeatureDefinition, FeatureOperation, StoredOrigin};
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId, SketchEntityId, SketchId};
@@ -30,6 +31,7 @@ use cadmpeg_ir::units::{FinitePoint2, FinitePoint3, UnitVector3};
 use cadmpeg_ir::{identity_namespace, CadIr};
 use dutchman_skp::{Point, Wire, WireArc};
 
+use super::history::Steps;
 use super::{minus, point};
 use crate::{Error, Report, Severity};
 
@@ -173,17 +175,20 @@ impl Drawings {
         }
     }
 
-    /// States the scopes that hold the sketches. A design without sketches needs none.
-    pub(super) fn file(&self, ir: &mut CadIr, definitions: &[ProductDefinition]) {
-        if self.features.is_empty() {
+    /// States the scopes that hold the sketches, and the steps that make the bodies of some
+    /// definitions. A design with neither needs none.
+    pub(super) fn file(&self, ir: &mut CadIr, definitions: &[ProductDefinition], steps: &Steps) {
+        if self.features.is_empty() && steps.is_empty() {
             return;
         }
         for (number, definition) in definitions.iter().enumerate() {
             let sketches = self.features.get(&number).into_iter().flatten().cloned();
-            let mut members: BTreeSet<Member> = sketches.map(Member::Feature).collect();
-            let mut current = Vec::new();
+            let mut members: Vec<Member> = sketches.map(Member::Feature).collect();
             let key = IdentityKey::from(number as u64);
-            if !definition.bodies.is_empty() {
+            let steps = steps.get(&number).filter(|steps| !steps.is_empty());
+            if let Some(steps) = steps {
+                members.extend(steps.iter().cloned().map(Member::Feature));
+            } else if !definition.bodies.is_empty() {
                 let stored = id!(FeatureId, "feature", key.clone());
                 let operation = FeatureOperation::Stored {
                     bodies: Some(definition.bodies.clone()),
@@ -195,27 +200,40 @@ impl Drawings {
                 ir.design
                     .features
                     .push(feature(stored.clone(), None, operation));
-                members.insert(Member::Feature(stored.clone()));
-                current.push(CurrentState {
-                    at: Position::After(Member::Feature(stored)),
-                    bodies: definition.bodies.clone(),
-                    poses: BTreeMap::new(),
-                    status: EvaluationStatus::Current,
-                    native_ref: None,
-                });
+                members.push(Member::Feature(stored));
             }
-            if members.is_empty() {
+            // What makes the bodies, or stores them, comes last.
+            let Some(last) = members.last().cloned() else {
                 continue;
-            }
+            };
+            let current = (!definition.bodies.is_empty()).then(|| CurrentState {
+                at: Position::After(last),
+                bodies: definition.bodies.clone(),
+                poses: BTreeMap::new(),
+                status: EvaluationStatus::Current,
+                native_ref: None,
+            });
             let container = ContainerId::from(Identity::compose(
                 &identity_namespace!("skp", "model", "container"),
                 key,
             ));
-            ir.design.containers.push(Container::Unordered {
-                id: container.clone(),
-                name: None,
-                kind: UnorderedKind::Group,
-                members,
+            ir.design.containers.push(if steps.is_some() {
+                Container::Ordered {
+                    id: container.clone(),
+                    name: None,
+                    kind: OrderedKind::Timeline,
+                    members,
+                    folders: Vec::new(),
+                    rollback: Some(Rollback::End),
+                    placement: None,
+                }
+            } else {
+                Container::Unordered {
+                    id: container.clone(),
+                    name: None,
+                    kind: UnorderedKind::Group,
+                    members: members.into_iter().collect(),
+                }
             });
             ir.design.scopes.push(DesignScope {
                 definition: definition.id.clone(),
@@ -223,7 +241,7 @@ impl Drawings {
                 active_configuration: None,
                 active_arrangements: BTreeSet::new(),
                 occurrences: BTreeMap::new(),
-                current,
+                current: current.into_iter().collect(),
                 unproduced: BTreeSet::new(),
                 unstated: None,
             });

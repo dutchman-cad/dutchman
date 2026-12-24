@@ -988,6 +988,7 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
             Some(_) => return Err("board_mask must be conformal or flat".to_owned()),
         },
         models_dir: None,
+        worked_out_history: false,
         board_variant: arguments
             .get("board_variant")
             .map(|v| {

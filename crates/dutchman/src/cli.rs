@@ -1688,6 +1688,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 board_mask: Default::default(),
                 board_variant: None,
                 models_dir: None,
+                worked_out_history: false,
             },
             json,
             verbose,
@@ -2398,6 +2399,7 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         board_mask: Default::default(),
         board_variant: None,
         models_dir: None,
+        worked_out_history: false,
     };
     contents(input, &search, *json, quiet, verbose)
 }
@@ -3051,6 +3053,22 @@ mod output_tests {
             assert_eq!(options.to, dutchman::OutputFormat::Freecad);
             assert_eq!(output.or(output_flag), Some(PathBuf::from("out.FCMacro")));
         }
+    }
+
+    #[test]
+    fn only_the_full_preset_with_history_works_history_out_of_a_shape() {
+        let asked = |more: &[&str]| {
+            let args = ["dutchman", "convert", "part.skp"];
+            let cli = Cli::try_parse_from(args.iter().chain(more)).unwrap();
+            let Command::Convert { options, .. } = cli.command else {
+                panic!("expected convert");
+            };
+            options.part_search().worked_out_history
+        };
+        assert!(asked(&["--preset", "full"]));
+        assert!(!asked(&[]));
+        assert!(!asked(&["--preset", "fast"]));
+        assert!(!asked(&["--preset", "full", "--no-history"]));
     }
 
     #[test]

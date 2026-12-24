@@ -47,6 +47,9 @@ pub struct PartSearch {
     pub board_mask: crate::module::BoardMask,
     pub board_variant: Option<String>,
     pub models_dir: Option<std::path::PathBuf>,
+    /// Whether sketches and extrusions are worked out from the shape of a file that holds no
+    /// history. Only SketchUp files are read this way.
+    pub worked_out_history: bool,
 }
 
 impl PartSearch {
@@ -63,6 +66,7 @@ impl PartSearch {
             board_mask: Default::default(),
             board_variant: None,
             models_dir: None,
+            worked_out_history: false,
         }
     }
 }
@@ -1133,6 +1137,7 @@ pub(crate) mod tests {
             board_mask: Default::default(),
             board_variant: None,
             models_dir: None,
+            worked_out_history: false,
         });
         let screw = finder.locate(r"C:\Lib\Screw.ipt", &arm(&dir)).unwrap();
         assert!(

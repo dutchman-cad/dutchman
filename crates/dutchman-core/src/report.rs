@@ -274,6 +274,9 @@ pub struct Report {
     /// The writer was asked for no history (`--import-only`): a history the decoder left out
     /// is then not a stop.
     history_not_asked: bool,
+    /// The reader was asked to work sketches and extrusions out from the shape of a file that
+    /// holds no history.
+    worked_out_history: bool,
     /// What to tell the person about the result, when it is not a failure and not a loss: a
     /// part that holds only sketches.
     result_note: Option<String>,
@@ -995,6 +998,24 @@ impl Report {
     /// Records the note about the result; the first one recorded is kept.
     pub fn set_result_note(&mut self, note: &str) {
         self.result_note.get_or_insert_with(|| note.to_owned());
+    }
+
+    /// Takes back every loss with this code, for something that turned out not to be written.
+    #[cfg(feature = "import-skp")]
+    pub(crate) fn withdraw_code(&mut self, code: &str) {
+        self.losses
+            .retain(|loss| loss.code.as_deref() != Some(code));
+    }
+
+    /// Asks the reader to work sketches and extrusions out from the shape of a file that holds no
+    /// history. Only SketchUp files are read this way.
+    pub fn ask_for_worked_out_history(&mut self) {
+        self.worked_out_history = true;
+    }
+
+    /// Whether [`Self::ask_for_worked_out_history`] was called.
+    pub fn asks_for_worked_out_history(&self) -> bool {
+        self.worked_out_history
     }
 
     /// Records that the writer was asked for no history (`--import-only`).
