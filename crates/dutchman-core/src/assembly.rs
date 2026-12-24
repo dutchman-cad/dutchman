@@ -11307,7 +11307,8 @@ mod tests {
             .unwrap()
             .push(json!({"id": "synthetic:model:body#root", "kind": "general"}));
         wire["model"]["product_definitions"] = json!([
-            {"id": block, "kind": "part", "bodies": body, "bom_properties": {}},
+            {"id": block, "kind": "part", "bodies": body, "bom_properties": {},
+                "storage": {"kind": "embedded"}, "occurrences": [], "instance_bodies": []},
             {"id": root, "kind": "part", "bodies": ["synthetic:model:body#root"],
                 "bom_properties": {}, "storage": {"kind": "file", "document": {}},
                 "occurrences": [], "instance_bodies": []}
