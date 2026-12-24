@@ -2204,7 +2204,7 @@ mod tests {
     fn a_damaged_file_says_what_to_do() {
         let mut report = Report::default();
         // The start of a packed file, cut off.
-        let error = read(b"PK\x03\x04", "Box", &mut report).unwrap_err();
+        let error = read(b"PK\x03\x04", "Box", false, &mut report).unwrap_err();
         // The SketchUp reader is our own, so no other project is named.
         assert_eq!((error.kind(), error.upstream()), ("decode", None));
         let error = error.to_string();
