@@ -3432,13 +3432,17 @@ fn a_final_body_left_out_of_the_state_before_a_sketch_is_no_output_of_the_step_a
         let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         let losses: Vec<_> = omitted.iter().map(|bodies| stopped(bodies)).collect();
         crate::design_history::omitted::record(&mut ir, &losses);
-        super::StateIndex::new(&ir).final_outputs(&feature_id(3))
+        let index = super::StateIndex::new(&ir);
+        (
+            index.final_outputs(&feature_id(3)),
+            index.new_bodies(&feature_id(3)),
+        )
     };
-    let none: [&str; 0] = [];
-    assert_eq!(outputs(&[&last]), none);
+    let made = (vec![last.clone()], Some(vec![last.clone()]));
+    assert_eq!(outputs(&[&last]), (Vec::new(), None));
     // A state that leaves nothing out says that the step made the body.
-    assert_eq!(outputs(&[]), [last.as_str()]);
-    assert_eq!(outputs(&[&other]), [last.as_str()]);
+    assert_eq!(outputs(&[]), made);
+    assert_eq!(outputs(&[&other]), made);
 }
 
 #[test]

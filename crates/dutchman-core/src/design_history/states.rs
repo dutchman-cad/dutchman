@@ -1924,7 +1924,7 @@ impl<'a> StateIndex<'a> {
     /// Without a readable state before it, every body after it counts as new.
     pub(super) fn new_bodies(&self, feature: &str) -> Option<Vec<String>> {
         let place = self.outputs.places.get(feature)?;
-        if self.omits_around(place) {
+        if self.omits_around(place) || self.omits_earlier(place) {
             return None;
         }
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
