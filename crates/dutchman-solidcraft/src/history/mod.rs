@@ -176,6 +176,9 @@ pub(crate) struct History {
     pub(crate) native_loft_replay_required: bool,
     /// The features that import the stored shape of a Combine tool.
     pub(crate) tool_imports: BTreeSet<u64>,
+    /// The body that each proven open profile cut takes from, by feature id, where the source
+    /// does not name it.
+    pub(crate) open_cut_bodies: BTreeMap<u64, crate::verify::CutBody>,
     /// Ids of the resizes a thread wrote on a face only its input state gives. The point that
     /// picks such a face can lie on its rim and take the flat face beside it, so each stays
     /// only where a comparison confirmed the bodies ([`History::first_input_resize`]).

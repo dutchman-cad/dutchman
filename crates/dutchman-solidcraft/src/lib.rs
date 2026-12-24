@@ -2026,6 +2026,7 @@ impl SolidCraftWriter {
             }
             other => other?,
         }
+        same_open_cut_body(history, at, bodies.as_deref(), names.as_deref())?;
         self.replays_through(model, history, at, step, &cli, several)
     }
 
@@ -4956,6 +4957,53 @@ fn open_cut(history: &history::History, id: u64) -> Option<usize> {
     history.features.iter().position(|feature| {
         feature.get("id").and_then(Value::as_u64) == Some(id) && history::is_open_cut(feature)
     })
+}
+
+/// Refuses the proven open cut at `at` when an earlier cut of the same source step takes from
+/// another body. Keeps the body of this one for the cuts of that step after it.
+fn same_open_cut_body(
+    history: &mut history::History,
+    at: usize,
+    bodies: Option<&[verify::Placed]>,
+    names: Option<&[String]>,
+) -> Result<(), String> {
+    let row = |feature: &Value| {
+        let id = feature.get("id").and_then(Value::as_u64)?;
+        history.sources.get(&id).copied()
+    };
+    let Some((cut, bodies)) = history.features.get(at).zip(bodies) else {
+        return Ok(());
+    };
+    let (Some(source), true) = (row(cut), history::is_open_cut(cut)) else {
+        return Ok(());
+    };
+    let Some(body) = cut.get(history::OUTSIDE_BOUNDS).and_then(|bounds| {
+        verify::CutBody::of(bounds, cut.get(history::OUTSIDE_TARGETS), bodies, names)
+    }) else {
+        return Ok(());
+    };
+    let first = history
+        .features
+        .iter()
+        .take(at)
+        .find(|feature| history::is_open_cut(feature) && row(feature) == Some(source))
+        .and_then(|feature| feature.get("id").and_then(Value::as_u64));
+    if let Some(first) = first {
+        match history.open_cut_bodies.get(&first) {
+            Some(earlier) => earlier.same(&body)?,
+            // A stored state proved the first cut, which says nothing about several bodies.
+            None if body == verify::CutBody::Only => {}
+            None => return Err(verify::PARTS_DIFFER.to_owned()),
+        }
+    }
+    if let Some(id) = history
+        .features
+        .get(at)
+        .and_then(|cut| cut.get("id").and_then(Value::as_u64))
+    {
+        history.open_cut_bodies.insert(id, body);
+    }
+    Ok(())
 }
 
 /// Keeps what the report has to say about the reach of the open profile cut at `at`.

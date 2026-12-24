@@ -8197,6 +8197,10 @@ pub(crate) const CIRCLE_INSIDE: &str =
 pub(crate) const OPEN_CUT_TARGET: &str =
     "an open profile cut does not state its target body, several bodies exist before it, and no stored result shows which ones it cuts";
 
+/// The source's cut takes from one body, so all the cuts it is written as must meet that one.
+pub(crate) const PARTS_DIFFER: &str =
+    "an open profile cut does not state its target body, it is written as several cuts that can meet different bodies, and no stored result shows which one it cuts";
+
 /// Marks a region whose replayed input bodies are all parts of the source's one body, so a
 /// cut without targets takes from each one it meets, as the source does.
 pub(crate) const ONE_SOURCE_BODY: &str = "one_source_body";
@@ -8356,6 +8360,84 @@ fn beside_the_cut(bounds: &Value, body: &Placed) -> bool {
     clear() == Some(true)
 }
 
+/// Whether a cut without stated targets takes from one body that the source does not name.
+fn takes_one_unnamed_body(bounds: &Value) -> bool {
+    bounds.get("open_side").is_some() && bounds.get(ONE_SOURCE_BODY).is_none()
+}
+
+/// The places in `bodies` of those that an open cut's region can meet.
+fn met_bodies(bounds: &Value, bodies: &[Placed]) -> Vec<usize> {
+    bodies
+        .iter()
+        .enumerate()
+        .filter(|(_, body)| {
+            // A revolved region has neither a sweep along the normal nor a flat outline.
+            bounds.get("axis").is_some()
+                || !(beyond_the_sweep(bounds, body)
+                    || beside_the_cut(bounds, body)
+                    || outside_the_region(bounds, body))
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// The body that one part of an open cut takes from.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum CutBody {
+    /// The only body before that part.
+    Only,
+    /// The one of several bodies that its region can meet, and the names of all of them.
+    OneOf { name: String, before: Vec<String> },
+    /// One of several bodies, which SolidCraft does not name apart.
+    Unnamed,
+}
+
+impl CutBody {
+    /// The body that a proven open cut takes from. `None` for a cut whose source names its
+    /// bodies, or whose bodies are all parts of the source's one body.
+    pub(crate) fn of(
+        bounds: &Value,
+        targets: Option<&Value>,
+        bodies: &[Placed],
+        names: Option<&[String]>,
+    ) -> Option<Self> {
+        if targets.is_some() || !takes_one_unnamed_body(bounds) {
+            return None;
+        }
+        if bodies.len() == 1 {
+            return Some(Self::Only);
+        }
+        let named = || {
+            let names = names.filter(|names| names.len() == bodies.len())?;
+            let [met] = met_bodies(bounds, bodies)[..] else {
+                return None;
+            };
+            let name = names.get(met)?;
+            (names.iter().filter(|other| *other == name).count() == 1).then(|| Self::OneOf {
+                name: name.clone(),
+                before: names.to_vec(),
+            })
+        };
+        Some(named().unwrap_or(Self::Unnamed))
+    }
+
+    /// Whether `later`, the body of a later part of the same source cut, is this one. A body
+    /// that did not exist before this part is a piece it cut off this one.
+    pub(crate) fn same(&self, later: &Self) -> Result<(), String> {
+        match (self, later) {
+            (Self::Only, _) => Ok(()),
+            (Self::OneOf { name, before }, Self::OneOf { name: other, .. }) => {
+                if name == other || !before.contains(other) {
+                    Ok(())
+                } else {
+                    Err(format!("{PARTS_DIFFER} ({name}, {other})"))
+                }
+            }
+            _ => Err(PARTS_DIFFER.to_owned()),
+        }
+    }
+}
+
 /// An estimated outside-cut rectangle is sufficient only when it encloses every
 /// measured input box, with the same positional clearance as profile proofs.
 pub(crate) fn outside_contained(
@@ -8383,24 +8465,9 @@ pub(crate) fn outside_contained(
             return Err(mismatch.to_owned());
         }
     }
-    if targets.is_none()
-        && bodies.len() > 1
-        && bounds.get("open_side").is_some()
-        && bounds.get(ONE_SOURCE_BODY).is_none()
-    {
+    if targets.is_none() && bodies.len() > 1 && takes_one_unnamed_body(bounds) {
         // A body the region does not meet cannot be the target. With one left, that is it.
-        let met: Vec<usize> = bodies
-            .iter()
-            .enumerate()
-            .filter(|(_, body)| {
-                // A revolved region has neither a sweep along the normal nor a flat outline.
-                bounds.get("axis").is_some()
-                    || !(beyond_the_sweep(bounds, body)
-                        || beside_the_cut(bounds, body)
-                        || outside_the_region(bounds, body))
-            })
-            .map(|(index, _)| index)
-            .collect();
+        let met = met_bodies(bounds, bodies);
         if met.len() != 1 {
             let named: Vec<&str> = names
                 .filter(|names| names.len() == bodies.len())
@@ -8671,6 +8738,42 @@ mod outside_containment_tests {
             outside_contained(&open, None, Some(&[body, below]), None),
             Err(OPEN_CUT_TARGET.to_owned())
         );
+
+        // Each part of a cut names the body it meets, if the source does not.
+        let met = CutBody::of(&open, None, &[body, body], Some(&names));
+        assert_eq!(met, Some(CutBody::Unnamed));
+        assert_eq!(
+            CutBody::of(&open, Some(&serde_json::json!(names)), &[body, body], None),
+            None
+        );
+        assert_eq!(CutBody::of(&one, None, &[body, body], None), None);
+        assert_eq!(CutBody::of(&open, None, &[body], None), Some(CutBody::Only));
+        let one_of = |name: &str| CutBody::OneOf {
+            name: name.to_owned(),
+            before: names.to_vec(),
+        };
+        open["open_side"] = serde_json::json!("left");
+        let met = CutBody::of(&open, None, &[body, below], Some(&names));
+        assert_eq!(met, Some(one_of("First")));
+        let twins = ["First".to_owned(), "First".to_owned()];
+        let met = CutBody::of(&open, None, &[body, below], Some(&twins));
+        assert_eq!(met, Some(CutBody::Unnamed));
+        assert_eq!(one_of("First").same(&one_of("First")), Ok(()));
+        // The first part cut this piece off its body.
+        assert_eq!(one_of("First").same(&one_of("First (1)")), Ok(()));
+        assert_eq!(CutBody::Only.same(&one_of("Second")), Ok(()));
+        assert_eq!(
+            one_of("First").same(&one_of("Second")),
+            Err(format!("{PARTS_DIFFER} (First, Second)"))
+        );
+        for (first, later) in [
+            (one_of("First"), CutBody::Unnamed),
+            (CutBody::Unnamed, one_of("First")),
+            // The first part took all of one body, and the other one is left.
+            (one_of("First"), CutBody::Only),
+        ] {
+            assert_eq!(first.same(&later), Err(PARTS_DIFFER.to_owned()));
+        }
 
         // A body wholly before or past the sweep is not met; one that touches it is.
         let mut swept = bounds.clone();

@@ -925,6 +925,11 @@ outside a removed region whose outline is all straight lines. A two-sided or to-
 a curved outline give no such proof. If more than one body can be met, or none, the step is
 refused and the report names the bodies the region may meet.
 
+Some open profile cuts are written as several SolidCraft cuts, one for each side or each open
+profile. The source's cut takes from one body. When it states no target, every one of these cuts
+must therefore meet the same body; otherwise the step is refused and the report names the bodies.
+A piece that an earlier one of these cuts divided from the body counts as the same body.
+
 An extrude that needs two SolidCraft features, one for each side, is patterned or mirrored
 with both. A pattern of such an extrude that makes a new body is not supported yet.
 

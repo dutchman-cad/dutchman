@@ -1236,6 +1236,74 @@ fn the_last_of_several_cuts_without_a_region_must_leave_a_body() {
     assert!(check(false, 1).unwrap_err().contains("no recorded result"));
 }
 
+/// Answers every design with one body above the line v = 0 and one below it.
+#[derive(Debug)]
+struct Above([&'static str; 2]);
+impl SolidCraftEvaluator for Above {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let body = |name: &str, low: f64| {
+            json!({"name":name,"volume_mm3":8.0,
+                "bbox":{"min":[-1.0,low,-1.0],"max":[1.0,low + 2.0,1.0]}})
+        };
+        let [above, below] = self.0;
+        Ok(json!({"bodies":[body(above, 2.0), body(below, -4.0)],"timeline":[]}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands are needed".into())
+    }
+}
+
+#[test]
+fn the_cuts_of_one_open_cut_must_meet_the_same_body() {
+    let (model, step, history) = fixture();
+    let writer = SolidCraftWriter::default().target_version(Some(SolidCraftVersion::default()));
+    let bodies = ["Upper", "Lower"];
+    let check = |sides: [&str; 2], one_step: bool, named: [[&'static str; 2]; 2]| {
+        let mut history = history.clone();
+        for (feature, side) in history.features.iter_mut().skip(2).zip(sides) {
+            feature["operation"] = json!("cut");
+            feature[history::OUTSIDE_BOUNDS] = json!({"origin":[0,0,0],"x":[1,0,0],"y":[0,1,0],
+                "low":[-9,-9],"high":[9,9],"open_side":side,
+                "entities":[{"geometry":{"kind":"line",
+                    "start":{"u":-1.0,"v":0.0},"end":{"u":1.0,"v":0.0}}}]});
+        }
+        if one_step {
+            history.sources.insert(4, 1);
+        }
+        let mut prove = |id: u64, names: [&'static str; 2]| {
+            writer.outside_contained(
+                &model,
+                &mut history,
+                id,
+                &step,
+                std::sync::Arc::new(Above(names)),
+                &work::Budget::calls(Duration::from_secs(120), "test"),
+            )
+        };
+        let [before, after] = named;
+        prove(3, before).unwrap();
+        prove(4, after).map(|_| ())
+    };
+    // One side of the source's cut meets the upper body and the other one the lower body.
+    assert_eq!(
+        check(["left", "right"], true, [bodies, bodies]),
+        Err(format!("{} (Upper, Lower)", verify::PARTS_DIFFER))
+    );
+    assert_eq!(check(["left", "left"], true, [bodies, bodies]), Ok(()));
+    // Two source cuts can take from two bodies.
+    assert_eq!(check(["left", "right"], false, [bodies, bodies]), Ok(()));
+    // The first side divided the upper body, and the second one meets the new piece.
+    assert_eq!(
+        check(["left", "right"], true, [bodies, ["Upper", "Upper (1)"]]),
+        Ok(())
+    );
+    // Bodies that share a name cannot be told apart.
+    assert_eq!(
+        check(["left", "left"], true, [bodies, ["Upper", "Upper"]]),
+        Err(verify::PARTS_DIFFER.to_owned())
+    );
+}
+
 #[test]
 fn a_flange_search_evaluates_the_original_once() {
     use crate::history::infer::Host as _;
