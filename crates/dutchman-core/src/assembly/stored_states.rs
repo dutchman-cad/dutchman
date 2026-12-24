@@ -1064,3 +1064,130 @@ pub(super) fn retain(
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::*;
+
+    /// The final bodies connected to each body, from a list of the bodies every record was in.
+    fn from_record_lists(topologies: &[&Topology]) -> BTreeMap<String, BTreeSet<String>> {
+        let mut record_bodies: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for topology in topologies {
+            let parents: BTreeMap<&str, &str> = owners(topology).into_iter().collect();
+            let bodies: BTreeSet<&str> = topology.bodies.iter().map(|b| b.id.as_str()).collect();
+            for &record in parents.keys().chain(&bodies) {
+                let mut at = record;
+                loop {
+                    if bodies.contains(at) {
+                        record_bodies.entry(record).or_default().insert(at);
+                        break;
+                    }
+                    let Some(parent) = parents.get(at) else { break };
+                    at = parent;
+                }
+            }
+        }
+        let mut links: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for bodies in record_bodies.values() {
+            let Some(first) = bodies.first() else {
+                continue;
+            };
+            for body in bodies {
+                links.entry(first).or_default().insert(body);
+                links.entry(body).or_default().insert(first);
+            }
+        }
+        let finals: BTreeSet<&str> = topologies
+            .first()
+            .into_iter()
+            .flat_map(|last| last.bodies.iter().map(|b| b.id.as_str()))
+            .collect();
+        links
+            .keys()
+            .map(|&body| {
+                let mut pending = vec![body];
+                let mut seen = BTreeSet::new();
+                while let Some(body) = pending.pop() {
+                    if seen.insert(body) {
+                        pending.extend(links.get(body).into_iter().flatten().copied());
+                    }
+                }
+                let found = seen.intersection(&finals).map(|id| (*id).to_owned());
+                (body.to_owned(), found.collect())
+            })
+            .collect()
+    }
+
+    /// Compares both ways over the states of one file: the states read, the bodies compared, and
+    /// the bodies connected to a final body of another name.
+    fn compare(path: &Path) -> Option<[usize; 3]> {
+        let format = crate::Format::from_path(path)?;
+        let model = crate::read(format, path, &mut crate::Report::default()).ok()?;
+        let ir: &CadIr = &model.ir;
+        let index = crate::design_history::states::StateIndex::new(ir);
+        let states: Vec<_> = ir
+            .design
+            .evaluations
+            .iter()
+            .filter_map(|evaluation| index.resolved_state(evaluation))
+            .collect();
+        let topologies: Vec<&Topology> = std::iter::once(&ir.geometry)
+            .chain(states.iter().map(|state| state.records()))
+            .collect();
+        let mut shared = super::super::shared_bodies::SharedBodies::default();
+        for topology in &topologies {
+            shared.read(
+                topology.bodies.iter().map(|body| body.id.as_str()),
+                owners(topology).into_iter(),
+            );
+        }
+        let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
+        let shared = shared.finals(&finals);
+        let expected = from_record_lists(&topologies);
+        let mut joined = 0;
+        for (body, want) in &expected {
+            assert_eq!(&shared.of(body), want, "{body} in {}", path.display());
+            joined += usize::from(want.iter().any(|id| id != body));
+        }
+        Some([states.len(), expected.len(), joined])
+    }
+
+    #[test]
+    fn stored_states_join_the_bodies_that_share_a_record() {
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+        let mut total = [0; 3];
+        for name in [
+            "design_copy_paste.f3d",
+            "extrude_two_sided_signs.f3d",
+            "fusion_split_body_origin.f3d",
+            "fusion_split_body_plane.f3d",
+            "fusion_split_extended_two_posts.f3d",
+            "fusion_split_face_plane.f3d",
+        ] {
+            let found = compare(&fixtures.join(name)).unwrap_or_else(|| panic!("{name} is read"));
+            total = std::array::from_fn(|at| total[at] + found[at]);
+        }
+        assert!(total.iter().all(|&count| count > 0), "{total:?}");
+    }
+
+    #[test]
+    #[ignore = "reads the designs that the list DUTCHMAN_TEST_DESIGNS names, run on demand"]
+    fn listed_designs_join_the_bodies_that_share_a_record() {
+        let list = std::env::var("DUTCHMAN_TEST_DESIGNS").expect("DUTCHMAN_TEST_DESIGNS is set");
+        let list = std::fs::read_to_string(list).unwrap();
+        let mut total = [0; 3];
+        let (mut read, mut unread) = (0, 0);
+        for path in list.lines().map(PathBuf::from) {
+            let Some(found) = compare(&path) else {
+                unread += 1;
+                continue;
+            };
+            read += 1;
+            total = std::array::from_fn(|at| total[at] + found[at]);
+        }
+        eprintln!("designs {read}, not read {unread}, [states, bodies, joined] {total:?}");
+        assert!(read > 0);
+    }
+}
