@@ -407,8 +407,8 @@ pub(super) fn read(
                     && index.taken_by(id).iter().any(|taken| taken.within)
                 {
                     match index.put_back(id) {
-                        Some(pair) => {
-                            put_back.insert(id.clone(), pair);
+                        Some(back) => {
+                            put_back.insert(id.clone(), (back.source, back.made));
                         }
                         None => {
                             cuts.insert(id.clone(), body::pasted::CUT_WITHIN.to_owned());

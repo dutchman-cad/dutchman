@@ -129,6 +129,7 @@ const KEPT_RECORDS: usize = 600_000;
 const FEWEST_KEPT_STATES: usize = 4;
 
 pub(super) use hole_change::{HoleChange, NoChange};
+pub(crate) use pasted::PutBack;
 pub(super) use pasted::{Paste, SEVERAL};
 pub(crate) use qualified::Doubts;
 

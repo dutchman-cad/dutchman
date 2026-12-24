@@ -48,8 +48,21 @@ pub(crate) type ListChange = BTreeMap<String, Option<String>>;
 /// A body that a step took out of the design.
 pub(crate) struct Taken {
     pub body: String,
+    /// The component that owned it, or `None` where the reader only assumed that component.
+    pub owner: Option<String>,
     /// Whether the step made a body in the same component, so that both would be in one part.
     pub within: bool,
+}
+
+/// A body that a step took out of the design and put in again as another one, with the same shape
+/// and the same coordinates.
+#[derive(Clone)]
+pub(crate) struct PutBack {
+    pub source: String,
+    pub made: String,
+    /// The components that own the first and the second, when both are certain. The coordinates
+    /// are each in its own.
+    pub owners: Option<(String, String)>,
 }
 
 impl StateIndex<'_> {
@@ -124,6 +137,7 @@ impl StateIndex<'_> {
             })
             .map(|(id, owner)| Taken {
                 body: id.clone(),
+                owner: owner.clone(),
                 within: owner.as_ref().is_some_and(|owner| made.contains(owner)),
             })
             .collect()
@@ -149,8 +163,8 @@ impl StateIndex<'_> {
 
     /// The body `feature` took out of the design and the one it put in, when the stored states
     /// prove that they are one shape with the same coordinates, and that the step did nothing
-    /// else. Whether those are the coordinates of one component is for the caller to know.
-    pub(crate) fn put_back(&self, feature: &str) -> Option<(String, String)> {
+    /// else. Whether the two lie in one place is for the caller to know, by their owners.
+    pub(crate) fn put_back(&self, feature: &str) -> Option<PutBack> {
         if self.rests_on_assumed(feature) {
             return None;
         }
@@ -166,7 +180,16 @@ impl StateIndex<'_> {
         let before = self.step_state(place, false).ok()?;
         let after = self.step_state(place, true).ok()?;
         sole_shape(before.records(), source, &[], after.records(), made).ok()?;
-        Some((source.clone(), made.clone()))
+        // cadmpeg gives a body its last owner at every earlier step.
+        let owners = self
+            .owner_in(&before, source)
+            .zip(self.owner_in(&after, made))
+            .filter(|(from, to)| from == to || !self.may_be_given_after(place));
+        Some(PutBack {
+            source: source.clone(),
+            made: made.clone(),
+            owners,
+        })
     }
 
     /// The component that owns `body` in `state`, unless the reader only assumed it. Where a state

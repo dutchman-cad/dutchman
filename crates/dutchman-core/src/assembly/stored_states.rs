@@ -21,7 +21,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use super::strings;
-use crate::design_history::states::{measures::leaves_bodies, Doubts};
+use crate::design_history::states::{measures::leaves_bodies, Doubts, PutBack};
 use crate::ir_retain;
 
 /// The records of a whole document by the bodies they belong to, in every state that holds them.
@@ -47,13 +47,13 @@ pub(super) struct Index {
     pub patterned: BTreeMap<String, super::own_patterns::Changed>,
     /// The bodies each pasted component made or took away, as the states of the whole design show.
     pub pasted: BTreeMap<String, BTreeSet<String>>,
-    /// The bodies each stored-body step of Fusion took out of the design.
-    pub taken: BTreeMap<String, BTreeSet<String>>,
+    /// The bodies each stored-body step of Fusion took out of the design, each with the component
+    /// that owned it, or `None` where that is not certain.
+    pub taken: BTreeMap<String, BTreeMap<String, Option<String>>>,
     /// The bodies each step of `taken` made.
     pub brought: BTreeMap<String, BTreeSet<String>>,
-    /// The steps of `taken` that put back the one body they took, with the same coordinates: that
-    /// body, and the one it goes on as. The two can be in different components.
-    pub put_back: BTreeMap<String, (String, String)>,
+    /// The steps of `taken` that put back the one body they took, with the same coordinates.
+    pub put_back: BTreeMap<String, PutBack>,
     /// The features with two stored states that only they stand between, beside steps that change
     /// no body, so that the difference shows everything they change.
     pub isolated: BTreeSet<String>,
@@ -400,10 +400,10 @@ impl Index {
                             cadmpeg_ir::design::feature::FeatureOperation::Stored { .. }
                         )
                     {
-                        let taken: BTreeSet<String> = stored
+                        let taken: BTreeMap<String, Option<String>> = stored
                             .taken_by(id)
                             .into_iter()
-                            .map(|taken| taken.body)
+                            .map(|taken| (taken.body, taken.owner))
                             .collect();
                         if !taken.is_empty() {
                             self.brought.insert(id.to_owned(), stored.brought_by(id));

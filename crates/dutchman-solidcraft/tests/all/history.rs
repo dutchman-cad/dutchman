@@ -37261,6 +37261,66 @@ fn body_rotation(pivot: [f64; 3], angle: f64) -> Value {
 }
 
 #[test]
+fn a_body_put_back_in_its_place_is_counted_as_not_needed() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (plain, _) = convert(&cube_with_history(10.0, first_profile(), None), &writer);
+    let mut back = body_move([0.0; 3], None);
+    back["value"]["goes_on_as"] = json!("synthetic:pasted:body#0");
+    let (document, report) = convert(&modifying(back), &writer);
+    assert_eq!(types(&document), types(&plain), "{}", history_line(&report));
+    let features = &report.outcome().unwrap().features;
+    let spare: Vec<_> = features
+        .iter()
+        .filter(|row| row.status == dutchman_core::FeatureStatus::NotNeeded)
+        .collect();
+    assert_eq!(spare.len(), 1, "{report:?}");
+    assert_eq!(
+        spare[0].reason.as_deref(),
+        Some("it cuts a body and pastes it back where it was, which changes no shape")
+    );
+}
+
+#[test]
+fn a_body_that_leaves_the_part_is_removed_and_the_others_stay() {
+    let _integration_test = crate::parallel_test();
+    // The step that takes the second block out, as the part it leaves states it.
+    let mut model = modifying(json!({"kind": "delete_body", "value": {
+        "mode": "delete_selected", "bodies": {"kind": "generated", "value": {"native": "n",
+            "bodies": [{"feature": "f3d:model:feature#4",
+                "local_id": "synthetic:second:body#1"}]}}}}));
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let mut second = wire["model"]["features"][1].clone();
+    second["id"] = json!("f3d:model:feature#4");
+    second["ordinal"] = json!(2);
+    second["name"] = json!("Second block");
+    second["outputs"] = json!([]);
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features[2]["ordinal"] = json!(3);
+    features.insert(2, second);
+    wire["model"]["feature_result_topologies"] = json!([{
+        "id": "synthetic:history-result:state#4", "output_of": "f3d:model:feature#4",
+        "members": [{"kind": "body", "id": "synthetic:second:body#1"}]}]);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(&model, &writer);
+    let features = document["features"].as_array().unwrap();
+    let removes: Vec<&Value> = features.iter().filter(|f| f["type"] == "remove").collect();
+    assert_eq!(removes.len(), 1, "{}", history_line(&report));
+    assert_eq!(
+        removes[0]["bodies"],
+        step(&document, "Second block")["body_names"]
+    );
+    assert_ne!(removes[0]["bodies"], features[1]["body_names"]);
+    assert!(history_line(&report).starts_with("4 of 4"), "{report:?}");
+    if let Some(cli) = solidcraft() {
+        let left = volumes(&cli, &written(&model).0);
+        assert_eq!(left.len(), 1, "{left:?}");
+        assert!((left[0] - 1000.0).abs() < 1e-6, "{left:?}");
+    }
+}
+
+#[test]
 fn body_moves_keep_resolved_transforms_and_selected_bodies() {
     let _integration_test = crate::parallel_test();
     for rotation in [

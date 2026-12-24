@@ -6047,20 +6047,30 @@ fn slice(
             &same_place,
         )?;
         if !saved_edges_only && !bodies.is_empty() {
-            let unmoved = |step: &str| {
-                placed
-                    .get(step)
-                    .is_none_or(|by| poses::close(by, &IDENTITY))
+            let own = |owner: &str| match frame_of {
+                HistoryOwner::Definition(id) => {
+                    definition == Some(owner) || stored_frame_component(wire, owner) == id
+                }
+                HistoryOwner::Root => documents.contains(owner),
+                HistoryOwner::Unknown => false,
             };
-            pastes.follow_cuts(
-                &model.ir.design,
-                rows,
-                index,
-                bodies,
-                &keep,
-                &scopes,
-                &unmoved,
-            )?;
+            let same_frame = |owner: &str| {
+                own(owner)
+                    || here_world
+                        .zip(world(owner))
+                        .or_else(|| Some((inside(owner)?, IDENTITY)))
+                        .is_some_and(|(here, there)| poses::close(&here, &there))
+            };
+            let step_owner = |step: &str| rows.get(step).and_then(|entry| feature_owner(entry.row));
+            let part = pastes::Around {
+                keep: &keep,
+                scopes: &scopes,
+                owners: &body_owners,
+                step_owner: &step_owner,
+                own: &own,
+                same_frame: &same_frame,
+            };
+            pastes.follow_cuts(&model.ir.design, rows, index, bodies, &part)?;
         }
         for id in &pastes.leaving {
             let id = *id;
@@ -9156,6 +9166,165 @@ mod tests {
             assert_eq!(step["value"]["bodies"]["value"], json!([gone]));
             assert_eq!(step["value"]["goes_on_as"], PASTED);
         }
+    }
+
+    /// Step `n` in the timeline of Block: stored geometry of `component` that holds `made`. The
+    /// states alone say what goes.
+    fn stores(n: u32, component: &str, made: &[&str]) -> Value {
+        let mut step = cut_step(None);
+        step["id"] = json!(crate::design_history::tests::feature_id(n));
+        step["component"] = json!(component);
+        let made: Vec<String> = made
+            .iter()
+            .map(|name| format!("synthetic:{name}:body#0"))
+            .collect();
+        step["definition"]["operation"]["value"]["bodies"] = json!(made);
+        step
+    }
+
+    fn stored_states_text(part: &Model) -> String {
+        let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+        wire["design"]["evaluations"].to_string()
+    }
+
+    #[test]
+    fn a_cut_of_several_bodies_is_a_removal_only_when_every_one_is_known() {
+        use crate::design_history::tests as design;
+        let [cube, first, second] = [("cube", BLOCK), ("first", BLOCK), ("second", BLOCK)];
+        let after: Owned = &[cube, ("one", PASTED_INTO), ("two", PASTED_INTO)];
+        let made: Owned = &[cube, first];
+        let both: Owned = &[cube, first, second];
+        // Without a state between the first two steps, nothing says which of them made a body.
+        for (states, known) in [
+            (&[(1, made), (2, made), (3, both), (4, after)][..], true),
+            (&[(2, made), (3, both), (4, after)][..], false),
+        ] {
+            let extrude = design::extrude(3, Some(design::blind(5.0)), design::new_body());
+            let [block, _] = Pasting {
+                steps: vec![
+                    block_step(),
+                    design::feature(2, "Fillet", design::native("f3d:Fillet")),
+                    design::feature(3, "Second", extrude),
+                    stores(4, PASTED_INTO, &["one", "two"]),
+                ],
+                states,
+            }
+            .slices();
+            let (operation, row) = step_in(&block.unwrap(), 4).unwrap();
+            if known {
+                assert_eq!(operation["kind"], "delete_bodies", "{operation}");
+                let bodies = &row["definition"]["value"]["value"]["bodies"]["value"]["bodies"];
+                assert_eq!(bodies.as_array().map(Vec::len), Some(2), "{row}");
+            } else {
+                assert_eq!(operation["kind"], "native", "{operation}");
+                assert!(operation.to_string().contains("of this part into"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_put_back_from_another_component_needs_that_component_in_the_same_place() {
+        for (x, goes_on) in [(30.0, false), (0.0, true)] {
+            let [block, _] = Pasting {
+                steps: vec![block_step(), stores(2, BLOCK, &["pasted"])],
+                states: &[
+                    (1, &[("cube", BLOCK), ("gone", PASTED_INTO)][..]),
+                    (2, &[("cube", BLOCK), ("pasted", BLOCK)][..]),
+                ],
+            }
+            .slices_at(x);
+            let (operation, row) = step_in(&block.unwrap(), 2).unwrap();
+            let kind = &row["definition"]["value"]["kind"];
+            assert_eq!(kind == "move_body", goes_on, "{x}: {operation} {row}");
+            let open = operation.to_string().contains("lie in the same place");
+            assert_eq!(open, !goes_on, "{operation}");
+        }
+    }
+
+    #[test]
+    fn a_body_put_back_can_be_put_back_again_or_leave() {
+        let cube = ("cube", BLOCK);
+        for (leaves, component) in [(false, BLOCK), (true, PASTED_INTO)] {
+            let [block, other] = Pasting {
+                steps: vec![
+                    block_step(),
+                    stores(2, BLOCK, &["pasted"]),
+                    stores(3, component, &["last"]),
+                ],
+                states: &[
+                    (1, &[cube, ("gone", BLOCK)][..]),
+                    (2, &[cube, ("pasted", BLOCK)][..]),
+                    (3, &[cube, ("last", component)][..]),
+                ],
+            }
+            .slices();
+            let block = block.unwrap();
+            let (_, row) = step_in(&block, 2).unwrap();
+            let first = &row["definition"]["value"];
+            assert_eq!(first["kind"], "move_body", "{row}");
+            assert_eq!(first["value"]["goes_on_as"], PASTED);
+            let (operation, row) = step_in(&block, 3).unwrap();
+            let second = &row["definition"]["value"];
+            if leaves {
+                assert_eq!(second["kind"], "delete_body", "{operation} {row}");
+                let removed = &second["value"]["bodies"]["value"]["bodies"];
+                assert_eq!(removed, &json!([PASTED]));
+                assert!(!stored_states_text(&block).contains("synthetic:last:"));
+                let (landed, _) = step_in(&other.unwrap(), 3).unwrap();
+                assert_eq!(landed["kind"], "stored", "{landed}");
+            } else {
+                assert_eq!(second["kind"], "move_body", "{operation} {row}");
+                assert_eq!(second["value"]["bodies"]["value"], json!([PASTED]));
+                assert_eq!(second["value"]["goes_on_as"], "synthetic:last:body#0");
+            }
+        }
+    }
+
+    #[test]
+    fn a_body_that_leaves_and_comes_back_is_removed_and_then_stored() {
+        let cube = ("cube", BLOCK);
+        let [block, _] = Pasting {
+            steps: vec![
+                block_step(),
+                stores(2, PASTED_INTO, &["away"]),
+                stores(3, BLOCK, &["home"]),
+            ],
+            states: &[
+                (1, &[cube, ("gone", BLOCK)][..]),
+                (2, &[cube, ("away", PASTED_INTO)][..]),
+                (3, &[cube, ("home", BLOCK)][..]),
+            ],
+        }
+        .slices();
+        let block = block.unwrap();
+        assert_eq!(step_in(&block, 2).unwrap().0["kind"], "delete_bodies");
+        let (back, _) = step_in(&block, 3).unwrap();
+        assert_eq!(back["kind"], "stored", "{back}");
+        assert_eq!(back["value"]["bodies"], json!(["synthetic:home:body#0"]));
+        assert!(!stored_states_text(&block).contains("synthetic:away:"));
+    }
+
+    #[test]
+    fn a_later_step_that_uses_a_departed_body_is_refused_itself() {
+        use crate::design_history::tests as design;
+        let mut user = design::feature(3, "User", cut_with(CUBE, body_pick(PASTED)));
+        user["component"] = json!(BLOCK);
+        let after: Owned = &[("cube", BLOCK), ("pasted", PASTED_INTO)];
+        let [block, _] = Pasting {
+            steps: vec![block_step(), stores(2, PASTED_INTO, &["pasted"]), user],
+            states: &[
+                (1, &[("cube", BLOCK), ("gone", BLOCK)][..]),
+                (2, after),
+                (3, after),
+            ],
+        }
+        .slices();
+        let block = block.unwrap();
+        assert_eq!(step_in(&block, 2).unwrap().0["kind"], "delete_bodies");
+        let (operation, _) = step_in(&block, 3).unwrap();
+        let text = operation.to_string();
+        assert!(text.contains("moved from this part into"), "{text}");
+        assert!(!stored_states_text(&block).contains(PASTED));
     }
 
     #[test]
