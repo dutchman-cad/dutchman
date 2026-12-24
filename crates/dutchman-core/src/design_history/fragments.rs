@@ -14,6 +14,9 @@ pub(super) use outlined::follow;
 pub(super) use separate::chains;
 use spline_cuts::{meet, Path, BUDGET};
 const EPS: f64 = 1e-7;
+/// The widest gap, in millimeters, between two ends of a stated boundary that rounding leaves.
+/// Only [`bridged`] uses it.
+const GAP: f64 = 10. * EPS;
 /// Curves whose carriers overlap by no more than this touch in one point. The root of a
 /// rounding error is far longer than `EPS`, and would split the touch point into two cuts.
 const TOUCH: f64 = 1e-10;
@@ -964,7 +967,10 @@ pub(super) fn ring(
 ) -> Result<Value, String> {
     let paths = paths(geometries);
     let read = uses(boundary, geometries, &paths)?;
-    chain(read.rows, read.duplicates)
+    chain(read.rows.clone(), read.duplicates).or_else(|reason| {
+        let rows = bridged(&read.rows).ok_or_else(|| reason.clone())?;
+        chain(rows, read.duplicates).map_err(|_| reason)
+    })
 }
 
 /// [`ring`] for a boundary that may state several separate closed loops.
@@ -994,8 +1000,54 @@ pub(super) fn loops_named(
         Ok(ring) => Ok(Loops::One(ring)),
         // Two picks of one piece leave no proof that every loop was meant once.
         Err(reason) if read.duplicates > 0 => Err(reason),
-        Err(reason) => separate::read(&read.rows, &read.spans).unwrap_or(Err(reason)),
+        Err(reason) => match bridged(&read.rows) {
+            Some(rows) => match chain(rows.clone(), 0) {
+                Ok(ring) => Ok(Loops::One(ring)),
+                Err(_) => separate::read(&rows, &read.spans).unwrap_or(Err(reason)),
+            },
+            None => separate::read(&read.rows, &read.spans).unwrap_or(Err(reason)),
+        },
     }
+}
+
+/// The uses with every open end moved onto the one other end within [`GAP`] of it. `None` when
+/// no end is open, or when an open end has no such partner or more than one: then the gap
+/// doesn't say which pieces join. The pieces' own intervals stay as they are.
+fn bridged(uses: &[(Value, P, P)]) -> Option<Vec<(Value, P, P)>> {
+    let ends: Vec<P> = uses.iter().flat_map(|(_, a, b)| [*a, *b]).collect();
+    let within = |at: usize, reach: f64| {
+        let ends = &ends;
+        ends.iter().enumerate().filter_map(move |(other, q)| {
+            let d = sub(*q, *ends.get(at)?);
+            (other != at && dot(d, d) <= reach * reach).then_some(other)
+        })
+    };
+    let mut joined = ends.clone();
+    let mut open = false;
+    for at in 0..ends.len() {
+        if within(at, EPS).next().is_some() {
+            continue;
+        }
+        open = true;
+        let mut partners = within(at, GAP);
+        let partner = partners.next()?;
+        // A piece shorter than the gap has both of its own ends within it.
+        if partners.next().is_some() || partner / 2 == at / 2 {
+            return None;
+        }
+        if partner < at {
+            *joined.get_mut(at)? = *ends.get(partner)?;
+        }
+    }
+    open.then(|| {
+        uses.iter()
+            .zip(joined.chunks_exact(2))
+            .filter_map(|((row, ..), ends)| match ends {
+                [a, b] => Some((row.clone(), *a, *b)),
+                _ => None,
+            })
+            .collect()
+    })
 }
 
 /// The uses of a boundary, each with its ends in use direction.
@@ -1722,6 +1774,45 @@ mod tests {
             ring(&json!([{"entity":"a"}]), &missing).unwrap_err(),
             "fragment boundary has fragments with missing ends=1"
         );
+    }
+
+    #[test]
+    fn a_gap_that_rounding_leaves_is_closed_only_where_one_end_fits() {
+        let piece = |id: &str| json!({"entity": id});
+        let square = |gap: f64| {
+            BTreeMap::from([
+                ("a".to_owned(), line((0., 0.), (4., 0.))),
+                ("b".to_owned(), line((4. + gap, 0.), (4., 4.))),
+                ("c".to_owned(), line((4., 4. + gap), (0., 4.))),
+                ("d".to_owned(), line((0., 4.), (0., gap))),
+            ])
+        };
+        let boundary = json!([piece("a"), piece("b"), piece("c"), piece("d")]);
+        for gap in [0., 5. * EPS, 9. * EPS] {
+            let closed = ring(&boundary, &square(gap)).unwrap();
+            assert_eq!(closed.as_array().unwrap().len(), 4, "{gap}");
+            assert!(matches!(
+                loops(&boundary, &square(gap)),
+                Ok(Loops::One(ring)) if ring == closed
+            ));
+        }
+        // A gap that rounding doesn't explain stays a refusal.
+        let refused = ring(&boundary, &square(20. * EPS)).unwrap_err();
+        assert!(refused.contains("not uniquely closed"), "{refused}");
+        assert!(loops(&boundary, &square(20. * EPS)).is_err());
+        // A second end within the gap leaves open which pieces join.
+        let mut fork = square(5. * EPS);
+        fork.insert("e".to_owned(), line((4. - 5. * EPS, 0.), (8., 0.)));
+        let five = json!([piece("a"), piece("b"), piece("c"), piece("d"), piece("e")]);
+        assert!(ring(&five, &fork).is_err());
+        // So does a piece shorter than the gap.
+        let row = piece("a");
+        let short = vec![
+            (row.clone(), (0., 0.), (1., 0.)),
+            (row.clone(), (1. + 3. * EPS, 0.), (1. + 6. * EPS, 0.)),
+            (row, (1. + 9. * EPS, 0.), (0., 0.)),
+        ];
+        assert!(bridged(&short).is_none());
     }
 
     #[test]
