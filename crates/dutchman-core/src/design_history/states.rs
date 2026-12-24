@@ -15,6 +15,7 @@ use std::rc::Rc;
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, ResourceLimits};
 use cadmpeg_ir::design::container::Container;
+use cadmpeg_ir::design::dimension::Dimension;
 use cadmpeg_ir::design::edit::state_view::{EvaluationResolver, ResolvedState};
 use cadmpeg_ir::design::evaluation::{
     CurrentState, Evaluation, EvaluationStatus, StateBase, StateDelta,
@@ -210,7 +211,7 @@ struct Place<'a> {
     after: Position,
     /// The nearest feature before this one in its own container whose end state is this
     /// feature's input state: the members between that feature and this one (sketches,
-    /// datums, spreadsheets) leave the bodies as they are. `None` when the walk back reaches the
+    /// datums, spreadsheets, new components, suppressed steps) leave the bodies as they are. `None` when the walk back reaches the
     /// start of the container or a nested container.
     input_after: Option<FeatureId>,
 }
@@ -314,21 +315,34 @@ impl<'a> OutputIndex<'a> {
                     .push(body.as_str().to_owned());
             }
         }
-        // Features that only state a sketch, a datum or a spreadsheet: the model after one is the
-        // model before it.
+        let stored: BTreeSet<&str> = ir
+            .design
+            .evaluations
+            .iter()
+            .filter(|evaluation| evaluation.content.is_some())
+            .filter_map(|evaluation| match &evaluation.of {
+                Evaluated::State(Position::After(Member::Feature(feature)))
+                | Evaluated::Tool(feature) => Some(feature.as_str()),
+                Evaluated::State(_) => None,
+            })
+            .collect();
+        // Features that only state a sketch, a datum or a spreadsheet, and those that do nothing
+        // to a body and store no result: the model after one is the model before it.
         let bodyless: BTreeSet<&str> = ir
             .design
             .features
             .iter()
             .filter(|feature| {
                 !producers.contains(feature.id.as_str())
-                    && matches!(
+                    && (matches!(
                         feature.definition.operation,
                         FeatureOperation::Sketch(_)
                             | FeatureOperation::SpatialSketch(_)
                             | FeatureOperation::Spreadsheet(_)
                             | FeatureOperation::Datum(_)
-                    )
+                    ) || (!stored.contains(feature.id.as_str())
+                        && (feature.suppressed == Some(Dimension::Literal(true))
+                            || starts_a_component(&feature.definition.operation))))
             })
             .map(|feature| feature.id.as_str())
             .collect();
@@ -3309,6 +3323,21 @@ fn stored_piece(
 /// only the history keeps. Empty when the design layer stores no state on either side of it.
 pub fn made_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
     StateIndex::new(ir).made_by(feature)
+}
+
+/// Whether `operation` is Fusion's New Component item, which starts an empty component. A
+/// component made from bodies is an item of another type.
+fn starts_a_component(operation: &FeatureOperation) -> bool {
+    match operation {
+        FeatureOperation::Native { kind, .. } => kind.as_str() == "f3d:NewComponent",
+        FeatureOperation::Place(place) => serde_json::to_value(place).is_ok_and(|place| {
+            place
+                .pointer("/source_settings/f3d:item_kind/value/value")
+                .and_then(Value::as_str)
+                == Some("NewComponent")
+        }),
+        _ => false,
+    }
 }
 
 /// Whether `operation` is an extrude that sweeps one region of a sketch into a new solid by stated

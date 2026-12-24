@@ -1112,6 +1112,88 @@ fn input_after_skips_planes_and_sketches_between_the_feature_and_the_consumer() 
 }
 
 #[test]
+fn input_after_skips_only_steps_without_a_state_that_cannot_change_a_body() {
+    let item = |kind: &str| feature(2, "Item", super::super::tests::native(kind));
+    let placed = |kind: &str| {
+        feature(
+            2,
+            "Placed",
+            json!({"kind": "place", "value": {"occurrence": "test:model:occ#1", "constraints": [],
+                "native_options": {}, "source_settings": {"f3d:item_kind":
+                    {"kind": "text", "value": {"kind": "literal", "value": kind}}}}}),
+        )
+    };
+    let solid = |suppressed: bool| {
+        let mut step = feature(2, "Solid", extrude(1, Some(blind(3.0)), new_body()));
+        step["suppressed"] = json!({"kind": "literal", "value": suppressed});
+        step
+    };
+    let base = Some(feature_id(1));
+    for idle in [
+        placed("NewComponent"),
+        item("f3d:NewComponent"),
+        solid(true),
+    ] {
+        assert_eq!(input_after_of_cut_after(vec![idle.clone()]), base, "{idle}");
+        assert_eq!(
+            input_after_of_cut_after(vec![idle.clone(), sketch_feature(3)]),
+            base,
+            "{idle}"
+        );
+    }
+    let other = Some(feature_id(2));
+    for step in [
+        placed("Component Insert"),
+        item("f3d:BodyToComponent"),
+        item("f3d:Unknown"),
+        solid(false),
+    ] {
+        assert_eq!(
+            input_after_of_cut_after(vec![step.clone(), sketch_feature(3)]),
+            other,
+            "{step}"
+        );
+    }
+}
+
+#[test]
+fn a_body_after_a_new_component_is_named_beside_omitted_ones() {
+    let step = |kind: &str| {
+        let (ir, _, _) = second_body_after_a_sketch();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+        let ring: Vec<Value> = (0..4)
+            .map(|k| json!({"entity": format!("test:design:sketch-entity#2{k}")}))
+            .collect();
+        for step in wire["design"]["features"].as_array_mut().unwrap() {
+            if step["id"] == json!(feature_id(3)) {
+                step["definition"]["operation"]["value"]["profile"]["picks"]["value"] = json!([{"target": {"kind": "sketch_region", "value": {"sketch": sketch_id(2),
+                        "region": {"outer": ring, "holes": []}}}}]);
+            }
+        }
+        // The item stands between the first body and the sketch of the second.
+        let item = feature(9, "Item", super::super::tests::native(kind));
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(item);
+        let members = wire["design"]["containers"][0]
+            .pointer_mut("/value/members")
+            .and_then(Value::as_array_mut)
+            .unwrap();
+        members.insert(1, json!({"kind": "feature", "value": feature_id(9)}));
+        let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        crate::design_history::omitted::record(&mut ir, &[stopped("synthetic:stopped:body#0")]);
+        let index = super::StateIndex::new(&ir);
+        crate::design_history::state_pass::step(&index, &feature_id(3), false).1
+    };
+    assert_eq!(step("f3d:NewComponent"), ["synthetic:earlier:body#0"]);
+    let none: [&str; 0] = [];
+    assert_eq!(step("f3d:BodyToComponent"), none);
+    assert_eq!(step("f3d:Unknown"), none);
+}
+
+#[test]
 fn input_after_is_unset_when_only_sketches_come_before_the_consumer() {
     // The state stored after the cube is not this feature's input: nothing precedes it.
     let ir = design_only(
