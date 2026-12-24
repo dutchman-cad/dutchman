@@ -863,7 +863,7 @@ mod tests {
                 faces.push(json!({"name": "end", "area": 100.0, "point": [5.0, y, 5.0],
                     "plane_normal": [0.0, 1.0, 0.0]}));
             }
-            faces.extend(hole.map(|x| hole_at(x)));
+            faces.extend(hole.map(hole_at));
             faces
         }
 
