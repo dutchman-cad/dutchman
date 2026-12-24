@@ -3009,7 +3009,8 @@ before the file is open, no step is listed, which doesn't mean that every step r
 A finished assembly whose steps work on named bodies, or repeat named steps, is compared body by body
 with the same assembly written from its original geometry. If a body has another volume or place,
 `ok` is `false`, `verification.status` is `partial`, and the exit code is 3. The `reason` code is
-`wrong_bodies`, unless geometry or parts are also missing. The file keeps its history.
+`wrong_bodies`, unless geometry or parts are also missing. The file keeps its history, also in a
+folder run with a STEP file of the same name beside it.
 
 ### FreeCAD relationship losses
 
