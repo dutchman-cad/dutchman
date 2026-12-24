@@ -481,6 +481,26 @@ mod tests {
     }
 
     #[test]
+    fn a_new_body_step_states_only_the_bodies_it_made() {
+        for second in ["Flange", "Main"] {
+            let model = json!({
+                "bodies": [{"id": "a", "name": "Main"}, {"id": "b", "name": second}],
+                "features": [
+                    {"id": "first", "ordinal": 1, "outputs": ["a"]},
+                    {"id": "next", "ordinal": 2, "outputs": ["a", "b"]},
+                ],
+            });
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("a".into(), "Main".into()));
+            let names = extrude::body_names(&model["features"][1], &mut ctx, "new_body");
+            // The body's identity says it is new, whatever its name; a taken name is not
+            // stated again.
+            let expected = if second == "Main" { "Main (2)" } else { second };
+            assert_eq!(names, Some(vec![expected.to_owned()]));
+        }
+    }
+
+    #[test]
     fn a_failed_combine_leaves_the_group_held_back() {
         let model = model(definition("join", false, "o", &["a", "b", "c"]));
         let (mut ctx, _) = made(&model);

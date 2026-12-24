@@ -215,18 +215,15 @@ fn read(
             .and_then(Value::as_array)
             .ok_or_else(|| "SolidCraft listed no bodies".to_owned())?;
         for wanted in worked_on(step) {
-            // Names that differ only in case are not told apart for certain.
-            let folded = wanted.to_lowercase();
-            let mut exact = false;
+            // SolidCraft compares names exactly, case included.
             let mut owners = Vec::new();
             for body in bodies {
                 let Some(name) = body.get("name").and_then(Value::as_str) else {
                     continue;
                 };
-                if name.to_lowercase() != folded {
+                if name != wanted {
                     continue;
                 }
-                exact |= name == wanted;
                 let maker = body
                     .get("feature")
                     .and_then(Value::as_u64)
@@ -238,7 +235,7 @@ fn read(
                 Some(part) => owners.iter().all(|owner| *owner == Some(part)),
                 None => owners.len() == 1,
             };
-            if !exact || !own {
+            if owners.is_empty() || !own {
                 let row = json!({"id": step.get("id"), "name": step.get("name")});
                 let why = format!(
                     "the body it names, \"{wanted}\", is not certainly a body of its own part"
@@ -324,22 +321,22 @@ mod tests {
     #[test]
     fn a_chamfer_on_the_wrong_part_is_removed_and_never_verified() {
         // The first part holds the name; SolidCraft renamed the second part's body.
-        let cases = [
-            vec![
-                json!({"name": "Block", "feature": 10}),
-                json!({"name": "Block (2)", "feature": 11}),
-            ],
-            // Names that differ only in case are two bodies that may be taken for one.
-            vec![
-                json!({"name": "block", "feature": 10}),
-                json!({"name": "Block", "feature": 11}),
-            ],
-        ];
-        for bodies in cases {
-            let (check, steps) = checked(bodies);
-            assert!(!matches!(check, Check::Verified), "{check:?}");
-            assert_eq!(steps, 2);
-        }
+        let (check, steps) = checked(vec![
+            json!({"name": "Block", "feature": 10}),
+            json!({"name": "Block (2)", "feature": 11}),
+        ]);
+        assert!(!matches!(check, Check::Verified), "{check:?}");
+        assert_eq!(steps, 2);
+    }
+
+    #[test]
+    fn a_name_that_differs_in_case_is_another_body() {
+        let (check, steps) = checked(vec![
+            json!({"name": "block", "feature": 10}),
+            json!({"name": "Block", "feature": 11}),
+        ]);
+        assert!(matches!(check, Check::Verified), "{check:?}");
+        assert_eq!(steps, 3);
     }
 
     #[test]
