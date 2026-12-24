@@ -982,7 +982,7 @@ mod carried_arc_tests {
             let turn = read("major_angle");
             // The start, middle, and end of the arc, each carried by the map itself.
             for part in [0.0, 0.5, 1.0] {
-                let a = start + part * (end - start);
+                let a: f64 = start + part * (end - start);
                 let (u, v) = (5.0 + 2.0 * a.cos(), -2.0 + 2.0 * a.sin());
                 let want = [m[0][0] * u + m[0][1] * v, m[1][0] * u + m[1][1] * v];
                 let t = bound(0) + part * (bound(1) - bound(0));
