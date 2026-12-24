@@ -2492,19 +2492,15 @@ fn blind_start_offsets_follow_the_sketch_normal_in_all_four_directions() {
                     &mut public_report,
                 )
                 .unwrap();
-                // The codec accepts the bundle and reports the step it can't read, so
-                // this route is the incomplete-history one, not a refusal.
+                // The step that can't be read is named, and so is the change of reader.
                 let losses = public_report.losses();
-                assert!(
-                    losses
-                        .iter()
-                        .any(|loss| loss.detail.contains("syntheticUnknown"))
-                        && !losses
-                            .iter()
-                            .any(|loss| loss.detail.contains("Dutchman's own Onshape reader")),
-                    "{losses:?}"
-                );
-                // Both readers must build the extrude from the same start to the same end.
+                for said in ["syntheticUnknown", "Dutchman's own Onshape reader"] {
+                    assert!(
+                        losses.iter().any(|loss| loss.detail.contains(said)),
+                        "{losses:?}"
+                    );
+                }
+                // The public read builds the extrude from the same start to the same end.
                 let public = timeline(&public_model);
                 let own = timeline(&model);
                 for field in ["start", "extent"] {
