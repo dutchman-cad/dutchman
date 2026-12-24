@@ -1,4 +1,4 @@
-### Appearance
+### Formats
 
 - Color flat faces with more than 128 edges in the right place. Their point came from the outer
   outline alone, so it could be in a hole, where the color went to no face or to another one, and
