@@ -379,14 +379,13 @@ fn affine(entity: &Value, m: [[f64; 2]; 2]) -> Option<Value> {
                     }
                 }
             } else {
+                // The ellipse's own angle of the point at the arc's angle a is a + gamma. An arc's
+                // sweep is signed, so its two ends keep their order.
                 let bounds = if kind == "arc" {
-                    let start = number(geometry.get("start_angle"))? - gamma;
-                    let mut sweep =
-                        number(geometry.get("end_angle"))? - number(geometry.get("start_angle"))?;
-                    if sweep <= 0.0 {
-                        sweep += std::f64::consts::TAU;
-                    }
-                    Some([start, start + sweep])
+                    Some([
+                        number(geometry.get("start_angle"))? + gamma,
+                        number(geometry.get("end_angle"))? + gamma,
+                    ])
                 } else {
                     None
                 };
@@ -935,5 +934,42 @@ mod path_tests {
         assert!(map(&feature, &definition, &mut ctx, &mut report, &mut [])
             .unwrap_err()
             .contains("needs SolidCraft"));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod carried_arc_tests {
+    use super::*;
+
+    #[test]
+    fn a_stretched_arc_keeps_its_ends_and_the_side_it_runs_on() {
+        // A plane map with a turn and unequal stretch, as a tilted section has.
+        let m = [[1.3, 0.4], [-0.2, 0.9]];
+        for (start, end) in [(0.3, 1.9), (1.9, 0.3), (-0.4, 0.8)] {
+            let arc = json!({"geometry":{"kind":"arc","center":{"u":5.0,"v":-2.0},
+                "radius":2.0,"start_angle":start,"end_angle":end}});
+            let out = affine(&arc, m).unwrap();
+            let g = &out["geometry"];
+            assert_eq!(g["kind"], "ellipse");
+            let read = |key: &str| g[key].as_f64().unwrap();
+            let bound = |i: usize| g["bounds"][i].as_f64().unwrap();
+            let turn = read("major_angle");
+            // The start, middle, and end of the arc, each carried by the map itself.
+            for part in [0.0, 0.5, 1.0] {
+                let a = start + part * (end - start);
+                let (u, v) = (5.0 + 2.0 * a.cos(), -2.0 + 2.0 * a.sin());
+                let want = [m[0][0] * u + m[0][1] * v, m[1][0] * u + m[1][1] * v];
+                let t = bound(0) + part * (bound(1) - bound(0));
+                let (x, y) = (read("major_radius") * t.cos(), read("minor_radius") * t.sin());
+                let got = [
+                    g["center"]["u"].as_f64().unwrap() + x * turn.cos() - y * turn.sin(),
+                    g["center"]["v"].as_f64().unwrap() + x * turn.sin() + y * turn.cos(),
+                ];
+                for (got, want) in got.into_iter().zip(want) {
+                    assert!((got - want).abs() < 1e-12, "{got} {want}");
+                }
+            }
+        }
     }
 }
