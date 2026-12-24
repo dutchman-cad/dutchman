@@ -108,7 +108,7 @@ pub(super) enum Round {
 }
 
 #[derive(Debug)]
-pub(super) struct Cylinder {
+pub(in super::super) struct Cylinder {
     pub origin: V3,
     pub axis: V3,
     pub radius: f64,

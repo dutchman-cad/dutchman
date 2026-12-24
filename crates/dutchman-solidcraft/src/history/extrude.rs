@@ -8,7 +8,7 @@ use super::{name, Context};
 
 mod offset_end;
 pub(super) mod open_join;
-mod place;
+pub(super) mod place;
 mod planes;
 
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
@@ -2699,15 +2699,8 @@ fn side(
                         return Ok(Side::ToPlane(point, 0.0));
                     }
                     let cylinder = super::face_profile::end_cylinder(feature, value, ctx);
-                    if let Some((far, (origin, axis, radius, band))) = far.zip(cylinder) {
-                        settled = place::Cylinder {
-                            origin,
-                            axis,
-                            radius,
-                            band,
-                            corners: Vec::new(),
-                        }
-                        .settle(travel, start, far);
+                    if let Some((far, cylinder)) = far.zip(cylinder) {
+                        settled = cylinder.settle(travel, start, far);
                     }
                     let point = super::face_profile::cylinder_end(
                         feature,

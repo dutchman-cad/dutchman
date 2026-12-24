@@ -2409,25 +2409,26 @@ pub(super) fn cylinder_end(
     Ok(point)
 }
 
-/// The cylinder [`cylinder_end`] ends at: a point on its axis, the axis, the radius, and the heights
-/// from that point the face runs between, where it is a whole band.
+/// The cylinder [`cylinder_end`] ends at, with no corners. It has a band only where the face is a
+/// whole one.
 pub(super) fn end_cylinder(
     feature: &Value,
     value: &Value,
     ctx: &Context,
-) -> Option<(V3, V3, f64, Option<(f64, f64)>)> {
+) -> Option<super::extrude::place::Cylinder> {
     let faces = boundaries(feature, value, ctx).ok()?;
     let [face] = faces.as_slice() else {
         return None;
     };
     let cylinder = cylinder_carrier(face, false).ok()?;
     let whole = cylinder.curved.len() == 2 && cylinder.curved.iter().all(|curve| curve.3);
-    Some((
-        cylinder.origin,
-        cylinder.axis,
-        cylinder.radius,
-        whole.then_some((cylinder.low, cylinder.high)),
-    ))
+    Some(super::extrude::place::Cylinder {
+        origin: cylinder.origin,
+        axis: cylinder.axis,
+        radius: cylinder.radius,
+        band: whole.then_some((cylinder.low, cylinder.high)),
+        corners: Vec::new(),
+    })
 }
 
 /// Reduce only an axial end whose own stored cap identifies one rim plane.
@@ -5378,8 +5379,8 @@ mod tests {
         assert!(positive[0] > 0.0 && negative[0] < 0.0);
         let entered = cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0], true).unwrap();
         assert!(entered[0] < 0.0);
-        let (_, _, radius, band) = end_cylinder(&feature, &value, &ctx).unwrap();
-        assert_eq!((radius, band), (5.0, Some((0.0, 8.0))));
+        let found = end_cylinder(&feature, &value, &ctx).unwrap();
+        assert_eq!((found.radius, found.band), (5.0, Some((0.0, 8.0))));
         assert!(cylinder_end(&feature, &value, &mut ctx, [0.6, 0.0, 0.8], false).is_ok());
         assert!(ctx.terminal_faces[0].cylindrical_terminal);
         // A generator parallel to the cylinder either never meets it or lies on it:
