@@ -103,7 +103,7 @@ impl SolidCraftWriter {
                 .collect();
             let mut unread = None;
             if failures.is_empty() {
-                match crate::body_owners::check(cli.as_ref(), budget, &bytes) {
+                match crate::body_owners::check(cli.as_ref(), budget, &bytes, &result) {
                     crate::body_owners::Owners::Own => {}
                     crate::body_owners::Owners::Foreign(rows) => failures = rows,
                     crate::body_owners::Owners::Unread(why) => unread = Some(why),

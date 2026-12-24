@@ -38,10 +38,48 @@ fn worked_on(step: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// Reads the body names of the design in `bytes` right before each step that names a body. A
-/// design of one component has no other part to hit.
-pub(crate) fn check(cli: &dyn SolidCraftEvaluator, timeout: Duration, bytes: &[u8]) -> Owners {
-    match read(cli, timeout, bytes) {
+/// `name` without its case and numbered suffixes, as two names SolidCraft could take for one.
+fn stem(name: &str) -> String {
+    let mut stem = name.to_lowercase();
+    while let Some((base, _)) = stem
+        .strip_suffix(')')
+        .and_then(|name| name.rsplit_once(" ("))
+        .filter(|(_, count)| count.parse::<u32>().is_ok())
+    {
+        stem = base.to_owned();
+    }
+    stem
+}
+
+/// Whether `name`, worked on by a step of component `part`, can only mean that part's body: the
+/// part states it, no other states one like it, and the finished design holds no other.
+fn certain(
+    name: &str,
+    part: Option<u64>,
+    stated: &[(Option<u64>, &str)],
+    finished: &[&str],
+) -> bool {
+    let like = stem(name);
+    let mut alike = finished.iter().filter(|other| stem(other) == like);
+    let only = alike.next().is_none_or(|first| *first == name) && alike.next().is_none();
+    only && stated
+        .iter()
+        .any(|(owner, other)| *owner == part && *other == name)
+        && stated
+            .iter()
+            .all(|(owner, other)| *owner == part || stem(other) != like)
+}
+
+/// Reads the body names of the design in `bytes` right before each step that names a body whose
+/// name could mean another one. `finished` is the evaluation of the whole design. A design of
+/// one component has no other part to hit.
+pub(crate) fn check(
+    cli: &dyn SolidCraftEvaluator,
+    timeout: Duration,
+    bytes: &[u8],
+    finished: &Value,
+) -> Owners {
+    match read(cli, timeout, bytes, finished) {
         Ok(failures) if failures.is_empty() => Owners::Own,
         Ok(failures) => Owners::Foreign(failures),
         Err(why) => Owners::Unread(format!(
@@ -54,6 +92,7 @@ fn read(
     cli: &dyn SolidCraftEvaluator,
     timeout: Duration,
     bytes: &[u8],
+    finished: &Value,
 ) -> Result<Vec<(Value, String)>, String> {
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|err| err.to_string())?;
     let document: Value = serde_json::from_reader(
@@ -75,13 +114,39 @@ fn read(
         .iter()
         .filter_map(|feature| Some((id(feature)?, component(feature))))
         .collect();
-    // Each step that names a body, with the feature the design stands at right before it.
+    let stated: Vec<(Option<u64>, &str)> = features
+        .iter()
+        .flat_map(|feature| {
+            let part = component(feature);
+            let names = feature.get("body_names").and_then(Value::as_array);
+            names
+                .into_iter()
+                .flatten()
+                .filter_map(move |name| Some((part, name.as_str()?)))
+        })
+        .collect();
+    let finished: Vec<&str> = finished
+        .get("bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|body| body.get("name").and_then(Value::as_str))
+        .collect();
+    // Steps past the rollback bar change nothing that is shown.
+    let end = document
+        .get("marker")
+        .and_then(Value::as_u64)
+        .and_then(|marker| usize::try_from(marker).ok())
+        .unwrap_or(features.len());
+    // Each step to ask about, with the feature the design stands at right before it.
     let steps: Vec<(u64, &Value)> = features
         .iter()
-        .zip(features.iter().skip(1))
+        .zip(features.iter().take(end).skip(1))
         .filter(|(_, step)| {
             step.get("suppressed").and_then(Value::as_bool) != Some(true)
-                && !worked_on(step).is_empty()
+                && worked_on(step)
+                    .into_iter()
+                    .any(|name| !certain(name, component(step), &stated, &finished))
         })
         .filter_map(|(before, step)| Some((id(before)?, step)))
         .collect();
@@ -177,8 +242,13 @@ mod tests {
 
     /// Two parts: the first imports a body, the second makes one and chamfers "Block".
     fn design() -> Vec<u8> {
+        marked(3)
+    }
+
+    fn marked(marker: u64) -> Vec<u8> {
         crate::container::Container::empty()
             .finish(&json!({
+                "marker": marker,
                 "components": [{"id": 1}, {"id": 2}],
                 "features": [
                     {"id": 10, "name": "Given", "type": "sketch", "component": 1},
@@ -232,6 +302,42 @@ mod tests {
             assert!(!matches!(check, Check::Verified), "{check:?}");
             assert_eq!(steps, 2);
         }
+    }
+
+    #[test]
+    fn only_a_name_that_could_mean_another_body_is_asked_about() {
+        let stated = [(Some(2), "Block"), (Some(1), "Base")];
+        assert!(certain("Block", Some(2), &stated, &["Block", "Base"]));
+        // Gone by the end of the design.
+        assert!(certain("Block", Some(2), &stated, &["Base"]));
+        for finished in [
+            &["Block", "block"][..],
+            &["Block", "Block (2)"],
+            &["Block (2)"],
+        ] {
+            assert!(
+                !certain("Block", Some(2), &stated, finished),
+                "{finished:?}"
+            );
+        }
+        assert!(!certain("Base", Some(2), &stated, &[]));
+    }
+
+    #[test]
+    fn steps_past_the_rollback_bar_are_not_asked_about() {
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(Holding(vec![
+            json!({"name": "Block", "feature": 10}),
+        ])));
+        let owners = check(
+            writer
+                .selected_evaluator(&writer.verification)
+                .unwrap()
+                .as_ref(),
+            Duration::from_secs(1),
+            &marked(2),
+            &json!({"bodies": []}),
+        );
+        assert!(matches!(owners, Owners::Own));
     }
 
     #[test]
