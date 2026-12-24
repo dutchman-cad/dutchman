@@ -11330,12 +11330,18 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!({"id": "synthetic:model:body#root", "kind": "general"}));
+        let placements: Vec<Value> = wire["model"]["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["id"].clone())
+            .collect();
         wire["model"]["product_definitions"] = json!([
             {"id": block, "kind": "part", "bodies": body, "bom_properties": {},
                 "storage": {"kind": "embedded"}, "occurrences": [], "instance_bodies": []},
             {"id": root, "kind": "part", "bodies": ["synthetic:model:body#root"],
                 "bom_properties": {}, "storage": {"kind": "file", "document": {}},
-                "occurrences": [], "instance_bodies": []}
+                "occurrences": placements, "instance_bodies": []}
         ]);
         for feature in wire["design"]["features"].as_array_mut().unwrap() {
             feature["component"] = json!(block);
