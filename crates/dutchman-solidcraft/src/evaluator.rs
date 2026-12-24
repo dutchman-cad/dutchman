@@ -858,6 +858,7 @@ impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
 }
 
 /// Gives every call only the time left until one shared end.
+#[derive(Debug)]
 pub(crate) struct Until<'a, E: ?Sized> {
     pub(crate) evaluator: &'a E,
     pub(crate) started: dutchman_core::time::Instant,
