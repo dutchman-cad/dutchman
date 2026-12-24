@@ -1842,8 +1842,8 @@ impl<'a> StateIndex<'a> {
             .ok_or("its input or output state is missing")?;
         let results: Vec<&String> = change.results.iter().map(|(id, _)| id).collect();
         if crate::assembly::is_slice(&self.ir.design) {
-            // The states of one part's slice name no owners. A body the part held before, or
-            // ends with, is its own.
+            // The states of one part's slice name no owners, and hold bodies of other parts that
+            // its steps name or change. Only a body the part ends with is surely its own.
             let ends: BTreeSet<&str> = self
                 .ir
                 .geometry
@@ -1851,12 +1851,16 @@ impl<'a> StateIndex<'a> {
                 .iter()
                 .map(|body| body.id.as_str())
                 .collect();
-            let own = |id: &&String| change.held.contains(id) || ends.contains(id.as_str());
-            return results
+            return if change
+                .replaced
                 .iter()
-                .all(own)
-                .then_some(())
-                .ok_or(ELSEWHERE.into());
+                .chain(results)
+                .all(|id| ends.contains(id.as_str()))
+            {
+                Ok(())
+            } else {
+                Err(ELSEWHERE.into())
+            };
         }
         let scope = place.scope.definition.as_str();
         for (after, ids) in [(false, change.replaced.iter().collect()), (true, results)] {

@@ -608,11 +608,11 @@ newer, a plane square to its axis and a coaxial cylinder of its radius; at a str
 chamfer that also runs along a curve, or of one beside a curve,
 on 0.46.1 or newer, two square planes, with every edge SolidCraft's tangent chain carries the chamfer on to square too (older targets name the release); as SolidCraft's replay reports them. Unequal distances and other angles
 map on straight edges when the source's body has the chamfer's face, as a Fusion design stores it
-right after the chamfer, or else as the design ends with it: the face order that puts it there, between that face's own boundary edges along the input edge, is taken. On a
+right after the chamfer, or, only where it stores no usable state there, as the design ends with it: the face order that puts it there, between that face's own boundary edges along the input edge, is taken. On a
 full circle between such a plane and cylinder, the order is taken that puts both of the
 chamfer's edges on circles of that body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
-face (the one facing up most) would put the cut elsewhere on that body. A chamfer face that neither body has, an edge whose faces SolidCraft
+face (the one facing up most) would put the cut elsewhere on that body. A chamfer face that this body does not have, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
 cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
 offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along

@@ -1275,6 +1275,31 @@ fn a_rewritten_body_of_another_component_is_refused() {
 }
 
 #[test]
+fn a_part_slice_rewrites_only_bodies_the_part_ends_with() {
+    let whole = history(|_, _| Vec::new());
+    let cube = crate::ir_wire::to_value(&whole).unwrap()["geometry"].clone();
+    for (own, foreign) in [(true, false), (false, true)] {
+        let ir = history(|earlier, _| {
+            let before = if own { &cube } else { earlier };
+            let mut after = before.clone();
+            after["bodies"][0]["name"] = json!("Grid");
+            vec![state(1, 1, before), state(2, 2, &after)]
+        });
+        let wire = crate::ir_wire::to_value(&ir).unwrap();
+        let timeline = wire["design"]["containers"][0]["value"]["id"].to_string();
+        let text = wire
+            .to_string()
+            .replace(&timeline, "\"dutchman:slice:container#timeline\"");
+        let ir = crate::ir_wire::from_str(&text).unwrap();
+        assert!(crate::assembly::is_slice(&ir.design));
+        let index = super::StateIndex::new(&ir);
+        let change = index.rewritten(&feature_id(2)).unwrap();
+        let stays = index.stays_in_component(&feature_id(2), &change);
+        assert_eq!(stays.is_err(), foreign, "{stays:?}");
+    }
+}
+
+#[test]
 fn a_rewrite_by_the_last_step_leaves_the_finished_design() {
     let ir = history(|_, _| Vec::new());
     let geometry = crate::ir_wire::to_value(&ir).unwrap()["geometry"].clone();

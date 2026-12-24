@@ -901,12 +901,8 @@ fn import_history_bodies(
     nests: &[StoredBody],
     ctx: &mut Context,
 ) -> Result<Value, String> {
-    let positions: HashMap<_, _> = nests
-        .iter()
-        .enumerate()
-        .map(|(i, nest)| (nest.id.as_str(), i))
-        .collect();
-    if positions.len() != nests.len() {
+    let distinct: HashSet<&str> = nests.iter().map(|nest| nest.id.as_str()).collect();
+    if distinct.len() != nests.len() {
         return Err(format!("its {} bodies do not have distinct stored states; a partial import is not supported yet", nests.len()));
     }
     let source = ctx.source.ok_or("its source geometry is not available")?;
@@ -944,7 +940,35 @@ fn import_history_bodies(
     let mut part = source.clone();
     part.ir.geometry =
         serde_json::from_value(Value::Object(records)).map_err(|why| why.to_string())?;
-    // The order the base feature selects them in, whichever state held each.
+    let ids: Vec<&str> = nests.iter().map(|nest| nest.id.as_str()).collect();
+    let (text, order) = whole_shapes(&mut part, &ids)?;
+    let mut taken = Names::of(ctx);
+    let mut names = Vec::new();
+    for position in order {
+        let nest = nests
+            .get(position)
+            .ok_or("its stored body order is unavailable")?;
+        let name = taken.claim(base_name(nest.name.as_deref()));
+        ctx.named_bodies.push((nest.id.clone(), name.clone()));
+        names.push(name);
+    }
+    hold(ctx, &names, &part);
+    let id = ctx.id();
+    ctx.builds = true;
+    let name = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Base Feature{id}"));
+    Ok(
+        json!({"id": id, "name": name, "type": "import", "suppressed": false,
+        "file": format!("{name}.step"), "step": "", STEP: text, "body_names": names}),
+    )
+}
+
+/// The STEP text of `part`, which holds the bodies `ids` and no other, and which of them each of
+/// its shapes is. Every body must write whole, as one shape.
+fn whole_shapes(part: &mut Model, ids: &[&str]) -> Result<(String, Vec<usize>), String> {
+    let positions: HashMap<_, _> = ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
+    // The order they are asked for in, whichever state held each.
     part.ir
         .geometry
         .bodies
@@ -954,9 +978,9 @@ fn import_history_bodies(
         .regions
         .sort_by_key(|region| positions.get(region.body.as_str()).copied());
     let mut losses = Report::default();
-    let text = step::restate(&part, &mut losses).map_err(|why| why.to_string())?;
+    let text = step::restate(part, &mut losses).map_err(|why| why.to_string())?;
     if step::opened_or_left_out(&text, &losses) {
-        return Err(format!("its {} stored bodies do not all write as STEP whole: a solid would open as a surface or faces would be left out; importing them is not supported yet", nests.len()));
+        return Err(format!("its {} stored bodies do not all write as STEP whole: a solid would open as a surface or faces would be left out; importing them is not supported yet", ids.len()));
     }
     // STEP emits solid/sheet regions in arena order. Require one emitted region per
     // stored body so names never silently select a fragment or a different output.
@@ -980,32 +1004,13 @@ fn import_history_bodies(
             .ok_or("its stored region belongs to an unselected body")?;
         order.push(position);
     }
-    if order.len() != nests.len()
-        || order.iter().copied().collect::<BTreeSet<_>>().len() != nests.len()
-        || super::faces::shape_count(&text) != nests.len()
+    if order.len() != ids.len()
+        || order.iter().copied().collect::<BTreeSet<_>>().len() != ids.len()
+        || super::faces::shape_count(&text) != ids.len()
     {
-        return Err(format!("its {} stored bodies cannot each be matched to one imported shape; naming them is not supported yet", nests.len()));
+        return Err(format!("its {} stored bodies cannot each be matched to one imported shape; naming them is not supported yet", ids.len()));
     }
-    let mut taken = Names::of(ctx);
-    let mut names = Vec::new();
-    for position in order {
-        let nest = nests
-            .get(position)
-            .ok_or("its stored body order is unavailable")?;
-        let name = taken.claim(base_name(nest.name.as_deref()));
-        ctx.named_bodies.push((nest.id.clone(), name.clone()));
-        names.push(name);
-    }
-    hold(ctx, &names, &part);
-    let id = ctx.id();
-    ctx.builds = true;
-    let name = name(feature)
-        .map(str::to_owned)
-        .unwrap_or_else(|| format!("Base Feature{id}"));
-    Ok(
-        json!({"id": id, "name": name, "type": "import", "suppressed": false,
-        "file": format!("{name}.step"), "step": "", STEP: text, "body_names": names}),
-    )
+    Ok((text, order))
 }
 
 /// A model holding only the records of the stored state that holds `nest`, with `model`'s source
@@ -1151,20 +1156,10 @@ fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Resul
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = nested_model(model, nest, name, ctx)?;
-    body_step(label, name, &part, &nest.id, &mut Report::default())
-}
-
-/// The STEP text of the body `id` of `part`, as `label` feature `name` imports it.
-fn body_step(
-    label: &str,
-    name: &str,
-    part: &Model,
-    id: &str,
-    losses: &mut Report,
-) -> Result<String, String> {
-    let part = dutchman_core::with_bodies(part, &[id], name.to_owned())
+    let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.to_owned())
         .map_err(|why| format!("{label} \"{name}\": {why}"))?;
-    let text = step::restate(&part, losses).map_err(|err| format!("{label} \"{name}\": {err}"))?;
+    let text = step::restate(&part, &mut Report::default())
+        .map_err(|err| format!("{label} \"{name}\": {err}"))?;
     if super::faces::shape_count(&text) != 1 {
         return Err(format!(
             "{label} \"{name}\": its history body does not restate as exactly one solid or sheet"
@@ -1736,15 +1731,11 @@ pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Val
     let title = name(feature).unwrap_or("Pattern");
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = shown_records(model, change.records, title);
-    let mut imports = Vec::with_capacity(change.results.len());
-    for (id, _) in &change.results {
-        let mut losses = Report::default();
-        let text = body_step("adjusting pattern", title, &part, id, &mut losses)?;
-        if step::opened_or_left_out(&text, &losses) {
-            return Err(format!("adjusting pattern \"{title}\": its stored result does not write as STEP whole; importing it is not supported yet"));
-        }
-        imports.push(text);
-    }
+    let ids: Vec<&str> = change.results.iter().map(|(id, _)| id.as_str()).collect();
+    let refused = |why: String| format!("adjusting pattern \"{title}\": {why}");
+    // All of them are cut from the state together, so it is read once.
+    let mut part = dutchman_core::with_bodies(&part, &ids, title.to_owned()).map_err(refused)?;
+    let (text, order) = whole_shapes(&mut part, &ids).map_err(refused)?;
     if !names.is_empty() {
         let id = ctx.id();
         ctx.extra
@@ -1754,18 +1745,22 @@ pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Val
     ctx.named_bodies.retain(|(_, name)| !names.contains(name));
     ctx.generated_bodies
         .retain(|(_, name)| !names.contains(name));
-    let mut mapped = Vec::with_capacity(imports.len());
-    for ((body, stated), text) in change.results.iter().zip(imports) {
-        let id = ctx.id();
-        let known = free_name(stated.as_deref(), ctx);
-        ctx.named_bodies.push((body.clone(), known.clone()));
-        mapped.push(json!({"id":id,"name":title,"type":"import",
-            "suppressed":false,"file":format!("Pattern{id}.step"),"step":"",STEP:text,"body_names":[known]}));
+    let id = ctx.id();
+    let mut known = Vec::with_capacity(order.len());
+    for position in order {
+        let (body, stated) = change
+            .results
+            .get(position)
+            .ok_or("its stored body order is unavailable")?;
+        let name = free_name(stated.as_deref(), ctx);
+        ctx.named_bodies.push((body.clone(), name.clone()));
+        known.push(name);
     }
-    let last = mapped.pop().ok_or("its stored pattern result is empty")?;
-    ctx.extra.extend(mapped);
     ctx.builds = true;
-    Ok(last)
+    Ok(
+        json!({"id": id, "name": title, "type": "import", "suppressed": false,
+        "file": format!("Pattern{id}.step"), "step": "", STEP: text, "body_names": known}),
+    )
 }
 
 /// The source bodies an emitted feature imports as the design ends with them.
@@ -2035,6 +2030,21 @@ mod tests {
             let live: Vec<&str> = ctx.named_bodies.iter().map(|(_, name)| &**name).collect();
             assert_eq!(live, ["Lid", named]);
         }
+
+        // A copy that stays apart comes in with the changed body, as one import of two shapes.
+        let mut copy = renamed(&prism(&square, 10.0), "synthetic:copy:");
+        copy["bodies"][0]["name"] = json!("Copy");
+        let source = stored_steps(&before, &together(&copy, &after));
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.named_bodies.extend(names);
+        let mapped = adjusted_pattern(&grid, &mut ctx).unwrap();
+        assert_eq!(ctx.extra.len(), 1);
+        let text = mapped["_step"].as_str().unwrap();
+        assert_eq!(super::super::faces::shape_count(text), 2);
+        let mut two = mapped["body_names"].as_array().unwrap().clone();
+        two.sort_by_key(|name| name.as_str().map(str::to_owned));
+        assert_eq!(two, [json!("Copy"), json!("Grid body")]);
     }
 
     #[test]

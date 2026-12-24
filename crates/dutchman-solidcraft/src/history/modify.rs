@@ -895,9 +895,10 @@ pub(super) fn mirror(
                 let selection = seed.get("value").unwrap_or(&Value::Null);
                 let named = bodies(source, selection, ctx)?;
                 // The outputs don't say whether the mirror joined a body the design doesn't end
-                // with.
-                if named.iter().any(|(id, _)| id.is_none()) {
-                    unshown.extend(among_several(source, selection, ctx));
+                // with, whatever id the history knows it by.
+                let picked = among_several(source, selection, ctx);
+                if picked.iter().any(|id| ctx.row("bodies", id).is_none()) {
+                    unshown.extend(picked);
                 }
                 seeds_found.extend(named);
             }
@@ -1094,16 +1095,27 @@ const JOIN_UNSHOWN: &str = "the stored states do not show whether it joins its c
 /// The ids a Fusion step picks from an input state that holds several bodies; none for any other
 /// selection.
 fn among_several(source: &Value, selection: &Value, ctx: &Context) -> Vec<String> {
-    let several = super::from_fusion(source)
-        && selection.get("kind").and_then(Value::as_str) == Some("historical")
-        && selection
-            .pointer("/value/state")
-            .and_then(Value::as_str)
-            .and_then(|id| ctx.row("feature_input_topologies", id))
-            .and_then(|state| state.get("bodies")?.as_array())
-            .is_some_and(|held| held.len() > 1);
-    selection
-        .pointer("/value/bodies")
+    if !super::from_fusion(source) {
+        return Vec::new();
+    }
+    let (state, picked) = match selection.get("kind").and_then(Value::as_str) {
+        Some("historical") => (
+            selection
+                .pointer("/value/state")
+                .and_then(Value::as_str)
+                .and_then(|id| ctx.row("feature_input_topologies", id)),
+            selection.pointer("/value/bodies"),
+        ),
+        Some("bodies") => (
+            ctx.implicit_input_states(source).next(),
+            selection.get("value"),
+        ),
+        _ => return Vec::new(),
+    };
+    let several = state
+        .and_then(|state| state.get("bodies")?.as_array())
+        .is_some_and(|held| held.len() > 1);
+    picked
         .and_then(Value::as_array)
         .filter(|_| several)
         .into_iter()
@@ -3127,22 +3139,28 @@ mod tests {
             (before.clone(), None),
         ] {
             let source = stored_steps(&before, &after);
-            let mut ctx = Context::testing(&model);
-            ctx.set_source(&source);
-            ctx.named_bodies
-                .push(("synthetic:lid:body#0".into(), "Lid".into()));
-            ctx.generated_bodies.push((
-                ("f3d:design:feature#1".into(), "synthetic:rib:body#0".into()),
-                "Rib".into(),
-            ));
-            let mapped = mirror(&feature, &definition, &mut ctx);
-            match joins {
-                Some(joins) => {
-                    let mapped = mapped.unwrap();
-                    assert_eq!(mapped["bodies"], json!(["Rib"]));
-                    assert_eq!(mapped["combine"], json!(joins));
+            // Known only by the step that made it, or by its id, as an import registers it.
+            for by_id in [false, true] {
+                let mut ctx = Context::testing(&model);
+                ctx.set_source(&source);
+                ctx.named_bodies
+                    .push(("synthetic:lid:body#0".into(), "Lid".into()));
+                let rib = "synthetic:rib:body#0".to_owned();
+                if by_id {
+                    ctx.named_bodies.push((rib, "Rib".into()));
+                } else {
+                    ctx.generated_bodies
+                        .push((("f3d:design:feature#1".into(), rib), "Rib".into()));
                 }
-                None => assert!(mapped.unwrap_err().starts_with(JOIN_UNSHOWN)),
+                let mapped = mirror(&feature, &definition, &mut ctx);
+                match joins {
+                    Some(joins) => {
+                        let mapped = mapped.unwrap();
+                        assert_eq!(mapped["bodies"], json!(["Rib"]));
+                        assert_eq!(mapped["combine"], json!(joins));
+                    }
+                    None => assert!(mapped.unwrap_err().starts_with(JOIN_UNSHOWN)),
+                }
             }
         }
     }
