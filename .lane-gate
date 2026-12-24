@@ -1,0 +1,3 @@
+-p dutchman -p dutchman-core -p dutchman-dxf -p dutchman-freecad
+all
+solidcraft newest
