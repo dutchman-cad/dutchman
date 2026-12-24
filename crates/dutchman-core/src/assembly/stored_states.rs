@@ -1067,6 +1067,7 @@ pub(super) fn retain(
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -1079,6 +1080,7 @@ mod tests {
             let bodies: BTreeSet<&str> = topology.bodies.iter().map(|b| b.id.as_str()).collect();
             for &record in parents.keys().chain(&bodies) {
                 let mut at = record;
+                let mut depth = 0;
                 loop {
                     if bodies.contains(at) {
                         record_bodies.entry(record).or_default().insert(at);
@@ -1086,6 +1088,8 @@ mod tests {
                     }
                     let Some(parent) = parents.get(at) else { break };
                     at = parent;
+                    depth += 1;
+                    assert!(depth < super::super::MAX_DEPTH, "{record} is {depth} deep");
                 }
             }
         }
