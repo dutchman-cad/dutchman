@@ -41531,6 +41531,48 @@ fn solidworks_hole_starts_on_the_datum_above_the_block() {
     }
 }
 
+/// A hole to a plane at z = 6 from a datum at z = 13, its position stated on the top face at
+/// z = 10: the bore is 4 mm deep in the block. Measured from the position, it would be 1 mm deep.
+#[test]
+fn a_hole_to_a_plane_from_a_datum_bores_as_deep_as_the_source() {
+    let _integration_test = crate::parallel_test();
+    let mut model = solidworks_datum_model(false, 13.0, |_| {});
+    let mut wire = serde_json::to_value(&*model.ir).unwrap();
+    let operation = &mut wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#4")
+        .unwrap()["definition"]["operation"]["value"];
+    let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+    operation["extent"] = json!({"kind":"to_plane","value":{"inputs":[],"after":[],
+        "resolved_in":{},"resolved":{"origin":xyz([0.0, 0.0, 6.0]),
+            "normal":xyz([0.0, 0.0, 1.0]),"x_axis":xyz([1.0, 0.0, 0.0])}}});
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_60_0));
+    let (document, report) = convert(&model, &writer);
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let hole = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["type"] == "hole")
+        .unwrap();
+    assert_eq!(hole["to"], json!([5.0, 5.0, 6.0]), "{hole}");
+    let Some(cli) = datum_hole_cli() else { return };
+    let got = volumes(&cli, &written(&model).0);
+    // The source's block with its bore of radius 2 mm, 4 mm deep.
+    let expected = 6000.0 - std::f64::consts::PI * 4.0 * 4.0;
+    assert_eq!(got.len(), 1);
+    assert!((got[0] - expected).abs() < 1e-3, "{got:?}");
+}
+
 /// A pointed hole 7 mm deep from a datum 3 mm above the block goes 4 mm into it, plus its point.
 #[test]
 fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
