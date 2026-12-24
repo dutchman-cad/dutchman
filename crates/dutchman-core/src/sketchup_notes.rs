@@ -146,7 +146,10 @@ mod tests {
         let source = include_str!("sketchup_notes.rs");
         let stated = source.split("#[cfg(test)]").next().unwrap();
         assert_eq!(stated.matches("\"sketchup/").count(), CODES.len());
-        assert_eq!(stated.matches("\"This SketchUp file").count(), REFUSALS.len());
+        assert_eq!(
+            stated.matches("\"This SketchUp file").count(),
+            REFUSALS.len()
+        );
         let mut sentences = std::collections::BTreeSet::new();
         for code in CODES {
             let row = crate::row_for(Some(code), "", "").unwrap();

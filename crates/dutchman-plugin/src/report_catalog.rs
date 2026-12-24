@@ -137,7 +137,10 @@ mod tests {
         use dutchman_core::sketchup_notes::{CODES, REFUSALS};
         let sentences = CODES.iter().map(|code| {
             let row = dutchman_core::row_for(Some(code), "", "").filter(|row| row.code == *code);
-            row.map_or_else(|| panic!("{code} has no plain sentence"), |row| row.sentence)
+            row.map_or_else(
+                || panic!("{code} has no plain sentence"),
+                |row| row.sentence,
+            )
         });
         let rows: Vec<_> = include_str!("../locales/report-de.tsv")
             .lines()

@@ -164,12 +164,7 @@ impl Format {
             ),
             Self::Iges => ("iges", "iges", "IGES (.igs, .iges)", "IGES"),
             Self::OpenScad => ("openscad", "scad", "OpenSCAD script (.scad)", "OpenSCAD"),
-            Self::SketchUp => (
-                "sketchup",
-                "skp",
-                "SketchUp model (.skp, .skb)",
-                "SketchUp",
-            ),
+            Self::SketchUp => ("sketchup", "skp", "SketchUp model (.skp, .skb)", "SketchUp"),
             Self::ModuleBoard => (
                 "module_board",
                 "PcbDoc",
