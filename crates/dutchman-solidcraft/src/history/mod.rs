@@ -381,6 +381,31 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
 }
 
 impl History {
+    /// Whether each of `names`, measured in a replay of the part alone, is a name a step of
+    /// the part states or SolidCraft's numbered suffix of one, as in "Body 1 (2)", that no
+    /// body `held` elsewhere in the design has.
+    pub(crate) fn owns_bodies(&self, names: &[String], held: impl Fn(&str) -> bool) -> bool {
+        let stated: BTreeSet<&str> = self
+            .features
+            .iter()
+            .filter_map(|feature| feature.get("body_names").and_then(Value::as_array))
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        names.iter().all(|name| {
+            stated.contains(name.as_str())
+                || !held(name)
+                    && name
+                        .strip_suffix(')')
+                        .and_then(|name| name.rsplit_once(" ("))
+                        .is_some_and(|(base, count)| {
+                            count.parse::<u32>().is_ok() && stated.contains(base)
+                        })
+        })
+    }
+}
+
+impl History {
     /// What the source features after this history's last body-building feature can do to its
     /// extent, when none of them can build beyond it: `Some(true)` when they only remove
     /// material, `Some(false)` when some round edges. `None` when a later feature may build,
@@ -767,6 +792,21 @@ impl History {
     /// in separate allocation sets, updating features and looks together. Returns whether
     /// automatic cleanup names need another replay after renaming.
     pub(crate) fn rename_bodies(&mut self, label: &str, taken: &mut BodyNames) -> bool {
+        // SolidCraft would rename a default that another body has. A step that names it needs
+        // the new name stated; where none does, the name is left to SolidCraft.
+        let named: BTreeSet<String> = self
+            .features
+            .iter()
+            .flat_map(order::references)
+            .filter_map(|reference| match reference {
+                order::Reference::Body(name) => Some(name.to_owned()),
+                _ => None,
+            })
+            .collect();
+        self.default_bodies.retain(|name, base| {
+            !(named.contains(name)
+                && (taken.imported.contains(base) || taken.explicit.contains(base)))
+        });
         let names: std::collections::BTreeSet<String> = self
             .features
             .iter()
@@ -890,11 +930,38 @@ impl History {
 /// matched default imports use the names previously allocated by SolidCraft.
 #[derive(Default)]
 pub(crate) struct BodyNames {
+    /// The names of live imported bodies.
+    imported: BTreeSet<String>,
     explicit: BTreeSet<String>,
     all: BTreeSet<String>,
 }
 
 impl BodyNames {
+    /// Holds the name of a live body that an Import brings without stating it, numbered as
+    /// SolidCraft numbers a repeat. A history written later must not state the same name:
+    /// SolidCraft would rename its body, and its steps would act on the imported one.
+    pub(crate) fn reserve(&mut self, base: &str) {
+        let mut name = base.to_owned();
+        let mut n = 2;
+        while self.explicit.contains(&name) {
+            name = format!("{base} ({n})");
+            n += 1;
+        }
+        self.imported.insert(name.clone());
+        self.all.insert(name.clone());
+        self.explicit.insert(name);
+    }
+
+    /// Records that a live Import states `name`.
+    pub(crate) fn hold_imported(&mut self, name: &str) {
+        self.imported.insert(name.to_owned());
+    }
+
+    /// Whether a body of the design already has `name`.
+    pub(crate) fn holds(&self, name: &str) -> bool {
+        self.explicit.contains(name) || self.all.contains(name)
+    }
+
     pub(crate) fn add_defaults(&mut self, names: impl IntoIterator<Item = String>) {
         self.all.extend(names);
     }
@@ -904,6 +971,7 @@ impl FromIterator<String> for BodyNames {
     fn from_iter<T: IntoIterator<Item = String>>(iter: T) -> Self {
         let explicit: BTreeSet<_> = iter.into_iter().collect();
         Self {
+            imported: BTreeSet::new(),
             all: explicit.clone(),
             explicit,
         }
@@ -4083,6 +4151,24 @@ mod tests {
         // An entirely explicit prefix can still use the textual rename directly.
         history.replayed_bodies = Some(vec!["Body 1 (Panel)".into()]);
         assert!(!history.rename_bodies("Panel", &mut taken));
+    }
+
+    #[test]
+    fn a_history_does_not_take_the_name_of_an_imported_body() {
+        let mut taken = BodyNames::default();
+        taken.reserve("Block");
+        taken.reserve("Block");
+        let mut history = History {
+            features: vec![
+                json!({"type": "extrude", "body_names": ["Block"]}),
+                json!({"type": "chamfer", "body": "Block"}),
+            ],
+            ..History::default()
+        };
+        history.rename_bodies("Later", &mut taken);
+        assert_eq!(history.features[0]["body_names"], json!(["Block (Later)"]));
+        assert_eq!(history.features[1]["body"], "Block (Later)");
+        assert!(taken.explicit.contains("Block (2)"));
     }
 
     #[test]

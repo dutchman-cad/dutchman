@@ -1500,6 +1500,21 @@ impl Builder<'_> {
         Some((occurrence, world))
     }
 
+    /// Holds the names the bodies of a live Import of `part` have: the ones it `stated`, else
+    /// those its STEP gives them. Every body of the part counts, also one the STEP may not
+    /// write: a name held for nothing only adds the part's name to a later repeat.
+    fn reserve_import_names(&mut self, part: &Model, stated: Option<&Value>) {
+        if let Some(names) = stated.and_then(Value::as_array) {
+            for name in names.iter().filter_map(Value::as_str) {
+                self.bodies.hold_imported(name);
+            }
+            return;
+        }
+        for body in &part.ir.geometry.bodies {
+            self.bodies.reserve(body.name.as_deref().unwrap_or("Body"));
+        }
+    }
+
     /// The component a part or sub-assembly becomes, with its name; `None` when it has
     /// geometry SolidCraft cannot show and is left out. A part with no bodies at all, as a
     /// component empty in its source, becomes an empty component, so joints to it still hold.
@@ -1605,6 +1620,7 @@ impl Builder<'_> {
                     ) {
                         fields.insert("body_names".to_owned(), names.clone());
                     }
+                    self.reserve_import_names(part, looks.import_body_names());
                     self.hidden_bodies.extend(
                         looks
                             .hidden_bodies
@@ -1866,9 +1882,24 @@ impl Builder<'_> {
             }
             history.replayed_bodies = names;
         }
+        // A numbered suffix of a stated name is the part's own unless another body has it.
+        let foreign = history
+            .replayed_bodies
+            .as_ref()
+            .is_some_and(|names| !history.owns_bodies(names, |name| self.bodies.holds(name)));
+        if foreign {
+            self.report.push(Severity::Degraded, HISTORY, format!(
+                "{file}: a body to take away again has a name another part's body has; editable history kept hidden beside the original"
+            ));
+            history.replayed_bodies = None;
+        }
         let rest = partial && self.writer.writes_rest_visibly(&history);
         let hidden = (partial && !rest) || unverified_hidden;
         let whole = !hidden && !rest && history::base::whole(&history, part);
+        if !hidden && history.features.iter().any(|f| f["type"] == "import") {
+            // An Import of a history may state no names either.
+            self.reserve_import_names(part, None);
+        }
         let component = if hidden {
             let child = self.id();
             let occurrence = self.id();

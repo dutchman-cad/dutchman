@@ -71,6 +71,10 @@ history, with no flattened-history warning.
   is kept suppressed, so no part moves when SolidCraft opens the design. Inventor assemblies
   place their parts, without joints. Sketches in the assembly's own file are kept, hidden, for
   reference.
+- A rebuilt body never takes a name another body of the assembly has: it takes the part's name
+  too.
+  When SolidCraft is available, the final check also reads the names it holds before each step,
+  and leaves out a step that would act on another part's body.
 - FreeCAD output is experimental: `--to freecad` writes a self-contained rebuild macro,
   `--to fcstd` runs FreeCAD headlessly to save a native `.FCStd` document and checks its
   solids against the original, and `--to freecad --verify` runs the same check on a macro.

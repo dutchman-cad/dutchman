@@ -1186,6 +1186,18 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     else {
         return generated_body_name(feature, ctx);
     };
+    // The outputs can list bodies that were there before. A name stated for one of them
+    // would go to this step's own body, and SolidCraft's versions rename it differently.
+    let outputs: Vec<&Value> = outputs
+        .iter()
+        .filter(|id| {
+            !id.as_str()
+                .is_some_and(|id| output_before(ctx, feature, id))
+        })
+        .collect();
+    if outputs.is_empty() {
+        return generated_body_name(feature, ctx);
+    }
     let rows: Vec<Option<&Value>> = outputs
         .iter()
         .map(|id| Some(ctx.output_body(feature, id.as_str()?)))
@@ -1228,21 +1240,37 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
                 .map(str::to_owned)
         })
         .collect();
-    taken.extend(given.iter().flatten().cloned());
+    let wanted: std::collections::BTreeSet<String> = given.iter().flatten().cloned().collect();
     let mut next = 1;
     let names: Vec<String> = given
         .into_iter()
         .map(|name| {
-            name.unwrap_or_else(|| loop {
-                let candidate = format!("Body {next}");
-                next += 1;
-                if taken.insert(candidate.clone()) {
-                    break candidate;
+            if let Some(name) = name {
+                // A stated name that is taken gets one of SolidCraft's choosing, which
+                // differs between its versions, so it is given a free one here.
+                if taken.insert(name.clone()) {
+                    return name;
                 }
-            })
+                let mut count = 2;
+                loop {
+                    let candidate = format!("{name} ({count})");
+                    count += 1;
+                    if !wanted.contains(&candidate) && taken.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                }
+            } else {
+                loop {
+                    let candidate = format!("Body {next}");
+                    next += 1;
+                    if !wanted.contains(&candidate) && taken.insert(candidate.clone()) {
+                        break candidate;
+                    }
+                }
+            }
         })
         .collect();
-    for ((row, output), name) in rows.iter().zip(outputs).zip(&names) {
+    for ((row, output), name) in rows.iter().zip(&outputs).zip(&names) {
         if let Some(look) = row.and_then(|row| row.get("color")).and_then(look) {
             ctx.looks.insert(name.clone(), look);
         }
@@ -1251,6 +1279,23 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         }
     }
     Some(names)
+}
+
+/// Whether a feature before `feature` in the timeline already output the body `id`, so that
+/// `feature` did not make it. The body's identity says so; its name cannot.
+fn output_before(ctx: &Context, feature: &Value, id: &str) -> bool {
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let Some(at) = ordinal(feature) else {
+        return false;
+    };
+    ctx.arena("features").iter().any(|row| {
+        ordinal(row).is_some_and(|earlier| earlier < at)
+            && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && row
+                .get("outputs")
+                .and_then(Value::as_array)
+                .is_some_and(|outputs| outputs.iter().any(|out| out.as_str() == Some(id)))
+    })
 }
 
 /// A CADIR color (`{r, g, b, a}`, 0 to 1) as a SolidCraft look.

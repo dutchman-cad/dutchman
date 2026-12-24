@@ -1,0 +1,296 @@
+//! Whether each body of a finished assembly is the one its source has at that place.
+//!
+//! The check of a part's history opens the part alone, where no other part's body can be hit,
+//! and the shapes of an assembly are matched wherever they stand. A step that changed the body
+//! of another part, or of another copy, shows only when the finished design is compared with
+//! the originals place by place.
+
+use std::time::Duration;
+
+use dutchman_core::{Check, Model, Report, Severity, Stage};
+use serde_json::Value;
+
+use crate::tolerances::{
+    MESH_CHORD_FLOOR_MM, MESH_CHORD_RELATIVE, POSITION_DIAGONAL_RELATIVE, POSITION_MIN_MM,
+    VOLUME_RELATIVE,
+};
+use crate::{assembly, body_owners, mesh, SolidCraftEvaluator, SolidCraftWriter};
+
+/// A body as SolidCraft measured it, in millimeters.
+struct Body {
+    /// Its center of mass.
+    center: Option<[f64; 3]>,
+    /// The corners of its box. A box of curved faces can be stated loosely, so it places only
+    /// a body that has no center.
+    corners: Option<[[f64; 3]; 2]>,
+    volume: Option<f64>,
+    area: Option<f64>,
+    visible: bool,
+}
+
+fn point(value: &Value) -> Option<[f64; 3]> {
+    let values = value.as_array()?;
+    let at = |n: usize| values.get(n).and_then(Value::as_f64);
+    Some([at(0)?, at(1)?, at(2)?])
+}
+
+fn near(a: &[f64; 3], b: &[f64; 3], slack: f64) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= slack)
+}
+
+impl Body {
+    /// `None` when the row says nothing of where the body is.
+    fn read(row: &Value) -> Option<Self> {
+        let corners = row
+            .get("bbox")
+            .and_then(|bbox| Some([point(bbox.get("min")?)?, point(bbox.get("max")?)?]));
+        let center = row.get("center_of_mass").and_then(point);
+        (center.is_some() || corners.is_some()).then(|| Self {
+            center,
+            corners,
+            volume: row.get("volume_mm3").and_then(Value::as_f64),
+            area: row.get("area_mm2").and_then(Value::as_f64),
+            visible: row.get("visible").and_then(Value::as_bool) != Some(false),
+        })
+    }
+
+    fn diagonal(&self) -> f64 {
+        self.corners.map_or(0.0, |[low, high]| {
+            low.iter()
+                .zip(high)
+                .map(|(low, high)| (high - low) * (high - low))
+                .sum::<f64>()
+                .sqrt()
+        })
+    }
+
+    /// Whether the two are one body at one place: position first, then volume.
+    fn matches(&self, other: &Self) -> bool {
+        let size = self.diagonal().max(other.diagonal());
+        let slack = (POSITION_DIAGONAL_RELATIVE * size).max(POSITION_MIN_MM);
+        let volume = match (self.volume, other.volume) {
+            (Some(a), Some(b)) => {
+                // Two meshes of one shape differ by their chords over its area.
+                let area = self.area.unwrap_or(0.0).abs() + other.area.unwrap_or(0.0).abs();
+                let mesh = area * (MESH_CHORD_RELATIVE * size).max(MESH_CHORD_FLOOR_MM);
+                (a - b).abs() <= VOLUME_RELATIVE * a.abs().max(b.abs()) + mesh
+            }
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let place = match (self.center, other.center, self.volume) {
+            (Some(a), Some(b), Some(_)) => near(&a, &b, slack),
+            _ => self
+                .corners
+                .zip(other.corners)
+                .is_some_and(|(a, b)| near(&a[0], &b[0], slack) && near(&a[1], &b[1], slack)),
+        };
+        self.visible == other.visible && place && volume
+    }
+}
+
+/// How many bodies of `originals` have no match of their own in `written`, and how many shown
+/// bodies of `written` match none of them. A hidden body beside the originals, such as a
+/// history kept for reference, is not one too many.
+fn unmatched(originals: &[Body], written: &[Body]) -> usize {
+    let mut taken = vec![false; written.len()];
+    let mut alone = 0;
+    for original in originals {
+        let found = written
+            .iter()
+            .zip(taken.iter_mut())
+            .find(|(body, taken)| !**taken && original.matches(body));
+        match found {
+            Some((_, taken)) => *taken = true,
+            None => alone += 1,
+        }
+    }
+    let extra = written
+        .iter()
+        .zip(&taken)
+        .filter(|(body, taken)| body.visible && !**taken);
+    alone + extra.count()
+}
+
+fn bodies(
+    cli: &dyn SolidCraftEvaluator,
+    design: &[u8],
+    limit: Duration,
+) -> Result<Vec<Body>, String> {
+    let result = cli.measure(design, limit, "bodies by place")?;
+    result
+        .get("bodies")
+        .and_then(Value::as_array)
+        .ok_or("SolidCraft listed no bodies")?
+        .iter()
+        .map(|row| Body::read(row).ok_or_else(|| "SolidCraft did not place a body".to_owned()))
+        .collect()
+}
+
+impl SolidCraftWriter {
+    /// Compares the finished assembly in `bytes`, body by body and place by place, with the same
+    /// assembly written from its original geometry alone. Only a design that would be reported
+    /// as matching is compared.
+    pub(crate) fn check_places(
+        &self,
+        model: &Model,
+        assembly: &dutchman_core::Assembly,
+        bytes: &[u8],
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+        checking: dutchman_core::time::Instant,
+    ) {
+        let matched = report
+            .outcome()
+            .is_some_and(|outcome| matches!(outcome.check, Check::Verified | Check::Partial(_)));
+        let Some(cli) = evaluator else {
+            return;
+        };
+        if !matched || assembly.placements.len() < 2 || !body_owners::acts_by_name(bytes) {
+            return;
+        }
+        let compared = (|| -> Result<usize, String> {
+            if let Some(why) = self.memory_refusal() {
+                return Err(why.to_string());
+            }
+            let mut plain = self.clone();
+            plain.import_only = true;
+            let mut notes = Report::default();
+            let originals = assembly::write(&plain, model, assembly, &mut notes, None)
+                .map_err(|err| err.to_string())?;
+            let meshes = mesh::bodies(model, plain.resolved_version());
+            let originals = if meshes.is_empty() {
+                originals
+            } else {
+                mesh::add_to_container(
+                    &originals,
+                    model,
+                    &meshes,
+                    plain.should_stand_up(),
+                    &mut notes,
+                )
+                .map_err(|err| err.to_string())?
+            };
+            // What is left of the check's time. The finished design was measured when it was
+            // checked, so only the originals should take much of it.
+            let left = || {
+                Some(self.opening_budget().saturating_sub(checking.elapsed()))
+                    .filter(|left| !left.is_zero())
+                    .ok_or_else(|| "no time was left for the check".to_owned())
+            };
+            let written = bodies(cli.as_ref(), bytes, left()?)?;
+            let originals = bodies(cli.as_ref(), &originals, left()?)?;
+            Ok(unmatched(&originals, &written))
+        })();
+        let advice = "Compare the assembly with the original before you edit it.";
+        let (differs, why) = match compared {
+            Ok(0) => return,
+            Ok(count) => (
+                true,
+                format!(
+                    "{count} bodies of the finished assembly are not the original ones at their \
+                     place. {advice}"
+                ),
+            ),
+            Err(why) => (
+                false,
+                format!("the assembly was not compared with its original: {why}. {advice}"),
+            ),
+        };
+        report.push_at(
+            Stage::SolidCraft,
+            if differs {
+                Severity::Degraded
+            } else {
+                Severity::Info
+            },
+            crate::HISTORY,
+            &why,
+        );
+        if let Some(outcome) = report.outcome_mut() {
+            outcome.check = match &outcome.check {
+                Check::Verified if differs => Check::Differs(why.clone()),
+                Check::Verified => Check::Unverified(why.clone()),
+                Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
+                other => other.clone(),
+            };
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn cube(x: f64, volume: f64) -> Body {
+        Body::read(
+            &json!({"bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 10.0]},
+            "center_of_mass": [x + 5.0, 5.0, 5.0], "volume_mm3": volume}),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_center_places_a_body_whatever_its_box() {
+        let body = |center: f64, side: f64| {
+            Body::read(
+                &json!({"bbox": {"min": [0.0, 0.0, 0.0], "max": [side, side, side]},
+                "center_of_mass": [center, 5.0, 5.0], "volume_mm3": 1000.0}),
+            )
+            .unwrap()
+        };
+        // A box stated loosely.
+        assert!(body(5.0, 10.0).matches(&body(5.0, 10.2)));
+        // A mirrored copy: one box and volume, another center.
+        assert!(!body(4.0, 10.0).matches(&body(6.0, 10.0)));
+    }
+
+    #[test]
+    fn a_bevel_on_the_wrong_part_is_found_by_its_place() {
+        let originals = [cube(0.0, 1000.0), cube(30.0, 995.0), cube(60.0, 995.0)];
+        let right = [cube(60.0, 995.0), cube(0.0, 1000.0), cube(30.0, 995.0)];
+        assert_eq!(unmatched(&originals, &right), 0);
+        // The same volumes, one of them on the other part.
+        let wrong = [cube(0.0, 995.0), cube(30.0, 1000.0), cube(60.0, 995.0)];
+        assert_eq!(unmatched(&originals, &wrong), 4);
+    }
+
+    #[test]
+    fn a_hidden_history_beside_the_originals_is_not_one_too_many() {
+        let hidden = |x: f64| Body {
+            visible: false,
+            ..cube(x, 1000.0)
+        };
+        let originals = [cube(0.0, 1000.0)];
+        assert_eq!(unmatched(&originals, &[cube(0.0, 1000.0), hidden(0.0)]), 0);
+        // A hidden body does not stand in for a shown one.
+        assert_eq!(unmatched(&originals, &[hidden(0.0)]), 1);
+        // A source body that is hidden is looked for among the hidden ones.
+        assert_eq!(unmatched(&[hidden(0.0)], &[hidden(0.0)]), 0);
+        assert_eq!(unmatched(&[hidden(0.0)], &[hidden(30.0)]), 1);
+    }
+
+    #[test]
+    fn a_mesh_with_neither_volume_nor_center_is_placed_by_its_box() {
+        let mesh = |x: f64| {
+            Body::read(
+                &json!({"bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 0.0]},
+                "volume_mm3": null}),
+            )
+            .unwrap()
+        };
+        assert_eq!(unmatched(&[mesh(0.0)], &[mesh(0.0)]), 0);
+        assert_eq!(unmatched(&[mesh(0.0)], &[mesh(30.0)]), 2);
+    }
+
+    #[test]
+    fn a_missing_or_extra_body_is_found() {
+        let originals = [cube(0.0, 1000.0)];
+        assert_eq!(unmatched(&originals, &[]), 1);
+        assert_eq!(
+            unmatched(&originals, &[cube(0.0, 1000.0), cube(0.0, 1000.0)]),
+            1
+        );
+    }
+}

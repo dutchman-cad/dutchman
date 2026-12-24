@@ -12,6 +12,7 @@
 
 mod assembly;
 // Advisory comparisons include native CLI snapshots; conversion checks use the evaluator.
+mod body_owners;
 #[cfg(not(target_family = "wasm"))]
 pub mod compare;
 mod container;
@@ -24,6 +25,7 @@ mod missing;
 mod opening;
 mod openscad;
 mod output_links;
+mod places;
 mod work;
 mod written_verification;
 #[cfg(not(target_family = "wasm"))]
@@ -2553,6 +2555,7 @@ impl SolidCraftWriter {
             } else {
                 mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
             };
+            let checking = dutchman_core::time::Instant::now();
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             // Each part is placed any number of times, so only SolidCraft's own warnings count.
             let expected = verify::Expected {
@@ -2566,6 +2569,15 @@ impl SolidCraftWriter {
                 progress,
                 &model.name,
                 final_evaluator.as_ref(),
+            );
+            // Before the parts are opened alone, so the finished design's measurement is reused.
+            self.check_places(
+                model,
+                assembly,
+                &bytes,
+                report,
+                final_evaluator.as_ref(),
+                checking,
             );
             self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
             let bytes = self.with_thumbnail(bytes, report);
