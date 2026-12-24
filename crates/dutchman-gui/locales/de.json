@@ -463,6 +463,18 @@
     "source": "Dutchman worked out which faces a flange's height is measured from, because the file doesn't state it, and the result matched the source; check it if the shape looks wrong.",
     "text": "Dutchman hat ermittelt, von welchen Flächen aus die Höhe einer Lasche gemessen wird, weil die Datei das nicht angibt. Das Ergebnis stimmt mit der Quelle überein; prüfe es, falls die Form falsch aussieht."
   },
+  "result.note_37": {
+    "source": "A body that a Combine uses up couldn't be rebuilt here, so its stored shape was imported as a solid; that body can't be edited.",
+    "text": "Ein Körper, den ein Combine-Feature verbraucht, konnte hier nicht neu aufgebaut werden. Seine gespeicherte Form wurde als Volumenkörper importiert; dieser Körper ist nicht bearbeitbar."
+  },
+  "result.note_38": {
+    "source": "A cut reaches a bend where SolidCraft can't keep the sheet, so the part is a plain solid from that step on, with no flat pattern.",
+    "text": "Ein Schnitt reicht in eine Biegung, an der SolidCraft das Blech nicht erhalten kann. Ab diesem Schritt ist das Teil ein einfacher Volumenkörper ohne Abwicklung."
+  },
+  "result.note_39": {
+    "source": "A cut was made with the sheet unfolded and folded back; there is nothing to do.",
+    "text": "Ein Schnitt wurde am abgewickelten Blech ausgeführt, das danach wieder gefaltet wurde; es ist nichts zu tun."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"
