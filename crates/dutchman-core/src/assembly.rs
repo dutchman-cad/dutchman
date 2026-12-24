@@ -9882,6 +9882,11 @@ mod tests {
         let model = at_a_face(step.clone(), &[json!(TURNED)], &moved);
         assert_plane(&face_of(&model).unwrap(), [25.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
         assert!(!unsure_of_a_plane(&model));
+        let mut start = from_a_face(face_in(1, &flat()));
+        start["value"]["native_options"]["f3d:StartFacePlacement"] = frame.clone();
+        let model = at_a_face(start, &[json!(TURNED)], &[]);
+        assert_plane(&face_of(&model).unwrap(), [25.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        assert!(!unsure_of_a_plane(&model));
         // Two sides with places of their own don't say which end is which.
         step["value"]["native_options"]["f3d:Side2TargetPlacement"] = frame;
         let model = at_a_face(step, &[json!(TURNED)], &moved);

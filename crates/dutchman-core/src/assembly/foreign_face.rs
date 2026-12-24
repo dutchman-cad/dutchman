@@ -21,7 +21,7 @@ use super::primitive_frame::{field, unit, Vector};
 use super::profile_frame::{moved, turned};
 use super::solved_plane::{Faces, Plane};
 use super::{transform, MAX_DEPTH};
-use crate::design_history::foreign_limits::{self, END_PLACEMENTS};
+use crate::design_history::foreign_limits::{self, END_PLACEMENTS, START_PLACEMENT};
 use crate::placement::{compose, rigid, Placement3x4, IDENTITY};
 
 const NOT_FLAT: &str = "it isn't flat, which is not supported yet";
@@ -232,7 +232,7 @@ fn at_pick(
     };
     let read = |key: &str| extrude.native_options.get(key).map(placement).transpose();
     if limit.start {
-        return Ok(None);
+        return read(START_PLACEMENT);
     }
     let stated: Vec<Placement3x4> = END_PLACEMENTS
         .into_iter()

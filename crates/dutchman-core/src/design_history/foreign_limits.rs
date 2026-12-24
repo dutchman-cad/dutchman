@@ -12,7 +12,8 @@ use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 /// Where the component of the face was in the extrude's component at the pick, when that is not
-/// where it is now, for the end of either side.
+/// where it is now: for a start, and for the end of either side.
+pub(crate) const START_PLACEMENT: &str = "f3d:StartFacePlacement";
 pub(crate) const END_PLACEMENTS: [&str; 2] =
     ["f3d:Side1TargetPlacement", "f3d:Side2TargetPlacement"];
 
@@ -223,6 +224,9 @@ pub(crate) fn forget(operation: &mut Value, start: bool, end: bool) {
     let mut left = doubts(operation);
     if start {
         (left.start_place, left.start_face) = (false, false);
+        if let Some(options) = options_of(operation) {
+            options.remove(START_PLACEMENT);
+        }
     }
     if end {
         (left.end_place, left.end_face) = (false, false);
@@ -268,12 +272,20 @@ fn end_moved(operation: &Value) -> bool {
             .is_some_and(|options| END_PLACEMENTS.iter().any(|key| options.contains_key(*key)))
 }
 
+/// The same of the start.
+fn start_moved(operation: &Value) -> bool {
+    doubts(operation).start_place
+        || operation
+            .get("native_options")
+            .is_some_and(|options| options.get(START_PLACEMENT).is_some())
+}
+
 const UNPLACED: &str = "it starts or ends at a face of another component, or of another copy of its own, whose place in this part isn't known; this is not supported yet";
 
 /// Why the step stops whose `operation` still states another place for a face it starts or ends
 /// at: no slice has put that face into the part.
 pub(super) fn refusal(operation: &Value) -> Option<&'static str> {
-    (end_moved(operation) || doubts(operation).start_place).then_some(UNPLACED)
+    (end_moved(operation) || start_moved(operation)).then_some(UNPLACED)
 }
 
 /// Why none of the faces of `operation` can be placed: the file states another place, or an open
@@ -282,9 +294,8 @@ pub(super) fn refusal(operation: &Value) -> Option<&'static str> {
 pub(crate) fn unmatched(operation: &Value) -> Option<&'static str> {
     let sides = Sides::of(operation);
     let alone = |(faces, named): (usize, usize)| named == 0 || named < faces;
-    (doubts(operation).start_place && alone(sides.start)
-        || end_moved(operation) && alone(sides.end))
-    .then_some(UNPLACED)
+    (start_moved(operation) && alone(sides.start) || end_moved(operation) && alone(sides.end))
+        .then_some(UNPLACED)
 }
 
 /// A selection of the one face that lies on `surface`, which is in the coordinates of the part
@@ -502,5 +513,20 @@ mod tests {
                 assert_eq!(refusal(&step).is_some(), start || end, "{text}");
             }
         }
+    }
+
+    #[test]
+    fn a_place_stated_for_the_start_belongs_to_the_start_alone() {
+        let mut step = after(OMITTED, "nothing", Some(true), true);
+        step["native_options"][START_PLACEMENT] = json!({});
+        assert_eq!(unmatched(&step), None);
+        forget(&mut step, false, true);
+        assert!(refusal(&step).is_some());
+        forget(&mut step, true, false);
+        assert_eq!(refusal(&step), None);
+        // A start in another copy of the step's own component.
+        let mut own = after(OMITTED, "nothing", Some(false), true);
+        own["native_options"][START_PLACEMENT] = json!({});
+        assert!(unmatched(&own).is_some() && refusal(&own).is_some());
     }
 }
