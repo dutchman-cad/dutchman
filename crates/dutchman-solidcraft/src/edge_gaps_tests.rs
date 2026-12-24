@@ -5,8 +5,16 @@ use serde_json::json;
 
 fn line(name: &str, edges: u64, gap: &str) -> String {
     format!(
+        "solid '{name}': {edges} edges lie off their faces' surfaces (up to {gap} mm, the edge \
+         from (1.000, 2.000, 0.000) to (4.000, 2.000, 0.000)): their tolerances cover the gaps"
+    )
+}
+
+/// The note of SolidCraft up to 0.70, which states the edge's `tolerance`.
+fn older_line(name: &str, edges: u64, tolerance: &str) -> String {
+    format!(
         "solid '{name}': {edges} edges lie off their faces' surfaces by more than 0.00001 mm: \
-         their tolerances are the gaps they have (up to {gap} mm)"
+         their tolerances are the gaps they have (up to {tolerance} mm)"
     )
 }
 
@@ -89,23 +97,66 @@ fn both_number_forms_and_several_solids_are_read() {
 
 #[test]
 fn another_form_is_ignored() {
-    let good = line("Cover", 51, "0.36");
+    let (good, older) = (line("Cover", 51, "0.36"), older_line("Cover", 51, "0.36"));
     for bad in [
-        good.replace("(up to 0.36 mm)", "(up to 0.36 in)"),
+        good.replace("0.36 mm", "0.36 in"),
+        good.replace(", the edge from", " or so, from"),
+        good.replace("cover the gaps", "are fine"),
         good.replace("0.36", "nan"),
         good.replace("0.36", "-0.36"),
         good.replace("51 edges", "some edges"),
         good.replace("solid 'Cover'", "sheet 'Cover'"),
-        good.replace("0.00001 mm", "a lot"),
+        older.replace("(up to 0.36 mm)", "(up to 0.36 in)"),
+        older.replace("up to 0.36", "up to nan"),
+        older.replace("0.00001 mm", "a lot"),
     ] {
         assert_eq!(parse(&bad), [], "{bad}");
     }
 }
 
 #[test]
+fn a_large_older_tolerance_is_read_as_the_largest_gap_it_can_cover() {
+    // On a part 250 mm across the limit is 0.5 mm. A gap of 0.6 mm can come with a tolerance
+    // of only 0.9 mm, and must not pass as 0.3 mm.
+    let mut result = evaluation(&["Cover"], &older_line("Cover", 4, "9e-1"));
+    result["bodies"][0]["bbox"]["max"] = json!([150, 200, 0]);
+    let report = recorded(&result);
+    assert!((report.edge_gaps()[0].largest_mm - 0.6).abs() < 1e-12);
+    assert!(report
+        .incomplete_message()
+        .unwrap()
+        .contains("up to 0.60 mm"));
+    for (tolerance, gap) in [("4.9e-1", 0.49 / 3.0), ("5e-1", 0.5 / 1.5), ("3e0", 2.0)] {
+        let read = parse(&older_line("Cover", 4, tolerance))[0].largest_mm;
+        assert!((read - gap).abs() < 1e-12, "{tolerance}: {read}");
+    }
+}
+
+#[test]
+fn an_older_note_states_three_times_the_gap() {
+    let gap = |warning: &str| match parse(warning).as_slice() {
+        [one] => one.largest_mm,
+        other => panic!("{warning}: {other:?}"),
+    };
+    assert!((gap(&older_line("Cover", 4, "3e-1")) - 0.1).abs() < 1e-12);
+    // The same edge in either wording gets the same verdict: a gap of 0.09 mm is a note.
+    let diagonal = 20.0;
+    for warning in [line("Cover", 4, "9e-2"), older_line("Cover", 4, "2.7e-1")] {
+        let mut result = evaluation(&["Cover"], &warning);
+        result["bodies"][0]["bbox"]["max"] = json!([diagonal, 0, 0]);
+        let report = recorded(&result);
+        assert_eq!(report.incomplete_message(), None, "{warning}");
+        assert_eq!(report.edge_gaps().len(), 1, "{warning}");
+    }
+    let mut result = evaluation(&["Cover"], &older_line("Cover", 4, "3.3e-1"));
+    result["bodies"][0]["bbox"]["max"] = json!([diagonal, 0, 0]);
+    assert!(recorded(&result).incomplete_message().is_some());
+}
+
+#[test]
 fn other_notes_may_stand_before_and_after_the_gap() {
-    let gap = "1 edges lie off their faces' surfaces by more than 0.000001 mm: their tolerances \
-               are the gaps they have (up to 1.234e0 mm)";
+    let gap = "1 edges lie off their faces' surfaces (up to 1.234e0 mm): their tolerances cover \
+               the gaps";
     for warning in [
         format!("solid 'Cover': 2 faces were turned round; {gap}, 3 vertices moved"),
         format!("solid 'Lid': 1 face was split; solid 'Cover': {gap}; solid 'Lid': closed"),
