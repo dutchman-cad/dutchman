@@ -312,6 +312,8 @@ pub struct Report {
     missing_geometry: Vec<MissingGeometry>,
     /// Steps SolidCraft can't rebuild; see [`Report::record_failed_steps`].
     pub(crate) failed_steps: Vec<crate::FailedStep>,
+    /// Bodies that are not the original ones; see [`Report::record_wrong_bodies`].
+    pub(crate) wrong_bodies: usize,
     /// What the last check didn't reach; see [`Report::record_unchecked_steps`].
     pub(crate) unchecked_steps: Option<crate::UncheckedSteps>,
     /// The check the writer gave, before anything missing made it partial.
@@ -1220,6 +1222,7 @@ impl Report {
         self.missing_geometry
             .extend(other.missing_geometry.iter().cloned());
         self.failed_steps.extend(other.failed_steps.iter().cloned());
+        self.wrong_bodies = self.wrong_bodies.saturating_add(other.wrong_bodies);
         self.add_unchecked_steps(&other);
         self.refused_commands
             .extend(other.refused_commands.iter().cloned());
@@ -1287,6 +1290,7 @@ impl Report {
             });
         }
         self.add_unchecked_steps(&other);
+        self.wrong_bodies = self.wrong_bodies.saturating_add(other.wrong_bodies);
         for step in &other.failed_steps {
             self.failed_steps.push(crate::FailedStep {
                 name: format!("{prefix}: {}", step.name),
@@ -1402,13 +1406,14 @@ impl Report {
             .as_ref()
             .and_then(Completeness::unplaced_message);
         let geometry = self.missing_geometry_message();
+        let bodies = self.wrong_body_message();
         let steps = self.failed_step_message();
-        if unplaced.is_none() && geometry.is_none() && steps.is_none() {
+        if unplaced.is_none() && geometry.is_none() && bodies.is_none() && steps.is_none() {
             return None;
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, geometry, steps]
+        let said: Vec<String> = [links, unplaced, geometry, bodies, steps]
             .into_iter()
             .flatten()
             .collect();

@@ -197,33 +197,21 @@ impl SolidCraftWriter {
             unmatched(&originals, &written)
         })();
         let advice = "Compare the assembly with the original before you edit it.";
-        let (differs, why) = match compared {
+        let why = match compared {
             Ok(0) => return,
-            Ok(count) => (
-                true,
-                format!(
-                    "{count} bodies of the finished assembly are not the original ones at their \
-                     place. {advice}"
-                ),
-            ),
-            Err(why) => (
-                false,
-                format!("the assembly was not compared with its original: {why}. {advice}"),
-            ),
+            // The result is then partial, and its first line says so.
+            Ok(count) => {
+                report.record_wrong_bodies(count);
+                if let Some(why) = report.wrong_body_message() {
+                    report.push_at(Stage::SolidCraft, Severity::Degraded, crate::HISTORY, &why);
+                }
+                return;
+            }
+            Err(why) => format!("the assembly was not compared with its original: {why}. {advice}"),
         };
-        report.push_at(
-            Stage::SolidCraft,
-            if differs {
-                Severity::Degraded
-            } else {
-                Severity::Info
-            },
-            crate::HISTORY,
-            &why,
-        );
+        report.push_at(Stage::SolidCraft, Severity::Info, crate::HISTORY, &why);
         if let Some(outcome) = report.outcome_mut() {
             outcome.check = match &outcome.check {
-                Check::Verified if differs => Check::Differs(why.clone()),
                 Check::Verified => Check::Unverified(why.clone()),
                 Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
                 other => other.clone(),

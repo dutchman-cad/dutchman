@@ -736,13 +736,16 @@ pub fn ensure_reason(report: &mut Value) {
     let unplaced = unplaced_message(report);
     let missing = missing_links_message(report);
     let geometry = missing_geometry_message(report);
+    let bodies = wrong_body_message(report);
     let steps = failed_step_message(report);
     let code = if geometry.is_some() {
         "missing_geometry"
+    } else if bodies.is_some() {
+        "wrong_bodies"
     } else {
         "steps_do_not_rebuild"
     };
-    let geometry = [geometry, steps]
+    let geometry = [geometry, bodies, steps]
         .into_iter()
         .flatten()
         .reduce(|said, more| format!("{said} {more}"));
@@ -980,6 +983,12 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             json!({"message": message, "parts": parts}),
         );
     }
+    if let Some(message) = report.wrong_body_message() {
+        out.insert(
+            "wrong_bodies".to_owned(),
+            json!({"message": message, "count": report.wrong_bodies()}),
+        );
+    }
     if let Some(message) = report.failed_step_message() {
         let steps: Vec<Value> = report
             .failed_steps()
@@ -1097,6 +1106,14 @@ pub fn missing_geometry_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// That bodies of the finished assembly are not the original ones, in words.
+pub fn wrong_body_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/wrong_bodies/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// The steps of the written design that SolidCraft can't rebuild, in words.
 pub fn failed_step_message(report: &Value) -> Option<String> {
     report
@@ -1105,12 +1122,13 @@ pub fn failed_step_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why a written design is incomplete: parts without a place, missing geometry, or steps that
-/// don't rebuild.
+/// Why a written design is incomplete: parts without a place, missing geometry, wrong bodies,
+/// or steps that don't rebuild.
 pub fn incomplete_message(report: &Value) -> Option<String> {
     let said: Vec<String> = [
         unplaced_message(report),
         missing_geometry_message(report),
+        wrong_body_message(report),
         failed_step_message(report),
     ]
     .into_iter()
@@ -2341,6 +2359,26 @@ mod tests {
         assert_eq!(
             partial["reason"]["message"],
             partial["failed_steps"]["message"]
+        );
+    }
+
+    #[test]
+    fn a_wrong_body_in_an_assembly_makes_the_result_partial() {
+        let mut report = Report::default();
+        report.record_wrong_bodies(8);
+        let mut partial = Value::Object(success(CONVERT, input(Path::new("test.iam")), &report));
+        ensure_reason(&mut partial);
+        assert_eq!(partial["ok"], false);
+        assert_eq!(partial["verification"]["status"], "partial");
+        assert_eq!(partial["wrong_bodies"]["count"], 8);
+        assert_eq!(partial["reason"]["code"], "wrong_bodies");
+        assert_eq!(
+            partial["reason"]["message"],
+            partial["wrong_bodies"]["message"]
+        );
+        assert_eq!(
+            incomplete_message(&partial).as_deref(),
+            partial["wrong_bodies"]["message"].as_str()
         );
     }
 

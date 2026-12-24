@@ -1036,6 +1036,9 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
 | `losses[].summary` | string | Plain display summary. | For every loss. |
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
+| `wrong_bodies` | object | The finished assembly has bodies that are not the original ones; see [Wrong bodies in an assembly](#wrong-bodies-in-an-assembly). | When the comparison of the finished assembly found one. |
+| `wrong_bodies.message` | string | How many bodies differ, and what to do. | With `wrong_bodies`. |
+| `wrong_bodies.count` | integer | Bodies of the original without a match, and bodies too many. | With `wrong_bodies`. |
 | `failed_steps` | object | Steps of the written design that SolidCraft can't rebuild; see [Steps that don't rebuild](#steps-that-dont-rebuild). | When the finished file has such a step. |
 | `failed_steps.message` | string | How many steps fail, the first of them, and what to do. | With `failed_steps`. |
 | `failed_steps.steps` | array of objects | The steps that fail. | With `failed_steps`. |
@@ -2999,6 +3002,13 @@ loss with the code `verification/step-failed` for each of the first 100. Suppres
 count. The `reason` code is `steps_do_not_rebuild`, unless geometry or parts are also missing. The
 file keeps its history. With `--no-verify`, without SolidCraft, or when time or memory runs out
 before the file is open, no step is listed, which doesn't mean that every step rebuilds.
+
+### Wrong bodies in an assembly
+
+A finished assembly whose steps work on named bodies, or repeat named steps, is compared body by body
+with the same assembly written from its original geometry. If a body has another volume or place,
+`ok` is `false`, `verification.status` is `partial`, and the exit code is 3. The `reason` code is
+`wrong_bodies`, unless geometry or parts are also missing. The file keeps its history.
 
 ### FreeCAD relationship losses
 

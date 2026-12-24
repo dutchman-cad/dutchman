@@ -1162,8 +1162,9 @@ fn outcome_without_memory_note(report: &Value) -> String {
             _ => "Partial editable history; the rest is one imported body.".to_owned(),
         },
         Some("history") => {
-            // Steps that don't rebuild are said once, after this sentence.
-            if json::failed_step_message(report).is_some()
+            // Wrong bodies and steps that don't rebuild are said once, after this sentence.
+            if (json::failed_step_message(report).is_some()
+                || json::wrong_body_message(report).is_some())
                 && field("/verification/reason") == json::incomplete_message(report).as_deref()
             {
                 return match counts {
