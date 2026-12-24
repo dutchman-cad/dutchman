@@ -3421,6 +3421,54 @@ fn a_body_left_out_of_the_state_before_a_sketch_is_not_new_after_it() {
     }
 }
 
+#[test]
+fn a_step_that_sweeps_one_region_names_its_body_beside_omitted_ones() {
+    let region = |n: u32| {
+        let ring: Vec<Value> = (0..4)
+            .map(|k| json!({"entity": format!("test:design:sketch-entity#{n}{k}")}))
+            .collect();
+        json!({"target": {"kind": "sketch_region", "value": {"sketch": sketch_id(n),
+            "region": {"outer": ring, "holes": []}}}})
+    };
+    let elsewhere = "synthetic:stopped:body#0";
+    let made = |omitted: &str, picks: Value, change: &dyn Fn(&mut Value)| {
+        let (ir, _, _) = second_body_after_a_sketch();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+        let step = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|step| step["id"] == json!(feature_id(3)))
+            .unwrap();
+        step["definition"]["operation"]["value"]["profile"]["picks"]["value"] = picks;
+        change(&mut wire);
+        let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        crate::design_history::omitted::record(&mut ir, &[stopped(omitted)]);
+        let index = super::StateIndex::new(&ir);
+        assert!(index.omits_bodies(&feature_id(3)));
+        crate::design_history::state_pass::step(&index, &feature_id(3), false).1
+    };
+    let same = |_: &mut Value| {};
+    let second = "synthetic:earlier:body#0";
+    assert_eq!(made(elsewhere, json!([region(2)]), &same), [second]);
+    // Two regions can make two bodies, and so can a whole sketch.
+    let none: [&str; 0] = [];
+    assert_eq!(made(elsewhere, json!([region(2), region(1)]), &same), none);
+    let whole = json!([{"target": {"kind": "sketch", "value": sketch_id(2)}}]);
+    assert_eq!(made(elsewhere, whole, &same), none);
+    // The body is one the earlier state left out.
+    assert_eq!(made(second, json!([region(2)]), &same), none);
+    // No state says what stood before the step.
+    let unknown = |wire: &mut Value| {
+        wire["design"]["evaluations"]
+            .as_array_mut()
+            .unwrap()
+            .remove(0);
+    };
+    assert_eq!(made(elsewhere, json!([region(2)]), &unknown), none);
+}
+
 /// The history whose decode said that its states leave `omitted` out.
 fn leaving_out(omitted: &str, evaluations: impl FnOnce(&Value) -> Vec<Value>) -> CadIr {
     let ir = history(|earlier, _| evaluations(earlier));

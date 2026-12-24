@@ -1104,9 +1104,15 @@ impl<'a> StateIndex<'a> {
         if self.outputs.bodyless.contains(feature) {
             return Vec::new();
         }
-        // Where the states leave bodies out, only the tool's own result says what it made.
+        // Where the states leave bodies out, only the tool's own result says what it made, and
+        // the states themselves for a step that makes one body.
         let mut found = if self.omits_bodies(feature) {
-            Vec::new()
+            let born = self.born_beside_omitted(feature);
+            let mut made = born
+                .as_ref()
+                .map_or_else(Vec::new, |_| made_by_in(self, feature));
+            made.retain(|body| Some(&body.id) == born.as_ref());
+            made
         } else {
             made_by_in(self, feature)
         };
@@ -1115,6 +1121,36 @@ impl<'a> StateIndex<'a> {
         let seen: BTreeSet<String> = found.iter().map(|body| body.id.clone()).collect();
         found.extend(self.captured_by(feature, seen));
         found
+    }
+
+    /// The body `feature` made, where the states around it leave bodies out. The decode names
+    /// those bodies, so any other one that first stands after the step is new there. The step
+    /// can't have made a body left out as well, because it sweeps one region into one solid.
+    /// `None` where any of this is not certain.
+    fn born_beside_omitted(&self, feature: &str) -> Option<String> {
+        let place = self.outputs.places.get(feature)?;
+        let omitted = self.omitted.named(place.scope.definition.as_str())?;
+        let before = if self.evaluations.at(place.scope, &place.before).is_some() {
+            place.before.clone()
+        } else {
+            Position::After(Member::Feature(place.input_after.clone()?))
+        };
+        let (_, before, _) = self.proven_bodies(place.scope, &before)?;
+        let (_, after, _) = self.proven_bodies(place.scope, &place.after)?;
+        let mut born = after
+            .into_keys()
+            .filter(|id| !before.contains_key(id) && !omitted.contains(id.as_str()));
+        let body = born.next()?;
+        if born.next().is_some() {
+            return None;
+        }
+        let step = self
+            .ir
+            .design
+            .features
+            .iter()
+            .find(|step| step.id.as_str() == feature)?;
+        sweeps_one_region(&step.definition.operation).then_some(body)
     }
 
     /// The ids of the bodies `feature` made, and of their faces and edges, as far as the design
@@ -3253,6 +3289,51 @@ fn stored_piece(
 /// only the history keeps. Empty when the design layer stores no state on either side of it.
 pub fn made_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
     StateIndex::new(ir).made_by(feature)
+}
+
+/// Whether `operation` is an extrude that sweeps one region of a sketch into a new solid by stated
+/// lengths. The region is connected, so the solid is one body. A draft, a thin wall, or an end
+/// at a face could part it, and any other setting is not known to keep it whole.
+fn sweeps_one_region(operation: &FeatureOperation) -> bool {
+    const PLAIN: [&str; 7] = [
+        "profile",
+        "direction",
+        "origin",
+        "span",
+        "output",
+        "native_options",
+        "source_settings",
+    ];
+    let FeatureOperation::Extrude(extrude) = operation else {
+        return false;
+    };
+    let Ok(value) = serde_json::to_value(extrude) else {
+        return false;
+    };
+    let kind = |at: &str| value.pointer(at).and_then(Value::as_str);
+    let stated_end = |end: &str| matches!(kind(end), Some("at_origin" | "amount"));
+    let stated_span = match kind("/span/kind") {
+        Some("symmetric") => {
+            value.pointer("/span/amount").is_some() && value.pointer("/span/limit").is_none()
+        }
+        Some("between") => stated_end("/span/start/kind") && stated_end("/span/end/kind"),
+        _ => false,
+    };
+    let one_region = value
+        .pointer("/profile/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| {
+            matches!(picks.as_slice(), [pick]
+                if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_region"))
+        });
+    stated_span
+        && one_region
+        && kind("/profile/picks/kind") == Some("named")
+        && kind("/output/body/kind") == Some("solid")
+        && kind("/output/boolean/kind") == Some("new_body")
+        && value
+            .as_object()
+            .is_some_and(|fields| fields.keys().all(|key| PLAIN.contains(&key.as_str())))
 }
 
 fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
