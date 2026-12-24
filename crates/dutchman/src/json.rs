@@ -2059,7 +2059,15 @@ fn checked_with_newer(report: &Value, target: &str, found: &str) -> bool {
     let checked = report
         .get("verification_checks")
         .and_then(Value::as_array)
-        .is_some_and(|checks| !checks.is_empty());
+        .into_iter()
+        .flatten()
+        // One that did not start, or stopped before its first step, has compared nothing. A
+        // comparison with the original that ran states no status.
+        .any(|check| match check.get("status").and_then(Value::as_str) {
+            Some("not_checked") => false,
+            Some("incomplete") => check.get("checked").and_then(Value::as_u64) > Some(0),
+            _ => true,
+        });
     let minor = |version: &str| {
         let mut parts = version.split('.').map(str::parse::<u64>);
         Some((parts.next()?.ok()?, parts.next()?.ok()?))
@@ -2871,7 +2879,27 @@ mod tests {
                 json!([{"status": "complete"}]),
                 "Target SolidCraft 0.69 (found 0.69.2)",
             ),
+            (
+                "0.70.0",
+                json!([{"status": "incomplete", "checked": 3}]),
+                "Target SolidCraft 0.69 (found 0.70.0; checked with that version, not with 0.69)",
+            ),
+            (
+                "0.70.0",
+                json!([{"comparison": "final_history_against_source_geometry"}]),
+                "Target SolidCraft 0.69 (found 0.70.0; checked with that version, not with 0.69)",
+            ),
             // Nothing was checked, so nothing is said about a check.
+            (
+                "0.70.0",
+                json!([{"status": "not_checked"}]),
+                "Target SolidCraft 0.69 (found 0.70.0)",
+            ),
+            (
+                "0.70.0",
+                json!([{"status": "incomplete", "checked": 0}]),
+                "Target SolidCraft 0.69 (found 0.70.0)",
+            ),
             ("0.70.0", json!([]), "Target SolidCraft 0.69 (found 0.70.0)"),
         ] {
             let report = json!({
