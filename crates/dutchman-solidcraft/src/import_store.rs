@@ -52,13 +52,20 @@ static VERDICTS: Mutex<BTreeMap<PathBuf, Verdicts>> = Mutex::new(BTreeMap::new()
 /// The folder in a conversion's own store that holds the views of its runs, so that they go
 /// with it when the conversion is stopped.
 const RUNS: &str = "runs";
+/// Where SolidCraft 0.70 and newer keep copies of whole designs they opened without an error.
+/// Each run starts without them, so they answer for nothing here.
+const OPENED: &str = "opened-designs";
 
 /// The stored bodies in `store`, or `None` when it holds anything else: then its files don't
 /// say which bodies SolidCraft has seen.
 fn files(store: &Path) -> Option<BTreeSet<OsString>> {
     std::fs::read_dir(store)
         .ok()?
-        .filter(|entry| !entry.as_ref().is_ok_and(|entry| entry.file_name() == RUNS))
+        .filter(|entry| {
+            !entry
+                .as_ref()
+                .is_ok_and(|entry| [RUNS, OPENED].iter().any(|own| entry.file_name() == **own))
+        })
         .map(|entry| {
             let entry = entry.ok()?;
             let name = entry.file_name();
@@ -400,7 +407,11 @@ mod tests {
         let conversion = Conversion::new();
         let run = conversion.run();
         import(&run, "a");
+        std::fs::create_dir(run.folder().join(OPENED)).unwrap();
         run.answered(&[answer(Value::Null)]);
+        assert!(conversion.all_taken());
+        assert!(!conversion.run().folder().join(OPENED).exists());
+        std::fs::create_dir(conversion.store().join(OPENED)).unwrap();
         assert!(conversion.all_taken());
         std::fs::create_dir(conversion.store().join("folder")).unwrap();
         assert!(!conversion.all_taken());
