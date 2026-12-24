@@ -634,7 +634,7 @@ pub(super) fn interior_points(
 pub(super) fn removed_points(
     feature: &Value,
     value: &Value,
-    healed: Option<&BTreeSet<String>>,
+    healed: &dyn Fn(&str) -> Option<BTreeSet<String>>,
     ctx: &Context,
 ) -> Result<Vec<V3>, String> {
     let state = value.get("state").cloned().unwrap_or(Value::Null);
@@ -667,14 +667,14 @@ pub(super) fn removed_points(
                 else {
                     return Err(reason);
                 };
-                if !healed.is_some_and(|healed| healed.contains(id)) {
+                let Some(edges) = healed(id) else {
                     return Err(format!(
                         "{reason}, and the stored shapes don't show its neighbors closing the gap \
                          on their own surfaces"
                     ));
-                }
+                };
                 let state = input_state(feature, &one, ctx)?;
-                points.push(round::point(&state, id).ok_or(reason)?);
+                points.push(round::point(&state, id, &edges).ok_or(reason)?);
             }
         }
     }

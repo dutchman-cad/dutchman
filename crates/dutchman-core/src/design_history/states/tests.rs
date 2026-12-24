@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
+
 use cadmpeg_ir::CadIr;
 
 use serde_json::{json, Value};
@@ -902,7 +904,7 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
         crate::design_history::state_pass::read(
             &mut plan,
             &super::StateIndex::new(&ir),
-            &std::collections::BTreeSet::new(),
+            &BTreeSet::new(),
         );
         assert_eq!(plan.proven_joins.get(&feature_id(2)), target.as_ref());
         assert_eq!(
@@ -2285,7 +2287,7 @@ fn level_face(records: &Value) -> (String, Value) {
 fn a_pinned_state_proves_only_the_faces_it_holds_after_another_feature() {
     let face = level_face(&elsewhere(&history(|_, _| Vec::new())));
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
-    let wanted: std::collections::BTreeSet<&str> = [face.0.as_str(), "synthetic:absent:face#0"]
+    let wanted: BTreeSet<&str> = [face.0.as_str(), "synthetic:absent:face#0"]
         .into_iter()
         .collect();
     let index = super::StateIndex::new(&ir);
@@ -2348,7 +2350,7 @@ fn a_pinned_state_proves_only_the_faces_it_holds_after_another_feature() {
 
 #[test]
 fn a_later_pin_into_another_timeline_or_scope_states_nothing() {
-    let wanted = std::collections::BTreeSet::new();
+    let wanted = BTreeSet::new();
     // A second root timeline of the one scope, then a scope of its own.
     let one = history(|_, _| Vec::new());
     let mut wire = crate::ir_wire::to_value(&one).unwrap();
@@ -2886,10 +2888,53 @@ fn healed_faces_need_every_kept_face_on_its_old_surface() {
         });
         super::StateIndex::new(&ir)
             .healed_faces(&feature_id(2))
-            .map(|faces| faces.len())
+            .map(|faces| faces.values().map(BTreeSet::len).collect::<Vec<_>>())
     };
-    assert_eq!(healed(false), Some(1));
+    // One face of a cube is gone, with the four edges that bounded it.
+    assert_eq!(healed(false), Some(vec![4]));
     assert_eq!(healed(true), None);
+}
+
+#[test]
+fn only_a_surface_stated_with_its_own_values_counts_as_kept() {
+    use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let cube = ir.geometry.clone();
+    let face = cube.faces[0].id.as_str().to_owned();
+    let surface = cube
+        .surfaces
+        .iter()
+        .position(|surface| surface.id == cube.faces[0].surface)
+        .unwrap();
+    let faces = BTreeSet::from([face]);
+    assert!(super::surfaces_kept(&cube, &cube, &faces));
+
+    let mut gone = cube.clone();
+    gone.surfaces.remove(surface);
+    assert!(!super::surfaces_kept(&gone, &gone, &faces));
+
+    let mut unknown = cube.clone();
+    unknown.surfaces[surface].geometry =
+        SurfaceGeometry::Solved(SolvedSurfaceGeometry::Unknown { record: None });
+    assert!(!super::surfaces_kept(&unknown, &unknown, &faces));
+
+    let SurfaceGeometry::Solved(solved) = cube.surfaces[surface].geometry.clone() else {
+        panic!("a cube face is a plane");
+    };
+    let construction = || serde_json::from_value(json!("synthetic:procedural#0")).unwrap();
+    let mut before = cube.clone();
+    before.surfaces[surface].geometry = SurfaceGeometry::Procedural {
+        construction: construction(),
+        cache: Some(solved),
+    };
+    let mut after = cube.clone();
+    after.surfaces[surface].geometry = SurfaceGeometry::Procedural {
+        construction: construction(),
+        cache: None,
+    };
+    assert!(!super::surfaces_kept(&before, &after, &faces));
+    assert!(!super::surfaces_kept(&before, &before, &faces));
 }
 
 #[test]
@@ -3361,7 +3406,7 @@ fn states_that_omit_a_history_name_no_sole_result_and_bound_no_window() {
     assert!(index.unique_hole_target(&feature_id(2)).is_err());
     let feature = feature_id(2);
     assert!(index
-        .body_windows(&std::collections::BTreeSet::from([feature.as_str()]))
+        .body_windows(&BTreeSet::from([feature.as_str()]))
         .is_empty());
 }
 
@@ -3696,7 +3741,7 @@ fn the_pass_marks_a_corner_whose_step_changes_the_stored_body() {
         crate::design_history::state_pass::read(
             &mut plan,
             &super::StateIndex::new(&ir),
-            &std::collections::BTreeSet::new(),
+            &BTreeSet::new(),
         );
         assert_eq!(
             own_input(&plan, 2).get("corner_changes"),

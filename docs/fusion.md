@@ -1711,8 +1711,10 @@ the stated distance: outside the body for a join, inside it for a cut. Any other
 design without both states, leaves the feature blocked.
 A deleted face can be flat or cylindrical, also a whole cylinder that states no seam. A band of
 a cylinder or a cone between two circles can have sides of any shape, when the stored shapes show
-that the step removed it, added no face, and left every other face on its surface. Other surfaces
-still stop the Delete Face.
+that the step removed it, added no face, and left every other face on its surface. Such a pick takes
+three stored points of each side for its course, so it rests on the replay comparison: where the
+history can't be compared, as with `--check none` or `--no-verify`, it is kept hidden beside the
+imported shape. Other surfaces still stop the Delete Face.
 
 When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
 come from an earlier stored state. Every state in between must record that nothing changed; a

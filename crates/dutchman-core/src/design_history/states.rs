@@ -23,9 +23,9 @@ use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
-use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, Surface};
+use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, Surface, SurfaceGeometry};
 use cadmpeg_ir::schema::EntitySchema;
-use cadmpeg_ir::topology::{BodyKind, FaceLoops};
+use cadmpeg_ir::topology::{BodyKind, FaceLoops, Sense};
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -2172,37 +2172,20 @@ impl<'a> StateIndex<'a> {
 
     /// [`StateIndex::removed_faces`], when each face the body keeps also lies on the surface it
     /// had, facing the same way: the neighbors close the gap, and no surface is new or changed.
-    pub fn healed_faces(&self, feature: &str) -> Option<BTreeSet<String>> {
+    /// Each removed face comes with every edge that bounded it before the step.
+    pub fn healed_faces(&self, feature: &str) -> Option<BTreeMap<String, BTreeSet<String>>> {
         let removed = self.removed_faces(feature)?;
         let body = self.changed_body(feature).ok()?;
         let place = self.outputs.places.get(feature)?;
         let (_, after) = self.state_after(place).ok()?;
         let before = self.state_before(feature)?;
-        let carriers = |records: &Topology| -> BTreeMap<String, Value> {
-            let surfaces: BTreeMap<&str, _> = records
-                .surfaces
-                .iter()
-                .map(|surface| (surface.id.as_str(), &surface.geometry))
-                .collect();
-            records
-                .faces
-                .iter()
-                .map(|face| {
-                    let surface = surfaces.get(face.surface.as_str());
-                    let carrier = serde_json::json!([surface, face.sense]);
-                    (face.id.as_str().to_owned(), carrier)
-                })
+        let (before, after_records) = (before.state.records(), after.state.records());
+        surfaces_kept(before, after_records, &after.faces(&body.id)).then(|| {
+            removed
+                .into_iter()
+                .filter_map(|face| face_edges(before, &face).map(|edges| (face, edges)))
                 .collect()
-        };
-        let (old, new) = (
-            carriers(before.state.records()),
-            carriers(after.state.records()),
-        );
-        after
-            .faces(&body.id)
-            .iter()
-            .all(|face| old.get(face).is_some() && old.get(face) == new.get(face))
-            .then_some(removed)
+        })
     }
 
     /// The current state `feature` works on, when it leaves no body out.
@@ -3280,6 +3263,62 @@ fn kept_records(kept: &BTreeMap<&str, Rc<StoredState>>, state: &Rc<StoredState>)
         .filter(|state| seen.insert(Rc::as_ptr(state)))
         .map(|state| state.held_records())
         .fold(0, usize::saturating_add)
+}
+
+/// Whether each of `faces` faces the same way on the same surface in both records. Only a
+/// surface both state with its own values counts: a missing or unknown one could be any shape,
+/// and a procedural one is stated by a construction that is not compared here.
+fn surfaces_kept(before: &Topology, after: &Topology, faces: &BTreeSet<String>) -> bool {
+    fn stated(surface: &SolvedSurfaceGeometry) -> bool {
+        match surface {
+            SolvedSurfaceGeometry::Unknown { .. } => false,
+            SolvedSurfaceGeometry::Transformed(placed) => stated(placed.basis()),
+            _ => true,
+        }
+    }
+    let carriers = |records: &Topology| -> BTreeMap<String, (SolvedSurfaceGeometry, Sense)> {
+        let surfaces: BTreeMap<&str, &SurfaceGeometry> = records
+            .surfaces
+            .iter()
+            .map(|surface| (surface.id.as_str(), &surface.geometry))
+            .collect();
+        records
+            .faces
+            .iter()
+            .filter(|face| faces.contains(face.id.as_str()))
+            .filter_map(|face| match surfaces.get(face.surface.as_str()) {
+                Some(SurfaceGeometry::Solved(solved)) if stated(solved) => {
+                    Some((face.id.as_str().to_owned(), (solved.clone(), face.sense)))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let (old, new) = (carriers(before), carriers(after));
+    faces
+        .iter()
+        .all(|face| old.get(face).is_some() && old.get(face) == new.get(face))
+}
+
+/// The edges of every loop of the face `id`, each once. `None` when a loop is not fully stated
+/// or bounds the face by anything but edges.
+fn face_edges(records: &Topology, id: &str) -> Option<BTreeSet<String>> {
+    let face = records.faces.iter().find(|face| face.id.as_str() == id)?;
+    if face.loops.is_partial() {
+        return None;
+    }
+    let mut edges = BTreeSet::new();
+    for listed in face.loops.stated() {
+        let ring = records.loops.iter().find(|ring| ring.id == *listed)?;
+        if ring.coedges().is_empty() {
+            return None;
+        }
+        for coedge in ring.coedges() {
+            let coedge = records.coedges.iter().find(|found| found.id == *coedge)?;
+            edges.insert(coedge.edge.as_str().to_owned());
+        }
+    }
+    Some(edges)
 }
 
 /// The ids of the faces of `body` in `topology`.

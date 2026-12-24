@@ -9,6 +9,9 @@
 //! Where SolidCraft refused the picked faces, a later pass picks every face the source's stored
 //! states show the step removed ([`super::remedy`]).
 
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{json, Map, Value};
 
 use super::{face_profile, name, remedy::Remedy, Context};
@@ -18,10 +21,18 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") => {
             let picked = selection.get("value").unwrap_or(&Value::Null);
-            let healed = feature
-                .get("id")
-                .and_then(Value::as_str)
-                .and_then(|id| ctx.states()?.healed_faces(id));
+            // Read only for a face the pick fails on, and then once for the step.
+            let healed: OnceCell<Option<BTreeMap<String, BTreeSet<String>>>> = OnceCell::new();
+            let edges_of = |face: &str| {
+                healed
+                    .get_or_init(|| {
+                        let id = feature.get("id").and_then(Value::as_str)?;
+                        ctx.states()?.healed_faces(id)
+                    })
+                    .as_ref()?
+                    .get(face)
+                    .cloned()
+            };
             let widened;
             let faces = match ctx.remedy(feature) {
                 Some(Remedy::RemovedFaces) => {
@@ -30,7 +41,12 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 }
                 _ => picked,
             };
-            face_profile::removed_points(feature, faces, healed.as_ref(), ctx)?
+            let points = face_profile::removed_points(feature, faces, &edges_of, ctx)?;
+            // Such a pick takes each side's three points for its course. Only the replay shows
+            // that nothing between them reaches the picked point.
+            let compared = healed.get().is_some();
+            ctx.topological_replay_required |= compared;
+            points
         }
         Some("carrier_face") => {
             face_profile::carried::queue(
