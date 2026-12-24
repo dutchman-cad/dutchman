@@ -1245,7 +1245,7 @@ impl<'a> StateIndex<'a> {
                 .map(|body| {
                     Some((
                         body.id.to_string(),
-                        serde_json::to_value(&body.transform).ok()?,
+                        serde_json::to_value(body.transform).ok()?,
                     ))
                 })
                 .collect::<Option<BTreeMap<String, Value>>>()
