@@ -131,10 +131,8 @@ pub(super) fn map(
     // A face read from the thread's input state is the cylinder before the thread, whatever
     // made it (a sketch, a revolve or an imported body). Fusion resizes it to the class
     // diameter, so the resize is proven from those two radii alone.
-    let input_resize = ((definition.pointer("/face/kind").and_then(Value::as_str)
-        == Some("historical")
-        || input_witness(definition.get("face").unwrap_or(&Value::Null), ctx).is_some())
-        && ctx.target_version >= crate::SolidCraftVersion::V0_54_1)
+    let before_thread = from_input_state(definition.get("face").unwrap_or(&Value::Null), ctx);
+    let input_resize = (before_thread && ctx.target_version >= crate::SolidCraftVersion::V0_54_1)
         .then(|| number(definition.get(target_key)))
         .flatten()
         .map(|diameter| diameter / 2.0)
@@ -143,6 +141,11 @@ pub(super) fn map(
         });
     let other_size = number(definition.get(target_key))
         .is_some_and(|diameter| diameter > 0.0 && (diameter / 2.0 - radius).abs() > 1e-4);
+    // The hole before the thread and the diameter it left: the change is certain, whatever its
+    // size, and the steps after it would build on the wrong hole.
+    if in_hole && before_thread && other_size {
+        return Err(HOLE_RESIZE.to_owned());
+    }
     if input_resize.is_none() && other_size {
         report.push_coded(Severity::Degraded, describe(feature),
             "history/thread-face-resize-unproven",
@@ -168,9 +171,6 @@ pub(super) fn map(
             || (from_input_only && (radius - nominal / 2.0).abs() > 1e-4)
     };
     if let Some(after) = input_resize {
-        if in_hole {
-            return Err(HOLE_RESIZE.to_owned());
-        }
         // The resize must pass the existing complete replay checks before it can replace
         // the retained source geometry.
         ctx.topological_replay_required = true;
@@ -852,6 +852,12 @@ fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f6
     }
 }
 
+/// Whether `face` is the cylinder as it was just before the thread.
+fn from_input_state(face: &Value, ctx: &Context) -> bool {
+    face.get("kind").and_then(Value::as_str) == Some("historical")
+        || input_witness(face, ctx).is_some()
+}
+
 /// Whether a threaded hole, `radius` wide and not at odds with its minor diameter, had that size
 /// before the thread. A face read from the thread's input state is the hole before the thread,
 /// so the stated minor diameter settles it. For a final face, a coaxial cylinder of the same
@@ -865,10 +871,7 @@ fn hole_kept_its_size(
     axis: V3,
     radius: f64,
 ) -> bool {
-    let face = definition.get("face").unwrap_or(&Value::Null);
-    if face.get("kind").and_then(Value::as_str) == Some("historical")
-        || input_witness(face, ctx).is_some()
-    {
+    if from_input_state(definition.get("face").unwrap_or(&Value::Null), ctx) {
         return number(definition.get("minor_diameter")).is_some_and(|diameter| diameter > 0.0);
     }
     input_radii(feature, ctx, on_axis, axis).is_some_and(|radii| {
@@ -1619,6 +1622,39 @@ mod tests {
             )
             .unwrap_err();
             assert_eq!(refused, HOLE_RESIZE, "{historical}");
+            assert!(ctx.extra.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_threaded_hole_its_thread_made_much_smaller_is_refused() {
+        // Drawn at 10 mm; Fusion sets the wall of an M10x1.5 hole to 8.526 mm. The stated major
+        // diameter, 10.198 mm, is within 3 % of the drawn hole and was taken for its new size.
+        for target in ["0.53.0", "0.54.1"] {
+            let mut model = hole_model(5.0, 5.0);
+            let surface = model["surfaces"][0]["geometry"]["value"].clone();
+            model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+                "face_geometry": [{"face": "old", "surface": surface, "reversed": true}]}]);
+            let mut d = m8_in_a_hole();
+            d["face"] =
+                json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+            d["designation"] = json!("M10x1.5");
+            d["diameter"] = json!(10.0);
+            d["pitch"] = json!(1.5);
+            d["major_diameter"] = json!(10.198);
+            d["minor_diameter"] = json!(8.526);
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            ctx.named_bodies
+                .push(("body".to_owned(), "Body".to_owned()));
+            let refused = map(
+                &json!({"id": "thread"}),
+                &d,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap_err();
+            assert_eq!(refused, HOLE_RESIZE, "{target}");
             assert!(ctx.extra.is_empty());
         }
     }
