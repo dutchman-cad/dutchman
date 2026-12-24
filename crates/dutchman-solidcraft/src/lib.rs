@@ -5967,6 +5967,8 @@ impl SolidCraftWriter {
                 ),
                 features: Vec::new(),
             });
+            // The source may hold faces besides its mesh that the reader could not state.
+            missing::written(model, 0, report);
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             let bytes = self.with_thumbnail(bytes, report);
             return Ok(bytes);
@@ -6802,7 +6804,7 @@ mod mesh_only_tests {
             )
             .unwrap(),
         );
-        let model = Model {
+        let mut model = Model {
             ir: ir.into(),
             fidelity: None,
             name: "mesh".to_owned(),
@@ -6832,6 +6834,18 @@ mod mesh_only_tests {
             .unwrap();
         assert!(part.starts_with("blobs/") && part.ends_with(".mesh"));
         assert!(archive.by_name(part).is_ok());
+        assert_eq!(report.missing_geometry_message(), None);
+
+        // The reader left out faces: the mesh is not the whole part.
+        model.ir.set_unstated_faces(335);
+        let mut report = Report::default();
+        SolidCraftWriter::default()
+            .write(&model, &mut Vec::new(), &mut report)
+            .unwrap();
+        assert_eq!(
+            report.missing_geometry_message().as_deref(),
+            Some("335 of 335 faces are missing from \"mesh\".")
+        );
     }
 }
 

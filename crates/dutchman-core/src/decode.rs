@@ -1494,6 +1494,7 @@ fn decode_native(
     let (mut ir, decode_report, fidelity) = decoded.into_parts();
     crate::design_history::omitted::record(&mut ir, &decode_report.losses);
     crate::blend_gaps::record(&mut ir, &decode_report.losses);
+    crate::design_history::unread_skips::record(&mut ir, &decode_report.losses);
     if let Some(planning) = planning {
         planning.check_features(ir.design.features.len())?;
     }
@@ -1679,10 +1680,22 @@ fn decode_native(
 /// A note that names none still means one face at least.
 fn unstated_faces(losses: &[cadmpeg_ir::report::loss::LossNote]) -> u64 {
     const COMPONENT_UNRESOLVED: &str = "creo/geometry.brep-compact-frame-component-unresolved";
+    const BOUNDARY_UNRESOLVED: &str = "creo/geometry.revolution-boundary-interval-unresolved";
     let mut named = std::collections::BTreeSet::new();
     let mut unnamed = 0;
     for note in losses {
-        if note.code.to_string() != COMPONENT_UNRESOLVED {
+        let code = note.code.to_string();
+        // One note for each face, or for a curve that belongs to no face yet.
+        if code == BOUNDARY_UNRESOLVED {
+            named.extend(
+                note.message
+                    .strip_prefix("Source face ")
+                    .and_then(|rest| rest.split_once(' '))
+                    .and_then(|(face, _)| face.parse::<u32>().ok()),
+            );
+            continue;
+        }
+        if code != COMPONENT_UNRESOLVED {
             continue;
         }
         let faces: Vec<u32> = note
@@ -5560,6 +5573,20 @@ mod tests {
             UNRESOLVED,
             "source component has unresolved faces [136, 140]; more",
         );
+        // A face left out for its boundary curve counts too, the note on the curve does not.
+        const BOUNDARY: &str = "geometry.revolution-boundary-interval-unresolved";
+        let face = |id| {
+            note(
+                BOUNDARY,
+                &format!("Source face {id} remains native because its boundary curve 9 has no proved revolution interval"),
+            )
+        };
+        let curve = note(
+            BOUNDARY,
+            "Curve 9 at byte 40 on faces 136 and 141 remains native: no arc",
+        );
+        assert_eq!(unstated_faces(&[face(136), face(141), curve]), 2);
+        assert_eq!(unstated_faces(&[named.clone(), face(136), face(141)]), 5);
         assert_eq!(unstated_faces(&[named, other]), 5);
         // Words without a list still say that a face is gone.
         assert_eq!(
