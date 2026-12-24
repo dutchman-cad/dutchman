@@ -299,6 +299,100 @@ mod tests {
         assert!(several_parts(&place(vec![holding(Some(inner))], 1)));
     }
 
+    /// A SolidCraft that opens the originals as two cubes, and the design `finished` as said.
+    #[derive(Debug)]
+    struct Opens(Value);
+
+    impl SolidCraftEvaluator for Opens {
+        fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Ok(if design == b"finished" {
+                self.0.clone()
+            } else {
+                rows(&[(0.0, 1000.0), (30.0, 1000.0)])
+            })
+        }
+
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("No commands expected".to_owned())
+        }
+    }
+
+    /// Cubes as SolidCraft lists them, each by where it starts and its volume.
+    fn rows(cubes: &[(f64, f64)]) -> Value {
+        let bodies: Vec<Value> = cubes
+            .iter()
+            .map(|(x, volume)| {
+                json!({"bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 10.0]},
+                    "center_of_mass": [x + 5.0, 5.0, 5.0], "volume_mm3": volume,
+                    "name": "Body", "visible": true})
+            })
+            .collect();
+        json!({"bodies": bodies})
+    }
+
+    #[test]
+    fn an_assembly_is_compared_whatever_its_steps_name() {
+        let part = crate::testing::cube();
+        let place = |x: f64| dutchman_core::Placement {
+            unproven: false,
+            name: None,
+            part: 0,
+            transform: [
+                [1.0, 0.0, 0.0, x],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+            ],
+            hidden: false,
+        };
+        let mut model = part.clone();
+        let assembly = dutchman_core::Assembly {
+            placements: vec![place(0.0), place(30.0)],
+            parts: vec![part].into(),
+            own_part: None,
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+            identities: Vec::new(),
+            definitions: Vec::new(),
+        };
+        model.assembly = Some(assembly.clone());
+        let check = |before: Check, finished: &[(f64, f64)]| {
+            let evaluator: std::sync::Arc<dyn SolidCraftEvaluator> =
+                std::sync::Arc::new(Opens(rows(finished)));
+            let mut report = Report::default();
+            report.set_outcome(dutchman_core::Outcome {
+                mode: dutchman_core::Mode::History,
+                check: before,
+                features: Vec::new(),
+            });
+            SolidCraftWriter::new().check_places(
+                &model,
+                &assembly,
+                b"finished",
+                &mut report,
+                Some(&evaluator),
+                dutchman_core::time::Instant::now(),
+            );
+            report.outcome().unwrap().check.clone()
+        };
+        let unverified = || Check::Unverified("a part was not checked".to_owned());
+        let right = [(30.0, 1000.0), (0.0, 1000.0)];
+        assert_eq!(check(Check::Verified, &right), Check::Verified);
+        assert_eq!(check(unverified(), &right), unverified());
+        for wrong in [
+            vec![(0.0, 1000.0), (30.0, 1000.0), (60.0, 1000.0)],
+            vec![(0.0, 1000.0), (30.0, 900.0)],
+            vec![(0.0, 1000.0)],
+        ] {
+            for before in [Check::Verified, unverified()] {
+                let after = check(before, &wrong);
+                assert!(matches!(after, Check::Differs(_)), "{wrong:?}: {after:?}");
+            }
+        }
+    }
+
     #[test]
     fn a_center_places_a_body_whatever_its_box() {
         let body = |center: f64, side: f64| {
