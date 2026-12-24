@@ -30242,3 +30242,361 @@ fn solidcraft_keeps_the_bevel_of_a_mirrored_copy_on_its_own_part() {
         report.losses()
     );
 }
+
+/// A stand-in for SolidCraft that numbers bodies across the whole design, as SolidCraft does.
+/// `made` gives the steps that make more than one body, and `consumed` the joins that take in
+/// the body at a position among those that are there. Every other step makes one.
+#[derive(Debug)]
+struct NumberingEvaluator {
+    made: &'static [(&'static str, usize)],
+    consumed: &'static [(&'static str, usize)],
+}
+
+impl NumberingEvaluator {
+    /// The bodies a design holds at its end, each as (name, the step that made it). An error
+    /// when a Remove names a body that is not there.
+    fn held(&self, document: &Value) -> Result<Vec<(String, String)>, String> {
+        let find = |list: &[(&str, usize)], step: &str| {
+            list.iter().find(|(name, _)| *name == step).map(|(_, n)| *n)
+        };
+        let mut live: Vec<(String, String)> = Vec::new();
+        for feature in document["features"].as_array().unwrap() {
+            if feature["suppressed"] == true {
+                continue;
+            }
+            let step = feature["name"].as_str().unwrap_or_default();
+            let makes = feature["type"] == "import" || feature["operation"] == "new_body";
+            if makes {
+                let stated = names_made(feature);
+                for at in 0..find(self.made, step).unwrap_or(1) {
+                    let free = |name: &String| !live.iter().any(|(known, _)| known == name);
+                    let name = match (stated.get(at), stated.first()) {
+                        (Some(name), _) if free(name) => name.clone(),
+                        (Some(base), _) | (None, Some(base)) => {
+                            (2..).map(|n| format!("{base} ({n})")).find(free).unwrap()
+                        }
+                        (None, None) => (1..).map(|n| format!("Body{n}")).find(free).unwrap(),
+                    };
+                    live.push((name, step.to_owned()));
+                }
+            } else if let Some(at) = find(self.consumed, step) {
+                live.remove(at);
+            } else if feature["type"] == "remove" {
+                for name in names_used(feature) {
+                    let at = live.iter().position(|(known, _)| *known == name);
+                    live.remove(at.ok_or_else(|| format!("unknown body {name}: {live:?}"))?);
+                }
+            }
+        }
+        Ok(live)
+    }
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for NumberingEvaluator {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let recorded = RecordedEvaluator::default();
+        let mut result =
+            dutchman_solidcraft::SolidCraftEvaluator::evaluate(&recorded, design, timeout, label)?;
+        match self.held(&document) {
+            Ok(held) => {
+                let shape = result["bodies"][0].clone();
+                result["bodies"] = held
+                    .into_iter()
+                    .map(|(name, _)| {
+                        let mut body = shape.clone();
+                        body["name"] = json!(name);
+                        body
+                    })
+                    .collect();
+            }
+            Err(why) => result["timeline"][0]["error"] = json!(why),
+        }
+        Ok(result)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        dutchman_solidcraft::SolidCraftEvaluator::run(
+            &RecordedEvaluator::default(),
+            design,
+            commands,
+            timeout,
+            label,
+        )
+    }
+}
+
+/// The extrude of `cube_with_history` as another step: its operation and the bodies the source
+/// lists after it.
+fn block_step(block: &Value, at: usize, name: &str, op: &str, outputs: Value) -> Value {
+    let mut step = block.clone();
+    step["id"] = json!(format!("f3d:model:feature#{}", at + 20));
+    step["ordinal"] = json!(at);
+    step["name"] = json!(name);
+    step["outputs"] = outputs;
+    step["definition"]["value"]["value"]["op"] = json!(op);
+    step
+}
+
+fn unmapped_step(at: usize) -> Value {
+    json!({"id": format!("f3d:model:feature#{}", at + 20), "ordinal": at, "name": "Not mapped",
+        "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native",
+            "value": {"kind": "Other operation", "parameters": {}}}},
+        "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []})
+}
+
+/// Two parts, the second with a history that stops. Its `steps` make or join bodies the source
+/// says nothing about, so none has a name of its own. With `imported`, a base feature whose
+/// body cannot be named comes first.
+fn part_with_unnamed_bodies(steps: &[(&str, &str)], imported: bool) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    if imported {
+        wire["geometry"]["bodies"][0]["kind"] = json!("general");
+    }
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let block = features.remove(1);
+    let mut at = 1;
+    if imported {
+        let mut step = block_step(&block, at, "Stored body", "new_body", json!([]));
+        step["definition"] = json!({"kind": "operation", "value": {"kind": "base_feature",
+            "value": {"bodies": {"kind": "resolved", "value": {
+                "bodies": [body], "native": "f3d:base#1"}}}}});
+        features.push(step);
+        at += 1;
+    }
+    for (name, op) in steps {
+        features.push(block_step(&block, at, name, op, json!([])));
+        at += 1;
+    }
+    features.push(unmapped_step(at));
+    let mut model = assembly_of_histories();
+    model.assembly.as_mut().unwrap().parts[1].ir =
+        dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+/// Converts `model` and asserts that its Remove takes exactly the bodies its history made, or
+/// that the history is hidden and nothing is removed. Returns the document.
+fn assert_cleanup_fits(model: &Model, evaluator: NumberingEvaluator, case: &str) -> Value {
+    let evaluator = std::sync::Arc::new(evaluator);
+    let writer = SolidCraftWriter::new().evaluator(evaluator.clone());
+    let (document, report) = convert(model, &writer);
+    assert_eq!(
+        report.outcome().unwrap().mode,
+        Mode::PartialHistory,
+        "{case}: {report:?}"
+    );
+    let features = document["features"].as_array().unwrap();
+    let removes = features.iter().filter(|f| f["type"] == "remove").count();
+    let held = evaluator
+        .held(&document)
+        .unwrap_or_else(|why| panic!("{case}: {why}: {document}"));
+    if hidden_partial_component(&document) {
+        assert_eq!(removes, 0, "{case}: {document}");
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("kept hidden beside the original")),
+            "{case}: {report:?}"
+        );
+    } else {
+        assert_eq!(removes, 1, "{case}: {document}");
+        // Left are the first part's body and the second part's original.
+        assert_eq!(held.len(), 2, "{case}: {held:?}: {document}");
+        assert!(
+            held.iter().any(|(_, step)| step == "Block")
+                && held.iter().any(|(_, step)| step == "Rest of the design"),
+            "{case}: {held:?}"
+        );
+    }
+    document
+}
+
+#[test]
+fn cleanup_names_are_not_given_to_a_step_that_did_not_make_the_body() {
+    // An import that states no name takes a number too.
+    assert_cleanup_fits(
+        &part_with_unnamed_bodies(&[("Step", "new_body")], true),
+        NumberingEvaluator {
+            made: &[],
+            consumed: &[],
+        },
+        "an unnamed import and one extrude",
+    );
+    // Two bodies are left of two steps, and both are the first step's.
+    assert_cleanup_fits(
+        &part_with_unnamed_bodies(
+            &[("Pair", "new_body"), ("Third", "new_body"), ("Tie", "join")],
+            false,
+        ),
+        NumberingEvaluator {
+            made: &[("Pair", 2)],
+            consumed: &[("Tie", 2)],
+        },
+        "two bodies of one step, and one a join took in",
+    );
+}
+
+#[test]
+fn ten_and_more_cleanup_names_go_to_their_steps_in_order() {
+    let names: Vec<String> = (1..=12).map(|n| format!("Step {n}")).collect();
+    let steps: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "new_body")).collect();
+    let document = assert_cleanup_fits(
+        &part_with_unnamed_bodies(&steps, false),
+        NumberingEvaluator {
+            made: &[],
+            consumed: &[],
+        },
+        "twelve unnamed bodies",
+    );
+    assert!(!hidden_partial_component(&document), "{document}");
+    let numbers: Vec<u32> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["name"].as_str().is_some_and(|n| n.starts_with("Step ")))
+        .map(|f| {
+            let [name] = names_made(f).try_into().unwrap();
+            let digits: String = name
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().unwrap()
+        })
+        .collect();
+    assert_eq!(numbers.len(), 12);
+    assert!(numbers.is_sorted(), "{numbers:?}");
+}
+
+/// Two blocks the source gives one identity, since a last join makes one body of them. `steps`
+/// come between the second block and that join, `after` behind it.
+fn blocks_joined_last(steps: Vec<Value>, after: Vec<Value>) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let block = features[1].clone();
+    let one = json!(["synthetic:cube:body#0"]);
+    let mut lower = block_step(&block, 2, "Lower block", "new_body", one.clone());
+    lower["definition"]["value"]["value"]["direction"] =
+        json!({"kind": "explicit", "vector": {"x": 0.0, "y": 0.0, "z": -1.0}});
+    features.push(lower);
+    let join = block_step(&block, 0, "Last join", "join", one);
+    for mut step in steps.into_iter().chain([join]).chain(after) {
+        let at = features.len();
+        step["id"] = json!(format!("f3d:model:feature#{}", at + 20));
+        step["ordinal"] = json!(at);
+        features.push(step);
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// The steps that pick the shared body by its identity, and the feature type each becomes.
+fn steps_by_identity() -> [(&'static str, Value); 2] {
+    let step = |definition: Value| {
+        json!({"id": "", "ordinal": 0, "name": "By identity", "suppressed": false,
+            "definition": {"kind": "operation", "value": definition}, "dependencies": [],
+            "source_properties": {}, "source_content": [], "outputs": []})
+    };
+    let pattern = json!({"kind": "pattern", "value": {
+        "seeds": [{"kind": "bodies", "value": cube_body()}],
+        "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "spacing": 30.0, "count": 2, "omitted_instances": [], "symmetric": false}}});
+    [
+        ("move", step(body_move([0.0, 0.0, 40.0], None))),
+        ("pattern", step(pattern)),
+    ]
+}
+
+/// The features of one type in what `model` becomes, with its report.
+fn features_of_type(model: &Model, kind: &str) -> (Vec<Value>, Report) {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(model, &writer);
+    let features = document["features"].as_array().unwrap();
+    let found = features.iter().filter(|f| f["type"] == kind);
+    (found.cloned().collect(), report)
+}
+
+#[test]
+fn a_step_that_can_mean_either_of_two_bodies_picks_neither() {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let block = &wire["model"]["features"][1];
+    // A boss on one of the two: the source lists the same identity after it.
+    let boss = block_step(block, 0, "Boss", "join", json!(["synthetic:cube:body#0"]));
+    for (kind, step) in steps_by_identity() {
+        for between in [vec![step.clone()], vec![boss.clone(), step.clone()]] {
+            let case = format!("{kind} after {} joins", between.len() - 1);
+            let (found, report) = features_of_type(&blocks_joined_last(between, vec![]), kind);
+            assert!(found.is_empty(), "{case}: {found:?}");
+            assert!(!history_line(&report).is_empty(), "{case}: {report:?}");
+        }
+        // After the last join there is one body, which keeps the first one's name.
+        for between in [vec![], vec![boss.clone()]] {
+            let case = format!("{kind} behind the last of {} joins", between.len() + 1);
+            let model = blocks_joined_last(between, vec![step.clone()]);
+            let (found, report) = features_of_type(&model, kind);
+            assert_eq!(found.len(), 1, "{case}: {report:?}");
+            assert_eq!(names_used(&found[0]), ["unit cube"], "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_shell_without_a_stated_body_is_refused_beside_a_second_body() {
+    let model = historical_shell(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let block = features
+        .iter()
+        .find(|f| f["name"] == "Block")
+        .unwrap()
+        .clone();
+    let second = block["ordinal"].as_u64().unwrap() + 1;
+    for feature in features.iter_mut() {
+        let at = feature["ordinal"].as_u64().unwrap();
+        if at >= second {
+            feature["ordinal"] = json!(at + 1);
+        }
+    }
+    let mut lower = block_step(
+        &block,
+        usize::try_from(second).unwrap(),
+        "Lower block",
+        "new_body",
+        block["outputs"].clone(),
+    );
+    lower["definition"]["value"]["value"]["direction"] =
+        json!({"kind": "explicit", "vector": {"x": 0.0, "y": 0.0, "z": -1.0}});
+    features.push(lower);
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    let (found, report) = features_of_type(&model, "shell");
+    assert!(found.is_empty(), "{found:?}");
+    assert!(
+        history_line(&report).contains("not a unique earlier named body"),
+        "{}",
+        history_line(&report)
+    );
+}
