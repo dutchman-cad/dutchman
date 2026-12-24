@@ -35,9 +35,11 @@ pub(crate) enum Kind {
 
 pub(crate) fn kind(dimension: &PmiDimension) -> Option<Kind> {
     match (&dimension.dimension, &dimension.along) {
-        (PmiDimensionKind::Linear, Some(MeasuredAlong::SheetX)) => Some(Kind::HorizontalDistance),
-        (PmiDimensionKind::Linear, Some(MeasuredAlong::SheetY)) => Some(Kind::VerticalDistance),
-        (PmiDimensionKind::Linear, _) => Some(Kind::Distance),
+        (PmiDimensionKind::Linear | PmiDimensionKind::Extent, along) => Some(match along {
+            Some(MeasuredAlong::SheetX) => Kind::HorizontalDistance,
+            Some(MeasuredAlong::SheetY) => Kind::VerticalDistance,
+            Some(MeasuredAlong::Direction(_)) | None => Kind::Distance,
+        }),
         (PmiDimensionKind::Radius, _) => Some(Kind::Radius),
         (PmiDimensionKind::Diameter, _) => Some(Kind::Diameter),
         (
@@ -57,6 +59,8 @@ pub(crate) struct Label {
     pub main: String,
     /// The upper and lower deviation shown after the measurement, in the unit shown.
     pub deviations: Option<[f64; 2]>,
+    /// Whether a frame around the text says that the value is theoretically exact.
+    pub framed: bool,
 }
 
 impl Label {
@@ -87,6 +91,21 @@ impl Label {
         text
     }
 
+    /// The frame around a text at `center`, where it has one.
+    pub(crate) fn frame(&self, center: [f64; 2], height: f64) -> Option<Entity> {
+        let [x, y] = center;
+        let [width, height] = room(&self.plain(), height).map(|side| side / 2.0 + GAP);
+        self.framed.then(|| Entity::Polyline {
+            points: vec![
+                [x - width, y - height],
+                [x + width, y - height],
+                [x + width, y + height],
+                [x - width, y + height],
+            ],
+            closed: true,
+        })
+    }
+
     /// The text as single lines around `center`, which every reader of DXF shows.
     fn drawn(&self, center: [f64; 2], height: f64) -> Vec<Entity> {
         let text = self.plain();
@@ -115,10 +134,12 @@ pub(crate) fn label(
     dimension: Option<&PmiDimension>,
     display: Option<&DimensionDisplay>,
 ) -> Option<Label> {
+    let framed = dimension.is_some_and(|stated| stated.tolerance == Some(Tolerance::Basic));
     if let Some(text) = text_override {
         return Some(Label {
             main: text.to_owned(),
             deviations: None,
+            framed,
         });
     }
     let dimension = dimension?;
@@ -168,7 +189,11 @@ pub(crate) fn label(
         Some(Tolerance::SingleLimit(LimitSide::Maximum)) => main.push_str(" MAX"),
         Some(Tolerance::General | Tolerance::Basic) | None => {}
     }
-    Some(Label { main, deviations })
+    Some(Label {
+        main,
+        deviations,
+        framed,
+    })
 }
 
 /// A fit as drawings write it: a capital letter for a hole, a small one for a shaft.
@@ -277,6 +302,7 @@ pub(crate) fn drawn(
     };
     let text = label.coded();
     pen.drawing.extend(label.drawn(layout.text_at, height));
+    pen.drawing.extend(label.frame(layout.text_at, height));
     Some(Dimension {
         measure,
         text,
@@ -285,16 +311,17 @@ pub(crate) fn drawn(
         value,
         model_per_page: layout.model_per_page,
         tolerance: label.deviations,
+        framed: label.framed,
         drawing: pen.drawing,
     })
 }
 
-fn sub([ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> [f64; 2] {
+pub(crate) fn sub([ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> [f64; 2] {
     [ax - bx, ay - by]
 }
 
 /// The point `t` along `direction` from `from`.
-fn along([x, y]: [f64; 2], [dx, dy]: [f64; 2], t: f64) -> [f64; 2] {
+pub(crate) fn along([x, y]: [f64; 2], [dx, dy]: [f64; 2], t: f64) -> [f64; 2] {
     [x + dx * t, y + dy * t]
 }
 
@@ -307,7 +334,7 @@ fn cross([ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> f64 {
 }
 
 /// The direction and length of a vector, or `None` where it has no direction.
-fn direction([x, y]: [f64; 2]) -> Option<([f64; 2], f64)> {
+pub(crate) fn direction([x, y]: [f64; 2]) -> Option<([f64; 2], f64)> {
     let length = x.hypot(y);
     (length.is_finite() && length > SAME_POINT).then(|| ([x / length, y / length], length))
 }
@@ -327,16 +354,7 @@ impl Pen {
 
     /// A filled arrow with its tip at `tip`; its body lies toward `body`.
     fn arrow(&mut self, tip: [f64; 2], body: [f64; 2], size: f64) {
-        let [dx, dy] = body;
-        let base = along(tip, body, size);
-        let across = [-dy, dx];
-        self.drawing.push(Entity::Solid {
-            corners: [
-                tip,
-                along(base, across, size / 6.0),
-                along(base, across, -size / 6.0),
-            ],
-        });
+        self.drawing.push(arrow(tip, body, size));
     }
 
     /// An extension line from a reference point past the dimension line.
@@ -399,8 +417,22 @@ impl Pen {
     }
 }
 
+/// A filled arrow with its tip at `tip`; its body lies toward `body`.
+pub(crate) fn arrow(tip: [f64; 2], body: [f64; 2], size: f64) -> Entity {
+    let [dx, dy] = body;
+    let base = along(tip, body, size);
+    let across = [-dy, dx];
+    Entity::Solid {
+        corners: [
+            tip,
+            along(base, across, size / 6.0),
+            along(base, across, -size / 6.0),
+        ],
+    }
+}
+
 /// An arrow that leaves room for its partner on a short line.
-fn arrow_size(length: f64) -> f64 {
+pub(crate) fn arrow_size(length: f64) -> f64 {
     (length / 4.0).min(ARROW)
 }
 
@@ -541,7 +573,7 @@ mod tests {
     fn shown(text: &str) -> Label {
         Label {
             main: text.into(),
-            deviations: None,
+            ..Label::default()
         }
     }
 
@@ -604,6 +636,7 @@ mod tests {
             Some(Label {
                 main: "⌀30".into(),
                 deviations: Some([0.2, -0.1]),
+                framed: false,
             })
         );
         diameter.tolerance = Some(Tolerance::Deviations(
@@ -626,6 +659,51 @@ mod tests {
             PmiQuantity::Area,
         );
         assert_eq!(label(None, Some(&area), None), None);
+    }
+
+    #[test]
+    fn an_exact_value_stands_in_a_frame() {
+        let mut exact = dimension(PmiDimensionKind::Linear, 30.0, PmiQuantity::Length);
+        assert_eq!(label(None, Some(&exact), None), Some(shown("30")));
+        exact.tolerance = Some(Tolerance::Basic);
+        let label = label(None, Some(&exact), None).unwrap();
+        assert_eq!((label.coded().as_str(), label.framed), ("30", true));
+        let drawn = drawn(
+            &layout(
+                Kind::HorizontalDistance,
+                &[[0.0, 0.0], [30.0, 0.0]],
+                [15.0, 10.0],
+            ),
+            &label,
+            Some(30.0),
+            2.5,
+        )
+        .unwrap();
+        assert!(drawn.framed);
+        // The text takes 4 by 2.5 mm, with 0.625 mm free on each side.
+        let Some(Entity::Polyline { points, closed }) = drawn.drawing.last() else {
+            panic!("a frame was expected: {drawn:?}")
+        };
+        assert!(*closed);
+        assert_eq!(
+            points.as_slice(),
+            [
+                [12.375, 8.125],
+                [17.625, 8.125],
+                [17.625, 11.875],
+                [12.375, 11.875]
+            ]
+        );
+    }
+
+    #[test]
+    fn an_extent_is_a_distance_along_its_axis() {
+        let mut extent = PmiDimension::new(PmiDimensionKind::Extent);
+        assert_eq!(kind(&extent), Some(Kind::Distance));
+        extent.along = Some(MeasuredAlong::SheetX);
+        assert_eq!(kind(&extent), Some(Kind::HorizontalDistance));
+        extent.along = Some(MeasuredAlong::SheetY);
+        assert_eq!(kind(&extent), Some(Kind::VerticalDistance));
     }
 
     #[test]
@@ -730,6 +808,7 @@ mod tests {
         let with = |deviations| Label {
             main: "⌀30".into(),
             deviations: Some(deviations),
+            framed: false,
         };
         // Its middle is at 20, so a line 3 mm high stands on 18.5.
         assert_eq!(

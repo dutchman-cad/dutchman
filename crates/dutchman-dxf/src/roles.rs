@@ -11,6 +11,8 @@ pub enum Role {
     Center,
     /// Lines added to a view by hand.
     Cosmetic,
+    /// Circles around what a detail view enlarges.
+    Detail,
     /// Dimensions.
     Dimension,
     /// Notes and other text beside the views.

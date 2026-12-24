@@ -34,6 +34,24 @@ const FRONT: [&str; 3] = [
     "DIMENSION DIMENSIONS linear 90 95,170 95,190 line 155,190 text 155,340 value 10 x0.5 10",
 ];
 
+/// The circle that the detail view puts on the front view, with its mark.
+const DETAIL: [&str; 2] = [
+    "CIRCLE VIEW_Front_DETAIL 65,180 r10",
+    "TEXT VIEW_Front_DETAIL 72.513,187.513 h2.5 1",
+];
+
+/// A layer without the number that keeps views of one name apart.
+fn layer(entity: &Record) -> String {
+    let layer = entity.text(8).unwrap();
+    match layer
+        .strip_prefix("VIEW_")
+        .and_then(|rest| rest.split_once('_'))
+    {
+        Some((_, name)) => format!("VIEW_{name}"),
+        None => layer.to_owned(),
+    }
+}
+
 /// A number to four places, without trailing zeros or a sign on zero.
 fn short(value: f64) -> String {
     let rounded = (value * 1e4).round() / 1e4;
@@ -92,7 +110,7 @@ fn outline(entity: &Record) -> String {
         }
         other => panic!("unexpected {other}"),
     };
-    format!("{} {} {values}", entity.kind, entity.text(8).unwrap())
+    format!("{} {} {values}", entity.kind, layer(entity))
 }
 
 /// Checks every page of a fixture against its expected entities, in any order.
@@ -141,11 +159,12 @@ fn two_pages_with_a_note_each() {
     );
 }
 
-/// The border, title, and note the three larger files share.
+/// The border, title, note, and detail circle the three larger files share.
 fn shared() -> Vec<&'static str> {
     let mut lines = FRAME.to_vec();
     lines.extend(CURVES);
     lines.extend(["TEXT TITLE_BLOCK 115,19 h2.8 Edited title", NOTE]);
+    lines.extend(DETAIL);
     lines
 }
 

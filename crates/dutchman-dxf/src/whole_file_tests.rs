@@ -15,6 +15,7 @@ fn every_entity() -> Document {
     let label = crate::dimensions::Label {
         main: "⌀30".into(),
         deviations: Some([0.2, -0.1]),
+        framed: false,
     };
     let mut entities = vec![
         Entity::Line {
@@ -147,6 +148,43 @@ fn a_file_with_every_entity_reads_back_whole() {
 }
 
 #[test]
+fn an_exact_value_has_a_frame_in_its_block_and_a_gap_below_zero() {
+    let label = crate::dimensions::Label {
+        main: "30".into(),
+        deviations: None,
+        framed: true,
+    };
+    let layout = crate::dimensions::Layout {
+        kind: Some(crate::dimensions::Kind::Distance),
+        anchors: &[[35.0, 190.0], [95.0, 190.0]],
+        text_at: [65.0, 160.0],
+        line_at: None,
+        directions: None,
+        model_per_page: 1.0,
+    };
+    let dimension = crate::dimensions::drawn(&layout, &label, Some(30.0), 2.5).unwrap();
+    let mut document = Document::default();
+    document.layers.insert("PART".into(), Role::Dimension);
+    document
+        .entities
+        .push(("PART".into(), Entity::Dimension(Box::new(dimension))));
+    let (entities, blocks) = check(&document.encode().unwrap());
+    let settings: Vec<_> = entities[0]
+        .tags
+        .iter()
+        .filter(|(code, _)| matches!(code, 1070 | 1040))
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert_eq!(settings, ["147", "-0.625"]);
+    let frames: Vec<_> = blocks["*D1"]
+        .iter()
+        .filter(|part| part.kind == "LWPOLYLINE")
+        .collect();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(frames[0].text(70), Some("1"));
+}
+
+#[test]
 fn a_page_without_entities_or_size_is_a_whole_file() {
     let (entities, blocks) = check(&Document::default().encode().unwrap());
     assert!(entities.is_empty());
@@ -181,4 +219,22 @@ fn the_check_notices_a_wrong_count() {
     let layers = text.find("2\nLAYER\n").unwrap();
     let (before, after) = text.split_at(layers);
     check(format!("{before}{}", after.replacen("70\n2\n", "70\n3\n", 1)).as_bytes());
+}
+
+#[test]
+#[should_panic(expected = "handle 4 is used twice")]
+fn the_check_notices_a_repeated_handle() {
+    // The two blocks every file has take the handles 1 and 2, the first table 3, its record 4.
+    let text = String::from_utf8(Document::default().encode().unwrap()).unwrap();
+    let table = "2\nVPORT\n5\n3\n";
+    assert!(text.contains(table));
+    check(text.replacen(table, "2\nVPORT\n5\n4\n", 1).as_bytes());
+}
+
+#[test]
+#[should_panic(expected = "refers to nothing")]
+fn the_check_notices_a_reference_to_nothing() {
+    let text = String::from_utf8(Document::default().encode().unwrap()).unwrap();
+    assert!(text.contains("\n340\n"));
+    check(text.replacen("\n340\n", "\n340\nFFF", 1).as_bytes());
 }

@@ -217,14 +217,20 @@ pub fn check(bytes: &[u8]) -> (Vec<Record>, BTreeMap<String, Vec<Record>>) {
         let handle = record
             .handle()
             .unwrap_or_else(|| panic!("no handle: {record:?}"));
-        assert!(hex(handle) > 0 && handles.insert(hex(handle)), "{handle}");
+        assert!(
+            hex(handle) > 0 && handles.insert(hex(handle)),
+            "handle {handle} is used twice"
+        );
     }
     let free = hex(&header["$HANDSEED"][0].1);
     assert!(handles.iter().all(|handle| *handle < free));
     for record in &records {
         for (code, value) in &record.tags {
             if matches!(code, 330 | 340 | 350) && value != "0" {
-                assert!(handles.contains(&hex(value)), "{code} {value}: {record:?}");
+                assert!(
+                    handles.contains(&hex(value)),
+                    "{code} {value} refers to nothing: {record:?}"
+                );
             }
         }
     }

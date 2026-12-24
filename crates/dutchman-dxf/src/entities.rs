@@ -87,6 +87,8 @@ pub struct Dimension {
     pub model_per_page: f64,
     /// The upper and lower deviation.
     pub tolerance: Option<[f64; 2]>,
+    /// Whether a frame around the text says that the value is theoretically exact.
+    pub framed: bool,
     /// What the dimension's block holds.
     pub drawing: Vec<Entity>,
 }
@@ -454,6 +456,11 @@ impl Dimension {
             // The lower deviation is stored as the amount below the value.
             tag(&mut settings, 1070, 48);
             number(&mut settings, 1040, 0.0 - lower)?;
+        }
+        if self.framed {
+            // A gap below zero is one with a frame at its end.
+            tag(&mut settings, 1070, 147);
+            number(&mut settings, 1040, -crate::dimensions::GAP)?;
         }
         if !settings.is_empty() {
             tag(out, 1001, "ACAD");
