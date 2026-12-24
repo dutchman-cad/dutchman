@@ -9878,6 +9878,27 @@ mod tests {
     }
 
     #[test]
+    fn a_step_stops_when_the_place_stated_for_its_end_belongs_to_a_face_that_names_none() {
+        use crate::design_history::tests::xyz;
+        // It starts at a face of Layout. Its end lies in another copy of Block, for which cadmpeg
+        // states where that copy was and no occurrence.
+        let mut end = face_in(1, &flat());
+        end["picks"]["value"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("context");
+        let mut step = up_to_a_face(end);
+        step["value"]["origin"] = json!({"kind": "faces", "value": {"faces": face_in(1, &flat())}});
+        step["value"]["native_options"]["f3d:Side1TargetPlacement"] = json!({"kind": "frame", "value": {"origin": xyz([20.0, 0.0, 0.0]),
+                "x_axis": xyz([1.0, 0.0, 0.0]), "y_axis": xyz([0.0, 1.0, 0.0]),
+                "z_axis": xyz([0.0, 0.0, 1.0])}});
+        let model = at_a_face(step, &[json!(TURNED)], &[]);
+        assert!(face_of(&model)
+            .unwrap_err()
+            .contains("another copy of its own"));
+    }
+
+    #[test]
     fn a_face_known_by_its_name_alone_is_named_in_the_report() {
         for (step, text) in [
             (

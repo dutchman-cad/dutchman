@@ -21,7 +21,7 @@ use super::primitive_frame::{field, unit, Vector};
 use super::profile_frame::{moved, turned};
 use super::solved_plane::{Faces, Plane};
 use super::{transform, MAX_DEPTH};
-use crate::design_history::foreign_limits::{self, END_PLACEMENTS, START_PLACEMENT};
+use crate::design_history::foreign_limits::{self, END_PLACEMENTS};
 use crate::placement::{compose, rigid, Placement3x4, IDENTITY};
 
 const NOT_FLAT: &str = "it isn't flat, which is not supported yet";
@@ -33,7 +33,7 @@ const NO_OWN_PLACE: &str = "the design doesn't state one place for the step's ow
 const NO_PLACE: &str = "the design doesn't state where its component is";
 const UNCONFIRMED: &str =
     "the file doesn't show that the two components were where they are now when it was picked";
-const BY_NAME: &str = "only its name in the file says which face it is";
+const OPEN: &str = "the file doesn't settle which face it is, or which way the step runs to it";
 
 /// A face of another component that a step starts or ends at.
 #[derive(Clone, Debug)]
@@ -67,6 +67,47 @@ const LIMITS: [(&str, &str, bool); 3] = [
 
 /// The faces of other components that the extrude `definition` starts or ends at.
 pub(super) fn limits(definition: &Value) -> Vec<Limit> {
+    faces(definition)
+        .into_iter()
+        .filter_map(|face| {
+            Some(Limit {
+                at: face.at,
+                start: face.start,
+                on_sketch: face.on_sketch,
+                context: face.stated("context")?.clone(),
+                surface: face.surface()?.clone(),
+            })
+        })
+        .collect()
+}
+
+/// A face an extrude starts or ends at, of its own component or of another one.
+pub(super) struct Face<'a> {
+    /// Where the step's definition states the selection.
+    at: &'static str,
+    start: bool,
+    /// Whether the step starts on its sketch.
+    pub on_sketch: bool,
+    pick: &'a Value,
+}
+
+impl<'a> Face<'a> {
+    fn stated(&self, key: &str) -> Option<&'a Value> {
+        self.pick.get(key).filter(|value| !value.is_null())
+    }
+
+    /// Whether the pick names where the face lies, outside the step's own component.
+    pub fn elsewhere(&self) -> bool {
+        self.stated("context").is_some()
+    }
+
+    pub fn surface(&self) -> Option<&'a Value> {
+        self.stated("witness")?.get("surface")
+    }
+}
+
+/// The faces that the extrude `definition` starts or ends at, where a limit is one face.
+pub(super) fn faces(definition: &Value) -> Vec<Face<'_>> {
     let text = |at: &str| definition.pointer(at).and_then(Value::as_str);
     if text("/operation/kind") != Some("extrude") {
         return Vec::new();
@@ -84,37 +125,29 @@ pub(super) fn limits(definition: &Value) -> Vec<Limit> {
             kind.and_then(Value::as_str) == Some(if *start { "faces" } else { "to_geometry" })
         })
         .filter_map(|(_, at, start)| {
-            let [pick] = definition
-                .pointer(at)?
-                .pointer("/picks/value")?
-                .as_array()?
-                .as_slice()
-            else {
+            let picks = definition.pointer(at)?.pointer("/picks/value")?;
+            let [pick] = picks.as_array()?.as_slice() else {
                 return None;
             };
-            let stated = |key: &str| pick.get(key).filter(|value| !value.is_null());
-            Some(Limit {
+            Some(Face {
                 at,
                 start,
                 on_sketch,
-                context: stated("context")?.clone(),
-                surface: stated("witness")?.get("surface")?.clone(),
+                pick,
             })
         })
         .collect()
 }
 
-impl Limit {
-    fn plane(&self) -> Option<Plane> {
-        if self.surface.get("kind")?.as_str()? != "plane" {
-            return None;
-        }
-        Plane::new(
-            field(&self.surface, "origin")?,
-            field(&self.surface, "normal")?,
-        )
+/// The plane a flat `surface` lies in.
+pub(super) fn plane_of(surface: &Value) -> Option<Plane> {
+    if surface.get("kind")?.as_str()? != "plane" {
+        return None;
     }
+    Plane::new(field(surface, "origin")?, field(surface, "normal")?)
+}
 
+impl Limit {
     /// What the report calls it.
     pub fn name(&self) -> &'static str {
         if self.start {
@@ -144,14 +177,17 @@ pub(super) fn place(
     drawn: Option<Plane>,
     faces: Option<&Faces>,
 ) -> Vec<Verdict> {
-    let doubts = definition
-        .pointer("/operation/value")
-        .map(foreign_limits::doubts)
-        .unwrap_or_default();
+    let operation = definition.pointer("/operation/value");
+    // Before any limit is placed: what is stated of a face without a place of its own would be
+    // lost with the rest, and that face read in the wrong coordinates.
+    if let Some(why) = operation.and_then(foreign_limits::unmatched) {
+        return vec![Verdict::Stops(why.to_owned()); limits.len()];
+    }
+    let doubts = operation.map(foreign_limits::doubts).unwrap_or_default();
     limits
         .iter()
         .map(|limit| {
-            let Some(plane) = limit.plane() else {
+            let Some(plane) = plane_of(&limit.surface) else {
                 return Verdict::Stops(NOT_FLAT.to_owned());
             };
             let (unplaced, unnamed) = if limit.start {
@@ -170,8 +206,8 @@ pub(super) fn place(
             let why = match (unplaced, unnamed) {
                 (false, false) => None,
                 (true, false) => Some(UNCONFIRMED.to_owned()),
-                (false, true) => Some(BY_NAME.to_owned()),
-                (true, true) => Some(format!("{UNCONFIRMED}, and {BY_NAME}")),
+                (false, true) => Some(OPEN.to_owned()),
+                (true, true) => Some(format!("{UNCONFIRMED}, and {OPEN}")),
             };
             // A cap the step made there settles both: which plane, and where.
             let why = why.filter(|_| {
@@ -196,7 +232,7 @@ fn at_pick(
     };
     let read = |key: &str| extrude.native_options.get(key).map(placement).transpose();
     if limit.start {
-        return read(START_PLACEMENT);
+        return Ok(None);
     }
     let stated: Vec<Placement3x4> = END_PLACEMENTS
         .into_iter()
@@ -309,7 +345,8 @@ pub(super) fn settle(
             put(&mut definition, limit, by, own).ok_or("the face a step ends at is malformed")?;
         }
         if let Some(operation) = definition.pointer_mut("/operation/value") {
-            foreign_limits::forget(operation);
+            let placed = |start: bool| limits.iter().any(|(limit, _)| limit.start == start);
+            foreign_limits::forget(operation, placed(true), placed(false));
         }
         feature.definition = serde_json::from_value(definition).map_err(|err| err.to_string())?;
     }
@@ -433,5 +470,70 @@ mod tests {
             origin(&between(Value::Null, path(&["middle"]))),
             Err(NO_OWN_PLACE)
         );
+    }
+
+    /// The cube of the examples, whole, as the faces a step made, and one of its flat faces square
+    /// to x.
+    fn made() -> (Faces, Value) {
+        let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+        let surface = cube
+            .geometry
+            .surfaces
+            .iter()
+            .map(|surface| serde_json::to_value(&surface.geometry).unwrap()["value"].clone())
+            .find(|surface| {
+                surface["kind"] == "plane" && surface["normal"]["x"].as_f64().unwrap().abs() > 0.5
+            })
+            .unwrap();
+        let bodies = std::collections::BTreeSet::from(["synthetic:cube:body#0"]);
+        let faces = Faces::of(&bodies, &cube.geometry, &Default::default()).unwrap();
+        (faces, surface)
+    }
+
+    /// An extrude in the part that ends at `face`, with what the reader left open of it.
+    fn up_to(face: Value, doubts: &str) -> (Feature, Value) {
+        use crate::design_history::tests as design;
+        let mut step = design::extrude(
+            1,
+            Some(json!({"kind": "between", "start": {"kind": "at_origin"},
+                "end": {"kind": "to_geometry", "value": {"target": {"at": {"kind": "input"},
+                    "picks": {"kind": "named", "value": [face]}}}}})),
+            design::new_body(),
+        );
+        if !doubts.is_empty() {
+            step["value"]["source_settings"]["dutchman:limit_doubts"] =
+                json!({"kind": "text", "value": {"kind": "literal", "value": doubts}});
+        }
+        let feature: Feature = serde_json::from_value(design::feature(1, "Step", step)).unwrap();
+        let definition = serde_json::to_value(&feature.definition).unwrap();
+        (feature, definition)
+    }
+
+    #[test]
+    fn a_cap_on_the_moved_plane_settles_what_the_reader_left_open() {
+        let (faces, surface) = made();
+        let drawn = Plane::new([-300.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        // The component states the face where it lies in its own coordinates: 5 mm before the cap.
+        let mut own = surface.clone();
+        own["origin"]["x"] = json!(surface["origin"]["x"].as_f64().unwrap() - 5.0);
+        let verdict = |id: &str, doubts: &str, faces: Option<&Faces>| {
+            let pick = json!({"target": {"kind": "native", "value": {}},
+                "context": {"kind": "occurrence", "value": path(&[id])},
+                "witness": {"curves": [], "surface": own}});
+            let (feature, definition) = up_to(pick, doubts);
+            let limits = limits(&definition);
+            let found = place(&feature, &definition, &limits, &row, drawn, faces);
+            match found.as_slice() {
+                [Verdict::Moves(_, why)] => why.clone(),
+                other => panic!("{other:?}"),
+            }
+        };
+        for doubts in ["end place", "end face"] {
+            // `middle` stands at x = 5, `inner` at x = 2.
+            assert_eq!(verdict("middle", doubts, Some(&faces)), None, "{doubts}");
+            assert!(verdict("inner", doubts, Some(&faces)).is_some(), "{doubts}");
+            assert!(verdict("middle", doubts, None).is_some(), "{doubts}");
+        }
+        assert_eq!(verdict("inner", "", None), None);
     }
 }

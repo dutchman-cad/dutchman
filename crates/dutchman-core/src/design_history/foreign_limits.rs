@@ -12,8 +12,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
 /// Where the component of the face was in the extrude's component at the pick, when that is not
-/// where it is now: for a start, and for the end of either side.
-pub(crate) const START_PLACEMENT: &str = "f3d:StartFacePlacement";
+/// where it is now, for the end of either side.
 pub(crate) const END_PLACEMENTS: [&str; 2] =
     ["f3d:Side1TargetPlacement", "f3d:Side2TargetPlacement"];
 
@@ -38,60 +37,117 @@ const END_PLACE: &str = "end place";
 const START_FACE: &str = "start face";
 const END_FACE: &str = "end face";
 
-/// What the loss says of a step's limits, with the text up to it, which ends with the step.
-fn doubt(code: &str, message: &str) -> Option<(String, Vec<&'static str>)> {
+/// What a loss leaves open. `true` for the place of the face, `false` for the face itself.
+///
+/// The code decides. Only the operands that an operation leaves unstated share one code, so there
+/// the operand has to be a placement, and not that of the profile, which has rules of its own.
+fn open_place(code: &str, message: &str) -> Option<bool> {
     match code {
-        "f3d/feature.design-operand-omitted" => {
-            let (about, operands) = message.split_once(": the design operation does not state ")?;
-            let found: Vec<&str> = operands
-                .trim_end_matches('.')
-                .split(", ")
-                .filter_map(|operand| match operand {
-                    "the stored placement of the component of the start face" => Some(START_PLACE),
-                    "the stored placement of the component of a target of the extent" => {
-                        Some(END_PLACE)
-                    }
-                    _ => None,
-                })
-                .collect();
-            Some((about.to_owned(), found))
-        }
-        "f3d/feature.face-recipe-own-name-assumed" => [
-            (": the extent starts at face ", START_FACE),
-            (": a side of the extent ends at face ", END_FACE),
-        ]
-        .into_iter()
-        .find_map(|(text, doubt)| {
-            let (about, _) = message.split_once(text)?;
-            Some((about.to_owned(), vec![doubt]))
-        }),
+        "f3d/feature.face-recipe-own-name-assumed"
+        | "f3d/feature.extrude-target-direction-assumed" => Some(false),
+        "f3d/feature.design-operand-omitted" => message
+            .split(", ")
+            .any(|operand| {
+                operand.contains("placement")
+                    && !operand.contains("profile")
+                    && !operand.contains("ketch")
+            })
+            .then_some(true),
         _ => None,
+    }
+}
+
+/// The words of a loss, without the punctuation after them.
+fn words(message: &str) -> impl Iterator<Item = &str> {
+    message
+        .split_whitespace()
+        .map(|word| word.trim_end_matches(|c: char| c.is_ascii_punctuation()))
+}
+
+/// Whether a loss is about the start, `true`, or about an end. Only its text says so. `None` when
+/// that names neither or both.
+fn side_of(message: &str) -> Option<bool> {
+    let start = words(message).any(|word| matches!(word, "start" | "starts"));
+    let end = words(message).any(|word| matches!(word, "end" | "ends" | "target" | "targets"));
+    (start != end).then_some(start)
+}
+
+/// The faces an extrude starts or ends at.
+#[derive(Clone, Copy, Default)]
+struct Sides {
+    /// How many there are at the start and at the ends, and how many of them name the component
+    /// they lie in.
+    start: (usize, usize),
+    end: (usize, usize),
+}
+
+impl Sides {
+    fn of(operation: &Value) -> Self {
+        let picks = |at: &str| {
+            let picks = operation
+                .pointer(at)
+                .and_then(|at| at.pointer("/picks/value"));
+            let picks = picks
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            let named = picks
+                .iter()
+                .filter(|pick| pick.get("context").is_some_and(|value| !value.is_null()));
+            (
+                usize::from(!picks.is_empty()),
+                usize::from(named.count() > 0),
+            )
+        };
+        let (first, second) = (
+            picks("/span/start/value/target"),
+            picks("/span/end/value/target"),
+        );
+        Self {
+            start: picks("/origin/value/faces"),
+            end: (
+                first.0.saturating_add(second.0),
+                first.1.saturating_add(second.1),
+            ),
+        }
+    }
+
+    fn at(&self, start: bool) -> (usize, usize) {
+        if start {
+            self.start
+        } else {
+            self.end
+        }
     }
 }
 
 /// Keeps on each extrude of the document what the decode's `losses` say of its limits.
 pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
-    let found: Vec<(String, Vec<&str>)> = losses
+    let found: Vec<(&str, bool)> = losses
         .iter()
-        .filter_map(|note| doubt(&note.code.to_string(), &note.message))
-        .filter(|(_, found)| !found.is_empty())
+        .filter_map(|note| {
+            let message = note.message.as_str();
+            Some((message, open_place(&note.code.to_string(), message)?))
+        })
         .collect();
     if found.is_empty() {
         return;
     }
     for feature in &mut ir.design.features {
+        let id = feature.id.as_str();
         let FeatureOperation::Extrude(extrude) = &mut feature.definition.operation else {
             continue;
         };
-        let doubts: Vec<&str> = found
+        let about: Vec<&(&str, bool)> = found
             .iter()
-            .filter(|(about, _)| {
-                about
-                    .strip_suffix(feature.id.as_str())
-                    .is_some_and(|before| before.ends_with("feature "))
-            })
-            .flat_map(|(_, doubts)| doubts.iter().copied())
+            .filter(|(message, _)| words(message).any(|word| word == id))
             .collect();
+        if about.is_empty() {
+            continue;
+        }
+        let Ok(operation) = serde_json::to_value(&*extrude) else {
+            continue;
+        };
+        let doubts = open(&Sides::of(&operation), &about);
         if doubts.is_empty() {
             continue;
         }
@@ -101,6 +157,33 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
             extrude.source_settings.extend(setting);
         }
     }
+}
+
+/// What the losses `about` a step leave open of the faces on its `sides`.
+fn open(sides: &Sides, about: &[&(&str, bool)]) -> Vec<&'static str> {
+    let elsewhere = sides.start.1 + sides.end.1 > 0;
+    let mut doubts = Vec::new();
+    for (message, place) in about {
+        let side = side_of(message);
+        for (start, place_doubt, face_doubt) in [
+            (true, START_PLACE, START_FACE),
+            (false, END_PLACE, END_FACE),
+        ] {
+            let (faces, named) = sides.at(start);
+            let open = match (*place, side) {
+                // A face that names no component can still lie in another copy of its own.
+                (true, Some(side)) => side == start,
+                // On a step with a face of another component a text that can't be read counts for
+                // every face, so that no doubt is lost.
+                (true, None) => elsewhere && faces > 0,
+                (false, side) => named > 0 && side.is_none_or(|side| side == start),
+            };
+            if open {
+                doubts.push(if *place { place_doubt } else { face_doubt });
+            }
+        }
+    }
+    doubts
 }
 
 /// What [`record`] kept on the step whose `operation` this is.
@@ -120,34 +203,74 @@ pub(crate) fn doubts(operation: &Value) -> Doubts {
     }
 }
 
-/// Takes everything stated beside the picks out of an `operation` whose picks are placed.
-pub(crate) fn forget(operation: &mut Value) {
-    for (settings, keys) in [
-        (
-            "native_options",
-            &[START_PLACEMENT, END_PLACEMENTS[0], END_PLACEMENTS[1]][..],
-        ),
-        ("source_settings", &[DOUBTS][..]),
-    ] {
-        if let Some(fields) = operation.get_mut(settings).and_then(Value::as_object_mut) {
-            for key in keys {
-                fields.remove(*key);
+/// Takes what is stated of the placed limits out of an `operation`: of its start, of its ends.
+/// What is left makes [`refusal`] stop the step.
+pub(crate) fn forget(operation: &mut Value, start: bool, end: bool) {
+    let mut left = doubts(operation);
+    if start {
+        (left.start_place, left.start_face) = (false, false);
+    }
+    if end {
+        (left.end_place, left.end_face) = (false, false);
+        if let Some(options) = options_of(operation) {
+            for key in END_PLACEMENTS {
+                options.remove(key);
             }
+        }
+    }
+    let left: Vec<&str> = [
+        (left.start_place, START_PLACE),
+        (left.end_place, END_PLACE),
+        (left.start_face, START_FACE),
+        (left.end_face, END_FACE),
+    ]
+    .into_iter()
+    .filter_map(|(held, doubt)| held.then_some(doubt))
+    .collect();
+    let settings = operation
+        .get_mut("source_settings")
+        .and_then(Value::as_object_mut);
+    if let Some(settings) = settings {
+        if left.is_empty() {
+            settings.remove(DOUBTS);
+        } else if let Some(text) = settings
+            .get_mut(DOUBTS)
+            .and_then(|setting| setting.pointer_mut("/value/value"))
+        {
+            *text = json!(left.join(", "));
         }
     }
 }
 
+fn options_of(operation: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
+    operation.get_mut("native_options")?.as_object_mut()
+}
+
+/// Whether the file says of the ends that a component was elsewhere at the pick, or can have been.
+fn end_moved(operation: &Value) -> bool {
+    let options = operation.get("native_options").and_then(Value::as_object);
+    doubts(operation).end_place
+        || options
+            .is_some_and(|options| END_PLACEMENTS.iter().any(|key| options.contains_key(*key)))
+}
+
+const UNPLACED: &str = "it starts or ends at a face of another component, or of another copy of its own, whose place in this part isn't known; this is not supported yet";
+
 /// Why the step stops whose `operation` still states another place for a face it starts or ends
 /// at: no slice has put that face into the part.
 pub(super) fn refusal(operation: &Value) -> Option<&'static str> {
-    let options = operation.get("native_options").and_then(Value::as_object);
-    let states = |key: &str| options.is_some_and(|options| options.contains_key(key));
-    let doubts = doubts(operation);
-    (states(START_PLACEMENT)
-        || END_PLACEMENTS.iter().any(|key| states(key))
-        || doubts.start_place
-        || doubts.end_place)
-        .then_some("it starts or ends at a face of another component, or of another copy of its own, whose place in this part isn't known; this is not supported yet")
+    (end_moved(operation) || doubts(operation).start_place).then_some(UNPLACED)
+}
+
+/// Why none of the faces of `operation` can be placed: the file states another place, or an open
+/// one, for a face that names no component. With another face of the step beside it that does,
+/// nothing says which of the two is meant.
+pub(crate) fn unmatched(operation: &Value) -> Option<&'static str> {
+    let sides = Sides::of(operation);
+    let alone = |(faces, named): (usize, usize)| named == 0 || named < faces;
+    (doubts(operation).start_place && alone(sides.start)
+        || end_moved(operation) && alone(sides.end))
+    .then_some(UNPLACED)
 }
 
 /// A selection of the one face that lies on `surface`, which is in the coordinates of the part
@@ -193,51 +316,149 @@ mod tests {
         LossNote::new(code.unwrap(), message)
     }
 
-    #[test]
-    fn the_losses_of_a_step_say_which_limit_is_open() {
+    /// A pick of a face, of another component when `elsewhere`.
+    fn face(elsewhere: bool) -> Value {
+        let mut pick = json!({"target": {"kind": "native", "value": {}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}}});
+        if elsewhere {
+            pick["context"] = json!({"kind": "occurrence", "value": []});
+        }
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}})
+    }
+
+    /// The operation of a step after a decode with the loss `code` that goes on with `text`. It
+    /// ends at a face, of another component when `end`, and starts at one when `start` says of
+    /// which kind.
+    fn after(code: &str, text: &str, start: Option<bool>, end: bool) -> Value {
+        let mut step = extrude(
+            1,
+            Some(json!({"kind": "between", "start": {"kind": "at_origin"},
+                "end": {"kind": "to_geometry", "value": {"target": face(end)}}})),
+            new_body(),
+        );
+        if let Some(elsewhere) = start {
+            step["value"]["origin"] = json!({"kind": "faces", "value": {"faces": face(elsewhere)}});
+        }
         let mut ir = design_only(
             vec![
-                feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(1, "Block", step),
                 feature(2, "Other", extrude(1, Some(blind(5.0)), new_body())),
             ],
             vec![square_sketch(1, 1)],
             None,
         );
-        let id = feature_id(1);
-        record(
-            &mut ir,
-            &[
-                loss(
-                    "feature.design-operand-omitted",
-                    format!("feature {id}: the design operation does not state the taper, the stored placement of the component of a target of the extent."),
-                ),
-                loss(
-                    "feature.face-recipe-own-name-assumed",
-                    format!("feature {id}: the extent starts at face 4 of state 3 of BREP stream a.smbh by the names of the first prefix operand of its recipe."),
-                ),
-                loss(
-                    "feature.face-recipe-own-name-assumed",
-                    "Extrude termination 9 selects preceding face 4.".to_owned(),
-                ),
-            ],
-        );
+        record(&mut ir, &[loss(code, text.replace("STEP", &feature_id(1)))]);
         let of = |at: usize| {
             let row = serde_json::to_value(&ir.design.features[at].definition).unwrap();
             row["operation"]["value"].clone()
         };
-        let expected = Doubts {
-            end_place: true,
-            start_face: true,
-            ..Doubts::default()
-        };
-        assert_eq!(doubts(&of(0)), expected);
         assert_eq!(doubts(&of(1)), Doubts::default());
-        // The place has to be settled first, and then nothing of it is left.
-        assert!(refusal(&of(0)).is_some());
-        assert_eq!(refusal(&of(1)), None);
-        let mut settled = of(0);
-        settled["native_options"][END_PLACEMENTS[1]] = json!({});
-        forget(&mut settled);
-        assert_eq!(settled, of(1));
+        of(0)
+    }
+
+    const OWN_NAME: &str = "feature.face-recipe-own-name-assumed";
+    const DIRECTION: &str = "feature.extrude-target-direction-assumed";
+    const OMITTED: &str = "feature.design-operand-omitted";
+    const TARGET: &str = "feature STEP: the design operation does not state the taper, the stored placement of the component of a target of the extent.";
+
+    #[test]
+    fn the_code_of_a_loss_opens_a_limit_and_its_text_only_says_which() {
+        for (code, text, start, end) in [
+            (
+                OWN_NAME,
+                "feature STEP: the extent starts at face 4 of state 3.",
+                true,
+                false,
+            ),
+            (
+                OWN_NAME,
+                "feature STEP: a side of the extent ends at face 4.",
+                false,
+                true,
+            ),
+            (
+                DIRECTION,
+                "Extrude STEP travels to its target in another component.",
+                false,
+                true,
+            ),
+            // Any other wording leaves both open, and never none.
+            (OWN_NAME, "feature STEP: worded in another way.", true, true),
+            (
+                DIRECTION,
+                "STEP: its target and its start plane are not read.",
+                true,
+                true,
+            ),
+            // Of another step.
+            (
+                OWN_NAME,
+                "Extrude termination 9 selects preceding face 4.",
+                false,
+                false,
+            ),
+        ] {
+            let expected = Doubts {
+                start_face: start,
+                end_face: end,
+                ..Doubts::default()
+            };
+            assert_eq!(
+                doubts(&after(code, text, Some(true), true)),
+                expected,
+                "{text}"
+            );
+            // It is not about a step whose faces are all its own.
+            let own = after(code, text, Some(false), false);
+            assert_eq!(doubts(&own), Doubts::default(), "{text}");
+        }
+    }
+
+    #[test]
+    fn an_open_placement_stops_a_step_until_that_limit_is_placed() {
+        for elsewhere in [true, false] {
+            let mut open = after(OMITTED, TARGET, None, elsewhere);
+            assert!(doubts(&open).end_place && !doubts(&open).start_place);
+            assert!(refusal(&open).is_some());
+            // Only a face that names its component can be placed.
+            assert_eq!(unmatched(&open).is_none(), elsewhere);
+            open["native_options"][END_PLACEMENTS[1]] = json!({});
+            forget(&mut open, true, false);
+            assert!(refusal(&open).is_some());
+            forget(&mut open, false, true);
+            assert_eq!((refusal(&open), doubts(&open)), (None, Doubts::default()));
+        }
+        let text = "feature STEP: the design operation does not state a placement.";
+        let unknown = doubts(&after(OMITTED, text, Some(true), true));
+        assert!(unknown.start_place && unknown.end_place);
+        // Beside a face of another component it can be about the other one too.
+        let beside = after(OMITTED, text, Some(true), false);
+        assert!(unmatched(&beside).is_some());
+        assert_eq!(
+            doubts(&after(OMITTED, text, None, false)),
+            Doubts::default()
+        );
+        // The place of the profile has rules of its own.
+        for operand in [
+            "the stored placement of the component of the profile",
+            "the taper",
+        ] {
+            let text = format!("feature STEP: the design operation does not state {operand}.");
+            assert_eq!(
+                doubts(&after(OMITTED, &text, None, true)),
+                Doubts::default()
+            );
+        }
+    }
+
+    #[test]
+    fn a_place_stated_for_a_face_without_a_component_is_kept_beside_a_placed_one() {
+        // The start is a face of another component, the end one of another copy of the step's own.
+        let mut step = after(OMITTED, "nothing", Some(true), false);
+        assert_eq!(unmatched(&step), None);
+        step["native_options"][END_PLACEMENTS[0]] = json!({});
+        assert!(unmatched(&step).is_some());
+        forget(&mut step, true, false);
+        assert!(refusal(&step).is_some());
     }
 }

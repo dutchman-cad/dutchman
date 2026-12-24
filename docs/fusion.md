@@ -856,14 +856,18 @@ holds the face and states its surface in that component's own coordinates. A fla
 into the part as a plane, so the step no longer follows the other component:
 
 - Where the file states how the two components lay when the face was picked, that position counts
-  (`f3d:StartFacePlacement`, `f3d:Side1TargetPlacement`, `f3d:Side2TargetPlacement`, only stated
-  where it differs from the current one).
+  (`f3d:Side1TargetPlacement`, `f3d:Side2TargetPlacement`, only stated where it differs from the
+  current one).
 - Otherwise the current positions count, of the very occurrence the pick names. When cadmpeg
   couldn't confirm them, or knows the face by its name alone, the step stays at that position and
   the report names it (`history/foreign-plane-unsure`), unless the step left a cap there.
 - The history stops at the step when neither gives a position, when the face isn't flat, when the
   step's own component is another than the part's, or when two ends state positions and nothing says
   which is which. An offset from such a start face isn't supported yet.
+
+cadmpeg can also state such a position, or say that it couldn't confirm one, for a face without
+naming its component: it then lies in another copy of the step's own component. That step used to
+end at the part's own face. It now stops.
 
 ## Sketch text
 
