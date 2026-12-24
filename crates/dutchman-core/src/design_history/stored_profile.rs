@@ -341,13 +341,18 @@ struct Ground {
 }
 
 impl Ground {
-    /// `None` when a state, the sketch or its plane is not read, or no body changed.
+    /// `None` when a state, the sketch or its plane is not read, a body beside the step is only
+    /// assumed, or no body changed.
     fn read(
         feature: &str,
         step: &Step<'_>,
         sketches: &Sketches<'_>,
         states: &StateIndex<'_>,
     ) -> Option<Self> {
+        // A body the reader only assumed beside the step proves no region.
+        if states.rests_on_assumed(feature) {
+            return None;
+        }
         let [origin, u, normal] = sketches.frame(step.sketch)?;
         let straight = |a: V| (dot(a, a) - 1.).abs() <= 1e-7;
         if !straight(u) || !straight(normal) || dot(u, normal).abs() > 1e-7 {
