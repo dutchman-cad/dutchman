@@ -4,9 +4,10 @@
 //! circles of a sketch there, together with the others of its component, tag, and plane. One that
 //! leaves its plane, or is one too many, is counted and said.
 //!
-//! The neutral model holds sketches in a design scope, and such a scope answers for the bodies of
-//! what it places. So as soon as one component has a sketch, each one with bodies has a scope too,
-//! which says that its bodies are stored as they are.
+//! The neutral model holds sketches in a design scope, and such a scope answers for each component
+//! placed below it that has none of its own. No two may answer for the same one. So as soon as one
+//! component has a sketch, all have a scope: one with bodies says that they are stored as they are,
+//! and one that only places others lists those placements.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::TAU;
@@ -21,11 +22,12 @@ use cadmpeg_ir::design::ops::sketch::{
 };
 use cadmpeg_ir::design::options::NativeOptions;
 use cadmpeg_ir::design::refs::{Member, Position};
-use cadmpeg_ir::design::scope::DesignScope;
+use cadmpeg_ir::design::scope::{DesignScope, OccurrenceDesign};
 use cadmpeg_ir::ids::{Identity, IdentityKey};
 use cadmpeg_ir::math::{Point2, Vector3};
 use cadmpeg_ir::products::ProductDefinition;
 use cadmpeg_ir::scalar::{Angle, PositiveLength};
+use cadmpeg_ir::topology::Unstated;
 use cadmpeg_ir::units::{FinitePoint2, FinitePoint3, UnitVector3};
 use cadmpeg_ir::{identity_namespace, CadIr};
 use dutchman_skp::{Point, Wire, WireArc};
@@ -200,6 +202,7 @@ impl Drawings {
                 });
             }
             if members.is_empty() {
+                ir.design.scopes.push(without_design(definition));
                 continue;
             }
             let container = ContainerId::from(Identity::compose(
@@ -277,6 +280,30 @@ impl Drawings {
                 ),
             );
         }
+    }
+}
+
+/// The scope of a component with no body and no sketch. It says nothing about the placements it lists
+/// but that they are there. When there are none either, nothing was read of the component.
+fn without_design(definition: &ProductDefinition) -> DesignScope {
+    let placed = OccurrenceDesign {
+        configuration: None,
+        arrangements: Vec::new(),
+        grounded: None,
+        flexible: None,
+        parameters: BTreeMap::new(),
+    };
+    let occurrences = definition.occurrences.iter().cloned();
+    let occurrences: BTreeMap<_, _> = occurrences.map(|id| (id, placed.clone())).collect();
+    DesignScope {
+        definition: definition.id.clone(),
+        roots: Vec::new(),
+        active_configuration: None,
+        active_arrangements: BTreeSet::new(),
+        unstated: occurrences.is_empty().then_some(Unstated::Members),
+        occurrences,
+        current: Vec::new(),
+        unproduced: BTreeSet::new(),
     }
 }
 

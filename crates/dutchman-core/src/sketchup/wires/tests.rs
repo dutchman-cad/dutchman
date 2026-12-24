@@ -305,6 +305,54 @@ fn bodies_beside_a_sketch_are_stored_in_their_own_scope() {
     assert!(ir.design.scopes.is_empty() && ir.design.features.is_empty());
 }
 
+/// Two components with a line each place the same group, which only places a block, and the same
+/// empty component.
+#[test]
+fn a_component_that_two_drawings_place_belongs_to_neither() {
+    let part = |name: &str, wires: Vec<Wire>, bodies: Vec<Body>| Part {
+        name: name.to_owned(),
+        wires,
+        bodies,
+        ..Default::default()
+    };
+    let level = [[1.0, 0.0], [0.0, 1.0]];
+    let inside = |parent: Option<usize>, number: usize| Instance {
+        parent,
+        ..placement(number, level)
+    };
+    let document = Document {
+        parts: vec![
+            part("Left", vec![square(0.0)], Vec::new()),
+            part("Right", vec![square(5.0)], Vec::new()),
+            part("Group", Vec::new(), Vec::new()),
+            part("Block", Vec::new(), vec![cube()]),
+            part("Empty", Vec::new(), Vec::new()),
+        ],
+        instances: vec![
+            inside(None, 0),
+            inside(None, 1),
+            inside(Some(0), 2),
+            inside(Some(1), 2),
+            inside(Some(2), 3),
+            inside(Some(3), 3),
+            inside(Some(0), 4),
+            inside(Some(1), 4),
+        ],
+        ..Default::default()
+    };
+    // The checks of the neutral model refuse a component that two scopes answer for.
+    let (ir, _) = written(&document);
+    assert_eq!(ir.design.sketches.len(), 2);
+    let scopes: BTreeSet<_> = ir
+        .design
+        .scopes
+        .iter()
+        .map(|scope| &scope.definition)
+        .collect();
+    assert_eq!(scopes.len(), ir.design.scopes.len());
+    assert_eq!(scopes.len(), ir.model.product_definitions.len());
+}
+
 /// A placement with these two level axes.
 fn placement(part: usize, [[a, b], [c, d]]: [[f64; 2]; 2]) -> Instance {
     Instance {
