@@ -350,7 +350,8 @@ producer binding; timeline rows remain, but part identities and colors are unbou
 rolled-back features are written as active features.
 `history/foreign-plane-unsure` (Degraded, subject `components`) names a part and a step that uses a
 plane, axis, or point of another component where the step states it or where the components are
-now, and says why that isn't certain to be its place. The step is converted.
+now, and says why that isn't certain to be its place. The step doesn't stop for this, but it can
+for another reason: a revolve that ends at a plane isn't supported yet.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
 not state which entities of that sketch are construction geometry and they were read as
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema
