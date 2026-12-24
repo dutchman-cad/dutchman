@@ -608,6 +608,10 @@ stop editable body-building history with a specific reason. This CADIR version h
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.
 
+A Fusion pattern can leave out instances that cadmpeg cannot name yet, for example in a symmetric
+circular pattern. The history stops at such a pattern with that reason, because it would
+otherwise add a copy where the design has none.
+
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
 polynomial control splines. Uniform periodic (closed) B-splines keep their exact shape

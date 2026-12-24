@@ -59,6 +59,7 @@ mod spatial_profiles;
 pub mod states;
 mod sweep;
 pub(crate) mod timeline;
+pub(crate) mod unread_skips;
 
 #[cfg(test)]
 pub(crate) mod tests;
