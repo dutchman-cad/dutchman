@@ -1386,7 +1386,7 @@ impl Report {
 
     /// Makes the outcome's check say what is missing now: partial while something is, and the
     /// writer's own check otherwise.
-    fn refresh_check(&mut self) {
+    pub(crate) fn refresh_check(&mut self) {
         let message = self.incomplete_message();
         if let (Some(outcome), Some(written)) = (&mut self.outcome, &self.written_check) {
             outcome.check = message.map_or_else(|| written.clone(), Check::Partial);
