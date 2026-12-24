@@ -2946,10 +2946,12 @@ with the existing `subject: "joints"`. Each note identifies the joint and drive
 position, and the drive name or id when available, even if the joint connectors
 cannot resolve. No report fields are added.
 
-The `detail` of a note about one joint starts with the joint's name in the source, as in
+The `message` of a note about one joint starts with the joint's name in the source, as in
 `joint "Assemble1": it joins a component of another design`. A joint without a name goes by its
 number (`joint 2: …`), and joints that share a name have their number after it
-(`joint "Assemble1" (joint 3): …`). FreeCAD output puts `FreeCAD` before the same words.
+(`joint "Assemble1" (joint 3): …`). FreeCAD output puts `FreeCAD` before the same words. A FreeCAD
+joint that can't be read at all is `FreeCAD Assembly joint "Hinge" not carried: …`, by the label
+FreeCAD shows.
 
 Alibre geometry conversion reports `alibre/history.not-supported` as a degraded
 loss only when no history rows are written: the geometry is retained, but feature

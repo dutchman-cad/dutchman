@@ -216,21 +216,16 @@ pub(super) fn resolve(
         Err(reason) => return Err(Error::Assembly(reason)),
     };
     if let Some(assembly) = &mut assembly {
-        let design_joints: Vec<Value> = model
-            .ir
-            .design
-            .features
+        let stated = listed(document.pointer("/design/features"))
             .iter()
-            .filter_map(|feature| serde_json::to_value(feature).ok())
-            .filter(|feature| {
+            .any(|feature| {
                 feature
                     .pointer("/definition/operation/kind")
                     .and_then(Value::as_str)
                     == Some("joint")
-            })
-            .collect();
+            });
         if joints.is_empty()
-            && design_joints.is_empty()
+            && !stated
             && objects.iter().any(|object| {
                 object.get("type_name").and_then(Value::as_str) == Some("Assembly::JointGroup")
                     && object
@@ -244,39 +239,93 @@ pub(super) fn resolve(
                 family: None,
             });
         }
-        for joint in joints {
-            let id = joint.get("id").and_then(Value::as_str);
-            if !design_joints
-                .iter()
-                .any(|row| row.get("native_ref").and_then(Value::as_str) == id)
-            {
-                let object = joint.get("object").and_then(Value::as_str);
-                let name = objects
-                    .iter()
-                    .find(|row| object.is_some() && row.get("id").and_then(Value::as_str) == object)
-                    .and_then(|row| row.get("name"))
-                    .and_then(Value::as_str);
-                assembly.joint_notes.push(JointNote {
-                    text: not_carried(name),
-                    family: joint.get("kind").and_then(Value::as_str).map(str::to_owned),
-                });
-            }
-        }
+        assembly.joint_notes.extend(joints_not_carried(&document));
     }
     Ok(assembly)
 }
 
-/// The note for a joint of a FreeCAD document that has no row in the design. FreeCAD gives each
-/// object of a document its own name, so the name alone tells which joint it is.
-pub(super) fn not_carried(name: Option<&str>) -> String {
-    let name = name
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-        .map_or_else(String::new, |name| format!(" \"{name}\""));
-    format!(
-        "FreeCAD Assembly joint{name} not carried: its neutral operands and frames are not \
-         supported yet; stored part placements are retained"
-    )
+/// A note for each joint of a FreeCAD document that has no row in the design, so nothing else
+/// says it is missing. Each goes by its label, the name FreeCAD shows, or by its object's name.
+fn joints_not_carried(document: &Value) -> Vec<JointNote> {
+    fn text<'a>(row: &'a Value, key: &str) -> Option<&'a str> {
+        row.get(key).and_then(Value::as_str)
+    }
+    let joints = listed(document.pointer("/native/fcstd/joints"));
+    let rows: BTreeSet<&str> = listed(document.pointer("/model/assembly_joints"))
+        .iter()
+        .filter_map(|row| text(row, "id"))
+        // A joint that can't be read has a row that says why.
+        .map(|id| id.split_once(":unread:").map_or(id, |(feature, _)| feature))
+        .collect();
+    let mut carried: BTreeSet<&str> = listed(document.pointer("/design/features"))
+        .iter()
+        .filter(|feature| text(feature, "id").is_some_and(|id| rows.contains(id)))
+        .filter_map(|feature| text(feature, "native_ref"))
+        .collect();
+    // A grounded joint is a state of the occurrence it holds.
+    let held: BTreeSet<&str> = listed(document.pointer("/design/scopes"))
+        .iter()
+        .filter_map(|scope| scope.get("occurrences").and_then(Value::as_object))
+        .flatten()
+        .filter(|(_, state)| state.get("grounded").and_then(Value::as_bool) == Some(true))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    let held: BTreeSet<&str> = listed(document.pointer("/model/occurrences"))
+        .iter()
+        .filter(|row| text(row, "id").is_some_and(|id| held.contains(id)))
+        .filter_map(|row| text(row, "native_ref"))
+        .collect();
+    carried.extend(
+        joints
+            .iter()
+            .filter(|joint| text(joint, "kind") == Some("grounded"))
+            .filter(|joint| {
+                joint
+                    .pointer("/references/0/object")
+                    .and_then(Value::as_str)
+                    .is_some_and(|object| held.contains(object))
+            })
+            .filter_map(|joint| text(joint, "object")),
+    );
+    let labels: BTreeMap<&str, &str> = listed(document.pointer("/native/fcstd/properties"))
+        .iter()
+        .filter(|property| text(property, "name") == Some("Label"))
+        .filter_map(|property| {
+            let value = listed(property.get("values"))
+                .iter()
+                .find(|value| text(value, "tag") == Some("String"))?
+                .pointer("/attributes/value")?
+                .as_str()
+                .filter(|label| !label.trim().is_empty())?;
+            Some((text(property, "owner")?, value))
+        })
+        .collect();
+    let names: BTreeMap<&str, &str> = listed(document.pointer("/native/fcstd/objects"))
+        .iter()
+        .filter_map(|object| Some((text(object, "id")?, text(object, "name")?)))
+        .collect();
+    let named: Vec<Value> = joints
+        .iter()
+        .map(|joint| {
+            let object = text(joint, "object").unwrap_or("");
+            let name = labels.get(object).or_else(|| names.get(object));
+            serde_json::json!({ "name": name })
+        })
+        .collect();
+    let named: Vec<&Value> = named.iter().collect();
+    joints
+        .iter()
+        .zip(joint_labels(&named))
+        .filter(|(joint, _)| text(joint, "object").is_none_or(|object| !carried.contains(object)))
+        .map(|(_, label)| JointNote {
+            text: format!(
+                "FreeCAD Assembly {label} not carried: its neutral operands and frames are not \
+                 supported yet; stored part placements are retained"
+            ),
+            // No writer sees a row for it, so every one of them reports this note.
+            family: None,
+        })
+        .collect()
 }
 
 /// Read a file that places nothing but loose PartDesign Bodies as a part.
@@ -565,6 +614,104 @@ fn select_shape(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A FreeCAD document's native joints: each object's name, its label and the joint's kind.
+    fn native_joints(joints: &[(&str, Option<&str>, &str)]) -> Value {
+        fn object(name: &str) -> String {
+            format!("fcstd:native:object#{name}")
+        }
+        let label = |(name, label, _): &(&str, Option<&str>, &str)| {
+            Some(json!({"owner": object(name), "name": "Label", "values": [
+                {"tag": "String", "order": 0, "attributes": {"value": (*label)?}}]}))
+        };
+        json!({
+            "native": {"fcstd": {
+                "objects": joints.iter().map(|(name, ..)| json!({"id": object(name),
+                    "name": name})).collect::<Vec<_>>(),
+                "properties": joints.iter().filter_map(label).collect::<Vec<_>>(),
+                "joints": joints.iter().map(|(name, _, kind)| json!({
+                    "id": format!("fcstd:native:joint#{name}"), "object": object(name),
+                    "kind": kind, "references": [{"object": object("Plate")}]
+                })).collect::<Vec<_>>(),
+            }},
+            "design": {"features": [], "scopes": []},
+            "model": {"occurrences": [], "assembly_joints": []}
+        })
+    }
+
+    /// How the notes name the joints that are not carried.
+    fn not_carried(document: &Value) -> Vec<String> {
+        joints_not_carried(document)
+            .into_iter()
+            .map(|note| {
+                assert_eq!(note.family, None);
+                let (name, _) = note.text.split_once(" not carried: ").unwrap();
+                name.strip_prefix("FreeCAD Assembly ").unwrap().to_owned()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_joint_that_is_not_carried_goes_by_the_label_freecad_shows() {
+        let document = native_joints(&[
+            ("Joint", Some("Lid hinge"), "Revolute"),
+            ("Joint001", None, "Fixed"),
+            ("Joint002", Some(" "), "Fixed"),
+            ("Joint003", Some("Clamp"), "Fixed"),
+            ("Joint004", Some("Clamp"), "Fixed"),
+        ]);
+        assert_eq!(
+            not_carried(&document),
+            [
+                "joint \"Lid hinge\"",
+                "joint \"Joint001\"",
+                "joint \"Joint002\"",
+                "joint \"Clamp\" (joint 4)",
+                "joint \"Clamp\" (joint 5)",
+            ]
+        );
+        // One the document gives no object for has only its number.
+        let mut document = native_joints(&[("Joint", Some("Lid hinge"), "Revolute")]);
+        document["native"]["fcstd"]["joints"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("object");
+        assert_eq!(not_carried(&document), ["joint 1"]);
+    }
+
+    #[test]
+    fn a_joint_the_design_has_a_row_for_is_not_reported_as_not_carried() {
+        let mut document = native_joints(&[
+            ("Joint", Some("Read"), "Revolute"),
+            ("Joint001", Some("Unread"), "Fixed"),
+            ("Joint002", Some("No row"), "Fixed"),
+        ]);
+        let feature = |name: &str| {
+            json!({"id": format!("fcstd:model:joint#{name}:constraint"),
+                "native_ref": format!("fcstd:native:object#{name}"),
+                "definition": {"operation": {"kind": "joint"}}})
+        };
+        document["design"]["features"] =
+            json!([feature("Joint"), feature("Joint001"), feature("Joint002")]);
+        document["model"]["assembly_joints"] = json!([
+            {"id": "fcstd:model:joint#Joint:constraint"},
+            {"id": "fcstd:model:joint#Joint001:constraint:unread:0"},
+        ]);
+        assert_eq!(not_carried(&document), ["joint \"No row\""]);
+    }
+
+    #[test]
+    fn a_grounded_joint_is_carried_when_the_part_it_holds_is_grounded() {
+        let mut document = native_joints(&[("GroundedJoint", Some("Ground"), "grounded")]);
+        assert_eq!(not_carried(&document), ["joint \"Ground\""]);
+        document["model"]["occurrences"] = json!([{"id": "fcstd:model:occurrence#plate",
+            "native_ref": "fcstd:native:object#Plate"}]);
+        for (grounded, left) in [(false, 1), (true, 0)] {
+            document["design"]["scopes"] = json!([{"definition": "fcstd:model:product#root",
+                "occurrences": {"fcstd:model:occurrence#plate": {"grounded": grounded}}}]);
+            assert_eq!(not_carried(&document).len(), left);
+        }
+    }
 
     #[test]
     fn a_standalone_shape_follows_v11_parents_to_point_provenance() {
