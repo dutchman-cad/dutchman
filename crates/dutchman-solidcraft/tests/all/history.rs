@@ -50101,3 +50101,674 @@ fn a_face_split_beside_a_second_body_of_one_identity_is_refused() {
         history_line(&report)
     );
 }
+
+/// Another SolidCraft release, beside the one [`CLI_ENV`] names: the body name tests write
+/// with each and open the design in both.
+const OTHER_CLI_ENV: &str = "SOLIDCRAFT_CLI_OTHER";
+
+fn body_name_releases() -> Vec<PathBuf> {
+    solidcraft()
+        .into_iter()
+        .chain(std::env::var_os(OTHER_CLI_ENV).map(PathBuf::from))
+        .collect()
+}
+
+/// The names a feature gives the bodies it makes.
+fn names_made(feature: &Value) -> Vec<String> {
+    ["body_names", "split_names", "kept_names"]
+        .iter()
+        .filter_map(|field| feature[*field].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The bodies a feature acts on, by name.
+fn names_used(feature: &Value) -> Vec<String> {
+    let lists = ["bodies", "tools", "targets"]
+        .iter()
+        .filter_map(|field| feature[*field].as_array())
+        .flatten();
+    ["target", "body", "path_body"]
+        .iter()
+        .map(|field| &feature[*field])
+        .chain(lists)
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Asserts that no two features state one body name while both bodies are there, and that a
+/// feature only names bodies an earlier feature of its own component made. A Remove frees the
+/// names it takes.
+fn assert_names_stay_in_their_part(document: &Value) {
+    let mut owners: std::collections::BTreeMap<String, Value> = Default::default();
+    for feature in document["features"].as_array().unwrap() {
+        let component = &feature["component"];
+        for name in names_used(feature) {
+            assert_eq!(owners.get(&name), Some(component), "{name}: {feature}");
+            if feature["type"] == "remove" {
+                owners.remove(&name);
+            }
+        }
+        for name in names_made(feature) {
+            let taken = owners.insert(name.clone(), component.clone());
+            assert!(taken.is_none(), "{name} is stated twice: {feature}");
+        }
+    }
+}
+
+/// A body as SolidCraft opens it: its volume and corners, rounded, then its name.
+type OpenedBody = (String, String);
+
+fn opened_bodies(cli: &Path, design: &[u8]) -> Vec<OpenedBody> {
+    let mut bodies: Vec<_> = evaluated(cli, design)["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| {
+            let corner = |end: &str| {
+                [0, 1, 2].map(|axis| {
+                    let at = body["bbox"][end][axis].as_f64().unwrap();
+                    // Adding zero turns a rounded -0 into 0.
+                    (at * 100.0).round() / 100.0 + 0.0
+                })
+            };
+            (
+                format!(
+                    "{:.1} mm3 {:?} {:?}",
+                    body["volume_mm3"].as_f64().unwrap(),
+                    corner("min"),
+                    corner("max")
+                ),
+                body["name"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    bodies.sort();
+    bodies
+}
+
+/// Writes `model` with each SolidCraft release and opens every file in each. All must hold the
+/// same bodies under the same names, each with the shape and place the source has. Returns the
+/// written documents with those bodies.
+fn assert_same_bodies_in_every_release(
+    model: &Model,
+    case: &str,
+) -> Vec<(Value, Vec<OpenedBody>, Report)> {
+    let releases = body_name_releases();
+    let mut expected: Option<Vec<OpenedBody>> = None;
+    let mut written = Vec::new();
+    for checked_with in &releases {
+        let writer = SolidCraftWriter::new().verification(Verification::With(checked_with.clone()));
+        let (bytes, report) = written_with(model, &writer);
+        let (original, _) = written_with(model, &writer.clone().import_only(true));
+        let document: Value = serde_json::from_reader(
+            ZipArchive::new(Cursor::new(&bytes))
+                .unwrap()
+                .by_name("document.json")
+                .unwrap(),
+        )
+        .unwrap();
+        assert_names_stay_in_their_part(&document);
+        for opened_in in &releases {
+            let label = format!(
+                "{case}: checked with {}, opened in {}",
+                checked_with.display(),
+                opened_in.display()
+            );
+            // `evaluated` fails on a timeline error, such as a Remove of an unknown body.
+            let bodies = opened_bodies(opened_in, &bytes);
+            let shapes = |bodies: &[OpenedBody]| -> Vec<String> {
+                bodies.iter().map(|(shape, _)| shape.clone()).collect()
+            };
+            assert_eq!(
+                shapes(&bodies),
+                shapes(&opened_bodies(opened_in, &original)),
+                "{label}"
+            );
+            assert_eq!(&bodies, expected.get_or_insert(bodies.clone()), "{label}");
+        }
+        written.push((document, expected.clone().unwrap(), report));
+    }
+    written
+}
+
+/// A block and a second one below it. The second extrude makes one body, and its outputs list
+/// both bodies the source has after it. With `stopped`, an operation Dutchman does not map
+/// follows, so the rest of the design is an import.
+fn second_block_listing_both_bodies(names: [&str; 2], stopped: bool) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = unshared_value(&base.ir).unwrap();
+    let geometry = &mut wire["geometry"];
+    let mut body = geometry["bodies"][0].clone();
+    body["id"] = json!("synthetic:lower:body#0");
+    body["name"] = json!(names[1]);
+    geometry["bodies"][0]["name"] = json!(names[0]);
+    geometry["bodies"].as_array_mut().unwrap().push(body);
+    let mut region = geometry["regions"][0].clone();
+    region["id"] = json!("synthetic:lower:region#0");
+    region["body"] = json!("synthetic:lower:body#0");
+    geometry["regions"].as_array_mut().unwrap().push(region);
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let mut lower = features[1].clone();
+    lower["id"] = json!("f3d:model:feature#3");
+    lower["ordinal"] = json!(2);
+    lower["name"] = json!("Lower block");
+    lower["outputs"] = json!(["synthetic:cube:body#0", "synthetic:lower:body#0"]);
+    lower["definition"]["value"]["value"]["direction"] =
+        json!({"kind": "explicit", "vector": {"x": 0.0, "y": 0.0, "z": -1.0}});
+    features.push(lower);
+    if stopped {
+        features.push(json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Not mapped", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Other operation", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    }
+    let ring = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+    let prism = |z0: f64, z1: f64| Prism {
+        ring: &ring,
+        z0,
+        z1,
+        place: |point| point,
+    };
+    with_prism_bodies(
+        Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+            ..base
+        },
+        &[prism(0.0, 10.0), prism(-10.0, 0.0)],
+    )
+}
+
+/// The second name of each pair is one SolidCraft could give a body itself, one another body
+/// has, or one that differs only in case.
+const NAME_PAIRS: [[&str; 2]; 6] = [
+    ["Main", "Flange"],
+    ["Main", "Main"],
+    ["Main", "main"],
+    ["Main", "Main (2)"],
+    ["Main", "Body1"],
+    ["Body1", "Body2"],
+];
+
+#[test]
+fn a_new_body_is_named_for_itself_when_its_outputs_list_an_older_body_too() {
+    let _integration_test = crate::parallel_test();
+    for names in NAME_PAIRS {
+        let case = format!("{names:?}");
+        let model = second_block_listing_both_bodies(names, false);
+        for (document, bodies, report) in assert_same_bodies_in_every_release(&model, &case) {
+            assert_eq!(
+                report.outcome().unwrap().mode,
+                Mode::History,
+                "{case}: {report:?}"
+            );
+            let made: Vec<_> = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|feature| feature["type"] == "extrude")
+                .map(names_made)
+                .collect();
+            assert!(
+                made.len() == 2 && made.iter().all(|names| names.len() == 1),
+                "{case}: one name for each body made: {made:?}"
+            );
+            // The upper block is the first extrude, the lower one the second.
+            for (shape, name) in bodies {
+                let lower = shape.contains("-10.0");
+                assert_eq!(name, made[usize::from(lower)][0], "{case}");
+            }
+        }
+    }
+}
+
+#[test]
+fn the_bodies_of_a_partial_history_are_removed_in_every_release() {
+    let _integration_test = crate::parallel_test();
+    for names in NAME_PAIRS {
+        let case = format!("{names:?}");
+        let model = second_block_listing_both_bodies(names, true);
+        for (document, _, report) in assert_same_bodies_in_every_release(&model, &case) {
+            assert_eq!(
+                report.outcome().unwrap().mode,
+                Mode::PartialHistory,
+                "{case}: {report:?}"
+            );
+            let features = document["features"].as_array().unwrap();
+            let remove = features.iter().position(|f| f["type"] == "remove");
+            let remove = remove.unwrap_or_else(|| panic!("{case}: no Remove: {document}"));
+            let mut made: Vec<_> = features[..remove].iter().flat_map(names_made).collect();
+            let mut removed = names_used(&features[remove]);
+            made.sort();
+            removed.sort();
+            assert_eq!(removed, made, "{case}");
+        }
+    }
+}
+
+/// How a part of the assembly below comes into the design.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum BaseBody {
+    Rebuilt,
+    Imported,
+}
+
+/// Two parts whose bodies have one name. One is a plain cube, the other a cube with a chamfer;
+/// the second part of the assembly is placed twice.
+fn chamfer_beside_a_part_of_the_same_name(
+    chamfered: usize,
+    own: BaseBody,
+    neighbor: BaseBody,
+) -> Model {
+    let mut with_chamfer = chamfered_cube(
+        json!({"kind": "distance", "distance": 1.0}),
+        Some((1.0, 1.0)),
+    );
+    if own == BaseBody::Imported {
+        // The profile is unread and the body after the step is stored: it is imported, and
+        // the chamfer after it acts on that import.
+        let mut wire = unshared_value(&with_chamfer.ir).unwrap();
+        wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({"kind": "planar", "value": {"kind": "unresolved", "value": "synthetic:external:profile#1"}});
+        let nests = unshared_value(&based_cube_changed_later(true).ir).unwrap();
+        wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
+        wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
+        with_chamfer.ir = common::legacy::from_str(&wire.to_string()).unwrap().into();
+    }
+    let mut model = assembly_of_histories();
+    let parts = &mut model.assembly.as_mut().unwrap().parts;
+    parts[chamfered].ir = with_chamfer.ir;
+    if neighbor == BaseBody::Imported {
+        parts[1 - chamfered].ir = cadmpeg_ir::examples::unit_cube().unwrap().into();
+    }
+    model
+}
+
+#[test]
+fn a_chamfer_stays_on_its_own_part_beside_a_body_of_the_same_name() {
+    let _integration_test = crate::parallel_test();
+    use BaseBody::{Imported, Rebuilt};
+    for chamfered in [0, 1] {
+        for own in [Rebuilt, Imported] {
+            for neighbor in [Rebuilt, Imported] {
+                let case = format!(
+                    "chamfer on part {chamfered}, its body {own:?}, the other part {neighbor:?}"
+                );
+                let model = chamfer_beside_a_part_of_the_same_name(chamfered, own, neighbor);
+                for (document, _, report) in assert_same_bodies_in_every_release(&model, &case) {
+                    let name = ["First", "Second"][chamfered];
+                    let components = document["components"].as_array().unwrap();
+                    let part = components.iter().find(|c| c["name"] == name).unwrap();
+                    let features = document["features"].as_array().unwrap();
+                    let chamfers: Vec<_> =
+                        features.iter().filter(|f| f["type"] == "chamfer").collect();
+                    assert_eq!(chamfers.len(), 1, "{case}: {report:?}");
+                    assert_eq!(chamfers[0]["component"], part["id"], "{case}");
+                    assert_eq!(names_used(chamfers[0]).len(), 1, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// A stand-in for SolidCraft that numbers bodies across the whole design, as SolidCraft does.
+/// `made` gives the steps that make more than one body, and `consumed` the joins that take in
+/// the last body of a step. Every other step makes one.
+#[derive(Debug)]
+struct NumberingEvaluator {
+    made: &'static [(&'static str, usize)],
+    consumed: &'static [(&'static str, &'static str)],
+}
+
+impl NumberingEvaluator {
+    /// The bodies a design holds at its end, each as (name, the step that made it). An error
+    /// when a Remove names a body that is not there.
+    fn held(&self, document: &Value) -> Result<Vec<(String, String)>, String> {
+        let mut live: Vec<(String, String)> = Vec::new();
+        for feature in document["features"].as_array().unwrap() {
+            if feature["suppressed"] == true {
+                continue;
+            }
+            let step = feature["name"].as_str().unwrap_or_default();
+            let makes = feature["type"] == "import" || feature["operation"] == "new_body";
+            if makes {
+                let stated = names_made(feature);
+                let count = self.made.iter().find(|(name, _)| *name == step);
+                for at in 0..count.map_or(1, |(_, n)| *n) {
+                    let free = |name: &String| !live.iter().any(|(known, _)| known == name);
+                    let name = match (stated.get(at), stated.first()) {
+                        (Some(name), _) if free(name) => name.clone(),
+                        (Some(base), _) | (None, Some(base)) => {
+                            (2..).map(|n| format!("{base} ({n})")).find(free).unwrap()
+                        }
+                        (None, None) => (1..).map(|n| format!("Body{n}")).find(free).unwrap(),
+                    };
+                    live.push((name, step.to_owned()));
+                }
+            } else if let Some((_, from)) = self.consumed.iter().find(|(name, _)| *name == step) {
+                let at = live.iter().rposition(|(_, step)| step == from);
+                live.remove(at.unwrap());
+            } else if feature["type"] == "remove" {
+                for name in names_used(feature) {
+                    let at = live.iter().position(|(known, _)| *known == name);
+                    live.remove(at.ok_or_else(|| format!("unknown body {name}: {live:?}"))?);
+                }
+            }
+        }
+        Ok(live)
+    }
+}
+
+impl dutchman_solidcraft::SolidCraftEvaluator for NumberingEvaluator {
+    fn evaluate(
+        &self,
+        design: &[u8],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+        let document: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let recorded = RecordedEvaluator::default();
+        let mut result =
+            dutchman_solidcraft::SolidCraftEvaluator::evaluate(&recorded, design, timeout, label)?;
+        match self.held(&document) {
+            Ok(held) => {
+                let shape = result["bodies"][0].clone();
+                result["bodies"] = held
+                    .into_iter()
+                    .map(|(name, _)| {
+                        let mut body = shape.clone();
+                        body["name"] = json!(name);
+                        body
+                    })
+                    .collect();
+            }
+            Err(why) => result["timeline"][0]["error"] = json!(why),
+        }
+        Ok(result)
+    }
+
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: std::time::Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        dutchman_solidcraft::SolidCraftEvaluator::run(
+            &RecordedEvaluator::default(),
+            design,
+            commands,
+            timeout,
+            label,
+        )
+    }
+}
+
+/// The extrude of `cube_with_history` as another step: its operation and the bodies the source
+/// lists after it.
+fn block_step(block: &Value, at: usize, name: &str, op: &str, outputs: Value) -> Value {
+    let mut step = block.clone();
+    step["id"] = json!(format!("f3d:model:feature#{}", at + 20));
+    step["ordinal"] = json!(at);
+    step["name"] = json!(name);
+    step["outputs"] = outputs;
+    step["definition"]["value"]["value"]["op"] = json!(op);
+    step
+}
+
+fn unmapped_step(at: usize) -> Value {
+    json!({"id": format!("f3d:model:feature#{}", at + 20), "ordinal": at, "name": "Not mapped",
+        "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native",
+            "value": {"kind": "Other operation", "parameters": {}}}},
+        "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []})
+}
+
+/// Two parts, the second with a history that stops. Its `steps` make or join bodies the source
+/// says nothing about, so none has a name of its own. With `imported`, a base feature whose
+/// body cannot be named comes first.
+fn part_with_unnamed_bodies(steps: &[(&str, &str)], imported: bool) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = unshared_value(&base.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    if imported {
+        wire["geometry"]["bodies"][0]["kind"] = json!("general");
+    }
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let block = features.remove(1);
+    let mut at = 1;
+    if imported {
+        let mut step = block_step(&block, at, "Stored body", "new_body", json!([]));
+        step["definition"] = json!({"kind": "operation", "value": {"kind": "base_feature",
+            "value": {"bodies": {"kind": "resolved", "value": {
+                "bodies": [body], "native": "f3d:base#1"}}}}});
+        features.push(step);
+        at += 1;
+    }
+    for (name, op) in steps {
+        features.push(block_step(&block, at, name, op, json!([])));
+        at += 1;
+    }
+    features.push(unmapped_step(at));
+    let mut model = assembly_of_histories();
+    model.assembly.as_mut().unwrap().parts[1].ir =
+        common::legacy::from_str(&wire.to_string()).unwrap().into();
+    model
+}
+
+/// Converts `model` and asserts that its Remove takes exactly the bodies its history made, or
+/// that the history is hidden and nothing is removed. Returns the document.
+#[allow(clippy::panic)]
+fn assert_cleanup_fits(model: &Model, evaluator: NumberingEvaluator, case: &str) -> Value {
+    let evaluator = std::sync::Arc::new(evaluator);
+    let writer = SolidCraftWriter::new().evaluator(evaluator.clone());
+    let (document, report) = convert(model, &writer);
+    assert_eq!(
+        report.outcome().unwrap().mode,
+        Mode::PartialHistory,
+        "{case}: {report:?}"
+    );
+    let features = document["features"].as_array().unwrap();
+    let removes = features.iter().filter(|f| f["type"] == "remove").count();
+    let held = evaluator
+        .held(&document)
+        .unwrap_or_else(|why| panic!("{case}: {why}: {document}"));
+    if hidden_partial_component(&document) {
+        assert_eq!(removes, 0, "{case}: {document}");
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("kept hidden beside the original")),
+            "{case}: {report:?}"
+        );
+    } else {
+        assert_eq!(removes, 1, "{case}: {document}");
+        // Left are the first part's body and the second part's original.
+        assert_eq!(held.len(), 2, "{case}: {held:?}: {document}");
+        assert!(
+            held.iter().any(|(_, step)| step == "Block")
+                && held.iter().any(|(_, step)| step == "Rest of the design"),
+            "{case}: {held:?}"
+        );
+    }
+    document
+}
+
+#[test]
+fn cleanup_names_are_not_given_to_a_step_that_did_not_make_the_body() {
+    let _integration_test = crate::parallel_test();
+    // An import that states no name takes a number too.
+    assert_cleanup_fits(
+        &part_with_unnamed_bodies(&[("Step", "new_body")], true),
+        NumberingEvaluator {
+            made: &[],
+            consumed: &[],
+        },
+        "an unnamed import and one extrude",
+    );
+    // Two bodies are left of two steps, and both are the first step's.
+    assert_cleanup_fits(
+        &part_with_unnamed_bodies(
+            &[("Pair", "new_body"), ("Third", "new_body"), ("Tie", "join")],
+            false,
+        ),
+        NumberingEvaluator {
+            made: &[("Pair", 2)],
+            consumed: &[("Tie", "Third")],
+        },
+        "two bodies of one step, and one a join took in",
+    );
+}
+
+#[test]
+fn ten_and_more_cleanup_names_go_to_their_steps_in_order() {
+    let _integration_test = crate::parallel_test();
+    let names: Vec<String> = (1..=12).map(|n| format!("Step {n}")).collect();
+    let steps: Vec<(&str, &str)> = names.iter().map(|n| (n.as_str(), "new_body")).collect();
+    let document = assert_cleanup_fits(
+        &part_with_unnamed_bodies(&steps, false),
+        NumberingEvaluator {
+            made: &[],
+            consumed: &[],
+        },
+        "twelve unnamed bodies",
+    );
+    assert!(!hidden_partial_component(&document), "{document}");
+    let numbers: Vec<u32> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["name"].as_str().is_some_and(|n| n.starts_with("Step ")))
+        .map(|f| {
+            let [name]: [String; 1] = names_made(f).try_into().unwrap();
+            let digits: String = name
+                .chars()
+                .skip_while(|c| !c.is_ascii_digit())
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse().unwrap()
+        })
+        .collect();
+    assert_eq!(numbers.len(), 12);
+    assert!(numbers.is_sorted(), "{numbers:?}");
+}
+
+/// Two blocks the source gives one identity, since a last join makes one body of them. `steps`
+/// come between the second block and that join, `after` behind it.
+fn blocks_joined_last(steps: Vec<Value>, after: Vec<Value>) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = unshared_value(&base.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let block = features[1].clone();
+    let one = json!(["synthetic:cube:body#0"]);
+    let mut lower = block_step(&block, 2, "Lower block", "new_body", one.clone());
+    lower["definition"]["value"]["value"]["direction"] =
+        json!({"kind": "explicit", "vector": {"x": 0.0, "y": 0.0, "z": -1.0}});
+    features.push(lower);
+    let join = block_step(&block, 0, "Last join", "join", one);
+    for mut step in steps.into_iter().chain([join]).chain(after) {
+        let at = features.len();
+        step["id"] = json!(format!("f3d:model:feature#{}", at + 20));
+        step["ordinal"] = json!(at);
+        features.push(step);
+    }
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..base
+    }
+}
+
+/// The steps that pick the shared body by its identity, and the feature type each becomes.
+fn steps_by_identity() -> [(&'static str, Value); 2] {
+    let step = |definition: Value| {
+        json!({"id": "", "ordinal": 0, "name": "By identity", "suppressed": false,
+            "definition": {"kind": "operation", "value": definition}, "dependencies": [],
+            "source_properties": {}, "source_content": [], "outputs": []})
+    };
+    let pattern = json!({"kind": "pattern", "value": {
+        "seeds": [{"kind": "bodies", "value": cube_body()}],
+        "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "spacing": 30.0, "count": 2, "omitted_instances": [], "symmetric": false}}});
+    [
+        ("move", step(body_move([0.0, 0.0, 40.0], None))),
+        ("pattern", step(pattern)),
+    ]
+}
+
+/// The features of one type in what `model` becomes, with its report.
+fn features_of_type(model: &Model, kind: &str) -> (Vec<Value>, Report) {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, report) = convert(model, &writer);
+    let features = document["features"].as_array().unwrap();
+    let found = features.iter().filter(|f| f["type"] == kind);
+    (found.cloned().collect(), report)
+}
+
+#[test]
+fn a_step_that_can_mean_either_of_two_bodies_picks_neither() {
+    let _integration_test = crate::parallel_test();
+    let base = cube_with_history(10.0, first_profile(), None);
+    let wire = unshared_value(&base.ir).unwrap();
+    let block = &wire["model"]["features"][1];
+    // A boss on one of the two: the source lists the same identity after it.
+    let boss = block_step(block, 0, "Boss", "join", json!(["synthetic:cube:body#0"]));
+    for (kind, step) in steps_by_identity() {
+        for between in [vec![step.clone()], vec![boss.clone(), step.clone()]] {
+            let case = format!("{kind} after {} joins", between.len() - 1);
+            let (found, report) = features_of_type(&blocks_joined_last(between, vec![]), kind);
+            assert!(found.is_empty(), "{case}: {found:?}");
+            assert!(!history_line(&report).is_empty(), "{case}: {report:?}");
+        }
+        // After the last join there is one body, which keeps the first one's name.
+        for between in [vec![], vec![boss.clone()]] {
+            let case = format!("{kind} behind the last of {} joins", between.len() + 1);
+            let model = blocks_joined_last(between, vec![step.clone()]);
+            let (found, report) = features_of_type(&model, kind);
+            assert_eq!(found.len(), 1, "{case}: {report:?}");
+            assert_eq!(names_used(&found[0]), ["unit cube"], "{case}");
+        }
+    }
+}
+
+#[test]
+fn a_shell_without_a_stated_body_is_refused_beside_a_second_body() {
+    let _integration_test = crate::parallel_test();
+    let model = historical_shell(false);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let block = features
+        .iter()
+        .find(|f| f["name"] == "Block")
+        .unwrap()
+        .clone();
+    let second = block["ordinal"].as_u64().unwrap() + 1;
+    for feature in features.iter_mut() {
+        let at = feature["ordinal"].as_u64().unwrap();
+        if at >= second {
+            feature["ordinal"] = json!(at + 1);
+        }
+    }
+    let mut lower = block_step(
+        &block,
+        usize::try_from(second).unwrap(),
+        "Lower block",
+        "new_body",
+        block["outputs"].clone(),
+    );
+    lower["definition"]["value"]["value"]["direction"] =
+        json!({"kind": "explicit", "vector": {"x": 0.0, "y": 0.0, "z": -1.0}});
+    features.push(lower);
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+        ..model
+    };
+    let (found, report) = features_of_type(&model, "shell");
+    assert!(found.is_empty(), "{found:?}");
+    assert!(
+        history_line(&report).contains("not a unique earlier named body"),
+        "{}",
+        history_line(&report)
+    );
+}
