@@ -29,6 +29,7 @@ mod missing;
 mod opening;
 mod openscad;
 mod output_links;
+mod own_copies;
 mod work;
 mod written_verification;
 #[cfg(not(target_family = "wasm"))]

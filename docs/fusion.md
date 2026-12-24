@@ -869,6 +869,10 @@ cadmpeg can also state such a position, or say that it couldn't confirm one, for
 naming its component: it then lies in another copy of the step's own component. That step used to
 end at the part's own face. It now stops.
 
+Until cadmpeg names that copy in every case, a step whose component is placed more than once keeps
+the part's own face, and the report names it (`history/foreign-plane-unsure`) unless a cap of the
+step or the comparison with the stored shape confirms it.
+
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,
