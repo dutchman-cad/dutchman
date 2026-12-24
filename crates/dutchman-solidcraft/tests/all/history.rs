@@ -3630,6 +3630,82 @@ fn one_sided_revolves_bound_circular_profiles() {
     }
 }
 
+/// A quarter turn of the profile between a 10 mm arc about the sketch origin, from `start` to
+/// `end` (degrees), and its chord. The angles keep their signed sweep.
+fn arc_revolve(start: f64, end: f64) -> Model {
+    let mut model = ring_history(json!({"kind": "one_sided",
+        "termination": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2}}));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (start, end) = (start.to_radians(), end.to_radians());
+    let at = |angle: f64| [10.0 * angle.cos(), 10.0 * angle.sin()];
+    let m = &mut wire["model"];
+    m["sketch_entities"] = json!([
+        entity(
+            1,
+            json!({"kind": "arc", "center": {"u": 0.0, "v": 0.0}, "radius": 10.0,
+                "start_angle": start, "end_angle": end})
+        ),
+        line(2, at(end), at(start)),
+    ]);
+    m["sketches"][0]["profiles"] = json!([[
+        {"entity": "f3d:model:sketch-entity#1", "reversed": false},
+        {"entity": "f3d:model:sketch-entity#2", "reversed": false}
+    ]]);
+    m["features"][1]["definition"]["value"]["value"]["construction"]["value"]["profile"] =
+        whole_sketch();
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn one_sided_revolves_bound_an_arc_by_what_it_covers_either_way_round() {
+    let _integration_test = crate::parallel_test();
+    // A half disk on the axis and a segment beside it, each drawn both ways.
+    let tall = 10.0 * 60.0_f64.to_radians().sin();
+    for (angles, half_height, volume) in [
+        (90.0, 10.0, std::f64::consts::PI * 1000.0 / 3.0),
+        // A ball less the 5 mm hole along its axis: a sphere as tall as the hole.
+        (60.0, tall, std::f64::consts::PI * tall.powi(3) / 3.0),
+    ] {
+        let mut turns = Vec::new();
+        for (start, end) in [(-angles, angles), (angles, -angles)] {
+            let (design, report) = written(&arc_revolve(start, end));
+            assert!(
+                history_line(&report).starts_with("2 of 2 features rebuilt"),
+                "{start} to {end}: {report:?}"
+            );
+            let (document, _) = convert(
+                &arc_revolve(start, end),
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            turns.push(document["features"][1]["angle"].clone());
+            let Some(cli) = solidcraft() else { continue };
+            let got = volumes(&cli, &design);
+            assert_eq!(got.len(), 1);
+            assert!((got[0] - volume).abs() / volume < 1e-3, "{got:?}");
+            let boxes = bounds(&cli, &design);
+            let expected = ([0.0, 0.0, -half_height], [10.0, 10.0, half_height]);
+            for axis in 0..3 {
+                // SolidCraft measures a curved face's extent from its mesh.
+                assert!(
+                    (boxes[0].0[axis] - expected.0[axis]).abs() < 1e-2
+                        && (boxes[0].1[axis] - expected.1[axis]).abs() < 1e-2,
+                    "{start} to {end}: {boxes:?}"
+                );
+            }
+        }
+        assert_eq!(turns[0], turns[1]);
+    }
+    // The rest of the same circle crosses the axis, whichever way it is drawn.
+    for (start, end) in [(-60.0, -300.0), (-300.0, -60.0), (60.0, 300.0)] {
+        let (_, report) = written(&arc_revolve(start, end));
+        assert!(
+            history_line(&report).contains("sweep side is not proven"),
+            "{start} to {end}: {report:?}"
+        );
+    }
+}
+
 #[test]
 fn a_one_sided_revolve_with_profiles_on_both_sides_names_the_missing_proof() {
     let _integration_test = crate::parallel_test();
@@ -4613,6 +4689,57 @@ fn a_hole_to_an_earlier_cap_keeps_a_point_on_that_face() {
     assert!(to[0].as_f64().unwrap() > 0.0 && to[0].as_f64().unwrap() < 10.0);
     assert!(to[1].as_f64().unwrap() > 0.0 && to[1].as_f64().unwrap() < 10.0);
     assert!(hole.get("depth").is_none());
+}
+
+/// `holed_cube` with a flat hole that ends on a face only the hole's own input state has: the
+/// cube's bottom before a later feature changed it, moved to height `z`.
+fn hole_to_an_input_face(z: f64) -> Model {
+    let mut input = Value::Null;
+    let model = holed_cube(4.0, |hole| {
+        historical_entry(false)(hole);
+        let fields = hole.as_object_mut().unwrap();
+        fields.remove("face");
+        input = fields.remove("feature_input").unwrap();
+        to_face_hole(hole);
+        hole["extent"]["face"]["value"]["faces"] = json!([HOLE_FACE]);
+    });
+    let mut geometry = input["edge_geometry"].clone();
+    for row in geometry.as_array_mut().unwrap() {
+        for key in ["start", "interior", "end"] {
+            row[key]["z"] = json!(z);
+        }
+    }
+    let edges: Vec<Value> = geometry
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["edge"].clone())
+        .collect();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["feature_input_topologies"] = json!([{"id": HOLE_INPUT,
+        "input_of": "f3d:model:feature#4", "edges": edges, "faces": [HOLE_FACE],
+        "edge_geometry": geometry, "bodies": [], "face_owners": [], "face_geometry": [],
+        "body_writers": [], "vertices": []}]);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_hole_to_a_face_a_later_feature_changed_ends_on_its_input_face() {
+    let _integration_test = crate::parallel_test();
+    let hole = mapped_hole(&hole_to_an_input_face(0.0)).unwrap();
+    assert_eq!(hole["to"][2], 0.0, "{hole}");
+    assert!(hole.get("depth").is_none(), "{hole}");
+}
+
+#[test]
+fn a_hole_to_an_input_face_the_part_never_had_is_refused() {
+    let _integration_test = crate::parallel_test();
+    // No cap of the cube lies at this height, so nothing proves the face.
+    let why = mapped_hole_at_version(&hole_to_an_input_face(4.0), Some("0.18.2")).unwrap_err();
+    assert!(why.contains("not proven to exist before the hole"), "{why}");
 }
 
 #[test]
@@ -9839,6 +9966,217 @@ fn coils_map_signed_extents_and_reverse_the_axis_and_turning_flag_together() {
     }
 }
 
+/// `coil`, two turns of a round wire 2 mm across with a hole `inner` across, on `placement`
+/// of the coil's diameter.
+fn hollow_coil(inner: f64, placement: &str) -> Value {
+    let mut definition = coil(turns_and_pitch(2.0, 5.0), [0.0, 1.0, 0.0], false);
+    let construction = &mut definition["value"]["construction"];
+    construction["section"]["inner_diameter"] = json!(inner);
+    construction["section_placement"] = json!(placement);
+    definition
+}
+
+/// A history of several features, each an operation and the final bodies it makes.
+fn features_history(features: &[(Value, Value)]) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    wire["model"]["parameters"] = json!([]);
+    wire["model"]["features"] = features
+        .iter()
+        .enumerate()
+        .map(|(i, (definition, outputs))| {
+            json!({"id": format!("f3d:model:feature#{}", i + 2), "ordinal": i,
+                "name": format!("Step {}", i + 1), "suppressed": false, "outputs": outputs,
+                "definition": {"kind": "operation", "value": definition}, "dependencies": [],
+                "source_properties": {}, "source_content": []})
+        })
+        .collect();
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+/// A torus the source does not name, through the wire of the coil `definition` makes next.
+fn beside_a_torus(definition: Value, outputs: Value) -> Model {
+    features_history(&[(torus([0.0, 0.0, 1.0]), json!([])), (definition, outputs)])
+}
+
+#[test]
+fn hollow_coils_become_an_outer_coil_and_a_cut_along_its_center_line() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()));
+    for (placement, position, across) in [
+        ("inside", Some(-1), "19 mm"),
+        ("center", None, "20 mm"),
+        ("outside", Some(1), "21 mm"),
+    ] {
+        let (document, report) = convert(&primitive_history(hollow_coil(1.0, placement)), &writer);
+        let (outer, inner) = (&document["features"][0], &document["features"][1]);
+        assert!(
+            history_line(&report).contains("1 of 1 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(outer["name"], "Ball (outer)");
+        assert_eq!(outer["operation"], "new_body");
+        assert_eq!(outer["body_names"], json!(["unit cube"]));
+        assert_eq!(outer["diameter"], "20 mm");
+        assert_eq!(outer["section_size"], "2 mm");
+        assert_eq!(inner["name"], "Ball");
+        assert_eq!(inner["operation"], "cut");
+        assert_eq!(inner["targets"], json!(["unit cube"]));
+        assert_eq!(inner.get("body_names"), None);
+        assert_eq!(inner["diameter"], across);
+        assert_eq!(inner["section_size"], "1 mm");
+        for coil in [outer, inner] {
+            assert_eq!(coil["type"], "coil");
+            assert_eq!(coil.get("position"), position.map(|v| json!(v)).as_ref());
+        }
+        for key in [
+            "base",
+            "axis",
+            "turns",
+            "pitch",
+            "section",
+            "start_angle",
+            "clockwise",
+        ] {
+            assert_eq!(outer.get(key), inner.get(key), "{key}");
+        }
+        // The section's center is half a section inside or outside the coil's diameter.
+        let center = |coil: &Value| {
+            let mm = |key: &str| {
+                let text = coil[key].as_str().unwrap();
+                text.trim_end_matches(" mm").parse::<f64>().unwrap()
+            };
+            let side = coil["position"].as_f64().unwrap_or(0.0);
+            (mm("diameter") + side * mm("section_size")) / 2.0
+        };
+        assert!((center(outer) - center(inner)).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn hollow_coils_solidcraft_cannot_build_keep_their_reason() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()));
+    let mut joined = hollow_coil(1.0, "center");
+    joined["value"]["result"] = json!({"kind": "boolean", "operation": "join", "targets": {"kind": "bodies", "value": ["synthetic:cube:body#0"]}});
+    for (model, reason) in [
+        (
+            primitive_history(hollow_coil(2.0, "center")),
+            "its inner diameter is zero or not smaller than its outer diameter",
+        ),
+        (
+            primitive_history_reading(joined, &["synthetic:cube:body#0"]),
+            "cutting its inside could also remove material that was there before",
+        ),
+        (
+            beside_a_torus(hollow_coil(1.0, "center"), json!([])),
+            "the file does not say which body it makes",
+        ),
+    ] {
+        let (document, report) = convert(&model, &writer);
+        let refused = report.outcome().unwrap().features.last().unwrap().clone();
+        assert_eq!(refused.status, dutchman_core::FeatureStatus::Blocked);
+        assert!(
+            refused.reason.as_deref().unwrap().contains(reason),
+            "{refused:?}"
+        );
+        assert!(document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|feature| feature["type"] != "coil"));
+    }
+}
+
+#[test]
+fn older_targets_keep_a_hollow_coil_as_geometry_with_the_reason() {
+    let _integration_test = crate::parallel_test();
+    for (target, kept) in [("0.18.2", false), ("0.60.0", true)] {
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(target.parse().unwrap()));
+        let (_, report) = convert(&primitive_history(hollow_coil(1.0, "center")), &writer);
+        let reason = report.outcome().unwrap().features[0].reason.clone();
+        assert_eq!(reason.is_none(), kept, "SolidCraft {target}: {reason:?}");
+        assert!(
+            kept || reason
+                .unwrap()
+                .contains("a coil of hollow section needs SolidCraft 0.60 or newer")
+        );
+        // A full coil needs no newer target.
+        let full = coil(turns_and_pitch(2.0, 5.0), [0.0, 1.0, 0.0], false);
+        let (_, report) = convert(&primitive_history(full), &writer);
+        assert_eq!(report.outcome().unwrap().features[0].reason, None);
+    }
+}
+
+#[test]
+fn a_pattern_of_a_hollow_coil_keeps_its_reason() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()));
+    let pattern = json!({"kind": "pattern", "value": {
+        "seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}],
+        "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "spacing": 50.0, "count": 2, "omitted_instances": [], "symmetric": false}}});
+    let model = features_history(&[
+        (hollow_coil(1.0, "center"), json!(["synthetic:cube:body#0"])),
+        (pattern, json!([])),
+    ]);
+    let (_, report) = convert(&model, &writer);
+    let pattern = report.outcome().unwrap().features.last().unwrap().clone();
+    assert!(
+        pattern
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("patterns of a coil of hollow section are not supported yet"),
+        "{pattern:?}"
+    );
+}
+
+#[test]
+fn solidcraft_builds_the_hollow_coil_and_leaves_other_bodies_alone() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let target = dutchman_solidcraft::SolidCraftVersion::detected(&Verification::Auto);
+    if !dutchman_solidcraft::VersionGate::HollowCoil.supported(target) {
+        eprintln!("skipped: hollow coils need SolidCraft 0.60 or newer");
+        return;
+    }
+    let measured = |model: &Model| volumes(&cli, &written(model).0);
+    for placement in ["inside", "center", "outside"] {
+        let mut full = hollow_coil(1.0, placement);
+        full["value"]["construction"]["section"] = json!({"kind": "circular", "diameter": 2.0});
+        let full = measured(&primitive_history(full));
+        let hollow = measured(&primitive_history(hollow_coil(1.0, placement)));
+        assert_eq!((full.len(), hollow.len()), (1, 1), "{placement}");
+        assert!(
+            (hollow[0] / full[0] - 0.75).abs() < 1e-3,
+            "{placement}: {hollow:?} of {full:?}"
+        );
+        // The torus runs through the inside of the coil's wire, and keeps all its material.
+        let mut both = measured(&beside_a_torus(
+            hollow_coil(1.0, placement),
+            json!(["synthetic:cube:body#0"]),
+        ));
+        both.sort_by(f64::total_cmp);
+        let torus = 2.0 * std::f64::consts::PI.powi(2) * 10.0 * 4.0;
+        assert_eq!(both.len(), 2, "{placement}");
+        assert!((both[0] - hollow[0]).abs() / hollow[0] < 1e-6, "{both:?}");
+        assert!((both[1] - torus).abs() / torus < 1e-3, "{both:?}");
+    }
+}
+
 #[test]
 fn coils_solidcraft_cannot_build_flatten_the_history() {
     let _integration_test = crate::parallel_test();
@@ -11566,6 +11904,84 @@ fn edge_flanges_pick_their_own_input_edges_and_keep_dimensions() {
             assert_eq!(document["sheet"]["rules"][0]["relief_width"], "Thickness");
         }
     }
+}
+
+/// [`input_edge_flange`] with the sheet under a rule of `radius` bends and K-factor 0.4, and the
+/// flange under one of `radius` bends and `k_factor`. `own` is the radius the flange states.
+fn ruled_edge_flange(radius: f64, k_factor: f64, own: Option<f64>) -> Model {
+    let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let literal = |value: f64| json!({"kind": "literal", "value": value});
+    let design = &mut wire["design"];
+    let scope = design["scopes"][0]["definition"].clone();
+    let id = |name: &str| format!("test:design:sheet-metal-rule#{name}");
+    design["sheet_metal_rules"] = [("wall", 0.4), ("flange", k_factor)]
+        .into_iter()
+        .map(|(name, factor)| {
+            json!({
+                "id": id(name), "scope": scope, "thickness": literal(1.0),
+                "bend": {"radius": literal(radius), "radius_side": "inside"},
+                "allowance": {"kind": "k_factor", "value": literal(factor)},
+                "native_options": {}, "source_settings": {},
+            })
+        })
+        .collect();
+    let mut ruled = 0;
+    for feature in design["features"].as_array_mut().unwrap() {
+        let Some(sheet) = feature.pointer_mut("/definition/operation/value/kind") else {
+            continue;
+        };
+        let name = sheet["kind"].as_str().unwrap_or_default().to_owned();
+        if !["wall", "flange"].contains(&name.as_str()) {
+            continue;
+        }
+        let data = &mut sheet["value"];
+        data["rule"] = json!(id(&name));
+        if name == "flange" {
+            data["bend"] = json!({"radius_side": "inside"});
+            if let Some(own) = own {
+                data["bend"]["radius"] = literal(own);
+            }
+        }
+        ruled += 1;
+    }
+    assert_eq!(ruled, 2);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn an_edge_flange_takes_its_rules_values_unless_it_states_its_own() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (own, radius) in [(None, "3 mm"), (Some(5.0), "5 mm")] {
+        let (document, report) = convert(&ruled_edge_flange(3.0, 0.4, own), &writer);
+        assert!(
+            history_line(&report).starts_with("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        assert_eq!(document["features"][2]["radius"], radius);
+        assert_eq!(document["sheet"]["rules"][0]["k_factor"], "0.4");
+    }
+    // SolidCraft bends a flange with the K-factor of its sheet.
+    let (_, report) = convert(&ruled_edge_flange(3.0, 0.3, None), &writer);
+    assert!(
+        history_line(&report).contains("K-factor differs from the base sheet's"),
+        "{}",
+        history_line(&report)
+    );
+    // SolidCraft has no rule with a sharp bend: the flat sheet stays, a flange needs a radius.
+    let (document, report) = convert(&ruled_edge_flange(0.0, 0.4, None), &writer);
+    assert!(
+        history_line(&report).contains("2 of 3 features rebuilt")
+            && history_line(&report).contains("sharp bend"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["sheet"]["rules"][0]["bend_radius"], "Thickness");
+    let (document, _) = convert(&ruled_edge_flange(0.0, 0.4, Some(5.0)), &writer);
+    assert_eq!(document["features"][2]["radius"], "5 mm");
 }
 
 #[test]
@@ -14678,6 +15094,58 @@ fn a_negative_second_extent_adds_to_a_start_offset() {
     assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
     assert_eq!(document["features"][1]["extent"]["start_offset"], "5 mm");
     assert_eq!(document["features"][1]["extent"]["distance"], "4 mm");
+}
+
+/// The design states the parameter of the first side only. SolidCraft measures the body as written
+/// and again after the parameter is edited, which has to move that side and no other.
+#[test]
+fn editing_the_first_sides_parameter_moves_only_that_side() {
+    let _integration_test = crate::parallel_test();
+    // With equal sides the body as written looks right even with the parameter on the wrong side.
+    for (reversed, second) in [(false, 2.0), (true, 2.0), (false, 7.0), (true, 7.0)] {
+        let extent = json!({"kind": "two_sided",
+            "first": {"termination": {"kind": "blind", "length": 7.0,
+                "length_parameter": {"kind": "parameter", "value": "f3d:model:parameter#1"}}},
+            "second": {"termination": {"kind": "blind", "length": second}}});
+        let mut wire = cube_wire_with_history(7.0, whole_sketch(), Some(extent));
+        if reversed {
+            wire["model"]["features"][1]["definition"]["value"]["value"]["direction"] =
+                json!({"kind": "reversed_profile_normal"});
+        }
+        let model = cube_model(&wire);
+        let (document, _) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let plain = format!("{second} mm");
+        let (along, against) = if reversed {
+            (plain.as_str(), "d1")
+        } else {
+            ("d1", plain.as_str())
+        };
+        assert_eq!(
+            document["features"][1]["extent"],
+            json!({"direction": "positive", "distance": along, "distance2": against})
+        );
+        let Some(cli) = solidcraft() else { continue };
+        let written = written(&model).0;
+        for (bytes, first) in [
+            (written.clone(), 7.0),
+            (with_param(&written, "d1", "17 mm"), 17.0),
+        ] {
+            let boxes = bounds(&cli, &bytes);
+            assert_eq!(boxes.len(), 1, "{boxes:?}");
+            let (low, high) = if reversed {
+                (-first, second)
+            } else {
+                (-second, first)
+            };
+            assert!(
+                (boxes[0].0[2] - low).abs() < 1e-6 && (boxes[0].1[2] - high).abs() < 1e-6,
+                "reversed {reversed}, first {first}, second {second}: {boxes:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -33468,5 +33936,204 @@ fn a_kept_step_that_nothing_confirmed_against_the_source_says_so() {
         ),
         "{}",
         history_line(&report)
+    );
+}
+
+/// A primitive of the design layer, in the frame `placement` gives.
+fn design_primitive(shape: Value, placement: Option<Value>, boolean: Value) -> Value {
+    let mut value = json!({"shape": shape,
+        "output": {"body": {"kind": "solid"}, "boolean": boolean},
+        "native_options": {}, "source_settings": {}});
+    if let Some(frame) = placement {
+        value["placement"] =
+            json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": frame});
+    }
+    json!({"kind": "primitive", "value": value})
+}
+
+/// A 10 mm sphere, or a torus of 10 mm and 2 mm, between `latitudes` and turned by `longitude`
+/// (degrees).
+fn design_piece(kind: &str, latitudes: [f64; 2], longitude: f64) -> Value {
+    let length = |v: f64| json!({"kind": "radius", "value": {"kind": "literal", "value": v}});
+    let angle = |v: f64| json!({"kind": "literal", "value": v.to_radians()});
+    let mut value = json!({"latitudes": latitudes.map(angle), "longitude": angle(longitude)});
+    if kind == "sphere" {
+        value["radius"] = length(10.0);
+    } else {
+        value["radii"] = json!([length(10.0), length(2.0)]);
+    }
+    json!({"kind": kind, "value": value})
+}
+
+#[test]
+fn pieces_of_spheres_and_tori_are_rebuilt_as_revolves() {
+    let _integration_test = crate::parallel_test();
+    let pi = std::f64::consts::PI;
+    let half = 2.0 / 3.0 * pi * 1000.0;
+    let axis = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    // Moved, with its axis along x and its turn starting at y.
+    let turned = json!({"origin": axis(1.0, 2.0, 3.0), "x_axis": axis(0.0, 1.0, 0.0),
+        "y_axis": axis(0.0, 0.0, 1.0), "z_axis": axis(1.0, 0.0, 0.0)});
+    // Each with its volume and the box it fills in its own frame.
+    for (shape, volume, low, high) in [
+        (
+            design_piece("sphere", [0.0, 90.0], 360.0),
+            half,
+            [-10.0, -10.0, 0.0],
+            [10.0, 10.0, 10.0],
+        ),
+        (
+            design_piece("sphere", [-90.0, 90.0], 90.0),
+            half / 2.0,
+            [0.0, 0.0, -10.0],
+            [10.0, 10.0, 10.0],
+        ),
+        (
+            design_piece("sphere", [-30.0, 90.0], 90.0),
+            pi * (10.5 * 100.0 + 4.5 * 100.0 - (1000.0 + 125.0) / 3.0) / 4.0,
+            [0.0, 0.0, -5.0],
+            [10.0, 10.0, 10.0],
+        ),
+        (
+            design_piece("torus", [-180.0, 180.0], 90.0),
+            20.0 * pi * pi,
+            [0.0, 0.0, -2.0],
+            [12.0, 12.0, 2.0],
+        ),
+        (
+            design_piece("torus", [0.0, 90.0], 180.0),
+            pi * pi * (10.0 + 8.0 / (3.0 * pi)),
+            [-12.0, 0.0, 0.0],
+            [12.0, 12.0, 2.0],
+        ),
+    ] {
+        for placement in [None, Some(turned.clone())] {
+            let model = design_cube(
+                vec![design_feature(
+                    1,
+                    "Piece",
+                    design_primitive(
+                        shape.clone(),
+                        placement.clone(),
+                        json!({"kind": "new_body"}),
+                    ),
+                )],
+                &[],
+                None,
+            );
+            let (document, report) = projected(model.clone());
+            assert!(
+                history_line(&report).starts_with("2 of 2 features rebuilt"),
+                "{}: {shape}",
+                history_line(&report)
+            );
+            assert_eq!(document["features"][0]["name"], "Piece profile");
+            assert_eq!(document["features"][1]["type"], "revolve");
+            assert_eq!(document["features"][1]["name"], "Piece");
+            let Some(cli) = solidcraft() else { continue };
+            let result = evaluated(&cli, &written_projection(&model));
+            let bodies = result["bodies"].as_array().unwrap();
+            assert_eq!(bodies.len(), 1, "{bodies:?}");
+            let got = bodies[0]["volume_mm3"].as_f64().unwrap();
+            assert!(
+                (got - volume).abs() / volume < 1e-3,
+                "{got} vs {volume}: {shape}"
+            );
+            for (corner, wanted) in [("min", low), ("max", high)] {
+                let wanted = if placement.is_some() {
+                    [wanted[2] + 1.0, wanted[0] + 2.0, wanted[1] + 3.0]
+                } else {
+                    wanted
+                };
+                for (axis, wanted) in wanted.into_iter().enumerate() {
+                    let got = bodies[0]["bbox"][corner][axis].as_f64().unwrap();
+                    // SolidCraft measures a curved face's extent from its mesh.
+                    assert!(
+                        (got - wanted).abs() < 1e-2,
+                        "{corner} {got} vs {wanted}: {shape}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// The design the projected history of `model` is written as.
+fn written_projection(model: &Model) -> Vec<u8> {
+    dutchman_core::design_history::project(&model.ir, &mut Report::default());
+    written(model).0
+}
+
+#[test]
+fn a_piece_of_a_sphere_is_cut_from_a_block() {
+    let _integration_test = crate::parallel_test();
+    let size = json!({"kind": "literal", "value": 20.0});
+    let model = design_cube(
+        vec![
+            design_feature(
+                1,
+                "Block",
+                design_primitive(
+                    json!({"kind": "box", "value": {"size": [size, size, size]}}),
+                    None,
+                    json!({"kind": "new_body"}),
+                ),
+            ),
+            // An eighth of a ball, inside the block at its corner.
+            design_feature(
+                2,
+                "Bite",
+                design_primitive(
+                    design_piece("sphere", [0.0, 90.0], 90.0),
+                    None,
+                    json!({"kind": "apply", "op": {"kind": "cut"}}),
+                ),
+            ),
+        ],
+        &[],
+        None,
+    );
+    let (document, report) = projected(model.clone());
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(document["features"][2]["type"], "revolve");
+    assert_eq!(document["features"][2]["operation"], "cut");
+    let Some(cli) = solidcraft() else { return };
+    let result = evaluated(&cli, &written_projection(&model));
+    let bodies = result["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let got = bodies[0]["volume_mm3"].as_f64().unwrap();
+    let expected = 8000.0 - std::f64::consts::PI * 1000.0 / 6.0;
+    assert!(
+        (got - expected).abs() / expected < 1e-3,
+        "{got} vs {expected}"
+    );
+}
+
+#[test]
+fn a_piece_that_makes_no_solid_stops_the_history_with_its_reason() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = projected(design_cube(
+        vec![design_feature(
+            1,
+            "Nothing",
+            design_primitive(
+                design_piece("sphere", [30.0, 30.0], 360.0),
+                None,
+                json!({"kind": "new_body"}),
+            ),
+        )],
+        &[],
+        None,
+    ));
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| format!("{loss:?}").contains("enclose no solid")),
+        "{report:?}"
     );
 }
