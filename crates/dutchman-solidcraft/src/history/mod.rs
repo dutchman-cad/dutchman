@@ -220,9 +220,10 @@ pub(crate) struct History {
     /// Why a feature of `unconfirmed` is there, when it took the only body of its part because
     /// the source doesn't settle which body it changes.
     pub(crate) only_bodies: BTreeMap<u64, &'static str>,
-    /// Why a sweep of `unconfirmed` is there, when nothing says how the source turns its profile
-    /// along the path. Without a check it is refused.
-    pub(crate) assumed_turns: BTreeMap<u64, &'static str>,
+    /// Why a feature of `unconfirmed` is there, when it is written on an assumption: how a sweep
+    /// turns its profile along the path, or that a join meets only its own target. Without a
+    /// check it is refused.
+    pub(crate) assumed: BTreeMap<u64, &'static str>,
     /// Ids of flat sheets whose source does not state on which side of the sketch the
     /// thickness lies, each with that thickness (mm; zero when unread). Dutchman takes the
     /// sketch's normal. A partial history keeps one only when the replayed box proves the side
@@ -1147,7 +1148,7 @@ impl History {
                 return None;
             }
             let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
-            let assumed = self.only_bodies.get(&id).or(self.assumed_turns.get(&id));
+            let assumed = self.only_bodies.get(&id).or_else(|| self.assumed.get(&id));
             let why = if let Some(why) = assumed {
                 format!("feature \"{name}\": {why}")
             } else if self.unconfirmed.contains(&id) {
@@ -1168,15 +1169,12 @@ impl History {
         })
     }
 
-    /// The source row of the first kept sweep whose turn is assumed, and why it cannot stay
+    /// The source row of the first kept feature written on an assumption, and why it cannot stay
     /// without a check. `confirmed`: see [`Self::first_unconfirmed`].
-    pub(crate) fn first_assumed_turn(
-        &self,
-        confirmed: &BTreeSet<usize>,
-    ) -> Option<(usize, String)> {
+    pub(crate) fn first_assumed(&self, confirmed: &BTreeSet<usize>) -> Option<(usize, String)> {
         self.features.iter().find_map(|feature| {
             let id = feature.get("id").and_then(Value::as_u64)?;
-            let why = self.assumed_turns.get(&id)?;
+            let why = self.assumed.get(&id)?;
             let source = *self.sources.get(&id)?;
             let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
             (!confirmed.contains(&source)).then(|| (source, format!("feature \"{name}\": {why}")))
@@ -2041,6 +2039,9 @@ pub(crate) struct Context<'a> {
     copies_unknown: Option<String>,
     /// Set by the feature being mapped: its thin wall's side around a hole needs proof.
     wall_sides_unknown: bool,
+    /// Whether the feature just mapped joins a body that has no name, so that its targets are
+    /// left out ([`extrude::UNLISTED_TARGET`]).
+    unlisted_target: bool,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
@@ -2204,6 +2205,7 @@ impl<'a> Context<'a> {
             copies: infer::Copies::default(),
             copies_unknown: None,
             wall_sides_unknown: false,
+            unlisted_target: false,
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
@@ -4411,6 +4413,7 @@ fn map_into(
         let overlap_unknown = std::mem::take(&mut ctx.overlap_unknown);
         let copies_unknown = ctx.copies_unknown.take();
         let wall_sides_unknown = std::mem::take(&mut ctx.wall_sides_unknown);
+        let unlisted_target = std::mem::take(&mut ctx.unlisted_target);
         let profiles_measured = std::mem::take(&mut ctx.profiles_measured);
         // The stored state is the one after the whole source feature, so only the last
         // feature emitted for it carries it; helpers that precede it (an import of a body
@@ -4483,9 +4486,12 @@ fn map_into(
                     history.unconfirmed.insert(id);
                     history.only_bodies.insert(id, why);
                 }
-                if let Some(why) = assumed_turn(feature).filter(|_| !imported_body) {
+                let unlisted = (unlisted_target && Some(id) == last_emitted)
+                    .then_some(extrude::UNLISTED_TARGET);
+                let assumed = unlisted.or_else(|| assumed_turn(feature));
+                if let Some(why) = assumed.filter(|_| !imported_body) {
                     history.unconfirmed.insert(id);
-                    history.assumed_turns.insert(id, why);
+                    history.assumed.insert(id, why);
                 }
                 if !imported_body && !side_read && unsided_sheet(feature) {
                     let thickness = sketch::number(operation(feature).get("thickness"));
@@ -10617,6 +10623,79 @@ mod tests {
                 "value": {"sketch": "path", "curves": ["rail"]}}});
         let row = sweep::map(&feature, &definition, &mut ctx).unwrap();
         assert_eq!(row["operation"], "new_body");
+    }
+
+    #[test]
+    fn only_a_join_onto_a_pattern_copy_is_written_without_its_target() {
+        let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+        let entities: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(i, (a, b))| {
+                json!({"id": format!("side{i}"), "sketch": "a", "construction": false,
+                    "geometry": {"kind": "line", "start": {"u": a[0], "v": a[1]},
+                        "end": {"u": b[0], "v": b[1]}}})
+            })
+            .collect();
+        let ring: Vec<Value> = (0..4)
+            .map(|i| json!({"entity": format!("side{i}")}))
+            .collect();
+        let step = |id: &str, ordinal: u64, kind: &str| {
+            json!({"id": id, "ordinal": ordinal, "name": id, "outputs": [],
+                "definition": {"kind": "operation", "value": {"kind": kind, "value": {}}}})
+        };
+        let made = |step: &str, bodies: &[&str]| {
+            let members: Vec<Value> = bodies
+                .iter()
+                .map(|id| json!({"kind": "body", "id": id}))
+                .collect();
+            json!({"id": format!("after {step}"), "output_of": step, "members": members})
+        };
+        let source = |consumer: &str, maker: &str| {
+            json!({"sketches": [{"id": "a", "profiles": [ring]}], "sketch_entities": entities,
+                "features": [step("seed", 1, "extrude"), step("copies", 2, maker),
+                    step(consumer, 3, "extrude")],
+                "feature_input_topologies": [
+                    {"id": "before copies", "input_of": "copies", "bodies": ["one"]},
+                    {"id": "input", "input_of": consumer, "bodies": ["one", "two"]}],
+                "feature_result_topologies": [made("seed", &["one"]),
+                    made("copies", &["one", "two"])]})
+        };
+        let run = |consumer: &str, maker: &str, op: &str| {
+            let source = source(consumer, maker);
+            let mut ctx = with_sketches(&source, &[("a", 1)]);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            ctx.builds = true;
+            ctx.unnamed_bodies = true;
+            ctx.named_bodies = vec![("final".to_owned(), "Body 1".to_owned())];
+            let definition = json!({"profile": {"kind": "sketch", "value": "a"},
+                "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+                "extent": {"kind": "one_sided",
+                    "side": {"termination": {"kind": "blind", "length": 4.0}}},
+                "op": op, "targets": {"kind": "historical",
+                    "value": {"state": "input", "bodies": ["two"]}}});
+            let feature = json!({"id": consumer, "ordinal": 3, "name": "Boss"});
+            let mapped = extrude::map(&feature, &definition, &mut ctx, &[]);
+            (mapped, ctx.unlisted_target)
+        };
+        let (mapped, unlisted) = run("boss", "pattern", "join");
+        let mapped = mapped.unwrap();
+        assert_eq!(mapped["operation"], "join");
+        assert!(mapped.get("targets").is_none() && unlisted);
+        for (consumer, maker, op) in [
+            ("boss", "pattern", "cut"),
+            ("boss", "part_split", "join"),
+            ("onshape:boss", "pattern", "join"),
+        ] {
+            let (mapped, unlisted) = run(consumer, maker, op);
+            let why = mapped.unwrap_err();
+            assert!(
+                why.contains("only some input bodies"),
+                "{consumer} {maker} {op}: {why}"
+            );
+            assert!(!unlisted);
+        }
     }
 
     #[test]

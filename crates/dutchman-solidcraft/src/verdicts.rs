@@ -15,8 +15,8 @@ const INFERRED: &str = "its profile region is inferred from the sketch selection
                         body check confirms it while converting";
 const WHOLE_SKETCH: &str = "it takes the whole of a sketch with several profiles; SolidCraft's \
                             check confirms the result while converting";
-const TURN: &str = "its path is not drawn in one plane sketch; SolidCraft's check confirms how \
-                    its profile turns along it while converting";
+const ASSUMED: &str = "it rests on something the file does not state; SolidCraft's check \
+                       confirms the result while converting";
 const UNSIDED: &str = "the file does not state on which side of its sketch the sheet lies; \
                        SolidCraft's check confirms the result while converting";
 const FLANGE_EDGE: &str = "its edge was not read from the file; it is found by comparing with \
@@ -266,9 +266,9 @@ impl SolidCraftWriter {
                     checks.insert(row, WHOLE_SKETCH);
                 }
             }
-            for id in history.assumed_turns.keys() {
+            for id in history.assumed.keys() {
                 if let Some(&row) = history.sources.get(id) {
-                    checks.insert(row, TURN);
+                    checks.insert(row, ASSUMED);
                 }
             }
             for id in history.unsided.keys() {

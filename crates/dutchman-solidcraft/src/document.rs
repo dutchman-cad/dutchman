@@ -855,7 +855,7 @@ mod history_tests {
             surface_bodies: Vec::new(),
             unconfirmed: Default::default(),
             only_bodies: Default::default(),
-            assumed_turns: Default::default(),
+            assumed: Default::default(),
             unsided: Default::default(),
             holes_unknown: Default::default(),
             overlap_unknown: Default::default(),

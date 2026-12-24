@@ -358,6 +358,35 @@ fn made_bodies(
     Some(found)
 }
 
+/// Whether every selected body of the feature's own input state is a copy that an earlier pattern
+/// made. SolidCraft names those copies itself, so nothing here can list them. Never for an
+/// Onshape feature, whose target is refused.
+pub(super) fn picks_a_pattern_copy(source: &Value, selection: &Value, ctx: &Context) -> bool {
+    let field = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
+    let own = field(source, "id");
+    let state = selection
+        .pointer("/value/state")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("feature_input_topologies", id))
+        .filter(|state| own.is_some() && field(state, "input_of") == own);
+    let held = state.and_then(|state| state.get("bodies")?.as_array());
+    let selected = selection.pointer("/value/bodies").and_then(Value::as_array);
+    let (Some(held), Some(selected)) = (held, selected) else {
+        return false;
+    };
+    ctx.target_version >= crate::SolidCraftVersion::V0_69_0
+        && !own.is_some_and(|id| id.starts_with("onshape:"))
+        && (1..=MAX_HELD).contains(&selected.len())
+        && selected.iter().all(|body| {
+            held.contains(body)
+                && body
+                    .as_str()
+                    .and_then(|id| maker(source, id, ctx))
+                    .and_then(|step| ctx.row("features", step))
+                    .is_some_and(|row| super::operation_kind(row) == Some("pattern"))
+        })
+}
+
 /// Which selected body is one of several that an earlier step made at once, for the refusal:
 /// nothing then says which of the step's solids it is. A body that has a name is not the one.
 pub(super) fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<String> {

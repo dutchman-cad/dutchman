@@ -2556,7 +2556,8 @@ impl SolidCraftWriter {
                     Self::stop_geometry_difference(mapping, difference);
                     continue;
                 }
-                if unproven_turn_stop(mapping, walked.as_ref()) || unsided_stop(mapping, None) {
+                if unproven_assumption_stop(mapping, walked.as_ref()) || unsided_stop(mapping, None)
+                {
                     continue;
                 }
                 if stop_unproven_holes(mapping, walked.as_ref()) {
@@ -2569,7 +2570,9 @@ impl SolidCraftWriter {
             let cli = match &cli {
                 Ok(cli) => cli,
                 Err(why) => {
-                    if unproven_turn_stop(mapping, walked.as_ref()) || unsided_stop(mapping, None) {
+                    if unproven_assumption_stop(mapping, walked.as_ref())
+                        || unsided_stop(mapping, None)
+                    {
                         continue;
                     }
                     if stop_unproven_holes(mapping, walked.as_ref()) {
@@ -2601,7 +2604,8 @@ impl SolidCraftWriter {
                     Self::stop_geometry_difference(mapping, difference);
                     continue;
                 }
-                if unproven_turn_stop(mapping, walked.as_ref()) || unsided_stop(mapping, None) {
+                if unproven_assumption_stop(mapping, walked.as_ref()) || unsided_stop(mapping, None)
+                {
                     continue;
                 }
                 if stop_unproven_holes(mapping, walked.as_ref()) {
@@ -2819,7 +2823,9 @@ impl SolidCraftWriter {
                         Self::stop_geometry_difference(mapping, difference);
                         continue;
                     }
-                    if unproven_turn_stop(mapping, walked.as_ref()) || unsided_stop(mapping, None) {
+                    if unproven_assumption_stop(mapping, walked.as_ref())
+                        || unsided_stop(mapping, None)
+                    {
                         continue;
                     }
                     if stop_unproven_holes(mapping, walked.as_ref().or(own.as_ref())) {
@@ -4137,7 +4143,7 @@ impl SolidCraftWriter {
             checked,
             Some(verify::Outcome::Matches | verify::Outcome::Differs(_))
         ) && mapping.result.as_ref().is_ok_and(|h| h.stop.is_none())
-            && unproven_turn_stop(&mut mapping, None)
+            && unproven_assumption_stop(&mut mapping, None)
         {
             checked = None;
         }
@@ -5092,14 +5098,14 @@ fn has_body_edit(history: &history::History) -> bool {
 /// Cuts the history before its first sweep whose turn along the path is assumed and that no
 /// stored state, in `walk`, proves: for a history nothing else could check. False when it has
 /// none.
-fn unproven_turn_stop(mapping: &mut history::Mapping, walk: Option<&StateWalk>) -> bool {
+fn unproven_assumption_stop(mapping: &mut history::Mapping, walk: Option<&StateWalk>) -> bool {
     let nothing = Default::default();
     let confirmed = walk.map_or(&nothing, |walk| &walk.confirmed);
     let Some((source, why)) = mapping
         .result
         .as_ref()
         .ok()
-        .and_then(|history| history.first_assumed_turn(confirmed))
+        .and_then(|history| history.first_assumed(confirmed))
     else {
         return false;
     };
