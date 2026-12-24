@@ -352,7 +352,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-gui-shots" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-gui-shots"
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -525,7 +525,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-clippy" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-clippy"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh clippy
       - uses: Swatinem/rust-cache@v2
@@ -580,7 +580,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-wasm" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-$RUNNER_NAME-wasm"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-wasip2 target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
@@ -636,7 +636,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-size" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-$RUNNER_NAME-plugin-size"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
       - name: Install wasm-tools
@@ -695,7 +695,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-host" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-$RUNNER_NAME-plugin-host"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
@@ -785,7 +785,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target"
           bash scripts/ci-sccache.sh
           # Check, never install: the doc-tests need rustdoc and the default link needs rust-lld.
           bash scripts/ci-runner-toolchain.sh
@@ -1069,7 +1069,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
@@ -1318,7 +1318,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-roundtrip" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-roundtrip"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh
       # The Linux test job's build covers this one: restoring its cache keeps a second copy of the
