@@ -49883,3 +49883,28 @@ fn solidcraft_chamfers_both_instances_of_its_part_beside_imported_geometry_of_th
         );
     }
 }
+
+#[test]
+fn two_imports_that_share_a_body_name_keep_the_names_solidcraft_gives() {
+    let _integration_test = crate::parallel_test();
+    let mut model = assembly_of_histories();
+    let parts = &mut model.assembly.as_mut().unwrap().parts;
+    for at in 0..2 {
+        parts[at].ir = cadmpeg_ir::examples::unit_cube().unwrap().into();
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (document, _) = convert(&model, &writer);
+    let imports: Vec<_> = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] == "import")
+        .collect();
+    assert_eq!(imports.len(), 2);
+    assert!(
+        imports
+            .iter()
+            .all(|import| import.get("body_names").is_none()),
+        "{imports:?}"
+    );
+}

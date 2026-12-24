@@ -58,7 +58,7 @@ pub(crate) fn keep_own_bodies(mapping: &mut Mapping, one_body: bool) -> OwnBodie
     let own = history
         .replayed_bodies
         .as_ref()
-        .is_none_or(|names| history.owns_bodies(names));
+        .is_none_or(|names| history.owns_bodies(names, |_| false));
     if own {
         OwnBodies::Kept
     } else {
@@ -117,12 +117,21 @@ impl History {
             .collect()
     }
 
-    /// Whether each of `names`, measured in a replay of the part alone, is a stated name. A
-    /// name SolidCraft made of one, such as "Body 1 (2)", cannot be told from a name of the
-    /// same text that another part has.
-    pub(crate) fn owns_bodies(&self, names: &[String]) -> bool {
+    /// Whether each of `names`, measured in a replay of the part alone, is a stated name or
+    /// SolidCraft's numbered suffix of one, as in "Body 1 (2)", that no body `held` elsewhere
+    /// in the design has.
+    pub(crate) fn owns_bodies(&self, names: &[String], held: impl Fn(&str) -> bool) -> bool {
         let stated = self.stated_bodies();
-        names.iter().all(|name| stated.contains(name))
+        names.iter().all(|name| {
+            stated.contains(name)
+                || !held(name)
+                    && name
+                        .strip_suffix(')')
+                        .and_then(|name| name.rsplit_once(" ("))
+                        .is_some_and(|(base, count)| {
+                            count.parse::<u32>().is_ok() && stated.contains(base)
+                        })
+        })
     }
 
     /// The source row of the first step that works on a body no step states a name for.
@@ -552,15 +561,24 @@ mod tests {
         let features = vec![json!({"id": 1, "type": "extrude", "operation": "new_body",
             "body_names": ["Block"]})];
         let mut part = mapping(features.clone());
-        let cleanup = vec!["Block".to_owned()];
+        let cleanup = vec!["Block".to_owned(), "Block (2)".to_owned()];
         part.result.as_mut().unwrap().replayed_bodies = Some(cleanup.clone());
         assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::Kept);
         assert_eq!(part.result.as_ref().unwrap().replayed_bodies, Some(cleanup));
         let mut part = mapping(features);
-        part.result.as_mut().unwrap().replayed_bodies =
-            Some(vec!["Block".to_owned(), "Block (2)".to_owned()]);
+        part.result.as_mut().unwrap().replayed_bodies = Some(vec!["Body1".to_owned()]);
         assert_eq!(keep_own_bodies(&mut part, false), OwnBodies::CleanupDropped);
         assert_eq!(part.result.unwrap().replayed_bodies, None);
+    }
+
+    #[test]
+    fn a_numbered_suffix_is_the_parts_own_unless_another_body_has_it() {
+        let part = history(vec![
+            json!({"id": 1, "type": "extrude", "operation": "new_body", "body_names": ["Block"]}),
+        ]);
+        let names = ["Block".to_owned(), "Block (2)".to_owned()];
+        assert!(part.owns_bodies(&names, |_| false));
+        assert!(!part.owns_bodies(&names, |name| name == "Block (2)"));
     }
 
     #[test]

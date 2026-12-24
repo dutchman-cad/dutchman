@@ -1626,9 +1626,21 @@ impl History {
     /// in separate allocation sets, updating features and looks together. Returns whether
     /// automatic cleanup names need another replay after renaming.
     pub(crate) fn rename_bodies(&mut self, label: &str, taken: &mut BodyNames) -> bool {
-        // SolidCraft would rename a default that a live Import already has, so it is stated.
-        self.default_bodies
-            .retain(|_, base| !taken.imported.contains(base));
+        // SolidCraft would rename a default that another body has. A step that names it needs
+        // the new name stated; where none does, the name is left to SolidCraft.
+        let named: BTreeSet<String> = self
+            .features
+            .iter()
+            .flat_map(order::references)
+            .filter_map(|reference| match reference {
+                order::Reference::Body(name) => Some(name.to_owned()),
+                _ => None,
+            })
+            .collect();
+        self.default_bodies.retain(|name, base| {
+            !(named.contains(name)
+                && (taken.imported.contains(base) || taken.explicit.contains(base)))
+        });
         let names: std::collections::BTreeSet<String> = self
             .features
             .iter()
@@ -1778,6 +1790,7 @@ impl BodyNames {
             n += 1;
         }
         self.imported.insert(name.clone());
+        self.all.insert(name.clone());
         self.explicit.insert(name);
     }
 
