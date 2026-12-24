@@ -436,8 +436,8 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
         }
         doomed.push(member);
     }
-    let released = release_finished_shape(&mut ir, &definition, &doomed).map_err(&refuse)?;
-    drop_colors_of_removed_shapes(&mut ir, &doomed, released.records).map_err(&refuse)?;
+    let released = release_finished_shape(&mut ir, &definition, &doomed).map_err(refuse)?;
+    drop_colors_of_removed_shapes(&mut ir, &doomed, released.records).map_err(refuse)?;
     let mut editor = ir
         .edit(&Strictness::default())
         .map_err(|why| refuse(why.to_string()))?;
@@ -460,7 +460,7 @@ fn cut_history(model: &mut Model, number: usize) -> Result<(), PastTheEnd> {
             break;
         }
     }
-    if released.unread && reads_a_dropped_state(&model.ir, &ir).map_err(&refuse)? {
+    if released.unread && reads_a_dropped_state(&model.ir, &ir).map_err(refuse)? {
         return Err(refuse(
             "a kept feature reads a stored state that cannot be read".to_owned(),
         ));
