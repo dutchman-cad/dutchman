@@ -5,7 +5,8 @@
 //! or one guide rail. A circular section stated by its diameter is drawn in a helper sketch
 //! at an end of its open path. A whole-sketch path or rail maps when it has one curve. A solid
 //! sweep's path may join the curves of several planar sketches into one open chain. A path that
-//! joins curves of a 3D sketch with those of other sketches is drawn in a 3D sketch of its own.
+//! joins curves of a 3D sketch with those of other sketches is drawn in a 3D sketch of its own,
+//! and so is one across planar sketches for a surface sweep or a circular section.
 //! Taper, explicit
 //! corner transitions, several sections, partial paths, tangent extension, simplification
 //! and other orientation or profile interpolation laws are not mapped.
@@ -78,8 +79,8 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         );
     }
     // Edges that a construction curve's picks state become a 3D sketch of their own, and so do
-    // curves picked in a 3D sketch and in other sketches together.
-    let joined = (definition.pointer("/path/kind").and_then(Value::as_str) == Some("mixed_chain"))
+    // curves picked in several sketches, unless SolidCraft's own path across sketches holds them.
+    let joined = redrawn(definition)
         .then(|| mixed_path(definition.pointer("/path/value"), ctx))
         .transpose()?;
     let wire_edges: Option<&[Value]> =
@@ -108,20 +109,14 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         } else {
             (None, Vec::new(), Some((inputs, points)))
         }
+    } else if wire_edges.is_some() {
+        (None, Vec::new(), None)
     } else if definition.pointer("/path/kind").and_then(Value::as_str) == Some("sketch_chain") {
-        if surface {
-            return Err("surface sweeps along the curves of several sketches are not mapped: SolidCraft's surface sweep path holds the curves of one sketch".to_owned());
-        }
-        if generated {
-            return Err("a circular section along the curves of several sketches is not mapped yet; draw the section in a sketch".to_owned());
-        }
         if !crate::VersionGate::CrossSketchPath.supported(ctx.target_version) {
             return Err("sweep paths across several sketches need SolidCraft 0.69 or newer; choose a newer target to keep this feature editable".to_owned());
         }
         let (sketch, path) = chain(definition.pointer("/path/value"), ctx)?;
         (Some(sketch), path, None)
-    } else if wire_edges.is_some() {
-        (None, Vec::new(), None)
     } else {
         let (sketch, path) = curves(definition.get("path"), ctx, "path")?;
         let path = path.into_iter().map(Value::from).collect();
@@ -401,16 +396,30 @@ fn meet(a: &V3, b: &V3, tolerance: f64) -> bool {
     super::sketch::dot(along, along).sqrt() <= tolerance
 }
 
-/// The report's note on a sweep whose path is drawn in a 3D sketch of its own because it joins
-/// curves of several sketches.
+/// Whether the path of this sweep joins curves of several sketches and is drawn in a 3D sketch
+/// of its own. SolidCraft's path across sketches takes planar curves only, and only a solid
+/// sweep has one; a circular section is placed on the curves as they are drawn.
+fn redrawn(definition: &Value) -> bool {
+    let kind = |path: &str| definition.pointer(path).and_then(Value::as_str);
+    match kind("/path/kind") {
+        Some("mixed_chain") => true,
+        Some("sketch_chain") => {
+            kind("/shape/kind") == Some("surface")
+                || kind("/shape/section/kind") == Some("generated")
+        }
+        _ => false,
+    }
+}
+
+/// The report's note on a sweep whose path is [`redrawn`].
 pub(super) fn path_note(definition: &Value) -> Option<&'static str> {
-    (definition.pointer("/path/kind").and_then(Value::as_str) == Some("mixed_chain")).then_some(
-        "its path joins curves of a 3D sketch and of other sketches, so it is drawn at the \
-         solved positions in a 3D sketch of its own; it does not follow changes to those sketches",
+    redrawn(definition).then_some(
+        "its path joins curves of several sketches, so it is drawn at the solved positions in a \
+         3D sketch of its own; it does not follow changes to those sketches",
     )
 }
 
-/// The curves of a path picked in a 3D sketch and in other sketches, as 3D sketch geometry in
+/// The curves of a path picked in several sketches, 3D or planar, as 3D sketch geometry in
 /// chain order, from the free end of the curve picked first that has one.
 fn mixed_path(entries: Option<&Value>, ctx: &Context) -> Result<Vec<Value>, String> {
     let malformed = || "its path is malformed".to_owned();
@@ -534,7 +543,7 @@ fn lifted(sketch: &str, curve: &str, ctx: &Context) -> Result<Value, String> {
         }
         other => {
             return Err(format!(
-                "a path that joins a 3D sketch to a flat {} curve is not mapped yet",
+                "a path drawn in one 3D sketch from several sketches cannot hold a flat {} curve yet",
                 other.unwrap_or("unknown").replace('_', " ")
             ))
         }
@@ -544,7 +553,7 @@ fn lifted(sketch: &str, curve: &str, ctx: &Context) -> Result<Value, String> {
     });
     if !placed {
         return Err(
-            "a flat curve of its path could not be placed next to its 3D sketch".to_owned(),
+            "a flat curve of its path could not be placed in one 3D sketch with the others".to_owned(),
         );
     }
     Ok(out)
@@ -1097,6 +1106,59 @@ mod construction_tests {
             .filter_map(|point| point[2].as_f64())
             .fold(0.0, f64::min);
         assert!((lowest + 2.0).abs() < 1e-3, "{lowest}");
+    }
+
+    #[test]
+    fn only_paths_solidcraft_cannot_join_itself_are_redrawn() {
+        let sweep = |path: &str, shape: &str, section: &str| {
+            json!({"path": {"kind": path},
+                "shape": {"kind": shape, "section": {"kind": section}}})
+        };
+        for (path, shape, section, expected) in [
+            ("sketch_chain", "solid", "profile", false),
+            ("sketch_chain", "surface", "profile", true),
+            ("sketch_chain", "solid", "generated", true),
+            ("mixed_chain", "solid", "profile", true),
+            ("sketch_curves", "surface", "profile", false),
+        ] {
+            let definition = sweep(path, shape, section);
+            assert_eq!(redrawn(&definition), expected, "{definition}");
+            assert_eq!(path_note(&definition).is_some(), expected);
+        }
+    }
+
+    #[test]
+    fn a_round_section_goes_to_the_free_end_of_a_path_across_flat_sketches() {
+        let xyz = |p: V3| json!({"x": p[0], "y": p[1], "z": p[2]});
+        let line = |end: [f64; 2]| json!({"kind": "line", "start": {"u": 0.0, "v": 0.0},
+            "end": {"u": end[0], "v": end[1]}});
+        let mut source = mixed(line([10.0, 0.0]), [10.0, 0.0, 0.0]);
+        // A second sketch in the plane X = 0, with a line from the origin to (0, 6, 0).
+        source["sketches"] = json!([source["sketches"][0], {"id": "side", "placement":
+            {"kind": "resolved", "frame": {"origin": xyz([0.0; 3]),
+                "normal": xyz([1.0, 0.0, 0.0]), "u_axis": xyz([0.0, 1.0, 0.0])}}}]);
+        source["sketch_entities"] = json!([source["sketch_entities"][0],
+            {"id": "e2", "sketch": "side", "geometry": line([6.0, 0.0])}]);
+        let mut ctx = mixed_context(&source, [10.0, 0.0], "line");
+        let mut side = ctx.sketches["flat"].clone();
+        side.feature = 3;
+        side.normal = [1.0, 0.0, 0.0];
+        side.x_dir = [0.0, 1.0, 0.0];
+        side.points[1].1 = [6.0, 0.0];
+        let shape = side.shapes.remove("e1").unwrap();
+        side.shapes.insert("e2".into(), shape);
+        ctx.sketches.insert("side".into(), side);
+        let entries = json!([{"sketch": "flat", "curve": "e1"}, {"sketch": "side", "curve": "e2"}]);
+        let path = mixed_path(Some(&entries), &ctx).unwrap();
+        assert_eq!(path.len(), 2);
+        let section = json!({"kind": "generated", "value": {"diameter": 2.0}});
+        let placed =
+            super::super::circular_section::place(&section, &Value::Null, Some(&path), &ctx);
+        assert!(placed.is_ok(), "{placed:?}");
+        // Without a joint there is no one path to place it on.
+        let far = json!([{"sketch": "flat", "curve": "e1"},
+            {"sketch": "space", "curve": "s2", "spatial": true}]);
+        assert!(mixed_path(Some(&far), &ctx).is_err());
     }
 
     #[test]

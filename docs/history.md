@@ -660,11 +660,11 @@ original geometry, with the reason.
 Sweeps accept ordered sketch curves (planar, or curves picked in a 3D sketch), or a whole
 sketch containing a single non-construction curve, for their path and optional guide rail. A solid sweep's path
 may join curves picked in several planar sketches when their ends meet as one open chain; this needs SolidCraft 0.69
-or newer. When some of the curves are in a 3D sketch, the whole path is drawn at its solved position
+or newer. When some of the curves are in a 3D sketch, or the sweep makes a surface or has a circular section stated by its diameter, the whole path is drawn at its solved position
 in a 3D sketch of its own, in front of the sweep; the report says that it no longer follows the
-source sketches (`history/sweep-path-redrawn`). This also covers surface sweeps. A flat parabola,
-hyperbola, or closed curve in such a path is not mapped yet. Guide rails across several sketches,
-and surface sweeps across several flat sketches, keep the original geometry. A circular section
+source sketches (`history/sweep-path-redrawn`). A flat parabola,
+hyperbola, or closed curve in such a path is not mapped yet. Guide rails across several sketches
+keep the original geometry. A circular section
 stated by its diameter is drawn at a free end of the path: at a line or an arc when one is free,
 else square to the end of a spline or an elliptical arc.
 Taper, explicit right or round corners,

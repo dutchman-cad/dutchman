@@ -1,7 +1,7 @@
 ### History
 
-- 3D sketches keep ellipses, elliptical arcs, trimmed splines, and arcs of more than one turn; the
-  report states how close a dense curve is to the source.
-- A sweep can follow a path that joins curves of a 3D sketch and of flat sketches, and a round
-  section can start at the end of a spline.
-- 3D sketches keep straight distances between two points and lines held on one line.
+- 3D sketches keep ellipses, elliptical arcs, trimmed splines, arcs of more than one turn, straight
+  distances between two points, and lines held on one line.
+- A sweep can follow a path that joins curves of a 3D sketch and of flat sketches. Surface sweeps and
+  round sections can also follow one across several flat sketches.
+- A round section can start at the end of a spline or an elliptical arc.

@@ -3694,7 +3694,8 @@ a complete-history verdict. A sketch or datum that no rebuilt step uses has `"no
 and a step suppressed in the source or changing no geometry has `"left_out"`; neither changes the verdict.
 
 The `history/sweep-path-redrawn` informational loss code reports a sweep whose path joins
-curves of a 3D sketch with those of another sketch. The path is drawn at its solved position in
+curves of a 3D sketch with those of another sketch, or, for a surface sweep or a circular
+section stated by its diameter, curves of several flat sketches. The path is drawn at its solved position in
 a 3D sketch of its own and no longer follows the source sketches.
 
 The `history/extrude-start-profile` informational loss code reports a translated
