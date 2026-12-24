@@ -41,6 +41,13 @@ class RetryRelease(unittest.TestCase):
         for change in [dict(runner_name='runner'), dict(runner_id=42), dict(steps=[{'name': 'Build'}])]:
             self.assertFalse(retry.should_rerun(self.run, [dict(self.drop, **change)]))
 
+    def test_only_githubs_own_word_counts(self):
+        said = dict(message='The job was not acquired by Runner of type hosted even after multiple attempts')
+        longer = dict(message='jobs targeting macOS arm64 runners may experience longer queue times.')
+        self.assertTrue(retry.not_acquired([longer, said]))
+        for other in [[], [longer], [dict(message='The run was canceled by @someone.')], [dict(message=None)]]:
+            self.assertFalse(retry.not_acquired(other))
+
     def test_skips_missing_data_and_non_rc(self):
         for jobs in [[], [dict(status='completed', conclusion='skipped')], [dict(self.drop, steps=None)]]:
             self.assertFalse(retry.should_rerun(self.run, jobs))

@@ -25,6 +25,11 @@ def never_started(job):
             and job.get('runner_id') in (0, None) and job.get('steps') == [])
 
 
+def not_acquired(annotations):
+    """GitHub's own word that no machine took the job. A job somebody cancels while it waits looks the same otherwise."""
+    return any('was not acquired by Runner' in (a.get('message') or '') for a in annotations)
+
+
 def main():
     with open(os.environ['GITHUB_EVENT_PATH']) as source:
         run = json.load(source)['workflow_run']
@@ -35,7 +40,10 @@ def main():
         'gh', 'api', '--paginate', '--slurp',
         path + f"/attempts/{int(run['run_attempt'])}/jobs?per_page=100"]))
     jobs = [j for page in pages for j in page['jobs']]
-    if should_rerun(run, jobs):
+    if should_rerun(run, jobs) and all(
+            not_acquired(json.loads(subprocess.check_output([
+                'gh', 'api', f"repos/{repo}/check-runs/{int(j['id'])}/annotations?per_page=100"])))
+            for j in jobs if never_started(j)):
         subprocess.run(['gh', 'api', '--method', 'POST', path + '/rerun-failed-jobs'], check=True)
         print('Requested one retry for jobs that never acquired a runner.')
     else:

@@ -327,8 +327,8 @@ Programs between releases: `scripts/fetch-ci-binary.sh main <target> <dir>` take
 nightly build of `main`, `rc`, or a tag such as `v0.2.8-rc.1` takes a candidate's and a pull
 request number takes its full build when it has one (CONTRIBUTING.md).
 
-A candidate whose only fault is jobs that no machine picked up (canceled before getting a runner
-or starting a step) is rerun once, by itself, by `release-retry.yml`
+A candidate whose only fault is jobs that no machine picked up (GitHub says a job "was not
+acquired by Runner") is rerun once, by itself, by `release-retry.yml`
 (`scripts/rerun-unacquired-release.py`). A failed job, a job a person canceled, or a second attempt
 is left alone.
 

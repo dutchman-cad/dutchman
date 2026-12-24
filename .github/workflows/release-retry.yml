@@ -6,6 +6,7 @@ on:
 permissions:
   contents: read
   actions: write
+  checks: read
 jobs:
   retry:
     if: github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt == 1 && startsWith(github.event.workflow_run.head_branch, 'v') && contains(github.event.workflow_run.head_branch, '-rc.')
