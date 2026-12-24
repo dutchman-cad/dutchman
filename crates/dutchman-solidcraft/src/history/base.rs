@@ -1626,6 +1626,13 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
 /// finished body would apply twice. A source can state no outputs for such a step, so its picks
 /// are asked. A pick whose body can't be told counts for every body.
 fn displaces(row: &Value, ids: &[&str], ctx: &Context) -> bool {
+    // A refused step keeps no picks in its row; its outputs, where it lists any, still count.
+    if let Some("transform_bodies" | "move_faces" | "offset" | "draft") = ctx.refused_kind(row) {
+        return row
+            .get("outputs")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty);
+    }
     let definition = super::operation(row);
     let picked: Vec<Option<String>> = match super::operation_kind(row) {
         Some("move_body") => {
