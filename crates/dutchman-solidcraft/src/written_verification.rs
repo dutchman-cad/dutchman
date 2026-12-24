@@ -105,6 +105,7 @@ impl SolidCraftWriter {
         let mut step = "saved design".to_owned();
         let mut failed: Vec<FailedStep> = Vec::new();
         let mut from_build = false;
+        let mut empty = false;
         let result = (|| -> Result<(), String> {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
@@ -134,6 +135,7 @@ impl SolidCraftWriter {
                     .map_err(|why| limit_reason(why, started.elapsed()))?,
             };
             failed = failed_steps(&result);
+            empty = has_bodies(model) && shows_no_body(&result);
             accepted(&result)?;
             if rolls {
                 for chunk in features.chunks_mut(BATCH) {
@@ -234,6 +236,10 @@ impl SolidCraftWriter {
         if !failed.is_empty() {
             report.record_failed_steps(failed);
         }
+        if empty {
+            crate::missing::left_out(model, report);
+            report.record_opens_empty(true);
+        }
         let checked = features
             .iter()
             .filter(|feature| feature.get("status").and_then(Value::as_str) == Some("checked"))
@@ -284,6 +290,20 @@ fn limit_reason(why: String, elapsed: Duration) -> String {
     } else {
         why
     }
+}
+
+/// Whether the part has bodies with faces that the written design should show.
+fn has_bodies(model: &dutchman_core::Model) -> bool {
+    let geometry = &model.ir.geometry;
+    !geometry.bodies.is_empty() && !geometry.faces.is_empty()
+}
+
+/// Whether an evaluation says that the design has no body. One that lists none is no answer.
+fn shows_no_body(value: &Value) -> bool {
+    value
+        .get("bodies")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
 }
 
 /// The active steps of an evaluation that SolidCraft says it can't rebuild.

@@ -580,7 +580,8 @@ esac > "$last"
             None,
         );
         assert_eq!(report.failed_steps().len(), 1, "{first}");
-        assert!(report.incomplete_message().is_some());
+        let said = report.missing_geometry_message().unwrap();
+        assert!(said.contains("opens without any body"), "{said}");
         // An answer kept from the build is not a first opening of a design with such a body.
         let kept = written_verification::LastOpening::default();
         kept.keep(DESIGN, stored);
@@ -588,4 +589,34 @@ esac > "$last"
         writer.verify_written(&model, DESIGN, &kept, &mut report, None);
         assert_eq!(report.failed_steps().len(), 1, "{first}");
     }
+}
+
+/// Opens every design without a body and without an error.
+#[derive(Debug)]
+struct ShowsNothing;
+impl SolidCraftEvaluator for ShowsNothing {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Ok(serde_json::json!({"bodies": [], "timeline": []}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("synthetic host has no script transport".to_owned())
+    }
+}
+
+#[test]
+fn a_finished_design_that_opens_empty_is_partial_although_no_step_fails() {
+    let writer = SolidCraftWriter::new().evaluator(Arc::new(ShowsNothing));
+    let mut report = Report::default();
+    let model = historical_profiles::tests::model();
+    writer.check_again(&model, b"design", &mut report, None);
+    assert!(report.failed_steps().is_empty());
+    assert_eq!(report.missing_geometry().count(), 1);
+    let said = report.missing_geometry_message().unwrap();
+    assert!(said.contains("opens without any body"), "{said}");
+    // A model without geometry has nothing to show.
+    let mut bare = model.clone();
+    bare.ir.geometry = Default::default();
+    let mut report = Report::default();
+    writer.check_again(&bare, b"design", &mut report, None);
+    assert_eq!(report.missing_geometry_message(), None);
 }
