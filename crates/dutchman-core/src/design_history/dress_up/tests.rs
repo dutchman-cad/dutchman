@@ -199,6 +199,15 @@ fn thin_curve_profile_uses_the_existing_extrusion_projection() {
     let (row, _) =
         super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder).unwrap();
     assert_eq!(row["value"]["profile"]["value"]["kind"], "sketch_entities");
+    // The source's own name beside the pick changes nothing; a pick elsewhere does.
+    let read = |field: &str, value: serde_json::Value| {
+        let mut named = operation.clone();
+        named["value"]["profile"]["picks"]["value"][0][field] = value;
+        super::super::ops::project(&named, &feature_id(1), &plan, &sketches, &binder)
+    };
+    let native = json!({"codec":"f3d","value":{"kind":"integers","value":[7]}});
+    assert_eq!(read("native", native).unwrap().0, row);
+    assert!(read("context", json!({"occurrences":["other"]})).is_err());
     operation["value"]["profile"]["picks"]["value"][0]["target"]["value"] = json!("missing");
     assert!(
         super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder).is_err()
@@ -277,6 +286,10 @@ fn thin_region_profile_is_resolved_as_a_solid_extrusion_resolves_it() {
         project(&thin)["value"]["profile"],
         project(&operation)["value"]["profile"]
     );
+    let mut named = thin.clone();
+    named["value"]["profile"]["picks"]["value"][0]["native"] =
+        json!({"codec":"f3d","value":{"kind":"integers","value":[7]}});
+    assert_eq!(project(&named), project(&thin));
 }
 
 #[test]

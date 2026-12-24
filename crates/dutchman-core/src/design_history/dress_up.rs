@@ -751,6 +751,8 @@ pub(super) fn thin_operands(
     plan: &super::Plan,
     sketches: &super::sketch::Sketches<'_>,
 ) -> Result<(Value, Option<Value>), String> {
+    // The source's own name for a pick is provenance: its target alone says what is picked.
+    const PICK: &[&str] = &["target", "native"];
     let mut operands = op.clone();
     let fields = operands
         .as_object_mut()
@@ -786,7 +788,7 @@ pub(super) fn thin_operands(
         .all(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_region"))
     {
         for pick in picks {
-            refuse_stated(pick, &["target"], &[])?;
+            refuse_stated(pick, PICK, &[])?;
         }
         return Ok((operands, None));
     }
@@ -794,7 +796,7 @@ pub(super) fn thin_operands(
     let mut sketch = None;
     let mut seen = BTreeSet::new();
     for pick in picks {
-        refuse_stated(pick, &["target"], &[])?;
+        refuse_stated(pick, PICK, &[])?;
         let target = pick.get("target").ok_or("its profile target is missing")?;
         if kind(target) != Some("sketch_entity") {
             return Err("its thin profile is not a sketch curve selection".into());
