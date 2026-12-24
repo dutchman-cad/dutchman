@@ -770,6 +770,15 @@ pub fn ensure_reason(report: &mut Value) {
         return;
     }
     let unplaced = unplaced_message(report);
+    let place_code = if unplaced.is_some() {
+        "unplaced_parts"
+    } else {
+        "excluded_pattern_copies"
+    };
+    let unplaced = [unplaced, excluded_copies_message(report)]
+        .into_iter()
+        .flatten()
+        .reduce(|said, more| format!("{said} {more}"));
     let missing = missing_links_message(report);
     let geometry = missing_geometry_message(report);
     let bodies = wrong_body_message(report);
@@ -827,7 +836,7 @@ pub fn ensure_reason(report: &mut Value) {
             }
             fields.insert(
                 "reason".into(),
-                json!({"stage": "project", "kind": "incomplete", "code": "unplaced_parts",
+                json!({"stage": "project", "kind": "incomplete", "code": place_code,
                        "message": message}),
             );
             return;
@@ -2612,6 +2621,41 @@ mod tests {
             }),
             "Add a changelog row for {documented_schema} in docs/json.md"
         );
+    }
+
+    #[test]
+    fn a_pattern_copy_left_out_is_the_reason_and_no_error() {
+        for (unplaced, code, starts) in [
+            (0, "excluded_pattern_copies", "3 of 4 parts placed: "),
+            (1, "unplaced_parts", "3 of 5 parts placed: "),
+        ] {
+            let mut completeness = dutchman_core::Completeness {
+                placed: 3,
+                left_out: vec![dutchman_core::LeftOutGroup {
+                    file: None,
+                    reason: dutchman_core::Completeness::EXCLUDED_COPY.to_owned(),
+                    stage: dutchman_core::Stage::Project,
+                    count: 1,
+                }],
+                ..Default::default()
+            };
+            if unplaced > 0 {
+                completeness.unplaced.insert("Blade".to_owned(), unplaced);
+            }
+            let mut report = Report::default();
+            report.set_completeness(completeness);
+            let mut partial =
+                Value::Object(success(CONVERT, input(Path::new("test.asm")), &report));
+            ensure_reason(&mut partial);
+            assert_eq!(partial["ok"], false);
+            assert!(partial.get("error").is_none(), "{partial}");
+            assert_eq!(partial["verification"]["status"], "partial");
+            assert_eq!(partial["reason"]["kind"], "incomplete");
+            assert_eq!(partial["reason"]["code"], code);
+            let message = partial["reason"]["message"].as_str().unwrap();
+            assert!(message.starts_with(starts), "{message}");
+            assert!(message.contains("1 pattern copy is left out"), "{message}");
+        }
     }
 
     #[test]
