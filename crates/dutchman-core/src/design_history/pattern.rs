@@ -1208,10 +1208,20 @@ fn one_picked_face(plane: &Value) -> Option<&Value> {
 /// The normal of the default plane `pick` names, where a mirror takes it from the name alone:
 /// in a Fusion history only. Every other reader's mirror takes its plane from a picked face.
 fn own_default_plane(pick: &Value, feature: &str) -> Option<[f64; 3]> {
-    feature
-        .starts_with("f3d:")
-        .then(|| default_plane(pick))
-        .flatten()
+    let target = pick.get("target")?;
+    if !feature.starts_with("f3d:") || kind(target) != Some("principal") {
+        return None;
+    }
+    let target = payload(target);
+    if target.get("container").is_some_and(super::ops::stated) {
+        return None;
+    }
+    match target.get("entity")?.as_str()? {
+        "xy_plane" => Some([0.0, 0.0, 1.0]),
+        "xz_plane" => Some([0.0, 1.0, 0.0]),
+        "yz_plane" => Some([1.0, 0.0, 0.0]),
+        _ => None,
+    }
 }
 
 /// Whether a Fusion `pick` names an origin plane of a stated component: not the mirror's own,
@@ -2452,7 +2462,7 @@ mod native_reason_tests {
         let plan = plan_with_faces();
         for (entity, normal) in [
             ("yz_plane", [1.0, 0.0, 0.0]),
-            ("xz_plane", [0.0, -1.0, 0.0]),
+            ("xz_plane", [0.0, 1.0, 0.0]),
             ("xy_plane", [0.0, 0.0, 1.0]),
         ] {
             let layout = across(principal(entity));
