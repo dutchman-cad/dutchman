@@ -716,19 +716,11 @@ fn place_linked_bodies_once(
         .iter()
         .filter(|definition| {
             shown.contains(&definition.id)
-                && is(
-                    definition.native_ref.as_ref().map(|object| object.as_str()),
-                    "Assembly::AssemblyObject",
-                )
+                && is(definition.native_ref.as_deref(), "Assembly::AssemblyObject")
         })
         .flat_map(|definition| &definition.occurrences)
         .filter_map(|id| rows.get(id))
-        .filter(|row| {
-            is(
-                row.native_ref.as_ref().map(|object| object.as_str()),
-                "App::Link",
-            ) && shows(row)
-        })
+        .filter(|row| is(row.native_ref.as_deref(), "App::Link") && shows(row))
         .map(|row| &row.prototype)
         .filter(|prototype| bodies.contains_key(prototype))
         .collect();
@@ -740,8 +732,7 @@ fn place_linked_bodies_once(
         .filter(|id| {
             rows.get(id).is_some_and(|row| {
                 placed.contains(&row.prototype)
-                    && row.native_ref.as_ref().map(|object| object.as_str())
-                        == bodies.get(&row.prototype).copied()
+                    && row.native_ref.as_deref() == bodies.get(&row.prototype).copied()
             })
         })
         .cloned()
