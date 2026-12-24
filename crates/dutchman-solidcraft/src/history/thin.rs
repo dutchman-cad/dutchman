@@ -405,24 +405,32 @@ fn typed_extrusion(design: &Value, row: &Value, ctx: &Context) -> Result<Typed, 
         }
     }
 
+    let mut targets = None;
     let op = match design.pointer("/output/boolean") {
         Some(b) if b.get("kind").and_then(Value::as_str) == Some("new_body") => "new_body",
         Some(b) if b.get("kind").and_then(Value::as_str) == Some("apply") => {
             // "all", or a selection cadmpeg could not read: the boolean then applies as the
             // non-thin extrude's does (to the bodies it meets). Picks that each name a body
             // are resolved by the extrude mapper, which refuses picks that name no unique
-            // body; other picks (native ones) are not interpreted.
-            if b.get("targets").is_some_and(|t| {
-                t.get("kind").and_then(Value::as_str) != Some("all")
-                    && match t.pointer("/picks/kind").and_then(Value::as_str) {
-                        Some("unread") => false,
-                        Some("named") => !t
-                            .pointer("/picks/value")
-                            .and_then(Value::as_array)
-                            .is_some_and(|picks| picks.iter().all(super::extrude::names_a_body)),
-                        _ => true,
-                    }
-            }) {
+            // body. Native picks count only where the reader resolved each to one body.
+            targets = b
+                .get("targets")
+                .and_then(|picked| resolved_targets(picked, row, ctx));
+            if targets.is_none()
+                && b.get("targets").is_some_and(|t| {
+                    t.get("kind").and_then(Value::as_str) != Some("all")
+                        && match t.pointer("/picks/kind").and_then(Value::as_str) {
+                            Some("unread") => false,
+                            Some("named") => !t
+                                .pointer("/picks/value")
+                                .and_then(Value::as_array)
+                                .is_some_and(|picks| {
+                                    picks.iter().all(super::extrude::names_a_body)
+                                }),
+                            _ => true,
+                        }
+                })
+            {
                 return Err(refusal("boolean targets"));
             }
             match b.pointer("/op/kind").and_then(Value::as_str) {
@@ -435,7 +443,7 @@ fn typed_extrusion(design: &Value, row: &Value, ctx: &Context) -> Result<Typed, 
         _ => return Err(refusal("boolean")),
     };
 
-    let definition = json!({
+    let mut definition = json!({
         "profile": {"kind":"planar","value":{"kind":"sketch_entities",
             "value":{"sketch":sketch,"entities":entities}}},
         "direction": {"kind": if reversed {"reversed_profile_normal"} else {"profile_normal"}},
@@ -443,6 +451,9 @@ fn typed_extrusion(design: &Value, row: &Value, ctx: &Context) -> Result<Typed, 
         "extent": extent,
         "op": op,
     });
+    if let (Some((field, value)), Some(fields)) = (targets, definition.as_object_mut()) {
+        fields.insert(field.to_owned(), value);
+    }
     Ok(Typed {
         sketch,
         entities,
@@ -451,6 +462,50 @@ fn typed_extrusion(design: &Value, row: &Value, ctx: &Context) -> Result<Typed, 
         distance_expression,
         holed,
     })
+}
+
+/// The field of the extrude mapper's row that states the bodies native target picks were
+/// resolved to: every body of the feature's input state, or the ones picked. `None` when a pick
+/// was not resolved to one body, or the input state does not hold each of them once.
+fn resolved_targets(picked: &Value, row: &Value, ctx: &Context) -> Option<(&'static str, Value)> {
+    if picked.get("kind")?.as_str()? != "selected" || picked.pointer("/at/kind")? != "input" {
+        return None;
+    }
+    let picks = picked.pointer("/picks/value")?.as_array()?;
+    if picked.pointer("/picks/kind")? != "named" || picks.is_empty() {
+        return None;
+    }
+    let mut bodies = BTreeSet::new();
+    for pick in picks {
+        let [body] = pick.get("resolved")?.as_array()?.as_slice() else {
+            return None;
+        };
+        if pick.pointer("/target/kind")? != "native"
+            || body.get("kind")? != "body"
+            || !bodies.insert(body.get("value")?.as_str()?)
+        {
+            return None;
+        }
+    }
+    let id = row.get("id")?;
+    let mut states = ctx
+        .arena("feature_input_topologies")
+        .iter()
+        .filter(|state| state.get("input_of") == Some(id));
+    let state = states.next()?;
+    if states.next().is_some() {
+        return None;
+    }
+    let stated = state.get("bodies")?.as_array()?;
+    let held: BTreeSet<&str> = stated.iter().filter_map(Value::as_str).collect();
+    if held.len() != stated.len() || !bodies.is_subset(&held) {
+        return None;
+    }
+    if bodies == held {
+        return Some(("every_input_body", Value::Bool(true)));
+    }
+    let value = json!({"state": state.get("id")?, "bodies": bodies});
+    Some(("targets", json!({"kind": "historical", "value": value})))
 }
 
 /// Why the projection of the feature's model-history row stopped, when it did.
@@ -981,6 +1036,57 @@ mod tests {
         ] {
             op["output"]["boolean"] = boolean;
             assert_eq!(typed(&op).unwrap().definition["op"], expected);
+        }
+    }
+
+    #[test]
+    fn native_targets_count_where_the_reader_resolved_them_to_input_bodies() {
+        let run = |held: &[&str], picked: &[&[&str]]| {
+            let picks: Vec<Value> = picked
+                .iter()
+                .map(|bodies| {
+                    let bodies: Vec<Value> = bodies
+                        .iter()
+                        .map(|id| json!({"kind":"body","value":id}))
+                        .collect();
+                    json!({"target":{"kind":"native","value":{}},"resolved":bodies})
+                })
+                .collect();
+            let mut op = operation();
+            op["output"]["boolean"]["targets"] = json!({"kind":"selected",
+                "at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+            let mut model = model();
+            model["feature_input_topologies"] =
+                json!([{"id":"synthetic:before","input_of":"synthetic:feature","bodies":held}]);
+            let design = design_with(&op);
+            let mut ctx = Context::new(&model);
+            ctx.design = &design;
+            ctx.params.insert("model:p".to_owned(), "Offset".to_owned());
+            typed_extrusion(&op, &json!({"id":"synthetic:feature"}), &ctx)
+                .map(|typed| typed.definition)
+        };
+        // Every body of the state is the Boolean without a list.
+        let all = run(&["one"], &[&["one"]]).unwrap();
+        assert_eq!(all["every_input_body"], true);
+        assert!(all.get("targets").is_none());
+        // Some of them stay a list.
+        let some = run(&["one", "two"], &[&["two"]]).unwrap();
+        assert!(some.get("every_input_body").is_none());
+        assert_eq!(
+            some["targets"],
+            json!({"kind":"historical","value":{"state":"synthetic:before","bodies":["two"]}})
+        );
+        // A body the state does not hold, one picked twice, and picks without one body.
+        let refused: [(&[&str], &[&[&str]]); 5] = [
+            (&["one"], &[&["two"]]),
+            (&["one", "two"], &[&["two"], &["two"]]),
+            (&["one", "two"], &[&["one", "two"]]),
+            (&["one"], &[&[]]),
+            (&["one", "one"], &[&["one"]]),
+        ];
+        for (held, picked) in refused {
+            let why = run(held, picked).unwrap_err();
+            assert_eq!(why, refusal("boolean targets"), "{held:?} {picked:?}");
         }
     }
 

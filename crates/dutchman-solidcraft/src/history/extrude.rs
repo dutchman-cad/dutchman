@@ -233,11 +233,6 @@ fn map_ends(
     preceding: &[Value],
     from_faces: Option<&mut bool>,
 ) -> Result<Value, String> {
-    // The projected selection. It applies, errors included, only where the typed record's
-    // targets do not.
-    let scoped_targets = boolean_targets(feature, definition, ctx);
-    let every_input_body =
-        definition.get("every_input_body").and_then(Value::as_bool) == Some(true);
     let surface = definition.get("solid").and_then(Value::as_bool) == Some(false);
     if surface && ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
         return Err("sheet extrudes require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
@@ -255,6 +250,17 @@ fn map_ends(
     // model-history row of the same feature is not read for them.
     let thin = super::thin::map(feature, ctx)?;
     let definition = thin.as_ref().map_or(&normalized, |thin| &thin.definition);
+    // The projected selection. It applies, errors included, only where the typed record's
+    // targets do not. A thin extrusion states its own where its picks were resolved.
+    let selecting = Some(definition)
+        .filter(|stated| {
+            ["targets", "every_input_body"]
+                .iter()
+                .any(|field| stated.get(field).is_some())
+        })
+        .unwrap_or(&normalized);
+    let scoped_targets = boolean_targets(feature, selecting, ctx);
+    let every_input_body = selecting.get("every_input_body").and_then(Value::as_bool) == Some(true);
     let reference = definition.get("profile").map(super::profile::planar);
     let profile_kind = reference
         .and_then(|profile| profile.get("kind"))
