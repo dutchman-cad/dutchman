@@ -1177,9 +1177,10 @@ fn outcome_without_memory_note(report: &Value) -> String {
             _ => "Partial editable history; the rest is one imported body.".to_owned(),
         },
         Some("history") => {
-            // Edges off their faces and steps that don't rebuild are said once, after this
-            // sentence; they say nothing about the history's own check.
-            if (json::edge_gap_message(report).is_some()
+            // Wrong bodies, edges off their faces, and steps that don't rebuild are said once,
+            // after this sentence; they say nothing about the history's own check.
+            if (json::wrong_body_message(report).is_some()
+                || json::edge_gap_message(report).is_some()
                 || json::failed_step_message(report).is_some())
                 && field("/verification/reason") == json::incomplete_message(report).as_deref()
             {

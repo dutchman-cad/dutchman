@@ -317,6 +317,8 @@ pub struct Report {
     pub(crate) edge_gaps: Vec<crate::EdgeGap>,
     /// Steps SolidCraft can't rebuild; see [`Report::record_failed_steps`].
     pub(crate) failed_steps: Vec<crate::FailedStep>,
+    /// Bodies that are not the original ones; see [`Report::record_wrong_bodies`].
+    pub(crate) wrong_bodies: Vec<String>,
     /// See [`Report::record_opens_empty`].
     pub(crate) opens_empty: bool,
     /// What the last check didn't reach; see [`Report::record_unchecked_steps`].
@@ -1540,6 +1542,7 @@ impl Report {
             .extend(other.missing_geometry.iter().cloned());
         self.edge_gaps.extend(other.edge_gaps.iter().cloned());
         self.failed_steps.extend(other.failed_steps.iter().cloned());
+        self.wrong_bodies.extend(other.wrong_bodies.iter().cloned());
         self.add_unchecked_steps(&other);
         self.released_meshes
             .extend(other.released_meshes.iter().cloned());
@@ -1619,6 +1622,7 @@ impl Report {
             self.missing_geometry.push(appended);
         }
         self.add_unchecked_steps(&other);
+        self.wrong_bodies.extend(other.wrong_bodies.iter().cloned());
         for step in &other.failed_steps {
             self.failed_steps.push(crate::FailedStep {
                 name: format!("{prefix}: {}", step.name),
@@ -1756,14 +1760,20 @@ impl Report {
             .as_ref()
             .and_then(Completeness::unplaced_message);
         let geometry = self.missing_geometry_message();
+        let bodies = self.wrong_body_message();
         let edges = self.edge_gap_message();
         let steps = self.failed_step_message();
-        if unplaced.is_none() && geometry.is_none() && edges.is_none() && steps.is_none() {
+        if unplaced.is_none()
+            && geometry.is_none()
+            && bodies.is_none()
+            && edges.is_none()
+            && steps.is_none()
+        {
             return None;
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, geometry, edges, steps]
+        let said: Vec<String> = [links, unplaced, geometry, bodies, edges, steps]
             .into_iter()
             .flatten()
             .collect();
