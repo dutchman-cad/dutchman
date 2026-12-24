@@ -159,9 +159,19 @@ fn stated_volume(model: &Model) -> Option<f64> {
     (volumes.next().is_none() && volume > 0.0).then_some(volume)
 }
 
-/// How many faces the reader names as left out of the geometry.
+/// How many faces the reader names as left out of the geometry: those of a component in one note,
+/// and a face it gives up by itself in a note of its own. A face that both name counts once.
 fn left_out_faces(report: &Report) -> u64 {
     const LEFT_OUT: &str = "creo/geometry.brep-compact-frame-component-unresolved";
+    const GIVEN_UP: &str = "decode/record.undecoded";
+    let given_up = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(GIVEN_UP))
+        .filter_map(|loss| {
+            let record = loss.detail.strip_prefix("record creo:visibgeom:face#")?;
+            record.split_once(" given up: ")?.0.parse().ok()
+        });
     let faces: std::collections::BTreeSet<u32> = report
         .losses()
         .iter()
@@ -169,6 +179,7 @@ fn left_out_faces(report: &Report) -> u64 {
         .filter_map(|loss| loss.detail.split_once('[')?.1.split_once(']'))
         .flat_map(|(list, _)| list.split(','))
         .filter_map(|face| face.trim().parse().ok())
+        .chain(given_up)
         .collect();
     faces.len() as u64
 }
@@ -576,6 +587,30 @@ mod tests {
         assert_eq!(
             message(&source, &open_surface(27)).as_deref(),
             Some("3 of 30 faces are missing from \"Cover\".")
+        );
+    }
+
+    #[test]
+    fn faces_the_reader_gives_up_one_by_one_are_missing() {
+        let mut report = Report::default();
+        let mut note = |code: &str, detail: &str| {
+            report.push_coded_at(Stage::Project, Severity::Degraded, GEOMETRY, code, detail);
+        };
+        let given_up = "decode/record.undecoded";
+        note(given_up, "record creo:visibgeom:face#273 given up: no loops");
+        note(given_up, "record creo:visibgeom:face#273 given up: no carrier");
+        note(given_up, "record creo:visibgeom:face#56 given up: no loops");
+        // Neither another kind of record nor another code is a face.
+        note(given_up, "record creo:visibgeom:curve#7 given up: no carrier");
+        note("creo/other", "record creo:visibgeom:face#8 given up: no loops");
+        note(
+            "creo/geometry.brep-compact-frame-component-unresolved",
+            "source component has unresolved faces [56, 65]; its admitted face set is incomplete",
+        );
+        opened_alone(&part(), &open_surface(0), &mut report);
+        assert_eq!(
+            report.missing_geometry_message().as_deref(),
+            Some("3 of 3 faces are missing from \"Cover\".")
         );
     }
 
