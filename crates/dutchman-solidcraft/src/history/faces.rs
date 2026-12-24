@@ -5,6 +5,7 @@
 //! face. Analytic picks handle planes and simple round faces; bounded trim charts
 //! provide interior picks on other resolved surfaces, while respecting holes.
 
+mod flat;
 mod uv;
 
 use dutchman_core::AppearanceLoss;
@@ -923,7 +924,13 @@ fn appearance_point(ctx: &Context, face: &Value) -> Option<V3> {
     let geometry = ctx
         .row("surfaces", face.get("surface")?.as_str()?)?
         .get("geometry")?;
-    uv::point(ctx, face, geometry).or_else(|| point_on(ctx, face))
+    uv::point(ctx, face, geometry)
+        .or_else(|| flat::point(ctx, face, geometry))
+        // The last way looks at the outer loop only.
+        .or_else(|| {
+            let sound = !flat::has_holes(ctx, face);
+            sound.then(|| point_on(ctx, face)).flatten()
+        })
 }
 
 /// `p`, given in a body's own frame, moved by the body's row-major 3x4 transform; unchanged
