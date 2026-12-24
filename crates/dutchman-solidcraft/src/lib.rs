@@ -5589,7 +5589,10 @@ impl SolidCraftWriter {
             }
         }
         match &opened {
-            Some(opened) => missing::opened(model, opened, report),
+            Some(opened) => {
+                missing::opened(model, opened, report);
+                missing::note_open_surfaces(opened, report);
+            }
             None => missing::unchecked(model, report),
         }
         (filled.and_then(|filled| filled.bytes), opened)
@@ -5611,6 +5614,7 @@ impl SolidCraftWriter {
             evaluator.and_then(|cli| verify::opened(cli.as_ref(), self.timeout, design))
         {
             missing::opened(model, &opened, report);
+            missing::note_open_surfaces(&opened, report);
             self.compare_shape(model, Some(&opened), report);
         } else {
             self.compare_shape(model, None, report);
@@ -5681,6 +5685,7 @@ impl SolidCraftWriter {
                 count.copied().unwrap_or_default()
             })
             .collect();
+        missing::note_open_surfaces(opened, report);
         let doubt = missing::parts_in_doubt(&parts, placed_sheets(assembly, 0), opened, report);
         let settled = if doubt {
             vec![false; parts.len()]
@@ -6298,7 +6303,10 @@ impl SolidCraftWriter {
                             .as_ref()
                             .and_then(|cli| verify::opened(cli.as_ref(), self.timeout, &written));
                         match &opened {
-                            Some(opened) => missing::opened(model, opened, report),
+                            Some(opened) => {
+                                missing::opened(model, opened, report);
+                                missing::note_open_surfaces(opened, report);
+                            }
                             None => missing::unchecked(model, report),
                         }
                         opened
