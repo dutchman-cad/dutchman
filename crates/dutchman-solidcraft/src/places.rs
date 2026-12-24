@@ -14,7 +14,7 @@ use crate::tolerances::{
     MESH_CHORD_FLOOR_MM, MESH_CHORD_RELATIVE, POSITION_DIAGONAL_RELATIVE, POSITION_MIN_MM,
     VOLUME_RELATIVE,
 };
-use crate::{assembly, body_owners, mesh, SolidCraftEvaluator, SolidCraftWriter};
+use crate::{assembly, mesh, SolidCraftEvaluator, SolidCraftWriter};
 
 /// A body as SolidCraft measured it, in millimeters.
 struct Body {
@@ -141,10 +141,20 @@ fn bodies(
         .collect()
 }
 
+/// Whether `assembly` places two parts or more, at any level.
+fn several_parts(assembly: &dutchman_core::Assembly) -> bool {
+    assembly.placements.len() > 1
+        || assembly
+            .parts
+            .iter()
+            .filter_map(|part| part.assembly.as_ref())
+            .any(several_parts)
+}
+
 impl SolidCraftWriter {
     /// Compares the finished assembly in `bytes`, body by body and place by place, with the same
-    /// assembly written from its original geometry alone. Only a design that would be reported
-    /// as matching is compared.
+    /// assembly written from its original geometry alone. A design with no history written has
+    /// no step that could change a body, and one that differs already is reported so.
     pub(crate) fn check_places(
         &self,
         model: &Model,
@@ -154,13 +164,16 @@ impl SolidCraftWriter {
         evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
         checking: dutchman_core::time::Instant,
     ) {
-        let matched = report
-            .outcome()
-            .is_some_and(|outcome| matches!(outcome.check, Check::Verified | Check::Partial(_)));
+        let undecided = report.outcome().is_some_and(|outcome| {
+            matches!(
+                outcome.check,
+                Check::Verified | Check::Partial(_) | Check::Unverified(_)
+            )
+        });
         let Some(cli) = evaluator else {
             return;
         };
-        if !matched || assembly.placements.len() < 2 || !body_owners::acts_by_name(bytes) {
+        if !undecided || !several_parts(assembly) {
             return;
         }
         let compared = (|| -> Result<usize, String> {
@@ -222,7 +235,7 @@ impl SolidCraftWriter {
             &why,
         );
         report.revise_check(|check| match check {
-            Check::Verified if differs => Check::Differs(why.clone()),
+            Check::Verified | Check::Unverified(_) if differs => Check::Differs(why.clone()),
             Check::Verified => Check::Unverified(why.clone()),
             Check::Partial(previous) => Check::Partial(format!("{previous}; {why}")),
             other => other.clone(),
@@ -243,6 +256,47 @@ mod tests {
             "name": "Body", "visible": true}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn parts_below_one_placed_assembly_count() {
+        let place = |parts: Vec<Model>, places: usize| dutchman_core::Assembly {
+            placements: (0..places)
+                .map(|_| dutchman_core::Placement {
+                    unproven: false,
+                    name: None,
+                    part: 0,
+                    transform: dutchman_core::placement::IDENTITY,
+                    hidden: false,
+                })
+                .collect(),
+            parts: parts.into(),
+            own_part: None,
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+            identities: Vec::new(),
+            definitions: Vec::new(),
+        };
+        let holding = |assembly: Option<dutchman_core::Assembly>| Model {
+            preview: None,
+            ir: cadmpeg_ir::CadIr::empty().into(),
+            fidelity: None,
+            name: "Synthetic".to_owned(),
+            source_file: None,
+            assembly,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            linked_copies: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        };
+        assert!(!several_parts(&place(vec![holding(None)], 1)));
+        assert!(several_parts(&place(vec![holding(None)], 2)));
+        let inner = place(vec![holding(None)], 2);
+        assert!(several_parts(&place(vec![holding(Some(inner))], 1)));
     }
 
     #[test]
