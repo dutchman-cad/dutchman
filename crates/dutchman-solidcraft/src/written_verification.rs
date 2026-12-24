@@ -22,8 +22,6 @@ struct Opened {
     /// The same design with the Parts library picture added, which no opening reads.
     pictured: Option<[u8; 32]>,
     answer: Value,
-    /// How long the build's longest opening took, which had the most bodies to compute.
-    took: Duration,
 }
 
 /// What the build's own opening says of a finished design.
@@ -32,22 +30,34 @@ pub(crate) struct Built {
     pub(crate) answer: Value,
     /// Whether it was opened exactly as it is, and not before the picture was added.
     pub(crate) same: bool,
+    /// How long the longest opening of the build took.
     pub(crate) took: Duration,
 }
 
 /// The answer the last opening check of a conversion got, with the hash of the bytes it opened.
 /// Only an answer without a failed step is kept.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct LastOpening(Arc<Mutex<Option<Opened>>>);
+pub(crate) struct LastOpening {
+    opened: Arc<Mutex<Option<Opened>>>,
+    /// The longest opening of the conversion. A later one takes the bodies that an earlier one
+    /// computed, so only the longest says what an opening from an empty store takes.
+    longest: Arc<Mutex<Duration>>,
+}
 
 impl LastOpening {
-    pub(crate) fn keep(&self, design: &[u8], answer: Value, took: Duration) {
-        if let Ok(mut last) = self.0.lock() {
+    /// Notes that an opening of the build ran for `time`, whatever it answered.
+    pub(crate) fn took(&self, time: Duration) {
+        if let Ok(mut longest) = self.longest.lock() {
+            *longest = time.max(*longest);
+        }
+    }
+
+    pub(crate) fn keep(&self, design: &[u8], answer: Value) {
+        if let Ok(mut last) = self.opened.lock() {
             *last = Some(Opened {
                 design: Sha256::digest(design).into(),
                 pictured: None,
                 answer,
-                took,
             });
         }
     }
@@ -56,7 +66,7 @@ impl LastOpening {
     #[cfg(not(target_family = "wasm"))]
     pub(crate) fn picture_added(&self, design: &[u8], pictured: &[u8]) {
         let hash: [u8; 32] = Sha256::digest(design).into();
-        if let Ok(mut last) = self.0.lock() {
+        if let Ok(mut last) = self.opened.lock() {
             if let Some(last) = last.as_mut().filter(|last| last.design == hash) {
                 last.pictured = Some(Sha256::digest(pictured).into());
             }
@@ -66,12 +76,15 @@ impl LastOpening {
     /// The answer, when it was for these bytes, with or without the picture.
     pub(crate) fn of(&self, design: &[u8]) -> Option<Built> {
         let hash: [u8; 32] = Sha256::digest(design).into();
-        let last = self.0.lock().ok()?.take()?;
+        let last = self.opened.lock().ok()?.take()?;
         let same = last.design == hash;
         (same || last.pictured == Some(hash)).then_some(Built {
             answer: last.answer,
             same,
-            took: last.took,
+            took: self
+                .longest
+                .lock()
+                .map_or(Duration::ZERO, |longest| *longest),
         })
     }
 }
@@ -177,7 +190,7 @@ impl SolidCraftWriter {
                 // one may, asking would only run out of time.
                 Some(built) if steps_follow && built.took > opening_limit(allowance) => {
                     unconfirmed = Some(format!(
-                        "SolidCraft took {:.0} s to open it while it was built, and the opening \
+                        "while it was built, SolidCraft took up to {:.0} s to open it, and the opening \
                          that would show it may take {:.0} s, so it was not started",
                         built.took.as_secs_f64().ceil(),
                         opening_limit(allowance).as_secs_f64()

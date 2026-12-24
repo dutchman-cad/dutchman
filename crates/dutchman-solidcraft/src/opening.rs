@@ -62,9 +62,6 @@ impl SolidCraftWriter {
         let mut reported_warnings = BTreeSet::new();
         let mut filled_empty = false;
         let mut dropped_refused = false;
-        // An opening after a repair takes the bodies that an earlier one computed, so the longest
-        // says what an opening from an empty store takes.
-        let mut longest = std::time::Duration::ZERO;
         for _ in 0..64 {
             work.charge().map_err(failure)?;
             let remaining = budget;
@@ -74,7 +71,7 @@ impl SolidCraftWriter {
             }
             let started = dutchman_core::time::Instant::now();
             let measured = cli.measure(&bytes, remaining, "opening");
-            longest = longest.max(started.elapsed());
+            self.last_opening.took(started.elapsed());
             let result = match measured {
                 Ok(result) => result,
                 Err(why) => {
@@ -200,7 +197,7 @@ impl SolidCraftWriter {
                 }
                 crate::edge_gaps::record(&result, &bytes, cli.as_ref(), budget, report);
                 if !unnamed_failure {
-                    self.last_opening.keep(&bytes, result, longest);
+                    self.last_opening.keep(&bytes, result);
                 }
                 return Ok(bytes);
             }
