@@ -1515,6 +1515,9 @@ On SolidCraft 0.54.1 and newer, a cosmetic thread can also resize a cylinder to 
 stored class diameter: the external major diameter or internal minor diameter.
 The side the resolved face states decides between them: a face whose normal points toward
 its axis is the wall of a hole.
+A face read from the thread's input state is picked in the middle of its wall, between its two
+rims. Where the state doesn't give both, the new size stays only when a comparison with the
+original confirmed the bodies; otherwise the history stops before that thread.
 Dutchman proves the change from the resolved class-sized face and an earlier cylinder,
 or pairs a design-layer ThreadSpec with its model-history projection by feature identity.
 In the latter case, literal class dimensions and the captured input-cylinder witness

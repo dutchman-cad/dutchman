@@ -132,6 +132,7 @@ pub(super) fn map(
     // made it (a sketch, a revolve or an imported body). Fusion resizes it to the class
     // diameter, so the resize is proven from those two radii alone.
     let before_thread = from_input_state(definition.get("face").unwrap_or(&Value::Null), ctx);
+    let on_rim = picked_on_rim(definition.get("face").unwrap_or(&Value::Null), ctx);
     let input_resize = (before_thread && ctx.target_version >= crate::SolidCraftVersion::V0_54_1)
         .then(|| number(definition.get(target_key)))
         .flatten()
@@ -188,6 +189,9 @@ pub(super) fn map(
         if let (Some(body), Some(fields)) = (body, resize.as_object_mut()) {
             fields.insert("body".to_owned(), json!(body));
         }
+        if on_rim {
+            ctx.input_resizes.insert(id);
+        }
         ctx.extra.push(resize);
         // The annotation picks the face where the resize leaves it.
         face = std::array::from_fn(|i| {
@@ -233,6 +237,9 @@ pub(super) fn map(
             "faces": [nominal_point], "distance": format!("{offset} mm")});
         if let (Some(body), Some(fields)) = (body, resize.as_object_mut()) {
             fields.insert("body".to_owned(), json!(body));
+        }
+        if on_rim {
+            ctx.input_resizes.insert(id);
         }
         ctx.extra.push(resize);
     } else if maybe_resized {
@@ -718,11 +725,84 @@ fn historical_cylinder_point(
     if single_live_body(ctx).is_none() {
         return Err("its historical thread needs one earlier named body".to_owned());
     }
+    // The cylinder's origin can lie in the plane of its rim, where a pick takes the flat face
+    // beside the wall. Without both rims it is all there is ([`picked_on_rim`]).
+    let along = wall_middle(state, id, geometry).unwrap_or(0.0);
     let point = std::array::from_fn(|i| {
         origin.get(i).copied().unwrap_or_default()
+            + axis.get(i).copied().unwrap_or_default() * along
             + radial.get(i).copied().unwrap_or_default() * radius
     });
     Ok((point, radius, axis, radial))
+}
+
+/// Whether `face` is a face of the thread's input state whose pick may lie on its rim, because
+/// the state doesn't prove the middle of its wall.
+fn picked_on_rim(face: &Value, ctx: &Context) -> bool {
+    if face.get("kind").and_then(Value::as_str) != Some("historical") {
+        return false;
+    }
+    let middle = || {
+        let state = ctx.row(
+            "feature_input_topologies",
+            face.pointer("/value/state")?.as_str()?,
+        )?;
+        let id = face.pointer("/value/faces")?.as_array()?.first()?;
+        let row = state
+            .get("face_geometry")?
+            .as_array()?
+            .iter()
+            .find(|row| row.get("face") == Some(id))?;
+        wall_middle(state, id, row.get("surface")?)
+    };
+    middle().is_none()
+}
+
+/// How far along its axis, from its origin, the middle of the cylindrical wall `id` of an input
+/// state lies. Only when its whole boundary is two full circles around the cylinder: then every
+/// point at that height is inside the wall.
+fn wall_middle(state: &Value, id: &Value, cylinder: &Value) -> Option<f64> {
+    let origin = v3(cylinder.get("origin"))?;
+    let axis = unit(v3(cylinder.get("axis"))?)?;
+    let radius = number(cylinder.get("radius"))?;
+    let edges = state.get("edge_geometry")?.as_array()?;
+    if edges.len() > 10_000 {
+        return None;
+    }
+    let mut heights = Vec::new();
+    for edge in edges.iter().filter(|edge| {
+        edge.get("faces")
+            .and_then(Value::as_array)
+            .is_some_and(|faces| faces.contains(id))
+    }) {
+        let range = edge.pointer("/carrier/range")?.as_array()?;
+        let turn = (number(range.get(1))? - number(range.first())?).abs();
+        let circle = edge.pointer("/carrier/curve")?;
+        if (turn - std::f64::consts::TAU).abs() > 1e-6
+            || circle.get("kind")?.as_str()? != "circle"
+            || (number(circle.get("radius"))? - radius).abs() > 1e-6
+            || dot(unit(v3(circle.get("axis"))?)?, axis).abs() < 1.0 - 1e-9
+        {
+            return None;
+        }
+        let center = v3(circle.get("center"))?;
+        let delta: V3 = std::array::from_fn(|i| {
+            center.get(i).copied().unwrap_or_default() - origin.get(i).copied().unwrap_or_default()
+        });
+        let height = dot(delta, axis);
+        if delta
+            .iter()
+            .zip(axis)
+            .any(|(d, a)| (d - height * a).abs() > 1e-6)
+        {
+            return None;
+        }
+        heights.push(height);
+    }
+    let [a, b] = heights.as_slice() else {
+        return None;
+    };
+    ((a - b).abs() > 1e-6).then_some((a + b) * 0.5)
 }
 
 fn band_point(ctx: &Context, face: &Value, geometry: &Value) -> Option<(V3, f64, V3, V3)> {
@@ -1691,6 +1771,67 @@ mod tests {
             .unwrap_err();
             assert_eq!(refused, HOLE_RESIZE, "{target}");
             assert!(ctx.extra.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_shaft_read_from_the_input_state_is_picked_in_the_middle_of_its_wall() {
+        // A 10 mm pin, 30 mm long, its cylinder's origin in the plane of its lower rim.
+        let rim = |edge: &str, z: f64, turn: f64| {
+            json!({"edge": edge, "faces": ["old", edge], "interior": {"x": -5.0, "y": 0.0, "z": z},
+                "carrier": {"range": [0.0, turn], "curve": {"kind": "circle", "radius": 5.0,
+                    "center": {"x": 0.0, "y": 0.0, "z": z}, "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+                    "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}})
+        };
+        let full = std::f64::consts::TAU;
+        for (edges, height) in [
+            (
+                json!([rim("low", 0.0, full), rim("high", 30.0, full)]),
+                15.0,
+            ),
+            // One rim, a rim cut open, a third edge in the wall: no proven middle.
+            (json!([rim("low", 0.0, full)]), 0.0),
+            (json!([rim("low", 0.0, full), rim("high", 30.0, 3.0)]), 0.0),
+            (
+                json!([
+                    rim("low", 0.0, full),
+                    rim("mid", 9.0, full),
+                    rim("high", 30.0, full)
+                ]),
+                0.0,
+            ),
+        ] {
+            let mut model = model();
+            model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+                "edge_geometry": edges, "face_geometry": [{"face": "old", "reversed": false,
+                    "surface": {"kind": "cylinder", "radius": 5.0,
+                        "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                        "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+                        "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}]}]);
+            let mut d = definition();
+            d["face"] =
+                json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+            d["designation"] = json!("M10x1.5");
+            d["diameter"] = json!(10.0);
+            d["pitch"] = json!(1.5);
+            d["major_diameter"] = json!(9.85);
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.54.1".parse().unwrap();
+            ctx.named_bodies
+                .push(("body".to_owned(), "Body".to_owned()));
+            let out = map(
+                &json!({"id": "thread"}),
+                &d,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap();
+            assert_eq!(ctx.extra.len(), 1);
+            assert_eq!(ctx.extra[0]["faces"][0], json!([5.0, 0.0, height]));
+            assert_eq!(ctx.extra[0]["distance"], "-0.075 mm");
+            assert!((out["face"][2].as_f64().unwrap() - height).abs() < 1e-9);
+            // Only a pick that may lie on the rim waits for a comparison.
+            assert_eq!(ctx.input_resizes.is_empty(), height > 0.0);
         }
     }
 
