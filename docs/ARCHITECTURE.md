@@ -163,7 +163,7 @@ Closed-circle blends also request `inspect.measure` with an edge item (body, rep
 and midpoint). Its item must include `round`, `center`, `axis`, `radius`, `length_mm`, and
 `circumference` or `arc_length`. A failed carrier query leaves ordinary edge/face proofs
 available. Closed circles and curved body-edge sweep paths require successful carrier measurements.
-Closed splines also request `inspect.curvature_comb` with the rebuilt edge's midpoint (`edges`) and
+Closed splines and ellipses also request `inspect.curvature_comb` with the rebuilt edge's midpoint (`edges`) and
 a `density` of 257, and read the foot of each tooth in `combs`; without that reply such a blend is
 refused and the other proofs stay available.
 Measured inference also runs `timeline.suppress`, `inspect.compare`, and `sketch.inspect`; a
@@ -478,15 +478,15 @@ they are never inferred from the final shape. Closed input circles map for
 targets of SolidCraft 0.44.1 or newer. The selected source edge must reference a
 stored circle with exact center, axis, radius, and full-turn parameter range; historical
 samples cannot establish circularity. Stored topology must identify one earlier named owning
-body, and only that body supplies replay candidates. Missing carrier or ownership evidence,
-closed ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
+body, and only that body supplies replay candidates. Missing carrier or ownership evidence and
+transformed source carriers are refused. Each rebuilt piece must lie on its
 plane and radius, with mesh length between the sample chords and the circular arc. An extra
 `inspect.measure` pass confirms the circular carrier's center, axis, radius, and analytic
 length; it cannot certify a circle from its two seam samples alone. Sorted
 angular intervals must cover exactly one turn without gaps or overlaps on exactly one body.
 An overlapping candidate without carrier metadata on the selected body also blocks the proof.
 Picks use the proven pieces' midpoints, independently of the source seam. A closed input spline
-maps on SolidCraft 0.69 and newer when points along the rebuilt rim lie on it, points along it
+or ellipse maps on SolidCraft 0.69 and newer when points along the rebuilt rim lie on it, points along it
 lie on the rim, and the lengths agree ([details](history.md)).
 Other closed curves retain a named refusal; older targets keep the original geometry. Equal two-distance chamfers also map; distance-and-angle chamfers map at
 45 degrees on perpendicular faces: at a full circle, or an open circular arc on SolidCraft 0.46.1 or

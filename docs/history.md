@@ -582,16 +582,16 @@ they are never inferred from the final shape. Closed input circles map for
 targets of SolidCraft 0.44.1 or newer. The selected source edge must reference a
 stored circle with exact center, axis, radius, and full-turn parameter range; historical
 samples cannot establish circularity. Stored topology must identify one earlier named owning
-body, and only that body supplies replay candidates. Missing carrier or ownership evidence,
-closed ellipses, and transformed source carriers are refused. Each rebuilt piece must lie on its
+body, and only that body supplies replay candidates. Missing carrier or ownership evidence and
+transformed source carriers are refused. Each rebuilt piece must lie on its
 plane and radius, with mesh length between the sample chords and the circular arc. An extra
 `inspect.measure` pass confirms the circular carrier's center, axis, radius, and analytic
 length; it cannot certify a circle from its two seam samples alone. Sorted
 angular intervals must cover exactly one turn without gaps or overlaps on exactly one body.
 An overlapping candidate without carrier metadata on the selected body also blocks the proof.
 Picks use the proven pieces' midpoints, independently of the source seam. A closed input spline
-is found as a closed spline witness is, described below, on SolidCraft 0.69 and newer. Other closed
-curves retain a named refusal; older targets keep the original geometry. A refusal says which part of the
+or ellipse is found as a closed spline witness is, described below, on SolidCraft 0.69 and newer.
+Other closed curves retain a named refusal; older targets keep the original geometry. A refusal says which part of the
 proof failed: no rebuilt edge through the midpoint (with how far the nearest rebuilt edge is, which
 tells a rebuilt body that differs from the source from a rounding gap), more than one, or one with
 other ends, another length, another kind of curve or another direction. Equal two-distance chamfers also map; distance-and-angle chamfers map at
@@ -2139,13 +2139,14 @@ the spline's two ends, its halfway point and its length. On SolidCraft 0.69 and 
 halfway point and the length may differ by 0.001 mm, because a source stores the edge where
 two curved faces meet as a spline near it; the ends may not, and two edges that fit are
 refused. A closed spline witness, such as the rim where a round hole meets a curved wall, has no
-two different ends, and SolidCraft may start its edge elsewhere, so its seam and direction are not
-compared. On SolidCraft 0.69 and newer SolidCraft reports 257 points along the rebuilt edge
-(`inspect.curvature_comb`). Each of them must lie on the spline, 64 points spread evenly over the
-spline must each lie on the rebuilt edge, and the lengths must agree, all within the same 0.001 mm.
-A rim the rebuilt body holds in several edges takes all of them only when they cover the spline
+two different ends, and neither has a whole ellipse, the rim on a slanted flat wall. SolidCraft may
+start such an edge elsewhere, so its seam and direction are not compared. On SolidCraft 0.69 and
+newer SolidCraft reports 257 points along the rebuilt edge (`inspect.curvature_comb`). Each of them must lie on the stored curve, 64 points spread evenly over
+it must each lie on the rebuilt edge, and the lengths must agree, all within the same 0.001 mm.
+A rim the rebuilt body holds in several edges takes all of them only when they cover the curve
 exactly once on one body. A second rim that fits, a gap, an overlap, and an edge SolidCraft gives
-no points for are refused, as is a closed spline whose source states two different ends or none.
+no points for are refused, as is a closed spline or an ellipse whose source states two different
+ends or none.
 Older targets keep the original geometry. A straight witness that the rebuilt body holds in several
 edges takes all of them only when they cover it exactly on one body, with no gap,
 overlap or run past its ends.

@@ -1,9 +1,10 @@
-//! Closed spline edges, such as the rim where a round hole meets a curved wall. Such an edge
-//! has no two different ends, and SolidCraft may start it elsewhere than the source does, so
-//! nothing here compares seams. The rebuilt edge is followed with points SolidCraft reports
-//! along it ([`crate::verify::trace_edges`]): each must lie on the stored curve, points spread
-//! over the stored curve must each lie on the rebuilt edge, and the lengths must agree. A rebuilt
-//! rim in several edges counts only where they cover the stored curve exactly once.
+//! Closed spline and elliptical edges, such as the rim where a round hole meets a curved wall
+//! or a slanted flat one. Such an edge has no two different ends, and SolidCraft may start it
+//! elsewhere than the source does, so nothing here compares seams. The rebuilt edge is followed
+//! with points SolidCraft reports along it ([`crate::verify::trace_edges`]): each must lie on the
+//! stored curve, points spread over the stored curve must each lie on the rebuilt edge, and the
+//! lengths must agree. A rebuilt rim in several edges counts only where they cover the stored
+//! curve exactly once.
 
 use super::{closest_on, distance, near, LIMIT, SPLINE_FIT, V3};
 use crate::verify::{ReplayedBodies, ReplayedEdge};
@@ -43,10 +44,10 @@ impl Miss {
     /// proof's does ([`super::UNPROVEN`]).
     pub(super) fn input(self) -> &'static str {
         match self {
-            Self::None => "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: no rebuilt edge lies on its closed spline curve",
+            Self::None => "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: no rebuilt edge lies on its closed spline or ellipse",
             Self::Many => super::INPUT_MANY,
-            Self::Partial => "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: the rebuilt edges on its closed spline curve do not cover it exactly once",
-            Self::Untraced => "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: SolidCraft gave no points along the rebuilt edge on its closed spline curve",
+            Self::Partial => "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: the rebuilt edges on its closed spline or ellipse do not cover it exactly once",
+            Self::Untraced => "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: SolidCraft gave no points along the rebuilt edge on its closed spline or ellipse",
         }
     }
 }
@@ -100,22 +101,21 @@ impl Rim {
         points.push(first);
         at.push(total);
         let corner = |pick: fn(f64, f64) -> f64| {
-            points
-                .iter()
-                .fold(first, |[x, y, z], &[a, b, c]| {
-                    [pick(x, a), pick(y, b), pick(z, c)]
-                })
+            points.iter().fold(first, |[x, y, z], &[a, b, c]| {
+                [pick(x, a), pick(y, b), pick(z, c)]
+            })
         };
         let (low, high) = (corner(f64::min), corner(f64::max));
-        (points.len() > 3 && total.is_finite() && total > SPLINE_FIT * CHECKED as f64).then_some(
-            Self {
-                points,
-                at,
-                total,
-                low,
-                high,
-            },
-        )
+        if points.len() <= 3 || !total.is_finite() || total <= SPLINE_FIT * CHECKED as f64 {
+            return None;
+        }
+        Some(Self {
+            points,
+            at,
+            total,
+            low,
+            high,
+        })
     }
 
     /// How far along the curve its point nearest `point` is, and how far off the curve `point`

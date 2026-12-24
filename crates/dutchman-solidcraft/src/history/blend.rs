@@ -11,7 +11,8 @@
 //!   its tangent along that segment) or a circular arc (its tangent square to the radius of
 //!   the circle through its ends and midpoint, in that circle's plane). An open ellipse or
 //!   spline edge is picked where one rebuilt edge has its ends and a midpoint on its curve
-//!   ([`curve`]). A closed spline is followed along the rebuilt edge instead ([`closed`]).
+//!   ([`curve`]). A closed spline or ellipse is followed along the rebuilt edge instead
+//!   ([`closed`]).
 //!   Other curves and other closed curves are refused. A closed circle requires the exact
 //!   carrier its input edge stores in the input topology, with a full-turn parameter range.
 //! - Closed circles additionally require inspect.measure to confirm each rebuilt circular
@@ -209,7 +210,7 @@ impl Pending {
     }
 
     /// Whether proving it needs points along the rebuilt `edge`, because that edge may be a
-    /// closed spline it picks, or a part of one.
+    /// closed spline or ellipse it picks, or a part of one.
     pub(crate) fn follows(&self, edge: &ReplayedEdge) -> bool {
         let stated = self.carriers.iter().filter_map(|carrier| match carrier {
             Carrier::Closed(rim) => Some(rim),
@@ -1736,10 +1737,15 @@ fn stored_inputs(
             if sample.pointer("/carrier/curve").is_none() {
                 return Err("its closed input edge has no resolved historical curve carrier, which is not supported yet".to_owned());
             }
-            if sample.pointer("/carrier/curve/kind").and_then(Value::as_str) == Some("nurbs") {
-                if !crate::VersionGate::ApproximateSplineWitness.supported(ctx.target_version) {
-                    return Err(CLOSED_SPLINE.to_owned());
-                }
+            let followed =
+                crate::VersionGate::ApproximateSplineWitness.supported(ctx.target_version);
+            let kind = sample
+                .pointer("/carrier/curve/kind")
+                .and_then(Value::as_str);
+            if kind == Some("nurbs") && !followed {
+                return Err(CLOSED_SPLINE.to_owned());
+            }
+            if followed && matches!(kind, Some("nurbs" | "ellipse")) {
                 let curve = curve::read(sample, point, ends, tangent)?
                     .filter(|curve| curve.rim().is_some())
                     .ok_or(curve::UNEVALUATED)?;
@@ -2121,6 +2127,7 @@ fn select_midpoint(
 
 const CARRIER: &str = "its edge witness carrier is incomplete";
 const CLOSED_SPLINE: &str = "blends on closed spline edges need SolidCraft 0.69 or newer; choose a newer target to keep this feature editable";
+const CLOSED_ELLIPSE: &str = "blends on closed elliptical edges need SolidCraft 0.69 or newer; choose a newer target to keep this feature editable";
 const CLOSED_ENDS: &str = "its edge witness is a closed spline with two different ends, so it states only a part of that spline, which is not supported yet";
 
 /// Samples of each polynomial piece of a spline witness. The chords then stand within the edge
@@ -2167,7 +2174,7 @@ pub(super) enum Carrier {
         /// [`crate::tolerances::EDGE_SPLINE_FIT_MM`]. Its ends may not.
         approximate: bool,
     },
-    /// A whole closed spline.
+    /// A whole closed spline or ellipse.
     Closed(closed::Rim),
     /// The source names the edge and gives no geometry for it, so no rebuilt edge is chosen.
     Unread,
@@ -2349,6 +2356,20 @@ fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, Strin
                 }
                 return Ok(carrier);
             }
+            if curve.get("kind").and_then(Value::as_str) == Some("ellipse") {
+                if !crate::VersionGate::ApproximateSplineWitness.supported(ctx.target_version) {
+                    return Err(CLOSED_ELLIPSE.to_owned());
+                }
+                let rim = curve::whole_ellipse(curve)
+                    .and_then(|path| closed::Rim::new(&path))
+                    .ok_or(CARRIER)?;
+                let ends = v3(row.pointer("/ends/0")).zip(v3(row.pointer("/ends/1")));
+                let (start, end) = ends.ok_or(CARRIER)?;
+                if !near(start, end) || !rim.holds(start) {
+                    return Err(CARRIER.to_owned());
+                }
+                return Ok(Carrier::Closed(rim));
+            }
             let mut carrier = Carrier::read(curve)?;
             if let (Carrier::Circle { ends, .. }, Some(stated)) = (&mut carrier, row.get("ends")) {
                 *ends = Some((
@@ -2396,7 +2417,7 @@ fn split_segment(
 }
 
 /// Each witness carrier must hold exactly one edge of the rebuilt input body, except a segment
-/// or a closed spline that the body holds in several pieces ([`split_segment`], [`closed`]).
+/// or a closed curve that the body holds in several pieces ([`split_segment`], [`closed`]).
 /// Where an arc's circle holds several, its ends must pick one of them. An unread pick chooses
 /// nothing here: [`super::prove_blends`] keeps such a blend only when the whole rebuilt part
 /// matches.

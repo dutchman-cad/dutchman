@@ -4628,8 +4628,14 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
                 }
                 edge
             }
+            // A whole ellipse is known by ends that coincide, as a closed spline is.
+            [curve] if kind(curve) == Some("ellipse")
+                && arc_ends(pick).is_some_and(|ends| coincide(&ends)) =>
+            {
+                json!({"curve":curve,"ends":arc_ends(pick)})
+            }
             _ => return Some(Err(
-                "its edge witness is not a single line, circle, or spline with its two ends stated, which is not supported yet"
+                "its edge witness is not a single line, circle, or whole ellipse, or a spline with its two ends stated, which is not supported yet"
                     .to_owned(),
             )),
         };
@@ -5268,6 +5274,28 @@ mod blend_tests {
         let part = edge(json!([point(0.0, 0.0), point(4.0, 0.0)])).unwrap();
         assert_eq!(part["value"]["edges"][0], json!({"curve":curve}));
         assert!(edge(json!([])).is_err());
+    }
+
+    #[test]
+    fn only_a_whole_ellipse_is_kept_as_a_pick() {
+        let point = |x: f64, y: f64| json!({"x":x,"y":y,"z":0.0});
+        let curve = json!({"kind":"ellipse","center":point(0.0, 0.0),
+            "axis":{"x":0.0,"y":0.0,"z":1.0},"major_direction":point(1.0, 0.0),
+            "major_radius":5.0,"minor_radius":3.0});
+        let edge = |ends: Value| {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"native","value":{}},
+                    "witness":{"curves":[curve],"endpoints":ends}}]}});
+            carrier_edges(&selection).unwrap()
+        };
+        let ends = json!([point(5.0, 0.0), point(5.0, 0.0)]);
+        assert_eq!(
+            edge(ends.clone()).unwrap()["value"]["edges"][0],
+            json!({"curve":curve,"ends":ends})
+        );
+        for part in [json!([point(5.0, 0.0), point(0.0, 3.0)]), json!([])] {
+            assert!(edge(part).unwrap_err().contains("not supported yet"));
+        }
     }
 
     #[test]

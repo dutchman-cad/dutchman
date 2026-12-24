@@ -293,7 +293,7 @@ names what the source leaves out.
 
 Some sources keep only the final body and store no evaluation for a design. Their picked edge
 ids belong to that final body, so a fillet or chamfer finds each edge on the body SolidCraft
-rebuilds just before the blend, by the line, circle or spline the pick's witness states. Exactly one
+rebuilds just before the blend, by the line, circle, spline or whole ellipse the pick's witness states. Exactly one
 rebuilt edge must lie on it, and a stated producing feature must be written earlier in the
 history. Otherwise the blend is refused with the reason: no rebuilt edge or more than one lies on
 the carrier, or the carrier is another kind of curve. A straight edge stated by its two ends and

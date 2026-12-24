@@ -254,6 +254,67 @@ fn a_closed_spline_witness_picks_the_rebuilt_rim() {
     assert!(why.contains("need SolidCraft 0.69 or newer"), "{why}");
 }
 
+/// A flat ellipse with semiaxes 5 and 3, and the rebuilt edge around it.
+fn flat() -> (Value, ReplayedEdge) {
+    let mut edge = piece(1.0, 1.0 + TAU);
+    for point in [&mut edge.start, &mut edge.end, &mut edge.mid]
+        .into_iter()
+        .chain(&mut edge.trace)
+    {
+        point[2] = 0.0;
+    }
+    let around: Vec<V3> = (0..=40_000)
+        .map(|i| 1.0 + TAU * f64::from(i) / 40_000.0)
+        .map(|turn| [5.0 * turn.cos(), 3.0 * turn.sin(), 0.0])
+        .collect();
+    (edge.mid, edge.length) = halfway(&around).unwrap();
+    let curve = json!({"kind": "ellipse", "center": xyz([0.0; 3]),
+        "axis": xyz([0.0, 0.0, 1.0]), "major_direction": xyz([1.0, 0.0, 0.0]),
+        "major_radius": 5.0, "minor_radius": 3.0});
+    (curve, edge)
+}
+
+#[test]
+fn a_whole_ellipse_is_followed_as_a_closed_spline_is() {
+    let (curve, edge) = flat();
+    let seam = xyz([0.0, 3.0, 0.0]);
+    let start = xyz([5.0, 0.0, 0.0]);
+    let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+        "edges": ["e"], "bodies": [], "faces": [], "vertices": [],
+        "edge_geometry": [{"edge": "e", "start": start, "end": start,
+            "interior": xyz([-5.0, 0.0, 0.0]), "tangent": xyz([0.0, -1.0, 0.0]), "faces": [],
+            "carrier": {"curve": curve, "range": [0.0, TAU]}}]}]});
+    let mut ctx = Context::testing(&model);
+    let stated = json!({"kind": "carrier_edge", "value": {"edges": [
+        {"curve": curve, "ends": [seam, seam]}]}});
+    let bodies = part(vec![edge.clone()]);
+    let mut other = edge.clone();
+    // An edge with the same reported ends, middle and length that runs around a circle.
+    for (index, point) in other.trace.iter_mut().enumerate() {
+        let turn = 1.0 + TAU * index as f64 / 256.0;
+        *point = [5.0 * turn.cos(), 5.0 * turn.sin(), 0.0];
+    }
+    let circle = part(vec![other]);
+
+    let carriers = carrier_edges(&stated, &ctx).unwrap();
+    let picked = prove_carriers(&carriers, &bodies).unwrap();
+    assert_eq!(picked[0].points, vec![edge.mid]);
+    assert!(prove_carriers(&carriers, &circle).is_err());
+
+    let selection = json!({"value": {"state": "st", "edges": ["e"]}});
+    let read = |ctx: &Context| historical(&json!({"id": "f"}), &selection, ctx);
+    let pending = proof(read(&ctx).unwrap().0);
+    let picked = prove(&pending, &bodies, &[]).unwrap();
+    assert_eq!(picked[0].points, vec![edge.mid]);
+    assert!(prove(&pending, &circle, &[]).is_err());
+
+    ctx.target_version = crate::SolidCraftVersion::V0_60_0;
+    let why = carrier_edges(&stated, &ctx).unwrap_err();
+    assert!(why.contains("need SolidCraft 0.69 or newer"), "{why}");
+    let why = read(&ctx).unwrap_err();
+    assert!(why.contains("other than proven circles"), "{why}");
+}
+
 #[test]
 fn a_closed_spline_edge_of_the_stored_input_picks_the_rebuilt_rim() {
     let seam = xyz(oval(0.0));

@@ -156,6 +156,12 @@ fn evaluate(sample: &Value, curve: &Value, spline: bool) -> Option<Evaluated> {
     })
 }
 
+/// Points once around the whole ellipse `curve` states.
+pub(super) fn whole_ellipse(curve: &Value) -> Option<Vec<V3>> {
+    let turn = serde_json::json!({"carrier": {"range": [0.0, std::f64::consts::TAU]}});
+    evaluate(&turn, curve, false).map(|points| points.path)
+}
+
 fn is_line(path: &[V3], point: V3, ends: Segment, tangent: V3) -> bool {
     on_segment(point, ends)
         && parallel(sub(ends.1, ends.0), tangent)
