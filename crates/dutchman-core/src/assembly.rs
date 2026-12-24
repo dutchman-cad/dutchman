@@ -14,6 +14,7 @@ mod position_bounds;
 mod position_skeleton;
 mod position_smart;
 pub(crate) mod products;
+mod revolve_axis;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
@@ -4867,6 +4868,11 @@ fn slice(
     // instance whose selected profile fits the stored part.
     let mut carried: BTreeMap<String, Placement3x4> = BTreeMap::new();
     let mut carried_features: BTreeSet<String> = BTreeSet::new();
+    let mut taken = Taken {
+        in_place: placed.keys().map(|id| (*id).to_owned()).collect(),
+        bodies: bodies.iter().map(|id| (*id).to_owned()).collect(),
+        ..Taken::default()
+    };
     if history && !bodies.is_empty() {
         let occurrences = wire
             .get("occurrences")
@@ -5004,6 +5010,10 @@ fn slice(
     })
 }
 
+    /// The steps of other components that the faces of the part's body show in its coordinates.
+    in_place: BTreeSet<String>,
+    /// The bodies of the part.
+    bodies: BTreeSet<String>,
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
 /// slice makes, and the document's other fields whole. Native records are left out.
 fn typed_part(
@@ -5025,6 +5035,22 @@ fn typed_part(
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
     history_slice::parameters(&mut ir.design, &source.design)?;
+    let own = |entity: &str| {
+        slices.states(source).is_ok_and(|states| {
+            let holders = states.holders(entity);
+            !holders.is_empty() && holders.iter().all(|body| taken.bodies.contains(body))
+        })
+    };
+    let unplaced = revolve_axis::follow(
+        &mut ir.design,
+        &source.design,
+        &revolve_axis::Sketches {
+            carried,
+            in_place: &taken.in_place,
+            own: &own,
+        },
+    )?;
+    history_slice::refuse(&mut ir.design, &unplaced)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches
@@ -6813,6 +6839,86 @@ mod tests {
                 ],
                 vec![design::square_sketch(2, 2)],
                 &[2],
+    }
+
+    #[test]
+    fn the_axis_of_a_revolve_comes_in_with_the_sketch_it_is_a_line_of() {
+        use crate::design_history::tests as design;
+        // Block turns Layout's sketch about the sketch's side on its y axis, but not all round.
+        let mut operation = design::revolve(2, design::blind(1.5));
+        operation["value"]["axis"]["inputs"] = json!([{
+            "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+            "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+                "picks": {"kind": "named", "value": [{"target": {"kind": "sketch_entity",
+                    "value": "test:design:sketch-entity#23"}}]}}}}]);
+        let model = component_histories(
+            design::two_scopes(
+                vec![
+                    design::feature(1, "Block", operation),
+                    design::feature(
+                        2,
+                        "Layout",
+                        design::extrude(2, Some(design::blind(1.0)), design::new_body()),
+                    ),
+                ],
+                vec![design::square_sketch(2, 2)],
+                &[2],
+            ),
+            "layout",
+            false,
+            0,
+        );
+        let mut shifted = IDENTITY;
+        shifted[0][3] = 30.0;
+        // The line x = 0 stays where it is, and runs the other way.
+        let half = [
+            [-1.0, 0.0, 0.0, 0.0],
+            [0.0, -1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ];
+        for (place, origin, direction) in [
+            (IDENTITY, [0.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            (shifted, [30.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            (TURNED, [8.0, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+            (half, [0.0, 0.0, 0.0], [0.0, -1.0, 0.0]),
+        ] {
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            let layout = wire["model"]["occurrences"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["transform"][0][3] == 30.0)
+                .unwrap();
+            for (at, row) in place.iter().enumerate() {
+                for (column, value) in row.iter().enumerate() {
+                    layout["transform"][at][column] = json!(value);
+                }
+            }
+            let mut placed = model.clone();
+            placed.ir = crate::ir_wire::from_value(wire).unwrap().into();
+            let assembly = local_assembly(&placed).unwrap().unwrap();
+            let block = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == "Block")
+                .unwrap();
+            let step = design::feature_id(1);
+            assert_eq!(refusal(block, &step), None);
+            let feature = block
+                .ir
+                .design
+                .features
+                .iter()
+                .find(|feature| feature.id.as_str() == step)
+                .unwrap();
+            let row = serde_json::to_value(&feature.definition).unwrap();
+            let axis = &row["operation"]["value"]["axis"]["resolved"];
+            for (key, expected) in [("origin", origin), ("direction", direction)] {
+                for (name, value) in ["x", "y", "z"].into_iter().zip(expected) {
+                    assert!(near_mm(&axis[key][name], value), "{place:?} {axis}");
+                }
+            }
+        }
             ),
             "layout",
             false,

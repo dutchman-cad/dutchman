@@ -659,6 +659,11 @@ still need additional decoding in cadmpeg.
 Reference sketches are mapped from the sketch, feature, and parameter data alone, built once per
 conversion: on the Voron V1.8 that takes the peak from 11.0 GB to 8.7 GB, with the same output.
 
+The axis of a revolve moves with the sketch it is a line of. An origin axis, edge, or face of the
+part stays where it is. When a sketch the revolve uses moves, the history stops at the revolve if
+the design doesn't state whose coordinates the axis is in, or if the profile and the axis move
+differently and the revolve is neither a full turn nor symmetric.
+
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,
