@@ -924,6 +924,10 @@ SolidCraft 0.69 or newer and take up to 256 points. A reference point without a 
 (the seed's centroid, for example), a pick that is not a point of its sketch, points of several
 sketches, and skipped instances stop the history there with a reason that names them.
 
+A Fusion pattern can leave out instances that cadmpeg cannot name yet, for example in a symmetric
+circular pattern. The history stops at such a pattern with that reason, because it would
+otherwise add a copy where the design has none.
+
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
 polynomial control splines. Unclamped non-periodic and periodic (closed) polynomial B-splines keep their exact shape
