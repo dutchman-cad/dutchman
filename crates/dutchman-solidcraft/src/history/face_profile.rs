@@ -2917,6 +2917,10 @@ fn selection(
         }
         before = before.saturating_add(face.edges.len());
     }
+    // Each face taken with its own holes fills nothing, and no loop here has a double.
+    if holed && !share_an_edge(faces) {
+        return super::profile::whole_faces(profiles, mapped);
+    }
     let sides = split_sides(faces);
     if share_an_edge(&sides) {
         return match leave_a_hole(&sides, origin, x, y) {
@@ -2930,11 +2934,7 @@ fn selection(
             _ => Ok(json!({"type": "all"})),
         };
     }
-    if holed {
-        super::profile::whole_faces(profiles, mapped)
-    } else {
-        Ok(json!({"type": "all"}))
-    }
+    Ok(json!({"type": "all"}))
 }
 
 /// The faces with every straight edge parted where an edge of another face ends on it, so that
@@ -6282,10 +6282,38 @@ mod tests {
             edges.push(hole.clone());
             face(edges)
         };
+        let box_of = |low: [f64; 2], high: [f64; 2]| {
+            let at = |x: f64, y: f64| [x, y, 0.0];
+            let corners = [
+                at(low[0], low[1]),
+                at(high[0], low[1]),
+                at(high[0], high[1]),
+                at(low[0], high[1]),
+            ];
+            face(
+                (0..4)
+                    .map(|k| Edge::Line {
+                        start: corners[k],
+                        end: corners[(k + 1) % 4],
+                    })
+                    .collect(),
+            )
+        };
         let whole = Ok(json!({"type": "all"}));
         assert_eq!(picked(vec![face(square(0.0)), face(square(10.0))]), whole);
         let left = picked(vec![drilled(), face(square(10.0))]).unwrap_err();
         assert!(left.contains("leave a hole"), "{left}");
+        // A shorter box on a part of the drilled face's side: each is taken as it is.
+        let beside = picked(vec![drilled(), box_of([10.0, 2.0], [20.0, 8.0])]).unwrap();
+        assert_eq!(beside["type"], "whole_boundaries", "{beside}");
+        let holes: Vec<usize> = beside["profiles"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|profile| profile["holes"].as_array().unwrap().len())
+            .collect();
+        assert_eq!(holes.iter().sum::<usize>(), 1, "{beside}");
+        assert_eq!(holes.len(), 2, "{beside}");
         // Two half rings, neither with a hole of its own.
         let arc = |radius: f64, side: f64| Edge::Arc {
             start: [radius, 0.0, 0.0],
@@ -6311,23 +6339,6 @@ mod tests {
         let ring = picked(vec![half(4.0, 1.0), half(4.0, -1.0)]).unwrap_err();
         assert!(ring.contains("leave a hole"), "{ring}");
         assert_eq!(picked(vec![half(0.0, 1.0), half(0.0, -1.0)]), whole);
-        let box_of = |low: [f64; 2], high: [f64; 2]| {
-            let at = |x: f64, y: f64| [x, y, 0.0];
-            let corners = [
-                at(low[0], low[1]),
-                at(high[0], low[1]),
-                at(high[0], high[1]),
-                at(low[0], high[1]),
-            ];
-            face(
-                (0..4)
-                    .map(|k| Edge::Line {
-                        start: corners[k],
-                        end: corners[(k + 1) % 4],
-                    })
-                    .collect(),
-            )
-        };
         // Four strips around an opening, the end of each on a part of the next one's side.
         let frame = vec![
             box_of([0.0, 0.0], [7.0, 3.0]),
