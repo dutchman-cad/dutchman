@@ -458,7 +458,9 @@ impl dutchman_solidcraft::SolidCraftEvaluator for SweptBox {
             .unwrap()
             .iter()
             .any(|feature| {
-                (feature["type"] == "sweep" || feature["name"] == "Face extent")
+                (feature["type"] == "sweep"
+                    || feature["name"] == "Face extent"
+                    || feature["name"] == "Join")
                     && feature["suppressed"] != true
             });
         let height = if live { self.swept } else { 10.0 };
@@ -623,23 +625,28 @@ fn a_last_join_with_an_unread_end_is_left_out_only_where_it_changes_nothing() {
 }
 
 #[test]
-#[ignore = "open for 0.7.1: a last step that is read is built, also where the stored state shows that it changes nothing"]
-fn a_last_join_through_all_to_both_sides_is_left_out_where_it_changes_nothing() {
+#[ignore = "open for 0.7.1: a last step that is read is kept as a stop where its rebuilt body differs, although the stored state shows that it changes nothing"]
+fn a_last_join_through_all_to_both_sides_that_differs_is_left_out_where_it_changes_nothing() {
     let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(SweptBox {
+        swept: 12.0,
+        faces: None,
+    }));
     let (_, report) = convert(&a_last_join_ending("through_all", &[]), &writer);
-    let features = &report.outcome().unwrap().features;
-    let join = features
+    let outcome = report.outcome().unwrap();
+    let join = outcome
+        .features
         .iter()
         .find(|row| row.name.as_deref() == Some("Join"))
         .unwrap();
     assert_eq!(
         join.status,
         dutchman_core::FeatureStatus::LeftOut,
-        "{features:?}"
+        "{outcome:?}"
     );
     let why = join.reason.as_deref().unwrap();
     assert!(why.contains("changes no geometry in the source"), "{why}");
+    assert_eq!(outcome.check, Check::Verified);
 }
 
 /// A circle swept along two connected lines of a 3D sketch. The sketch holds the relations as
