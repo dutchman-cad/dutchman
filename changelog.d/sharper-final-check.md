@@ -5,3 +5,5 @@
   where SolidCraft measures bodies exactly, and their surfaces are compared.
 - Where the check cannot confirm a small feature or a surface, name it instead of calling the
   history verified.
+- FreeCAD springs whose ends are cut square to the wire now come as their original shape instead
+  of editable steps, because the rebuilt ends were up to 0.08 mm off.
