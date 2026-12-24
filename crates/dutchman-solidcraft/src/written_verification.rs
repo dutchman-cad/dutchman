@@ -119,14 +119,18 @@ impl SolidCraftWriter {
             }
             // A check without time left stays unfinished, also when an answer is at hand.
             let time = remaining(allowance, started)?;
-            let known = cli.answers_alike().then(|| opening.of(bytes)).flatten();
+            // The build's openings may have taken an imported body from SolidCraft's store,
+            // where it is kept even when SolidCraft's check refused it.
+            let known = opening
+                .of(bytes)
+                .filter(|_| cli.answers_alike() && !may_import(bytes));
             let result = match known {
                 Some(answer) => {
                     from_build = true;
                     answer
                 }
                 None => cli
-                    .measure(bytes, time, "saved design opening")
+                    .first_opening(bytes, time, "saved design opening")
                     .map_err(|why| limit_reason(why, started.elapsed()))?,
             };
             failed = failed_steps(&result);
@@ -249,6 +253,13 @@ impl SolidCraftWriter {
             "step":step,"reason":incomplete,"checked":checked,"not_checked":total_features.saturating_sub(checked),"features":features}),
         );
     }
+}
+
+/// Whether the written design may hold a body that SolidCraft imports. The names of an
+/// archive's files are not compressed, so a design with such a body always says so here.
+fn may_import(design: &[u8]) -> bool {
+    const BLOBS: &[u8] = b"blobs/";
+    design.windows(BLOBS.len()).any(|part| part == BLOBS)
 }
 
 fn remaining(

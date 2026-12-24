@@ -460,7 +460,7 @@ impl SolidCraftEvaluator for NotesOpenings {
             tie: true,
             unavailable: false,
         }
-        .evaluate(design, timeout, label)
+        .evaluate(b"history", timeout, label)
     }
     fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
         Err("synthetic host has no script transport".to_owned())
@@ -470,34 +470,41 @@ impl SolidCraftEvaluator for NotesOpenings {
 #[test]
 fn a_finished_design_is_opened_once_where_the_same_bytes_give_the_same_answer() {
     let model = historical_profiles::tests::model();
-    let mut written = Vec::new();
-    for alike in [false, true] {
+    let mut checks = Vec::new();
+    // A design with an imported body is opened again: SolidCraft may have refused that body on
+    // the first opening only.
+    for (alike, design, again) in [
+        (false, b"history" as &[u8], true),
+        (true, b"history", false),
+        (true, b"blobs/body.step", true),
+    ] {
         let host = Arc::new(NotesOpenings {
             alike,
             asked: std::sync::Mutex::default(),
         });
-        // An installed SolidCraft would add a picture, and with it the file holds other bytes.
-        let writer = SolidCraftWriter::new()
-            .evaluator(host.clone())
-            .verification(Verification::With("no-solidcraft-here".into()));
-        let mut bytes = Vec::new();
+        let writer = SolidCraftWriter::new().evaluator(host.clone());
+        let answer = host.evaluate(design, DEFAULT_TIMEOUT, "opening").unwrap();
+        let built = written_verification::LastOpening::default();
+        built.keep(design, answer);
         let mut report = Report::default();
-        writer.write(&model, &mut bytes, &mut report).unwrap();
-        let asked = host.asked.lock().unwrap();
-        let again = asked.iter().any(|label| label == "saved design opening");
-        assert_eq!(again, !alike, "{asked:?}");
-        let mut checks = report.verification_checks().last().unwrap().clone();
-        let opening = checks.as_object_mut().unwrap().remove("opening").unwrap();
-        assert_eq!(opening, if alike { "from_build" } else { "own" });
+        writer.verify_written(&model, design, &built, &mut report, None);
+        let asked = host.asked.lock().unwrap().clone();
+        assert_eq!(
+            asked.iter().any(|label| label == "saved design opening"),
+            again,
+            "{asked:?}"
+        );
+        let mut check = report.verification_checks().last().unwrap().clone();
+        let opening = check.as_object_mut().unwrap().remove("opening").unwrap();
+        assert_eq!(opening, if again { "own" } else { "from_build" });
+        checks.push(check);
         // A file that holds other bytes than the ones given out is opened anew.
-        drop(asked);
         writer.check_again(&model, b"changed", &mut Report::default(), None);
         let asked = host.asked.lock().unwrap();
         assert_eq!(asked.last().unwrap(), "saved design opening");
-        written.push((bytes, checks, report.outcome().unwrap().check.clone()));
     }
-    // The file, the evidence, and the verdict stay the same.
-    assert_eq!(written[0], written[1]);
+    // The evidence stays the same.
+    assert!(checks.iter().all(|check| check == &checks[0]), "{checks:?}");
 }
 
 #[test]
@@ -508,4 +515,77 @@ fn an_opening_answers_only_for_its_own_bytes_and_only_once() {
     last.keep(b"design", serde_json::json!({"bodies": []}));
     assert!(last.of(b"design").is_some());
     assert_eq!(last.of(b"design"), None);
+}
+
+/// SolidCraft's own check refuses an imported body on its first opening only: by then the body
+/// is in the store, and the next opening takes it from there.
+#[cfg(unix)]
+#[test]
+fn a_refused_import_counts_although_solidcraft_has_stored_it() {
+    use std::os::unix::fs::PermissionsExt;
+    const DESIGN: &[u8] = b"blobs/body.step";
+    let _turn = crate::testing::scripts();
+    let model = historical_profiles::tests::model();
+    // Both kinds of start, and a first start that gives nothing usable: the second one must
+    // not find what the first one stored.
+    for first in ["", "[ \"$1\" = run ] && exit 1"] {
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("solidcraft-cli");
+        let script = format!(
+            r#"#!/bin/sh
+[ "$1" = --version ] && {{ echo 'solidcraft-cli 0.69.2'; exit 0; }}
+for last; do :; done
+store="${{SOLIDCRAFT_IMPORT_CACHE_DIR:-{store}}}"
+mkdir -p "$store"
+error='"the check refuses the result"'
+bodies=
+if [ -e "$store/body" ]; then
+    error=null
+    bodies='{{"name":"Body","volume_mm3":1000,"area_mm2":600,"bbox":{{"min":[0,0,0],"max":[10,10,10]}}}}'
+fi
+: > "$store/body"
+{first}
+answer="{{\"bodies\":[$bodies],\"timeline\":[{{\"name\":\"Body\",\"error\":$error}}]}}"
+case "$1" in
+    run) echo "[$answer]" ;;
+    *) echo "$answer" ;;
+esac > "$last"
+"#,
+            store = dir.path().join("store").display(),
+        );
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Only a known version is asked for a measured inspection first.
+        crate::solidcraft_version(&Verification::With(cli.clone())).unwrap();
+        let evaluator = crate::CliEvaluator::new(&cli);
+        let limit = Duration::from_secs(60);
+        assert!(evaluator.supports_measured_rollbacks());
+        let refused =
+            |answer: &Value| answer["timeline"][0]["error"] == "the check refuses the result";
+        evaluator.evaluate(DESIGN, limit, "build").unwrap();
+        let stored = evaluator.evaluate(DESIGN, limit, "build").unwrap();
+        assert!(!refused(&stored), "{stored}");
+        for _ in 0..2 {
+            let answer = evaluator.first_opening(DESIGN, limit, "first").unwrap();
+            assert!(refused(&answer), "{first}: {answer}");
+        }
+
+        let writer = SolidCraftWriter::new().verification(Verification::With(cli));
+        let mut report = Report::default();
+        writer.verify_written(
+            &model,
+            DESIGN,
+            &written_verification::LastOpening::default(),
+            &mut report,
+            None,
+        );
+        assert_eq!(report.failed_steps().len(), 1, "{first}");
+        assert!(report.incomplete_message().is_some());
+        // An answer kept from the build is not a first opening of a design with such a body.
+        let kept = written_verification::LastOpening::default();
+        kept.keep(DESIGN, stored);
+        let mut report = Report::default();
+        writer.verify_written(&model, DESIGN, &kept, &mut report, None);
+        assert_eq!(report.failed_steps().len(), 1, "{first}");
+    }
 }

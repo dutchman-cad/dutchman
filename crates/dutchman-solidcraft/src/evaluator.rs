@@ -41,6 +41,19 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
         self.evaluate(design, timeout, label)
     }
 
+    /// Like [`measure`](Self::measure), as a computer that never opened the design answers.
+    /// SolidCraft stores a body it imported even when its own check then refuses it, and later
+    /// openings take the stored body without that check. A host with such a store starts from
+    /// an empty one for each opening.
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        self.measure(design, timeout, label)
+    }
+
     /// Every warning SolidCraft gives for reading the STEP file `step`. A feature of a design
     /// keeps only the first few of them. `None` when the host can't list them.
     fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
@@ -67,13 +80,18 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
 #[derive(Clone, Debug)]
 pub struct CliEvaluator {
     path: std::path::PathBuf,
+    /// Start each run with an empty store of imported bodies.
+    unstored: bool,
 }
 
 #[cfg(not(target_family = "wasm"))]
 impl CliEvaluator {
     /// Use an already selected CLI. Discovery/version checks are owned by the writer.
     pub fn new(path: impl Into<std::path::PathBuf>) -> Self {
-        Self { path: path.into() }
+        Self {
+            path: path.into(),
+            unstored: false,
+        }
     }
     fn cached_version(&self) -> Option<crate::SolidCraftVersion> {
         crate::verify::cached_solidcraft_version(&crate::Verification::With(self.path.clone()))
@@ -83,6 +101,17 @@ impl CliEvaluator {
                     .parse::<crate::SolidCraftVersion>()
                     .ok()
             })
+    }
+
+    /// The empty store of a run in `dir`, a folder that no other run uses.
+    fn imports(&self, dir: &std::path::Path) -> Result<Option<std::path::PathBuf>, String> {
+        if !self.unstored {
+            return Ok(None);
+        }
+        let imports = dir.join("imports");
+        std::fs::create_dir(&imports)
+            .map_err(|err| format!("no folder for imported bodies: {err}"))?;
+        Ok(Some(imports))
     }
 }
 
@@ -101,7 +130,15 @@ impl SolidCraftEvaluator for CliEvaluator {
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         let dir = crate::verify::scratch_folder(&self.path)
             .map_err(|err| format!("no scratch folder: {err}"))?;
-        crate::verify::evaluate_json(&self.path, timeout, dir.path(), label, design)
+        let imports = self.imports(dir.path())?;
+        crate::verify::evaluate_json_with(
+            &self.path,
+            timeout,
+            dir.path(),
+            label,
+            design,
+            imports.as_deref(),
+        )
     }
 
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
@@ -112,6 +149,19 @@ impl SolidCraftEvaluator for CliEvaluator {
             return self.evaluate(design, timeout, label);
         }
         measure_within(self, design, timeout, label)
+    }
+
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        let fresh = Self {
+            path: self.path.clone(),
+            unstored: true,
+        };
+        fresh.measure(design, timeout, label)
     }
 
     fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
@@ -132,7 +182,16 @@ impl SolidCraftEvaluator for CliEvaluator {
         let extension = crate::verify::evaluator_extension(design);
         let input = dir.path().join(format!("history.{extension}"));
         std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
-        crate::verify::run_script_until(&self.path, deadline, dir.path(), label, &input, commands)
+        let imports = self.imports(dir.path())?;
+        crate::verify::run_script_until(
+            &self.path,
+            deadline,
+            dir.path(),
+            label,
+            &input,
+            commands,
+            imports.as_deref(),
+        )
     }
 }
 
@@ -382,6 +441,16 @@ impl SolidCraftEvaluator for Budgeted {
             .measure(design, self.remaining(timeout)?, label)
     }
 
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        self.evaluator
+            .first_opening(design, self.remaining(timeout)?, label)
+    }
+
     fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
         self.evaluator
             .import_warnings(step, self.remaining(timeout).ok()?, label)
@@ -506,6 +575,15 @@ impl SolidCraftEvaluator for OneOriginal {
         Ok(answer)
     }
 
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        self.evaluator.first_opening(design, timeout, label)
+    }
+
     fn run(
         &self,
         design: &[u8],
@@ -595,6 +673,16 @@ impl SolidCraftEvaluator for Reusing {
 
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         self.answer(design, timeout, label, true)
+    }
+
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        // An answer kept from an earlier opening is not one of a first opening.
+        self.evaluator.first_opening(design, timeout, label)
     }
 
     fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
@@ -819,6 +907,12 @@ impl SolidCraftEvaluator for Proof {
             self.evaluator.measure(design, Duration::MAX, label)
         })
     }
+
+    fn first_opening(&self, design: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+        self.checked(label, || {
+            self.evaluator.first_opening(design, Duration::MAX, label)
+        })
+    }
     fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
         self.evaluator.import_warnings(step, timeout, label)
     }
@@ -852,6 +946,16 @@ impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
         self.work.charge()?;
         self.evaluator.measure(design, timeout, label)
+    }
+
+    fn first_opening(
+        &self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Value, String> {
+        self.work.charge()?;
+        self.evaluator.first_opening(design, timeout, label)
     }
     fn import_warnings(&self, step: &[u8], timeout: Duration, label: &str) -> Option<Vec<String>> {
         self.work.charge().ok()?;
