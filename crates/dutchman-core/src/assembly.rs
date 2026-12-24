@@ -11990,6 +11990,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_fusion_component_with_unstated_contents_stays_as_an_empty_one() {
+        let (part, mut wire) = nested_wire(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 100.0),
+                placed(1, "block", inside(0), 0.0),
+                placed(2, "lost", root(), 25.0),
+            ])),
+        );
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(
+                json!({"id": "f3d:model:component#lost", "kind": "part", "label": "Lost",
+                "bodies": [], "bom_properties": {}, "unstated": "members"}),
+            );
+        let model = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..part
+        };
+        let mut report = Report::default();
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::Smart,
+            &mut report,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(assembly.left_out.is_empty(), "{:?}", assembly.left_out);
+        assert_eq!(assembly.placements.len(), 2);
+        let lost = &assembly.placements[1];
+        assert_eq!(assembly.parts[lost.part].name, "Lost");
+        assert_eq!(lost.transform[0][3], 25.0);
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("part studio")));
+    }
+
     /// cadmpeg's example cube, owned by component `Block`, placed twice inside a `Frame`
     /// placed 100 mm along X. `frame_owns` gives the frame the cube too; `rows` replaces the
     /// occurrences.
