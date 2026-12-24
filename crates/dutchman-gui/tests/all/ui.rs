@@ -3862,6 +3862,15 @@ fn output_settings_collapse_after_conversion_and_reopen() {
         let footer = h.get_by_label("Convert").rect().top();
         let clip = h.state().left_scroll_clip_for_test();
         assert!(clip.top() >= 80.0 && clip.bottom() <= footer);
+        // The note on the release the file needs stands with the results, not in the footer,
+        // where each line takes room from the left column.
+        if let Some(note) = h.query_by_label_contains("This file needs SolidCraft") {
+            let note = note.rect();
+            assert!(
+                note.left() >= clip.right() && note.bottom() < footer,
+                "{size:?}: {note:?}, clip {clip:?}, footer {footer}"
+            );
+        }
         for label in [
             dutchman_gui::report_panel::QUESTION,
             "Join our Discord",

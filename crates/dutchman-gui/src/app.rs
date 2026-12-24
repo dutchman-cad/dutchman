@@ -306,6 +306,9 @@ pub struct App {
     sender: Sender<Message>,
     /// A one-line notice, such as an app that could not be opened.
     notice: Option<String>,
+    /// Which SolidCraft the last run's files need, above their results: nothing is wrong, so it
+    /// is no [`Self::notice`].
+    release_note: Option<String>,
     /// A neutral one-line note, such as files dropped during a conversion; cleared on Convert.
     note: Option<String>,
     has_app: bool,
@@ -433,6 +436,27 @@ fn drop_is_supported(path: &Path) -> bool {
             || dutchman::batch::extension_of(path) == "zip";
     }
     true
+}
+
+/// What a finished file's report says about SolidCraft.
+#[derive(Debug, PartialEq, Eq)]
+enum SolidCraftNote {
+    /// Only which release the file needs, or which would keep more of it.
+    Release(String),
+    /// Something about the installed SolidCraft to act on.
+    Problem(String),
+}
+
+fn solidcraft_note(report: &Value) -> Option<SolidCraftNote> {
+    use dutchman::json::{release_notice, solidcraft_notice_for, Reader};
+    let whole = solidcraft_notice_for(report, Reader::Desktop)?;
+    Some(
+        if release_notice(report, Reader::Desktop).as_ref() == Some(&whole) {
+            SolidCraftNote::Release(whole)
+        } else {
+            SolidCraftNote::Problem(whole)
+        },
+    )
 }
 
 /// The line for dropped files and folders that were left out of the list.
@@ -898,6 +922,7 @@ impl App {
             messages,
             sender,
             notice: None,
+            release_note: None,
             note: None,
             has_app: platform::has_solidcraft_app(),
             checker: dutchman_solidcraft::usable_cli(&checking_with),
@@ -2227,6 +2252,7 @@ impl App {
         self.refresh_blocked_checker();
         self.batch_report_saved = None;
         self.notice = None;
+        self.release_note = None;
         self.diagnostic_stopped = false;
         self.diagnostic_path = None;
         // A retry keeps its run's salt: the other rows' ids stay as they were given.
@@ -2737,11 +2763,10 @@ impl App {
                         }
                         continue;
                     }
-                    if let Some(notice) = dutchman::json::solidcraft_notice_for(
-                        &report,
-                        dutchman::json::Reader::Desktop,
-                    ) {
-                        self.notice = Some(notice);
+                    match solidcraft_note(&report) {
+                        Some(SolidCraftNote::Release(note)) => self.release_note = Some(note),
+                        Some(SolidCraftNote::Problem(notice)) => self.notice = Some(notice),
+                        None => {}
                     }
                     self.ai_prompts.remove(&(self.offset + index));
                     // A file ended by Stop did not fail: it was not finished.
@@ -5269,6 +5294,7 @@ impl App {
         }
         self.refresh_blocked_checker();
         self.notice = None;
+        self.release_note = None;
         self.diagnostic_path = None;
         self.diagnostic_stopped = false;
         self.row_logs.clear();
@@ -5791,6 +5817,9 @@ impl App {
         let reveal = self.reveal.take();
         if reveal == Some(Reveal::Results) {
             heading.scroll_to_me(Some(Align::Min));
+        }
+        if let (false, Some(note)) = (self.rows.is_empty(), &self.release_note) {
+            ui.add(egui::Label::new(RichText::new(note).color(p.ink)).wrap());
         }
         let log_ready = !self.running();
         if log_ready && self.rows.len() > 1 {
@@ -7903,6 +7932,26 @@ mod tests {
         assert!(dutchman::json::solidcraft_notice(&report)
             .unwrap()
             .contains("older than 0.69"));
+    }
+
+    #[test]
+    fn a_needed_release_is_a_note_and_a_wrong_solidcraft_a_problem() {
+        let note = |found: Option<&str>, reason: &str| {
+            let target = Some("0.69.0".parse().unwrap());
+            let mut solidcraft =
+                dutchman::json::solidcraft_values(target, found.map(str::to_owned));
+            solidcraft["target_reason"] = reason.into();
+            solidcraft_note(&serde_json::json!({ "solidcraft": solidcraft }))
+        };
+        assert!(matches!(
+            note(None, "no_cli"),
+            Some(SolidCraftNote::Release(note)) if note.starts_with("This file needs SolidCraft 0.69")
+        ));
+        assert!(matches!(
+            note(Some("0.17.0"), "picked"),
+            Some(SolidCraftNote::Problem(_))
+        ));
+        assert_eq!(note(Some("0.69.0"), "found"), None);
     }
 
     #[test]
