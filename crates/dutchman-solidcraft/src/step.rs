@@ -755,7 +755,7 @@ fn restate_with_limit(
     Ok(text)
 }
 
-fn component_product_name(text: String, design: &str) -> String {
+pub(crate) fn component_product_name(text: String, design: &str) -> String {
     // A restatement is one component, even when its source carries product metadata.
     // Keep the import name used before the STEP writer began retaining product ids.
     let text = if text

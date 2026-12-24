@@ -839,6 +839,7 @@ impl SolidCraftWriter {
         };
         let mut history = history.clone();
         history.preserve_import_names();
+        history::base::share_text(&mut history.features, &model.name);
         history::base::store(&mut history.features, &mut design)?;
         let mut doc: Value = document::history_design(
             model,
