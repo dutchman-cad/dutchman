@@ -7,6 +7,7 @@
 
 use serde_json::{json, Value};
 
+use super::starts::opposite;
 use super::{face_surface_input, vertex_distance, Binder, NO_LENGTH, ON_PLANE, SWAPPED_ENDS};
 use crate::design_history::json::{kind, payload, vector};
 use crate::design_history::ops::refuse_stated;
@@ -60,9 +61,23 @@ pub(in crate::design_history) fn fix_ends(
     };
     let stored = |limit: &Value| matches!(kind(limit), Some("to_plane" | "to_point"));
     let at_origin = |limit: &Value| kind(limit) == Some("at_origin");
+    // A negative amount puts its end past the sketch, on the side of the other end.
+    let open = |limit: &Value| {
+        matches!(
+            kind(limit),
+            Some("through_all" | "next" | "last" | "to_geometry")
+        )
+    };
+    let past = |limit: &Value, other: &Value| {
+        kind(limit) == Some("amount")
+            && open(other)
+            && binder
+                .number(payload(limit))
+                .is_ok_and(|value| value < -ON_PLANE)
+    };
     if !plain
         || kind(span) != Some("between")
-        || !(stored(start) || stored(end))
+        || !(stored(start) || stored(end) || past(start, end) || past(end, start))
         || at_origin(start)
         || at_origin(end)
     {
@@ -87,6 +102,7 @@ pub(in crate::design_history) fn fix_ends(
     };
     let on = |height: f64| height.abs() <= ON_PLANE;
     let origin_end = || json!({"kind":"at_origin"});
+    let literal = |value: f64| json!({"kind":"literal","value":value});
     // The length of an end whose position is stored; a stated amount keeps its parameter.
     let length = |limit: &Value, value: f64| {
         if stored(limit) {
@@ -114,10 +130,20 @@ pub(in crate::design_history) fn fix_ends(
         }
         // The other end is open, so the sweep starts at the stored position and runs to it.
         (Place::At(low), Place::Open) if low >= -ON_PLANE => {
-            (origin_end(), end.clone(), (!on(low)).then_some(low))
+            let from = if stored(start) {
+                literal(low)
+            } else {
+                opposite(payload(start), low)
+            };
+            (origin_end(), end.clone(), (!on(low)).then_some(from))
         }
         (Place::Open, Place::At(high)) if high <= ON_PLANE => {
-            (start.clone(), origin_end(), (!on(high)).then_some(high))
+            let from = if stored(end) {
+                literal(high)
+            } else {
+                payload(end).clone()
+            };
+            (start.clone(), origin_end(), (!on(high)).then_some(from))
         }
         _ => return Ok(None),
     };
@@ -134,7 +160,7 @@ pub(in crate::design_history) fn fix_ends(
     if let (Some(offset), Some(fields)) = (shift, operation.as_object_mut()) {
         fields.insert(
             "origin".into(),
-            json!({"kind":"offset","value":{"kind":"literal","value":offset}}),
+            json!({"kind":"offset","value":offset}),
         );
     }
     Ok(Some(Fixed {

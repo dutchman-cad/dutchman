@@ -15,8 +15,10 @@ const PLANE_DIRECTION: f64 = 1e-5;
 
 mod fixed;
 mod placed;
+mod starts;
 pub(super) use fixed::fix_ends;
 pub(super) use placed::{place_planes, starts_at_a_constructed_plane, Profile};
+pub(super) use starts::{link_note, moved, origin, plane_of};
 
 /// One end of a span.
 #[derive(Debug, Clone, Copy, PartialEq)]

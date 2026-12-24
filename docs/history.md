@@ -1455,6 +1455,22 @@ when the point lies on the profile plane or on the other side of it, when the
 limit names more than one point, or when the limit has an offset or a taper. An
 extrusion can run to the next face on one side or on both.
 
+An extrusion can start at an offset from its sketch, or at a flat face or construction plane
+parallel to the sketch, with or without an offset. The offset runs along the stated direction,
+whichever way the face looks, and a length counts from the start, not from the sketch. This
+goes with every end: a length, both sides, symmetric, through all, and a face. A start face
+stays a From Object face where SolidCraft can pick it. Otherwise the extrusion starts at a fixed
+distance from its sketch, and the Info code `history/start-face-fixed` says that the link to
+the face is not kept. A face picked in the shape of an earlier step, and a construction plane,
+keep only their position, which the report says too. A start on a curved face is not supported,
+and neither is a start on a slanted face that SolidCraft cannot pick; the reason names the kind of
+surface.
+
+A taper from such a start keeps the size of the profile at the start, not at the sketch.
+Dutchman writes a copy of the profile on the start plane for it, and keeps the step only when the
+result matches the shape stored after it. A two-sided extrusion that has to be written as two
+features cannot have such a taper yet.
+
 An extrusion that ends at a plane made from other geometry or placement steps uses the
 plane's stored position. The report then carries the Info code
 `design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.

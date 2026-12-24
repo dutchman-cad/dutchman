@@ -3631,6 +3631,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `history/point-end-fixed` | An extrude that ends at a point in the source ends at a fixed distance in the design, and no longer follows the point. |
 | `history/split-face-left-out` | The split-face feature is left out of editable history. |
 | `history/split-options-unread` | A body split's native options were not read; exactly one rebuilt result matched the bodies recorded after it. |
+| `history/start-face-fixed` | An extrude that starts at a face in the source starts at a fixed distance from its sketch in the design, and no longer follows the face. |
 | `history/thread-face-resize-unproven` | An equivalent resize of the threaded face has not been proven; editable thread mapping is not supported yet for this selection. |
 
 OpenSCAD conversion uses these codes:

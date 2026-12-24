@@ -2253,6 +2253,51 @@ fn an_extrude_ends_and_starts_on_a_face_pinned_to_an_earlier_state() {
     }
 }
 
+#[test]
+fn an_offset_from_a_face_pinned_to_an_earlier_state_runs_along_the_direction() {
+    let base = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Between", extrude(2, Some(blind(2.0)), new_body())),
+            feature(3, "From face", extrude(3, Some(blind(1.0)), new_body())),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    let earlier = elsewhere(&base);
+    let (face, plane) = level_face(&earlier);
+    let height = plane["origin"]["z"].as_f64().unwrap();
+    for (reversed, moved) in [(false, height + 2.0), (true, height - 2.0)] {
+        let mut wire = crate::ir_wire::to_value(&base).unwrap();
+        let operation = &mut wire["design"]["features"][2]["definition"]["operation"]["value"];
+        operation["direction"] = json!({"kind":"profile_normal",
+            "reversed":{"kind":"literal","value":reversed}});
+        operation["origin"] = json!({"kind":"faces","value":{
+            "offset":{"kind":"literal","value":2.0},
+            "faces":{"at":pinned_at(1),"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},"witness":{"curves":[],"surface":plane},
+                "resolved":[{"kind":"face","value":face}]}]}}}});
+        wire["design"]["evaluations"] = json!([state(1, 1, &earlier)]);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let view = crate::ir_wire::to_value(&ir).unwrap();
+        let row = view["model"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "From face")
+            .unwrap();
+        let extrude = &row["definition"]["value"]["value"];
+        assert_eq!(extrude["start"]["kind"], "from_plane", "{row}");
+        assert_eq!(extrude["start"]["plane"]["origin"]["z"], moved, "{row}");
+        // The length still counts from the start.
+        assert_eq!(extrude["extent"]["side"]["termination"]["length"], 1.0);
+    }
+}
+
 /// Projects [`history`] with its second feature restated as `operation`, given a native
 /// pick of one face and of the body of the state before it, and returns that feature's row.
 fn restated_second_feature(operation: impl FnOnce(&Value, &Value) -> Value) -> Value {

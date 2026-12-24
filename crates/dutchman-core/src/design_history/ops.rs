@@ -2608,18 +2608,16 @@ pub(super) fn extrude(
         Some(origin) if kind(origin) == Some("faces") => {
             let origin = payload(origin);
             refuse_stated(origin, &["faces", "offset"], &[])?;
-            let face = extent::faces(origin.get("faces"), feature, plan)?;
+            let face = extent::origin(origin.get("faces"), feature, plan)?;
             let dimension = origin.get("offset");
             let offset = dimension
                 .map(|v| binder.number(v))
                 .transpose()?
                 .unwrap_or(0.0);
-            let mut start = if kind(&face) != Some(extent::PINNED_PLANE) {
-                json!({"kind":"from_face","face":face,"offset":offset})
-            } else if offset == 0.0 {
-                json!({"kind":"from_plane","plane":face.get("plane")})
-            } else {
-                return Err("its offset from a pinned face is not supported yet".into());
+            let mut start = match extent::plane_of(&face) {
+                Some(plane) => json!({"kind":"from_plane",
+                    "plane":extent::moved(plane, offset, frame, reversed)?}),
+                None => json!({"kind":"from_face","face":face,"offset":offset}),
             };
             if let (Some(name), Some(start)) = (
                 dimension.and_then(|v| binder.parameter(v)),
@@ -2802,7 +2800,8 @@ pub(super) fn extrude(
     if !row.contains_key("extent") {
         return Err("it states no extent".to_owned());
     }
-    let notes = extent::later_pin_notes(operation, feature, plan);
+    let mut notes = extent::later_pin_notes(operation, feature, plan);
+    notes.extend(extent::link_note(operation, feature, plan));
     if !notes.is_empty() {
         row.insert("construction_notes".to_owned(), json!(notes));
     }

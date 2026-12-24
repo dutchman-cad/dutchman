@@ -1696,7 +1696,8 @@ a named reason; ambiguous selections of several whole-sketch loops remain unsupp
 An extrude starting on a historical planar input face with a nonzero offset uses a
 start offset measured along the profile normal: the signed distance to the input
 plane plus the stated offset in the extrusion's travel direction. Opposite face
-normals do not change that sign. Curved input faces and planes not parallel to the
+normals do not change that sign. The report says that the link to the face is not kept
+(`history/start-face-fixed`). Curved input faces and planes not parallel to the
 profile keep the original geometry with a named reason.
 
 Repeated picks that resolve to the same body form one body operand. Different

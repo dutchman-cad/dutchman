@@ -285,3 +285,63 @@ fn a_symmetric_span_through_all_runs_through_all_on_both_sides() {
     );
     assert!(!against);
 }
+
+#[test]
+fn an_offset_start_before_an_open_end_moves_the_start() {
+    // A negative amount at the start lies ahead of the sketch, on the side of the open end.
+    let origin = json!({"kind":"at_origin"});
+    let face = json!({"kind":"to_geometry","value":{"target":{"face":"synthetic"}}});
+    for open in [json!({"kind":"through_all"}), face] {
+        for (start, end, offset, span) in [
+            (
+                amount(-3.0),
+                open.clone(),
+                3.0,
+                between(origin.clone(), open.clone()),
+            ),
+            (
+                open.clone(),
+                amount(-3.0),
+                -3.0,
+                between(open.clone(), origin.clone()),
+            ),
+        ] {
+            for reversed in [false, true] {
+                let operation = extrusion(between(start.clone(), end.clone()));
+                let fixed = fix(&operation, reversed).unwrap().unwrap();
+                assert_eq!(fixed.operation["span"], span);
+                assert_eq!(
+                    fixed.operation["origin"],
+                    json!({"kind":"offset","value":{"kind":"literal","value":offset}})
+                );
+                assert!(!fixed.plane && !fixed.vertex);
+            }
+        }
+        // An amount on the other side of the sketch stays a second side.
+        let both = extrusion(between(amount(3.0), open.clone()));
+        assert!(fix(&both, false).unwrap().is_none());
+        // A taper keeps its size at the sketch, so its start is left alone.
+        let mut tapered = extrusion(between(amount(-3.0), open));
+        tapered["draft"] = json!({"neutral":"origin"});
+        assert!(fix(&tapered, false).unwrap().is_none());
+    }
+}
+
+#[test]
+fn an_offset_start_before_an_open_end_keeps_its_parameter() {
+    let design = json!({"parameters":[{"id":"lift-id","name":"lift",
+        "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+        "value":{"kind":"number","value":3.0}}]});
+    let binder = Binder::new(&design);
+    let operation = extrusion(between(
+        json!({"kind":"amount","value":{"kind":"negated","value":"lift-id"}}),
+        json!({"kind":"through_all"}),
+    ));
+    let fixed = fix_ends(&operation, FRAME, Some(false), &binder, no_face)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        fixed.operation["origin"],
+        json!({"kind":"offset","value":{"kind":"parameter","value":"lift-id"}})
+    );
+}

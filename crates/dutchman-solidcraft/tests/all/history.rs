@@ -17064,6 +17064,93 @@ fn face_started_draft_translates_the_untapered_profile_without_moving_its_curves
     }
 }
 
+/// The helper sketch is the untapered section at the start plane, so an end other than one
+/// length is measured from there too.
+#[test]
+fn a_displaced_start_keeps_its_taper_with_both_sides_and_through_all() {
+    let _integration_test = crate::parallel_test();
+    let draft = -0.2_f64.atan();
+    let side = |termination: Value| json!({"termination": termination, "draft": draft});
+    let blind = |length: f64| side(json!({"kind": "blind", "length": length}));
+    for (extent, key, value) in [
+        (
+            json!({"kind": "symmetric", "side": blind(4.0)}),
+            "distance",
+            json!("4 mm"),
+        ),
+        (
+            json!({"kind": "two_sided", "first": blind(4.0), "second": blind(1.0)}),
+            "distance2",
+            json!("1 mm"),
+        ),
+        (
+            json!({"kind": "one_sided", "side": side(json!({"kind": "through_all"}))}),
+            "through_all",
+            json!(true),
+        ),
+    ] {
+        let mut model = face_ended_extrude(true, 0.0, true);
+        let mut wire = unshared_value(&model.ir).unwrap();
+        let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+        definition["op"] = json!("join");
+        definition["extent"] = extent;
+        // The host returns the source's own samples: this checks what is written.
+        let witnesses = start_section_witnesses(&mut wire, 10.0, 1.0, draft, true);
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let writer = SolidCraftWriter::new()
+            .target_version(Some("0.69.0".parse().unwrap()))
+            .replay(Verification::Auto)
+            .evaluator(std::sync::Arc::new(StartSectionEvaluator(witnesses)));
+        let (document, report) = convert(&model, &writer);
+        let features = document["features"].as_array().unwrap();
+        let find = |name: &str| {
+            features
+                .iter()
+                .find(|feature| feature["name"] == name)
+                .unwrap_or_else(|| panic!("{key}: {}", history_line(&report)))
+        };
+        let helper = find("Face extent start profile");
+        assert_eq!(helper["plane"]["plane"]["origin"], json!([0.0, 0.0, 10.0]));
+        let extrude = find("Face extent");
+        assert_eq!(extrude["sketch"], helper["id"]);
+        assert_eq!(extrude["extent"][key], value);
+        assert_eq!(
+            extrude["extent"]["taper"],
+            format!("{} deg", draft.to_degrees())
+        );
+        assert!(extrude["extent"].get("start_offset").is_none());
+        assert_no_internal_history_keys(&document);
+    }
+}
+
+/// Against the normal, a face start without a stored result is a start offset with a note.
+#[test]
+fn a_reverse_face_start_without_a_checkpoint_becomes_a_start_offset() {
+    let _integration_test = crate::parallel_test();
+    let mut model = face_ended_extrude(true, 0.0, true);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    definition["direction"] = json!({"kind": "reversed_profile_normal"});
+    definition["op"] = json!("cut");
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(&model, &trim_extent_writer());
+    let extrude = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["name"] == "Face extent")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    assert_eq!(extrude["extent"]["start_offset"], "10 mm");
+    assert_eq!(extrude["extent"]["direction"], "negative");
+    assert_eq!(extrude["extent"]["distance"], "2 mm");
+    assert!(extrude["extent"].get("from").is_none());
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some("history/start-face-fixed")));
+    assert_no_internal_history_keys(&document);
+}
+
 #[test]
 fn face_started_inward_draft_replays_the_projected_start_and_tapered_far_section() {
     use dutchman_solidcraft::{CliEvaluator, SolidCraftEvaluator};
