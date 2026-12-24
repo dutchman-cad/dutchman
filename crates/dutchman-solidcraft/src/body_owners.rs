@@ -26,6 +26,31 @@ pub(crate) enum Owners {
     Unread(String),
 }
 
+/// Whether a step the design shows works on a body it names. Without one no step can act on
+/// another part's body. A design that can't be read counts as having one.
+pub(crate) fn acts_by_name(bytes: &[u8]) -> bool {
+    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
+        return true;
+    };
+    let Ok(entry) = archive.by_name("document.json") else {
+        return true;
+    };
+    let Ok(document) = serde_json::from_reader::<_, Value>(entry) else {
+        return true;
+    };
+    let Some(features) = document.get("features").and_then(Value::as_array) else {
+        return false;
+    };
+    let end = document
+        .get("marker")
+        .and_then(Value::as_u64)
+        .and_then(|marker| usize::try_from(marker).ok())
+        .unwrap_or(features.len());
+    features.iter().take(end).any(|step| {
+        step.get("suppressed").and_then(Value::as_bool) != Some(true) && !worked_on(step).is_empty()
+    })
+}
+
 /// The names of the bodies `step` works on.
 fn worked_on(step: &Value) -> Vec<&str> {
     references(step)

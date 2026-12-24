@@ -49951,3 +49951,20 @@ fn solidcraft_keeps_the_bevel_of_a_mirrored_copy_on_its_own_part() {
         report.losses()
     );
 }
+
+#[test]
+fn solidcraft_finds_no_change_of_place_beside_a_partial_history_and_its_rest() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let model = assembly_of_a_stopped_and_a_filleted_part(true);
+    let writer = replaying(&cli).verification(Verification::With(cli.clone()));
+    let (_, report) = written_with(&model, &writer);
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("at their place")),
+        "{:?}",
+        report.losses()
+    );
+}

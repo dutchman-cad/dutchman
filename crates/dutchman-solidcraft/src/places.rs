@@ -10,50 +10,79 @@ use std::time::Duration;
 use dutchman_core::{Check, Model, Report, Severity, Stage};
 use serde_json::Value;
 
-use crate::{assembly, mesh, SolidCraftEvaluator, SolidCraftWriter};
+use crate::tolerances::{
+    MESH_CHORD_FLOOR_MM, MESH_CHORD_RELATIVE, POSITION_DIAGONAL_RELATIVE, POSITION_MIN_MM,
+    VOLUME_RELATIVE,
+};
+use crate::{assembly, body_owners, mesh, SolidCraftEvaluator, SolidCraftWriter};
 
-/// How far a box can be off, in millimeters, plus this share of its size.
-const LENGTH_SLACK: f64 = 0.01;
-const LENGTH_SHARE: f64 = 1e-4;
-/// The share of its volume a body can be off by.
-const VOLUME_SHARE: f64 = 1e-3;
-
+/// A body as SolidCraft measured it, in millimeters.
 struct Body {
-    min: [f64; 3],
-    max: [f64; 3],
+    /// Its center of mass.
+    center: Option<[f64; 3]>,
+    /// The corners of its box. A box of curved faces can be stated loosely, so it places only
+    /// a body that has no center.
+    corners: Option<[[f64; 3]; 2]>,
     volume: Option<f64>,
+    area: Option<f64>,
+}
+
+fn point(value: &Value) -> Option<[f64; 3]> {
+    let values = value.as_array()?;
+    let at = |n: usize| values.get(n).and_then(Value::as_f64);
+    Some([at(0)?, at(1)?, at(2)?])
+}
+
+fn near(a: &[f64; 3], b: &[f64; 3], slack: f64) -> bool {
+    a.iter().zip(b).all(|(a, b)| (a - b).abs() <= slack)
 }
 
 impl Body {
+    /// `None` when the row says nothing of where the body is.
     fn read(row: &Value) -> Option<Self> {
-        let corner = |key: &str| -> Option<[f64; 3]> {
-            let values = row.get("bbox")?.get(key)?.as_array()?;
-            let at = |n: usize| values.get(n).and_then(Value::as_f64);
-            Some([at(0)?, at(1)?, at(2)?])
-        };
-        Some(Self {
-            min: corner("min")?,
-            max: corner("max")?,
+        let corners = row
+            .get("bbox")
+            .and_then(|bbox| Some([point(bbox.get("min")?)?, point(bbox.get("max")?)?]));
+        let center = row.get("center_of_mass").and_then(point);
+        (center.is_some() || corners.is_some()).then(|| Self {
+            center,
+            corners,
             volume: row.get("volume_mm3").and_then(Value::as_f64),
+            area: row.get("area_mm2").and_then(Value::as_f64),
         })
     }
 
+    fn diagonal(&self) -> f64 {
+        self.corners.map_or(0.0, |[low, high]| {
+            low.iter()
+                .zip(high)
+                .map(|(low, high)| (high - low) * (high - low))
+                .sum::<f64>()
+                .sqrt()
+        })
+    }
+
+    /// Whether the two are one body at one place: position first, then volume.
     fn matches(&self, other: &Self) -> bool {
-        let size = self
-            .min
-            .iter()
-            .zip(&self.max)
-            .map(|(low, high)| (high - low).abs())
-            .fold(0.0, f64::max);
-        let slack = LENGTH_SLACK + LENGTH_SHARE * size;
-        let near =
-            |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= slack);
-        near(&self.min, &other.min)
-            && near(&self.max, &other.max)
-            && match (self.volume, other.volume) {
-                (Some(a), Some(b)) => (a - b).abs() <= VOLUME_SHARE * a.abs().max(b.abs()),
-                (a, b) => a.is_none() && b.is_none(),
+        let size = self.diagonal().max(other.diagonal());
+        let slack = (POSITION_DIAGONAL_RELATIVE * size).max(POSITION_MIN_MM);
+        let volume = match (self.volume, other.volume) {
+            (Some(a), Some(b)) => {
+                // Two meshes of one shape differ by their chords over its area.
+                let area = self.area.unwrap_or(0.0).abs() + other.area.unwrap_or(0.0).abs();
+                let mesh = area * (MESH_CHORD_RELATIVE * size).max(MESH_CHORD_FLOOR_MM);
+                (a - b).abs() <= VOLUME_RELATIVE * a.abs().max(b.abs()) + mesh
             }
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        let place = match (self.center, other.center, self.volume) {
+            (Some(a), Some(b), Some(_)) => near(&a, &b, slack),
+            _ => self
+                .corners
+                .zip(other.corners)
+                .is_some_and(|(a, b)| near(&a[0], &b[0], slack) && near(&a[1], &b[1], slack)),
+        };
+        place && volume
     }
 }
 
@@ -85,7 +114,7 @@ fn bodies(
         .and_then(Value::as_array)
         .ok_or("SolidCraft listed no bodies")?
         .iter()
-        .map(|row| Body::read(row).ok_or_else(|| "SolidCraft gave a body no box".to_owned()))
+        .map(|row| Body::read(row).ok_or_else(|| "SolidCraft did not place a body".to_owned()))
         .collect()
 }
 
@@ -107,7 +136,7 @@ impl SolidCraftWriter {
         let Some(cli) = evaluator else {
             return;
         };
-        if !matched || assembly.placements.len() < 2 {
+        if !matched || assembly.placements.len() < 2 || !body_owners::acts_by_name(bytes) {
             return;
         }
         let compared = (|| -> Result<usize, String> {
@@ -132,19 +161,33 @@ impl SolidCraftWriter {
                 )
                 .map_err(|err| err.to_string())?
             };
-            let limit = self.opening_budget();
-            let originals = bodies(cli.as_ref(), &originals, limit)?;
-            let written = bodies(cli.as_ref(), bytes, limit)?;
+            // The finished design was evaluated when it was checked, so only the originals
+            // take time here.
+            let budget = self.opening_budget();
+            let started = dutchman_core::time::Instant::now();
+            let written = bodies(cli.as_ref(), bytes, budget)?;
+            let left = budget.saturating_sub(started.elapsed());
+            if left.is_zero() {
+                return Err("no time was left for the check".to_owned());
+            }
+            let originals = bodies(cli.as_ref(), &originals, left)?;
             Ok(unmatched(&originals, &written))
         })();
-        let why = match compared {
+        let advice = "Compare the assembly with the original before you edit it.";
+        let (differs, why) = match compared {
             Ok(0) => return,
-            Ok(count) => format!(
-                "{count} bodies of the finished assembly are not the original ones at their place"
+            Ok(count) => (
+                true,
+                format!(
+                    "{count} bodies of the finished assembly are not the original ones at their \
+                     place. {advice}"
+                ),
             ),
-            Err(why) => format!("the bodies could not be compared place by place: {why}"),
+            Err(why) => (
+                false,
+                format!("the assembly was not compared with its original: {why}. {advice}"),
+            ),
         };
-        let differs = why.ends_with("at their place");
         report.push_at(
             Stage::SolidCraft,
             if differs {
@@ -173,9 +216,24 @@ mod tests {
     fn cube(x: f64, volume: f64) -> Body {
         Body::read(
             &json!({"bbox": {"min": [x, 0.0, 0.0], "max": [x + 10.0, 10.0, 10.0]},
-            "volume_mm3": volume}),
+            "center_of_mass": [x + 5.0, 5.0, 5.0], "volume_mm3": volume}),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_center_places_a_body_whatever_its_box() {
+        let body = |center: f64, side: f64| {
+            Body::read(
+                &json!({"bbox": {"min": [0.0, 0.0, 0.0], "max": [side, side, side]},
+                "center_of_mass": [center, 5.0, 5.0], "volume_mm3": 1000.0}),
+            )
+            .unwrap()
+        };
+        // A box stated loosely.
+        assert!(body(5.0, 10.0).matches(&body(5.0, 10.2)));
+        // A mirrored copy: one box and volume, another center.
+        assert!(!body(4.0, 10.0).matches(&body(6.0, 10.0)));
     }
 
     #[test]
