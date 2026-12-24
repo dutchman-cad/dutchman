@@ -1,8 +1,7 @@
 //! A second look at a body whose measures match: the surfaces it is made of. All faces on one
-//! plane or cylinder count together, so a face split in pieces or cut at a seam reads as one;
-//! cones, spheres, and tori are compared by their total area. SolidCraft gives a face's plane or
-//! cylinder from its surface, also for a body it measures from a mesh; only the area is then a
-//! mesh's.
+//! plane, cylinder, cone, sphere, or torus count together, so a face split in pieces or cut at a
+//! seam reads as one. SolidCraft gives these from the face's surface, also for a body it measures
+//! from a mesh; only the area is then a mesh's.
 use super::*;
 use crate::tolerances::{
     SURFACE_AREA, SURFACE_DIRECTION, SURFACE_MESH_AREA_RELATIVE, SURFACE_POSITION_MM,
@@ -23,6 +22,24 @@ enum Shape {
         point: [f64; 3],
     },
     Cylinder(ReplayedCylinder),
+    /// `axis` leads from the tip into the cone; `point` is on the face, which may be far from
+    /// the tip.
+    Cone {
+        apex: [f64; 3],
+        axis: [f64; 3],
+        half_angle: f64,
+        point: [f64; 3],
+    },
+    Sphere {
+        center: [f64; 3],
+        radius: f64,
+    },
+    Torus {
+        center: [f64; 3],
+        axis: [f64; 3],
+        major: f64,
+        minor: f64,
+    },
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -37,7 +54,68 @@ fn length(a: [f64; 3]) -> f64 {
     dot(a, a).sqrt()
 }
 
+fn along(a: [f64; 3], by: f64) -> [f64; 3] {
+    a.map(|value| value * by)
+}
+
+/// Whether two unit axes are one line's, either way along it.
+fn parallel(a: [f64; 3], b: [f64; 3]) -> bool {
+    1.0 - dot(a, b).abs() <= SURFACE_DIRECTION * SURFACE_DIRECTION
+}
+
+fn near(a: f64, b: f64) -> bool {
+    (a - b).abs() <= SURFACE_POSITION_MM
+}
+
+/// The point nearest `to` on the axis through `on`.
+fn foot(on: [f64; 3], axis: [f64; 3], to: [f64; 3]) -> [f64; 3] {
+    let back = minus(on, to);
+    minus(on, along(axis, dot(back, axis)))
+}
+
+/// Whether the cone from `apex` passes `point`: how far off it is, square to the cone's side.
+fn passes(apex: [f64; 3], axis: [f64; 3], half_angle: f64, point: [f64; 3]) -> bool {
+    let from = minus(point, apex);
+    let height = dot(from, axis);
+    let out = length(minus(from, along(axis, height)));
+    near(out * half_angle.cos(), height * half_angle.sin())
+}
+
 impl Shape {
+    /// The cone, sphere, or torus of a face, when SolidCraft gives it.
+    fn round(row: &Value, point: [f64; 3]) -> Option<Self> {
+        let number = |of: &Value, key: &str| of.get(key)?.as_f64().filter(|v| v.is_finite());
+        let triple = |of: &Value, key: &str| -> Option<[f64; 3]> {
+            let values = of.get(key)?.as_array()?;
+            let [x, y, z] = values.as_slice() else {
+                return None;
+            };
+            let finite = |v: &Value| v.as_f64().filter(|v| v.is_finite());
+            Some([finite(x)?, finite(y)?, finite(z)?])
+        };
+        if let Some(cone) = row.get("cone") {
+            return Some(Self::Cone {
+                apex: triple(cone, "apex")?,
+                axis: triple(cone, "axis")?,
+                half_angle: number(cone, "half_angle_deg")?.to_radians(),
+                point,
+            });
+        }
+        if let Some(sphere) = row.get("sphere") {
+            return Some(Self::Sphere {
+                center: triple(sphere, "center")?,
+                radius: number(sphere, "radius")?,
+            });
+        }
+        let torus = row.get("torus")?;
+        Some(Self::Torus {
+            center: triple(torus, "center")?,
+            axis: triple(torus, "axis")?,
+            major: number(torus, "major")?,
+            minor: number(torus, "minor")?,
+        })
+    }
+
     fn same(&self, other: &Self) -> bool {
         match (self, other) {
             (
@@ -63,37 +141,134 @@ impl Shape {
                     && (a.radius - b.radius).abs() <= SURFACE_POSITION_MM
                     && length(off) <= SURFACE_POSITION_MM
             }
+            (
+                Self::Cone {
+                    apex,
+                    axis,
+                    half_angle,
+                    point,
+                },
+                Self::Cone {
+                    apex: tip,
+                    axis: down,
+                    half_angle: angle,
+                    point: through,
+                },
+            ) => {
+                // Compared at the faces: the tip of a slim cone is far away, and moves a lot
+                // when its side moves little.
+                let axes_meet = |at: [f64; 3]| {
+                    let apart = minus(foot(*apex, *axis, at), foot(*tip, *down, at));
+                    length(apart) <= SURFACE_POSITION_MM
+                };
+                length(minus(*axis, *down)) <= SURFACE_DIRECTION
+                    && (half_angle - angle).abs() <= SURFACE_DIRECTION
+                    && axes_meet(*point)
+                    && axes_meet(*through)
+                    && passes(*apex, *axis, *half_angle, *through)
+                    && passes(*tip, *down, *angle, *point)
+            }
+            (
+                Self::Sphere { center, radius },
+                Self::Sphere {
+                    center: about,
+                    radius: other,
+                },
+            ) => near(*radius, *other) && length(minus(*center, *about)) <= SURFACE_POSITION_MM,
+            (
+                Self::Torus {
+                    center,
+                    axis,
+                    major,
+                    minor,
+                },
+                Self::Torus {
+                    center: about,
+                    axis: around,
+                    major: ring,
+                    minor: tube,
+                },
+            ) => {
+                parallel(*axis, *around)
+                    && near(*major, *ring)
+                    && near(*minor, *tube)
+                    && length(minus(*center, *about)) <= SURFACE_POSITION_MM
+            }
             _ => false,
         }
     }
 
     /// Its kind, then a number that two shapes which are [`Shape::same`] differ in by little
-    /// (a plane's offset along its normal, where a cylinder's axis passes the origin), then the
-    /// rest of it, so equal shapes sort together.
-    fn order(&self) -> [f64; 9] {
+    /// (a plane's offset along its normal, where a cylinder's or cone's axis passes the origin,
+    /// where a sphere's or torus's center is), then the rest of it, so equal shapes sort
+    /// together.
+    fn order(&self) -> [f64; 12] {
+        let none = 0.0;
         match self {
             Self::Plane {
                 normal: [a, b, c],
                 point: [x, y, z],
             } => {
                 let offset = a * x + b * y + c * z;
-                [0.0, offset, *a, *b, *c, *x, *y, *z, 0.0]
+                [0.0, offset, *a, *b, *c, *x, *y, *z, none, none, none, none]
             }
             Self::Cylinder(cylinder) => {
                 let ([a, b, c], [x, y, z]) = (cylinder.axis, cylinder.origin);
                 let along = dot(cylinder.origin, cylinder.axis);
                 let nearest = [x - a * along, y - b * along, z - c * along];
                 let place = dot(nearest, ACROSS);
-                [1.0, place, cylinder.radius, a, b, c, x, y, z]
+                [
+                    1.0,
+                    place,
+                    cylinder.radius,
+                    a,
+                    b,
+                    c,
+                    x,
+                    y,
+                    z,
+                    none,
+                    none,
+                    none,
+                ]
+            }
+            Self::Cone {
+                apex,
+                axis,
+                half_angle,
+                point: [u, v, w],
+            } => {
+                let place = dot(foot(*apex, *axis, [0.0; 3]), ACROSS);
+                let ([a, b, c], [x, y, z]) = (*axis, *apex);
+                [2.0, place, *half_angle, a, b, c, x, y, z, *u, *v, *w]
+            }
+            Self::Sphere { center, radius } => {
+                let [x, y, z] = *center;
+                let place = dot(*center, ACROSS);
+                [
+                    3.0, place, *radius, x, y, z, none, none, none, none, none, none,
+                ]
+            }
+            Self::Torus {
+                center,
+                axis,
+                major,
+                minor,
+            } => {
+                let ([a, b, c], [x, y, z]) = (*axis, *center);
+                let place = dot(*center, ACROSS);
+                [4.0, place, *major, *minor, a, b, c, x, y, z, none, none]
             }
         }
     }
 
-    /// How far from the origin the point it is given by is.
+    /// How far from the origin the point it is compared at is.
     fn reach(&self) -> f64 {
         match self {
             Self::Plane { point, .. } => length(*point),
             Self::Cylinder(cylinder) => length(cylinder.origin),
+            Self::Cone { point, .. } => length(*point),
+            Self::Sphere { center, .. } | Self::Torus { center, .. } => length(*center),
         }
     }
 
@@ -109,6 +284,30 @@ impl Shape {
                 at(c.origin),
                 at(c.axis)
             ),
+            Self::Cone {
+                apex,
+                axis,
+                half_angle,
+                ..
+            } => format!(
+                "the cone of half angle {:.3} degrees with its tip at {} along {}",
+                half_angle.to_degrees(),
+                at(*apex),
+                at(*axis)
+            ),
+            Self::Sphere { center, radius } => {
+                format!("the sphere of radius {radius:.3} mm about {}", at(*center))
+            }
+            Self::Torus {
+                center,
+                axis,
+                major,
+                minor,
+            } => format!(
+                "the torus of radii {major:.3} mm and {minor:.3} mm about {} along {}",
+                at(*center),
+                at(*axis)
+            ),
         }
     }
 }
@@ -120,7 +319,7 @@ const KINDS: [&str; 3] = ["cone", "sphere", "torus"];
 #[derive(Clone, Debug)]
 struct Face {
     area: f64,
-    /// Its surface, when it is a plane or a cylinder.
+    /// Its surface, when SolidCraft gives its place and size.
     shape: Option<Shape>,
     /// Its kind, when it is one of [`KINDS`].
     kind: Option<&'static str>,
@@ -134,7 +333,8 @@ impl Face {
                 normal,
                 point: face.point,
             }),
-            (None, cylinder) => cylinder.map(Shape::Cylinder),
+            (None, Some(cylinder)) => Some(Shape::Cylinder(cylinder)),
+            (None, None) => Shape::round(row, face.point),
         };
         let named = row.get("surface_type").and_then(Value::as_str);
         Some(Self {
@@ -168,15 +368,15 @@ enum Surfaces {
     Open(String),
 }
 
-/// One plane or cylinder, with the area each of two bodies has on faces given exactly by it.
+/// One surface, with the area each of two bodies has on faces given exactly by it.
 struct Surface {
     shape: Shape,
-    order: [f64; 9],
+    order: [f64; 12],
     source: f64,
     written: f64,
 }
 
-fn ordered(a: &[f64; 9], b: &[f64; 9]) -> std::cmp::Ordering {
+fn ordered(a: &[f64; 12], b: &[f64; 12]) -> std::cmp::Ordering {
     a.iter()
         .zip(b)
         .map(|(a, b)| a.total_cmp(b))
@@ -212,10 +412,10 @@ fn surfaces(source: &[Face], written: &[Face]) -> Vec<Surface> {
     surfaces
 }
 
-/// Compares the area each body has on every plane and cylinder of either, and of each other
-/// known kind, where `relative` is the share of an area that may differ. A body can lack area
-/// only where it has that much more free-form area than the other, and that is left open rather
-/// than passed.
+/// Compares the area each body has on every plane, cylinder, cone, sphere, and torus of either,
+/// where `relative` is the share of an area that may differ. A body can lack area only where it
+/// has that much more free-form area than the other, and that is left open rather than passed.
+/// So is a cone, sphere, or torus SolidCraft names without saying where it is.
 ///
 /// Faces on one surface are looked at once, and a surface is compared only with those near it in
 /// order, so this is a sort for most bodies. Its worst case is a body pair whose surfaces are all
@@ -224,6 +424,7 @@ fn compare(source: &[Face], written: &[Face], relative: f64) -> Surfaces {
     let free_source = area(source, Face::free_form);
     let free_written = area(written, Face::free_form);
     let mut open = None;
+    let mut unplaced = None;
     let mut weigh = |want: f64, got: f64, what: &dyn Fn() -> String| {
         let allowed = (relative * want.max(got)).max(SURFACE_AREA.0);
         let missing = (want - got).abs();
@@ -249,7 +450,7 @@ fn compare(source: &[Face], written: &[Face], relative: f64) -> Surfaces {
     // Two shapes that are the same are never further apart in order than this.
     let window = SURFACE_POSITION_MM + 2.0 * SURFACE_DIRECTION * reach;
     for (at, surface) in surfaces.iter().enumerate() {
-        let near = |other: &&Surface| {
+        let close = |other: &&Surface| {
             let [kind, place, ..] = surface.order;
             let [other_kind, other_place, ..] = other.order;
             kind.total_cmp(&other_kind).is_eq() && (place - other_place).abs() <= window
@@ -260,8 +461,8 @@ fn compare(source: &[Face], written: &[Face], relative: f64) -> Surfaces {
         for other in before
             .iter()
             .rev()
-            .take_while(near)
-            .chain(from.iter().take_while(near))
+            .take_while(close)
+            .chain(from.iter().take_while(close))
         {
             if surface.shape.same(&other.shape) {
                 want += other.source;
@@ -273,14 +474,16 @@ fn compare(source: &[Face], written: &[Face], relative: f64) -> Surfaces {
         }
     }
     for kind in KINDS {
-        let of_kind = |face: &Face| face.kind == Some(kind);
-        let differs = weigh(area(source, of_kind), area(written, of_kind), &|| {
-            format!("its {kind} faces")
-        });
-        if let Some(differs) = differs {
+        let of_kind = |face: &Face| face.shape.is_none() && face.kind == Some(kind);
+        let (want, got) = (area(source, of_kind), area(written, of_kind));
+        if let Some(differs) = weigh(want, got, &|| format!("its {kind} faces")) {
             return differs;
         }
+        if want.max(got) > SURFACE_AREA.0 {
+            unplaced.get_or_insert(kind);
+        }
     }
+    let open = open.or_else(|| unplaced.map(|kind| format!("its {kind} faces")));
     open.map_or(Surfaces::Same, Surfaces::Open)
 }
 
@@ -617,6 +820,111 @@ mod tests {
             bore(10.0, 30.0, 1.0, 3173.0),
         ];
         assert!(differ(&source, &written));
+    }
+
+    /// Two round grooves about the z axis of a turned part at the given heights, two V grooves,
+    /// and a ball pocket at the depth `ball`, as SolidCraft lists them.
+    fn turned(round: [f64; 2], vee: [f64; 2], ball: f64) -> Vec<Face> {
+        let mut rows = vec![
+            json!({"name": "wall", "area": 3000.0, "point": [30.0, 0.0, 1.0],
+            "cylinder": {"origin": [0.0, 0.0, 0.0], "axis": [0.0, 0.0, 1.0], "radius": 30.0}}),
+        ];
+        for z in round {
+            rows.push(
+                json!({"name": "round", "area": 580.0, "point": [29.0, 0.0, z],
+                "surface_type": "torus", "torus": {"center": [0.0, 0.0, z],
+                    "axis": [0.0, 0.0, 1.0], "major": 30.0, "minor": 1.0}}),
+            );
+        }
+        for z in vee {
+            for side in [1.0, -1.0] {
+                rows.push(json!({"name": "vee", "area": 262.0,
+                    "point": [29.5, 0.0, z + 0.5 * side], "surface_type": "cone",
+                    "cone": {"apex": [0.0, 0.0, z - 29.0 * side], "axis": [0.0, 0.0, side],
+                        "half_angle_deg": 45.0}}));
+            }
+        }
+        rows.push(
+            json!({"name": "ball", "area": 90.0, "point": [0.0, 0.0, ball - 5.0],
+            "surface_type": "sphere", "sphere": {"center": [0.0, 0.0, ball], "radius": 5.0}}),
+        );
+        rows.iter().filter_map(Face::of).collect()
+    }
+
+    #[test]
+    fn a_groove_or_pocket_in_another_place_differs_though_no_total_does() {
+        let source = turned([4.0, 16.0], [8.0, 12.0], 22.0);
+        assert_eq!(source.len(), 8);
+        assert_eq!(compare(&source, &source, SURFACE_AREA.1), Surfaces::Same);
+        for (written, surface) in [
+            (
+                turned([4.05, 16.0], [8.0, 12.0], 22.0),
+                "the torus of radii",
+            ),
+            // Moved apart alike, so not even the center of mass moves.
+            (turned([3.0, 17.0], [8.0, 12.0], 22.0), "the torus of radii"),
+            (turned([4.0, 16.0], [7.95, 12.05], 22.0), "the cone of half"),
+            (
+                turned([4.0, 16.0], [8.0, 12.0], 21.95),
+                "the sphere of radius",
+            ),
+        ] {
+            for relative in [SURFACE_AREA.1, SURFACE_MESH_AREA_RELATIVE] {
+                let said = compare(&source, &written, relative);
+                assert!(
+                    matches!(&said, Surfaces::Differ(want, _) if want.contains(surface)),
+                    "{said:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_round_face_in_two_halves_or_another_order_reads_as_one_surface() {
+        let source = turned([4.0, 16.0], [8.0, 12.0], 22.0);
+        let mut written: Vec<Face> = Vec::new();
+        for face in source.iter().rev() {
+            let half = Face {
+                area: face.area / 2.0,
+                ..face.clone()
+            };
+            // The other half is given by another point, and an axis has no way along it.
+            let mut other = half.clone();
+            match &mut other.shape {
+                Some(Shape::Cone { point, .. }) => point[0] = -point[0],
+                Some(Shape::Torus { axis, .. }) => *axis = axis.map(|value| -value),
+                _ => {}
+            }
+            written.extend([half, other]);
+        }
+        assert_eq!(compare(&source, &written, SURFACE_AREA.1), Surfaces::Same);
+        assert_eq!(compare(&written, &source, SURFACE_AREA.1), Surfaces::Same);
+    }
+
+    #[test]
+    fn a_slim_cone_is_compared_at_its_face_and_not_at_its_far_tip() {
+        // A 10 mm shaft drafted by a tenth of a degree: its tip is 2.9 m away.
+        let shaft = |out: f64| {
+            let half_angle = 0.1_f64.to_radians();
+            let tip = 100.0 + (5.0 + out) / half_angle.tan();
+            let shape = Shape::Cone {
+                apex: [0.0, 0.0, tip],
+                axis: [0.0, 0.0, -1.0],
+                half_angle,
+                point: [5.0 + out, 0.0, 100.0],
+            };
+            [face(Some(shape), Some("cone"), 300.0)]
+        };
+        let limit = SURFACE_AREA.1;
+        assert_eq!(compare(&shaft(0.0), &shaft(0.005), limit), Surfaces::Same);
+        assert!(differ(&shaft(0.0), &shaft(0.05)));
+    }
+
+    #[test]
+    fn a_round_face_without_its_place_is_left_open() {
+        let torus = [face(None, Some("torus"), 50.0)];
+        let said = compare(&torus, &torus, SURFACE_AREA.1);
+        assert_eq!(said, Surfaces::Open("its torus faces".to_owned()));
     }
 
     #[test]
