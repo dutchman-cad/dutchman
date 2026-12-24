@@ -56,7 +56,7 @@ pub(super) fn form(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     if !matches!(
         operation_kind(feature),
         Some("extrude" | "revolve" | "loft" | "sweep")
-    ) || !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+    ) || ctx.target_version < crate::SolidCraftVersion::V0_69_0
     {
         return None;
     }
@@ -280,13 +280,14 @@ pub(super) fn unname(features: &mut [Value], names: &[String]) {
     let Some(at) = maker(features, names) else {
         return;
     };
-    let used = features
-        .iter()
-        .flat_map(super::order::references)
-        .any(|reference| match reference {
-            super::order::Reference::Body(name) => names.iter().any(|given| given == name),
-            _ => false,
-        });
+    let used =
+        features
+            .iter()
+            .flat_map(super::order::references)
+            .any(|reference| match reference {
+                super::order::Reference::Body(name) => names.iter().any(|given| given == name),
+                _ => false,
+            });
     if !used {
         if let Some(fields) = features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove("body_names");

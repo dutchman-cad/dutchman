@@ -1846,6 +1846,9 @@ fn stored_halves(
     normal: [f64; 3],
     ctx: &Context,
 ) -> Option<[String; 2]> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return None;
+    }
     let own = source.get("id").and_then(Value::as_str)?;
     let states = ctx.states()?;
     // A body the reader only assumed shows nothing about what the split left.
@@ -2399,6 +2402,7 @@ mod tests {
                 {"id": "after", "input_of": "remove", "bodies": held}]});
         let mut ctx = Context::testing(&model);
         ctx.set_source(source);
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         ctx.named_bodies
             .push(("synthetic:cube:body#0".into(), "Block".into()));
         let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});

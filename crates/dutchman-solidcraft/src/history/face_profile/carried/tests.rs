@@ -673,7 +673,8 @@ fn tops(bodies: [([f64; 2], [f64; 2], f64); 2]) -> Value {
 /// An extrude that makes two solids, a fillet of the first of them, and a cut that picks the
 /// stored body `b`, after the proof on `before`. The error is why the cut stops.
 fn told_apart(state: &Value, before: &Replay) -> Result<Vec<Value>, (String, Vec<Value>)> {
-    let bodies = [("a", "Body 1"), ("b", "Body 2")].map(|(id, name)| (id.into(), name.into()));
+    let bodies =
+        [("a", "Body 1"), ("b", "Body 2")].map(|(id, name)| (id.to_owned(), name.to_owned()));
     let names = vec!["Body 1".to_owned(), "Body 2".to_owned()];
     let mut proof = solids(state, &bodies, names).unwrap();
     proof.feature = 2;

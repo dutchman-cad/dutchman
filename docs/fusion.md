@@ -110,9 +110,14 @@ timelines with empty slots also come through as neutral history. A Combine whose
 generated in another component binds them to the feature that made them. A Combine also maps
 when its input holds several bodies, as long as each body it selects is one an earlier feature
 named. The first body feature of a component is read against the bodies the model already held,
-so its new body keeps a name that a later cut or join of only some bodies can pick. A feature
-that made several bodies at once does not say which is which, and picking one of them stays
-unsupported. Selecting the same body twice, or a native body reference that resolves to no body, is
+so its new body keeps a name that a later cut or join of only some bodies can pick. An extrude,
+revolve, loft, or sweep that made several bodies at once does not say which is which. When a
+later step picks one of them, SolidCraft's replay before that step has to show it: for each of
+these bodies, exactly one rebuilt body has the flat faces stored for it, each with its whole
+boundary. The bodies then get the names of the solids they are. Otherwise the history stops at
+the step that picks one. Both pieces of a body split by a plane can be picked too, also one that
+a later step removes: the shapes stored before and after the split show the side each piece is
+on. Both need SolidCraft 0.69 or newer. Selecting the same body twice, or a native body reference that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.
