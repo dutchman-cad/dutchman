@@ -971,7 +971,7 @@ fn decode_native(
         }
         validate_decoded(&mut ir, depth, &policy, bytes.len() as u64, report)?;
         return Ok(Model {
-            ir: ir.into(),
+            ir,
             fidelity: None,
             name: design_name(path),
             source_file: path
@@ -980,8 +980,6 @@ fn decode_native(
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
-            preview: None,
-            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         });
