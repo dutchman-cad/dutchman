@@ -92,6 +92,16 @@ fn current_bodies<'a>(design: &'a Design, feature: &str) -> Option<BTreeSet<&'a 
         .map(|current| current.bodies.iter().map(|id| id.as_str()).collect())
 }
 
+/// Whether the scope of `definition` states its current state at `position`, up to date.
+fn current_state(design: &Design, definition: &str, position: &Position) -> bool {
+    design
+        .scopes
+        .iter()
+        .filter(|scope| scope.definition.as_str() == definition)
+        .flat_map(|scope| &scope.current)
+        .any(|current| current.status == EvaluationStatus::Current && current.at == *position)
+}
+
 /// The bodies a cut or an intersection works on, when it names every one of them and each is in
 /// `finals`. Such a step changes no other body. `None` when the source leaves any of them open.
 fn named_targets(
@@ -484,7 +494,10 @@ impl Index {
                     StateBase::Evaluation(id) => evaluations
                         .get(id.as_str())
                         .is_some_and(|base| base.status == EvaluationStatus::Current),
-                    StateBase::Empty | StateBase::Current(_) => true,
+                    StateBase::Empty => true,
+                    StateBase::Current(at) => {
+                        current_state(&ir.design, evaluation.scope.as_str(), at)
+                    }
                 };
                 if based
                     && evaluation.status == EvaluationStatus::Current
