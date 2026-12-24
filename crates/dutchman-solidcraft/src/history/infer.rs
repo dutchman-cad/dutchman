@@ -1112,6 +1112,11 @@ impl<'a> Trial<'a> {
             }
             Ok(_) => return None,
         };
+        // An intersection to both sides names each target in a step of its own, and only bodies
+        // the source proves. Its steps take no other list.
+        if targets.is_some() && mapped.get("type").and_then(Value::as_str) == Some("combine") {
+            return None;
+        }
         // Target bodies the typed record states win: an inferred scope that names other
         // bodies is not tried, leaving the trial without a scope or the ordinary mapping.
         if let (Some(targets), Some(stored)) = (targets, mapped.get("targets")) {

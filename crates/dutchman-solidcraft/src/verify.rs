@@ -710,6 +710,11 @@ pub enum VersionGate {
     MultiSideTaper,
     /// Two-sided extrudes with two non-blind ends, written as two one-sided extrudes.
     SplitTwoSidedExtrude,
+    /// Two-sided intersections with two non-blind ends: both sweeps make one tool body, and a
+    /// Combine keeps what each target shares with it. SolidCraft had all of these steps longer;
+    /// the gate starts at the default target, which is inside the support window. Older targets
+    /// keep the original geometry.
+    TwoSidedIntersection,
     /// Rigid moves of resolved earlier bodies. This feature-specific gate does not
     /// count towards an installed release's general history notice.
     MoveBody,
@@ -932,6 +937,7 @@ impl VersionGate {
             Self::UnequalRevolve
             | Self::CrossSketchPath
             | Self::StoredBodyTargets
+            | Self::TwoSidedIntersection
             | Self::MeasuredSplit
             | Self::StoredResultSplit
             | Self::PartSplit
@@ -7840,6 +7846,7 @@ mod version_tests {
             VersionGate::UnequalRevolve,
             VersionGate::CrossSketchPath,
             VersionGate::StoredBodyTargets,
+            VersionGate::TwoSidedIntersection,
             VersionGate::MeasuredSplit,
             VersionGate::StoredResultSplit,
             VersionGate::PartSplit,

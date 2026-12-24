@@ -6,9 +6,12 @@ use super::profile::{profile, profile_beside_text};
 use super::sketch::{dot, number, unit, v3, V3};
 use super::{name, Context};
 
+mod both_sides;
 mod offset_end;
 pub(super) mod open_join;
 mod planes;
+
+pub(super) use both_sides::makes_own_tool;
 
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
@@ -1263,7 +1266,11 @@ fn map_ends(
             }
         }
     };
-    let body_names = body_names(feature, ctx, operation);
+    // The body of a tool is not one of the source's: it takes none of their names or colors.
+    let body_names = match definition.get(both_sides::TOOL_BODY).and_then(Value::as_str) {
+        Some(tool) => Some(vec![tool.to_owned()]),
+        None => body_names(feature, ctx, operation),
+    };
     if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
             ("new_body", Some(end)) => {
@@ -1734,21 +1741,8 @@ pub(super) fn cuts_outside(definition: &Value) -> bool {
     })
 }
 
-/// A union of opposite sweeps distributes over join and cut, but not intersection:
-/// successive intersections would retain only their common sketch plane.
-fn map_split(
-    feature: &Value,
-    definition: &Value,
-    ctx: &mut Context,
-    preceding: &[Value],
-) -> Result<Value, String> {
-    let op = operation(definition.get("op"))?;
-    if op == "intersect" {
-        return Err("a two-sided non-blind intersection is not supported yet: successive intersections cannot retain the union of both sides".to_owned());
-    }
-    if definition.get("solid").and_then(Value::as_bool) == Some(false) {
-        return Err("a two-sided non-blind sheet extrude is not supported yet: its two sheets cannot be joined as a solid".to_owned());
-    }
+/// The two one-sided extrudes that together sweep what a two-sided one does, first side first.
+fn one_sided_halves(definition: &Value) -> Result<(Value, Value), String> {
     let mut first = definition.clone();
     let mut second = definition.clone();
     let first_fields = first
@@ -1788,6 +1782,51 @@ fn map_split(
             }
         }
     }
+    Ok((first, second))
+}
+
+/// Gives the second half of a split extrude the sketch and profiles of the first. A half drawn on
+/// a sketch of its own start plane keeps its own: the other half's start is measured from another
+/// plane.
+fn share_profile(first: &Value, second: &mut Value, ctx: &Context) {
+    let moved = |half: &Value| {
+        let sketch = half.get("sketch").and_then(Value::as_u64);
+        ctx.extra.iter().any(|row| {
+            sketch.is_some()
+                && row.get("id").and_then(Value::as_u64) == sketch
+                && row.get(START_PROFILE).is_some()
+        })
+    };
+    if moved(first) || moved(second) {
+        return;
+    }
+    let Some(fields) = second.as_object_mut() else {
+        return;
+    };
+    for key in ["sketch", "profiles"] {
+        if let Some(value) = first.get(key) {
+            fields.insert(key.to_owned(), value.clone());
+        }
+    }
+}
+
+/// A union of opposite sweeps distributes over join and cut, but not intersection:
+/// successive intersections would retain only their common sketch plane, so an intersection
+/// builds the union first ([`both_sides`]).
+fn map_split(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+    preceding: &[Value],
+) -> Result<Value, String> {
+    if definition.get("solid").and_then(Value::as_bool) == Some(false) {
+        return Err("a two-sided non-blind sheet extrude is not supported yet: its two sheets cannot be joined as a solid".to_owned());
+    }
+    let op = operation(definition.get("op"))?;
+    if op == "intersect" {
+        return both_sides::map(feature, definition, ctx, preceding);
+    }
+    let (first, mut second) = one_sided_halves(definition)?;
     // SplitTwoSidedExtrude targets all have scoped body selection.
     let earlier_bodies = ctx.builds;
     let earlier_proofs = ctx.blends.len();
@@ -1811,12 +1850,8 @@ fn map_split(
     }
     // Each half's region is checked, and enlarged when needed, against its own input body,
     // so the halves of such a cut never share one.
-    if let Some(fields) = b.as_object_mut().filter(|_| !cuts_a_region(definition)) {
-        for key in ["sketch", "profiles"] {
-            if let Some(value) = a.get(key) {
-                fields.insert(key.to_owned(), value.clone());
-            }
-        }
+    if !cuts_a_region(definition) {
+        share_profile(&a, &mut b, ctx);
     }
     if a.get("operation").and_then(Value::as_str) == Some("new_body") {
         if let Some(names) = a.get("body_names") {

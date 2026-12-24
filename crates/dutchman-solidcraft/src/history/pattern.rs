@@ -194,6 +194,9 @@ pub(crate) fn map(
                     .feature_names
                     .get(id)
                     .ok_or("it patterns a feature that did not map")?;
+                if super::extrude::makes_own_tool(id, name, ctx, preceding) {
+                    return Err("patterns and mirrors of an intersection to both sides are not supported yet: its last step uses up a body that its first steps make".to_owned());
+                }
                 if ctx.hollow_coils.contains(id) {
                     return Err("patterns of a coil of hollow section are not supported yet: SolidCraft builds it from two features, and copies of the second one would not cut the copies of the first".to_owned());
                 }

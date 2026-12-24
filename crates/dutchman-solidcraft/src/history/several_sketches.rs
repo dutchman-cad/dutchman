@@ -190,6 +190,10 @@ fn sweeps(
             "revolve" => revolve::map(&source, definition, ctx)?,
             _ => return Err(malformed.into()),
         };
+        // Each intersection would keep only what the one before it left.
+        if sweep.get("type").and_then(Value::as_str) == Some("combine") {
+            return Err("an intersection of several sketches to both sides is not supported yet: one intersection for each sketch would keep only their common part".into());
+        }
         // The other half of a sweep to both sides names its sketch too.
         for half in ctx.extra.iter_mut().skip(earlier_rows) {
             if half.get("type").and_then(Value::as_str) == Some("extrude") {
