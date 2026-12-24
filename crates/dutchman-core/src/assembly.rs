@@ -1487,19 +1487,33 @@ fn local_components_in_document(
     });
     let (joints, facing_assumed, mut left_out) =
         joints(&ordered, &frame_paths, &frame_worlds, &inserted);
-    let elsewhere: Vec<Joint> = joint_container_frames(
+    let elsewhere_rows = joint_container_frames(
         &own_joints_elsewhere(&source_joints, &occurrences, &tree.paths),
         &aliases,
         &frame_paths,
         &frame_worlds,
         &inserted,
         &stated,
-    )
-    .iter()
-    // What such a joint can't carry over is noted where the file states it.
-    .filter_map(|row| joint(row, &frame_paths, &frame_worlds, &inserted).ok())
-    .map(|(joint, ..)| joint)
-    .collect();
+    );
+    let mut elsewhere: Vec<Joint> = Vec::new();
+    for row in &elsewhere_rows {
+        match joint(row, &frame_paths, &frame_worlds, &inserted) {
+            Ok((own, ..)) => elsewhere.push(own),
+            // A joint that can't be read where the file states it has its note there.
+            Err(reason) => {
+                let read_where_stated = normalized.iter().any(|stated| {
+                    stated.get("id") == row.get("id")
+                        && joint(stated, &frame_paths, &frame_worlds, &inserted).is_ok()
+                });
+                if read_where_stated {
+                    left_out.push(JointNote {
+                        text: format!("{ONE_PLACEMENT}: {reason}"),
+                        family: family(row),
+                    });
+                }
+            }
+        }
+    }
 
     let own_part = if !loose.is_empty() {
         parts.push(tree.sliced(Slice::Loose, &loose, model.name.clone())?);
@@ -1577,18 +1591,26 @@ fn local_components_in_document(
         identities,
         definitions,
     };
+    // The joints the file states for a placement itself, which take the place of the
+    // component's own there. Two joints of one component between the same parts are both kept.
+    let stated_joints = assembly.joints.len();
     for joint in elsewhere {
-        let joined = assembly.joints.iter().any(|other| {
-            (other.a == joint.a && other.b == joint.b) || (other.a == joint.b && other.b == joint.a)
+        let joined = assembly.joints.iter().take(stated_joints).any(|other| {
+            ((other.a == joint.a && other.b == joint.b)
+                || (other.a == joint.b && other.b == joint.a))
+                && std::mem::discriminant(&other.motion) == std::mem::discriminant(&joint.motion)
+                && (!other.suppressed || joint.suppressed)
         });
-        // The file states one angle or distance, which isn't this placement's: the joint is
-        // written where its parts already meet, and never moves them.
-        let meets = world_at(&assembly, &joint.a)
-            .zip(world_at(&assembly, &joint.b))
-            .is_some_and(|(a, b)| as_built(&a, &b, &joint).is_some());
         if joined {
             continue;
         }
+        // The file states one angle or distance, which isn't this placement's: the joint is
+        // written where its parts already meet, and never moves them. A suppressed one holds
+        // nothing, so it is kept either way.
+        let meets = joint.suppressed
+            || world_at(&assembly, &joint.a)
+                .zip(world_at(&assembly, &joint.b))
+                .is_some_and(|(a, b)| as_built(&a, &b, &joint).is_some());
         if meets {
             assembly.joints.push(joint);
         } else {
@@ -1764,6 +1786,10 @@ const NOT_PLACED: &str = "it joins a component the design does not place";
 /// What a joint holds when its part isn't written but the design says where the part is.
 const HOLDS_AROUND: &str = "it is written, but it holds the whole component around its part, \
      because the part isn't written";
+
+/// Starts the note for a component's own joint that isn't written in one of its placements.
+const ONE_PLACEMENT: &str =
+    "a joint of a component placed more than once is left out in one placement";
 
 /// Why a component's own joint isn't written in one of its other placements.
 const APART: &str = "a joint of a component placed more than once is left out in one placement, \
