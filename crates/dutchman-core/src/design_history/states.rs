@@ -657,12 +657,95 @@ pub struct StateIndex<'a> {
 /// The id of a composed state and its sampled input rows.
 type Sample = (String, Option<Value>);
 
+/// The bodies of a state whose faces are found by looking through all of its records. For more
+/// of them it pays to sort the records first.
+const SCANNED_BODIES: usize = 4;
+
+/// The places of a state's regions, shells and faces, sorted by the record each is under. Places
+/// rather than ids: several states are kept, and each has all records of the model.
+struct FaceOrder {
+    regions: Vec<usize>,
+    shells: Vec<usize>,
+    faces: Vec<usize>,
+}
+
+impl FaceOrder {
+    fn of(topology: &Topology) -> Self {
+        fn sorted<'t, T>(rows: &'t [T], parent: impl Fn(&'t T) -> &'t str) -> Vec<usize> {
+            let mut order: Vec<usize> = (0..rows.len()).collect();
+            order.sort_by_key(|at| rows.get(*at).map(&parent));
+            order
+        }
+        Self {
+            regions: sorted(&topology.regions, |region| region.body.as_str()),
+            shells: sorted(&topology.shells, |shell| shell.region.as_str()),
+            faces: sorted(&topology.faces, |face| face.shell.as_str()),
+        }
+    }
+
+    /// What [`faces`] finds in `topology`, which this order was made from.
+    fn faces(&self, topology: &Topology, body: &str) -> BTreeSet<String> {
+        fn under<'t, T>(
+            rows: &'t [T],
+            order: &[usize],
+            parent: impl Fn(&'t T) -> &'t str,
+            wanted: &str,
+        ) -> Vec<&'t T> {
+            let start =
+                order.partition_point(|at| rows.get(*at).is_some_and(|row| parent(row) < wanted));
+            order
+                .get(start..)
+                .unwrap_or_default()
+                .iter()
+                .map_while(|at| rows.get(*at).filter(|row| parent(row) == wanted))
+                .collect()
+        }
+        // As sets: a repeated id reaches every record under it, and once.
+        let regions = under(
+            &topology.regions,
+            &self.regions,
+            |region| region.body.as_str(),
+            body,
+        );
+        let regions: BTreeSet<&str> = regions.iter().map(|region| region.id.as_str()).collect();
+        let shells: BTreeSet<&str> = regions
+            .into_iter()
+            .flat_map(|region| {
+                under(
+                    &topology.shells,
+                    &self.shells,
+                    |shell| shell.region.as_str(),
+                    region,
+                )
+            })
+            .map(|shell| shell.id.as_str())
+            .collect();
+        shells
+            .into_iter()
+            .flat_map(|shell| {
+                under(
+                    &topology.faces,
+                    &self.faces,
+                    |face| face.shell.as_str(),
+                    shell,
+                )
+            })
+            .map(|face| face.id.as_str().to_owned())
+            .collect()
+    }
+}
+
+/// The names of a state's bodies, by body id. Shared with every reader of the state.
+type BodyNames = Rc<BTreeMap<String, Option<String>>>;
+
 struct StoredState {
     /// The evaluation this state was composed for. Evaluations that change nothing share the
     /// state of their base, and with it this id.
     id: String,
-    body_names: OnceCell<BTreeMap<String, Option<String>>>,
-    body_faces: RefCell<BTreeMap<String, BTreeSet<String>>>,
+    body_names: OnceCell<BodyNames>,
+    body_faces: RefCell<BTreeMap<String, Rc<BTreeSet<String>>>>,
+    /// Made when the faces of more than [`SCANNED_BODIES`] bodies are asked for.
+    face_order: OnceCell<FaceOrder>,
     state: Rc<ResolvedState>,
     shared_records: OnceCell<Rc<Topology>>,
 }
@@ -685,12 +768,20 @@ impl StoredState {
             && self.state.names().len() <= SAMPLED_EDGES
     }
 
-    fn faces(&self, body: &str) -> BTreeSet<String> {
-        self.body_faces
-            .borrow_mut()
-            .entry(body.to_owned())
-            .or_insert_with(|| faces(self.state.records(), body))
-            .clone()
+    fn faces(&self, body: &str) -> Rc<BTreeSet<String>> {
+        let mut read = self.body_faces.borrow_mut();
+        if let Some(held) = read.get(body) {
+            return held.clone();
+        }
+        let records = self.state.records();
+        let held = Rc::new(if read.len() < SCANNED_BODIES {
+            faces(records, body)
+        } else {
+            let order = self.face_order.get_or_init(|| FaceOrder::of(records));
+            order.faces(records, body)
+        });
+        read.insert(body.to_owned(), held.clone());
+        held
     }
 }
 
@@ -989,6 +1080,7 @@ impl<'a> StateIndex<'a> {
             id: item.id.as_str().to_owned(),
             body_names: OnceCell::new(),
             body_faces: RefCell::new(BTreeMap::new()),
+            face_order: OnceCell::new(),
             shared_records: OnceCell::new(),
             state: Rc::new(state),
         }))
@@ -1130,7 +1222,7 @@ impl<'a> StateIndex<'a> {
         }
         let held = |position: &Position| {
             bodies(self, place.scope, position)
-                .map(|(_, bodies, _)| bodies.into_keys().collect::<BTreeSet<_>>())
+                .map(|(_, bodies, _)| bodies.keys().cloned().collect::<BTreeSet<_>>())
         };
         if self.evaluations.at(place.scope, &place.before).is_some() {
             return held(&place.before);
@@ -1182,8 +1274,8 @@ impl<'a> StateIndex<'a> {
         let place = self.outputs.places.get(feature)?;
         let before = self.held_before(place)?;
         let (evaluation, after, _) = bodies(self, place.scope, &place.after)?;
-        let mut new = after.into_keys().filter(|id| !before.contains(id));
-        let body = new.next()?;
+        let mut new = after.keys().filter(|id| !before.contains(*id));
+        let body = new.next()?.clone();
         if new.next().is_some() {
             return None;
         }
@@ -1229,7 +1321,7 @@ impl<'a> StateIndex<'a> {
             if faces.is_empty() || !self.final_faces().same(id, &faces) {
                 return None;
             }
-            held.extend(faces);
+            held.extend(faces.iter().cloned());
             found.push(StateBody {
                 id: (*id).to_owned(),
                 name: after.get(*id)?.clone(),
@@ -1633,11 +1725,11 @@ impl<'a> StateIndex<'a> {
             return None;
         }
         Some(
-            held.into_iter()
+            held.iter()
                 .map(|(id, name)| StateBody {
                     state_of: Some(id.clone()),
-                    id,
-                    name,
+                    id: id.clone(),
+                    name: name.clone(),
                     evaluation: evaluation.clone(),
                 })
                 .collect(),
@@ -1658,8 +1750,9 @@ impl<'a> StateIndex<'a> {
             .unwrap_or_default();
         Some(
             after
-                .into_keys()
-                .filter(|id| !before.contains_key(id))
+                .keys()
+                .filter(|id| !before.contains_key(*id))
+                .cloned()
                 .collect(),
         )
     }
@@ -1757,7 +1850,8 @@ impl<'a> StateIndex<'a> {
             Some(
                 bodies(self, stop.scope, stop.position)?
                     .1
-                    .into_keys()
+                    .keys()
+                    .cloned()
                     .collect(),
             )
         };
@@ -1808,13 +1902,14 @@ impl<'a> StateIndex<'a> {
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
         let before = match bodies(self, place.scope, &place.before) {
             Some((_, held, _)) => held,
-            None if matches!(place.before, Position::Start(_)) => BTreeMap::new(),
+            None if matches!(place.before, Position::Start(_)) => BodyNames::default(),
             None => return None,
         };
         Some(
             after
-                .into_keys()
-                .filter(|id| !before.contains_key(id))
+                .keys()
+                .filter(|id| !before.contains_key(*id))
+                .cloned()
                 .collect(),
         )
     }
@@ -1924,11 +2019,8 @@ impl<'a> StateIndex<'a> {
 
     /// Whether a final body has exactly the faces `held`.
     fn is_final_shape(&self, held: &BTreeSet<String>) -> bool {
-        self.ir
-            .geometry
-            .bodies
-            .iter()
-            .any(|body| faces(&self.ir.geometry, body.id.as_str()) == *held)
+        let finished = self.final_faces();
+        finished.bodies.iter().any(|body| finished.same(body, held))
     }
 
     fn state_body(&self, evaluation: &Evaluation, body: &cadmpeg_ir::topology::Body) -> StateBody {
@@ -2152,7 +2244,7 @@ impl<'a> StateIndex<'a> {
     pub(super) fn input_bodies(&self, feature: &str) -> Option<Value> {
         let place = self.outputs.places.get(feature)?;
         let (id, held, _) = bodies(self, place.scope, &place.before)?;
-        let mut held = held.into_keys().collect::<Vec<_>>();
+        let mut held = held.keys().cloned().collect::<Vec<_>>();
         if self.omits_at(place.scope, &place.before) {
             held.push(OMITTED_BODIES.to_owned());
         }
@@ -2586,7 +2678,7 @@ pub(super) struct Solids {
 }
 
 /// A stored state's evaluation id, body names by body id, and records.
-type StateBodies = (String, BTreeMap<String, Option<String>>, Rc<StoredState>);
+type StateBodies = (String, BodyNames, Rc<StoredState>);
 
 /// The bodies of the state of `scope` at `position`, with their names, when it is stored and
 /// resolves.
@@ -2596,13 +2688,12 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
     let named = state
         .body_names
         .get_or_init(|| {
-            state
-                .state
-                .records()
-                .bodies
-                .iter()
-                .map(|body| (body.id.as_str().to_owned(), body.name.clone()))
-                .collect()
+            let bodies = state.state.records().bodies.iter();
+            Rc::new(
+                bodies
+                    .map(|body| (body.id.as_str().to_owned(), body.name.clone()))
+                    .collect(),
+            )
         })
         .clone();
     Some((evaluation.id.as_str().to_owned(), named, state))
@@ -2909,19 +3000,20 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
     let mut found = Vec::new();
-    for (id, name) in after {
-        if before.contains_key(&id) {
+    for (id, name) in after.iter() {
+        if before.contains_key(id) {
             continue;
         }
         // A body the state names without any face states no shape: it is an identity, which
         // `identity_results` reports, and no body a conversion could read again.
-        if records.faces(&id).is_empty() {
+        let faces = records.faces(id);
+        if faces.is_empty() {
             continue;
         }
         let state_of = if index.final_faces().bodies.contains(id.as_str()) {
             // The final geometry holds this body: the state is only of use when a later feature
             // has changed it.
-            if index.final_faces().same(&id, &records.faces(&id)) {
+            if index.final_faces().same(id, &faces) {
                 continue;
             }
             Some(id.clone())
@@ -2929,8 +3021,8 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
             None
         };
         found.push(StateBody {
-            id,
-            name,
+            id: id.clone(),
+            name: name.clone(),
             evaluation: evaluation.clone(),
             state_of,
         });
@@ -2960,12 +3052,13 @@ fn final_outputs_at(index: &StateIndex<'_>, place: Option<&Place<'_>>) -> Vec<St
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
     after
-        .into_keys()
+        .keys()
         .filter(|id| {
-            !before.contains_key(id)
+            !before.contains_key(*id)
                 && index.final_faces().bodies.contains(id.as_str())
                 && index.final_faces().same(id, &records.faces(id))
         })
+        .cloned()
         .collect()
 }
 
@@ -3019,11 +3112,11 @@ fn consumed_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
         return Vec::new();
     };
     before
-        .into_iter()
-        .filter(|(id, _)| !after.contains_key(id))
+        .iter()
+        .filter(|(id, _)| !after.contains_key(*id))
         .map(|(id, name)| StateBody {
-            id,
-            name,
+            id: id.clone(),
+            name: name.clone(),
             evaluation: evaluation.clone(),
             state_of: None,
         })

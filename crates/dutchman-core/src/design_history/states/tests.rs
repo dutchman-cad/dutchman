@@ -1658,6 +1658,38 @@ fn long_history_reads_each_state_and_the_final_faces_once() {
 }
 
 #[test]
+fn a_state_gives_every_reader_the_same_names_and_faces() {
+    let mut ir = design_only(
+        vec![feature(1, "Step", extrude(1, Some(blind(2.0)), new_body()))],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let geometry = serde_json::to_value(&ir.geometry).unwrap();
+    ir.design.evaluations = vec![serde_json::from_value(state(1, 1, &geometry)).unwrap()];
+    let index = super::StateIndex::new(&ir);
+    let evaluation = &ir.design.evaluations[0];
+    let stored = index.resolve(evaluation).unwrap();
+    let cube = "synthetic:cube:body#0";
+    let first = stored.faces(cube);
+    assert_eq!(first.len(), 6);
+    assert!(std::rc::Rc::ptr_eq(&first, &stored.faces(cube)));
+    assert!(index.is_final_shape(&first));
+    let mut fewer = first.as_ref().clone();
+    fewer.pop_first();
+    assert!(!index.is_final_shape(&fewer));
+    // Past the bodies that are looked for one by one.
+    for n in 0..=super::SCANNED_BODIES {
+        assert!(stored.faces(&format!("none#{n}")).is_empty());
+    }
+    assert!(stored.face_order.get().is_some());
+    let place = index.outputs.places.get(feature_id(1).as_str()).unwrap();
+    let (_, names, _) = super::bodies(&index, place.scope, &place.after).unwrap();
+    let (_, again, _) = super::bodies(&index, place.scope, &place.after).unwrap();
+    assert!(std::rc::Rc::ptr_eq(&names, &again));
+    assert!(names.contains_key(cube));
+}
+
+#[test]
 fn indexed_final_faces_match_a_scan_with_repeated_ids() {
     let ir = history(|_, _| Vec::new());
     let mut topology = ir.geometry.clone();
@@ -1668,6 +1700,7 @@ fn indexed_final_faces_match_a_scan_with_repeated_ids() {
     topology.faces.extend(second.faces.iter().cloned());
     let compare = |topology: &cadmpeg_ir::document::Topology, counts: [usize; 2]| {
         let index = super::FinalFaces::new(topology);
+        let order = super::FaceOrder::of(topology);
         for (body, count) in [
             ("synthetic:cube:body#0", counts[0]),
             ("synthetic:earlier:body#0", counts[1]),
@@ -1675,6 +1708,7 @@ fn indexed_final_faces_match_a_scan_with_repeated_ids() {
         ] {
             let mut scanned = super::faces(topology, body);
             assert_eq!(scanned.len(), count, "{body}");
+            assert_eq!(order.faces(topology, body), scanned, "{body}");
             assert!(index.same(body, &scanned), "{body}");
             assert!(index
                 .of(body)
