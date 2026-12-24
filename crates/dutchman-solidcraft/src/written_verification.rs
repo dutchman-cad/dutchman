@@ -1,8 +1,10 @@
 //! Deadline-limited checking of an immutable, already constructed archive.
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dutchman_core::{Check, CheckLimit, FailedStep, Report, Severity, StepKind, UncheckedSteps};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::{SolidCraftWriter, Verification};
 
@@ -13,11 +15,35 @@ const MAX_FEATURES: usize = 100_000;
 /// The most failed steps that get a loss of their own; the count names them all.
 const NAMED_LOSSES: usize = 100;
 
+/// The hash of the bytes that were opened, and the answer.
+type Opened = ([u8; 32], Value);
+
+/// The answer the last opening check of a conversion got, with the hash of the bytes it opened.
+/// Only an answer without a failed step is kept.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LastOpening(Arc<Mutex<Option<Opened>>>);
+
+impl LastOpening {
+    pub(crate) fn keep(&self, design: &[u8], answer: Value) {
+        if let Ok(mut last) = self.0.lock() {
+            *last = Some((Sha256::digest(design).into(), answer));
+        }
+    }
+
+    /// The answer, when it was for exactly these bytes.
+    pub(crate) fn of(&self, design: &[u8]) -> Option<Value> {
+        let hash: [u8; 32] = Sha256::digest(design).into();
+        let last = self.0.lock().ok()?.take()?;
+        (last.0 == hash).then_some(last.1)
+    }
+}
+
 impl SolidCraftWriter {
     pub(crate) fn verify_written(
         &self,
         model: &dutchman_core::Model,
         bytes: &[u8],
+        opening: &LastOpening,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) {
@@ -78,6 +104,7 @@ impl SolidCraftWriter {
         });
         let mut step = "saved design".to_owned();
         let mut failed: Vec<FailedStep> = Vec::new();
+        let mut from_build = false;
         let result = (|| -> Result<(), String> {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
@@ -90,13 +117,18 @@ impl SolidCraftWriter {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
             }
-            let result = cli
-                .measure(
-                    bytes,
-                    remaining(allowance, started)?,
-                    "saved design opening",
-                )
-                .map_err(|why| limit_reason(why, started.elapsed()))?;
+            // A check without time left stays unfinished, also when an answer is at hand.
+            let time = remaining(allowance, started)?;
+            let known = cli.answers_alike().then(|| opening.of(bytes)).flatten();
+            let result = match known {
+                Some(answer) => {
+                    from_build = true;
+                    answer
+                }
+                None => cli
+                    .measure(bytes, time, "saved design opening")
+                    .map_err(|why| limit_reason(why, started.elapsed()))?,
+            };
             failed = failed_steps(&result);
             accepted(&result)?;
             if rolls {
@@ -213,6 +245,7 @@ impl SolidCraftWriter {
         report.record_verification_checks(
             json!({"subject":"saved design", "kind":"saved_design_replay",
             "status":if incomplete.is_some() {"incomplete"} else {"complete"},
+            "opening":if from_build {"from_build"} else {"own"},
             "step":step,"reason":incomplete,"checked":checked,"not_checked":total_features.saturating_sub(checked),"features":features}),
         );
     }
