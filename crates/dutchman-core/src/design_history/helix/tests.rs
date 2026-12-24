@@ -960,7 +960,7 @@ fn a_coil_section_may_close_an_arc_but_an_arc_alone_is_no_region() {
         "arc",
         "arc",
         json!({"center":{"u":0.,"v":0.},"radius":3.,
-            "start_angle":-std::f64::consts::FRAC_PI_2,"end_angle":std::f64::consts::FRAC_PI_2}),
+            "start":-std::f64::consts::FRAC_PI_2,"end":std::f64::consts::FRAC_PI_2}),
     );
     let chord = line("chord", [0., 3.], [0., -3.]);
     coil_region(vec![arc.clone(), chord], &["arc", "chord"], true).unwrap();
