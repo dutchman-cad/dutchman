@@ -9979,7 +9979,10 @@ mod tests {
     #[test]
     fn a_face_that_can_lie_in_another_copy_of_the_component_is_noted_unless_a_cap_shows_it() {
         let id = crate::design_history::tests::feature_id(1);
-        assert_eq!(own_copies(&flat(), false, true, false), [id.clone()]);
+        assert_eq!(
+            own_copies(&flat(), false, true, false),
+            std::slice::from_ref(&id)
+        );
         // Placed once, or in a component the pick names, there is no other copy to lie in.
         assert!(own_copies(&flat(), false, false, false).is_empty());
         assert!(own_copies(&flat(), true, true, false).is_empty());

@@ -391,15 +391,18 @@ mod tests {
         ])
     }
 
+    const OCCURRENCE: &str = "test:design:occurrence#";
+
     fn path(steps: &[&str]) -> Value {
         steps
             .iter()
+            .map(|id| format!("{OCCURRENCE}{id}"))
             .map(|id| json!({"occurrence": {"kind": "occurrence", "value": id}}))
             .collect()
     }
 
     fn row(id: &str) -> Option<Value> {
-        let (transform, overrides) = match id {
+        let (transform, overrides) = match id.strip_prefix(OCCURRENCE)? {
             "outer" => (turned_at(10.0), json!([])),
             "middle" => (at(5.0), json!([])),
             "inner" => (at(2.0), json!([])),
