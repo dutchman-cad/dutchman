@@ -3361,11 +3361,15 @@ pub fn made_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
 }
 
 /// Whether `operation` leaves every body as it is: a sheet metal rule and a flat pattern, which
-/// SolidWorks puts before the first wall, and Fusion's New Component item, which starts an empty
-/// component. A component made from bodies is an item of another type.
+/// SolidWorks puts before the first wall, its picture in a sketch and its camera, and Fusion's New
+/// Component item, which starts an empty component. A component made from bodies is an item of
+/// another type.
 fn leaves_every_body(operation: &FeatureOperation) -> bool {
     match operation {
-        FeatureOperation::Native { kind, .. } => kind.as_str() == "f3d:NewComponent",
+        FeatureOperation::Native { kind, .. } => matches!(
+            kind.as_str(),
+            "f3d:NewComponent" | "sldprt:Sketch Picture" | "sldprt:Camera"
+        ),
         FeatureOperation::SheetMetal(sheet) => matches!(
             sheet.kind,
             SheetMetalKind::ApplyRule { .. } | SheetMetalKind::FlatPattern { .. }

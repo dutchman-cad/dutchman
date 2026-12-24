@@ -1184,6 +1184,8 @@ fn input_after_skips_only_steps_without_a_state_that_cannot_change_a_body() {
         sheet(rule),
         placed("NewComponent"),
         item("f3d:NewComponent"),
+        item("sldprt:Sketch Picture"),
+        item("sldprt:Camera"),
         solid(true),
     ] {
         assert_eq!(input_after_of_cut_after(vec![idle.clone()]), base, "{idle}");
@@ -1198,6 +1200,7 @@ fn input_after_skips_only_steps_without_a_state_that_cannot_change_a_body() {
         placed("Component Insert"),
         item("f3d:BodyToComponent"),
         item("f3d:Unknown"),
+        item("sldprt:Mirror"),
         solid(false),
     ] {
         assert_eq!(
@@ -1243,6 +1246,35 @@ fn a_body_after_a_new_component_is_named_beside_omitted_ones() {
     let none: [&str; 0] = [];
     assert_eq!(step("f3d:BodyToComponent"), none);
     assert_eq!(step("f3d:Unknown"), none);
+}
+
+#[test]
+fn a_first_body_is_named_after_a_sketch_picture_or_a_camera() {
+    let named = |kind: &str| {
+        let (ir, first, _) = second_body_after_a_sketch();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        let item = feature(9, "Item", super::super::tests::native(kind));
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(item);
+        let members = wire["design"]["containers"][0]
+            .pointer_mut("/value/members")
+            .and_then(Value::as_array_mut)
+            .unwrap();
+        members.insert(0, json!({"kind": "feature", "value": feature_id(9)}));
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        (
+            super::StateIndex::new(&ir).final_outputs(&feature_id(1)),
+            first,
+        )
+    };
+    for kind in ["sldprt:Sketch Picture", "sldprt:Camera"] {
+        let (outputs, first) = named(kind);
+        assert_eq!(outputs, [first], "{kind}");
+    }
+    // A mirror can make a body, so the one body after the next step can be its own.
+    assert!(named("sldprt:Mirror").0.is_empty());
 }
 
 #[test]
