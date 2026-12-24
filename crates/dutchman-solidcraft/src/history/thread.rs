@@ -771,11 +771,9 @@ fn wall_middle(state: &Value, id: &Value, cylinder: &Value) -> Option<f64> {
     }
     let mut heights = Vec::new();
     for edge in edges {
-        // An edge that names no face could bound this wall, too.
-        let faces = edge
-            .get("faces")?
-            .as_array()
-            .filter(|faces| !faces.is_empty())?;
+        // An edge that doesn't say which faces it borders could bound this wall, too. A free
+        // edge says that it borders none.
+        let faces = edge.get("faces")?.as_array()?;
         if !faces.contains(id) {
             continue;
         }
@@ -1791,6 +1789,12 @@ mod tests {
         for (edges, height) in [
             (
                 json!([rim("low", 0.0, full), rim("high", 30.0, full)]),
+                15.0,
+            ),
+            // A free edge borders no face, so it takes nothing from the wall.
+            (
+                json!([rim("low", 0.0, full), rim("high", 30.0, full),
+                    {"edge": "wire", "faces": []}]),
                 15.0,
             ),
             // One rim, a rim cut open, a third edge in the wall, an edge of unknown faces: no
