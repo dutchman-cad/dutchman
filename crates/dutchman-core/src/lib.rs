@@ -67,6 +67,8 @@ mod skp_header;
 pub mod source;
 mod source_errors;
 mod source_version;
+mod stated_accuracy;
+pub use stated_accuracy::stated_accuracy;
 #[cfg(test)]
 mod test_products;
 pub mod time;

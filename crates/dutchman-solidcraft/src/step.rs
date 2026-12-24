@@ -1,5 +1,6 @@
 //! The model's geometry restated as STEP text, the form a SolidCraft Import keeps.
 
+mod accuracy;
 mod bounds;
 mod split;
 mod surfaces;
@@ -552,6 +553,7 @@ fn restate_with_limit(
         );
     }
     let text = component_product_name(text, &model.name);
+    let text = accuracy::state(text, dutchman_core::stated_accuracy(&model.ir));
     if text.len() > limit {
         if !splittable {
             return Err(step_too_large(model, text.len(), limit));

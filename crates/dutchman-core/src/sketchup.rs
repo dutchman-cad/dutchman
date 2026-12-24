@@ -18,6 +18,9 @@
 //! agree. A body here is hidden when its outside and all its cavities are, so a single hidden face
 //! shows. It has the tag of its outside and those of its cavities.
 
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod accuracy_tests;
 mod cones;
 mod contents;
 mod history;

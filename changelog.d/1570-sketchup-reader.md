@@ -8,3 +8,5 @@
   edges, and make a solid of each room of a body with walls inside.
 - With the Full preset, give simple parts of a SketchUp model sketches and extrusions, worked out
   from the shape, with the depth and the radius of each circle to change.
+- State an accuracy that a SketchUp shape really keeps, at most 0.001 inch, so SolidCraft opens
+  bodies whose corners are slightly off their faces much faster.
