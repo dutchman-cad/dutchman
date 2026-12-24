@@ -18,12 +18,19 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") => {
             let picked = selection.get("value").unwrap_or(&Value::Null);
-            match ctx.remedy(feature) {
+            let healed = feature
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| ctx.states()?.healed_faces(id));
+            let widened;
+            let faces = match ctx.remedy(feature) {
                 Some(Remedy::RemovedFaces) => {
-                    face_profile::removed_points(feature, &removed(feature, picked, ctx)?, ctx)?
+                    widened = removed(feature, picked, ctx)?;
+                    &widened
                 }
-                _ => face_profile::removed_points(feature, picked, ctx)?,
-            }
+                _ => picked,
+            };
+            face_profile::removed_points(feature, faces, healed.as_ref(), ctx)?
         }
         Some("carrier_face") => {
             face_profile::carried::queue(
@@ -128,6 +135,16 @@ mod tests {
             .collect();
         assert!((p[0].hypot(p[1]) - 5.0).abs() < 1e-9, "{p:?}");
         assert!((p[2] - 4.0).abs() < 1e-9, "{p:?}");
+    }
+
+    #[test]
+    fn a_band_of_a_cone_is_picked_only_when_the_shapes_show_the_gap_closed() {
+        let model = wall("cone");
+        let reason = deleted(&model).unwrap_err();
+        assert!(
+            reason.contains("don't show its neighbors closing the gap"),
+            "{reason}"
+        );
     }
 
     #[test]

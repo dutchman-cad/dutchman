@@ -1709,8 +1709,10 @@ may add no face, and where healing took neighbors away beside the picks, it is g
 is gone. The faces an extrude starts from must lie in one plane, and each must have a cap at
 the stated distance: outside the body for a join, inside it for a cut. Any other change, and a
 design without both states, leaves the feature blocked.
-A deleted face can be flat or cylindrical, also a whole cylinder that states no seam; other
-surfaces still stop the Delete Face.
+A deleted face can be flat or cylindrical, also a whole cylinder that states no seam. A band of
+a cylinder or a cone between two circles can have sides of any shape, when the stored shapes show
+that the step removed it, added no face, and left every other face on its surface. Other surfaces
+still stop the Delete Face.
 
 When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
 come from an earlier stored state. Every state in between must record that nothing changed; a

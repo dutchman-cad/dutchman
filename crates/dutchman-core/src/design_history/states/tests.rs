@@ -2867,6 +2867,32 @@ fn removed_faces_are_the_ones_the_state_after_a_step_lacks() {
 }
 
 #[test]
+fn healed_faces_need_every_kept_face_on_its_old_surface() {
+    let healed = |turned: bool| {
+        let ir = history(|earlier, _| {
+            let mut after = earlier.clone();
+            let faces = after["faces"].as_array_mut().unwrap();
+            faces.remove(0);
+            if turned {
+                let sense = &mut faces[0]["sense"];
+                let other = if sense == "forward" {
+                    "reversed"
+                } else {
+                    "forward"
+                };
+                *sense = json!(other);
+            }
+            vec![state(1, 1, earlier), state(2, 2, &after)]
+        });
+        super::StateIndex::new(&ir)
+            .healed_faces(&feature_id(2))
+            .map(|faces| faces.len())
+    };
+    assert_eq!(healed(false), Some(1));
+    assert_eq!(healed(true), None);
+}
+
+#[test]
 fn the_current_geometry_is_the_output_state_of_the_last_step() {
     let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();

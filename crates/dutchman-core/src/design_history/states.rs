@@ -2170,6 +2170,41 @@ impl<'a> StateIndex<'a> {
         Some(earlier.difference(&held).cloned().collect())
     }
 
+    /// [`StateIndex::removed_faces`], when each face the body keeps also lies on the surface it
+    /// had, facing the same way: the neighbors close the gap, and no surface is new or changed.
+    pub fn healed_faces(&self, feature: &str) -> Option<BTreeSet<String>> {
+        let removed = self.removed_faces(feature)?;
+        let body = self.changed_body(feature).ok()?;
+        let place = self.outputs.places.get(feature)?;
+        let (_, after) = self.state_after(place).ok()?;
+        let before = self.state_before(feature)?;
+        let carriers = |records: &Topology| -> BTreeMap<String, Value> {
+            let surfaces: BTreeMap<&str, _> = records
+                .surfaces
+                .iter()
+                .map(|surface| (surface.id.as_str(), &surface.geometry))
+                .collect();
+            records
+                .faces
+                .iter()
+                .map(|face| {
+                    let surface = surfaces.get(face.surface.as_str());
+                    let carrier = serde_json::json!([surface, face.sense]);
+                    (face.id.as_str().to_owned(), carrier)
+                })
+                .collect()
+        };
+        let (old, new) = (
+            carriers(before.state.records()),
+            carriers(after.state.records()),
+        );
+        after
+            .faces(&body.id)
+            .iter()
+            .all(|face| old.get(face).is_some() && old.get(face) == new.get(face))
+            .then_some(removed)
+    }
+
     /// The current state `feature` works on, when it leaves no body out.
     fn state_before(&self, feature: &str) -> Option<Rc<StoredState>> {
         let evaluation =

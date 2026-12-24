@@ -22,6 +22,8 @@
 //! complete-boundary replay proof, without creating a profile sketch. Its placement must
 //! lie within the filled face; the proven outward normal signs an unsigned drilling axis.
 
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 
 use super::first_face::{first_plane, rectangle, Curve, Depth, Region, Sheet, Stop};
@@ -30,6 +32,7 @@ use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
 pub(crate) mod carried;
+mod round;
 
 /// Most faces one profile may select, and edges all of them may have.
 const FACES: usize = 64;
@@ -626,10 +629,12 @@ pub(super) fn interior_points(
 
 /// Like [`interior_points`], and also a point on a whole cylinder between two circles that
 /// states no seam. Two circles bound other round surfaces too, so the source has to name the
-/// face's surface a cylinder.
+/// face's surface a cylinder. A face of `healed`, which the stored shapes show removed with its
+/// neighbors closing over it, may also be a band of a cylinder or a cone with other sides.
 pub(super) fn removed_points(
     feature: &Value,
     value: &Value,
+    healed: Option<&BTreeSet<String>>,
     ctx: &Context,
 ) -> Result<Vec<V3>, String> {
     let state = value.get("state").cloned().unwrap_or(Value::Null);
@@ -645,15 +650,31 @@ pub(super) fn removed_points(
             Ok(point) => points.extend(point),
             Err(reason) => {
                 let named = super::faces::historical_surface(ctx, feature, Some(&one));
-                let faces = boundaries(feature, &one, ctx)?;
+                let faces = boundaries(feature, &one, ctx).unwrap_or_default();
                 let cylinder = match faces.as_slice() {
                     [face] if named == Some("cylinder") && face.edges.len() == 2 => {
                         cylinder_carrier(face, false).ok()
                     }
                     _ => None,
                 };
-                let whole = cylinder.filter(|c| c.curved.iter().all(|edge| edge.3));
-                points.push(cylinder_pick(whole.ok_or(reason)?)?);
+                if let Some(whole) = cylinder.filter(|c| c.curved.iter().all(|edge| edge.3)) {
+                    points.push(cylinder_pick(whole)?);
+                    continue;
+                }
+                let Some(id) = id
+                    .as_str()
+                    .filter(|id| matches!(named, Some("cylinder" | "cone")))
+                else {
+                    return Err(reason);
+                };
+                if !healed.is_some_and(|healed| healed.contains(id)) {
+                    return Err(format!(
+                        "{reason}, and the stored shapes don't show its neighbors closing the gap \
+                         on their own surfaces"
+                    ));
+                }
+                let state = input_state(feature, &one, ctx)?;
+                points.push(round::point(&state, id).ok_or(reason)?);
             }
         }
     }
@@ -2389,8 +2410,12 @@ pub(super) fn whole_cylinder(
 /// The refusal for a selected face whose input topology states no boundary edges for it.
 pub(super) const NO_EDGE_GEOMETRY: &str = "its input topology carries no edge geometry for the selected face, so the face's boundary is not known";
 
-/// Reads the boundary of every selected face from the feature's input topology.
-fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+/// The input topology `value` names, which has to be the feature's own.
+fn input_state<'a>(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context<'a>,
+) -> Result<std::borrow::Cow<'a, Value>, String> {
     let state_id = value
         .get("state")
         .and_then(Value::as_str)
@@ -2406,7 +2431,12 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
-    let state = ctx.whole(state);
+    Ok(ctx.whole(state))
+}
+
+/// Reads the boundary of every selected face from the feature's input topology.
+fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+    let state = input_state(feature, value, ctx)?;
     let state: &Value = &state;
     let ids = value
         .get("faces")
