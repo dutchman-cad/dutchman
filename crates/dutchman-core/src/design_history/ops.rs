@@ -6731,7 +6731,8 @@ mod sheet_output_tests {
 
     #[test]
     fn a_surface_that_names_every_input_body_keeps_its_target_list_and_is_refused() {
-        let design = json!({});
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
         let mut plan = super::Plan::new(&design).unwrap();
         plan.input_topologies
             .push(json!({"input_of":"consumer","bodies":["body-a"]}));
