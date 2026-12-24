@@ -178,7 +178,11 @@ mod tests {
         let cube = cadmpeg_ir::examples::unit_cube().unwrap();
         let mut wire = dutchman_core::ir_wire::to_value(&cube).unwrap();
         let bodies = json!([wire["geometry"]["bodies"][0]["id"]]);
-        let records = records(&wire["geometry"]);
+        // A stored state holds every list, the ones without a change empty.
+        let mut held = serde_json::to_value(&CadIr::empty().geometry).unwrap();
+        for (arena, rows) in records(&wire["geometry"]).as_object().unwrap() {
+            held[arena] = rows.clone();
+        }
         let definitions = wire["model"]["product_definitions"].as_array_mut().unwrap();
         for definition in definitions.iter_mut() {
             definition["bodies"] = json!([]);
@@ -212,7 +216,7 @@ mod tests {
         design["evaluations"] = json!([{"id": "test:design:evaluation#1", "scope": SCOPE,
             "status": "current", "of": {"kind": "state", "value": after(1)},
             "content": {"base": {"kind": "current", "value": after(2)},
-                "delta": {"records": records, "removed": [], "names": [], "owners": {},
+                "delta": {"records": held, "removed": [], "names": [], "owners": {},
                     "members": {}, "instance_bodies": [], "poses": []}}}]);
         dutchman_core::ir_wire::from_value(wire).unwrap()
     }
