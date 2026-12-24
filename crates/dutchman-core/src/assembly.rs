@@ -8630,6 +8630,129 @@ mod tests {
         assert!(!frame_aligned(&json!({"frame_sense": "aligned"})));
     }
 
+    /// A frame placed at x = 0 and x = 1000, whose definition lists a base and an arm 10 mm
+    /// above it once for both, as a Fusion file's does. The second frame's arm is turned by
+    /// `turned`. Each frame has its own hinge between the two, which names them by their keys.
+    fn hinged_in_two_frames(turned: f64) -> Model {
+        let id = |key: &str| format!("f3d:model:occurrence#{key}");
+        let step = |key: &str| json!({"occurrence": {"kind": "occurrence", "value": id(key)}});
+        let (part, mut wire) = nested_wire(false, None);
+        wire["model"]["product_definitions"][0]["occurrences"] = json!([id("base"), id("arm")]);
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "synthetic:fixture:definition#file",
+                "storage": {"kind": "file", "document": {}},
+                "occurrences": [id("one"), id("two")]}));
+        let row = |key: &str, definition: &str, transform: Placement3x4| {
+            json!({"id": id(key), "prototype": format!("f3d:model:component#{definition}"),
+                "transform": transform})
+        };
+        let mut second = row("two", "frame", at([1000.0, 0.0, 0.0], 0.0));
+        if turned != 0.0 {
+            second["overrides"] = json!([{"path": [step("arm")],
+                "transform": at([0.0, 0.0, 10.0], turned)}]);
+        }
+        wire["model"]["occurrences"] = json!([
+            row("one", "frame", IDENTITY),
+            second,
+            row("base", "block", IDENTITY),
+            row("arm", "block", at([0.0, 0.0, 10.0], 0.0)),
+        ]);
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..part
+        };
+        let side = |frame: &str, key: &str, at: Placement3x4| {
+            json!({"operand": {"container": {"kind": "occurrence", "occurrence": id(frame),
+                    "occurrence_path": [id(key)]}, "object": key, "subelements": []},
+                "frame": at, "detached": false})
+        };
+        let hinge = |number: u32, frame: &str| {
+            joint(
+                number,
+                json!({"kind": "revolute", "angle": 0.0}),
+                side(frame, "arm", facing(IDENTITY)),
+                side(frame, "base", IDENTITY),
+            )
+        };
+        let mut model = with_joints(model, json!([hinge(1, "one"), hinge(2, "two")]));
+        // cadmpeg leaves the key of a part inside a component placed twice as it is.
+        let mut design = serde_json::to_value(&model.ir.design).unwrap();
+        let mut keyed = 0;
+        for feature in design["features"].as_array_mut().unwrap() {
+            for connector in 0..2 {
+                let path = format!(
+                    "/definition/operation/value/connectors/{connector}/inputs/0/reference/value\
+                     /picks/value/0/context/value/1/occurrence"
+                );
+                let Some(step) = feature.pointer_mut(&path) else {
+                    continue;
+                };
+                let key = step["value"].as_str().unwrap().rsplit('#').next().unwrap();
+                *step = json!({"kind": "native", "value": {"codec": "f3d",
+                    "value": {"kind": "text", "value": key}}});
+                keyed += 1;
+            }
+        }
+        assert_eq!(keyed, 4);
+        model.ir.design = serde_json::from_value(design).unwrap();
+        model
+    }
+
+    #[test]
+    fn each_copys_own_joint_holds_its_parts_where_that_copy_has_them() {
+        // The second arm stands at its own angle, so the frames are two components, each with
+        // its own hinge. Neither takes the other's angle.
+        let (assembly, notes) = local_components(&hinged_in_two_frames(0.5))
+            .unwrap()
+            .unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let sides: Vec<_> = assembly
+            .joints
+            .iter()
+            .map(|joint| (joint.a.clone(), joint.b.clone()))
+            .collect();
+        assert_eq!(
+            sides,
+            [(vec![0, 1], vec![0, 0]), (vec![1, 1], vec![1, 0])]
+        );
+        for (index, (x, turned)) in [(0.0, 0.0), (1000.0, 0.5)].into_iter().enumerate() {
+            let arm = world_at(&assembly, &[index, 1]).unwrap();
+            assert!(near(&arm, &at([x, 0.0, 10.0], turned)), "{arm:?}");
+            let base = world_at(&assembly, &[index, 0]).unwrap();
+            assert!(near(&base, &at([x, 0.0, 0.0], 0.0)), "{base:?}");
+            let joint = &assembly.joints[index];
+            let Motion::Revolute { angle, .. } = joint.motion else {
+                panic!("{:?}", joint.motion);
+            };
+            assert!((angle - turned).abs() < 1e-9, "{angle}");
+            let (a, b) = (
+                compose(&arm, &joint.frame_a),
+                compose(&base, &joint.frame_b),
+            );
+            assert!(near(&compose(&a, &joint.meeting()), &b), "{joint:?}");
+        }
+    }
+
+    #[test]
+    fn copies_that_hold_their_parts_alike_share_one_joint() {
+        let (assembly, notes) = local_components(&hinged_in_two_frames(0.0))
+            .unwrap()
+            .unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        let sides: Vec<_> = assembly
+            .joints
+            .iter()
+            .map(|joint| (joint.a.clone(), joint.b.clone()))
+            .collect();
+        assert_eq!(sides, [(vec![0, 1], vec![0, 0])]);
+        for (index, x) in [0.0, 1000.0].into_iter().enumerate() {
+            let arm = world_at(&assembly, &[index, 1]).unwrap();
+            assert!(near(&arm, &at([x, 0.0, 10.0], 0.0)), "{arm:?}");
+        }
+    }
+
     #[test]
     fn a_copys_joint_to_a_part_inside_it_is_the_components_own() {
         // A frame placed twice (x = 0 and x = 100), each copy's rigid group holding its

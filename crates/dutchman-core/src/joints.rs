@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 
 use crate::ir_read::{Fallback, ReadView, ScopeRead, Source};
 
+mod inside;
+
 const MAX_ROWS: usize = 100_000;
 const MAX_PATH: usize = 64;
 /// Prefix of a connector refusal that leaves this one joint out, with the reason that follows,
@@ -53,6 +55,9 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
         if record.get("active_arrangements").is_some_and(nonempty) {
             return Err("joint scope active_arrangements resolution is not supported yet".into());
         }
+        // Few designs name a part by its key alone, so what it takes to find one is read once,
+        // when the first joint needs it.
+        let parts = std::cell::OnceCell::new();
         let mut out = Vec::new();
         for timeline in order.rows {
             if timeline.positions.iter().any(|position| {
@@ -73,6 +78,16 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 let read = feature
                     .ok_or_else(|| "a joint feature is absent".to_owned())
                     .and_then(|feature| {
+                        let keyed = inside::keyed_paths(feature);
+                        let found = (!keyed.is_empty()).then(|| {
+                            parts
+                                .get_or_init(|| {
+                                    let definitions = scope.model.rows("product_definitions");
+                                    inside::Parts::new(view, definitions, &occurrences)
+                                })
+                                .resolve(feature, &keyed)
+                        });
+                        let feature = found.as_ref().unwrap_or(feature);
                         feature_rows(&id, feature, definition_id, &occurrences, export, &mut out)
                     });
                 if let Err(reason) = read {
@@ -907,7 +922,11 @@ fn connector_impl(
         }
         let occurrence = field(step, "occurrence")?;
         if text(occurrence, "kind")? != "occurrence" {
-            return Err(format!("{LEFT_OUT}it joins a component of another design"));
+            let reason = step
+                .get(inside::UNMATCHED)
+                .and_then(Value::as_str)
+                .unwrap_or("it joins a component of another design");
+            return Err(format!("{LEFT_OUT}{reason}"));
         }
         let id = text(occurrence, "value")?;
         if !export && !occurrences.contains_key(id) {

@@ -947,3 +947,136 @@ fn a_joint_with_no_facing_stated_says_that_one_is_assumed() {
         assert!(row(Some(stated)).get("facing_assumed").is_none());
     }
 }
+
+/// How cadmpeg states a key it found no occurrence for.
+fn native_step(key: &str) -> Value {
+    json!({"occurrence":{"kind":"native","value":{"codec":"f3d",
+        "value":{"kind":"text","value":key}}}})
+}
+
+/// A rigid joint from `a` to the part with `key` inside the component that `holder` places. The
+/// component is placed by each of `holders`, and holds the parts `inside`: their ids, each with
+/// its placement record's key.
+fn joint_inside(holder: &str, key: &str, holders: &[&str], inside: &[(&str, &str)]) -> Value {
+    let mut value = joint(json!({"kind":"rigid"}));
+    value["connectors"][1]["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]
+        ["value"] = json!([{"occurrence":{"kind":"occurrence","value":holder}}, native_step(key)]);
+    let mut wire = document(vec![feature("inside", value)]);
+    let mut occurrences = vec![json!({"id":"a","prototype":"part"})];
+    occurrences.extend(
+        holders
+            .iter()
+            .map(|id| json!({"id":id,"prototype":"unit"})),
+    );
+    occurrences.extend(
+        inside
+            .iter()
+            .map(|(id, _)| json!({"id":id,"prototype":"part","native_ref":format!("record:{id}")})),
+    );
+    let mut placed = vec!["a"];
+    placed.extend(holders);
+    let held: Vec<_> = inside.iter().map(|(id, _)| *id).collect();
+    wire["model"] = json!({"occurrences":occurrences,"product_definitions":[
+        {"id":"assembly","storage":{"kind":"file"},"occurrences":placed},
+        {"id":"unit","storage":{"kind":"embedded"},"occurrences":held},
+        {"id":"part","storage":{"kind":"embedded"},"occurrences":[]}]});
+    let records: Vec<_> = inside
+        .iter()
+        .map(|(id, key)| json!({"id":format!("record:{id}"),"occurrence_guid":key}))
+        .collect();
+    wire["native"] = json!({"f3d":{"design_component_occurrences":records}});
+    wire
+}
+
+/// The one row a document's joint gives.
+fn only_row(wire: Value) -> Value {
+    let mut result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 1, "{:?}", result.rows);
+    result.rows.remove(0)
+}
+
+#[test]
+fn a_joint_to_a_part_inside_a_component_holds_that_part_in_the_placement_it_names() {
+    let inside = [
+        ("f3d:model:occurrence#arm", "ARM-KEY"),
+        ("f3d:model:occurrence#pin", "PIN-KEY"),
+    ];
+    for (holder, holders) in [
+        ("one", &["one"][..]),
+        ("one", &["one", "two"]),
+        ("two", &["one", "two"]),
+    ] {
+        // By the placement record's key, in any case, or by the end of the occurrence's id.
+        for key in ["ARM-KEY", "arm-key", "arm"] {
+            let row = only_row(joint_inside(holder, key, holders, &inside));
+            assert!(row.get("frame_projection_error").is_none(), "{row}");
+            assert_eq!(
+                row["operands"]["value"]["connectors"][1]["operand"]["container"],
+                json!({"kind":"occurrence","occurrence":holder,
+                    "occurrence_path":["f3d:model:occurrence#arm"]})
+            );
+        }
+    }
+}
+
+#[test]
+fn a_joint_to_a_part_inside_a_component_says_why_it_cannot_be_told() {
+    let reason = |wire: Value| {
+        only_row(wire)["frame_projection_error"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let placed = ["one", "two"];
+    let two = [("arm", "SAME-KEY"), ("pin", "SAME-KEY")];
+    assert_eq!(
+        reason(joint_inside("two", "SAME-KEY", &placed, &two)),
+        "it joins a part inside another component, and more than one part there has the key the \
+         file gives, so it can't tell which is meant"
+    );
+    assert_eq!(
+        reason(joint_inside("two", "OTHER-KEY", &placed, &two)),
+        "it joins a part inside another component, and no part there has the key the file gives"
+    );
+    // A linked design that isn't in the file: nothing is known of what it holds.
+    let mut linked = joint_inside("two", "SAME-KEY", &placed, &two);
+    linked["model"]["product_definitions"][1]["storage"] = json!({"kind":"external"});
+    assert_eq!(reason(linked), "it joins a component of another design");
+}
+
+#[test]
+fn a_joint_follows_every_key_down_to_the_part() {
+    let mut wire = joint_inside("two", "UNIT-KEY", &["one", "two"], &[("sub", "UNIT-KEY")]);
+    wire["model"]["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"id":"leaf","prototype":"part"}),
+            json!({"id":"other","prototype":"part"}),
+        ]);
+    // The part `sub` is a component of its own that holds two parts.
+    wire["model"]["occurrences"][3]["prototype"] = json!("deep");
+    wire["model"]["product_definitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"deep","storage":{"kind":"embedded"},"occurrences":["leaf","other"]}));
+    let path = "/design/features/0/definition/operation/value/connectors/1/inputs/0/reference\
+        /value/picks/value/0/context/value";
+    let steps = |wire: &mut Value, key: &str| {
+        let path = wire.pointer_mut(path).unwrap().as_array_mut().unwrap();
+        path.truncate(2);
+        path.push(native_step(key));
+    };
+    steps(&mut wire, "leaf");
+    assert_eq!(
+        only_row(wire.clone())["operands"]["value"]["connectors"][1]["operand"]["container"],
+        json!({"kind":"occurrence","occurrence":"two","occurrence_path":["sub","leaf"]})
+    );
+    // A last key that names nothing leaves the joint out, rather than holding what is above it.
+    steps(&mut wire, "gone");
+    assert_eq!(
+        only_row(wire)["frame_projection_error"],
+        "it joins a part inside another component, and no part there has the key the file gives"
+    );
+}
