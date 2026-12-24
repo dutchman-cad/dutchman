@@ -1220,7 +1220,12 @@ impl<'a> StateIndex<'a> {
             return held(&place.before);
         }
         if let Some(earlier) = &place.input_after {
-            return held(&Position::After(Member::Feature(earlier.clone())));
+            let earlier = Position::After(Member::Feature(earlier.clone()));
+            // A body that state leaves out is not a new one.
+            if self.omits_at(place.scope, &earlier) {
+                return None;
+            }
+            return held(&earlier);
         }
         if !self.opens_history(place) {
             return None;

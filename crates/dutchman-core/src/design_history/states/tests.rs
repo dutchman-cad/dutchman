@@ -3479,6 +3479,22 @@ fn bore_into(records: &mut Value, name: &str) {
     }));
 }
 
+#[test]
+fn a_body_left_out_of_the_state_before_a_sketch_is_not_new_after_it() {
+    let (ir, first, second) = second_body_after_a_sketch();
+    // The state before the sketch holds the first body alone.
+    for (omitted, new) in [(&second, false), (&first, true)] {
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+        let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        crate::design_history::omitted::record(&mut ir, &[stopped(omitted)]);
+        let index = super::StateIndex::new(&ir);
+        let step = feature_id(3);
+        assert_eq!(index.sole_new_body(&step).is_some(), new, "{omitted}");
+        assert_eq!(!index.proven_made_by(&step).is_empty(), new, "{omitted}");
+    }
+}
+
 /// The history whose decode said that its states leave `omitted` out.
 fn leaving_out(omitted: &str, evaluations: impl FnOnce(&Value) -> Vec<Value>) -> CadIr {
     let ir = history(|earlier, _| evaluations(earlier));
