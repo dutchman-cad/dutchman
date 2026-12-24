@@ -4540,6 +4540,14 @@ fn sketches_only(model: &Model) -> bool {
     };
     let onshape_sketches = onshape_rows::rows(model, "sketches");
     let onshape_features = onshape_rows::rows(model, "features");
+    // A step past the rollback bar is not built either. It counts only where no body is stored.
+    let rolled_back = std::cell::OnceCell::new();
+    let is_rolled_back = |id: &str| {
+        model.ir.geometry.bodies.is_empty()
+            && rolled_back
+                .get_or_init(|| history::rolled_back_features(model))
+                .contains(id)
+    };
     model.assembly.is_none()
         && model.source_step.is_none()
         && (!model.ir.design.sketches.is_empty() || !onshape_sketches.is_empty())
@@ -4561,6 +4569,10 @@ fn sketches_only(model: &Model) -> bool {
                             | "reference_image"
                     )
                 )
+                || feature
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_rolled_back)
         })
         && onshape_features.iter().all(|feature| {
             feature.get("suppressed").and_then(Value::as_bool) == Some(true)
@@ -4580,6 +4592,26 @@ fn sketches_only(model: &Model) -> bool {
                 )
         })
         && matches!(step::geometry_restatable(model), Err(Error::NoGeometry(_)))
+}
+
+/// Names each step the source's rollback bar leaves out, and what was written of it.
+fn report_rolled_back(model: &Model, steps: &[FeatureOutcome], report: &mut Report) {
+    let rolled_back = history::rolled_back_features(model);
+    for step in steps.iter().filter(|step| {
+        step.source_id
+            .as_ref()
+            .is_some_and(|id| rolled_back.contains(id))
+    }) {
+        report.push(
+            Severity::Info,
+            format!("feature \"{}\"", step.name.as_deref().unwrap_or(&step.kind)),
+            if step.status == FeatureStatus::Mapped {
+                "rolled back in the source; written past the timeline marker"
+            } else {
+                "rolled back in the source; not written"
+            },
+        );
+    }
 }
 
 /// Whether any part `assembly` places, at any depth, has geometry SolidCraft can import.
@@ -5323,6 +5355,7 @@ impl SolidCraftWriter {
                 "the design contains sketches and no bodies",
             );
             report.set_result_note(SKETCHES_ONLY_NOTE);
+            report_rolled_back(model, &mapping.features, report);
             report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,
@@ -6114,6 +6147,81 @@ mod mesh_only_tests {
             .unwrap();
         assert!(part.starts_with("blobs/") && part.ends_with(".mesh"));
         assert!(archive.by_name(part).is_ok());
+    }
+
+    /// A design with no bodies whose timeline is a sketch and an extrude of it, rolled back to
+    /// before the extrude when `rolled_back`.
+    fn sketch_and_extrude(rolled_back: bool) -> Model {
+        use crate::testing::design;
+        use serde_json::json;
+        let empty = Model {
+            ir: cadmpeg_ir::CadIr::empty().into(),
+            fidelity: None,
+            name: "Part".to_owned(),
+            source_file: Some("part.f3d".to_owned()),
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        };
+        let mut model = design::with_design(
+            empty,
+            vec![
+                design::feature(
+                    1,
+                    "Profile",
+                    json!({"kind": "sketch", "value": {"sketch":
+                        {"kind": "planar", "sketch": design::sketch_id(1)}}}),
+                ),
+                design::feature(
+                    2,
+                    "Block",
+                    design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                ),
+            ],
+            vec![design::square_sketch(1, 1, 10.0)],
+            Vec::new(),
+        );
+        if rolled_back {
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["design"]["containers"][0]["value"]["rollback"] = json!({"kind": "before",
+                "value": {"kind": "feature", "value": design::feature_id(2)}});
+            *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        }
+        model
+    }
+
+    #[test]
+    fn a_design_rolled_back_before_its_only_solid_step_writes_its_sketch() {
+        let mut out = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::default()
+            .write(&sketch_and_extrude(true), &mut out, &mut report)
+            .unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
+        let document: serde_json::Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        assert_eq!(document["features"][0]["type"], "sketch");
+        assert_eq!(document["marker"], 1);
+        assert!(report.losses().iter().any(|row| {
+            let row = row.to_string();
+            row.contains("Block") && row.contains("rolled back in the source")
+        }));
+    }
+
+    #[test]
+    fn an_active_solid_step_without_a_body_still_stops_the_conversion() {
+        let error = SolidCraftWriter::default()
+            .write(
+                &sketch_and_extrude(false),
+                &mut Vec::new(),
+                &mut Report::default(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, Error::NoGeometry(_)), "{error}");
     }
 }
 
