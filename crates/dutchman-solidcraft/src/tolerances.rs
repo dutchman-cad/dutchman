@@ -10,6 +10,35 @@ use serde_json::{json, Value};
 /// when SolidCraft gives no area and box to bound its meshes' error by.
 pub(crate) const VOLUME_RELATIVE: f64 = 1e-4;
 
+/// Two bodies that SolidCraft both measured from their exact surfaces: the relative difference
+/// in volume and in area at which a replay no longer matches the original.
+pub(crate) const EXACT_MEASURE_RELATIVE: f64 = 1e-5;
+
+/// For such a pair, the least its center of mass may move, in millimeters, and the share of the
+/// larger box diagonal.
+pub(crate) const EXACT_CENTROID: (f64, f64) = (1e-3, 1e-5);
+
+/// Two measurements of one replay, before and after a step: the most a body's volume may differ,
+/// as a share of it, and its box, in millimeters, when the step changed nothing. SolidCraft
+/// measures both the same way, so its mesh's error is in both alike.
+pub(crate) const STEP_IDLE: (f64, f64) = (1e-7, 1e-6);
+
+/// Surfaces of two exactly measured bodies: how far apart, in millimeters, two planes or
+/// cylinders may be, or two radii, and still be one surface.
+pub(crate) const SURFACE_POSITION_MM: f64 = POSITION_MIN_MM;
+
+/// How far apart two unit directions of such a surface may be.
+pub(crate) const SURFACE_DIRECTION: f64 = 1e-4;
+
+/// The least, in square millimeters, and the share of the larger area that the faces on one
+/// surface may differ by. SolidCraft gives the faces of an exactly measured body their exact
+/// areas.
+pub(crate) const SURFACE_AREA: (f64, f64) = (0.01, 1e-3);
+
+/// The share of the larger area the faces on one surface may differ by when a body is measured
+/// from a mesh. The surfaces themselves are still exact.
+pub(crate) const SURFACE_MESH_AREA_RELATIVE: f64 = 2e-2;
+
 /// SolidCraft measures a body from a mesh whose chords keep within this fraction of the body's
 /// box diagonal from its faces.
 pub(crate) const MESH_CHORD_RELATIVE: f64 = 5e-5;
@@ -100,6 +129,15 @@ pub fn report() -> Value {
             "bodies": "the replayed and original design hold the same number of bodies",
             "volume_relative": VOLUME_RELATIVE,
             "area_relative": AREA_RELATIVE,
+            "exact_measure_relative": EXACT_MEASURE_RELATIVE,
+            "exact_centroid_min_mm": EXACT_CENTROID.0,
+            "exact_centroid_diagonal_relative": EXACT_CENTROID.1,
+            "surface_position_mm": SURFACE_POSITION_MM,
+            "surface_direction": SURFACE_DIRECTION,
+            "surface_area_min_mm2": SURFACE_AREA.0,
+            "surface_area_relative": SURFACE_AREA.1,
+            "surface_mesh_area_relative": SURFACE_MESH_AREA_RELATIVE,
+            "exact": "where SolidCraft measures both bodies from their exact surfaces, the exact numbers apply to volume, area, and center of mass, with no allowance for a measuring mesh",
             "position_min_mm": POSITION_MIN_MM,
             "position_diagonal_relative": POSITION_DIAGONAL_RELATIVE,
             "mesh_chord_relative": MESH_CHORD_RELATIVE,
@@ -160,6 +198,11 @@ mod tests {
         assert_eq!(POSITION_MIN_MM, 0.01);
         assert_eq!(POSITION_DIAGONAL_RELATIVE, 4.0 * 5e-5);
         assert_eq!(AREA_RELATIVE, 1e-3);
+        assert_eq!(EXACT_MEASURE_RELATIVE, 1e-5);
+        assert_eq!(EXACT_CENTROID, (1e-3, 1e-5));
+        assert_eq!((SURFACE_POSITION_MM, SURFACE_DIRECTION), (0.01, 1e-4));
+        assert_eq!(SURFACE_AREA, (0.01, 1e-3));
+        assert_eq!(SURFACE_MESH_AREA_RELATIVE, 2e-2);
         assert_eq!(STORED_EXACT, (0.5, 0.01));
         assert_eq!(STORED_SAMPLED, (1.0, 0.02));
         assert_eq!(NO_VOLUME_MM3, 1e-6);

@@ -158,12 +158,15 @@ impl SolidCraftEvaluator for Measurements {
         }
         let shifted = label == "history" && self.mismatch == "position";
         let resized = label == "history" && self.mismatch == "box";
-        Ok(
-            json!({"bodies": [{"volume_mm3": if label == "history" && self.mismatch == "volume" { 300.0 } else { 400.0 },
+        let mut result = json!({"bodies": [{"volume_mm3": if label == "history" && self.mismatch == "volume" { 300.0 } else { 400.0 },
             "area_mm2": 520.0, "bbox": {"min": if shifted { [30,0,0] } else { [0,0,0] },
                 "max": if shifted { [50,10,2] } else if resized { [21,10,2] } else { [20,10,2] }}}],
-            "timeline": [], "total": {"faces": 6}}),
-        )
+            "timeline": [], "total": {"faces": 6}});
+        // The comparison asks for a body's faces by its name.
+        if matches!(label, "original" | "history") {
+            result["bodies"][0]["name"] = json!("Plate");
+        }
+        Ok(result)
     }
 
     fn run(
@@ -177,6 +180,7 @@ impl SolidCraftEvaluator for Measurements {
         commands.iter().map(|command| Ok(match command["command"].as_str().unwrap() {
             "timeline.roll_to" => json!({"marker": command["params"]["feature"]}),
             "document.inspect" => json!({"bodies": [{"name": "Plate"}], "timeline": []}),
+            "model.faces" => json!({"body": command["params"]["body"], "faces": []}),
             "model.edges" => json!({"body": "Plate", "edges": [{"name": "upright", "start": [0,0,0], "end": [0,0,2], "mid": [0,0,1], "length": 2.0}]}),
             other => return Err(format!("Unexpected command {other}")),
         })).collect()

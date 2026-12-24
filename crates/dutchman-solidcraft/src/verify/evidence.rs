@@ -77,12 +77,11 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
             .0
             .max(POSITION_BOX_ALLOWANCE.1 * a.max(b))
     });
-    let volume_tolerance =
-        (VOLUME_TOLERANCE * want.volume.abs().max(got.volume.abs())).max(mesh_slack(want, got));
+    let volume_tolerance = volume_allowed(want, got);
     let mut checks = json!({
         "volume": numeric(source.get("volume_mm3").and_then(Value::as_f64), written.get("volume_mm3").and_then(Value::as_f64), volume_tolerance),
         "surface_area": numeric(want.area.filter(|v| *v >= 0.0), got.area.filter(|v| *v >= 0.0),
-            AREA_TOLERANCE * want.area.unwrap_or(0.0).abs().max(got.area.unwrap_or(0.0).abs())),
+            area_allowed(want, got)),
         "bounding_box": skipped("Source or replay bounds or box center is unavailable"),
         "centroid": skipped("Source or replay center of mass or box size is unavailable"),
         "closed_shell": skipped("Source or replay closure is unavailable"),
@@ -117,7 +116,11 @@ fn body_check(want: &Measured, got: &Measured, source: &Value, written: &Value) 
     if let (Some(a), Some(b), Some(tolerance)) = (
         vector(source.get("center_of_mass")),
         vector(written.get("center_of_mass")),
-        allowed,
+        if both_exact(want, got) {
+            Some(centroid_allowed(want, got))
+        } else {
+            allowed
+        },
     ) {
         checks.insert(
             "centroid".to_owned(),
@@ -267,7 +270,14 @@ pub(super) fn measurements(source: &Eval, written: &Eval) -> Value {
                         .cloned()
                         .unwrap_or(Value::Null)
                 };
+                // Which allowances applied: a mesh on either side leaves the wider ones.
+                let measured = if both_exact(want, got) {
+                    "exact"
+                } else {
+                    "mesh"
+                };
                 bodies.push(json!({"source_index": index, "written_index": paired,
+                    "measured": measured,
                     "checks": body_check(want, got, &raw(source,index), &raw(written,paired))}));
             }
         } else {

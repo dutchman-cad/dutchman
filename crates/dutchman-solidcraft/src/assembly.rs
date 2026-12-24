@@ -903,6 +903,7 @@ struct PreparedHistory {
     mapping: history::Mapping,
     report: Report,
     checked: Option<verify::Outcome>,
+    note: verify::sizes::Note,
     partial_check: Option<Check>,
 }
 
@@ -945,18 +946,22 @@ fn prepare_history(
         }
     }
     writer.prove_blends(part, &mut mapping, step, progress)?;
+    let mut note = None;
     let mut checked = if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
             None
         } else {
             let written = writer.history_design(part, history, step, Live::History, false)?;
-            Some(writer.check(part, history, step, &written, progress, &mut part_report)?)
+            let (outcome, said) =
+                writer.check(part, history, step, &written, progress, &mut part_report)?;
+            note = said;
+            Some(outcome)
         }
     } else {
         None
     };
     if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
-        if let Some((confirmed, notes)) = writer.confirm_historical_profile(
+        if let Some((confirmed, notes, said)) = writer.confirm_historical_profile(
             part,
             step,
             progress,
@@ -965,6 +970,7 @@ fn prepare_history(
             mapping = confirmed;
             part_report = notes;
             checked = Some(verify::Outcome::Matches);
+            note = said;
         }
     }
     let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
@@ -993,6 +999,7 @@ fn prepare_history(
         mapping,
         report: part_report,
         checked,
+        note,
         partial_check,
     })
 }
@@ -1711,6 +1718,7 @@ impl Builder<'_> {
             mapping,
             report: mut part_report,
             checked,
+            note,
             partial_check,
         } = match prepared {
             Some(prepared) => prepared,
@@ -1797,12 +1805,28 @@ impl Builder<'_> {
         } else {
             match checked.unwrap_or(verify::Outcome::Unverified("not checked".to_owned())) {
                 verify::Outcome::Matches => {
-                    self.report.push(
-                        Severity::Info,
-                        HISTORY,
-                        format!("{file}: {summary}; verified against the original in SolidCraft"),
-                    );
-                    Check::Verified
+                    if let Some(Err(why)) = note {
+                        self.report.push_at(
+                            Stage::SolidCraft,
+                            Severity::Degraded,
+                            HISTORY,
+                            format!("{file}: {summary}; {why}"),
+                        );
+                        Check::Unverified(why)
+                    } else {
+                        self.report.push(
+                            Severity::Info,
+                            HISTORY,
+                            format!(
+                                "{file}: {summary}; verified against the original in SolidCraft"
+                            ),
+                        );
+                        if let Some(Ok(note)) = note {
+                            self.report
+                                .push(Severity::Info, HISTORY, format!("{file}: {note}"));
+                        }
+                        Check::Verified
+                    }
                 }
                 verify::Outcome::Unverified(why)
                     if self.writer.keep_unverified_history_hidden(&history) =>
