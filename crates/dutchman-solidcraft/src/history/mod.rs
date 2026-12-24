@@ -3418,7 +3418,21 @@ pub(crate) const DESIGN_ONLY_UNMAPPED: &str = "CADIR v11 design-only history is 
 /// timeline is rolled back, or the bar sits at the end or at a member that is no row of
 /// `features`.
 fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
-    let containers = ctx.design.get("containers")?.as_array()?;
+    // A reader's own rows come without a design layer when they are a part of an assembly. The
+    // rows after the bar say so themselves then.
+    let Some(containers) = ctx
+        .design
+        .get("containers")
+        .and_then(Value::as_array)
+        .filter(|containers| !containers.is_empty())
+    else {
+        return features.iter().position(|feature| {
+            feature
+                .pointer("/source_properties/rolled_back")
+                .and_then(Value::as_str)
+                == Some("true")
+        });
+    };
     let ordered = |container: &Value| -> Option<Value> {
         (container.get("kind")?.as_str()? == "ordered").then(|| container.get("value").cloned())?
     };

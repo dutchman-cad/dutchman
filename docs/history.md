@@ -268,7 +268,8 @@ or `unverified` result writes none.
 
 An assembly's design has one timeline for all its parts, so a marker can't end a single part. There
 the steps after a part's rollback bar are written suppressed, and the part is checked in that form.
-They count as `not_needed`: they are in the design, but not part of the finished shape.
+They count as `not_needed`: they are in the design, but not part of the finished shape. Dutchman's
+own Onshape reader marks these steps too, so a part it reads ends in the same place.
 
 ### Verification tolerances
 

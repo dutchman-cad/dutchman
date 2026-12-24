@@ -2525,6 +2525,33 @@ fn blind_start_offsets_follow_the_sketch_normal_in_all_four_directions() {
 }
 
 #[test]
+fn the_steps_past_the_rollback_bar_are_marked() {
+    for (bar, marked) in [
+        (json!(0), [true, true, true]),
+        (json!(2), [false, false, true]),
+        (json!(3), [false, false, false]),
+        // Not a position: every step counts.
+        (json!(9), [false, false, false]),
+        (json!("2"), [false, false, false]),
+        (Value::Null, [false, false, false]),
+    ] {
+        let bytes = changed(&fixture("plate-fillet"), |path, response| {
+            if path.ends_with("features.json") {
+                response["rollbackIndex"] = bar.clone();
+            }
+        });
+        let (model, _) = read(&bytes).unwrap();
+        let wire = timeline(&model);
+        let steps = wire["model"]["features"].as_array().unwrap();
+        let read: Vec<bool> = steps
+            .iter()
+            .map(|step| step["source_properties"]["rolled_back"] == "true")
+            .collect();
+        assert_eq!(read, marked, "{bar}");
+    }
+}
+
+#[test]
 fn fallback_refuses_unknown_enabled_options_and_nonblind_starts_by_name() {
     for (key, value) in [
         ("futureShapeOption", json!(true)),

@@ -2173,8 +2173,9 @@ fn onshape_feature(document: &mut Value, ordinal: u64) -> &mut Value {
 
 /// The `hole` fixture placed `places` times in an assembly, 100 mm apart, with one more extrude
 /// after its last step: the plate 25 mm thick. `at_end` puts the rollback bar behind that step,
-/// else it lies before it, where the stored body was made.
-fn ended_part(places: usize, at_end: bool) -> (Model, Report) {
+/// else it lies before it, where the stored body was made. `unread` adds a last step nobody reads,
+/// so the studio goes to Dutchman's own reader.
+fn ended_part(places: usize, at_end: bool, unread: bool) -> (Model, Report) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures/onshape-hole.onshape-bundle");
     let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
@@ -2213,6 +2214,13 @@ fn ended_part(places: usize, at_end: bool) -> (Model, Report) {
             }
             steps.push(later);
             let bar = steps.len() - usize::from(!at_end);
+            if unread {
+                let mut unknown = steps[0].clone();
+                unknown["featureId"] = json!("Unread");
+                unknown["name"] = json!("Unread");
+                unknown["featureType"] = json!("syntheticUnknown");
+                steps.push(unknown);
+            }
             response["rollbackIndex"] = json!(bar);
             bytes = serde_json::to_vec(&response).unwrap();
         }
@@ -2254,6 +2262,47 @@ fn ended_part(places: usize, at_end: bool) -> (Model, Report) {
 }
 
 #[test]
+fn an_ended_part_keeps_its_end_when_the_own_reader_reads_it() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os(dutchman_solidcraft::CLI_ENV).map(PathBuf::from) else {
+        eprintln!("Set SOLIDCRAFT_CLI to open the assemblies");
+        return;
+    };
+    let stored = 393.7168;
+    for places in [1, 2] {
+        for verification in [Verification::With(cli.clone()), Verification::Off] {
+            let case = format!("{places} placed, {verification:?}");
+            let (model, mut report) = ended_part(places, false, true);
+            assert!(
+                report
+                    .losses()
+                    .iter()
+                    .any(|loss| loss.detail.contains("Dutchman's own Onshape reader")),
+                "{case}: {:?}",
+                report.losses()
+            );
+            let mut bytes = Vec::new();
+            SolidCraftWriter::new()
+                .verification(verification)
+                .write(&model, &mut bytes, &mut report)
+                .unwrap();
+            let steps = document(&bytes)["features"].as_array().unwrap().clone();
+            let later = steps.iter().find(|step| step["name"] == "Past the end");
+            assert!(
+                later.is_none_or(|step| step["suppressed"] == true),
+                "{case}"
+            );
+            let bodies = crate::assembly::evaluate(&cli, &bytes);
+            assert_eq!(bodies.len(), places, "{case}");
+            for body in bodies {
+                let volume = body["volume_mm3"].as_f64().unwrap();
+                assert!((volume - stored).abs() < 0.01, "{case}: {volume}");
+            }
+        }
+    }
+}
+
+#[test]
 fn solidcraft_opens_an_ended_part_of_an_assembly_at_its_rollback_bar() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = std::env::var_os(dutchman_solidcraft::CLI_ENV).map(PathBuf::from) else {
@@ -2264,7 +2313,7 @@ fn solidcraft_opens_an_ended_part_of_an_assembly_at_its_rollback_bar() {
     let stored = 393.7168;
     for places in [1, 2] {
         for at_end in [false, true] {
-            let (model, mut report) = ended_part(places, at_end);
+            let (model, mut report) = ended_part(places, at_end, false);
             let mut bytes = Vec::new();
             SolidCraftWriter::new()
                 .verification(Verification::With(cli.clone()))

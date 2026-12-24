@@ -602,6 +602,15 @@ fn read_studio(
             &[]
         }
     };
+    // The steps before the rollback bar made the stored bodies. Without a usable position every
+    // step counts; the bundle's first reader names that loss.
+    let live = bundle
+        .json(&format!("{prefix}/features.json"))
+        .ok()
+        .and_then(|response| response.get("rollbackIndex"))
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .map_or(features.len(), |index| index.min(features.len()));
     let inputs = topology::Inputs::new(bundle, &prefix, mid, features).map_err(Error::Decode)?;
     let step_path = format!("{prefix}/export.step");
     let empty = || Model {
@@ -679,6 +688,7 @@ fn read_studio(
     // Several creators cannot be paired with final STEP bodies by list order.
     let creators: Vec<usize> = features
         .iter()
+        .take(live)
         .enumerate()
         .filter(|(_, feature)| {
             matches!(
@@ -1083,6 +1093,11 @@ fn read_studio(
             })
             .cloned()
             .collect();
+        if ordinal >= live {
+            if let Some(properties) = source_properties.as_object_mut() {
+                properties.insert("rolled_back".into(), json!("true"));
+            }
+        }
         let mut row = json!({"id": feature_id, "ordinal": ordinal, "name": name, "dependencies": dependencies, "source_properties": source_properties, "source_content": [], "outputs": outputs, "definition": definition});
         if let (Ok(suppressed), Some(row)) = (suppressed, row.as_object_mut()) {
             row.insert("suppressed".into(), json!(suppressed));
