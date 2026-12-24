@@ -13,7 +13,8 @@
 //!   did not start the sweep.
 //!
 //! Each proven face is one the step swept. The step picks as many faces as are proven, so they
-//! are all of them. Where a face or a place can't be read, the pick stays assumed.
+//! are all of them. Where a face or a place can't be read, or either model is out of date, the
+//! pick stays assumed.
 
 use std::collections::BTreeSet;
 
@@ -99,7 +100,7 @@ fn proven(feature: &Value, ctx: &Context) -> Option<bool> {
         .map(Value::as_str)
         .collect::<Option<Vec<_>>>()?;
     let states = ctx.states()?;
-    let (before, after) = (states.records_before(id)?, states.after(id)?);
+    let (before, after) = (states.current_records_before(id)?, states.after(id)?);
     if picks.is_empty()
         || picks.len() > before.faces.len()
         || before.faces.len() > FACES
@@ -409,6 +410,19 @@ mod tests {
     /// leaves the cube with its top moved by `by`, and `twin` puts a second body in the cube's
     /// place before it. Both lengths are shares of the cube's height.
     fn case(op: &str, up: bool, reversed: bool, length: f64, by: f64, twin: bool) -> bool {
+        case_with(op, up, reversed, length, by, twin, "current")
+    }
+
+    /// [`case`], with `status` stated for the model before the step.
+    fn case_with(
+        op: &str,
+        up: bool,
+        reversed: bool,
+        length: f64,
+        by: f64,
+        twin: bool,
+        status: &str,
+    ) -> bool {
         let mut source = designed(
             cube(),
             vec![
@@ -445,6 +459,7 @@ mod tests {
                 "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
                     "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}
             })));
+        wire["design"]["evaluations"][0]["status"] = json!(status);
         *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let direction = if reversed {
             "reversed_profile_normal"
@@ -499,6 +514,15 @@ mod tests {
         // would leave a ceiling.
         assert!(case("cut", true, true, 0.5, -0.5, false));
         assert!(!case("cut", false, true, 0.5, -0.5, false));
+    }
+
+    #[test]
+    fn an_outdated_model_before_the_step_proves_nothing() {
+        // A face that such a model lacks, or holds elsewhere, would look gone or moved.
+        for status in ["stale", "failed"] {
+            assert!(!case_with("join", true, false, 0.25, 0.25, false, status));
+            assert!(!case_with("cut", true, true, 0.3, -0.25, false, status));
+        }
     }
 
     #[test]

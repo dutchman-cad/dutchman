@@ -320,6 +320,21 @@ fn the_records_around_a_feature_are_those_stored_right_beside_it() {
 }
 
 #[test]
+fn an_outdated_state_before_a_feature_is_not_a_current_one() {
+    use cadmpeg_ir::design::evaluation::EvaluationStatus;
+    let mut ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    assert!(StateIndex::new(&ir)
+        .current_records_before(&feature_id(2))
+        .is_some());
+    for status in [EvaluationStatus::Stale, EvaluationStatus::Failed] {
+        ir.design.evaluations[0].status = status;
+        let index = StateIndex::new(&ir);
+        assert!(index.records_before(&feature_id(2)).is_some());
+        assert!(index.current_records_before(&feature_id(2)).is_none());
+    }
+}
+
+#[test]
 fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
     let mut ir = history(|_, _| Vec::new());
     let geometry = serde_json::to_value(&ir.geometry).unwrap();

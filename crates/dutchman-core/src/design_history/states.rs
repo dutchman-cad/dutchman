@@ -1300,12 +1300,27 @@ impl<'a> StateIndex<'a> {
     /// across steps that never change a body, earlier. `None` when none is stored, or when the
     /// states around the step leave bodies out.
     pub fn records_before(&self, feature: &str) -> Option<Rc<Topology>> {
+        self.records(&self.evaluation_before(feature)?)
+    }
+
+    /// [`Self::records_before`], only when that state and every state it builds on are current,
+    /// as [`Self::after`] asks of the state after.
+    pub fn current_records_before(&self, feature: &str) -> Option<Rc<Topology>> {
+        let id = self.evaluation_before(feature)?;
+        let evaluation = self.evaluations.ids.get(id.as_str())?;
+        self.current(evaluation)
+            .then(|| self.records(&id))
+            .flatten()
+    }
+
+    /// The id of the evaluation that [`Self::records_before`] reads.
+    fn evaluation_before(&self, feature: &str) -> Option<String> {
         let place = self.outputs.places.get(feature)?;
         if self.omits_around(place) {
             return None;
         }
         let (evaluation, _, _) = self.bodies_before(place)?;
-        self.records(&evaluation)
+        Some(evaluation)
     }
 
     /// Whether no step that can build a body comes after `feature` in its scope, so that the
