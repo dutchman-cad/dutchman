@@ -991,6 +991,15 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             json!({"message": message, "steps": steps}),
         );
     }
+    if let (Some(steps), Some(message)) =
+        (report.unchecked_steps(), report.unchecked_step_message())
+    {
+        out.insert(
+            "unchecked_steps".to_owned(),
+            json!({"message": message, "count": steps.count, "total": steps.total,
+                "limit": steps.limit.id()}),
+        );
+    }
     if let Some(reason) = report.incomplete_message() {
         out.insert(
             "verification".to_owned(),
@@ -2202,6 +2211,15 @@ mod tests {
             bodies: 3,
             unchecked: true,
         });
+        report.record_failed_steps(vec![FailedStep {
+            name: "Test".into(),
+            reason: "Synthetic reason".into(),
+        }]);
+        report.record_unchecked_steps(Some(UncheckedSteps {
+            count: 1,
+            total: 2,
+            limit: CheckLimit::Time,
+        }));
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
         full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));

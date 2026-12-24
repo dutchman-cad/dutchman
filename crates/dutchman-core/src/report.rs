@@ -312,6 +312,8 @@ pub struct Report {
     missing_geometry: Vec<MissingGeometry>,
     /// Steps SolidCraft can't rebuild; see [`Report::record_failed_steps`].
     pub(crate) failed_steps: Vec<crate::FailedStep>,
+    /// What the last check didn't reach; see [`Report::record_unchecked_steps`].
+    pub(crate) unchecked_steps: Option<crate::UncheckedSteps>,
     /// The check the writer gave, before anything missing made it partial.
     written_check: Option<Check>,
     joints: std::collections::BTreeMap<String, u64>,
@@ -1218,6 +1220,7 @@ impl Report {
         self.missing_geometry
             .extend(other.missing_geometry.iter().cloned());
         self.failed_steps.extend(other.failed_steps.iter().cloned());
+        self.add_unchecked_steps(&other);
         self.refused_commands
             .extend(other.refused_commands.iter().cloned());
         if let Some(note) = &other.result_note {
@@ -1283,6 +1286,7 @@ impl Report {
                 ..missing.clone()
             });
         }
+        self.add_unchecked_steps(&other);
         for step in &other.failed_steps {
             self.failed_steps.push(crate::FailedStep {
                 name: format!("{prefix}: {}", step.name),

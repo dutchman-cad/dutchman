@@ -837,6 +837,12 @@ pub fn outcome(report: &Value) -> String {
     if let Some(message) = json::incomplete_message(report) {
         text.push_str(&format!(" {message}"));
     }
+    if let Some(message) = report
+        .pointer("/unchecked_steps/message")
+        .and_then(Value::as_str)
+    {
+        text.push_str(&format!(" {message}"));
+    }
     if report.get("retried_after_low_memory") == Some(&Value::Bool(true))
         && report.get("ok") == Some(&Value::Bool(true))
     {
@@ -1156,6 +1162,15 @@ fn outcome_without_memory_note(report: &Value) -> String {
             _ => "Partial editable history; the rest is one imported body.".to_owned(),
         },
         Some("history") => {
+            // Steps that don't rebuild are said once, after this sentence.
+            if json::failed_step_message(report).is_some()
+                && field("/verification/reason") == json::incomplete_message(report).as_deref()
+            {
+                return match counts {
+                    (Some(m), Some(t)) => format!("Editable history, {}.", history(m, t)),
+                    _ => "Editable history.".to_owned(),
+                };
+            }
             let check = match (field("/verification/status"), field("/verification/reason")) {
                 (Some("verified"), _) => {
                     if field("/output/format").is_some_and(|format| format.starts_with("freecad-"))

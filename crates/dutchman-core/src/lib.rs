@@ -24,6 +24,8 @@ pub use design_history::design_port;
 pub mod drawing;
 mod failed_steps;
 pub use failed_steps::FailedStep;
+mod unchecked_steps;
+pub use unchecked_steps::{CheckLimit, UncheckedSteps};
 mod error;
 pub mod estimate;
 mod export_folder;
