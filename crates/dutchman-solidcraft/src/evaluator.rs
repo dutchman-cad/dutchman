@@ -22,6 +22,13 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
         false
     }
 
+    /// Whether opening the same bytes again can only give the same answer, so that the check of
+    /// the finished design may take the one its last opening got. A host that keeps state
+    /// between calls stays with `false` and is asked again.
+    fn answers_alike(&self) -> bool {
+        false
+    }
+
     /// Open and evaluate the archive, returning the complete eval JSON: bodies with
     /// volume, area and bounding box, and timeline errors and warnings. This combines
     /// inspect.measure with document.inspect, just as CLI eval does.
@@ -81,6 +88,11 @@ impl CliEvaluator {
 
 #[cfg(not(target_family = "wasm"))]
 impl SolidCraftEvaluator for CliEvaluator {
+    /// Each call starts the same program anew on a file of its own.
+    fn answers_alike(&self) -> bool {
+        true
+    }
+
     fn supports_measured_rollbacks(&self) -> bool {
         self.cached_version()
             .is_some_and(|version| version >= crate::SolidCraftVersion::V0_52_0)

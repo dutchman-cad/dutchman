@@ -167,6 +167,7 @@ pub struct SolidCraftWriter {
     stands_up: Option<bool>,
     memory_budget: Option<u64>,
     memory_skip: std::sync::Arc<OnceLock<(u64, u64)>>,
+    last_opening: written_verification::LastOpening,
 }
 
 impl Default for SolidCraftWriter {
@@ -200,6 +201,7 @@ impl Default for SolidCraftWriter {
             stands_up: None,
             memory_budget: None,
             memory_skip: std::sync::Arc::new(OnceLock::new()),
+            last_opening: written_verification::LastOpening::default(),
         }
     }
 }
@@ -6407,6 +6409,7 @@ impl Writer for SolidCraftWriter {
         builder.construction_failure = std::sync::Arc::new(OnceLock::new());
         builder.detected_version = OnceLock::new();
         builder.memory_skip = std::sync::Arc::new(OnceLock::new());
+        builder.last_opening = written_verification::LastOpening::default();
         let built = verify::construction(|| builder.write_design(model, report, progress));
         // A completed fallback archive is still useful even if a construction
         // proof was unavailable. Fail only when no archive could be built.
@@ -6436,7 +6439,7 @@ impl Writer for SolidCraftWriter {
             );
         }
         if !self.construction {
-            self.verify_written(model, &bytes, report, progress);
+            self.verify_written(model, &bytes, &builder.last_opening, report, progress);
         }
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))

@@ -142,6 +142,7 @@ impl SolidCraftWriter {
                         );
                     }
                 }
+                let unnamed_failure = unnamed.is_some();
                 if let Some(why) = unnamed {
                     unavailable(
                         report,
@@ -149,6 +150,9 @@ impl SolidCraftWriter {
                     );
                 }
                 crate::edge_gaps::record(&result, &bytes, cli.as_ref(), budget, report);
+                if !unnamed_failure {
+                    self.last_opening.keep(&bytes, result);
+                }
                 return Ok(bytes);
             }
             let mut archive =

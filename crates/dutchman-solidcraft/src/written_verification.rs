@@ -1,8 +1,10 @@
 //! Deadline-limited checking of an immutable, already constructed archive.
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dutchman_core::{Check, CheckLimit, FailedStep, Report, Severity, StepKind, UncheckedSteps};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 use crate::{SolidCraftWriter, Verification};
 
@@ -13,11 +15,32 @@ const MAX_FEATURES: usize = 100_000;
 /// The most failed steps that get a loss of their own; the count names them all.
 const NAMED_LOSSES: usize = 100;
 
+/// The answer the last opening check of a conversion got, with the hash of the bytes it opened.
+/// Only an answer without a failed step is kept.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct LastOpening(Arc<Mutex<Option<([u8; 32], Value)>>>);
+
+impl LastOpening {
+    pub(crate) fn keep(&self, design: &[u8], answer: Value) {
+        if let Ok(mut last) = self.0.lock() {
+            *last = Some((Sha256::digest(design).into(), answer));
+        }
+    }
+
+    /// The answer, when it was for exactly these bytes.
+    pub(crate) fn of(&self, design: &[u8]) -> Option<Value> {
+        let hash: [u8; 32] = Sha256::digest(design).into();
+        let last = self.0.lock().ok()?.take()?;
+        (last.0 == hash).then_some(last.1)
+    }
+}
+
 impl SolidCraftWriter {
     pub(crate) fn verify_written(
         &self,
         model: &dutchman_core::Model,
         bytes: &[u8],
+        opening: &LastOpening,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) {
@@ -90,13 +113,17 @@ impl SolidCraftWriter {
             if let Some(why) = verifier.memory_refusal() {
                 return Err(format!("memory limit: {why}"));
             }
-            let result = cli
-                .measure(
-                    bytes,
-                    remaining(allowance, started)?,
-                    "saved design opening",
-                )
-                .map_err(|why| limit_reason(why, started.elapsed()))?;
+            let known = cli.answers_alike().then(|| opening.of(bytes)).flatten();
+            let result = match known {
+                Some(answer) => answer,
+                None => cli
+                    .measure(
+                        bytes,
+                        remaining(allowance, started)?,
+                        "saved design opening",
+                    )
+                    .map_err(|why| limit_reason(why, started.elapsed()))?,
+            };
             failed = failed_steps(&result);
             accepted(&result)?;
             if rolls {

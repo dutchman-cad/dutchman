@@ -440,3 +440,59 @@ fn a_part_left_closed_for_memory_is_not_reported_as_out_of_time() {
         evaluator::ran_out(budget)
     );
 }
+
+/// Opens every design whole and notes what it was asked for.
+#[derive(Debug)]
+struct NotesOpenings {
+    alike: bool,
+    asked: std::sync::Mutex<Vec<String>>,
+}
+impl SolidCraftEvaluator for NotesOpenings {
+    fn answers_alike(&self) -> bool {
+        self.alike
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.asked.lock().unwrap().push(label.to_owned());
+        historical_profiles::tests::Measurement {
+            tie: true,
+            unavailable: false,
+        }
+        .evaluate(design, timeout, label)
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("synthetic host has no script transport".to_owned())
+    }
+}
+
+#[test]
+fn a_finished_design_is_opened_once_where_the_same_bytes_give_the_same_answer() {
+    let model = historical_profiles::tests::model();
+    let mut written = Vec::new();
+    for alike in [false, true] {
+        let host = Arc::new(NotesOpenings {
+            alike,
+            asked: std::sync::Mutex::default(),
+        });
+        let writer = SolidCraftWriter::new().evaluator(host.clone());
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        writer.write(&model, &mut bytes, &mut report).unwrap();
+        let asked = host.asked.lock().unwrap();
+        let again = asked.iter().any(|label| label == "saved design opening");
+        assert_eq!(again, !alike, "{asked:?}");
+        let checks = report.verification_checks().last().unwrap().clone();
+        written.push((bytes, checks, report.outcome().unwrap().check.clone()));
+    }
+    // The file, the evidence, and the verdict stay the same.
+    assert_eq!(written[0], written[1]);
+}
+
+#[test]
+fn an_opening_answers_only_for_its_own_bytes_and_only_once() {
+    let last = written_verification::LastOpening::default();
+    last.keep(b"design", serde_json::json!({"bodies": []}));
+    assert_eq!(last.of(b"other design"), None);
+    last.keep(b"design", serde_json::json!({"bodies": []}));
+    assert!(last.of(b"design").is_some());
+    assert_eq!(last.of(b"design"), None);
+}
