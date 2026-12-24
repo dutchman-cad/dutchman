@@ -10278,6 +10278,11 @@ fn a_join_that_ends_with_fewer_bodies_leaves_the_unchecked_original_visible() {
                 ("import".to_owned(), false)
             ]
         );
+        // Only the third source lists both bodies of the first step, without saying which is which.
+        let untold = report.losses().iter().any(|note| {
+            note.subject.contains("Strips") && note.detail.contains("does not say which is which")
+        });
+        assert_eq!(untold, strips == ["synthetic:cube:body#0"]);
         // The strip the source hides stays hidden in the original that shows, and the plate
         // never takes over that state.
         let hidden = document["visibility"]["hidden_bodies"].as_array().unwrap();

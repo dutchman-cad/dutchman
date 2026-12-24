@@ -2017,8 +2017,10 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
-    /// Steps whose bodies stay unnamed because nothing says which solid is which.
-    untold_bodies: usize,
+    /// The bodies of the steps whose solids stay unnamed, because nothing says which is which.
+    untold_bodies: BTreeSet<String>,
+    /// The source ids of those steps.
+    untold_steps: Vec<String>,
     /// Bodies steps made together that a later Combine takes all at once.
     body_groups: Vec<body_groups::Group>,
     /// The names given to each of those groups, and the Combine that consumes it.
@@ -2222,7 +2224,8 @@ impl<'a> Context<'a> {
             combined_bodies: BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
-            untold_bodies: 0,
+            untold_bodies: BTreeSet::new(),
+            untold_steps: Vec::new(),
             body_groups: Vec::new(),
             group_names: Vec::new(),
             rolled_back: None,
@@ -4501,6 +4504,11 @@ fn map_into(
                 out.push(outcome(FeatureStatus::LeftOut, Some(reason.to_owned())));
             }
             Err(reason) => {
+                let reason = if picks_any(operation(feature), &ctx.untold_bodies) {
+                    format!("{reason}; {UNTOLD_BODY}")
+                } else {
+                    reason
+                };
                 refusal::report(feature, &reason, report);
                 ctx.builds = builds;
                 ctx.profile_unverified = false;
@@ -4783,16 +4791,11 @@ fn map_into(
     let (hidden, shown) = hidden_bodies(&ctx, &end.unclear);
     history.hidden_bodies = hidden;
     // A part that ends before its last step holds other bodies than the source's final ones.
-    if ctx.untold_bodies > 0 {
-        report.push(
-            Severity::Info,
-            crate::HISTORY,
-            format!(
-                "{} several bodies at once, and the source does not say which is which: they \
-                 keep SolidCraft's names and default look",
-                crate::count(ctx.untold_bodies, "step makes", "steps make")
-            ),
-        );
+    for step in &ctx.untold_steps {
+        let step = ctx
+            .row("features", step)
+            .map_or(crate::HISTORY.to_owned(), describe);
+        report.push(Severity::Info, step, UNTOLD_BODIES);
     }
     if history.stop.is_none() && history.marker.is_none() {
         history.short_of_bodies = end.short;
@@ -8253,6 +8256,25 @@ fn name(feature: &Value) -> Option<&str> {
         .get("name")
         .and_then(Value::as_str)
         .filter(|name| !name.trim().is_empty())
+}
+
+/// What is said of a step whose several solids get no name.
+const UNTOLD_BODIES: &str = "it makes several bodies at once, and the source does not say which \
+    is which: they keep SolidCraft's names and default look";
+
+/// What a refused step adds that selects one of those bodies.
+const UNTOLD_BODY: &str = "the step that made this body made several at once, and the source does \
+    not say which is which";
+
+/// Whether `value` holds one of `ids` as a value of its own.
+fn picks_any(value: &Value, ids: &BTreeSet<String>) -> bool {
+    match value {
+        _ if ids.is_empty() => false,
+        Value::String(text) => ids.contains(text),
+        Value::Array(rows) => rows.iter().any(|row| picks_any(row, ids)),
+        Value::Object(fields) => fields.values().any(|field| picks_any(field, ids)),
+        _ => false,
+    }
 }
 
 /// A feature as the report names it.

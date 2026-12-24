@@ -3161,8 +3161,16 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     if outputs.is_empty() {
         return name_beside(feature, ctx, listed);
     }
-    if made_beside(feature, &outputs, ctx) {
-        ctx.untold_bodies += 1;
+    let beside = made_beside(feature, &outputs, ctx);
+    if !beside.is_empty() {
+        let listed = outputs.iter().filter_map(|id| id.as_str());
+        ctx.untold_bodies.extend(listed.map(str::to_owned));
+        ctx.untold_bodies.extend(beside);
+        // A step can be mapped more than once.
+        let step = feature.get("id")?.as_str()?;
+        if !ctx.untold_steps.iter().any(|known| known == step) {
+            ctx.untold_steps.push(step.to_owned());
+        }
         return None;
     }
     let rows: Vec<Option<Value>> = outputs
@@ -3244,13 +3252,13 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
     Some(names)
 }
 
-/// Whether a step also made a body that a later step changes. The source binds a final body to
+/// The bodies a step also made that a later step changes. The source binds a final body to
 /// the step that made it only while nothing changes it, so `outputs` leaves that one out, and
 /// the step's stored result lists it. Nothing says which of the step's solids is which: a name
 /// for the listed ones, with their color and their hidden state, could go to the other.
-fn made_beside(feature: &Value, outputs: &[&Value], ctx: &Context) -> bool {
+fn made_beside(feature: &Value, outputs: &[&Value], ctx: &Context) -> Vec<String> {
     let Some(step) = feature.get("id").and_then(Value::as_str) else {
-        return false;
+        return Vec::new();
     };
     ctx.arena("feature_result_topologies")
         .iter()
@@ -3263,11 +3271,16 @@ fn made_beside(feature: &Value, outputs: &[&Value], ctx: &Context) -> bool {
         .filter_map(Value::as_str)
         // A tool's own result can list a listed body again, under an id the design does not end
         // with.
-        .any(|id| {
+        .filter(|id| {
             ctx.row("bodies", id).is_some()
-                && !ctx.named_bodies.iter().any(|(known, _)| known == id)
+                && !ctx
+                    .named_bodies
+                    .iter()
+                    .any(|(known, _)| known.as_str() == *id)
                 && !output_before(ctx, feature, id)
         })
+        .map(str::to_owned)
+        .collect()
 }
 
 /// A name for the body of a step whose outputs all belong to bodies made before it: two
@@ -3464,7 +3477,8 @@ mod tests {
                 .collect();
             let names = body_names(&feature("strips"), &mut ctx, "new_body");
             assert_eq!(names.is_none(), ctx.unnamed_bodies);
-            assert_eq!(names.is_none(), ctx.untold_bodies == 1);
+            assert_eq!(names.is_none(), ctx.untold_steps == ["strips"]);
+            assert_eq!(names.is_none(), ctx.untold_bodies.contains("strip"));
             assert_eq!(names.is_none(), !ctx.looks.contains_key("Strip"));
             names
         };
