@@ -614,6 +614,9 @@ fn full_revolve(feature: &Value) -> Mapping<bool> {
     Ok(enabled(feature, "fullRevolve")? || value(feature, "revolveType") == Some("FULL"))
 }
 
+const CURRENT_ROWS: &str =
+    "an Onshape hole whose current settings differ from its stored ones is not supported yet";
+
 /// Whether a versioned hole's current rows, which carry a `V2` suffix, say what its old rows
 /// say. The old rows are the ones read, so a hole whose rows differ is not converted.
 fn current_rows_agree(feature: &Value) -> Mapping<bool> {
@@ -921,6 +924,9 @@ fn hole_not_converted(feature: &Value) -> Option<&'static str> {
     ) {
         return Some("this Onshape hole end is not supported yet");
     }
+    if current_rows_agree(feature) != Ok(true) {
+        return Some(CURRENT_ROWS);
+    }
     None
 }
 
@@ -939,10 +945,7 @@ pub(super) fn map(
         }
     }
     if !current_rows_agree(feature)? {
-        return Err(
-            "an Onshape hole whose current settings differ from its stored ones is not supported yet"
-                .into(),
-        );
+        return Err(CURRENT_ROWS.into());
     }
     for key in [
         "hasSecondDirection",
@@ -1575,6 +1578,35 @@ mod not_converted_tests {
         }
         for feature in refused {
             assert!(not_converted(&feature).is_some(), "{feature}");
+        }
+    }
+
+    #[test]
+    fn a_versioned_hole_passes_only_where_its_current_rows_say_the_same() {
+        let hole = |extra: &[(&str, serde_json::Value)]| {
+            let mut settings = vec![
+                ("style", json!("SIMPLE")),
+                ("endStyle", json!("BLIND")),
+                ("isV2", json!(true)),
+            ];
+            settings.extend_from_slice(extra);
+            step("hole", &settings)
+        };
+        assert_eq!(not_converted(&hole(&[])), None);
+        assert_eq!(
+            not_converted(&hole(&[("endStyleV2", json!("BLIND"))])),
+            None
+        );
+        // A different current value, and one that no stored row states.
+        for extra in [
+            ("endStyleV2", json!("THROUGH")),
+            ("cBoreDepthV2", json!(2.0)),
+        ] {
+            let feature = hole(&[extra]);
+            assert!(
+                not_converted(&feature).is_some_and(|why| why.contains("current settings differ")),
+                "{feature}"
+            );
         }
     }
 }
