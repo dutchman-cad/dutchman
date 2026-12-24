@@ -532,8 +532,13 @@ impl SolidCraftWriter {
     }
 
     fn keep_unverified_history_hidden(&self, history: &history::History) -> bool {
-        self.keep_unverified_hidden()
-            || history.topological_replay_required
+        self.keep_unverified_hidden() || Self::replaces_only_when_confirmed(history)
+    }
+
+    /// Whether a history holds a step that can replace the original only where the check
+    /// confirms the result.
+    fn replaces_only_when_confirmed(history: &history::History) -> bool {
+        history.topological_replay_required
             || history.imports_a_tool()
             || history.native_loft_replay_required
             || !history.unsided.is_empty()
@@ -4256,6 +4261,20 @@ impl SolidCraftWriter {
             work::TRANSPORT_STOP,
             report,
         );
+        // Bodies that match, but that the check could not confirm, are no answer for a step that
+        // needs one.
+        let result = match result {
+            verify::Outcome::Matches
+                if history.pattern_replay_required
+                    || Self::replaces_only_when_confirmed(history) =>
+            {
+                match note_of(report) {
+                    Some(Err(why)) => verify::Outcome::Unverified(why),
+                    _ => verify::Outcome::Matches,
+                }
+            }
+            result => result,
+        };
         Ok(match result {
             verify::Outcome::Unverified(why) if history.pattern_replay_required => {
                 verify::Outcome::Differs(format!(

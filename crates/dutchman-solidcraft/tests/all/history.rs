@@ -15107,6 +15107,32 @@ fn contour_flanges_keep_arc_entities_in_source_order() {
     assert_eq!(document["features"][1]["curves"], json!(["l1", "a1"]));
 }
 
+/// The bodies of both histories match the original by volume, area, and center of mass. Whether
+/// that counts depends on whether the check could also compare their surfaces.
+#[test]
+fn a_step_that_needs_the_check_is_not_shown_when_the_check_could_not_confirm_it() {
+    let _integration_test = crate::parallel_test();
+    // The last angle repeats the first, so one instance fewer is written.
+    let turns = patterned(json!({"kind": "circular_angles",
+        "axis_origin": {"x": -20.0, "y": 0.0, "z": 0.0},
+        "axis_dir": {"x": 0.0, "y": 0.0, "z": 1.0}, "angles": [0.0, std::f64::consts::TAU]}));
+    let flange = contour_flange_model(json!({"direction": {"x": 1.0, "y": 0.0, "z": 1.0}}));
+    for (name, model) in [("pattern", &turns), ("flange", &flange)] {
+        for (faces, shown) in [(None, true), (Some("timed out"), false)] {
+            let writer = SolidCraftWriter::new()
+                .evaluator(std::sync::Arc::new(SweptBox { swept: 10.0, faces }));
+            let (_, report) = convert(model, &writer);
+            let outcome = report.outcome().unwrap();
+            assert_eq!(outcome.mode == Mode::History, shown, "{name}: {report:?}");
+            assert_eq!(
+                outcome.check == Check::Verified,
+                shown,
+                "{name}: {report:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn contour_flanges_report_unexpressible_sections_and_keep_the_source_geometry() {
     let _integration_test = crate::parallel_test();
