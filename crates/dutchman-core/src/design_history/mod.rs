@@ -86,6 +86,7 @@ mod split;
 mod state_pass;
 mod stated;
 pub mod states;
+mod stored_body;
 mod stored_profile;
 mod stored_solid;
 mod sweep;
@@ -2062,10 +2063,12 @@ impl<'a> Plan<'a> {
                 datum::project_in(feature, self)
                     .map(|projected| (projected, datum_dependencies.clone()))
             }
-            (None, Ok(None)) if self.references.contains_key(id) => self
-                .references
-                .get(id)
-                .ok_or_else(|| "the linked design is missing".to_owned())
+            (None, Ok(None)) if self.references.contains_key(id) => stored_body::check(operation)
+                .and_then(|_| {
+                    self.references
+                        .get(id)
+                        .ok_or_else(|| "the linked design is missing".to_owned())
+                })
                 .and_then(|value| {
                     value
                         .as_ref()
@@ -2159,6 +2162,9 @@ impl<'a> Plan<'a> {
             header.bound = bound;
             if let Some(Ok((_, note))) = self.base_copies.get(id) {
                 report.push(Severity::Info, &header.name, note.clone());
+            }
+            if let Ok(Some(note)) = stored_body::check(operation) {
+                report.push(Severity::Info, &header.name, note);
             }
             if self.stored_regions.get(id).is_some_and(Result::is_ok) {
                 report.push_coded(

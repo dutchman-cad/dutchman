@@ -1378,6 +1378,11 @@ two-reading comparison is unchanged. Centroid-only region discovery is refused: 
 not prove selections for nonconvex regions or distinguish a concentric annulus and disc. Region
 discovery, mapping, and measurements share one 120 s feature deadline; late results are refused.
 
+A step that brings stored bodies over stops when the source says they moved there from
+somewhere else, as a Fusion cut and paste between components does: the history would keep each
+body in both places. It also stops on a setting or an origin field that is not known. A source's
+own parameters on such a step are not read, and the report says so.
+
 ## Stored body fallback
 
 When a new-body extrude, revolve, sweep, or loft cannot map, Dutchman can keep its
