@@ -8584,6 +8584,61 @@ fn solidcraft_extrudes_the_square_without_the_hole_that_touches_it() {
     assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
 }
 
+/// [`tangent_hole_history`] with the boundary as Fusion walks it: one ring that goes around the
+/// circle where it touches the right side, in the uses that `circle` states.
+fn walked_tangent_hole(circle: &[Value]) -> Model {
+    with_design(&tangent_hole_history(), |wire| {
+        let whole = |key: u32| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false});
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["definition"]["operation"]["kind"] == "extrude")
+            .unwrap();
+        let mut outer = vec![whole(5), whole(6)];
+        outer.extend(circle.iter().cloned());
+        outer.extend([whole(8), whole(9), whole(10)]);
+        feature["definition"]["operation"]["value"]["profile"]["picks"]["value"][0]["target"]
+            ["value"]["region"] = json!({"outer": outer, "holes": []});
+    })
+}
+
+#[test]
+fn a_circle_walked_whole_and_in_two_halves_gives_the_same_extrude() {
+    let _integration_test = crate::parallel_test();
+    let circle = "f3d:model:sketch-entity#7";
+    let half = |index: u32, from: [f64; 2], to: [f64; 2]| {
+        json!({"entity": circle, "reversed": true, "fragment": {"index": index, "count": 2,
+            "ends": [{"u": from[0], "v": from[1]}, {"u": to[0], "v": to[1]}]}})
+    };
+    let forms = [
+        vec![
+            half(1, [30.0, 10.0], [40.0, 10.0]),
+            half(0, [40.0, 10.0], [30.0, 10.0]),
+        ],
+        vec![json!({"entity": circle, "reversed": true})],
+        // A ring of whole curves need not state directions.
+        vec![json!({"entity": circle})],
+    ];
+    let writer = pinched_region_writer("0.69.0".parse().unwrap());
+    let mut written: Option<Value> = None;
+    for form in &forms {
+        let (document, report) = convert(&walked_tangent_hole(form), &writer);
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{report:?}"
+        );
+        let features = document["features"].clone();
+        assert_eq!(*written.get_or_insert_with(|| features.clone()), features);
+    }
+    let Some(cli) = solidcraft() else { return };
+    let (design, _) = written_with(&walked_tangent_hole(&forms[1]), &writer);
+    let got = volumes(&cli, &design);
+    let want = 2.0 * (400.0 - 25.0 * std::f64::consts::PI);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+}
+
 /// Regions beside the cube's sketch that close only at a line's end `gap` off the inside of
 /// another curve: the lower half of a 20 mm square, and a quarter of a 5 mm disk.
 fn nearly_met_histories(gap: f64) -> [(Model, f64); 2] {

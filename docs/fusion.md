@@ -902,8 +902,9 @@ the distances were measured on Fusion designs only.
 A hole that touches the region's outline in a point, such as a circle tangent to a side of its
 plate or a rectangle that meets a notch corner to corner, is stated by Fusion as part of the outer
 boundary. Dutchman reads the outline and its holes from it when the exact lines, arcs, and circles
-prove that they touch only there. Two areas that are joined only in a point, and a hole that cuts
-the region in two by touching it twice, are refused.
+prove that they touch only there. A circle or ellipse that touches the outline can be stated in
+pieces or as one use of the whole curve; both give the same result. Two areas that are joined only
+in a point, and a hole that cuts the region in two by touching it twice, are refused.
 
 Splines take part in this too. Dutchman computes where a spline crosses the lines, circles,
 arcs, ellipses, and other splines of the sketch, and numbers the pieces of a spline along its

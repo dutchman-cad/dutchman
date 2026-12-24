@@ -1068,24 +1068,29 @@ fn read_loops(read: &Uses) -> Result<Result<Loops, String>, String> {
 /// outline and the holes that touch it, and a hole the several holes that touch each other.
 /// A boundary that stays open as stated is read again with its near ends joined. Any refusal is
 /// the one of the boundary as stated.
+///
+/// `joined` says that the source lists the uses of a boundary in the order they join, as one
+/// closed walk. A whole closed curve among them is then walked once around from the point where
+/// it meets its neighbours (see [`read_turns`]).
 pub(super) fn region_loops(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
     labels: &BTreeMap<String, String>,
     hole: bool,
+    joined: bool,
 ) -> Result<(Loops, bool), String> {
     let paths = paths(geometries);
     let mut beside = Beside::Divide(None);
     uses_named(boundary, geometries, labels, &paths, &mut beside)
         .and_then(|mut read| {
-            let reason = match read_region(&read, hole) {
+            let reason = match read_region(&read, hole, joined) {
                 Err(reason) => reason,
                 found => return found,
             };
             if !join_ends(&mut read.rows) {
                 return Err(reason);
             }
-            match read_region(&read, hole) {
+            match read_region(&read, hole, joined) {
                 // Joining both ends of a gap can also close an outline no wider than the gap.
                 Ok((Loops::One(_), _)) if !separate::enclose(&read.rows, &read.spans) => {
                     Err(reason)
@@ -1099,7 +1104,47 @@ pub(super) fn region_loops(
         })
 }
 
-fn read_region(read: &Uses, hole: bool) -> Result<(Loops, bool), String> {
+/// Whether a whole closed curve of a boundary meets its other uses where they join.
+pub(super) fn turns_at_a_joint(boundary: &Value, geometries: &BTreeMap<String, Value>) -> bool {
+    let paths = paths(geometries);
+    boundary.as_array().is_some_and(|edges| edges.len() > 1)
+        && uses(boundary, geometries, &paths)
+            .is_ok_and(|read| separate::restarted(&read.rows, &read.spans).is_some())
+}
+
+/// A boundary in which a circle or ellipse touches the outline, or another one, in the point
+/// where the walk goes once around it. The curves decide, not the order: the closed curve has
+/// one point in common with the ends of the other uses, and must be proved to meet them nowhere
+/// else. The pieces of such a circle, where the source states them, mean the same. `None` when
+/// no closed curve meets the others like this, so that they can still be separate loops.
+fn read_turns(read: &Uses, hole: bool) -> Option<Result<(Loops, bool), String>> {
+    let (rows, spans) = separate::whole_turns(&read.rows, &read.spans);
+    let (rows, spans) = separate::restarted(&rows, &spans)?;
+    // Two picks of one piece leave no proof that every loop was meant once.
+    let found = (read.duplicates == 0)
+        .then(|| separate::touching_turns(&rows, &spans, hole))
+        .flatten();
+    if let Some(separate::Touching::Read(loops)) = found {
+        return Some(Ok((loops, true)));
+    }
+    // A boundary in pieces keeps the reading of its pieces. A full turn is a loop of its own, so
+    // with one the boundary is never a single loop, even where its ends follow on.
+    separate::restarted(&read.rows, &read.spans)?;
+    Some(Err(match found {
+        Some(separate::Touching::NotOneRegion(why) | separate::Touching::Unproved(why)) => {
+            format!("the fragment boundary is not one region's: {why}; this is not supported yet")
+        }
+        _ => match separate::read(&read.rows, &read.spans) {
+            Some(Err(why)) if read.duplicates == 0 => why,
+            _ => boundary_failure(&rows, read.duplicates),
+        },
+    }))
+}
+
+fn read_region(read: &Uses, hole: bool, joined: bool) -> Result<(Loops, bool), String> {
+    if let Some(found) = joined.then(|| read_turns(read, hole)).flatten() {
+        return found;
+    }
     let found = read_loops(read);
     let touching = || separate::touching(&read.rows, &read.spans, hole);
     match found {
@@ -1916,7 +1961,7 @@ mod tests {
 
     /// Reads a boundary in the sketch of `curves`, as a region's outline.
     fn region(boundary: &Value, curves: &BTreeMap<String, Value>) -> Result<Loops, String> {
-        region_loops(boundary, curves, &BTreeMap::new(), false).map(|(loops, _)| loops)
+        region_loops(boundary, curves, &BTreeMap::new(), false, false).map(|(loops, _)| loops)
     }
     fn one(loops: Result<Loops, String>) -> Value {
         match loops {
@@ -1976,7 +2021,7 @@ mod tests {
         // The boundary of a hole is read the same way.
         for hole in [false, true] {
             let (loops, touched) =
-                region_loops(&boundary(true), &curves, &BTreeMap::new(), hole).unwrap();
+                region_loops(&boundary(true), &curves, &BTreeMap::new(), hole, false).unwrap();
             let ring = one(Ok(loops));
             assert!(!touched);
             assert_intervals(&ring, &[(0., 1.), (0., 0.45), (0., 1.), (0., 1.)]);

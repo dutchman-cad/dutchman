@@ -91,6 +91,17 @@ is not divided, and stated directions that put the region on both sides of a loo
 Where the curves leave this unproved, as with an ellipse or a spline, a boundary that states its
 directions and closes as one walk is kept as that walk.
 
+Fusion states each boundary as one closed walk. A circle that touches the outline can be one use of
+the whole circle there: the walk goes once around it from the touch point and then on. Dutchman
+finds that point from the curves, not from the order of the uses: the one point where the circle
+passes through a joint of the other uses, or where two whole circles are tangent. From there the
+circle is a loop that touches the others, under the same proof as above, and a circle stated in
+pieces that make a full turn is read the same way. A whole ellipse is proved too. A whole circle that
+crosses the outline, touches it twice, touches it where it is not divided, touches it from outside,
+or runs against the rest of the walk is refused with that reason, and so is a closed spline. A whole
+circle that meets no joint and touches no other whole circle is still a separate loop. Other formats
+do not promise such a walk, so a whole circle that touches the outline stays refused there.
+
 Unsupported thin features remain represented in the design layer. Regression
 coverage checks their native fallback after a typed document round-trip, preserves
 geometry and design records, and retains named refusal and source-fidelity checks.

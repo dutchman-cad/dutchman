@@ -1630,9 +1630,24 @@ impl Sketches<'_> {
                 ))
             })
             .collect();
+        // Fusion's rings are one closed walk each, in the order their uses join, and can state a
+        // circle that touches the outline whole. The other formats promise no such order.
+        let joined = sketch.starts_with("f3d:");
+        // Such a region is read like one with pieces, although it can use every curve whole.
+        let fragmented = fragmented
+            || joined
+                && region
+                    .get("outer")
+                    .into_iter()
+                    .chain(rows(region, "holes"))
+                    .any(|ring| {
+                        let edges = ring.as_array().map(Vec::as_slice).unwrap_or_default();
+                        edges.iter().all(|edge| edge.get("interval").is_none())
+                            && fragments::turns_at_a_joint(ring, &curves)
+                    });
         let resolve = |boundary: &Value, hole| {
             let resolved = if fragmented {
-                fragments::region_loops(boundary, &curves, &labels, hole)
+                fragments::region_loops(boundary, &curves, &labels, hole, joined)
             } else if boundary
                 .as_array()
                 .is_some_and(|edges| edges.iter().any(|edge| edge.get("interval").is_some()))
@@ -4022,6 +4037,57 @@ mod separate_loop_tests {
                 .all(|edge| edge["reversed"] == true));
             assert_eq!(names(&holes[1]), ["free"]);
         }
+    }
+
+    #[test]
+    fn a_fusion_region_of_whole_curves_can_touch_itself_at_a_corner() {
+        let corners = [
+            [-20., -10.],
+            [20., -10.],
+            [20., 4.],
+            [3., 4.],
+            [3., 20.],
+            [-20., 20.],
+        ];
+        // The circle passes through the inner corner at (3, 4) and lies inside the outline.
+        let mut entities: Vec<Value> = (0..6)
+            .map(|i| {
+                let [a, b] = [corners[i], corners[(i + 1) % 6]];
+                json!({"id":format!("side{i}"),"sketch":"s","construction":false,
+                    "definition":{"kind":"free","value":{"kind":"line","value":{
+                        "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}})
+            })
+            .collect();
+        entities.push(round("touching", 0., 5.));
+        entities.push(round("free", 12., 1.));
+        let region = json!({
+            "outer":edges(&["side0", "side1", "side2", "touching", "side3", "side4", "side5"]),
+            "holes":[edges(&["free"])]});
+        let read = |sketch: &str| {
+            let (design, selection) = design(entities.clone(), region.clone());
+            let named = |value: Value| -> Value {
+                let text = value.to_string().replace("\"s\"", &format!("\"{sketch}\""));
+                serde_json::from_str(&text).unwrap()
+            };
+            let (design, selection) = (named(design), named(selection));
+            let selected = Sketches::new(&design).selected_regions(&selection, sketch, false);
+            selected["value"]["regions"].clone()
+        };
+        let regions = read("f3d:model:sketch#1");
+        assert_eq!(regions.as_array().unwrap().len(), 1, "{regions}");
+        assert_eq!(regions[0]["kind"], "trimmed", "{regions}");
+        assert_eq!(regions[0]["outer_boundary"].as_array().unwrap().len(), 6);
+        let holes = regions[0]["hole_boundaries"].as_array().unwrap();
+        let names: Vec<&Value> = holes.iter().map(|hole| &hole[0]["entity"]).collect();
+        assert_eq!(names, ["touching", "free"]);
+        // Every piece states its range, so the writer reads the whole region the same way.
+        let full = json!([0., std::f64::consts::TAU]);
+        assert!(holes.iter().all(|hole| hole[0]["parameter_range"] == full));
+        // Another format does not say that its boundary is one walk.
+        let regions = read("sldprt:model:sketch#1");
+        assert_eq!(regions[0]["kind"], "unresolved", "{regions}");
+        let reason = regions[0]["reason"].as_str().unwrap();
+        assert!(reason.contains("touch or cross"), "{reason}");
     }
 
     #[test]
