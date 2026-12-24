@@ -1232,6 +1232,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].edges_unread` | unsigned integer | Edges whose curves could not be read. | For each affected part. |
 | `missing_geometry.parts[].faces` | unsigned integer | Source face count. | For each affected part. |
 | `missing_geometry.parts[].faces_missing` | unsigned integer | Source faces absent from the result, including unread faces. | For each affected part. |
+| `missing_geometry.parts[].first_feature_only` | boolean | True when only the part's first feature could be read, so an unknown part of its shape may be missing. | For each affected part. |
 | `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
 | `missing_geometry.parts[].missing_bodies` | array of objects | Missing bodies that SolidCraft named; empty when it named none clearly. At most `bodies_missing`. | For each affected part. |
 | `missing_geometry.parts[].missing_bodies[]` | object | One missing body. | For each named body. |
@@ -3615,6 +3616,7 @@ has, or has a solid whose volume clearly differs from the source's. `ok` is then
 | `parts[].message` | What is missing from this part. |
 | `parts[].missing_bodies` | The missing bodies that SolidCraft named, each with `name` and `reason` (`faces_do_not_fit`, `solid_not_closed`, or null). Empty when it named none clearly. |
 | `parts[].faces`, `parts[].faces_missing` | Faces in the source, and how many of them the result lacks. Faces we couldn't read are included. |
+| `parts[].first_feature_only` | `true` when the part's stored faces couldn't be read and only its first feature could be rebuilt. What later features change may be missing, and we can't say how many faces that is. |
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |
 | `parts[].bodies`, `parts[].bodies_missing` | Bodies in the source, and how many the result lacks. |
