@@ -18,7 +18,7 @@ fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
     super::project(ir, report).map(|(_, projected)| projected)
 }
 
-const SCOPE: &str = "test:design:product-definition#1";
+pub(crate) const SCOPE: &str = "test:design:product-definition#1";
 const TIMELINE: &str = "test:design:container#1";
 /// The timeline of the first scope of [`two_scopes`].
 pub(crate) const FIRST_TIMELINE: &str = TIMELINE;

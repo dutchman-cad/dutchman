@@ -3,7 +3,8 @@
 //!
 //! SolidCraft's pattern moves a seed's finished tool to every copy, and drills a hole again at
 //! each. That is the same result when nothing about the seed's shape is read from the model
-//! around it, so such a pattern is projected like one whose copies are identical.
+//! around it, so such a pattern is projected like one whose copies are identical. The copies of
+//! the other seeds are built one by one, in `adjust_copies`.
 
 use serde_json::Value;
 
@@ -19,7 +20,7 @@ pub(super) fn refusal(reason: &str) -> String {
 }
 
 /// The name a person knows a feature by.
-fn label<'p>(id: &'p str, plan: &'p Plan) -> &'p str {
+pub(super) fn label<'p>(id: &'p str, plan: &'p Plan) -> &'p str {
     plan.features
         .get(id)
         .and_then(|feature| text(feature, "name"))
@@ -108,7 +109,7 @@ pub(super) fn agree(ids: &[String], plan: &Plan) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use serde_json::{json, Value};
@@ -120,7 +121,7 @@ mod tests {
     use super::*;
     use crate::Report;
 
-    fn lit(value: f64) -> Value {
+    pub(crate) fn lit(value: f64) -> Value {
         json!({"kind": "literal", "value": value})
     }
 
@@ -128,28 +129,28 @@ mod tests {
         json!({"kind": "literal", "value": value})
     }
 
-    fn xyz(v: [f64; 3]) -> Value {
+    pub(crate) fn xyz(v: [f64; 3]) -> Value {
         json!({"x": v[0], "y": v[1], "z": v[2]})
     }
 
-    fn resolved(value: Value) -> Value {
+    pub(crate) fn resolved(value: Value) -> Value {
         json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": value})
     }
 
-    fn apply(op: &str) -> Value {
+    pub(crate) fn apply(op: &str) -> Value {
         json!({"kind": "apply", "op": {"kind": op}})
     }
 
-    fn between(start: Value, end: Value) -> Value {
+    pub(crate) fn between(start: Value, end: Value) -> Value {
         json!({"kind": "between", "start": start, "end": end})
     }
 
-    fn at_origin() -> Value {
+    pub(crate) fn at_origin() -> Value {
         json!({"kind": "at_origin"})
     }
 
     /// `count` copies along x, 20 mm apart.
-    fn rectangular(count: u32) -> Value {
+    pub(crate) fn rectangular(count: u32) -> Value {
         json!({"kind": "linear", "value": {"first": {
             "direction": resolved(xyz([1.0, 0.0, 0.0])),
             "run": {"increments": [], "spacing": {"kind": "pitch",
@@ -157,14 +158,14 @@ mod tests {
     }
 
     /// Three copies about the z axis through the origin, a quarter turn apart.
-    fn circular() -> Value {
+    pub(crate) fn circular() -> Value {
         json!({"kind": "circular", "value": {
             "axis": resolved(json!({"origin": xyz([0.0; 3]), "direction": xyz([0.0, 0.0, 1.0])})),
             "angular": {"increments": [], "spacing": {"kind": "pitch", "value": {
                 "count": whole(3), "pitch": lit(std::f64::consts::FRAC_PI_2)}}}}})
     }
 
-    fn pattern(method: Value, layout: Value) -> Value {
+    pub(crate) fn pattern(method: Value, layout: Value) -> Value {
         json!({"kind": "pattern", "value": {
             "seeds": {"kind": "features", "method": method, "features": {
                 "at": {"kind": "input"}, "picks": {"kind": "named", "value": [
@@ -173,7 +174,7 @@ mod tests {
             "native_options": {}, "source_settings": {}}})
     }
 
-    fn adjust() -> Value {
+    pub(crate) fn adjust() -> Value {
         json!({"kind": "adjust", "value": {}})
     }
 

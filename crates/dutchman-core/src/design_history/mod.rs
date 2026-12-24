@@ -33,6 +33,7 @@
 //! declines the feature, naming the parameter.
 
 mod adjust;
+mod adjust_copies;
 mod body;
 mod coil;
 pub(crate) mod configuration;
@@ -43,6 +44,7 @@ mod helix;
 pub mod hidden;
 mod hole;
 mod json;
+mod landing;
 mod loft;
 mod ops;
 mod parameters;
@@ -190,6 +192,8 @@ pub const CODE_DECLINED: &str = "design-history/not-projected";
 pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 /// The loss code of a sketch whose entities the design does not state as construction or not.
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
+/// The loss code of an adjusting pattern whose copies were written as separate extrusions.
+pub const CODE_PATTERN_COPIES: &str = "design-history/pattern-copies";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 
@@ -430,6 +434,11 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 Some(topology)
             }
         })
+        .collect();
+    plan.adjust_inputs = adjust_copies::measured_inputs(&plan)
+        .into_iter()
+        .filter(|id| outputs_index.has_current_input(id))
+        .filter_map(|id| Some((id.clone(), outputs_index.input_topology(&id)?)))
         .collect();
     // Blends may pin their picks to a specific historical input position. Keep those
     // separate from the implicit input so a missing pin cannot use a nearby state.
@@ -727,6 +736,9 @@ struct Plan {
     references: BTreeMap<String, Result<String, String>>,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    /// The models stored just before the features that `adjust_copies` measures in, by feature
+    /// id. Unlike `input_topologies`, never an earlier state.
+    adjust_inputs: BTreeMap<String, Value>,
     proven_joins: BTreeMap<String, String>,
     /// The bodies each feature made, for the features a Boolean or hole target names.
     target_producers: BTreeMap<String, Vec<String>>,
@@ -890,6 +902,7 @@ impl Plan {
             design: design.clone(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            adjust_inputs: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
             target_producers: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
@@ -1181,6 +1194,21 @@ impl Plan {
             Vec::new()
         };
         let (normalized, ignored) = ops::without_no_effect_options(operation);
+        // A pattern whose copies can differ from its seed is one sketch and extrusion for each.
+        let copies = if refusal.is_none() {
+            adjust_copies::copies(operation, id, self, sketches, binder)
+        } else {
+            Ok(None)
+        };
+        let refusal = match copies {
+            Ok(Some(copies)) => {
+                binder.take();
+                self.pattern_copies(&header, copies, out, report);
+                return;
+            }
+            Ok(None) => refusal,
+            Err(reason) => Some(reason),
+        };
         // A piece of a sphere or torus is a revolve, so its section is a sketch of its own.
         let piece = if refusal.is_none() && kind(operation) == Some("primitive") {
             let label = format!("{} profile", header.name);
@@ -1300,6 +1328,64 @@ impl Plan {
                     properties.insert(key.to_owned(), json!(text));
                 }
             }
+        }
+    }
+
+    /// Writes a pattern whose copies are separate extrusions, each after its own sketch. The
+    /// last one keeps the pattern's id, so what reads the pattern's result finds it there.
+    fn pattern_copies(
+        &self,
+        pattern: &Header,
+        copies: Vec<adjust_copies::Copy>,
+        out: &mut Rows,
+        report: &mut Report,
+    ) {
+        let count = copies.len();
+        report.push_coded(
+            Severity::Info,
+            &pattern.name,
+            CODE_PATTERN_COPIES,
+            format!(
+                "each copy of this adjusting pattern was rebuilt as its own sketch and extrusion ({count} in all), ending where that copy lands; a later change to the seed doesn't change them"
+            ),
+        );
+        for (index, copy) in copies.into_iter().enumerate() {
+            let last = index + 1 == count;
+            let copy_id = format!("{}/{}", pattern.id, copy.key);
+            let row_id = synthetic(&pattern.id, &copy.key);
+            let header = |id: String, name: String, bound: Vec<String>| Header {
+                id,
+                name,
+                suppressed: pattern.suppressed,
+                rolled_back: pattern.rolled_back,
+                native_ref: None,
+                bound,
+                owner: pattern.owner.clone(),
+            };
+            out.sketch_feature(
+                header(row_id.clone(), format!("{} profile", copy.name), Vec::new()),
+                Ok((
+                    sketch_operation(&format!("{copy_id}/profile")),
+                    copy.sketch,
+                    copy.entities,
+                    false,
+                )),
+                report,
+            );
+            let mut row = if last {
+                header(pattern.id.clone(), pattern.name.clone(), copy.bound)
+            } else {
+                header(copy_id, copy.name, copy.bound)
+            };
+            if last {
+                row.native_ref.clone_from(&pattern.native_ref);
+            }
+            out.operation_feature(
+                row,
+                &json!({"kind": "extrude"}),
+                Ok((copy.extrude, vec![row_id])),
+                report,
+            );
         }
     }
 }

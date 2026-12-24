@@ -39,19 +39,46 @@ pub(super) fn project(
 ) -> Projection {
     refuse_stated(operation, KEYS, &[])?;
     let (seeds, dependencies) = seeds(operation.get("seeds"), feature, plan)?;
+    let pattern = placed(operation, feature, plan, sketches, binder)?;
+    Ok((
+        json!({"kind": "pattern", "value": {"seeds": seeds, "pattern": pattern}}),
+        dependencies,
+    ))
+}
+
+/// Where the design puts the instances, as the row's layout.
+pub(super) fn placed(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> Result<Value, String> {
     let omitted = instances(operation.get("instances"))?;
-    let pattern = layout(
+    layout(
         operation.get("layout").ok_or("it states no layout")?,
         omitted,
         feature,
         plan,
         sketches,
         binder,
-    )?;
-    Ok((
-        json!({"kind": "pattern", "value": {"seeds": seeds, "pattern": pattern}}),
-        dependencies,
-    ))
+    )
+}
+
+/// The features an operand-checked pattern of features repeats.
+pub(super) fn seed_features(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Vec<String>, String> {
+    refuse_stated(operation, KEYS, &[])?;
+    feature_picks(
+        operation
+            .pointer("/seeds/features")
+            .ok_or("its seed features are missing")?,
+        feature,
+        plan,
+    )
 }
 
 /// The seeds as the row states them, and the feature rows they read.
@@ -242,6 +269,12 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
             );
         }
         let id = payload(target).as_str().ok_or("its seed is malformed")?;
+        if super::adjust_copies::one_by_one(id, plan) {
+            return Err(format!(
+                "its seed {} is an adjusting pattern whose copies are separate steps, so no one step holds them all; this is not supported yet",
+                super::adjust::label(id, plan)
+            ));
+        }
         match plan.positions.get(id) {
             Some(position) if position < consumer => ids.push(id.to_owned()),
             Some(_) => {
