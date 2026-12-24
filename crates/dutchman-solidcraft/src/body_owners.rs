@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::history::order::{references, Reference};
+use crate::history::body_references;
 use crate::SolidCraftEvaluator;
 
 /// Most steps whose bodies are read back.
@@ -47,20 +47,9 @@ pub(crate) fn acts_by_name(bytes: &[u8]) -> bool {
         .and_then(|marker| usize::try_from(marker).ok())
         .unwrap_or(features.len());
     features.iter().take(end).any(|step| {
-        step.get("suppressed").and_then(Value::as_bool) != Some(true) && !worked_on(step).is_empty()
+        step.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && !body_references(step).is_empty()
     })
-}
-
-/// The names of the bodies `step` works on.
-fn worked_on(step: &Value) -> Vec<&str> {
-    references(step)
-        .into_iter()
-        .filter_map(|reference| match reference {
-            Reference::Body(name) => Some(name),
-            _ => None,
-        })
-        .chain(step.pointer("/face/body").and_then(Value::as_str))
-        .collect()
 }
 
 /// `name` without its case and numbered suffixes, as two names SolidCraft could take for one.
@@ -179,7 +168,7 @@ fn read(
         .zip(features.iter().take(end).skip(1))
         .filter(|(_, step)| {
             step.get("suppressed").and_then(Value::as_bool) != Some(true)
-                && worked_on(step).into_iter().any(|name| {
+                && body_references(step).into_iter().any(|name| {
                     // Such an import can hold the name, while the part's own body is
                     // renamed with no trace of it: SolidCraft 0.69 calls it "Body1".
                     unstated.iter().any(|part| *part != component(step))
@@ -214,7 +203,7 @@ fn read(
             .and_then(|seen| seen.get("bodies"))
             .and_then(Value::as_array)
             .ok_or_else(|| "SolidCraft listed no bodies".to_owned())?;
-        for wanted in worked_on(step) {
+        for wanted in body_references(step) {
             // SolidCraft compares names exactly, case included.
             let mut owners = Vec::new();
             for body in bodies {

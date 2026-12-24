@@ -30216,7 +30216,7 @@ fn solidcraft_keeps_the_bevel_of_a_mirrored_copy_on_its_own_part() {
     let blended = with_prism_body(blended, &ring, 0.0, 10.0, |p| p);
     let mut model = assembly_of_histories();
     let assembly = model.assembly.as_mut().unwrap();
-    assembly.parts[0].ir = cadmpeg_ir::examples::unit_cube().unwrap().into();
+    assembly.parts[0].ir = cadmpeg_ir::examples::unit_cube().unwrap();
     assembly.parts[1].ir = blended.ir;
     // The second copy of the chamfered part is mirrored.
     assembly.placements[2].transform = [

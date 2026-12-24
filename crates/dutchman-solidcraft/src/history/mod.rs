@@ -380,6 +380,28 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
     }
 }
 
+/// The fields of a step that list bodies by name, and those that name one.
+const BODY_LISTS: [&str; 3] = ["bodies", "tools", "targets"];
+const BODY_FIELDS: [&str; 3] = ["target", "body", "path_body"];
+
+/// The names of the bodies `step` works on; those it states for the bodies it makes are not
+/// among them. A renamed body is found by these fields, and an owner is asked for them.
+pub(crate) fn body_references(step: &Value) -> Vec<&str> {
+    let mut found: Vec<&str> = BODY_LISTS
+        .iter()
+        .filter_map(|key| step.get(*key).and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    found.extend(
+        BODY_FIELDS
+            .iter()
+            .filter_map(|key| step.get(*key).and_then(Value::as_str)),
+    );
+    found.extend(step.pointer("/face/body").and_then(Value::as_str));
+    found
+}
+
 impl History {
     /// Returns whether it stated any, which a replay has then to confirm.
     ///
@@ -886,7 +908,7 @@ impl History {
     /// Renames the bodies every feature states or works on.
     fn map_body_names(&mut self, rename: &impl Fn(&str) -> String) {
         for feature in &mut self.features {
-            for key in ["body_names", "bodies", "tools", "targets"] {
+            for key in std::iter::once("body_names").chain(BODY_LISTS) {
                 if let Some(names) = feature.get_mut(key).and_then(Value::as_array_mut) {
                     for name in names {
                         if let Some(old) = name.as_str() {
@@ -895,11 +917,16 @@ impl History {
                     }
                 }
             }
-            for key in ["target", "body", "path_body"] {
+            for key in BODY_FIELDS {
                 if let Some(value) = feature.get_mut(key) {
                     if let Some(old) = value.as_str() {
                         *value = Value::String(rename(old));
                     }
+                }
+            }
+            if let Some(value) = feature.pointer_mut("/face/body") {
+                if let Some(old) = value.as_str() {
+                    *value = Value::String(rename(old));
                 }
             }
         }
@@ -914,11 +941,8 @@ impl History {
         let named: BTreeSet<String> = self
             .features
             .iter()
-            .flat_map(order::references)
-            .filter_map(|reference| match reference {
-                order::Reference::Body(name) => Some(name.to_owned()),
-                _ => None,
-            })
+            .flat_map(body_references)
+            .map(str::to_owned)
             .collect();
         let mut promoted = BTreeSet::new();
         self.default_bodies.retain(|name, base| {
