@@ -16,6 +16,7 @@ pub(crate) mod products;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
+mod unshown;
 
 pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;

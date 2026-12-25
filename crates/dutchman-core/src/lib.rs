@@ -209,8 +209,9 @@ impl Model {
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::{
     AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
-    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingGeometry, Mode,
-    Outcome, OutputMatch, PartHistory, Report, RestImported, Severity, SourceError, Stage,
+    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingCopies,
+    MissingGeometry, Mode, Outcome, OutputMatch, PartHistory, Report, RestImported, Severity,
+    SourceError, Stage,
 };
 
 /// Whether a source-native CADIR operation identifies a construction binder. Keep native
@@ -981,6 +982,8 @@ fn convert_impl(
     let mut model = read_with_progress(format, input, search, &mut report, progress)?;
     if let Some(part) = part {
         let total = parts::catalog(&model).len();
+        let chosen = parts::Chosen::of(&model, part.number, part.children);
+        report.keep_missing_copies(|missing| chosen.holds(missing));
         model = parts::select(&model, part.number, part.children)
             .map_err(|why| Error::Assembly(why.to_string()))?;
         if let Some(number) = part.stop_at_feature {
