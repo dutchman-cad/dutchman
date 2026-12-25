@@ -6,6 +6,8 @@ mod counts;
 mod diagnostics;
 mod doctor;
 mod drawings;
+#[cfg(feature = "freecad")]
+mod freecad_missing;
 mod from_solidcraft;
 mod link_record;
 mod mcp;
