@@ -60,12 +60,10 @@ impl Notes {
 /// Losses that leave the shape the script builds: names, values, and colors of the design, a
 /// solid that OpenSCAD does not build either, and a file whose modules, if the script uses them,
 /// have a loss of their own.
-const SAME_SHAPE: [&str; 9] = [
+const SAME_SHAPE: [&str; 7] = [
     "openscad/parameter-expression",
     "openscad/parameter-not-numeric",
     "openscad/color-mixed",
-    "openscad/render",
-    "openscad/group",
     "openscad/empty-solid",
     "openscad/flat-shape",
     "openscad/library-missing",
@@ -86,16 +84,19 @@ fn differences(report: &Report) -> Vec<String> {
         })
         .map(|loss| loss.detail.as_str())
         .collect();
-    // The reader names a line, and the writer what became of the shape: that says more.
-    let written: Vec<&&str> = lost
-        .iter()
-        .filter(|said| !said.starts_with("line "))
-        .collect();
-    if written.is_empty() {
-        lost.iter().map(|said| (*said).to_owned()).collect()
-    } else {
-        written.into_iter().map(|said| (*said).to_owned()).collect()
-    }
+    // Where the writer says what became of a statement, it repeats the reader's reason.
+    let repeated = |said: &str| {
+        said.strip_prefix("line ")
+            .and_then(|rest| rest.split_once(": "))
+            .is_some_and(|(_, reason)| {
+                lost.iter()
+                    .any(|other| *other != said && other.contains(&format!("({reason})")))
+            })
+    };
+    lost.iter()
+        .filter(|said| !repeated(said))
+        .map(|said| (*said).to_owned())
+        .collect()
 }
 
 const RESERVED: [&str; 40] = [
@@ -323,7 +324,7 @@ impl SolidCraftWriter {
         notes.push(
             Severity::Info,
             "openscad/exact-curves",
-            "circles, cylinders, cones, and spheres are exact; OpenSCAD's own output is a polygon at its $fn, so volumes differ slightly from the facets OpenSCAD would export".to_owned(),
+            "circles, cylinders, cones, and spheres are exact; OpenSCAD's own output is a polygon at its $fn, inside the circle. A circle there is 8% smaller with 9 sides and 1% with 25, and a sphere 17% and 2%. Without a $fn, OpenSCAD gives small ones as few as 5 sides: a circle is then 24% smaller, and a sphere 43%".to_owned(),
         );
         notes.flush(report);
         let mut design = json!({
