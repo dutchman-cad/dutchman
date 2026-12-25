@@ -398,6 +398,7 @@ mod tests {
     fn only_a_complete_step_of_exact_bodies_proves_an_inference() {
         let cube = ([0.0; 3], [10.0; 3]);
         let body = MeasuredBody {
+            computing: Default::default(),
             id: "synthetic:body#1".to_owned(),
             bounds: Some(StoredBox {
                 outer: cube,

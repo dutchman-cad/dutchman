@@ -198,8 +198,8 @@ pub(crate) fn exact_box(stored: &StoredBox) -> Option<Corners> {
     (gap <= allowance(stored.outer)).then_some(stored.outer)
 }
 
-/// Whether a stored volume is known well enough to confirm a shape: its own error is within
-/// what two volumes of one shape may differ by. A looser one can still refute.
+/// Whether a stored volume is known well enough to decide how a step is written: its whole error
+/// is within what two volumes of one shape may differ by. A looser one can still refute.
 pub(crate) fn exact_volume((volume, error): (f64, f64)) -> bool {
     within(error, VOLUME_TOLERANCE * volume.abs())
 }
@@ -307,16 +307,19 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
         _ => true,
     };
     // The mesh's own allowance is right to refute with. On a thin part it is larger than a hole,
-    // so only measures that agree as closely as those of a whole replay confirm.
-    let volume = want.volume.is_some_and(|(volume, error)| {
+    // so only measures that agree as closely as those of a whole replay confirm. What the file's
+    // own tolerances leave open says nothing about the two: like there, the shape as it is stored
+    // is compared. Only how far computing its measures can have missed counts.
+    let volume = want.volume.is_some_and(|(volume, _)| {
         let most = VOLUME_TOLERANCE * volume.abs().max(got.volume.abs());
-        exact_volume((volume, error)) && within((volume - got.volume).abs(), most)
+        within(want.computing.volume, most) && within((volume - got.volume).abs(), most)
     });
     // A stored center that is known only loosely can refute, not confirm.
     let center = match (want.centroid, got.centroid) {
-        (Some((at, error)), Some(to)) => {
+        (Some((at, _)), Some(to)) => {
             let allowed = position_allowance(diagonal(got.bounds));
-            within(error, allowed) && within(super::center_distance(&at, &to), allowed)
+            within(want.computing.centroid, allowed)
+                && within(super::center_distance(&at, &to), allowed)
         }
         _ => false,
     };
@@ -586,6 +589,7 @@ mod tests {
         let bounds = ([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);
         (
             MeasuredBody {
+                computing: Default::default(),
                 id: format!("synthetic:body#{x}"),
                 bounds: Some(StoredBox {
                     outer: bounds,
@@ -656,6 +660,7 @@ mod tests {
     fn an_unmeasured_stored_body_is_counted_but_never_a_match() {
         let (want, got) = cube_at(0.0);
         let unmeasured = MeasuredBody {
+            computing: Default::default(),
             id: "synthetic:body#unmeasured".to_owned(),
             bounds: None,
             faces: None,
@@ -821,6 +826,32 @@ mod tests {
         assert_eq!(with(200.0, gone), PLACE);
         // A hole half as deep, in the right place.
         assert_eq!(with(100.0, gone / 2.0), PLACE);
+    }
+
+    #[test]
+    fn what_the_files_tolerances_leave_open_does_not_keep_a_shape_from_being_confirmed() {
+        // A 0.6 x 0.6 x 6 mm pin: moving its faces by 5e-5 mm changes the volume by 3e-4 of it.
+        let (mut want, mut got) = cube_at(0.0);
+        let bounds = ([0.0; 3], [0.6, 0.6, 6.0]);
+        want.bounds = Some(StoredBox {
+            outer: bounds,
+            inner: Some(bounds),
+        });
+        want.volume = Some((2.16, 7e-4));
+        want.centroid = Some(([0.3, 0.3, 3.0], 8e-4));
+        (got.bounds, got.volume, got.area) = (bounds, 2.16, Some(15.12));
+        got.centroid = Some([0.3, 0.3, 3.0]);
+        assert_eq!(against(std::slice::from_ref(&want), &[got]), SHAPE);
+        // The volumes still have to agree to 1e-4, inside that margin too.
+        let mut other = got;
+        other.volume = 2.1604;
+        assert_eq!(against(std::slice::from_ref(&want), &[other]), PLACE);
+        // A volume or center that was not computed closely enough confirms nothing.
+        let mut loose = want.clone();
+        loose.computing.volume = 7e-4;
+        assert_eq!(against(&[loose], &[got]), PLACE);
+        want.computing.centroid = 0.1;
+        assert_eq!(against(&[want], &[got]), PLACE);
     }
 
     #[test]
