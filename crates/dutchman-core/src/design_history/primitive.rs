@@ -65,6 +65,24 @@ fn frame(value: &Value) -> Result<Frame, String> {
     })
 }
 
+/// Refuses a cylinder that leans: FreeCAD states how far its height leans from its axis as
+/// `FirstAngle` and `SecondAngle`, and cadmpeg keeps them as native options where they are not
+/// zero. Written upright, it would be another solid.
+fn refuse_leaning(value: &Value) -> Result<(), String> {
+    let leans = value
+        .get("native_options")
+        .and_then(Value::as_object)
+        .is_some_and(|options| {
+            options
+                .keys()
+                .any(|key| matches!(key.rsplit(':').next(), Some("FirstAngle" | "SecondAngle")))
+        });
+    if leans {
+        return Err("a cylinder whose height leans from its axis is not supported yet".into());
+    }
+    Ok(())
+}
+
 fn radial(value: &Value, binder: &Binder<'_>) -> Result<f64, String> {
     let n = binder.number(payload(value))?;
     match kind(value) {
@@ -353,6 +371,7 @@ pub(super) fn project(
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
     super::ops::refuse_stated(value, KEYS, &[])?;
+    refuse_leaning(value)?;
     let Frame { origin, x, y, z } = frame(value)?;
     let placement: Vec<_> = (0..3)
         .filter_map(|i| Some(json!([x.get(i)?, y.get(i)?, z.get(i)?, origin.get(i)?])))

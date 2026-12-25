@@ -381,3 +381,18 @@ fn the_section_and_the_turn_name_their_own_parameters() {
     assert_eq!(piece.bound, ["Radius"]);
     assert_eq!(binder.take(), ["Angle3"]);
 }
+
+#[test]
+fn a_leaning_cylinder_is_refused() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let [upright, _] = turned(None);
+    assert!(project(&upright, &json!({}), &binder).is_ok());
+    for key in ["fcstd:FirstAngle", "fcstd:SecondAngle"] {
+        let mut leaning = upright.clone();
+        leaning["native_options"][key] =
+            json!({"kind": "angle", "value": {"kind": "literal", "value": 0.1}});
+        let why = project(&leaning, &json!({}), &binder).unwrap_err();
+        assert!(why.contains("leans from its axis"), "{why}");
+    }
+}
