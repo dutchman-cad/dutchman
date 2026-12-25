@@ -16138,6 +16138,66 @@ fn only_an_outer_face_flange_height_follows_its_parameter() {
     }
 }
 
+/// A flange finds its edge by a point too, so it names the sheet of its own part.
+#[test]
+fn solidcraft_bends_the_sheet_of_the_flanges_own_part_and_not_of_one_touching_it() {
+    let _integration_test = crate::parallel_test();
+    let named = |part: Model, name: &str| Model {
+        name: name.to_owned(),
+        source_file: Some(format!("{name}.ipt")),
+        ..part
+    };
+    let mut model = assembly_of_histories();
+    let assembly = model.assembly.as_mut().unwrap();
+    let bent = input_edge_flange(false, "inside", std::f64::consts::FRAC_PI_2, 2.0);
+    assembly.parts = vec![
+        named(flanged_cube(1.0, "forward"), "First"),
+        named(bent, "Second"),
+    ]
+    .into();
+    assembly.placements.truncate(2);
+    assembly.placements[1].transform = assembly.placements[0].transform;
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (bytes, report) = written_with(&model, &writer);
+    let document: Value = serde_json::from_reader(
+        ZipArchive::new(Cursor::new(&bytes))
+            .unwrap()
+            .by_name("document.json")
+            .unwrap(),
+    )
+    .unwrap();
+    let steps = document["features"].as_array().unwrap();
+    let flange = steps
+        .iter()
+        .find(|step| step["type"] == "sheet_flange")
+        .unwrap_or_else(|| panic!("{report:?}"));
+    let own = steps
+        .iter()
+        .find(|step| step["type"] == "sheet_base" && step["component"] == flange["component"])
+        .unwrap();
+    assert!(flange["body"].is_string(), "{flange}");
+    assert_eq!(flange["body"], own["body_names"][0]);
+    let Some(cli) = solidcraft() else { return };
+    let right = volumes(&cli, &bytes);
+    assert!(
+        (right[0] - 100.0).abs() < 1e-3 && right[1] > 110.0,
+        "{right:?}"
+    );
+    // Without the name, SolidCraft 0.54 and older bend the first part's sheet.
+    let bare = with_document(&bytes, |document| {
+        for step in document["features"].as_array_mut().unwrap() {
+            if step["type"] == "sheet_flange" {
+                step.as_object_mut().unwrap().remove("body");
+            }
+        }
+    });
+    let bare = volumes(&cli, &bare);
+    assert!(
+        (bare[0] > 110.0) != (bare[1] > 110.0),
+        "one sheet is bent: {bare:?}"
+    );
+}
+
 #[test]
 fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
     let _integration_test = crate::parallel_test();

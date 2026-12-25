@@ -4290,6 +4290,7 @@ fn map_into(
                         ));
                         fields.insert("name".to_owned(), Value::String(name));
                     }
+                    sheet::name_bent_sheet(&history.features, &mut extra);
                     history.features.push(extra);
                     extras.push(history.features.len().saturating_sub(1));
                 }
@@ -4427,6 +4428,7 @@ fn map_into(
                 {
                     ctx.imported.clear();
                 }
+                sheet::name_bent_sheet(&history.features, &mut mapped);
                 history.features.push(mapped);
                 if operation(feature).get("both_sides").is_some() {
                     hole_sides::note(&mut history, before);

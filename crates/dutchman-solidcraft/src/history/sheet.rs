@@ -216,6 +216,52 @@ pub(super) fn base_flange(
     Ok(out)
 }
 
+/// The one step of `steps` that makes a sheet, or `None` where none or several do.
+fn only_sheet(steps: &[Value]) -> Option<usize> {
+    let mut sheets = steps.iter().enumerate().filter(|(_, step)| {
+        let kind = step.get("type").and_then(Value::as_str);
+        matches!(kind, Some("sheet_base" | "sheet_contour"))
+            && step.get("suppressed").and_then(Value::as_bool) != Some(true)
+    });
+    let (at, _) = sheets.next()?;
+    sheets.next().is_none().then_some(at)
+}
+
+/// Names the sheet that `flange` bends, where `steps` before it state its name. SolidCraft finds
+/// the edge by a point, and without a body 0.54 and older take the first sheet of any part that
+/// has an edge there. Where no name is known, or a step in between may have changed it, the flange
+/// stays as it is.
+pub(super) fn name_bent_sheet(steps: &[Value], flange: &mut Value) {
+    if flange.get("type").and_then(Value::as_str) != Some("sheet_flange")
+        || flange.get("body").is_some()
+    {
+        return;
+    }
+    let Some((sheet, later)) = only_sheet(steps)
+        .and_then(|at| steps.get(at..))
+        .and_then(<[Value]>::split_first)
+    else {
+        return;
+    };
+    // Any other step in between can use the sheet up, cut it apart or give it another name.
+    let kept = later.iter().all(|step| {
+        let kind = step.get("type").and_then(Value::as_str);
+        step.get("suppressed").and_then(Value::as_bool) == Some(true)
+            || super::keeps_bodies(step)
+            || matches!(
+                kind,
+                Some("sheet_flange" | "fillet" | "chamfer" | "hole" | "thread")
+            )
+    });
+    if !kept {
+        return;
+    }
+    let names = sheet.get("body_names").and_then(Value::as_array);
+    if let (Some([name]), Some(fields)) = (names.map(Vec::as_slice), flange.as_object_mut()) {
+        fields.insert("body".to_owned(), name.clone());
+    }
+}
+
 /// Maps a contour flange: an open chain of sketch lines and arcs swept along the sketch's
 /// normal into a sheet, its bends at the chain's corners.
 pub(super) fn contour_flange(
@@ -3235,6 +3281,40 @@ mod tests {
 
     use super::super::sketch::{Curve, Mapped, Shape};
     use super::*;
+
+    #[test]
+    fn a_flange_names_the_one_sheet_of_its_part_where_a_step_states_it() {
+        let named = |steps: &[Value]| {
+            let mut flange = json!({"id": 9, "type": "sheet_flange"});
+            name_bent_sheet(steps, &mut flange);
+            flange.get("body").cloned()
+        };
+        let sheet = |name: &str| json!({"type": "sheet_base", "body_names": [name]});
+        assert_eq!(named(&[sheet("Lid")]), Some(json!("Lid")));
+        // Without a name, or with two sheets, the flange stays as it was.
+        assert_eq!(named(&[json!({"type": "sheet_base"})]), None);
+        assert_eq!(named(&[sheet("Lid"), sheet("Box")]), None);
+        assert_eq!(named(&[]), None);
+        // Steps that leave the sheet its name, and steps that can use it up or name it anew.
+        let after = |step: Value| named(&[sheet("Lid"), step]);
+        for step in [
+            json!({"type": "sketch"}),
+            json!({"type": "sheet_flange", "body": "Lid"}),
+            json!({"type": "fillet", "body": "Lid"}),
+            json!({"type": "remove", "bodies": ["Lid"], "suppressed": true}),
+        ] {
+            assert_eq!(after(step.clone()), Some(json!("Lid")), "{step}");
+        }
+        for step in [
+            json!({"type": "combine", "target": "Box", "tools": ["Lid"]}),
+            json!({"type": "split", "body": "Lid"}),
+            json!({"type": "remove", "bodies": ["Lid"]}),
+            json!({"type": "extrude", "operation": "join", "targets": ["Box", "Lid"]}),
+            json!({"type": "extrude", "operation": "cut", "targets": ["Lid"]}),
+        ] {
+            assert_eq!(after(step.clone()), None, "{step}");
+        }
+    }
 
     fn line(index: usize, a: usize, b: usize) -> Shape {
         Shape::Curve(Curve {
