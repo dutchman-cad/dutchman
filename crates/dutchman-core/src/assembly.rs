@@ -11558,6 +11558,132 @@ mod tests {
         assert_eq!(topology["bodies"], json!([block]));
     }
 
+    /// A slice of steps 1 and 4 keeps the sketch of step 2, which another component's step 3
+    /// uses too. No state is stored between the sketch and step 3.
+    #[test]
+    fn a_kept_sketch_brings_no_body_of_the_step_beside_it() {
+        use crate::design_history::tests as design;
+        let extrude =
+            |sketch| design::extrude(sketch, Some(design::blind(2.0)), design::new_body());
+        let ir = design::design_only(
+            vec![
+                design::feature(1, "Ours", extrude(1)),
+                design::feature(
+                    2,
+                    "Profile",
+                    json!({"kind": "sketch", "value": design::sketch_id(2)}),
+                ),
+                design::feature(3, "Theirs", extrude(2)),
+                design::feature(4, "Ours again", extrude(2)),
+            ],
+            vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+            None,
+        );
+        let ours = serde_json::to_value(&ir.geometry).unwrap();
+        let mut text = ours.to_string();
+        for rows in ours.as_object().unwrap().values() {
+            for row in rows.as_array().unwrap() {
+                let id = row["id"].as_str().unwrap();
+                text = text.replace(&format!("\"{id}\""), &format!("\"{id}-other\""));
+            }
+        }
+        let theirs: Value = serde_json::from_str(&text).unwrap();
+        let mut both = ours.clone();
+        for (arena, rows) in both.as_object_mut().unwrap() {
+            rows.as_array_mut()
+                .unwrap()
+                .extend(theirs[arena].as_array().unwrap().iter().cloned());
+        }
+        let removed: Vec<Value> = theirs
+            .as_object()
+            .unwrap()
+            .iter()
+            .flat_map(|(arena, rows)| {
+                let kind = match arena.as_str() {
+                    "bodies" => "body",
+                    "vertices" => "vertex",
+                    name => name.strip_suffix('s').unwrap(),
+                };
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(move |row| json!({"kind": kind, "value": row["id"]}))
+            })
+            .collect();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["geometry"] = both;
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let bodies = json!([ours["bodies"][0]["id"], theirs["bodies"][0]["id"]]);
+        for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+            let own = definition["id"] == scope;
+            definition["bodies"] = if own { bodies.clone() } else { json!([]) };
+        }
+        let after =
+            |n| json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(n)}});
+        wire["design"]["scopes"][0]["current"] =
+            json!([{"at": after(4), "bodies": bodies, "poses": [], "status": "current"}]);
+        // Step 4 moved a point of our body, and step 3 made the whole of theirs.
+        let mut moved = ours["points"][0].clone();
+        moved["position"]["x"] = json!(-4.0);
+        let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        let mut earlier = nothing.clone();
+        earlier["points"] = json!([moved]);
+        let state = |n: u32, base: Value, records: &Value, removed: &[Value]| {
+            json!({"id": format!("test:design:evaluation#after-{n}"), "scope": scope,
+                "status": "current", "of": {"kind": "state", "value": after(n)},
+                "content": {"base": base, "delta": {"records": records, "removed": removed,
+                    "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+        };
+        wire["design"]["evaluations"] = json!([
+            state(
+                3,
+                json!({"kind": "current", "value": after(4)}),
+                &earlier,
+                &[]
+            ),
+            state(
+                1,
+                json!({"kind": "evaluation", "value": "test:design:evaluation#after-3"}),
+                &nothing,
+                &removed
+            ),
+        ]);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let index = stored_states::Index::new(&ir).unwrap();
+        let members: Vec<String> = (1..5).map(design::feature_id).collect();
+        // The bodies of the states of a slice that keeps the steps `kept`.
+        let held = |kept: &[u32]| {
+            let kept: Vec<String> = kept.iter().map(|n| design::feature_id(*n)).collect();
+            let mut slice = ir.design.clone();
+            slice
+                .features
+                .retain(|feature| kept.iter().any(|id| id == feature.id.as_str()));
+            let scope = &ir.design.scopes[0];
+            let states = stored_states::retain(
+                &slice,
+                &serde_json::from_value(ours.clone()).unwrap(),
+                &ir,
+                &index,
+                &stored_states::Timeline {
+                    scope,
+                    configuration: None,
+                    members: &members,
+                    container: &scope.roots[0],
+                },
+            )
+            .unwrap();
+            assert!(!states.is_empty());
+            let text = serde_json::to_string(&states).unwrap();
+            (
+                text.contains(ours["bodies"][0]["id"].as_str().unwrap()),
+                text.contains("-other\""),
+            )
+        };
+        assert_eq!(held(&[1, 2, 4]), (true, false));
+        // The step that made the other body brings it.
+        assert_eq!(held(&[1, 2, 3, 4]), (true, true));
+    }
+
     #[test]
     fn each_components_own_history_comes_with_the_component() {
         use crate::design_history::tests as design;

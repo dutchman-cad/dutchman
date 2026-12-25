@@ -317,6 +317,20 @@ error is above 1e-4 can show a difference but can't confirm a shape. When only t
 differs, the history stops after the last confirmed step. If that is the last step of all, it is
 given up, and the history stops after the confirmed one before it.
 
+Sometimes the file stores a state after at least one of the steps, but no state confirms a step, or
+only the last one, and none differs. When the whole replay then differs, the last steps are given up
+one by one. The steps before them stay once all of this holds:
+
+- The whole history makes as many bodies as the original.
+- The steps given up only added bodies.
+- Every body that is left matches a finished body of the original, each its own.
+
+This confirms none of the steps, so each is marked `body_unchecked`: a body can stand where its equal
+twin belongs, and a later step can cut away what an earlier one got wrong. Otherwise no edit is kept.
+A state of one solid with only flat faces and straight edges is used before all this: the history
+then stops at the first step that has no such state or differs from it. A file that stores no body
+states is checked as in [Steps before an assumed one](#steps-before-an-assumed-one).
+
 A join, cut, intersection, or hole can be given the wrong body and change nothing, by less than the
 table can show. So the states on both sides of such a step are compared with each other too. When
 the step leaves every rebuilt body as it was (volumes within 1e-7, boxes within 1e-6 mm) and the

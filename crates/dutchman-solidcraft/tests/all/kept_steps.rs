@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dutchman_core::{FeatureStatus, Format, Model, Report, Writer};
+use dutchman_core::{FeatureStatus, Format, Model, Report, Severity, Writer};
 use dutchman_solidcraft::{SolidCraftEvaluator, SolidCraftWriter};
 use serde_json::{json, Value};
 use zip::ZipArchive;
@@ -183,7 +183,15 @@ impl SolidCraftEvaluator for Blocks {
 
 /// The status of each step, whether it is marked as not compared, and the reasons.
 fn converted(model: &Model, host: Blocks) -> (Vec<FeatureStatus>, Vec<bool>, Vec<String>) {
-    let mut report = Report::default();
+    converted_after(model, host, Report::default())
+}
+
+/// [`converted`], where reading the file reported `report`.
+fn converted_after(
+    model: &Model,
+    host: Blocks,
+    mut report: Report,
+) -> (Vec<FeatureStatus>, Vec<bool>, Vec<String>) {
     SolidCraftWriter::new()
         .evaluator(Arc::new(host))
         .write(model, &mut Vec::new(), &mut report)
@@ -323,4 +331,132 @@ fn a_file_with_a_stored_state_is_checked_against_that() {
             && !why[0].contains("no step could be confirmed"),
         "{why:?}"
     );
+}
+
+/// `count` steps, each an extrude, where the state stored after the first can't confirm it:
+/// the reader left bodies out of the states.
+fn unsettled(
+    count: usize,
+    original: &[Block],
+    replay: fn(&[usize]) -> Vec<Block>,
+) -> (Vec<FeatureStatus>, Vec<bool>, Vec<String>) {
+    let mut model = part(&vec![false; count], true);
+    // The last step takes one square as the others do, so no step rests on an assumption.
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // A curved edge of its own: only the bodies of flat, straight states are held against the
+    // replay before the last steps are given up.
+    let curves = &mut wire["design"]["evaluations"][0]["content"]["delta"]["records"]["curves"];
+    let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    curves.as_array_mut().unwrap().push(
+        json!({"id": "synthetic:loose:curve#0", "geometry": {"kind": "solved",
+        "value": {"kind": "circle", "center": xyz(5.0, 5.0, 5.0), "axis": xyz(0.0, 0.0, 1.0),
+            "ref_direction": xyz(1.0, 0.0, 0.0), "radius": 1.0}}}),
+    );
+    let second = format!("#{count}1");
+    let loops = &mut wire["design"]["sketches"][count - 1]["loops"];
+    loops.as_array_mut().unwrap().truncate(1);
+    wire["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entity| !entity["id"].as_str().unwrap().contains(&second));
+    let source = model.ir.source.clone();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.ir.source = source;
+    let mut report = Report::default();
+    let code = "f3d/history.state-body-omitted";
+    report.push_coded(
+        Severity::Info,
+        code,
+        code,
+        format!("scope {SCOPE}: the states after its timeline items omit the bodies f3d:x:body#8 of the head of x.smbh: y."),
+    );
+    let host = Blocks {
+        original: original.to_vec(),
+        replay,
+    };
+    converted_after(&model, host, report)
+}
+
+/// Each step makes one of three equal bodies.
+fn one_each(live: &[usize]) -> Vec<Block> {
+    [("A", 0.0, 10.0), ("B", 50.0, 10.0), ("C", 90.0, 10.0)]
+        .into_iter()
+        .enumerate()
+        .filter(|(at, _)| live.contains(&(at + 1)))
+        .map(|(_, block)| block)
+        .collect()
+}
+
+const ONE: Block = ("One", 0.0, 10.0);
+const TWO: Block = ("Two", 50.0, 10.0);
+const THREE: Block = ("Three", 90.0, 5.0);
+
+#[test]
+fn a_wrong_body_of_the_last_step_leaves_the_steps_before_it() {
+    let _integration_test = crate::parallel_test();
+    let (steps, unchecked, why) = unsettled(3, &[ONE, TWO, THREE], one_each);
+    assert_eq!(steps, [Mapped, Mapped, Blocked], "{why:?}");
+    // Nothing proves a step by itself.
+    assert_eq!(unchecked, [true, true, false], "{why:?}");
+}
+
+#[test]
+fn a_body_on_the_side_of_its_twin_is_not_called_checked() {
+    let _integration_test = crate::parallel_test();
+    // Step 2 belongs at 50 mm and was rebuilt at 90 mm, where the original has the twin.
+    fn swapped(live: &[usize]) -> Vec<Block> {
+        [("A", 0.0, 10.0), ("B", 90.0, 10.0), ("C", 130.0, 10.0)]
+            .into_iter()
+            .enumerate()
+            .filter(|(at, _)| live.contains(&(at + 1)))
+            .map(|(_, block)| block)
+            .collect()
+    }
+    let original = [ONE, ("Left", 50.0, 10.0), ("Right", 90.0, 10.0)];
+    let (steps, unchecked, why) = unsettled(3, &original, swapped);
+    assert_eq!(steps, [Mapped, Mapped, Blocked], "{why:?}");
+    assert_eq!(unchecked, [true, true, false], "{why:?}");
+}
+
+#[test]
+fn a_fault_that_a_later_step_cuts_away_is_not_called_checked() {
+    let _integration_test = crate::parallel_test();
+    // Step 2 is too tall until step 3 trims it. The shape in the end is right.
+    fn trimmed(live: &[usize]) -> Vec<Block> {
+        let height = if live.contains(&3) { 10.0 } else { 14.0 };
+        [
+            ("A", 0.0, 10.0, 1),
+            ("B", 50.0, height, 2),
+            ("C", 90.0, 10.0, 4),
+        ]
+        .into_iter()
+        .filter(|(.., step)| live.contains(step))
+        .map(|(name, x, height, _)| (name, x, height))
+        .collect()
+    }
+    let (steps, unchecked, why) = unsettled(4, &[ONE, TWO, THREE], trimmed);
+    assert_eq!(steps, [Mapped, Mapped, Mapped, Blocked], "{why:?}");
+    assert_eq!(unchecked, [true, true, true, false], "{why:?}");
+}
+
+#[test]
+fn steps_before_a_difference_need_every_body_to_be_a_finished_one() {
+    let _integration_test = crate::parallel_test();
+    // The second body is wrong too.
+    let (steps, _, why) = unsettled(3, &[ONE, ("Two", 50.0, 13.0), THREE], one_each);
+    assert_eq!(steps[1..], [Blocked; 2], "{why:?}");
+    // The original has a body more than the whole history makes: what lacks it is not known.
+    let four = [ONE, TWO, THREE, ("Four", 130.0, 5.0)];
+    let (steps, _, why) = unsettled(3, &four, one_each);
+    assert_eq!(steps, [Blocked; 3], "{why:?}");
+    // The last step also changes the second body, so it did not only add one.
+    fn cut(live: &[usize]) -> Vec<Block> {
+        let mut blocks = one_each(live);
+        if live.contains(&3) {
+            blocks[1].2 = 9.0;
+        }
+        blocks
+    }
+    let (steps, _, why) = unsettled(3, &[ONE, TWO, THREE], cut);
+    assert_eq!(steps[1..], [Blocked; 2], "{why:?}");
 }
