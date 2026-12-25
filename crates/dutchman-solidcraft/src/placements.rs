@@ -1,5 +1,6 @@
 //! Admit occurrence placements and move their reflection into component geometry.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::geometry::analytic::{
@@ -15,7 +16,7 @@ use cadmpeg_ir::transform::Transform;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::units::OrthonormalFrame3;
 use dutchman_core::placement::{compose, rigid, MIRROR_X};
-use dutchman_core::{Assembly, Error, Model, Parts, Report, Severity};
+use dutchman_core::{Assembly, Error, MissingGeometry, Model, Parts, Report, Severity};
 
 // Bound expansion when both parities of nested component definitions are needed.
 const MAX_DEFINITIONS: usize = 100_000;
@@ -81,14 +82,22 @@ impl Copies<'_> {
             })
             .collect();
         let mut needed = BTreeSet::new();
-        // Retain the original definition order for ordinary assemblies.
-        if !reflected {
-            needed.extend((0..source.parts.len()).map(|i| (i, false)));
-        }
         for (p, (_, admitted)) in source.placements.iter().zip(&transforms) {
             if let Ok((_, mirrored)) = admitted {
                 needed.insert((p.part, *mirrored));
             }
+        }
+        // Retain the original definition order for ordinary assemblies, with the parts that are
+        // placed nowhere. One that is only placed mirrored needs no original: SolidCraft shows a
+        // component without occurrences, so it would be one body more than the source has.
+        if !reflected {
+            let only_mirrored =
+                |i: usize| needed.contains(&(i, true)) && source.own_part != Some(i);
+            let originals: Vec<_> = (0..source.parts.len())
+                .filter(|&i| !only_mirrored(i))
+                .map(|i| (i, false))
+                .collect();
+            needed.extend(originals);
         }
         let mut parts = Parts::default();
         let mut definitions = Vec::new();
@@ -112,9 +121,6 @@ impl Copies<'_> {
                 // A leaf written as it is read is shared, not copied: an assembly's geometry
                 // and history are held once. A part that changes is copied: a mirrored one,
                 // one holding a sub-assembly, or one with configuration snapshots to drop.
-                // The subtree is prepared recursively below. Cloning it here would
-                // retain a complete throwaway copy while preparing another copy,
-                // repeated at every nesting level. Copy only this model's own data.
                 let unchanged = !mirrored
                     && part.assembly.is_none()
                     && part
@@ -125,28 +131,7 @@ impl Copies<'_> {
                 let copy = if unchanged {
                     None
                 } else {
-                    let mut copy = Model {
-                        ir: part.ir.clone(),
-                        fidelity: part.fidelity.clone(),
-                        name: part.name.clone(),
-                        source_file: part.source_file.clone(),
-                        assembly: None,
-                        source_step: part.source_step.clone(),
-                        // A mirrored definition keeps no history, so none with other
-                        // components' steps either.
-                        configuration_geometry: part
-                            .configuration_geometry
-                            .iter()
-                            .filter(|(key, _)| {
-                                !mirrored && key.as_str() == dutchman_core::WITH_VISITING_STEPS
-                            })
-                            .map(|(key, ir)| (key.clone(), ir.clone()))
-                            .collect(),
-                        preview: None,
-                        linked_copies: Default::default(),
-                        merge_bodies: part.merge_bodies,
-                        openscad: part.openscad.clone(),
-                    };
+                    let mut copy = own_data(part, mirrored);
                     if mirrored {
                         copy.name = format!("{} (mirrored)", part.name);
                     }
@@ -154,15 +139,32 @@ impl Copies<'_> {
                         copy.assembly = Some(self.assembly(sub, mirrored, depth + 1)?);
                     } else if mirrored {
                         if let Err(error) = reflect(&mut copy) {
-                            // Occurrences of this definition are left out by the writer.
+                            // Occurrences of this definition are left out by the writer. The
+                            // design then has at least the original, though nothing may place it.
+                            let mut kept = "";
+                            if let Entry::Vacant(original) = indices.entry((index, false)) {
+                                original.insert(parts.len());
+                                definitions.push(source.definitions.get(index).cloned().flatten());
+                                identities.push(source.identities.get(index).cloned().flatten());
+                                parts.push(own_data(part, false));
+                                kept =
+                                    "; the component itself is kept, not mirrored and not placed";
+                            }
                             self.report.push(
                                 Severity::Dropped,
                                 "placements",
                                 format!(
-                                    "{}: occurrences placed by a reflection are left out: {error}",
+                                    "{}: occurrences placed by a reflection are left out: {error}{kept}",
                                     part.name
                                 ),
                             );
+                            let bodies = part.ir.geometry.bodies.len() as u64;
+                            self.report.record_missing_geometry(MissingGeometry {
+                                name: format!("{} (mirrored)", part.name),
+                                bodies_missing: bodies,
+                                bodies,
+                                ..MissingGeometry::default()
+                            });
                             continue;
                         }
                         if !part.ir.design.features.is_empty()
@@ -210,9 +212,15 @@ impl Copies<'_> {
                         self.reflected += 1;
                     }
                 }
-                // The writer drops these while preserving occurrence indices for joint paths.
+                // The writer drops these while preserving occurrence indices for joint paths. The
+                // report names their file, so they have to follow their part to its new place.
                 Err(_) => {
                     p.transform = t;
+                    p.part = indices
+                        .get(&(p.part, false))
+                        .or_else(|| indices.get(&(p.part, true)))
+                        .copied()
+                        .unwrap_or(usize::MAX);
                 }
             }
         }
@@ -241,6 +249,30 @@ impl Copies<'_> {
             identities,
             definitions,
         })
+    }
+}
+
+/// A copy of a model without the parts it places. Those are prepared one by one: copying them
+/// here would keep a whole throwaway copy at every level.
+fn own_data(part: &Model, mirrored: bool) -> Model {
+    Model {
+        ir: part.ir.clone(),
+        fidelity: part.fidelity.clone(),
+        name: part.name.clone(),
+        source_file: part.source_file.clone(),
+        assembly: None,
+        source_step: part.source_step.clone(),
+        // A mirrored definition keeps no history, so none with other components' steps either.
+        configuration_geometry: part
+            .configuration_geometry
+            .iter()
+            .filter(|(key, _)| !mirrored && key.as_str() == dutchman_core::WITH_VISITING_STEPS)
+            .map(|(key, ir)| (key.clone(), ir.clone()))
+            .collect(),
+        preview: None,
+        linked_copies: Default::default(),
+        merge_bodies: part.merge_bodies,
+        openscad: part.openscad.clone(),
     }
 }
 
@@ -658,15 +690,24 @@ mod tests {
         let admitted = prepare(&plain, true, &mut Report::default()).unwrap();
         assert!(std::ptr::eq(&plain.parts[0], &admitted.parts[0]));
 
+        // Placed both ways, the original stays, shared, and its mirrored copy is added.
+        let mut both = placed(MIRROR_X);
+        both.placements
+            .extend(placed(dutchman_core::placement::IDENTITY).placements);
+        let admitted = prepare(&both, true, &mut Report::default()).unwrap();
+        assert_eq!(admitted.parts.len(), 2);
+        assert!(std::ptr::eq(&both.parts[0], &admitted.parts[0]));
+        assert!(!std::ptr::eq(&both.parts[0], &admitted.parts[1]));
+        assert_eq!(admitted.placements[1].part, 0);
+        let copy = format!("{} (mirrored)", both.parts[0].name);
+        assert_eq!(admitted.parts[admitted.placements[0].part].name, copy);
+
+        // Only placed mirrored, the copy is all there is: SolidCraft would show an original that
+        // nothing places as a body the source does not have.
         let mirrored = placed(MIRROR_X);
         let admitted = prepare(&mirrored, true, &mut Report::default()).unwrap();
-        // The unused original definition stays, shared; its mirrored copy is added.
-        assert_eq!(admitted.parts.len(), 2);
-        assert!(std::ptr::eq(&mirrored.parts[0], &admitted.parts[0]));
-        assert!(!std::ptr::eq(&mirrored.parts[0], &admitted.parts[1]));
-        assert_eq!(
-            admitted.parts[admitted.placements[0].part].name,
-            format!("{} (mirrored)", mirrored.parts[0].name)
-        );
+        assert_eq!(admitted.parts.len(), 1);
+        assert!(!std::ptr::eq(&mirrored.parts[0], &admitted.parts[0]));
+        assert_eq!(admitted.parts[admitted.placements[0].part].name, copy);
     }
 }
