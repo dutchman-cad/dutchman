@@ -525,8 +525,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-clippy" >> "$GITHUB_ENV"
-          # A crashed sccache server compiles locally instead of failing the job.
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh clippy
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -581,7 +580,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-wasm" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-wasip2 target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -637,7 +636,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-size" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
       - name: Install wasm-tools
         if: runner.environment == 'github-hosted'
@@ -696,7 +695,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-host" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -786,8 +785,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
-          # A crashed sccache server compiles locally instead of failing the job.
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-sccache.sh
           # Check, never install: the doc-tests need rustdoc and the default link needs rust-lld.
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
@@ -1071,8 +1069,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
-          # A crashed sccache server compiles locally instead of failing the job.
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -1321,8 +1318,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-roundtrip" >> "$GITHUB_ENV"
-          # A crashed sccache server compiles locally instead of failing the job.
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh
       # The Linux test job's build covers this one: restoring its cache keeps a second copy of the
       # same dependencies out of the repository's cache storage.
@@ -1350,7 +1346,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.69); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.70); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
