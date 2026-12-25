@@ -4095,6 +4095,58 @@ fn a_paste_beside_a_body_that_only_changed_its_records_is_a_stored_body() {
 }
 
 #[test]
+fn a_paste_beside_too_many_changed_bodies_is_refused() {
+    let source = ("source", 20.0, None);
+    for (count, kind) in [(16_u32, "base_feature"), (17, "native")] {
+        let names: Vec<String> = (0..count).map(|n| format!("beside{n}")).collect();
+        let mut held = vec![source];
+        for (at, name) in names.iter().enumerate() {
+            held.push((name.as_str(), 60.0 + 40.0 * at as f64, None));
+        }
+        let mut after = held.clone();
+        after.push(("pasted", 20.0, None));
+        let (row, messages) = project_paste_with(copy_of(None), Some(&held), &after, &[], |wire| {
+            let records = &mut wire["design"]["evaluations"][1]["content"]["delta"]["records"];
+            for body in records["bodies"].as_array_mut().unwrap() {
+                if body["id"].as_str().unwrap().contains(":beside") {
+                    body["name"] = json!("Renamed");
+                }
+            }
+        });
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{count} {messages}");
+    }
+}
+
+#[test]
+fn a_pasted_body_of_an_open_component_has_to_end_where_it_was_pasted() {
+    let source = ("source", 20.0, Some(SCOPE));
+    // A later item can have moved the body to another component.
+    for (end, kind) in [(20.0, "base_feature"), (25.0, "native")] {
+        let later = feature(3, "Later", native("f3d:BodyToComponent"));
+        let (row, messages) = project_paste_with(
+            copy_of(None),
+            Some(&[source]),
+            &[source, ("pasted", 20.0, Some(SCOPE))],
+            &[],
+            move |wire| {
+                let cube = wire["geometry"].to_string();
+                let cube = cube.replace("synthetic:cube:", "synthetic:earlier:");
+                let cube = serde_json::from_str(&cube).unwrap();
+                wire["geometry"] = joined(&wire["geometry"], &placed_copy(&cube, "pasted", end));
+                let member = json!({"kind":"feature","value":later["id"]});
+                let design = &mut wire["design"];
+                design["features"].as_array_mut().unwrap().push(later);
+                let members = &mut design["containers"][0]["value"]["members"];
+                members.as_array_mut().unwrap().push(member);
+            },
+        );
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{end} {messages}");
+    }
+}
+
+#[test]
 fn several_bodies_copied_in_one_paste_are_stored_bodies() {
     let mut copy = copy_of(Some(SOURCE));
     let picks = &mut copy["value"]["source"]["picks"]["value"];

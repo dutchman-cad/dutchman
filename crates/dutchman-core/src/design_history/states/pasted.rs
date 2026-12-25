@@ -632,6 +632,50 @@ mod tests {
     }
 
     #[test]
+    fn a_body_stays_in_place_only_where_its_points_do() {
+        use cadmpeg_ir::math::Point3;
+        use cadmpeg_ir::units::FinitePoint3;
+        let cube = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+        let ids = [cube.bodies[0].id.as_str().to_owned()];
+        // The cube with each corner that `moves` 5 mm further along X.
+        let shifted = |moves: fn(&Point3) -> bool| {
+            let mut other = cube.clone();
+            for point in &mut other.points {
+                let at = point.position().get();
+                if moves(&at) {
+                    let to = Point3::new(at.x + 5.0, at.y, at.z);
+                    point.set_position(FinitePoint3::new(to).unwrap());
+                }
+            }
+            other
+        };
+        let far = shifted(|_| true);
+        assert!(stays_in_place(&cube, &cube, &ids));
+        assert!(!stays_in_place(&cube, &far, &ids));
+        // A later step changed one side of it: the corners of the others are where they were.
+        assert!(stays_in_place(&cube, &shifted(|at| at.x > 1.0), &ids));
+        // Two corners that stay do not hold it.
+        assert!(!stays_in_place(
+            &cube,
+            &shifted(|at| at.x > 1.0 || at.y > 1.0),
+            &ids
+        ));
+        // The placement of the body counts, not only its points.
+        let mut placed = cube.clone();
+        placed.bodies[0].transform = Transform::affine([
+            [1.0, 0.0, 0.0, 5.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ])
+        .ok();
+        assert!(!stays_in_place(&placed, &cube, &ids));
+        assert!(stays_in_place(&placed, &far, &ids));
+        // One the design does not end with shows nothing.
+        let gone = ["synthetic:gone:body#0".to_owned()];
+        assert!(!stays_in_place(&cube, &cube, &gone));
+    }
+
+    #[test]
     fn members_are_matched_in_any_order_and_each_once() {
         let line = |x: f64| json!({"kind": "line", "origin": {"x": x, "y": 0.0}});
         let many = |shift: f64| -> Vec<Value> {
