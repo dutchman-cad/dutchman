@@ -1,8 +1,8 @@
 # Modules
 
 The included electronics module reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`),
-and KiCad 9 and 10 boards (`.kicad_pcb`, file version 20241229 or later). Open older KiCad
-boards in KiCad 9 or 10 and save before converting. It also reads tscircuit boards (see
+KiCad 4 to 10 boards (`.kicad_pcb`), Eagle and Fusion Electronics boards (`.brd`), IPC-2581
+revision C files (`.xml`), and ODB++ jobs as a ZIP. It also reads tscircuit boards (see
 [tscircuit boards](#tscircuit-boards)).
 
 ## Infrastructure status and scope

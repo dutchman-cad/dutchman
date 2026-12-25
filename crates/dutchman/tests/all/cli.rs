@@ -1223,8 +1223,10 @@ fn formats_describes_the_included_board_module() {
             ".PrjPcb",
             ".kicad_pcb",
             "bundled with the app and command-line packages",
-            "KiCad 9 and 10",
-            "20241229",
+            "KiCad 4 to 10",
+            "Eagle and Fusion Electronics `.brd`",
+            "IPC-2581",
+            "ODB++",
         ] {
             assert!(text.contains(expected), "missing {expected}: {text}");
         }
