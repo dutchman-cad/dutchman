@@ -7,7 +7,7 @@
 use super::{cross, dot, near, sub, EPS, P};
 use crate::spline::{insert_spline_knot, restrict};
 use serde_json::Value;
-use std::f64::consts::FRAC_PI_2;
+use std::f64::consts::{FRAC_PI_2, PI};
 
 /// Spans smaller than this are not halved any further, in millimeters.
 const TINY: f64 = 1e-5;
@@ -207,6 +207,30 @@ impl Path {
             return Err("its periodic spline does not close".into());
         }
         Ok(path)
+    }
+
+    /// Whether the curve could cross itself, or close. It does neither where the polygon of its
+    /// poles turns by less than a half turn in all: it then runs forward along one direction from
+    /// its start to its end.
+    pub(super) fn may_cross_itself(&self) -> bool {
+        let mut at: Option<P> = None;
+        let mut way: Option<P> = None;
+        let mut turned = 0.;
+        for p in self.spans.iter().flat_map(|span| span.hull.iter().copied()) {
+            let Some(from) = at else {
+                at = Some(p);
+                continue;
+            };
+            let leg = sub(p, from);
+            if length(leg) <= EPS {
+                continue;
+            }
+            if let Some(way) = way {
+                turned += (way.0 * leg.1 - way.1 * leg.0).atan2(dot(way, leg)).abs();
+            }
+            (at, way) = (Some(p), Some(leg));
+        }
+        turned.is_nan() || turned >= PI - 1e-6
     }
 
     pub(super) fn line(a: P, b: P) -> Option<Self> {

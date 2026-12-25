@@ -636,18 +636,27 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
 }
 /// Whether `curves` bound exactly one region: one closed curve alone, or one chain of curves
 /// that closes and meets itself nowhere else. Every other arrangement may hold a second
-/// region, or cannot be judged.
+/// region, or cannot be judged. So may a spline that could cross itself.
 pub(super) fn one_region(curves: &[&Value]) -> bool {
     if curves.is_empty() || curves.len() > 256 {
         return false;
     }
-    let Ok(curves) = curves
+    let geometries: BTreeMap<String, Value> = curves
         .iter()
-        .map(|v| Curve::read(v))
+        .enumerate()
+        .map(|(index, curve)| (index.to_string(), (*curve).clone()))
+        .collect();
+    let paths = paths(&geometries);
+    let Ok(curves) = geometries
+        .iter()
+        .map(|(id, curve)| Curve::among(id, curve, &paths))
         .collect::<Result<Vec<_>, _>>()
     else {
         return false;
     };
+    if paths.values().flatten().any(Path::may_cross_itself) {
+        return false;
+    }
     if let [only] = curves.as_slice() {
         return only.closed();
     }
@@ -688,10 +697,18 @@ pub(super) fn one_region(curves: &[&Value]) -> bool {
     if reached.contains(&false) {
         return false;
     }
-    // No two curves meet away from their ends: a crossing would make a second region.
+    // No two curves meet away from their ends: a crossing would make a second region. All pairs
+    // with a spline share the work one profile may take.
+    let mut budget = BUDGET;
     for (i, (a, a_ends)) in curves.iter().zip(&ends).enumerate() {
         for (b, b_ends) in curves.iter().zip(&ends).skip(i + 1) {
-            let Ok(points) = intersections(*a, *b) else {
+            let points = match (a, b) {
+                (Curve::Spline(..), _) | (_, Curve::Spline(..)) => a
+                    .path()
+                    .and_then(|a| meet(a.as_ref(), b.path()?.as_ref(), &mut budget)),
+                _ => intersections(*a, *b),
+            };
+            let Ok(points) = points else {
                 return false;
             };
             let crossed = points.into_iter().any(|p| {
@@ -1769,6 +1786,62 @@ mod tests {
         let mut apart = square;
         apart.extend(chain(&[(9., 0.), (11., 0.), (10., 2.), (9., 0.)]));
         assert!(!region(&apart));
+    }
+
+    #[test]
+    fn one_region_can_have_splines_that_do_not_cross_themselves() {
+        let region = |curves: &[Value]| one_region(&curves.iter().collect::<Vec<_>>());
+        // A spline of one span through these poles.
+        let spline = |poles: &[P]| {
+            let mut knots = vec![0.; poles.len()];
+            knots.extend(vec![1.; poles.len()]);
+            let points: Vec<Value> = poles.iter().map(|p| json!({"u": p.0, "v": p.1})).collect();
+            json!({"kind": "nurbs", "curve": {"degree": poles.len() - 1, "periodic": false,
+                "knots": knots,
+                "poles": {"kind": "polynomial", "points": points}}})
+        };
+        let sides = [
+            line((0., 0.), (4., 0.)),
+            line((4., 0.), (4., 3.)),
+            line((3., 4.), (0., 4.)),
+            line((0., 4.), (0., 0.)),
+        ];
+        let closed_by = |poles: &[P]| {
+            let mut all = sides.to_vec();
+            all.push(spline(poles));
+            region(&all)
+        };
+        // A rounded corner, and a wave.
+        assert!(closed_by(&[(4., 3.), (4., 4.), (3., 4.)]));
+        assert!(closed_by(&[(4., 3.), (3.6, 3.2), (3.8, 3.8), (3., 4.)]));
+        // One that reaches past the lowest side, one with a loop of its own, one that misses.
+        assert!(!closed_by(&[(4., 3.), (3.5, -9.), (3., 4.)]));
+        assert!(!closed_by(&[(4., 3.), (0., 7.), (7., 7.), (3., 4.)]));
+        assert!(!closed_by(&[(4., 3.), (4., 4.), (3., 4.1)]));
+        // A whole turn is not judged.
+        let round = [(4., 3.), (9., 3.), (9., 9.), (-2., 9.), (-2., 3.), (3., 4.)];
+        assert!(!closed_by(&round));
+        // Many splines of many spans: all pairs together get the work of one profile.
+        let divided = |from: P, to: P| {
+            let at = |n: usize| {
+                let t = n as f64 / 100.;
+                json!({"u": from.0 + (to.0 - from.0) * t, "v": from.1 + (to.1 - from.1) * t})
+            };
+            let mut knots = vec![0.];
+            knots.extend((0..=100).map(f64::from));
+            knots.push(100.);
+            json!({"kind": "nurbs", "curve": {"degree": 1, "periodic": false, "knots": knots,
+                "poles": {"kind": "polynomial", "points": (0..=100).map(at).collect::<Vec<_>>()}}})
+        };
+        let ring = |n: usize| -> Vec<Value> {
+            let corner = |k: usize| {
+                let (sin, cos) = (TAU * (k % n) as f64 / n as f64).sin_cos();
+                (50. * cos, 50. * sin)
+            };
+            (0..n).map(|k| divided(corner(k), corner(k + 1))).collect()
+        };
+        assert!(region(&ring(3)));
+        assert!(!region(&ring(200)));
     }
 
     #[test]
