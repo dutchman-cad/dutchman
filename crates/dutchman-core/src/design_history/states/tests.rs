@@ -4111,9 +4111,17 @@ fn several_bodies_copied_in_one_paste_are_stored_bodies() {
     let all = json!(["synthetic:pasted:body#0", "synthetic:second:body#0"]);
     assert_eq!(operation["value"]["bodies"]["value"]["bodies"], all);
     assert!(unsourced(&row).contains("several bodies"), "{row}");
-    // One of the two is not there.
-    let (row, _) = project_paste(copy, Some(&held), &[held[0], held[1], made[0]]);
-    assert_eq!(row["definition"]["value"]["kind"], "native", "{row}");
+    // One of the two is not there, also when its pick is not resolved.
+    let mut unread = copy.clone();
+    let pick = unread["value"]["source"]["picks"]["value"][1].as_object_mut();
+    pick.unwrap().remove("resolved");
+    let one = [held[0], held[1], made[0]];
+    for paste in [copy, unread.clone()] {
+        let (row, _) = project_paste(paste, Some(&held), &one);
+        assert_eq!(row["definition"]["value"]["kind"], "native", "{row}");
+    }
+    let (row, _) = project_paste(unread, Some(&held), &[held[0], held[1], made[0], made[1]]);
+    assert_eq!(row["definition"]["value"]["kind"], "base_feature", "{row}");
 }
 
 #[test]

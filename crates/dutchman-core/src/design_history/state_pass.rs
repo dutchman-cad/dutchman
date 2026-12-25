@@ -356,6 +356,7 @@ pub(super) fn read(
                     index.paste(
                         id,
                         body::pasted::sources(step),
+                        body::pasted::picked(step),
                         body::pasted::is_cut(step),
                         plan.sliced,
                     ),

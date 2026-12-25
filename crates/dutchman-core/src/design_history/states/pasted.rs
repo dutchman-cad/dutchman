@@ -142,7 +142,7 @@ impl StateIndex<'_> {
     }
 
     /// Reads the states around the paste `feature`. `sources` are the bodies it states as copied,
-    /// or, for a `cut`, as moved.
+    /// or, for a `cut`, as moved, and `picked` is how many it picks, resolved or not.
     /// A slice of one part (`sliced`) holds only copies that the whole design proved to lie in
     /// one component. Its own states name no owners, so they are not asked for any, nor whether
     /// another component's body in the same coordinates could be the source.
@@ -150,6 +150,7 @@ impl StateIndex<'_> {
         &self,
         feature: &str,
         sources: Result<Vec<String>, String>,
+        picked: Option<usize>,
         cut: bool,
         sliced: bool,
     ) -> Paste {
@@ -176,9 +177,8 @@ impl StateIndex<'_> {
             .filter(|place| !self.may_be_given_after(place))
             .and_then(|place| self.step_state(place, true).ok())
             .and_then(|state| self.sole_owner(&state, &touched.made).ok());
-        let stated = sources.as_ref().ok().map(Vec::len);
         let stored =
-            (!cut && !sliced && self.shows_copies(feature, stated, &touched, owner.as_deref()))
+            (!cut && !sliced && self.shows_copies(feature, picked, &touched, owner.as_deref()))
                 .then(|| touched.made.clone());
         Paste {
             owner,
@@ -189,13 +189,13 @@ impl StateIndex<'_> {
     }
 
     /// Whether the bodies `touched` lists as made are the copies `feature` pasted, as many as the
-    /// `stated` sources, where it states them: no body goes, and those that changed kept their
+    /// `picked` sources, where they are read: no body goes, and those that changed kept their
     /// shape. cadmpeg gives a body its last owner at every earlier step, so unless `owner` is
     /// certain, each has to lie in the finished design where it lay after the step.
     fn shows_copies(
         &self,
         feature: &str,
-        stated: Option<usize>,
+        picked: Option<usize>,
         touched: &super::Touched,
         owner: Option<&str>,
     ) -> bool {
@@ -203,7 +203,7 @@ impl StateIndex<'_> {
         if made.is_empty()
             || !touched.gone.is_empty()
             || touched.changed.len() > CHANGED
-            || stated.is_some_and(|stated| stated != made.len())
+            || picked.is_some_and(|picked| picked != made.len())
         {
             return false;
         }

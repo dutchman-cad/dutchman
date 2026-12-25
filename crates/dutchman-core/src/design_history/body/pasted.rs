@@ -59,17 +59,33 @@ pub(crate) fn is_cut(operation: &Value) -> bool {
         })
 }
 
+/// The selection a paste copies or moves.
+fn source(value: &Value) -> Option<&Value> {
+    value
+        .get("source")
+        .or_else(|| value.pointer("/origin/source"))
+}
+
+fn named(selection: &Value) -> Option<&Vec<Value>> {
+    selection
+        .get("picks")
+        .filter(|picks| kind(picks) == Some("named"))
+        .and_then(|picks| payload(picks).as_array())
+}
+
+/// How many bodies a paste picks as its sources, also where a pick is not resolved. `None` when
+/// the source is not read as a list of picks.
+pub(in super::super) fn picked(operation: &Value) -> Option<usize> {
+    source(payload(operation)).and_then(named).map(Vec::len)
+}
+
 /// The bodies a paste takes as its sources, each resolved to one.
 pub(crate) fn sources(operation: &Value) -> Result<Vec<String>, String> {
     const UNRESOLVED: &str = "its source body is not resolved, which is not supported yet";
     let value = payload(operation);
-    let picks = value
-        .get("source")
-        .or_else(|| value.pointer("/origin/source"))
+    let picks = source(value)
         .filter(|source| source.pointer("/at/kind").and_then(Value::as_str) == Some("input"))
-        .and_then(|source| source.get("picks"))
-        .filter(|picks| kind(picks) == Some("named"))
-        .and_then(|picks| payload(picks).as_array())
+        .and_then(named)
         .ok_or(UNRESOLVED)?;
     super::check_count(picks)?;
     picks
