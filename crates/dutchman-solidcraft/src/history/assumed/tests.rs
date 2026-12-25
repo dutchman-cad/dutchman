@@ -50,6 +50,13 @@ fn a_loss_that_names_a_step_counts_for_that_step_alone() {
         "feature.revolve-axis-sense-assumed",
         "feature.rib-wall-control-assumed",
         "feature.face-recipe-own-name-assumed",
+        "feature.extrude-profile-member-assumed",
+        "feature.profile-changed-curve-assumed",
+        "feature.hole-direction-control-assumed",
+        "feature.draft-earlier-control-assumed",
+        "feature.mirror-plane-frame-assumed",
+        "feature.mirror-plane-stored-frame-assumed",
+        "feature.mirror-plane-result-assumed",
     ] {
         let code = format!("f3d/{code}");
         for detail in [
@@ -85,6 +92,7 @@ fn a_reading_that_was_always_given_changes_nothing() {
         ("feature.direction-frame-assumed", &whole, "feature f3d:model:feature#1: the vector of the direction is stated as stored, in the frame of the component that owns the feature, although its record names no locators (DR-4642).".to_owned()),
         ("feature.extrude-target-word-assumed", &whole, "Extrude f3d:model:feature#1 assumes that target word 0 of the first side selects the nearest place where the profile meets the target (DR-329).".to_owned()),
         ("feature.loft-end-condition-assumed", &loft(json!({"kind": "free"})), format!("Loft scope {RECORD} has a scope type of version 7.")),
+        ("feature.extrude-profile-member-assumed", &whole, "Extrude f3d:model:feature#1: the profile has the further group members [7]; the wall location is read as a side of the chain of Sketch curves, and these are no curves of that chain (DR-4607).".to_owned()),
     ];
     for (code, operation, detail) in &kept {
         assert_eq!(
@@ -113,6 +121,8 @@ fn a_reading_that_was_always_given_changes_nothing() {
         "f3d/feature.sphere-placement-frame-assumed",
         "f3d/feature.box-support-frame-assumed",
         "f3d/feature.hole-through-all-assumed",
+        "f3d/feature.hole-start-face-assumed",
+        "f3d/feature.draft-sides-assumed",
         "f3d/feature.extrude-start-offset-direction-assumed",
         "sldprt/feature.rib-wall-control-assumed",
     ] {

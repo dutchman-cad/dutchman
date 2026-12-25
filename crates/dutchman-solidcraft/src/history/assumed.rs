@@ -21,6 +21,9 @@
 //!   faces only), `feature.fillet-run-flag-unread`, `history.edge-first-name-assumed`,
 //!   `history.edge-selection-updated-edge-assumed`
 //! - `feature.sheet-metal-settings-*-assumed`, which name a record and no step
+//! - `feature.draft-sides-assumed`
+//! - `feature.hole-start-face-assumed`. It covers holes that were left unread before as well, and
+//!   its text does not tell them apart.
 //!
 //! Where one code covers old and new readings, the known text of the old one is what exempts it.
 //! A text that cadmpeg words anew therefore counts.
@@ -39,6 +42,7 @@ const REGION: &str = "which region of its sketch it uses";
 const DIRECTION: &str = "in which direction it runs";
 const END: &str = "where it ends";
 const PLACE: &str = "where it stands";
+const MIRROR: &str = "at which plane it mirrors";
 const FACE_END: &str = "at which face it starts or ends";
 const PATH: &str = "how its copies are spaced";
 const BEND: &str = "the bend values of its sheet";
@@ -66,7 +70,7 @@ const ALWAYS: IsNew = |_| true;
 
 /// Losses that name the step they are about, by its id or by the id of its source record, what
 /// the decoder assumed, and when that reading is a new one.
-const NAMED: [(&str, &str, IsNew); 25] = [
+const NAMED: [(&str, &str, IsNew); 31] = [
     ("/feature.profile-lengthened-line-assumed", REGION, ALWAYS),
     ("/feature.profile-parts-outline-assumed", REGION, ALWAYS),
     // Regions that were never compared are the ones stated before. The others can hold further
@@ -80,7 +84,11 @@ const NAMED: [(&str, &str, IsNew); 25] = [
                 .contains("reached a work cap, so they are not compared")
         },
     ),
-    ("/feature.extrude-profile-member-assumed", REGION, ALWAYS),
+    // The side of a thin wall was read by the same rule before, without a word.
+    ("/feature.extrude-profile-member-assumed", REGION, |said| {
+        !said.detail.contains("the wall location is read as")
+    }),
+    ("/feature.profile-changed-curve-assumed", REGION, ALWAYS),
     (
         "/feature.extrude-direction-by-caps-assumed",
         DIRECTION,
@@ -93,6 +101,16 @@ const NAMED: [(&str, &str, IsNew); 25] = [
         |said| !said.detail.contains("by its stored direction reversal"),
     ),
     ("/feature.revolve-axis-sense-assumed", DIRECTION, ALWAYS),
+    ("/feature.hole-direction-control-assumed", DIRECTION, ALWAYS),
+    // Such a draft was read as not flipped before, which its file contradicts.
+    (
+        "/feature.draft-earlier-control-assumed",
+        "which way its faces tilt",
+        ALWAYS,
+    ),
+    ("/feature.mirror-plane-frame-assumed", MIRROR, ALWAYS),
+    ("/feature.mirror-plane-stored-frame-assumed", MIRROR, ALWAYS),
+    ("/feature.mirror-plane-result-assumed", MIRROR, ALWAYS),
     // The others state the stored numbers, as before.
     ("/feature.direction-frame-assumed", DIRECTION, |said| {
         !said
