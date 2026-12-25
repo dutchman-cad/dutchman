@@ -20679,8 +20679,7 @@ fn solidcraft_deletes_the_face_of_the_steps_own_part_and_not_of_one_touching_it(
         assembly.parts = vec![
             chamfered_cube_part("First", own_first),
             chamfered_cube_part("Second", !own_first),
-        ]
-        .into();
+        ];
         assembly.placements.truncate(2);
         assembly.placements[1].transform = assembly.placements[0].transform;
         let (bytes, report) = written_with(&model, &replaying(&cli));
