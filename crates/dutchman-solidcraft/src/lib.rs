@@ -1921,6 +1921,8 @@ impl SolidCraftWriter {
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
         let mut checkpoint_verified = false;
         let mut final_difference = None;
+        // What that replay made, for the shorter histories tried after it.
+        let mut difference: Option<kept_steps::Difference> = None;
         // The source's own states are compared with the replay once: cutting the history
         // afterwards changes none of the steps before the cut.
         let mut walked: Option<StateWalk> = None;
@@ -2041,6 +2043,9 @@ impl SolidCraftWriter {
                                 // as not compared.
                                 if !only_body_stop(mapping, &confirmed) {
                                     final_difference = Some(why.clone());
+                                    difference = mapping.result.as_ref().ok().and_then(|whole| {
+                                        kept_steps::Difference::measure(self, model, whole, step)
+                                    });
                                     Self::omit_last_edit(
                                         mapping,
                                         format!(
@@ -2220,7 +2225,18 @@ impl SolidCraftWriter {
                         let matches = verify::bodies_match(stored, bodies.as_deref())
                             && (checkpoint_verified
                                 || verify::recorded_shape_matches(stored, bodies.as_deref()));
-                        if !matches || conflict.is_some() {
+                        // Else its bodies can all be finished ones. Its steps then stay as not
+                        // compared. A stored state that differs has the last word.
+                        let spared = !matches
+                            && differs.is_none()
+                            && conflict.is_none()
+                            && walked.as_ref().is_none_or(|walk| {
+                                Compared::of(history, Some(walk), false).unsure.is_empty()
+                            })
+                            && difference
+                                .as_ref()
+                                .is_some_and(|whole| whole.spares(self, model, history, step));
+                        if !spared && (!matches || conflict.is_some()) {
                             if shorter_prefixes.charge().is_ok() {
                                 Self::omit_last_edit(
                                     mapping,
