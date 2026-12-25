@@ -1,7 +1,7 @@
 //! A FreeCAD array that comes over without its copies, from the file to the exit code.
 // Tests run their programs directly.
 #![allow(clippy::disallowed_methods)]
-#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};

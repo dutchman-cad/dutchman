@@ -2533,6 +2533,10 @@ mod tests {
                 name: "Base".into(),
                 reason: Some(dutchman_core::MissingReason::NotClosed),
             }],
+            missing_copies: Some(dutchman_core::MissingCopies {
+                array: true,
+                count: Some(4),
+            }),
             source_file: None,
             unprefixed: None,
         });
