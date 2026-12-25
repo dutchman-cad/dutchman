@@ -2278,7 +2278,7 @@ impl SolidCraftWriter {
                 sheets: sheet_bodies(model),
                 single_body_regions: single_body_regions(model),
                 surfaced: 0,
-                sheets_only: false,
+                at_least: None,
             },
             progress,
             model,
@@ -2331,7 +2331,7 @@ impl SolidCraftWriter {
                 sheets: sheet_bodies(model),
                 single_body_regions: single_body_regions(model),
                 surfaced: 0,
-                sheets_only: false,
+                at_least: None,
             },
             progress,
             &model.name,
@@ -2928,7 +2928,7 @@ pub(crate) fn expected_bodies(model: &Model) -> verify::Expected {
         sheets: sheet_bodies(model),
         single_body_regions: single_body_regions(model),
         surfaced: 0,
-        sheets_only: false,
+        at_least: None,
     }
 }
 
@@ -3216,7 +3216,7 @@ impl SolidCraftWriter {
         }
         let final_evaluator = self.final_evaluator();
         if let Some(assembly) = &model.assembly {
-            let bytes = assembly::write(self, model, assembly, report, progress)?;
+            let (bytes, least) = assembly::write(self, model, assembly, report, progress)?;
             // Decoded Fusion tessellations are already in document coordinates.
             // Keep them at the design root: placing them inside the solid components
             // would apply those transforms a second time.
@@ -3232,7 +3232,7 @@ impl SolidCraftWriter {
             let expected = verify::Expected {
                 sheets: placed_sheets(assembly, 0),
                 surfaced: empty_bodies::surfaced(report),
-                sheets_only: true,
+                at_least: Some(least),
                 ..verify::Expected::default()
             };
             let opened = self.check_geometry(
