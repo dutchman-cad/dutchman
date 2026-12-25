@@ -12,8 +12,8 @@ use solidcraft_scad::parser::{Argument, Expr, Expression as E, Statement, Statem
 
 use super::super::Includes;
 use super::{
-    assigned, everywhere, expressions, inside, scopes, slice, tree, Edits, Words, MORE_SHAPES,
-    SHAPES,
+    assigned, everywhere, expressions, inside, passes_on, reads, scopes, slice, tree, Edits, Words,
+    MORE_SHAPES, SHAPES,
 };
 
 /// Functions that do not exist, so the reader stops where they are called: a shape with a value
@@ -22,6 +22,10 @@ const SHAPE: &str = "dutchman_shape_";
 const FUNCTION: &str = "dutchman_function_";
 const TWICE: &str = "dutchman_twice_";
 const INNER: &str = "dutchman_inner_";
+/// A value without a name whose argument is not known, and a special variable that a call both
+/// sets and reads.
+const UNNAMED: &str = "dutchman_unnamed_";
+const ITSELF: &str = "dutchman_itself_";
 /// A range with another number of steps than the reader counts.
 const RANGE: &str = "dutchman_range";
 
@@ -73,7 +77,7 @@ fn odd(shape: &str, argument: &str, args: &[Argument], text: &str) -> Option<Str
             "is_list({v}) && len([for (dutchman_i = {v}) if (is_list(dutchman_i) && len(dutchman_i) != 2) 1]) > 0"
         ),
         ("translate" | "mirror", "v") => {
-            format!("is_num({v}) || (is_list({v}) && (len({v}) == 1 || len({v}) > 3))")
+            format!("(is_num({v}) && {v} != 0) || (is_list({v}) && (len({v}) == 1 || len({v}) > 3))")
         }
         ("scale", "v") => format!("is_list({v}) && (len({v}) == 1 || len({v}) > 3)"),
         ("rotate", "v") => format!("is_num({v}) || (is_list({v}) && len({v}) != 3)"),
@@ -323,12 +327,18 @@ impl<'a> Known<'a> {
                 continue;
             }
             let given = match own {
+                // OpenSCAD looks for the height only in the first place.
+                None if name == "linear_extrude" => None,
                 Some(Some(params)) => params.get(without).and_then(|p| p.name.as_deref()),
                 Some(None) => None,
                 None => order(name).get(without).copied(),
             };
-            if let Some(given) = given.filter(|_| at != without) {
-                edits.insert(a.value.span.start, format!("{given} = "));
+            if at != without && !matches!(name, "echo" | "assert") {
+                let with = match given {
+                    Some(given) => format!("{given} = "),
+                    None => format!("{UNNAMED}{name}() + "),
+                };
+                edits.insert(a.value.span.start, with);
             }
             without += 1;
         }
@@ -377,6 +387,7 @@ fn put(text: &str, checks: bool) -> Words<String> {
         match &s.kind {
             // What is only printed changes no shape.
             S::Call(name, ..) if name == "echo" => {}
+            S::Call(name, args, _) if checks && around.sets_and_reads(name, args, &mut edits) => {}
             S::Call(name, args, _) if checks && around.known.shape(name) => {
                 around.shape(name, args, &mut edits)?;
             }
@@ -453,6 +464,41 @@ impl Around<'_> {
         Ok(())
     }
 
+    /// Stops where a call reads a special variable that it sets for what it builds: the value
+    /// outside counts there. A module's only such argument can read its own.
+    fn sets_and_reads(&self, name: &str, args: &[Argument], edits: &mut Edits) -> bool {
+        let own = self.known.modules.get(name);
+        if !passes_on(name, own.is_some()) || matches!(name, "echo" | "assert" | "children") {
+            return false;
+        }
+        let special = |a: &Argument| a.name.clone().filter(|name| name.starts_with('$'));
+        let set: BTreeSet<String> = args.iter().filter_map(special).collect();
+        let reading: Vec<(&Argument, String)> = args
+            .iter()
+            .filter_map(|a| {
+                let mut read = BTreeSet::new();
+                reads(&a.value, &mut read);
+                Some((a, read.intersection(&set).next()?.clone()))
+            })
+            .collect();
+        let listed = match own {
+            Some(Some(params)) => params
+                .iter()
+                .any(|p| p.name.as_ref().is_some_and(|p| set.contains(p))),
+            Some(None) => true,
+            None => !self.known.shape(name),
+        };
+        if let [(a, read)] = reading.as_slice() {
+            if set.len() == 1 && special(a).as_ref() == Some(read) && !listed {
+                return false;
+            }
+        }
+        for (a, read) in &reading {
+            edits.insert(a.value.span.start, format!("{ITSELF}{read}() + "));
+        }
+        !reading.is_empty()
+    }
+
     /// Braces that stand for themselves set the variables around them in OpenSCAD.
     fn inner_braces(&self, scope: &[Statement], edits: &mut Edits) {
         let outer = assigned(scope);
@@ -497,7 +543,7 @@ impl Around<'_> {
             let stop = format!("{SHAPE}{name}__{argument}()");
             if argument.starts_with('$') {
                 self.replace(&a.value, edits)?;
-            } else if self.known.a_range(&a.value) {
+            } else if self.known.a_range(&a.value) && !matches!(argument, "convexity" | "slices") {
                 edits.replace(start, end, stop);
             } else {
                 match odd(name, argument, args, self.text) {
@@ -696,6 +742,15 @@ impl Around<'_> {
     fn function(&self, name: &str, args: &[Argument]) -> Words<Option<String>> {
         let stop = format!("{FUNCTION}{name}()");
         if let Some(own) = self.known.functions.get(name) {
+            // The reader gives a function only the arguments it lists.
+            let listed = params(Some(own));
+            let special = args
+                .iter()
+                .filter_map(|a| a.name.as_ref())
+                .find(|name| name.starts_with('$') && !listed.contains(name));
+            if let Some(special) = special {
+                return Ok(Some(format!("{ITSELF}{special}()")));
+            }
             let twice = !twice(args, params(Some(own))).is_empty();
             return Ok(twice.then(|| format!("{TWICE}{name}()")));
         }
@@ -754,7 +809,7 @@ impl Around<'_> {
             )),
             // OpenSCAD writes six digits of a number, and lists in its own way.
             ("str", args) if self.known.texts => Some(format!(
-                "(let (dutchman_t = {}) len([for (dutchman_i = dutchman_t) if (is_list(dutchman_i) || (is_num(dutchman_i) && !((abs(dutchman_i) < 1000000 && dutchman_i == round(dutchman_i)) || (abs(dutchman_i) < 1000 && dutchman_i == round(dutchman_i * 1000) / 1000)))) 1]) > 0 ? {stop} : str({}))",
+                "(let (dutchman_t = {}) len([for (dutchman_i = dutchman_t) if (is_list(dutchman_i) || (is_num(dutchman_i) && !((dutchman_i != 0 || atan2(0, dutchman_i) == 0) && ((abs(dutchman_i) < 1000000 && dutchman_i == round(dutchman_i)) || (abs(dutchman_i) < 1000 && dutchman_i == round(dutchman_i * 1000) / 1000))))) 1]) > 0 ? {stop} : str({}))",
                 self.listed(args)?,
                 (0..args.len()).map(|at| format!("dutchman_t[{at}]")).collect::<Vec<_>>().join(", ")
             )),
@@ -798,6 +853,12 @@ pub(super) fn stopped(message: &str) -> Option<(&str, String)> {
     }
     if let Some((_, name)) = message.split_once(TWICE) {
         return Some((name, format!("this `{name}` gives the same argument twice, so it is not clear which one counts. Give it once")));
+    }
+    if let Some((_, name)) = message.split_once(UNNAMED) {
+        return Some((name, format!("this `{name}` has a value without a name behind one with a name, and it is not clear which argument that is. Give each value its name")));
+    }
+    if let Some((_, name)) = message.split_once(ITSELF) {
+        return Some((name, format!("this call sets `{name}` where a value also needs it, and Dutchman does not do that the way OpenSCAD does. Give that value another name first")));
     }
     let (_, name) = message.split_once(INNER)?;
     Some((name, format!("`{name}` is set in inner braces and outside of them, and OpenSCAD uses one value for both. Set it once")))
