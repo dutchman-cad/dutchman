@@ -317,6 +317,17 @@ error is above 1e-4 can show a difference but can't confirm a shape. When only t
 differs, the history stops after the last confirmed step. If that is the last step of all, it is
 given up, and the history stops after the confirmed one before it.
 
+SolidCraft's join keeps what it adds in one body, also where the pieces don't touch. Fusion stores a
+body for each. When one replayed body stands for several stored ones, it is compared with those taken
+together: their common box, the sum of their volumes, and their common center of mass, within the
+allowances of the table. Each must be known closely, and no two of their boxes may overlap. If that
+doesn't agree, the history stops there. If it does, the step alone doesn't stop the history, and the
+reason says so. This step and every later one are marked `body_unchecked`: material on the wrong piece
+hardly shows in a common volume and center. When the finished bodies differ then, or the kept steps
+do, the history stops before that step after all. So a complete history whose pieces stay apart to the
+end stops there, and one that joins them later goes on. Bodies are only counted, and not taken
+together, where the stored state can lack its last changes or a stored body has several pieces.
+
 A join, cut, intersection, or hole can be given the wrong body and change nothing, by less than the
 table can show. So the states on both sides of such a step are compared with each other too. When
 the step leaves every rebuilt body as it was (volumes within 1e-7, boxes within 1e-6 mm) and the
