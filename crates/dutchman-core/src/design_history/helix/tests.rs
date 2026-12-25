@@ -977,6 +977,8 @@ fn swept_region(entities: Vec<Value>, whole_consumer: bool) -> (usize, Value) {
         {"target":{"kind":"sketch_region","value":{"sketch":SECTION_SKETCH,
             "region":{"outer":outer,"holes":[]}}}}]}});
     let mut features = vec![
+        // Every sketch in a timeline has a feature of its own, which names it.
+        json!({"id":"sketch","definition":{"operation":{"kind":"sketch","value":SECTION_SKETCH}}}),
         json!({"id":"sweep","definition":{"operation":{"kind":"sweep",
         "value":{"section":section}}}}),
     ];
@@ -986,7 +988,7 @@ fn swept_region(entities: Vec<Value>, whole_consumer: bool) -> (usize, Value) {
             "value":{"profile":{"kind":"sketch","value":SECTION_SKETCH}}}}}),
         );
     }
-    let design = json!({"sketches":[{"id":SECTION_SKETCH}],"sketch_entities":entities,
+    let design = json!({"sketches":[{"id":SECTION_SKETCH,"owner":"sketch"}],"sketch_entities":entities,
         "features":features});
     let sketches = Sketches::new(&design);
     let selection = sketches
