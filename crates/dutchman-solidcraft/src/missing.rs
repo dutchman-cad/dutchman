@@ -194,7 +194,7 @@ impl Source {
             if loss.code.as_deref() != Some(SURFACE_NOT_WRITTEN) {
                 continue;
             }
-            let Some(faces) = leading_count(&loss.message) else {
+            let Some(faces) = leading_count(&loss.detail) else {
                 return self.without_constructions();
             };
             left_out = left_out.saturating_add(faces);
@@ -596,9 +596,9 @@ fn stated_volume(model: &Model) -> Option<(f64, f64)> {
     (volumes.next().is_none() && volume.0 > 0.0).then_some(volume)
 }
 
-/// The number a loss message starts with.
-fn leading_count(message: &str) -> Option<u64> {
-    message.split_whitespace().next()?.parse().ok()
+/// The number the text of a loss starts with.
+fn leading_count(text: &str) -> Option<u64> {
+    text.split_whitespace().next()?.parse().ok()
 }
 
 /// Records what is already known to be missing when the part is written: faces whose surface
