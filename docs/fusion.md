@@ -641,6 +641,11 @@ an extrude that re-applies to a base body cadmpeg gives only as the design ends 
 face's outward side is not the one it had) leave the extrude unmapped with the reason. Faces that share an edge are refused. Without a
 SolidCraft CLI to replay the history, the extrude waits for one like a blend does.
 
+An extrude profile can also be picked by a rule, such as a group of faces. Dutchman takes the faces
+cadmpeg says the rule came to. Where cadmpeg notes that it inferred or assumed them, the shapes
+stored around the extrude have to confirm them, or the extrude isn't mapped. A rule that removes
+picks or extends past them isn't read yet.
+
 On SolidCraft 0.69 and newer, face profiles can end at a resolved face or parallel work plane
 and start from a resolved face. A start at a parallel plane is a start offset, on every target.
 Object travel and plane start offsets stay in world space when replay mirrors the profile

@@ -310,6 +310,12 @@ const ASSUMED_FACE_PICKS: [&str; 5] = [
     "/feature.extrude-profile-face-order-assumed",
 ];
 
+/// Losses that say the decoder took the faces a rule came to from the shape after the step.
+const INFERRED_RULE_FACES: [&str; 2] = [
+    "/feature.extrude-profile-cap-faces-inferred",
+    "/feature.extrude-profile-deleted-faces-inferred",
+];
+
 /// Why a step bound by the source's name for a pick is refused when the decoder assumed such a
 /// pick. No check is sure to compare the step with the source, so it cannot be kept on trust;
 /// only the shapes stored around the step can settle it ([`super::face_profile::settled`]).
@@ -350,9 +356,25 @@ pub(super) fn assumed_pick(
             || (step == Some("replace_faces")
                 && named_loss(feature, losses, "/feature.replace-face-frame-assumed"))
             || (step == Some("split") && lost("/feature.split-face-indexed-operand-assumed")));
-    (body || face).then(|| {
+    let ruled = rule_faces(operation)
+        && ASSUMED_FACE_PICKS
+            .iter()
+            .chain(&INFERRED_RULE_FACES)
+            .any(|suffix| lost(suffix));
+    (body || face || ruled).then(|| {
         "the decoder assumed which face or body it picks, which is not supported yet".to_owned()
     })
+}
+
+/// Whether the profile of `operation` is the faces a rule came to, which have no name of their own.
+fn rule_faces(operation: &Value) -> bool {
+    let picks = operation.pointer("/value/profile/picks");
+    picks.and_then(|picks| picks.get("kind")?.as_str()) == Some("rule")
+        && picks
+            .and_then(|picks| picks.pointer("/value/resolved")?.as_array())
+            .into_iter()
+            .flatten()
+            .any(|pick| pick.pointer("/resolved/0/kind").and_then(Value::as_str) == Some("face"))
 }
 
 /// Whether an operand that binds by the source's name holds such a pick of `entity`: a
@@ -2073,6 +2095,42 @@ mod tests {
         );
         assert!(assumed_pick(&row(6), &design, split.losses()).is_some());
         assert!(assumed_pick(&row(2), &design, split.losses()).is_none());
+    }
+
+    #[test]
+    fn the_faces_a_rule_came_to_are_refused_where_the_decoder_inferred_them() {
+        let resolved = json!([{"target": {"kind": "native", "value": {}},
+            "resolved": [{"kind": "face", "value": "synthetic:entity#1"}]}]);
+        let mut named = resolved.clone();
+        named[0]["native"] = json!({"codec": "f3d", "value": {"kind": "integers", "value": [3]}});
+        let extrude = |id: &str, kind: &str, value: Value| {
+            json!({"id": id, "definition": {"operation": {"kind": "extrude", "value": {
+                "profile": {"picks": {"kind": kind, "value": value}}}}}})
+        };
+        let design = json!({"features": [
+            extrude("ruled", "rule", json!({"terms": [], "excluded": [], "resolved": resolved})),
+            extrude("open", "rule", json!({"terms": [], "excluded": []})),
+            extrude("named", "named", named),
+        ]});
+        let refused = |id: &str, code: &str| {
+            let mut report = Report::default();
+            report.push_coded(
+                Severity::Degraded,
+                "source",
+                &format!("f3d{code}"),
+                "Group 1.",
+            );
+            assumed_pick(&json!({"id": id}), &design, report.losses()).is_some()
+        };
+        for code in INFERRED_RULE_FACES {
+            assert!(refused("ruled", code), "{code}");
+            // A pick with a name of its own is not what these are about.
+            assert!(!refused("named", code) && !refused("open", code), "{code}");
+        }
+        for code in ASSUMED_FACE_PICKS {
+            assert!(refused("ruled", code) && refused("named", code), "{code}");
+        }
+        assert!(!refused("ruled", "/feature.unrelated"));
     }
 
     #[test]

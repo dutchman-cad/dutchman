@@ -861,10 +861,10 @@ fn pinned_plane(
     Ok(json!({"kind": PINNED_PLANE, "plane": plane.row}))
 }
 
-/// The picks an extent's face selection lists: the named picks, or the result the source
+/// The picks a face selection of an extent or a profile lists: the named picks, or the result the source
 /// states for a rule. A rule whose result is not stated, or that also removes or extends
 /// faces, is not read from its seeds.
-fn listed_picks(picks: &Value) -> Result<Option<&Vec<Value>>, String> {
+pub(super) fn listed_picks(picks: &Value) -> Result<Option<&Vec<Value>>, String> {
     match kind(picks) {
         Some("named") => Ok(picks.get("value").and_then(Value::as_array)),
         Some("rule") => {
