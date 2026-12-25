@@ -2823,6 +2823,92 @@ fn reflection_definitions_share_geometry_and_write_only_proper_occurrences() {
 }
 
 #[test]
+fn reflection_leaves_no_original_of_a_part_that_is_only_placed_mirrored() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::{compose, MIRROR_X};
+    let mut model = placed_twice();
+    let a = model.assembly.as_mut().unwrap();
+    for placement in &mut a.placements {
+        placement.transform = compose(&placement.transform, &MIRROR_X);
+    }
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    assert_proper_occurrences(&doc);
+    // The one component there is has both occurrences. Another would show without any.
+    let components = doc["components"].as_array().unwrap();
+    assert_eq!(components.len(), 1);
+    let occurrences = doc["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert!(occurrences
+        .iter()
+        .all(|o| o["component"] == components[0]["id"]));
+    assert_eq!(report.completeness().unwrap().placed, 2);
+    if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
+        assert_eq!(evaluate(&cli, &bytes).len(), 2);
+    }
+}
+
+/// A cube with one face on a surface that is the same plane, stated as a placed copy: it can be
+/// written, but has no mirrored form.
+fn no_mirrored_form(model: &mut Model) {
+    use cadmpeg_ir::geometry::{PlacedSurface, SolvedSurfaceGeometry, SurfaceGeometry};
+    let part = &mut model.assembly.as_mut().unwrap().parts[0];
+    let surface = &mut part.ir.geometry.surfaces[0];
+    let basis = surface.geometry.solved().unwrap().clone();
+    let placed = PlacedSurface::try_new(
+        Box::new(basis),
+        cadmpeg_ir::transform::Transform::identity(),
+    );
+    surface.geometry = SurfaceGeometry::Solved(SolvedSurfaceGeometry::Transformed(placed.unwrap()));
+}
+
+#[test]
+fn reflection_that_fails_keeps_the_original_and_makes_the_result_partial() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::MIRROR_X;
+    let mut model = placed_twice();
+    no_mirrored_form(&mut model);
+    let a = model.assembly.as_mut().unwrap();
+    let name = a.parts[0].name.clone();
+    a.placements.truncate(1);
+    a.placements[0].transform = MIRROR_X;
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    // The design is written, with the component as it is, which nothing places.
+    assert_eq!(doc["components"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["occurrences"].as_array().unwrap().len(), 0);
+    assert!(!doc["features"].as_array().unwrap().is_empty());
+    assert!(report
+        .losses()
+        .iter()
+        .any(|n| n.severity == dutchman_core::Severity::Dropped
+            && n.detail.starts_with(&format!(
+                "{name}: occurrences placed by a reflection are left out"
+            ))));
+    // This is what makes the result partial, with exit code 3.
+    let why = report.incomplete_message().unwrap();
+    assert!(why.contains(&format!("{name} (mirrored)")), "{why}");
+    let completeness = report.completeness().unwrap();
+    assert_eq!((completeness.placed, completeness.left_out_count()), (0, 1));
+}
+
+#[test]
+fn reflection_that_fails_leaves_the_other_placements() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::MIRROR_X;
+    let mut model = placed_twice();
+    no_mirrored_form(&mut model);
+    model.assembly.as_mut().unwrap().placements[1].transform = MIRROR_X;
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    assert_eq!(doc["components"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["occurrences"].as_array().unwrap().len(), 1);
+    assert!(report.incomplete_message().is_some());
+    let completeness = report.completeness().unwrap();
+    assert_eq!((completeness.placed, completeness.left_out_count()), (1, 1));
+}
+
+#[test]
 fn reflection_nested_placements_compose_and_cancel() {
     let _integration_test = crate::parallel_test();
     use dutchman_core::placement::{compose, IDENTITY, MIRROR_X};
