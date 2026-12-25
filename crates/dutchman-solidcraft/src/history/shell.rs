@@ -75,20 +75,7 @@ pub(super) fn map(
             _ => return Err("shelling several bodies at once is not supported yet".to_owned()),
         }
     } else {
-        // SolidCraft can choose the unique earlier body. With several it needs an
-        // explicit source scope so an overlapping face cannot select another body.
-        let names: std::collections::BTreeSet<_> = ctx
-            .named_bodies
-            .iter()
-            .map(|(_, name)| name)
-            .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
-            .collect();
-        match names.into_iter().collect::<Vec<_>>().as_slice() {
-            [name] => Some((*name).clone()),
-            // No name to state, and no other body that could be meant.
-            [] if on_the_only_body(selection, ctx, preceding) => None,
-            _ => return Err("its shell target is not a unique earlier named body".to_owned()),
-        }
+        target(feature, selection, ctx, preceding)?
     };
     let offered = super::live::expression(ctx, feature, Slot::ShellThickness, thickness);
     let id = ctx.id();
@@ -104,6 +91,38 @@ pub(super) fn map(
         super::live::offer(fields, "thickness", name);
     }
     Ok(out)
+}
+
+/// The body a shell works on when the source states only the faces it removes. `None` where
+/// SolidCraft can take the only body there is.
+fn target(
+    feature: &Value,
+    selection: &Value,
+    ctx: &Context,
+    preceding: &[Value],
+) -> Result<Option<String>, String> {
+    const UNKNOWN: &str = "its shell target is not a unique earlier named body";
+    // SolidCraft can choose the unique earlier body. With several it needs an
+    // explicit source scope so an overlapping face cannot select another body.
+    let names: std::collections::BTreeSet<_> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name)
+        .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+        .collect();
+    match names.into_iter().collect::<Vec<_>>().as_slice() {
+        [name] => Ok(Some((*name).clone())),
+        // No name to state, and no other body that could be meant.
+        [] if on_the_only_body(selection, ctx, preceding) => Ok(None),
+        // The state before the shell says which body holds each of its faces.
+        [_, _, ..] if selection.get("kind").and_then(Value::as_str) == Some("historical") => {
+            match super::draft::face_bodies(feature, selection, ctx, UNKNOWN)?.as_slice() {
+                [name] => Ok(Some(name.clone())),
+                _ => Err("shelling several bodies at once is not supported yet".to_owned()),
+            }
+        }
+        _ => Err(UNKNOWN.to_owned()),
+    }
 }
 
 /// Whether a Creo shell whose removed faces are named by their extrude can only mean the body of
@@ -159,6 +178,40 @@ fn queue_carried(definition: &Value, selection: &Value, ctx: &mut Context) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_removed_face_names_the_one_of_several_bodies_that_holds_it() {
+        let model = json!({"feature_input_topologies": [
+            {"id": "s", "input_of": "shell", "bodies": ["a", "b"], "face_owners": [
+                {"face": "f", "body": "b"}, {"face": "g", "body": "a"},
+                {"face": "h", "body": "b"}, {"face": "k", "body": "gone"}]}]});
+        let found = |step: &str, kind: &str, faces: &[&str]| {
+            let mut ctx = Context::testing(&model);
+            for (id, name) in [("a", "Lid"), ("b", "Box")] {
+                ctx.named_bodies.push((id.to_owned(), name.to_owned()));
+            }
+            let selection = json!({"kind": kind, "value": {"state": "s", "faces": faces}});
+            target(&json!({"id": step}), &selection, &ctx, &[])
+        };
+        assert_eq!(found("shell", "historical", &["f"]), Ok(Some("Box".into())));
+        assert_eq!(
+            found("shell", "historical", &["f", "h"]),
+            Ok(Some("Box".into()))
+        );
+        assert_eq!(found("shell", "historical", &["g"]), Ok(Some("Lid".into())));
+        let several = found("shell", "historical", &["f", "g"]).unwrap_err();
+        assert!(several.contains("several bodies at once"), "{several}");
+        // A face or its body that the state does not hold, another step's state, another pick.
+        for (step, kind, face) in [
+            ("shell", "historical", "x"),
+            ("shell", "historical", "k"),
+            ("other", "historical", "f"),
+            ("shell", "produced", "f"),
+        ] {
+            let refused = found(step, kind, &[face]).unwrap_err();
+            assert!(refused.contains("not a unique earlier named body"));
+        }
+    }
 
     #[test]
     fn a_face_no_point_can_be_picked_on_is_found_by_its_plane() {
