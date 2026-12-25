@@ -546,11 +546,9 @@ impl Index {
                         .iter()
                         .find(|id| ranks.get(**id) == Some(&a.max(b)))
                         .filter(|id| current && !history.rolled_back.contains(**id));
-                    if let Some((last, named)) = last.zip(named.as_ref()) {
-                        let others: Vec<&str> =
-                            steps.iter().copied().filter(|id| id != last).collect();
+                    if let Some(named) = named.as_ref().filter(|_| !steps.is_empty()) {
                         let owners = self.owners_changed(content, &ir.geometry, named);
-                        self.shared.add(last, &others, owners);
+                        self.shared.add(&steps, last.copied(), owners);
                     }
                     continue;
                 };
@@ -911,13 +909,14 @@ impl Index {
             !unshown.contains(step)
                 || self
                     .shared
-                    .shows(step, part, &|body| self.apart(body, part))
+                    .shows(step, part, &|body| self.apart(step, body, part))
         })
     }
 
     /// Whether `body` has nothing to do with `part`: it became only final bodies of others, or it
-    /// is gone and the steps known to have changed it are all outside.
-    fn apart(&self, body: &str, part: &super::shared_change::Part) -> bool {
+    /// is gone, the steps known to have changed it are all outside, and no step of the part shares
+    /// a difference that holds it, beside the one `step` ends.
+    fn apart(&self, step: &str, body: &str, part: &super::shared_change::Part) -> bool {
         let became = self.holders(body);
         !became.is_empty()
             && became.iter().all(|id| {
@@ -931,7 +930,8 @@ impl Index {
                     .filter(|(_, changed)| changed.contains(id))
                     .map(|(step, _)| step)
                     .peekable();
-                known.peek().is_some()
+                !self.shared.held_with(step, part, id)
+                    && known.peek().is_some()
                     && known.all(|step| !part.steps.contains(step))
                     && !opened.flatten().any(|held| held == id)
             })

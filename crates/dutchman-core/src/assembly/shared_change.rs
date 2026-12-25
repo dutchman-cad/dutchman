@@ -9,10 +9,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use cadmpeg_ir::design::feature::Feature;
 use serde_json::Value;
 
-/// The differences several steps share, by the step whose state ends each.
+/// The differences several steps share.
 #[derive(Default)]
 pub(super) struct Shared {
-    spans: BTreeMap<String, Span>,
+    spans: Vec<Span>,
     works: BTreeMap<String, Works>,
     components: BTreeMap<String, String>,
     /// Whether an item can give a body to another component, so that where a body was made does
@@ -21,6 +21,9 @@ pub(super) struct Shared {
 }
 
 struct Span {
+    /// The step whose current state ends it.
+    ends: Option<String>,
+    /// Its other steps.
     others: BTreeSet<String>,
     /// The bodies each changed record belongs to, in any state.
     owners: BTreeSet<BTreeSet<String>>,
@@ -52,10 +55,28 @@ impl Shared {
         }
     }
 
-    /// Notes the difference that `step`'s state ends and `others` share.
-    pub fn add(&mut self, step: &str, others: &[&str], owners: BTreeSet<BTreeSet<String>>) {
-        let others = others.iter().map(|id| (*id).to_owned()).collect();
-        self.spans.insert(step.to_owned(), Span { others, owners });
+    /// Notes the difference `steps` share, which the current state of the step `ends` ends.
+    pub fn add(&mut self, steps: &[&str], ends: Option<&str>, owners: BTreeSet<BTreeSet<String>>) {
+        let others = steps.iter().filter(|id| Some(**id) != ends);
+        self.spans.push(Span {
+            ends: ends.map(str::to_owned),
+            others: others.map(|id| (*id).to_owned()).collect(),
+            owners,
+        });
+    }
+
+    /// Whether another difference than the one `step` ends holds `body` and has a step of `part`,
+    /// which can then have made or changed it.
+    pub fn held_with(&self, step: &str, part: &Part, body: &str) -> bool {
+        self.spans.iter().any(|span| {
+            span.ends.as_deref() != Some(step)
+                && span
+                    .others
+                    .iter()
+                    .chain(&span.ends)
+                    .any(|id| part.steps.contains(id))
+                && span.owners.iter().any(|owners| owners.contains(body))
+        })
     }
 
     /// Reads what the steps of the noted differences work on.
@@ -82,7 +103,11 @@ impl Shared {
     /// bodies of the part ever hold changed, and no other step there can have done it. `apart`
     /// says whether a body has nothing to do with the part.
     pub fn shows(&self, step: &str, part: &Part, apart: &dyn Fn(&str) -> bool) -> bool {
-        let Some(span) = self.spans.get(step) else {
+        let mut spans = self
+            .spans
+            .iter()
+            .filter(|span| span.ends.as_deref() == Some(step));
+        let (Some(span), None) = (spans.next(), spans.next()) else {
             return false;
         };
         let own = |owners: &BTreeSet<String>| {
@@ -190,7 +215,11 @@ mod tests {
         };
         let shows = |component: Option<&str>| {
             let mut shared = Shared::default();
-            shared.add("step", &["maker"], BTreeSet::from([set(&["body"])]));
+            shared.add(
+                &["maker", "step"],
+                Some("step"),
+                BTreeSet::from([set(&["body"])]),
+            );
             let makes = Works {
                 makes: true,
                 ..Works::default()

@@ -12248,6 +12248,45 @@ mod tests {
         assert!(marked(new(), Some(design::native("f3d:Unknown"))));
         // An item that can give Other's body to Block.
         assert!(marked(new(), Some(design::native("f3d:BodyToComponent"))));
+
+        // Block's step 9 made a tool in a difference it shares with Other's step 8. Other's step 2
+        // then changed the tool alone, and its step 7 works on it in the last difference.
+        let mut wire = wire.clone();
+        let features = wire["design"]["features"].as_array_mut().unwrap();
+        for (n, like, operation) in [
+            (8, 1, new()),
+            (9, 0, new()),
+            (7, 1, boolean("cut", by_id(&body))),
+        ] {
+            let mut step = features[like].clone();
+            step["id"] = json!(design::feature_id(n));
+            step["definition"]["operation"] = operation;
+            features.push(step);
+        }
+        features[1]["definition"]["operation"] = boolean("cut", by_id(&body));
+        let member = |n: u32| json!({"kind": "feature", "value": design::feature_id(n)});
+        let members = wire["design"]["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap();
+        for (n, before) in [(8, 2), (9, 2), (7, 3)] {
+            let at = members.iter().position(|row| *row == member(before));
+            members.insert(at.unwrap(), member(n));
+        }
+        let mut uncut = nothing.clone();
+        let mut point = tool["points"][0].clone();
+        point["position"]["x"] = json!(-7.0);
+        uncut["points"] = json!([point]);
+        let states = json!([
+            state(2, finished.clone(), &with_tool, &removed),
+            state(9, base_two.clone(), &uncut, &[]),
+            state(
+                1,
+                json!({"kind": "evaluation", "value": "test:design:evaluation#after-9"}),
+                &older,
+                &both_gone[removed.len()..]
+            ),
+        ]);
+        assert!(input_from(wire, states, &other, 2, "Block", 3).1);
     }
 
     #[test]
