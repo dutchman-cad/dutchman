@@ -193,6 +193,7 @@ pub(super) fn select(
     }
     let pasted = last_pastes(model);
     let mut unsure = Vec::<&str>::new();
+    let mut contradicted = Vec::<(&str, Pose)>::new();
     let mut derived = BTreeSet::<&str>::new();
     // Holders whose displayed children disagree keep their first placement.
     let mut conflicted = BTreeSet::<&str>::new();
@@ -252,6 +253,10 @@ pub(super) fn select(
                     unsure.push(id);
                     true
                 }
+                Age::Contradicted(last) => {
+                    contradicted.push((id, Pose::Document(member.clone(), last)));
+                    false
+                }
                 Age::Current => true,
             });
         let Some(pose) = pose else {
@@ -281,6 +286,12 @@ pub(super) fn select(
         counts.first_placed = by_id.len() as u64;
         report.record_part_positions(mode, counts);
         note_assumptions(document, mode, &BTreeSet::new(), &BTreeSet::new(), report);
+        unsure.clear();
+        if !contradicted.is_empty() {
+            let mut worlds = BTreeMap::new();
+            unsure.extend(unconfirmed(contradicted, &by_id, &stored, &mut worlds)?);
+        }
+        note_unsure_pastes(document, &by_id, &unsure, report);
         return Ok(BTreeSet::new());
     }
     let mut baseline = BTreeMap::new();
@@ -340,11 +351,7 @@ pub(super) fn select(
     counts.first_placed = (by_id.len() as u64)
         .saturating_sub(counts.displayed)
         .saturating_sub(counts.current);
-    let unsure: Vec<&str> = unsure
-        .into_iter()
-        .filter(|id| accepted.contains(*id))
-        .collect();
-    note_unsure_pastes(document, &by_id, &unsure, report);
+    unsure.retain(|id| accepted.contains(*id));
     let mut selected = stored;
     for (id, pose) in current {
         if accepted.contains(id) || display.contains(id) || pinned.contains(id) {
@@ -355,6 +362,8 @@ pub(super) fn select(
     for id in by_id.keys() {
         let _ = world(id, &by_id, &selected, &mut worlds, 0)?;
     }
+    unsure.extend(unconfirmed(contradicted, &by_id, &selected, &mut worlds)?);
+    note_unsure_pastes(document, &by_id, &unsure, report);
     // A local placement that matches the stored one keeps it exactly, so a shared
     // component whose instances keep the same relative placement stays shared.
     let mut settled = BTreeMap::new();
@@ -440,8 +449,12 @@ fn last_pastes(model: &Model) -> BTreeMap<String, Paste> {
 /// How a decoded current pose stands to the last cut and paste of its occurrence.
 #[derive(Debug, PartialEq)]
 enum Age {
-    /// The part was not cut and pasted after the pose was made, or it was moved again later.
+    /// The part was not cut and pasted after the pose was made, or it was moved again later and
+    /// the entry of that move states the same pose.
     Current,
+    /// The part was moved again after the paste, and the entry of that move states this other
+    /// pose, so the pose is where the paste took the part from.
+    Contradicted(Placement3x4),
     /// The paste is the last operation on the part, so the pose is where it was taken from.
     BeforePaste,
     /// The pose was made before the paste, and the file doesn't state the last operation.
@@ -462,10 +475,44 @@ fn age(pose: &Value, native: Option<&str>, paste: Option<&Paste>) -> Age {
         return Age::Current;
     }
     match index("last_operation_record_index") {
-        Some(last) if last > paste.record => Age::Current,
+        Some(last) if last > paste.record => {
+            let stated = |key: &str| native_transform(pose.get(key));
+            let last = pose
+                .get("last_operation_transform")
+                .map(|_| stated("last_operation_transform"));
+            match (last, stated("transform")) {
+                (Some(Ok(last)), Ok(pose)) if close(&last, &pose) => Age::Current,
+                (Some(Ok(last)), _) => Age::Contradicted(last),
+                _ => Age::Unstated,
+            }
+        }
         Some(_) => Age::BeforePaste,
         None => Age::Unstated,
     }
+}
+
+/// The parts whose last move states a pose, in the frame of their document, that is not where
+/// `selected` puts them.
+fn unconfirmed<'a>(
+    contradicted: Vec<(&'a str, Pose)>,
+    rows: &BTreeMap<&str, &Value>,
+    selected: &Selected<'_>,
+    worlds: &mut BTreeMap<String, Placement3x4>,
+) -> Result<Vec<&'a str>, String> {
+    let mut parts = Vec::new();
+    for (id, Pose::Document(member, last)) in contradicted {
+        let insertion = match member {
+            Some(member) => world(&member, rows, selected, worlds, 0)?,
+            None => IDENTITY,
+        };
+        if !close(
+            &compose(&insertion, &last),
+            &world(id, rows, selected, worlds, 0)?,
+        ) {
+            parts.push(id);
+        }
+    }
+    Ok(parts)
 }
 
 /// Placements agree when rotation entries are within 1e-6 and origins within 0.001 mm.
@@ -811,8 +858,8 @@ fn part_path(
     path.join(" / ")
 }
 
-/// Names the parts of `unsure`, which stand at a pose from before their last cut and paste
-/// although the file does not say whether they were moved again.
+/// Names the parts of `unsure`, whose place after their last cut and paste is not settled: the
+/// file does not say whether they were moved again, or it states another place for the last move.
 fn note_unsure_pastes(
     document: &Value,
     by_id: &BTreeMap<&str, &Value>,
@@ -834,8 +881,8 @@ fn note_unsure_pastes(
         "part positions",
         "f3d/pasted-part-position-unsure",
         format!(
-            "these parts were cut and pasted after their last position was saved, and the file \
-             does not say whether they were moved again, so they can stand in the wrong place: {}",
+            "these parts were cut and pasted, and the file does not settle where they stood \
+             after that, so they can stand in the wrong place: {}",
             parts.join(", ")
         ),
     );
@@ -1297,7 +1344,7 @@ mod tests {
     fn pasted_part(
         steps: &[(String, &str, bool)],
         marker: bool,
-        last: Option<u64>,
+        last: Option<(u64, f64)>,
     ) -> (f64, usize) {
         use crate::design_history::tests::design_only;
         let mut model = empty_model();
@@ -1314,8 +1361,9 @@ mod tests {
             model.ir = crate::ir_wire::from_value(wire).unwrap().into();
         }
         let mut pose = json!({"carrier_record_index": 100, "transform": at(4.0)});
-        if let Some(last) = last {
-            pose["last_operation_record_index"] = json!(last);
+        if let Some((item, x)) = last {
+            pose["last_operation_record_index"] = json!(item);
+            pose["last_operation_transform"] = json!(at(x));
         }
         let mut document = json!({"model": {"occurrences": [
             occurrence("f3d:model:occurrence#moved", None, "f3d:Design1:record#1", 30.0)
@@ -1347,20 +1395,21 @@ mod tests {
         let (stored, current) = ((30.0, 0), (40.0, 0));
         // The paste, record 200, is the last entry of the table, or newer than it.
         assert_eq!(
-            pasted_part(&[paste("CutPaste1:200", false)], false, Some(200)),
+            pasted_part(&[paste("CutPaste1:200", false)], false, Some((200, 3.0))),
             stored
         );
         assert_eq!(
-            pasted_part(&[paste("CutPaste1:200", false)], false, Some(150)),
+            pasted_part(&[paste("CutPaste1:200", false)], false, Some((150, 3.0))),
             stored
         );
         let twice = [paste("CutPaste1:50", false), paste("CutPaste2:200", false)];
-        assert_eq!(pasted_part(&twice, false, Some(200)), stored);
-        // The pose record is as old, but the part was moved after the paste.
-        assert_eq!(
-            pasted_part(&[paste("CutPaste1:200", false)], false, Some(300)),
-            current
-        );
+        assert_eq!(pasted_part(&twice, false, Some((200, 3.0))), stored);
+        // The part was moved after the paste, and the entry of that move states where it went:
+        // to the pose, to the place of the paste, or to neither, which the report tells.
+        let moved = |x| pasted_part(&[paste("CutPaste1:200", false)], false, Some((300, x)));
+        assert_eq!(moved(4.0), current);
+        assert_eq!(moved(3.0), stored);
+        assert_eq!(moved(7.0), (30.0, 1));
         // The file does not state the last operation: the pose stays, and the report says so.
         assert_eq!(
             pasted_part(&[paste("CutPaste1:200", false)], false, None),
@@ -1368,7 +1417,7 @@ mod tests {
         );
         // The timeline marker stands before the paste.
         assert_eq!(
-            pasted_part(&[paste("CutPaste1:200", false)], true, Some(200)),
+            pasted_part(&[paste("CutPaste1:200", false)], true, Some((200, 3.0))),
             current
         );
         // The pose is newer, the paste is off, or the step is no cut and paste.
@@ -1377,18 +1426,74 @@ mod tests {
             current
         );
         assert_eq!(
-            pasted_part(&[paste("CutPaste1:200", true)], false, Some(200)),
+            pasted_part(&[paste("CutPaste1:200", true)], false, Some((200, 3.0))),
             current
         );
         let insert = [(step("Insert1:200"), "Component Insert", false)];
-        assert_eq!(pasted_part(&insert, false, Some(200)), current);
+        assert_eq!(pasted_part(&insert, false, Some((200, 3.0))), current);
         // Records of another archive member have indices of their own.
         let other = "f3d:other.f3d@model:feature#1:CutPaste1:200".to_owned();
         assert_eq!(
-            pasted_part(&[(other, "CutPaste", false)], false, Some(200)),
+            pasted_part(&[(other, "CutPaste", false)], false, Some((200, 3.0))),
             current
         );
-        assert_eq!(pasted_part(&[], false, Some(200)), current);
+        assert_eq!(pasted_part(&[], false, Some((200, 3.0))), current);
+    }
+
+    #[test]
+    fn a_pasted_part_is_compared_in_the_frame_of_the_document() {
+        use crate::design_history::tests::design_only;
+        // The container is turned a quarter about z and stands at x = 100, so the part, 30 mm
+        // along the container's x axis, stands at (100, 30).
+        let turned = |x: f64, y: f64| {
+            json!([
+                [0.0, -1.0, 0.0, x],
+                [1.0, 0.0, 0.0, y],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0]
+            ])
+        };
+        let id = "f3d:model:feature#1:Design1/BulkStream.dat:CutPaste1:200";
+        for (last, unsure) in [
+            (turned(10.0, 3.0), 0),
+            (json!(at(3.0)), 1),
+            (turned(10.0, 4.0), 1),
+        ] {
+            let mut model = empty_model();
+            model.ir =
+                design_only(vec![place_step(id, "CutPaste", false)], Vec::new(), None).into();
+            let mut container = occurrence("container", None, "none", 0.0);
+            container["transform"] = json!([
+                [0.0, -1.0, 0.0, 100.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0]
+            ]);
+            let part = "f3d:model:occurrence#moved";
+            let mut document = json!({"model": {"occurrences": [
+                container, occurrence(part, Some("container"), "f3d:Design1:record#1", 30.0)
+            ]}, "native": {"f3d": {"xref_references": [
+                {"id": "f3d:Design1:record#1", "current_pose": {
+                    "carrier_record_index": 100, "transform": at(50.0),
+                    "last_operation_record_index": 300, "last_operation_transform": last}}
+            ]}}});
+            let mut report = Report::default();
+            select(
+                &model,
+                &mut document,
+                crate::PartPositions::LastShown,
+                &mut report,
+            )
+            .unwrap();
+            assert_eq!(
+                transform(&document["model"]["occurrences"][1]).unwrap(),
+                at(30.0)
+            );
+            let told = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some("f3d/pasted-part-position-unsure"));
+            assert_eq!(told.count(), unsure, "{last}");
+        }
     }
 
     #[test]

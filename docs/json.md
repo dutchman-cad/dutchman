@@ -3142,6 +3142,12 @@ When decoded Fusion CADIR contains CAM setups, operations, or tools, conversion 
 converted. The loss detail includes decoded record counts for each kind; these are
 record counts, not proof of complete toolpath decoding. No new JSON fields are added.
 
+`f3d/removed-components-kept`: the timeline removes components that are still in the written design.
+
+`f3d/pasted-part-position-unsure`: a part was cut and pasted, and the file doesn't settle where it stood after that:
+it doesn't state the last move, or that move states a place that is neither the part's saved position nor where the
+paste put it. The message names the parts.
+
 Independent source sketch features retained outside a part’s body timeline contribute to assembly history counts. Their output links identify the emitted sketch features; suppressed or unwritten sketches do not gain mapped counts.
 
 A mapped sketch with no drawable points or curves carries a non-null
