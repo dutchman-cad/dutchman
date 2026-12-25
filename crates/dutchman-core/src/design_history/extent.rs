@@ -1016,8 +1016,14 @@ fn input_faces_in<'a>(
         if let (None, Some(id), Some(witness)) = (resolved, named, placed) {
             lies_on_named_face(state, id, witness)?;
         }
-        let id = if let Some(id) = resolved.or(named).filter(|id| members.contains(id)) {
+        let whole = crate::state_parts::holds_every_face(state);
+        let id = if let Some(id) = resolved
+            .or(named.filter(|_| whole))
+            .filter(|id| members.contains(id))
+        {
             id
+        } else if !whole {
+            return Err("its extent face is not one of the faces read before this step: the model there is too large to read whole; this is not supported yet".into());
         } else {
             let witness = pick
                 .get("witness")

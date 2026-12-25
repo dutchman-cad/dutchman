@@ -175,6 +175,9 @@ impl RadiusLaw {
             .iter()
             .find(|state| state.get("id").and_then(Value::as_str) == Some(state_id))
             .ok_or(UNRESOLVED_START)?;
+        if !dutchman_core::state_parts::holds_every_face(state) {
+            return Err("the model before it is too large to read whole, so whether another edge runs on from its chain is not known; this is not supported yet".to_owned());
+        }
         let state = ctx.whole(state);
         let state: &Value = &state;
         let samples = state
@@ -399,9 +402,23 @@ mod tests {
         stations: Value,
         target: SolidCraftVersion,
     ) -> Result<(Value, Pending), String> {
+        fillet_in(&json!({}), samples, picked, stations, target)
+    }
+
+    /// [`fillet`], with the fields of `more` in the row of its input state.
+    fn fillet_in(
+        more: &Value,
+        samples: &[Value],
+        picked: &[&str],
+        stations: Value,
+        target: SolidCraftVersion,
+    ) -> Result<(Value, Pending), String> {
         let ids: Vec<_> = samples.iter().map(|s| s["edge"].clone()).collect();
-        let model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+        let mut model = json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
             "edges": ids, "edge_geometry": samples, "bodies": [], "faces": [], "vertices": []}]});
+        for (key, value) in more.as_object().unwrap() {
+            model["feature_input_topologies"][0][key] = value.clone();
+        }
         let mut ctx = Context::testing(&model);
         ctx.target_version = target;
         let feature = json!({"id": "f", "name": "Round", "definition": {"kind": "operation",
@@ -448,6 +465,20 @@ mod tests {
             assert!(out.get("tangent_chain").is_none());
             assert!(pending.chain);
         }
+    }
+
+    #[test]
+    fn a_chain_can_run_on_into_a_body_that_was_not_read() {
+        let edge = [straight("a", [0.0; 3], [10.0, 0.0, 0.0])];
+        let reason = fillet_in(
+            &json!({"unread_bodies": ["other"]}),
+            &edge,
+            &["a"],
+            stations([0.0; 3], &ENDS, "linear"),
+            SolidCraftVersion::V0_60_0,
+        )
+        .unwrap_err();
+        assert!(reason.contains("too large to read whole"), "{reason}");
     }
 
     #[test]

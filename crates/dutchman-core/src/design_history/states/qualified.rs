@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::CadIr;
 
+use super::picked::Allowance;
 use crate::Loss;
 
 /// What a loss of one form says about the features or bodies it names.
@@ -247,6 +248,8 @@ pub(crate) struct Doubts {
     lingering: BTreeSet<String>,
     /// A loss about such bodies did not read: any body can be meant.
     unread: bool,
+    /// How much the projection may read of states that are too large to sample whole.
+    allowance: Allowance,
 }
 
 impl Doubts {
@@ -282,10 +285,24 @@ impl Doubts {
         read
     }
 
+    /// Adds what `other` says of the stored states. The allowance stays.
     pub(crate) fn add(&mut self, other: Self) {
         self.inherited.extend(other.inherited);
         self.lingering.extend(other.lingering);
         self.unread |= other.unread;
+    }
+
+    pub(in crate::design_history) fn allowance(&self) -> Allowance {
+        self.allowance
+    }
+
+    /// The same doubts about a document that may read `allowance` of its large states.
+    #[must_use]
+    pub(crate) fn allowing(&self, allowance: Allowance) -> Self {
+        Self {
+            allowance,
+            ..self.clone()
+        }
     }
 
     pub(super) fn is_empty(&self) -> bool {

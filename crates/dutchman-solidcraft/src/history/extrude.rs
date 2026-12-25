@@ -229,7 +229,7 @@ fn outside_next_end(
     }
     let mut states = ctx.implicit_input_states(feature);
     let state = states.next()?;
-    if states.next().is_some() {
+    if states.next().is_some() || !dutchman_core::state_parts::holds_every_face(state) {
         return None;
     }
     let faces = state
@@ -659,6 +659,9 @@ fn map_ends(
         let state = states.next().ok_or("through-next extrude is not supported yet without stored input face geometry; cadmpeg must supply the feature's input topology")?;
         if states.next().is_some() {
             return Err("through-next extrude input topology is not uniquely resolved".to_owned());
+        }
+        if !dutchman_core::state_parts::holds_every_face(state) {
+            return Err("a through-next extrude is not supported yet where the model before it is too large to read whole: the first face it meets is not known".to_owned());
         }
         let faces = state
             .get("faces")
@@ -2372,6 +2375,9 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
     let [state] = states.as_slice() else {
         return Err("a displaced extrusion start is not supported yet without one stored source result edge checkpoint".to_owned());
     };
+    if !dutchman_core::state_parts::holds_every_face(state) {
+        return Err("a displaced extrusion start is not supported yet where the model after it is too large to read whole".to_owned());
+    }
     let state = ctx.whole(state);
     let state: &Value = &state;
     let edges = state
@@ -3185,8 +3191,11 @@ mod tests {
             start_result_samples(&feature, &Context::testing(&model)).unwrap(),
             vec![point.clone(), point.clone(), point]
         );
+        let mut part = result.clone();
+        part["unread_bodies"] = json!(["other"]);
         for results in [
             json!([]),
+            json!([part]),
             json!([result, result]),
             json!([{"output_of":"test:extrude","edge_geometry":[{"start":{}}]}]),
         ] {

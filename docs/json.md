@@ -3354,6 +3354,14 @@ It also records a Solid Edge reference plane that names how it was made (its con
 method, the object that selects the method, or its parent objects): the plane keeps its
 stored position, and the link to what it was made from is not kept.
 
+The Info code `design-history/input-too-large`, with the step's name as subject, says that the
+stored model before a Fusion step is too large to read whole, and why the bodies the step works on
+could not be read alone: they are not known, they are too large themselves, or the limit on what
+one conversion reads of such models is reached. The parts of an assembly get their share of that
+limit in the order of the document, so in a large assembly the later parts can get none. The step
+keeps an operand that is not settled, so the history usually stops there. Where the step could not
+be read at all, the same words are the reason in its `design-history/feature-not-projected` entry.
+
 A hole, or an extrude, revolution, sweep, or loft that joins, cuts, or intersects, can lack a
 stated target body. If the source also stores no bodies for that point in the history, the step
 takes the only body that the earlier steps leave. `losses[]` then holds an

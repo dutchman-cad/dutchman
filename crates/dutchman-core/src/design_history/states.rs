@@ -34,6 +34,7 @@ mod chains;
 mod hole_change;
 pub mod measures;
 mod motion;
+mod picked;
 mod qualified;
 pub mod solid;
 
@@ -128,6 +129,8 @@ const KEPT_RECORDS: usize = 600_000;
 const FEWEST_KEPT_STATES: usize = 4;
 
 pub(super) use hole_change::{HoleChange, NoChange};
+pub(super) use picked::Unread;
+pub(crate) use picked::{shares, Allowance};
 pub(crate) use qualified::Doubts;
 
 /// A body only a stored state of the history holds.
@@ -675,6 +678,8 @@ pub struct StateIndex<'a> {
     /// The input state sampled last. A sample is a large JSON copy of a state, so only one is
     /// kept; readers ask for all samples of one state in a row.
     sampled: RefCell<Option<Sample>>,
+    /// What may still be read of the states that are too large to sample whole.
+    partial: picked::Room,
 }
 
 /// The id of a composed state and its sampled input rows.
@@ -794,6 +799,7 @@ impl<'a> StateIndex<'a> {
             #[cfg(test)]
             final_faces_built: std::cell::Cell::new(0),
             sampled: RefCell::new(None),
+            partial: picked::Room::of(picked::Allowance::Whole),
         }
     }
 
@@ -806,7 +812,7 @@ impl<'a> StateIndex<'a> {
         *kept = None;
         #[cfg(test)]
         STATE_WORK.with_borrow_mut(|work| *work.sampled.entry(state.id.clone()).or_default() += 1);
-        let sample = sample_input(state);
+        let sample = sample_rows(state, None);
         *kept = Some((state.id.clone(), sample.clone()));
         sample
     }
@@ -1586,6 +1592,7 @@ impl<'a> StateIndex<'a> {
 
     /// Takes what the reader reported as assumed, for [`Self::rests_on_assumed`].
     pub(crate) fn doubt(&mut self, doubts: Doubts) {
+        self.partial = picked::Room::of(doubts.allowance());
         self.doubts = doubts;
     }
 
@@ -3058,6 +3065,37 @@ fn record_count(topology: &Topology) -> usize {
     .fold(0, usize::saturating_add)
 }
 
+/// How many records `ir` stores in its geometry and in the changes its states are made of.
+pub(crate) fn stored_records(ir: &CadIr) -> usize {
+    ir.design
+        .evaluations
+        .iter()
+        .filter_map(|evaluation| evaluation.content.as_ref())
+        .map(|content| record_count(&content.delta.records))
+        .fold(record_count(&ir.geometry), usize::saturating_add)
+}
+
+/// Whether a state of `ir` can be too large to sample whole: all it stores counted together.
+pub(crate) fn may_store_a_large_state(ir: &CadIr) -> bool {
+    let mut faces = ir.geometry.faces.len();
+    let mut edges = ir.geometry.edges.len();
+    let mut bodies = ir.geometry.bodies.len();
+    let mut names = ir.design.names.entries().len();
+    for evaluation in &ir.design.evaluations {
+        let Some(content) = &evaluation.content else {
+            continue;
+        };
+        let records = &content.delta.records;
+        faces = faces.saturating_add(records.faces.len());
+        edges = edges.saturating_add(records.edges.len());
+        bodies = bodies.saturating_add(records.bodies.len());
+        names = names.saturating_add(content.delta.names.len());
+    }
+    [faces, edges, bodies, names]
+        .into_iter()
+        .any(|count| count > SAMPLED_EDGES)
+}
+
 /// The records `kept` and `state` hold together. States that share one count once.
 fn kept_records(kept: &BTreeMap<&str, Rc<StoredState>>, state: &Rc<StoredState>) -> usize {
     let mut seen = BTreeSet::new();
@@ -3355,7 +3393,9 @@ pub fn topology(ir: &CadIr, body: &StateBody) -> Option<Topology> {
     StateIndex::new(ir).topology(body)
 }
 
-/// The most edges of a stored input state the projection samples.
+/// The most edges, faces or bodies of a stored input state the projection samples. The JSON of a
+/// whole assembly's state, copied for each blend, once ran a conversion out of memory. Of a larger
+/// state, [`StateIndex::picked_input`] reads the bodies a step works on.
 const SAMPLED_EDGES: usize = 2_000;
 
 /// The state whose change last wrote the bodies `evaluation` holds. Two states share it only when
@@ -3551,6 +3591,20 @@ fn input_topology_in(
     }
     let complete =
         proven_shell_input && state.get("faces")?.as_array()?.len() == complete_face_count;
+    identified(index, feature, evaluation, pinned, complete, state)
+}
+
+/// The sample `state` of `evaluation` as the row of the input `feature` reads, at the position
+/// `pinned` when its picks name one.
+fn identified(
+    index: &StateIndex<'_>,
+    feature: &str,
+    evaluation: &Evaluation,
+    pinned: Option<&Position>,
+    complete: bool,
+    mut state: Value,
+) -> Option<Value> {
+    let place = index.outputs.places.get(feature)?;
     let fields = state.as_object_mut()?;
     fields.insert("shell_complete".into(), json!(complete));
     fields.insert(
@@ -3612,13 +3666,21 @@ fn holds_later_body(
     })
 }
 
-/// Geometry sampling depends only on the resolved state, not the requesting feature.
-fn sample_input(state: &StoredState) -> Option<Value> {
+/// Geometry sampling depends only on the resolved state, not the requesting feature. With `part`,
+/// only the faces and edges of its bodies are sampled, and every body and name is still listed.
+fn sample_rows(state: &StoredState, part: Option<&picked::Part<'_>>) -> Option<Value> {
     let records = state.state.records();
-    if records.faces.len() > SAMPLED_EDGES {
+    let most = if part.is_some() {
+        picked::ROWS
+    } else {
+        SAMPLED_EDGES
+    };
+    if part.map_or(records.faces.len(), picked::Part::faces) > most {
         return None;
     }
-    let entity_names: Vec<Value> = if state.reads_names() {
+    let read = |id: &str| part.is_none_or(|part| part.holds(id));
+    // The names of a large state were counted before a part of it was taken.
+    let entity_names: Vec<Value> = if part.is_some() || state.reads_names() {
         state
             .state
             .names()
@@ -3632,25 +3694,38 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     };
     // One record at a time becomes JSON, and only the fields read here are kept: the JSON of
     // a whole state is many times its records.
-    let faces = by_id(&records.faces, |mut row| {
-        let fields = row.as_object_mut()?;
-        Some(FaceRow {
-            shell: fields.remove("shell"),
-            loops: fields.remove("loops"),
-            surface: fields.remove("surface"),
-            sense: fields.remove("sense"),
-        })
-    })?;
-    let loops = by_id(&records.loops, |mut row| {
-        Some(row.pointer_mut("/boundary/coedges").map(Value::take))
-    })?;
+    let faces = by_id(
+        records.faces.iter().filter(|row| read(row.id.as_str())),
+        |mut row| {
+            let fields = row.as_object_mut()?;
+            Some(FaceRow {
+                shell: fields.remove("shell"),
+                loops: fields.remove("loops"),
+                surface: fields.remove("surface"),
+                sense: fields.remove("sense"),
+            })
+        },
+    )?;
+    let loops = by_id(
+        records.loops.iter().filter(|row| read(row.id.as_str())),
+        |mut row| Some(row.pointer_mut("/boundary/coedges").map(Value::take)),
+    )?;
     // Each coedge's edge, and whether it runs that edge backward.
-    let coedges = by_id(&records.coedges, |row| {
-        let backward = row.get("sense").and_then(Value::as_str) == Some("reversed");
-        Some((text(&row, "edge"), backward))
-    })?;
-    let shells = by_id(&records.shells, |row| Some(text(&row, "region")))?;
-    let regions = by_id(&records.regions, |row| Some(text(&row, "body")))?;
+    let coedges = by_id(
+        records.coedges.iter().filter(|row| read(row.id.as_str())),
+        |row| {
+            let backward = row.get("sense").and_then(Value::as_str) == Some("reversed");
+            Some((text(&row, "edge"), backward))
+        },
+    )?;
+    let shells = by_id(
+        records.shells.iter().filter(|row| read(row.id.as_str())),
+        |row| Some(text(&row, "region")),
+    )?;
+    let regions = by_id(
+        records.regions.iter().filter(|row| read(row.id.as_str())),
+        |row| Some(text(&row, "body")),
+    )?;
     let bodies: BTreeSet<&str> = records.bodies.iter().map(|body| body.id.as_str()).collect();
     let surfaces: BTreeMap<&str, _> = records
         .surfaces
@@ -3689,16 +3764,17 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         }
     }
     // Wire edges are input geometry too, even when no face borders them.
-    let stored_edges = by_id(&records.edges, |mut row| {
-        Some(row.as_object_mut()?.remove("ends"))
-    })?;
-    if stored_edges.len() > SAMPLED_EDGES {
+    let stored_edges = by_id(
+        records.edges.iter().filter(|row| read(row.id.as_str())),
+        |mut row| Some(row.as_object_mut()?.remove("ends")),
+    )?;
+    if stored_edges.len() > most {
         return None;
     }
     for edge in stored_edges.keys() {
         edge_faces.entry(edge.clone()).or_default();
     }
-    if edge_faces.len() > SAMPLED_EDGES {
+    if edge_faces.len() > most {
         return None;
     }
     let lookup = crate::input_edges::Records::new(records);
@@ -3876,8 +3952,8 @@ fn object<const N: usize>(fields: [(&str, Value); N]) -> Value {
 }
 
 /// What `keep` holds of each record's JSON, by record id. The last of a repeated id wins.
-fn by_id<T: serde::Serialize, R>(
-    records: &[T],
+fn by_id<'r, T: serde::Serialize + 'r, R>(
+    records: impl IntoIterator<Item = &'r T>,
     keep: impl Fn(Value) -> Option<R>,
 ) -> Option<BTreeMap<String, R>> {
     let mut rows = BTreeMap::new();

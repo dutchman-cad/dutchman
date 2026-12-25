@@ -99,6 +99,11 @@ pub(super) fn picked_faces<'a>(pick: &Value, state: &'a Value) -> Result<Vec<&'a
     if resolved.is_empty() {
         let target = pick.get("target").ok_or_else(missing)?;
         let native = pick.get("native").filter(|native| !native.is_null());
+        if kind(target) != Some("face") && !crate::state_parts::holds_every_face(state) {
+            return Err(format!(
+                "the model before this step is too large to read whole, so the face {name} can't be found by its name; this is not supported yet"
+            ));
+        }
         for row in rows(state, "entity_names") {
             if row.pointer("/entity/kind").and_then(Value::as_str) != Some("face") {
                 continue;

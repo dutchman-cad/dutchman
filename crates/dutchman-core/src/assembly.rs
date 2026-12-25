@@ -11,6 +11,7 @@ mod export;
 mod foreign;
 mod freecad;
 mod history_slice;
+pub(crate) mod large_rows;
 mod linked_copy;
 mod part_list;
 mod poses;
@@ -1122,10 +1123,13 @@ fn local_components_with_threads(
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
-    let components = local_components_in_document(
+    let mut components = local_components_in_document(
         model, external, threads, positions, report, &source, document,
     );
     drop(source);
+    if let Ok(Some((assembly, _))) = &mut components {
+        large_rows::share(assembly);
+    }
     if matches!(components, Ok(Some(_))) {
         // Each component has its own history now; the design's own sketches are still written.
         model.ir.keep_sketch_rows();

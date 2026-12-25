@@ -2244,6 +2244,12 @@ fn new_caps(
     direction: V3,
 ) -> Result<Vec<f64>, String> {
     const UNREAD: &str = "its stored topology is incomplete";
+    if !dutchman_core::state_parts::holds_every_face(state) {
+        return Err(
+            "the model before the step is too large to read whole, so its new faces are not known"
+                .to_owned(),
+        );
+    }
     let capture = super::sole_capture(feature, ctx)?;
     // A stale result predates an edit, and a failed one was never computed.
     if !matches!(
@@ -4091,6 +4097,18 @@ mod tests {
     }
 
     #[test]
+    fn new_end_planes_are_told_from_the_faces_of_a_whole_state_only() {
+        let model = json!({});
+        let ctx = Context::testing(&model);
+        let why = |state: Value| {
+            new_caps(&json!({"id": "f"}), &state, &ctx, [0.0; 3], [0.0, 0.0, 1.0]).unwrap_err()
+        };
+        assert!(!why(json!({"faces": []})).contains("too large to read whole"));
+        assert!(why(json!({"faces": [], "unread_bodies": ["other"]}))
+            .contains("too large to read whole"));
+    }
+
+    #[test]
     fn a_hole_starts_on_a_round_wall_without_a_seam_only_where_the_surface_is_stated() {
         use crate::SolidCraftVersion as Version;
         let read = |rows: &[Value], surface: Option<Value>| {
@@ -5446,7 +5464,7 @@ mod tests {
                 axial_end_plane(&feature, &selection, &mut old, Some(&profile), &end).is_none()
             );
             // Missing, duplicate, pre-existing and mismatched evidence cannot choose a rim.
-            for mutation in 0..6 {
+            for mutation in 0..7 {
                 let mut refused = model.clone();
                 match mutation {
                     0 => refused["history_bodies"] = json!([]),
@@ -5478,6 +5496,10 @@ mod tests {
                             .as_array_mut()
                             .unwrap();
                         faces.extend(faces.clone());
+                    }
+                    // The cap could be a face of a body that was not read.
+                    5 => {
+                        refused["feature_input_topologies"][0]["unread_bodies"] = json!(["other"]);
                     }
                     _ => refused["sketch_entities"] = json!([]),
                 }
