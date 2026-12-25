@@ -146,6 +146,79 @@ def main():
     os.replace(OUTPUT + '.part', OUTPUT)
 
 
+# FreeCAD integrates a face over its whole width at once, which is too coarse along a spline or
+# an ellipse: the area and the volume come out wrong by more than two programs may differ. Cut
+# where the pieces of the curves meet, and once in the middle, each part is measured closely.
+PLAIN_CURVES = ('Line', 'Circle')
+PLAIN_FACES = ('Plane', 'Cylinder', 'Cone', 'Sphere', 'Toroid')
+MOST_CUTS = 24
+MOST_FACES = 60
+# A cut that fails can lose a part, so a sum far from the plain measure is not used.
+NEAR = 1e-3
+
+
+def curve(edge):
+    """The curve's type name. The edge at a sphere's pole is a point and has none."""
+    try:
+        return type(edge.Curve).__name__
+    except Exception:
+        return None
+
+
+def curved(face):
+    return type(face.Surface).__name__ not in PLAIN_FACES or any(
+        curve(edge) not in (None, *PLAIN_CURVES) for edge in face.Edges)
+
+
+def closely(shape, kind, size, halves):
+    """`size` of `shape`, summed over the parts it is cut into, or as it is where that fails."""
+    plain = getattr(shape, size)
+    try:
+        import FreeCAD as App
+        import Part
+
+        box = shape.BoundBox
+        low, high = (box.XMin, box.YMin, box.ZMin), (box.XMax, box.YMax, box.ZMax)
+        cuts = [set(), set(), set()]
+        for edge in shape.Edges:
+            if curve(edge) != 'BSplineCurve':
+                continue
+            for knot in edge.Curve.getKnots():
+                if edge.FirstParameter + 1e-9 < knot < edge.LastParameter - 1e-9:
+                    point = edge.Curve.value(knot)
+                    for axis in range(3):
+                        if low[axis] + 1e-4 < point[axis] < high[axis] - 1e-4:
+                            cuts[axis].add(round(point[axis], 6))
+        for axis in range(3):
+            if halves and high[axis] - low[axis] > 1e-3:
+                cuts[axis].add((low[axis] + high[axis]) / 2)
+        if not 0 < sum(len(found) for found in cuts) <= MOST_CUTS:
+            return plain
+        parts = [shape]
+        for axis in range(3):
+            for at in sorted(cuts[axis]):
+                sides = [high[i] - low[i] + 2 for i in range(3)]
+                sides[axis] = at - low[axis] + 1
+                block = Part.makeBox(*sides, App.Vector(*[value - 1 for value in low]))
+                parts = [piece for part in parts for cut in (part.common(block), part.cut(block))
+                         for piece in getattr(cut, kind)]
+        total = sum(getattr(part, size) for part in parts)
+    except Exception:
+        return plain
+    return total if abs(total - plain) <= NEAR * abs(plain) else plain
+
+
+def close_area(shape):
+    if sum(curved(face) for face in shape.Faces) > MOST_FACES:
+        return shape.Area
+    return sum(closely(face, 'Faces', 'Area', True) if curved(face) else face.Area
+               for face in shape.Faces)
+
+
+def close_volume(solid):
+    return closely(solid, 'Solids', 'Volume', False)
+
+
 def measure(objects):
     solids, faces, area, low, high = [], 0, 0.0, [], []
     for obj in objects:
@@ -155,7 +228,7 @@ def measure(objects):
             shape.Placement = parent.getGlobalPlacement().multiply(shape.Placement)
         solids += shape.Solids
         faces += len(shape.Faces)
-        area += shape.Area
+        area += close_area(shape)
     if not solids:
         raise RuntimeError('the finished document has no solid')
     for solid in solids:
@@ -164,9 +237,10 @@ def measure(objects):
         low.append((box.XMin, box.YMin, box.ZMin))
         high.append((box.XMax, box.YMax, box.ZMax))
     volume = sum(solid.Volume for solid in solids)
+    close = sum(close_volume(solid) for solid in solids)
     center = [sum(solid.Volume * solid.CenterOfMass[axis] for solid in solids) / volume
               for axis in range(3)]
-    return {'volume_mm3': volume, 'area_mm2': area,
+    return {'volume_mm3': close, 'area_mm2': area,
             'bbox_mm': [[min(corner[a] for corner in low) for a in range(3)],
                         [max(corner[a] for corner in high) for a in range(3)]],
             'center_mm': center, 'bodies': len(solids), 'faces': faces}

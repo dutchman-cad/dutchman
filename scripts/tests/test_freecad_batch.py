@@ -11,7 +11,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
+import unittest.mock
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'freecad-batch.py'
 spec = importlib.util.spec_from_file_location('freecad_batch', SCRIPT)
@@ -34,13 +36,22 @@ class Box:
     XMax, YMax, ZMax = 1.0, 2.0, 3.0
 
 class Solid:
-    Volume = 6.0
+    Volume, Edges, BoundBox = 6.0, [], Box()
     CenterOfMass = [0.5, 1.0, 1.5]
     def optimalBoundingBox(self, triangles, tolerance):
         return Box()
 
+class Plane:
+    pass
+
+class Face:
+    Surface, Edges = Plane(), []
+    def __init__(self, area):
+        self.Area = area
+
 class Shape:
-    Solids, Faces, Area = [Solid()], [0] * 6, 22.0
+    Solids, Area = [Solid()], 22.0
+    Faces = [Face(area) for area in (2.0, 2.0, 3.0, 3.0, 6.0, 6.0)]
     def copy(self):
         return self
     def isNull(self):
@@ -153,6 +164,65 @@ def macro(*rows, call=call):
 
 def row(identity, name, kind='extrude', **more):
     return {'id': identity, 'name': name, 'type': kind, **more}
+
+
+def named(name, **more):
+    return type(name, (), more)()
+
+
+class Strip:
+    """A curved strip of width 1 along X whose measured area is too large by its length cubed."""
+
+    def __init__(self, low, high, lost=False):
+        self.low, self.high, self.lost = low, high, lost
+        self.Area = high - low + 1e-6 * (high - low) ** 3
+        self.BoundBox = types.SimpleNamespace(
+            XMin=low, XMax=high, YMin=0.0, YMax=0.0, ZMin=0.0, ZMax=0.0)
+        spline = named('BSplineCurve', getKnots=lambda self: [0.0, 3.0, 10.0],
+                       value=lambda self, at: (at, 0.0, 0.0))
+        self.Edges = [types.SimpleNamespace(Curve=spline, FirstParameter=0.0, LastParameter=10.0)]
+        self.Surface = named('SurfaceOfExtrusion')
+        self.Faces = [self]
+
+    def common(self, block):
+        return types.SimpleNamespace(Faces=[Strip(self.low, min(self.high, block))])
+
+    def cut(self, block):
+        rest = [] if self.lost or block >= self.high else [Strip(max(self.low, block), self.high)]
+        return types.SimpleNamespace(Faces=rest)
+
+
+class MeasureTest(unittest.TestCase):
+    def setUp(self):
+        text = batch.DRIVER
+        text = text[text.index('PLAIN_CURVES = '):text.index('def measure(')]
+        self.driver = {}
+        exec(text, self.driver)
+        # The box to cut with starts 1 before the shape, so it ends at its length less 1.
+        part = types.SimpleNamespace(makeBox=lambda x, y, z, corner: corner[0] + x)
+        app = types.SimpleNamespace(Vector=lambda x, y, z: (x, y, z))
+        modules = unittest.mock.patch.dict(sys.modules, {'FreeCAD': app, 'Part': part})
+        modules.start()
+        self.addCleanup(modules.stop)
+
+    def test_a_curved_face_is_measured_in_parts(self):
+        strip = Strip(0.0, 10.0)
+        # Cut at the knot at 3 and in the middle at 5: 3, 2, and 5 long.
+        self.assertAlmostEqual(self.driver['close_area'](strip),
+                               10 + 1e-6 * (27 + 8 + 125), places=12)
+
+    def test_a_cut_that_loses_a_part_is_not_used(self):
+        strip = Strip(0.0, 10.0, lost=True)
+        self.assertEqual(self.driver['close_area'](strip), strip.Area)
+
+    def test_an_edge_without_a_curve_is_no_reason_to_cut(self):
+        class Pole:
+            @property
+            def Curve(self):
+                raise TypeError('undefined curve type')
+
+        ball = types.SimpleNamespace(Surface=named('Sphere'), Edges=[Pole()], Area=4.0)
+        self.assertEqual(self.driver['close_area'](types.SimpleNamespace(Faces=[ball])), 4.0)
 
 
 @unittest.skipIf(os.name == 'nt', 'the stand-in is a script with a first line naming Python')
