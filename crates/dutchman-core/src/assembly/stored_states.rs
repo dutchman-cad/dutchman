@@ -37,6 +37,9 @@ pub(super) struct Index {
     /// What the body an extrude or revolve changed says of where its sketch lies, for a step of
     /// another component than the one that holds the body.
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
+    /// The circular patterns of steps that `evidence` is about, with what their body says of where
+    /// they turn.
+    pub turned: BTreeMap<String, super::pattern_frame::Turned>,
     /// The features with two stored states that only they stand between, so that the difference
     /// shows everything they change.
     pub isolated: BTreeSet<String>,
@@ -242,6 +245,7 @@ impl Index {
             feature_bodies: BTreeMap::new(),
             framed: BTreeSet::new(),
             evidence: BTreeMap::new(),
+            turned: BTreeMap::new(),
             isolated: BTreeSet::new(),
             descendants: BTreeMap::new(),
             settled: BTreeSet::new(),
@@ -754,6 +758,7 @@ impl Index {
                 feature.definition.operation,
                 cadmpeg_ir::design::feature::FeatureOperation::Extrude(_)
                     | cadmpeg_ir::design::feature::FeatureOperation::Revolve(_)
+                    | cadmpeg_ir::design::feature::FeatureOperation::Pattern(_)
             ) {
                 continue;
             }
@@ -808,6 +813,10 @@ impl Index {
                 super::profile_frame::Evidence::of(feature, &ir.design, body.id.as_str(), records)
             {
                 evidence.insert(id.to_owned(), found);
+            } else if let Some(found) =
+                super::pattern_frame::Turned::of(feature, &ir.design, body.id.as_str(), records)
+            {
+                self.turned.insert(id.to_owned(), found);
             }
         }
         self.evidence = evidence;
