@@ -29,6 +29,10 @@ pub(in crate::design_history) struct Paste {
     pub owner: Option<String>,
     /// What it did, or why the states do not prove it.
     pub shown: Result<Pasted, String>,
+    /// The bodies the copy made, when the states show them for certain, whichever bodies they are
+    /// copies of, and give them the coordinates of the part that ends up with them. They can
+    /// stand in for a copy that is not rebuilt. `None` for a cut, and in a slice.
+    pub stored: Option<Vec<String>>,
 }
 
 /// The bodies that only one of the two states around a step holds, each with the component that
@@ -160,6 +164,7 @@ impl StateIndex<'_> {
                 return Paste {
                     owner: None,
                     shown: Err(reason),
+                    stored: None,
                 }
             }
         };
@@ -171,11 +176,57 @@ impl StateIndex<'_> {
             .filter(|place| !self.may_be_given_after(place))
             .and_then(|place| self.step_state(place, true).ok())
             .and_then(|state| self.sole_owner(&state, &touched.made).ok());
+        let stated = sources.as_ref().ok().map(Vec::len);
+        let stored =
+            (!cut && !sliced && self.shows_copies(feature, stated, &touched, owner.as_deref()))
+                .then(|| touched.made.clone());
         Paste {
             owner,
+            stored,
             shown: sources
                 .and_then(|sources| self.shows_paste(feature, &sources, touched, cut, sliced)),
         }
+    }
+
+    /// Whether the bodies `touched` lists as made are the copies `feature` pasted, as many as the
+    /// `stated` sources, where it states them: no body goes, and those that changed kept their
+    /// shape. cadmpeg gives a body its last owner at every earlier step, so unless `owner` is
+    /// certain, each has to lie in the finished design where it lay after the step.
+    fn shows_copies(
+        &self,
+        feature: &str,
+        stated: Option<usize>,
+        touched: &super::Touched,
+        owner: Option<&str>,
+    ) -> bool {
+        let made = &touched.made;
+        if made.is_empty()
+            || !touched.gone.is_empty()
+            || touched.changed.len() > CHANGED
+            || stated.is_some_and(|stated| stated != made.len())
+        {
+            return false;
+        }
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let Ok(after) = self.step_state(place, true) else {
+            return false;
+        };
+        let after = after.records();
+        if made.iter().any(|id| super::faces(after, id).is_empty()) {
+            return false;
+        }
+        if owner.is_none() && !stays_in_place(after, &self.ir.geometry, made) {
+            return false;
+        }
+        touched.changed.is_empty()
+            || self.step_state(place, false).is_ok_and(|before| {
+                touched
+                    .changed
+                    .iter()
+                    .all(|id| sole_shape(before.records(), id, &[], after, id).is_ok())
+            })
     }
 
     /// Checks that `feature` made one body for each of `sources`, which its input holds, and did
@@ -251,6 +302,94 @@ impl StateIndex<'_> {
             elsewhere,
         })
     }
+}
+
+/// The most changed bodies whose shapes are compared to accept the copies a paste made.
+const CHANGED: usize = 16;
+
+/// Whether each of `bodies` lies in the geometry `last` where it lies in `then`: it is the same
+/// there, or three of its points that are not on one line are.
+fn stays_in_place(then: &Topology, last: &Topology, bodies: &[String]) -> bool {
+    let Some((old, new)) = body_records(then).zip(body_records(last)) else {
+        return false;
+    };
+    bodies.iter().all(|id| {
+        let Some((was, is)) = old.get(id).zip(new.get(id)) else {
+            return false;
+        };
+        if was == is {
+            return true;
+        }
+        let Some((was, is)) = points_by_id(then, was, id).zip(points_by_id(last, is, id)) else {
+            return false;
+        };
+        let kept: Vec<[f64; 3]> = was
+            .iter()
+            .filter(|(point, at)| is.get(*point).is_some_and(|now| apart(at, now) <= SAME))
+            .map(|(_, at)| *at)
+            .collect();
+        span_a_plane(&kept)
+    })
+}
+
+/// The points of the body `id`, which reaches `records`, where it is placed.
+fn points_by_id<'t>(
+    topology: &'t Topology,
+    records: &BTreeMap<String, Value>,
+    id: &str,
+) -> Option<BTreeMap<&'t str, [f64; 3]>> {
+    let by = topology
+        .bodies
+        .iter()
+        .find(|body| body.id.as_str() == id)?
+        .transform;
+    topology
+        .points
+        .iter()
+        .filter(|point| records.contains_key(point.id.as_str()))
+        .map(|point| {
+            let at = point.position().get();
+            let at = match by {
+                Some(by) => by.apply_point(at)?.get(),
+                None => at,
+            };
+            Some((point.id.as_str(), [at.x, at.y, at.z]))
+        })
+        .collect()
+}
+
+fn apart([ax, ay, az]: &[f64; 3], [bx, by, bz]: &[f64; 3]) -> f64 {
+    (ax - bx).hypot(ay - by).hypot(az - bz)
+}
+
+/// Whether three of `points` lie clearly off one line, so that no motion but none at all keeps
+/// them where they are.
+fn span_a_plane(points: &[[f64; 3]]) -> bool {
+    /// In millimetres, far above [`SAME`].
+    const CLEAR: f64 = 0.01;
+    let Some(first) = points.first() else {
+        return false;
+    };
+    let Some(far) = points
+        .iter()
+        .max_by(|a, b| apart(first, a).total_cmp(&apart(first, b)))
+    else {
+        return false;
+    };
+    let length = apart(first, far);
+    if length.is_nan() || length <= CLEAR {
+        return false;
+    }
+    let [ox, oy, oz] = *first;
+    let [fx, fy, fz] = *far;
+    let [ux, uy, uz] = [fx - ox, fy - oy, fz - oz].map(|side| side / length);
+    points.iter().any(|[x, y, z]| {
+        let [x, y, z] = [x - ox, y - oy, z - oz];
+        let off = (uy * z - uz * y)
+            .hypot(uz * x - ux * z)
+            .hypot(ux * y - uy * x);
+        off > CLEAR
+    })
 }
 
 /// The records each body of a state reaches, as [`body_records`] reads them.
@@ -478,6 +617,15 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn only_points_off_one_line_hold_a_body_in_place() {
+        let line = [[0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [9.0, 0.0, 0.0]];
+        assert!(!span_a_plane(&[]));
+        assert!(!span_a_plane(&line[..1]));
+        assert!(!span_a_plane(&line));
+        assert!(span_a_plane(&[line[0], line[2], [5.0, 0.0, 1.0]]));
+    }
 
     #[test]
     fn members_are_matched_in_any_order_and_each_once() {

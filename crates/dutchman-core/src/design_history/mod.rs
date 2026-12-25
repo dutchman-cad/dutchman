@@ -106,7 +106,10 @@ use crate::{Report, Severity};
 
 use json::{kind, payload, text};
 
-pub(crate) use body::pasted::{is_cut, kept_copy, sources as paste_sources, KeptCopy, CUT_WITHIN};
+pub(crate) use body::pasted::{
+    is_cut, kept_copy, place_is_open, sources as paste_sources, KeptCopy, CUT_WITHIN,
+    NOTE as PASTE_NOTE, OPEN_PLACE,
+};
 pub(crate) use ops::PASTE_CHANGES_BODIES;
 pub use parameters::Parameter;
 pub(crate) use split::{
@@ -876,10 +879,13 @@ fn project_planned<'a>(
             if let Some(pasted) = plan
                 .pastes
                 .get(id)
-                .and_then(|paste| paste.shown.as_ref().ok())
+                .and_then(|paste| match &paste.shown {
+                    Ok(shown) => Some(&shown.made),
+                    Err(_) => paste.stored.as_ref(),
+                })
                 .filter(|_| rebuilt && outputs.is_empty())
             {
-                outputs.clone_from(&pasted.made);
+                outputs.clone_from(pasted);
             }
             if !outputs.is_empty() {
                 bound.extend(outputs.iter().cloned());

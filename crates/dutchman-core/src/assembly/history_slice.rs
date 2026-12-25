@@ -101,6 +101,41 @@ pub(super) fn keep_as_stored(
     Ok(())
 }
 
+/// States on each paste in `notes` what the whole design knows of it and the slice can't show.
+/// A step that was refused is no paste any more.
+pub(super) fn note_pastes(
+    slice: &mut Design,
+    notes: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    for feature in &mut slice.features {
+        let Some(note) = notes.get(feature.id.as_str()) else {
+            continue;
+        };
+        let mut definition =
+            serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+        if !matches!(
+            definition
+                .pointer("/operation/kind")
+                .and_then(Value::as_str),
+            Some("stored" | "extract")
+        ) {
+            continue;
+        }
+        let settings = definition
+            .pointer_mut("/operation/value")
+            .and_then(Value::as_object_mut)
+            .map(|value| value.entry("source_settings").or_insert_with(|| json!({})))
+            .and_then(Value::as_object_mut)
+            .ok_or("a paste has no settings to note its source in")?;
+        settings.insert(
+            crate::design_history::PASTE_NOTE.to_owned(),
+            json!({"kind": "text", "value": {"kind": "literal", "value": note}}),
+        );
+        feature.definition = serde_json::from_value(definition).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 /// The identity of the timeline a slice writes.
 const TIMELINE: &str = "dutchman:slice:container#timeline";
 

@@ -3977,12 +3977,68 @@ fn a_copied_body_is_rebuilt_from_the_source_the_states_prove() {
             operation["value"]["bodies"]["value"]["bodies"],
             json!([SOURCE])
         );
+        // The writer has the stored copy at hand where it has no source body to copy.
+        assert_eq!(
+            operation["value"]["stored"],
+            json!(["synthetic:pasted:body#0"])
+        );
         assert_eq!(row["outputs"], json!(["synthetic:pasted:body#0"]));
     }
 }
 
+/// Why a paste's row holds its bodies as stored ones instead of a copy.
+fn unsourced(row: &Value) -> &str {
+    row["definition"]["value"]["value"]["unsourced"]
+        .as_str()
+        .unwrap_or_default()
+}
+
 #[test]
-fn a_copy_whose_source_the_states_do_not_prove_is_refused() {
+fn a_copy_whose_source_the_states_do_not_prove_is_a_stored_body() {
+    let source = ("source", 20.0, None);
+    let other = ("other", 60.0, None);
+    let pasted = ("pasted", 20.0, None);
+    let stored = |operation: Value, before: Held, after: Held, reason: &str| {
+        let (row, messages) = project_paste(operation, Some(before), after);
+        let held = &row["definition"]["value"];
+        assert_eq!(held["kind"], "base_feature", "{row} {messages}");
+        assert_eq!(
+            held["value"]["bodies"]["value"]["bodies"],
+            json!(["synthetic:pasted:body#0"])
+        );
+        assert_eq!(row["outputs"], json!(["synthetic:pasted:body#0"]));
+        assert!(unsourced(&row).contains(reason), "{row}");
+    };
+    let shape = "is not the shape of the source body it states";
+    // The pick names another body than the one that was copied.
+    stored(
+        copy_of(Some("synthetic:other:body#0")),
+        &[source, other],
+        &[source, other, pasted],
+        shape,
+    );
+    stored(
+        copy_of(Some(SOURCE)),
+        &[source],
+        &[source, ("pasted", 21.0, None)],
+        shape,
+    );
+    stored(
+        copy_of(None),
+        &[source],
+        &[source, pasted],
+        "its source body is not resolved",
+    );
+    stored(
+        copy_of(Some(SOURCE)),
+        &[other],
+        &[other, pasted],
+        "its source body is not in the state before it",
+    );
+}
+
+#[test]
+fn a_copy_whose_stored_result_is_not_clear_is_refused() {
     let source = ("source", 20.0, None);
     let other = ("other", 60.0, None);
     let pasted = ("pasted", 20.0, None);
@@ -3992,33 +4048,8 @@ fn a_copy_whose_source_the_states_do_not_prove_is_refused() {
         assert!(messages.contains(reason), "{messages}");
     };
     let copy = || copy_of(Some(SOURCE));
-    let shape = "is not the shape of the source body it states";
-    // The pick names another body than the one that was copied.
-    refused(
-        copy_of(Some("synthetic:other:body#0")),
-        Some(&[source, other]),
-        &[source, other, pasted],
-        shape,
-    );
-    refused(
-        copy(),
-        Some(&[source]),
-        &[source, ("pasted", 21.0, None)],
-        shape,
-    );
-    refused(
-        copy_of(None),
-        Some(&[source]),
-        &[source, pasted],
-        "its source body is not resolved",
-    );
-    refused(
-        copy(),
-        Some(&[other]),
-        &[other, pasted],
-        "its source body is not in the state before it",
-    );
-    // Another body changes or goes, more bodies come, or the state before is not stored.
+    // Another body changes its shape or goes, more bodies come, or the state before is not
+    // stored.
     refused(
         copy(),
         Some(&[source, other]),
@@ -4033,6 +4064,56 @@ fn a_copy_whose_source_the_states_do_not_prove_is_refused() {
         "2 new bodies where it pastes 1",
     );
     refused(copy(), None, &[source, pasted], "input");
+    refused(copy_of(None), None, &[source, pasted], "input");
+}
+
+#[test]
+fn a_paste_beside_a_body_that_only_changed_its_records_is_a_stored_body() {
+    let source = ("source", 20.0, None);
+    let (row, messages) = project_paste_with(
+        copy_of(Some(SOURCE)),
+        Some(&[source]),
+        &[source, ("pasted", 20.0, None)],
+        &[],
+        |wire| {
+            let records = &mut wire["design"]["evaluations"][1]["content"]["delta"]["records"];
+            let body = records["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == SOURCE)
+                .unwrap();
+            body["name"] = json!("Renamed");
+        },
+    );
+    let kind = &row["definition"]["value"]["kind"];
+    assert_eq!(kind, "base_feature", "{row} {messages}");
+    assert!(unsourced(&row).contains("changing other bodies"), "{row}");
+}
+
+#[test]
+fn several_bodies_copied_in_one_paste_are_stored_bodies() {
+    let mut copy = copy_of(Some(SOURCE));
+    let picks = &mut copy["value"]["source"]["picks"]["value"];
+    let mut second = picks[0].clone();
+    second["native"]["value"]["value"] = json!([42]);
+    second["resolved"][0]["value"] = json!("synthetic:other:body#0");
+    picks.as_array_mut().unwrap().push(second);
+    let held = [("source", 20.0, None), ("other", 60.0, None)];
+    let made = [("pasted", 20.0, None), ("second", 60.0, None)];
+    let (row, messages) = project_paste(
+        copy.clone(),
+        Some(&held),
+        &[held[0], held[1], made[0], made[1]],
+    );
+    let operation = &row["definition"]["value"];
+    assert_eq!(operation["kind"], "base_feature", "{row} {messages}");
+    let all = json!(["synthetic:pasted:body#0", "synthetic:second:body#0"]);
+    assert_eq!(operation["value"]["bodies"]["value"]["bodies"], all);
+    assert!(unsourced(&row).contains("several bodies"), "{row}");
+    // One of the two is not there.
+    let (row, _) = project_paste(copy, Some(&held), &[held[0], held[1], made[0]]);
+    assert_eq!(row["definition"]["value"]["kind"], "native", "{row}");
 }
 
 #[test]
@@ -4169,19 +4250,20 @@ fn a_copy_is_compared_by_its_surfaces_and_not_by_its_corners_alone() {
         }
         assert!(shift(&mut surface["geometry"]));
     });
-    assert_eq!(row["definition"]["value"]["kind"], "native", "{row}");
+    let kind = &row["definition"]["value"]["kind"];
+    assert_eq!(kind, "base_feature", "{row} {messages}");
     assert!(
-        messages.contains("is not the shape of the source"),
-        "{messages}"
+        unsourced(&row).contains("is not the shape of the source"),
+        "{row}"
     );
 }
 
 #[test]
-fn a_copy_of_one_of_two_equal_bodies_in_one_place_is_refused() {
+fn a_copy_of_one_of_two_equal_bodies_in_one_place_is_a_stored_body() {
     let source = ("source", 20.0, Some(SCOPE));
     let pasted = ("pasted", 20.0, Some(SCOPE));
     for (twin, kind) in [
-        (("twin", 20.0, Some(SCOPE)), "native"),
+        (("twin", 20.0, Some(SCOPE)), "base_feature"),
         (("twin", 21.0, Some(SCOPE)), "move_body"),
         // In another component the same numbers are another place.
         (("twin", 20.0, Some(OTHER)), "move_body"),
@@ -4193,8 +4275,8 @@ fn a_copy_of_one_of_two_equal_bodies_in_one_place_is_refused() {
         );
         let found = &row["definition"]["value"]["kind"];
         assert_eq!(found, kind, "{messages}");
-        let ambiguous = messages.contains("another body with the same shape");
-        assert_eq!(ambiguous, kind == "native", "{messages}");
+        let ambiguous = unsourced(&row).contains("another body with the same shape");
+        assert_eq!(ambiguous, kind == "base_feature", "{row}");
     }
 }
 
@@ -4213,8 +4295,9 @@ fn an_assumed_owner_proves_no_component() {
         ("f3d/history.state-owner-assumed", assumed(pasted), "native"),
         (
             "f3d/assembly.component-body-owner-fallback",
+            // The states still say for certain what was pasted, and where.
             fallback(SOURCE),
-            "native",
+            "base_feature",
         ),
         // A text that names no body can mean any.
         (
@@ -4241,8 +4324,10 @@ fn an_assumed_owner_proves_no_component() {
             |_| {},
         );
         assert_eq!(row["definition"]["value"]["kind"], kind, "{messages}");
-        let unsure = messages.contains("do not show for certain which component");
-        assert_eq!(unsure, kind == "native", "{messages}");
+        let unsure = "do not show for certain which component";
+        assert_eq!(messages.contains(unsure), kind == "native", "{messages}");
+        let source = text.contains(SOURCE);
+        assert_eq!(unsourced(&row).contains(unsure), source, "{row}");
     }
 }
 
@@ -4274,6 +4359,8 @@ fn a_later_item_that_can_move_a_body_leaves_the_components_open() {
         let (row, messages) = project(later, to);
         let found = &row["definition"]["value"]["kind"];
         assert_eq!(found, kind, "{later} {messages}");
+        // The stored copy can have the coordinates of another component.
+        assert!(row["definition"]["value"]["value"]["stored"].is_null());
         let open = messages.contains("a later step can have moved");
         assert_eq!(open, kind == "native", "{messages}");
     }

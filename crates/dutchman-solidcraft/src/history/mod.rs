@@ -7269,7 +7269,16 @@ fn map_feature(
             blend::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
         Some("move_face") => move_face::map(feature, definition, ctx, preceding).map(Mapped::Feature),
-        Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
+        Some("move_body") => {
+            if let Some(stored) = move_body::stored_copy(feature, definition, ctx, preceding) {
+                // Where that can't be read either, the step stops for the reason of the copy.
+                if let Ok(mapped) = base::map(feature, &stored, ctx) {
+                    base::note_unsourced(feature, "the source body is available only as the design ends", report);
+                    return Ok(Mapped::Feature(mapped));
+                }
+            }
+            move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature)
+        }
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("hole") if definition.get("both_sides").is_some() => {
             hole_sides::map(feature, definition, ctx, report).map(Mapped::Feature)
@@ -7306,7 +7315,13 @@ fn map_feature(
         }
         Some("stored_geometry") => base::stored(feature, ctx, report).map(Mapped::Feature),
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
-        Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("base_feature") => {
+            let mapped = base::map(feature, definition, ctx)?;
+            if let Some(why) = definition.get("unsourced").and_then(Value::as_str) {
+                base::note_unsourced(feature, why, report);
+            }
+            Ok(Mapped::Feature(mapped))
+        }
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
         Some("native") if definition.get("projection_reason").and_then(Value::as_str).is_some() => {
             // Name unsupported typed thin operands even when solid-profile

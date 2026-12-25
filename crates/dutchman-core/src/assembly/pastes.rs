@@ -9,7 +9,8 @@ use serde_json::Value;
 
 use super::{slicing, stored_states, strings};
 use crate::design_history::{
-    is_cut, kept_copy, paste_sources, KeptCopy, CUT_WITHIN, PASTE_CHANGES_BODIES,
+    is_cut, kept_copy, paste_sources, place_is_open, KeptCopy, CUT_WITHIN, OPEN_PLACE,
+    PASTE_CHANGES_BODIES,
 };
 
 /// Why a paste that made bodies of several parts is refused in each of them.
@@ -26,8 +27,11 @@ const USES_PASTED: &str = "it uses a face, an edge or a body of a pasted compone
 /// The pastes of a design, as one part of it sees them.
 #[derive(Default)]
 pub(super) struct Pastes<'a> {
-    /// Those whose bodies come from another component, with the bodies they made.
+    /// Those whose bodies come from another component, or from a source that is not proven, with
+    /// the bodies they made.
     pub stored: BTreeMap<String, Vec<String>>,
+    /// What the part has to know of some pastes that its own states can't show.
+    pub notes: BTreeMap<String, String>,
     /// Those to refuse where the part has them, and why.
     pub refused: BTreeMap<String, &'static str>,
     /// Those that made a body of this part and one of another.
@@ -64,7 +68,16 @@ impl<'a> Pastes<'a> {
                     continue;
                 }
                 Some(KeptCopy::Stored(made)) => (made, true),
-                Some(KeptCopy::Copied(made)) => (made, false),
+                Some(KeptCopy::Unsourced(made, why)) => {
+                    found.notes.insert(id.clone(), why);
+                    (made, true)
+                }
+                Some(KeptCopy::Copied(made)) => {
+                    if !is_cut(&operation) && place_is_open(entry.row) {
+                        found.notes.insert(id.clone(), OPEN_PLACE.to_owned());
+                    }
+                    (made, false)
+                }
             };
             // A body a later step used up belongs to no part, and stays with its step.
             let ends: BTreeSet<String> = made

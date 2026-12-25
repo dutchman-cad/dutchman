@@ -3452,6 +3452,12 @@ feature name, and the feature's row has the status `left_out`. The rebuilt part 
 match the original before the history is shown. A later step that uses the construction
 geometry has the status `blocked`, and its reason names the construction step.
 
+The `history/pasted-body-stored` informational note, with the feature as subject, says that the
+bodies of a Fusion Copy/Paste Bodies were inserted as the file stores them, not as a copy of
+their source body, and gives the reason. The feature's row is `mapped`; its `kind` is
+`base_feature`, or `move_body` when the source body is proven but is available only as the
+design ends. The report fields are unchanged.
+
 The `design-history/target-with-copies` informational note, with the feature name as
 subject, says that the design names the target body only by the step that made it, and that
 the copies a pattern or mirror made of that body are taken as part of it. The report fields

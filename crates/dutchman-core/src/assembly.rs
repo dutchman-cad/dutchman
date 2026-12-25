@@ -6035,6 +6035,7 @@ fn slice(
         }
     }
     taken.pasted = pastes.stored;
+    taken.paste_notes = pastes.notes;
     taken.refused = pastes.refused;
     // The steps this part takes over, and the sketches they use, become its own.
     for id in keep.keys() {
@@ -6238,6 +6239,8 @@ struct Taken {
     left_out: BTreeMap<String, String>,
     /// The bodies of each paste from another component, which the part keeps as stored bodies.
     pasted: BTreeMap<String, Vec<String>>,
+    /// What the whole design knows of the part's pastes and its own states can't show.
+    paste_notes: BTreeMap<String, String>,
     /// The pastes the part refuses for what the states of the whole design show of them.
     refused: BTreeMap<String, &'static str>,
 }
@@ -6268,6 +6271,7 @@ fn typed_part(
     history_slice::refuse(&mut ir.design, refused)?;
     history_slice::refuse(&mut ir.design, &taken.refused)?;
     history_slice::keep_as_stored(&mut ir.design, &taken.pasted, refused)?;
+    history_slice::note_pastes(&mut ir.design, &taken.paste_notes)?;
     for feature in &mut ir.design.features {
         if let Some(row) = taken.datums.get(feature.id.as_str()) {
             *feature = serde_json::from_value(row.clone()).map_err(|err| err.to_string())?;
@@ -8906,6 +8910,89 @@ mod tests {
                 .map(|body| body.id.as_str())
                 .collect();
             assert_eq!(bodies, [body]);
+        }
+    }
+
+    #[test]
+    fn a_paste_without_a_proven_source_is_a_stored_body_in_its_part() {
+        use crate::design_history::tests as design;
+        let paste = |resolved: bool| {
+            let mut source = body_pick(CUBE);
+            if !resolved {
+                let pick = source["picks"]["value"][0].as_object_mut().unwrap();
+                pick.remove("resolved");
+            }
+            let copy = json!({"kind": "extract", "value": {"source": source,
+                "native_options": {}, "source_settings": {}}});
+            design::feature(2, "Paste", copy)
+        };
+        let given = || design::feature(3, "Given", design::native("f3d:BodyToComponent"));
+        let (cube, pasted) = (("cube", BLOCK), ("pasted", BLOCK));
+        let before: Owned = &[cube];
+        let after: Owned = &[cube, pasted];
+        let states: &[(u32, Owned)] = &[(1, before), (2, after)];
+        let operation = |steps: Vec<Value>| {
+            let [part, _] = Pasting { steps, states }.slices();
+            let (_, row) = step_in(&part.unwrap(), 2).unwrap();
+            row["definition"]["value"].clone()
+        };
+        // Also where a later step can move a body: this one ends where the paste put it.
+        for (steps, stored) in [
+            (vec![block_step(), paste(false)], true),
+            (vec![block_step(), paste(false), given()], true),
+            (vec![block_step(), paste(true)], false),
+        ] {
+            let found = operation(steps);
+            let value = &found["value"];
+            if stored {
+                assert_eq!(found["kind"], "base_feature", "{found}");
+                assert_eq!(value["bodies"]["value"]["bodies"], json!([PASTED]));
+                let why = value["unsourced"].as_str().unwrap();
+                assert!(why.contains("source body is not resolved"), "{why}");
+            } else {
+                assert_eq!(found["kind"], "move_body", "{found}");
+                assert_eq!(value["stored"], json!([PASTED]));
+            }
+        }
+    }
+
+    #[test]
+    fn a_paste_whose_bodies_may_have_changed_component_is_not_a_stored_body() {
+        use crate::design_history::tests as design;
+        for (resolved, kind) in [(false, "native"), (true, "move_body")] {
+            let mut source = body_pick(CUBE);
+            if !resolved {
+                let pick = source["picks"]["value"][0].as_object_mut().unwrap();
+                pick.remove("resolved");
+            }
+            let copy = json!({"kind": "extract", "value": {"source": source,
+                "native_options": {}, "source_settings": {}}});
+            let remove = json!({"kind": "delete_bodies", "value": {"bodies": body_pick(PASTED),
+                "retain": "delete_selected", "native_options": {}, "source_settings": {}}});
+            let mut steps = vec![
+                block_step(),
+                design::feature(2, "Paste", copy),
+                design::feature(3, "Remove", remove),
+                design::feature(4, "Given", design::native("f3d:BodyToComponent")),
+            ];
+            for step in &mut steps {
+                step["component"] = json!(BLOCK);
+            }
+            let cube = ("cube", BLOCK);
+            // The design ends without the pasted body, so nothing shows whether it was moved.
+            let [part, _] = Pasting {
+                steps,
+                states: &[
+                    (1, &[cube][..]),
+                    (2, &[cube, ("pasted", BLOCK)][..]),
+                    (3, &[cube][..]),
+                ],
+            }
+            .slices();
+            let (_, row) = step_in(&part.unwrap(), 2).unwrap();
+            let found = &row["definition"]["value"];
+            assert_eq!(found["kind"], kind, "{row}");
+            assert!(found["value"]["stored"].is_null(), "{row}");
         }
     }
 
