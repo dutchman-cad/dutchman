@@ -154,6 +154,7 @@ fn a_closed_mesh_gives_the_volume_and_the_box() {
         panic!("{shape:?}");
     };
     assert!((solid.volume - 1000.0).abs() < 1e-9, "{solid:?}");
+    assert!((solid.area.unwrap() - 600.0).abs() < 1e-9, "{solid:?}");
     // Flat faces: only the rounding of single precision is left.
     assert!(solid.error < 0.01, "{solid:?}");
     let (sides, error) = solid.sides.unwrap();

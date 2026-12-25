@@ -52,7 +52,7 @@ fn cube() -> Model {
 }
 
 /// The cube with a closed display mesh of its six faces.
-fn meshed() -> Model {
+pub(crate) fn meshed() -> Model {
     let mut model = cube();
     let body = model.ir.geometry.bodies[0].id.clone();
     for index in 0..6 {
@@ -90,7 +90,7 @@ fn write(model: &Model, volume: f64, size: f64, verify: bool) -> (Report, usize)
     write_with_area(model, volume, size, 600.0, verify)
 }
 
-fn write_with_area(
+pub(crate) fn write_with_area(
     model: &Model,
     volume: f64,
     size: f64,
@@ -217,6 +217,7 @@ fn solid(volume: f64, sides: [f64; 3]) -> Solid {
     Solid {
         volume,
         slack: 0.0,
+        area: None,
         sides: Some(sides),
     }
 }
@@ -226,6 +227,7 @@ fn wanted(name: &str, volume: f64, error: f64, sides: [f64; 3]) -> SourceSolid {
         name: Some(name.to_owned()),
         volume,
         error,
+        area: None,
         sides: Some((sides, 0.0)),
     }
 }
@@ -272,6 +274,7 @@ fn a_stated_volume_covers_all_solids_together() {
             name: None,
             volume: 1200.0,
             error: 0.0,
+            area: None,
             sides: None,
         }],
     };
@@ -333,14 +336,14 @@ impl SolidCraftEvaluator for Assembled {
     }
 }
 
-fn named(mut model: Model, name: &str) -> Model {
+pub(crate) fn named(mut model: Model, name: &str) -> Model {
     model.name = name.to_owned();
     model
 }
 
 /// An assembly of `parts`, with one placement for each of `placed`, which says the part and
 /// whether it is reflected.
-fn assembly(parts: Vec<Model>, placed: &[(usize, bool)]) -> Model {
+pub(crate) fn assembly(parts: Vec<Model>, placed: &[(usize, bool)]) -> Model {
     let placements = placed
         .iter()
         .enumerate()
@@ -386,7 +389,7 @@ fn write_assembly(
 }
 
 /// [`write_assembly`] for solids of the assembly with these box sides.
-fn write_boxed(
+pub(crate) fn write_boxed(
     model: &Model,
     whole: &[f64],
     boxes: &[f64],
@@ -557,6 +560,7 @@ fn a_stated_volume_settles_a_single_body_by_its_volume() {
             name: None,
             volume: 100.0,
             error: 0.0,
+            area: None,
             sides: None,
         }],
     };

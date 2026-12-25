@@ -85,6 +85,8 @@ pub struct SourceSolid {
     /// How far, in cubic millimeters, the volume can be from the true one: the rounding of a
     /// stated number, or what the facets of a mesh cut off curved faces.
     pub error: f64,
+    /// The area of its mesh, in square millimeters; `None` for a stated volume.
+    pub area: Option<f64>,
     /// The sides of its box in ascending order and how far each can be off, in millimeters;
     /// `None` for a stated volume. In order of length, a solid that was turned keeps them.
     pub sides: Option<([f64; 3], f64)>,
@@ -259,6 +261,7 @@ fn stated(ir: &CadIr, solids: &[&cadmpeg_ir::topology::Body]) -> Option<SourceSh
             name: one_name(solids),
             volume,
             error,
+            area: None,
             sides: None,
         }],
     })
@@ -698,6 +701,7 @@ impl Drawn {
             name: None,
             volume,
             error,
+            area: Some(area),
             // A curved face can reach past the mesh on both ends of a side.
             sides: Some((size, 2.0 * (deepest + rounding))),
         })

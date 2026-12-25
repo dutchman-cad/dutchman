@@ -2333,6 +2333,12 @@ the same shape. When they clearly disagree, the report names the solid with both
 design is still written, and the exit code is 3. Compare that solid with your source before
 using it.
 
+Some files keep a ball face as a circle turned about its own diameter. It can then be unclear
+which side of its edge the face covers: a small cap or the rest of the ball. Such a part is only
+called verified when the file's display mesh has the same volume and area, and is fine enough to
+show the difference. Otherwise the report names the ball face, the design is still written, and
+the exit code is 3. `--no-verify` skips this check too.
+
 In an assembly, the parts are first looked for in the opened assembly. A part that can't be told
 apart there is opened once by itself, which makes the conversion take longer. The parts that
 weren't compared are named together, with the reason.

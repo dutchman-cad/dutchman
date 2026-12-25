@@ -3286,6 +3286,8 @@ pub(crate) struct Solid {
     pub volume: f64,
     /// How far the volume can be off, as SolidCraft measures it from a mesh.
     pub slack: f64,
+    /// Its area, in square millimeters, when SolidCraft gives it.
+    pub area: Option<f64>,
     /// The sides of its box in ascending order, when SolidCraft gives the box.
     pub sides: Option<[f64; 3]>,
 }
@@ -3296,6 +3298,7 @@ impl Solid {
             volume: body.volume,
             // Only this side of the comparison is SolidCraft's mesh.
             slack: mesh_slack(body, body) * 0.5,
+            area: body.area,
             sides: body.bounds.map(|([ax, ay, az], [bx, by, bz])| {
                 let mut sides = [bx - ax, by - ay, bz - az];
                 sides.sort_by(f64::total_cmp);
@@ -6851,6 +6854,7 @@ mod cli_tests {
                 solids: vec![super::Solid {
                     volume: 1000.0,
                     slack: 0.0,
+                    area: None,
                     sides: None,
                 }],
                 refused: Vec::new(),

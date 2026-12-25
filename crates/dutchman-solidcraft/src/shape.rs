@@ -23,6 +23,9 @@ const OTHER_SIZE: &str = "geometry/mesh-size-differs";
 const OTHER_SIZE_WHY: &str = "its display mesh has another size than the converted solid, so \
     the mesh may be older than the model; check the size of the result";
 
+const OTHER_COUNT: &str =
+    "SolidCraft opens another number of solids than the file's display mesh shows";
+
 /// What a comparison finds.
 #[derive(Debug, PartialEq)]
 enum Found {
@@ -389,13 +392,32 @@ fn judge(source: &SourceShape, solids: &[Solid]) -> Found {
         };
     }
     if source.solids.len() != solids.len() {
-        return Found::NotCompared(
-            "SolidCraft opens another number of solids than the file's display mesh shows"
-                .to_owned(),
-        );
+        return Found::NotCompared(OTHER_COUNT.to_owned());
+    }
+    let Ok(pairs) = pairs(source, solids) else {
+        return Found::OtherSize;
+    };
+    let volumes: Vec<_> = pairs
+        .into_iter()
+        .filter_map(|(wanted, solid)| difference(source.source, wanted, solid.volume, solid.slack))
+        .collect();
+    if volumes.is_empty() {
+        Found::Same
+    } else {
+        Found::Differs(volumes)
+    }
+}
+
+/// Each solid that a display mesh shows with the opened one it is, or why they can't be paired.
+pub(crate) fn pairs<'a>(
+    source: &'a SourceShape,
+    solids: &'a [Solid],
+) -> Result<Vec<(&'a SourceSolid, &'a Solid)>, &'static str> {
+    if source.solids.len() != solids.len() {
+        return Err(OTHER_COUNT);
     }
     let mut free: Vec<&Solid> = solids.iter().collect();
-    let mut volumes = Vec::new();
+    let mut pairs = Vec::with_capacity(solids.len());
     for wanted in &source.solids {
         // SolidCraft does not keep the order or the names of imported solids. Of those with
         // the same box, the nearest volume is the one that raises no false alarm.
@@ -409,17 +431,9 @@ fn judge(source: &SourceShape, solids: &[Solid]) -> Found {
                     .total_cmp(&(b.volume - wanted.volume).abs())
             })
             .map(|(slot, _)| slot);
-        let Some(slot) = nearest else {
-            return Found::OtherSize;
-        };
-        let solid = free.remove(slot);
-        volumes.extend(difference(source.source, wanted, solid.volume, solid.slack));
+        pairs.push((wanted, free.remove(nearest.ok_or(OTHER_SIZE_WHY)?)));
     }
-    if volumes.is_empty() {
-        Found::Same
-    } else {
-        Found::Differs(volumes)
-    }
+    Ok(pairs)
 }
 
 /// Whether both boxes have the same sides, in any direction: the result can be turned.
@@ -444,8 +458,7 @@ fn difference(
     written: f64,
     slack: f64,
 ) -> Option<VolumeDifference> {
-    let allowed = (VOLUME_TOLERANCE * written.max(source.volume)).max(slack) + source.error;
-    ((written - source.volume).abs() > allowed).then(|| VolumeDifference {
+    ((written - source.volume).abs() > allowed(source, written, slack)).then(|| VolumeDifference {
         body: source.name.clone(),
         written,
         source: source.volume,
@@ -453,6 +466,11 @@ fn difference(
     })
 }
 
+/// How far a written volume may be from the source's for the same solid.
+pub(crate) fn allowed(source: &SourceSolid, written: f64, slack: f64) -> f64 {
+    (VOLUME_TOLERANCE * written.max(source.volume)).max(slack) + source.error
+}
+
 #[cfg(test)]
 #[path = "shape_tests.rs"]
-mod tests;
+pub(crate) mod tests;

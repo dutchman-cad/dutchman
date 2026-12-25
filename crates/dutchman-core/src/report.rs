@@ -569,6 +569,8 @@ pub struct MissingGeometry {
     pub unchecked: bool,
     /// The solids that are there with every face, but whose volume is not the source's.
     pub volumes: Vec<VolumeDifference>,
+    /// Its ball faces, when one may cover the wrong side and the source does not confirm it.
+    pub balls: Option<crate::UnconfirmedBalls>,
     /// The missing bodies that SolidCraft named, at most as many as are missing.
     pub missing_bodies: Vec<MissingBody>,
     /// The part's own file, when it is known: parts that share a name differ by it.
@@ -667,6 +669,7 @@ impl MissingGeometry {
             && self.preview_area.is_none()
             && self.bodies_missing == 0
             && self.volumes.is_empty()
+            && self.balls.is_none()
             && !self.first_feature_only
     }
 
@@ -842,6 +845,7 @@ impl MissingGeometry {
                 if more == 1 { "" } else { "s" }
             ));
         }
+        said.extend(self.balls.as_ref().map(|balls| balls.words(&name)));
         if self.first_feature_only {
             said.push(if said.is_empty() {
                 format!("only the first feature of {name} could be read, so later changes to its shape may be missing")

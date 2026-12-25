@@ -1045,6 +1045,10 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                         "source_mm3": volume.source,
                         "source": volume.from.id(),
                     })).collect::<Vec<_>>(),
+                    "unconfirmed_ball_faces": part.balls.iter().flat_map(|balls| &balls.faces).map(|ball| json!({
+                        "radius_mm": ball.radius,
+                        "center_mm": ball.center,
+                    })).collect::<Vec<_>>(),
                 })
             })
             .collect();
@@ -2514,6 +2518,13 @@ mod tests {
                 source: 1000.0,
                 from: dutchman_core::ShapeSource::DisplayMesh,
             }],
+            balls: Some(dutchman_core::UnconfirmedBalls {
+                faces: vec![dutchman_core::BallFace {
+                    radius: 1.5,
+                    center: [0.0, 1.0, 2.0],
+                }],
+                why: "Test".into(),
+            }),
             missing_bodies: vec![dutchman_core::MissingBody {
                 name: "Base".into(),
                 reason: Some(dutchman_core::MissingReason::NotClosed),

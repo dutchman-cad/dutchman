@@ -1251,6 +1251,10 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].stated_area_mm2` | number or null | Area the file states for the part, when it agrees with the preview. | For each affected part. |
 | `missing_geometry.parts[].written_area_mm2` | number or null | Area of the result, with `preview_area_mm2`. | For each affected part. |
 | `missing_geometry.parts[].written_size_mm` | array or null | X, Y, and Z size of the result, with `preview_size_mm`. | For each affected part. |
+| `missing_geometry.parts[].unconfirmed_ball_faces` | array of objects | Ball faces of a part where one may cover the wrong side of its edge and the source doesn't confirm the right one; empty otherwise. | For each affected part. |
+| `missing_geometry.parts[].unconfirmed_ball_faces[]` | object | One ball face. | For each unconfirmed ball face. |
+| `missing_geometry.parts[].unconfirmed_ball_faces[].center_mm` | array of numbers | X, Y, and Z of the ball's center in the part. | For each unconfirmed ball face. |
+| `missing_geometry.parts[].unconfirmed_ball_faces[].radius_mm` | number | The ball's radius. | For each unconfirmed ball face. |
 | `missing_geometry.parts[].volume_differences` | array of objects | Solids whose volume differs from the source's; empty when none does. | For each affected part. |
 | `missing_geometry.parts[].volume_differences[]` | object | One solid with another volume. | For each solid whose volume differs. |
 | `missing_geometry.parts[].volume_differences[].body` | string or null | The solid's name in the source. | For each solid whose volume differs. |
@@ -3615,7 +3619,8 @@ cannot raise. No fields or reason codes change.
 ### Missing geometry
 
 `missing_geometry` is present when the written design lacks faces or bodies that the source
-has, or has a solid whose volume clearly differs from the source's. `ok` is then `false`, `verification.status` is `partial`, the `reason` code is
+has, has a solid whose volume clearly differs from the source's, or has a ball face that may
+cover the wrong side of its edge. `ok` is then `false`, `verification.status` is `partial`, the `reason` code is
 `missing_geometry` (unless parts are also unplaced), and the exit code is 3.
 
 | Field | Meaning |
@@ -3633,6 +3638,7 @@ has, or has a solid whose volume clearly differs from the source's. `ok` is then
 | `parts[].preview_area_mm2`, `parts[].written_area_mm2` | Area of that mesh, and of the result, when the first is more by over 2% of itself. Otherwise null. |
 | `parts[].stated_area_mm2` | The area saved in the file, when it agrees with `preview_area_mm2` and not with the result. Otherwise null. |
 | `parts[].volume_differences` | Solids with every face whose volume isn't the source's: `body`, `written_mm3`, `source_mm3`, and `source` (`stated_volume` or `display_mesh`). |
+| `parts[].unconfirmed_ball_faces` | Ball faces, by `radius_mm` and `center_mm`, of a part where one may cover the wrong side of its edge and the file's display mesh doesn't confirm the volume and area. `parts[].message` says why. |
 | `parts[].checked` | `false` when SolidCraft didn't open the result, so only what we read is known. |
 
 The opened result decides. Faces that SolidCraft merges or splits are not missing when every
