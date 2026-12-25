@@ -8,6 +8,127 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
 
+## 0.6.5 (2026-12-25)
+
+### Known issues
+
+- If a hole in a sketch touches the outline around it, an extrude of that sketch can fill the hole in the rebuilt history. With SolidCraft installed, the check catches this when the whole history is rebuilt, and Dutchman writes the imported shape instead. In a partly rebuilt history the finished shape is right, but the step you can edit can have the filled hole; the report then says that the steps could not be confirmed. Compare that step with the original before you edit it.
+- Fusion: if a step uses several faces that share an edge and only together surround a hole, the hole can still be filled. Earlier versions do the same. Compare such a design with the original.
+- Fusion: a fillet along two edges of a low wall, one curving outward and one curving inward, comes out with a slightly wrong volume when the inward edge was picked first. The report still says that it was verified. If your design has such a fillet, compare its volume or the corner of the fillet with the original.
+- A few parts with a donut-shaped face that closes on itself in the middle are refused, because SolidCraft can't read that face from our file. The report names it; nothing wrong is written.
+- If a raised and a recessed shape of the same size are swapped, the final check does not notice it.
+- In rare cases, a part with crossing cylinders is right but still reported as not confirmed.
+- A helix or coil whose section has an arc and is drawn across the axis can't be rebuilt correctly yet. The final check catches this and keeps the original shape. Only with the check turned off (`--no-verify`) is the wrong shape written.
+- In some Fusion designs, a component whose bodies were used up or removed at the end can still hold its last stored body. 0.6.4 does the same.
+- In a Fusion assembly, an inserted design that was moved later can sit at the place where it was first inserted, with everything in it. The report counts the positions it didn't use, but does not name every part that is affected. 0.6.4 does the same.
+- In some Fusion assemblies, the report says that a linked component isn't in the file although it is, and a part can be left at the origin. The report counts it as not placed. 0.6.4 does the same.
+- When Dutchman doesn't find the files of some parts, an assembly can end with exit code 0, although the report says that it's incomplete. 0.6.4 does the same.
+- Fusion: a component that was taken out with **Remove** can still appear in the converted assembly, and the report doesn't mention it. 0.6.4 does the same. Compare the parts with the original.
+- Fusion: a body that is hidden in the original can come out visible, and the report doesn't mention it. 0.6.4 does the same.
+- Fusion: with the final check turned off (`--no-verify`), a body that is hidden in the original can be missing, and the report doesn't mention it. 0.6.4 does the same.
+- In SolidWorks parts that start with an imported body, later steps can already be contained in that body. The shape is right, but changing those steps then changes nothing. 0.6.4 does the same.
+- A detailed Fusion design with 50 bodies did not finish opening in SolidCraft 0.71.0 within 45 minutes. SolidCraft 0.69.2 and 0.70.0 open it, but leave out one body with a long, finely detailed thread; Dutchman's report names the missing body and ends with exit code 3. The same happens with a file from Dutchman 0.6.4. If a design keeps loading in 0.71.0, open it in 0.70.0 and look in the report for missing bodies.
+- Some large assemblies can take up to about 1.5 times as long as with 0.6.4. When you convert many files at once, each file now gets 30 minutes instead of 15; `--timeout 3600` gives each file an hour.
+- Some large Fusion designs need more memory than many computers have. The conversion then stops at the memory limit and writes nothing. 0.6.4 does the same.
+- Onshape: if a Part Studio is rolled back to an earlier step, the later steps can be carried over too. With the check in SolidCraft, the part comes over as finished shape instead. With the check turned off, the shape can be wrong. 0.6.4 does the same.
+- FreeCAD: with the final check turned off, a body that ends before its last step can come over with its later steps, in a design with several bodies. The report calls it unverified. 0.6.4 does the same.
+- In rare cases, a design opens without some bodies on a computer that has never opened it, without a warning. 0.6.4 does the same. Close SolidCraft without saving and open the design again. That brought the bodies back in every case we know of.
+- In SolidWorks parts with imported bodies, bodies can be missing without a warning. 0.6.4 does the same. Compare the number of bodies with the original.
+- Some SolidWorks parts come out with an extra flat surface beside the solid, and the report doesn't mention it. The solid itself is right, and you can delete the surface. 0.6.4 does the same.
+- Some SolidWorks parts with several bodies come out with small shape errors, and nothing says so. 0.6.4 does the same. Compare important parts with the original.
+- Some Creo parts can come out with faces missing, without a warning. 0.6.4 does the same. If a part opens as an open surface instead of a solid, compare it with the original.
+- Creo: the number of missing faces can read too high, because faces SolidCraft merges are counted as missing. In rare parts, single faces that couldn't be read are only named in the full report (`--verbose` or `--json`). Parts inside an assembly aren't checked for missing faces yet.
+- Creo: in a few parts that end as incomplete, a rounded edge of a face can run the wrong way round. Compare such a part with the original.
+- Circuit boards: KiCad 9 and 10 files; open older boards in KiCad 9 and save.
+- Fusion: when one split makes several extra pieces, some of them can still lose their name and color.
+- Names and colors can end up on the wrong bodies when a design with a loose surface is converted with `--no-history`. The shapes are right. 0.6.4 does the same.
+- Onshape, since 0.6.2: when a variable was changed after a sketch was last edited, Dutchman can use the sketch's old size. With SolidCraft installed, no such design is reported as matching, but a partial history can keep its first step in the old size. Without SolidCraft, wrong sizes are written and marked as not checked.
+
+### Formats
+
+- Fusion and Inventor parts with a rounding tighter than its own radius, such as at a small hole's
+  edge, keep the right side of those faces. SolidCraft 0.70 gave some of these parts a slightly
+  wrong volume, or none.
+- OpenSCAD scripts: a design that leaves out or changes a statement of the script, such as a
+  `linear_extrude` with a twist or a `hull`, is no longer called verified. The result is partial
+  (exit code 3), and the report names what differs.
+- OpenSCAD scripts: a `difference` whose first part is a module, a loop, or `children()` with
+  several solids kept only the first one and cut the others away, and the report called the
+  design verified. It now takes from all of them, and `intersection` and `children` count parts
+  as OpenSCAD does. Convert scripts like that again.
+- OpenSCAD scripts: `PI` is its number, and variables from an `include`d file count. A name
+  without a value now stops with its line instead of building a shape of 1 mm.
+- OpenSCAD scripts: `linear_extrude` without a height is 100 mm high, as in OpenSCAD, and
+  `translate(-v)` moves by a list `v`.
+- OpenSCAD scripts: a circle or cylinder with a `$fn` below 9 is now the polygon it is in
+  OpenSCAD, so `cylinder(r = 5, h = 3, $fn = 6)` is a hexagon and no longer round. Convert scripts
+  like that again.
+- OpenSCAD scripts: a value of the wrong kind or length, such as `translate(5)` or
+  `cube([1, 2])`, stops with its line, and `for (i = [0:0.1:0.3])` runs four times, as in OpenSCAD.
+
+### History
+
+- Two-sided extrudes that run against their sketch and have unequal sides come out the right size
+  when a parameter sets the first side. Before, that parameter also replaced the second side's
+  length: 20 mm and 5 mm became 20 mm and 20 mm. The check in SolidCraft caught this in
+  completely rebuilt histories and kept the original shape in place of the extrude. Without that
+  check, the file had the wrong size. In a partly rebuilt history, the step could stay with the
+  wrong length, and the report said that it could not be confirmed.
+- Stop at an extrude or a revolve whose profile is a face with a hole, and name it. The hole was filled before.
+- A step that makes a new body names only that body, so a design with several bodies gets the same body names in every SolidCraft version.
+- A partly rebuilt history no longer says that its bodies match just because they are in the right place. The number of bodies, their volumes, and their face counts must be known and equal. This version can't read the volumes that Fusion stores for each step, so the report says that such steps could not be confirmed, also when they are right, and what to do (#2067).
+- Version 0.6.4 and earlier could call a small error verified, such as a hole a few millimeters
+  too deep in a large part. Volume, area, and center of mass are now held to much closer limits
+  where SolidCraft measures bodies exactly, and their surfaces are compared, including where
+  round grooves, V grooves, and countersinks are.
+- Where the check cannot confirm a small feature or a surface, name it instead of calling the
+  history verified.
+- FreeCAD springs whose ends are cut square to the wire now come as their original shape instead
+  of editable steps, because the rebuilt ends were up to 0.08 mm off.
+- When a thread changed the size of its hole in a Fusion design, the editable steps could keep a wrong hole size, and the report didn't name the thread. The finished shape was right. The report now names such a thread, and the body keeps its stored shape. The same goes for a threaded shaft whose new size no comparison with the original could confirm.
+- Write a design with a mesh in its timeline so that SolidCraft can open it. The mesh was stored in two places, and SolidCraft refused the whole file.
+
+### Assemblies
+
+- Give a mirror or pattern in an assembly the step of its own part. Before, where two parts had a step with the same name, the second part could repeat the step of the first and come out with a wrong shape.
+- Compare a finished assembly with its original geometry, body by body, also where a pattern or mirror repeats a named step.
+- Report an assembly with a wrong body as incomplete, with exit code 3, and say so in the first line.
+- A step on a body whose name an earlier part's geometry already has, such as "Solid1", no
+  longer changes that other part.
+- FreeCAD: a body that an assembly links from its own file is placed once, where the link puts it. Before, the original was placed a second time and the report didn't say so.
+
+### Command line and install
+
+- When you convert many files at once, each file now gets 30 minutes instead of 15 before it is stopped, so that very large assemblies are still written. `--timeout SECONDS` sets another limit.
+
+### Reports
+
+- The anonymous report no longer quotes sizes, positions, or expressions from your design. Reports
+  from older versions can quote single measurements; read them before you share them.
+- A Creo part whose faces can't be read, so that only its display mesh is converted, is reported
+  as incomplete with the number of missing faces, instead of as a success.
+- A Creo part that converts without some of its faces is reported as incomplete with their number,
+  also when the rest of its geometry is written.
+- The steps of a large design are checked again when opening the finished design takes long. The opening could use up the time for the whole check. The steps now have their own time, and the report says when the opening ran out.
+- A design with a step that SolidCraft can't rebuild no longer counts as fully converted. The report
+  names the step and says what to do, and the exit code is 3.
+- When the check of the finished design runs out of time or memory, the summary says how many steps
+  weren't checked. The JSON report has the same numbers in `unchecked_steps`.
+
+## 0.6.4 (2026-12-23)
+
+### Known issues
+
+- Extrudes with two sides of different lengths, also in earlier versions: when the extrude runs against its sketch's direction, the two lengths can be swapped in the rebuilt history. With SolidCraft installed and the check on, Dutchman finds this. Without the check, the report only says that the result wasn't verified. Please compare such a design with the original.
+- Fusion, also in earlier versions: when an extrude or revolve uses a face with a hole in it as its profile, the hole can be filled in the rebuilt history. This happens only with SolidCraft installed, and in a partial history the report can still say that the bodies match. Please compare such a design with the original.
+- Circuit boards: KiCad 9 and 10 files; open older boards in KiCad 9 and save.
+- Onshape, also in earlier versions: when a variable was changed after a sketch was last edited, Dutchman can use the sketch's old size. With SolidCraft installed, no such design is reported as matching, but a partial history can keep its first step in the old size. Without SolidCraft, wrong sizes are written and marked as not checked.
+
+### Formats
+
+- Files saved with Fusion's newest version (2707) keep their body names and colors. Before, both
+  were lost without a word in the report.
+
 ## 0.6.3 (2026-12-22)
 
 ### Known issues
