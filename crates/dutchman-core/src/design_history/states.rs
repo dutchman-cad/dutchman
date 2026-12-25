@@ -1793,20 +1793,28 @@ impl<'a> StateIndex<'a> {
     }
 
     /// Whether the states stored on each side of `feature` hold the same bodies, record for record
-    /// and at the same place. A state that is not stored, not current, not readable or leaves
+    /// and at the same place, saved free edges left out. A state that is not stored, not current, not readable or leaves
     /// bodies out proves nothing.
     pub fn changes_nothing(&self, feature: &str) -> bool {
         let same = || {
             let place = self.outputs.places.get(feature)?;
             let touched = self.touched_bodies(feature).ok()?;
-            let kept = !touched.held.is_empty()
-                && touched.changed.is_empty()
-                && touched.gone.is_empty()
-                && !touched.made;
             let (before, after) = (
                 self.step_state(place, false).ok()?,
                 self.step_state(place, true).ok()?,
             );
+            // A saved free edge is held as a wire body, but no step takes, makes or changes one.
+            let bodies = |state: &ResolvedState| -> BTreeSet<String> {
+                let bodies = state.records().bodies.iter();
+                bodies
+                    .filter(|body| body.kind != cadmpeg_ir::topology::BodyKind::Wire)
+                    .map(|body| body.id.as_str().to_owned())
+                    .collect()
+            };
+            let held = bodies(&before);
+            let kept = !held.is_empty()
+                && held == bodies(&after)
+                && !touched.changed.iter().any(|body| held.contains(body));
             Some(
                 kept && before.poses() == after.poses()
                     && before.instance_bodies() == after.instance_bodies(),

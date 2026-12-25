@@ -4437,6 +4437,27 @@ fn only_two_equal_stored_states_prove_that_a_step_changes_nothing() {
         vec![state(1, 1, earlier), state(2, 2, earlier)]
     });
     assert!(!changes_nothing(&omitting));
+    // An edge saved for a pick is held as a wire body. One that comes or goes is no body the step
+    // makes or takes, and it is no body the step could have left as it was.
+    let edge = |records: &Value| {
+        let mut held = records.clone();
+        held["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "synthetic:edge:body#0", "kind": "wire"}));
+        held
+    };
+    for [before, after] in [[false, true], [true, false], [true, true]] {
+        let held = |records: &Value, with: bool| if with { edge(records) } else { records.clone() };
+        assert!(changes_nothing(&history(|earlier, _| vec![
+            state(1, 1, &held(earlier, before)),
+            state(2, 2, &held(earlier, after))
+        ])));
+        assert!(!changes_nothing(&history(|_, nothing| vec![
+            state(1, 1, &held(nothing, before)),
+            state(2, 2, &held(nothing, after))
+        ])));
+    }
 }
 
 #[test]
