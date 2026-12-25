@@ -247,9 +247,9 @@ pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NO
 pub use report::{
     AppearanceLoss, Area, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput,
     FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingBody,
-    MissingGeometry, MissingReason, Mode, Outcome, OutputMatch, PartHistory, PreviewArea,
-    PreviewSize, Report, RestImported, Severity, Size, SourceError, Stage, VolumeDifference,
-    HISTORY_CUT,
+    MissingCopies, MissingGeometry, MissingReason, Mode, Outcome, OutputMatch, PartHistory,
+    PreviewArea, PreviewSize, Report, RestImported, Severity, Size, SourceError, Stage,
+    VolumeDifference, HISTORY_CUT,
 };
 pub use source_shape::{ShapeSource, SourceShape, SourceSolid};
 
@@ -1074,6 +1074,8 @@ fn convert_impl(
     let mut model = read_with_progress(format, input, search, &mut report, progress)?;
     if let Some(part) = part {
         let total = parts::catalog(&model).len();
+        let chosen = parts::Chosen::of(&model, part.number, part.children);
+        report.keep_missing_copies(|missing| chosen.holds(missing));
         model = parts::select(&model, part.number, part.children)
             .map_err(|why| Error::Assembly(why.to_string()))?;
         if let Some(number) = part.stop_at_feature {

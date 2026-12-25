@@ -577,6 +577,57 @@ pub struct MissingGeometry {
     pub source_file: Option<String>,
     /// The part's name before a file or package prefix was put before [`Self::name`].
     pub unprefixed: Option<String>,
+    /// The source shows another object here, once or as several copies, and none of it is in
+    /// the design.
+    pub missing_copies: Option<MissingCopies>,
+    /// With [`Self::missing_copies`]: the component definitions (CADIR product definition ids)
+    /// it belongs to. Empty when it is in none, and for what a linked file lacks.
+    pub held_in: Vec<String>,
+}
+
+/// The loss code for a shown object without the shape it shows.
+pub(crate) const SHAPE_MISSING: &str = "freecad/shown-shape-missing";
+
+/// Copies of another object that the source shows and the design does not have.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MissingCopies {
+    /// The copies are an array's, not a single link's.
+    pub array: bool,
+    /// How many there are, when the source says.
+    pub count: Option<u64>,
+}
+
+impl MissingCopies {
+    /// The value in the JSON report.
+    pub fn kind(self) -> &'static str {
+        if self.array {
+            "array"
+        } else {
+            "link"
+        }
+    }
+
+    /// The clause for the object called `name`, in quotes where it has a name.
+    fn words(self, name: &str) -> String {
+        match (self.array, self.count) {
+            (true, Some(1)) => format!(
+                "the shape of {name} is missing: it is an array of 1 copy, and arrays like this \
+                 are not supported yet"
+            ),
+            (true, Some(count)) => format!(
+                "the shape of {name} is missing: it is an array of {count} copies, and arrays \
+                 like this are not supported yet"
+            ),
+            (true, None) => format!(
+                "the shape of {name} is missing: it is an array, and arrays like this are not \
+                 supported yet"
+            ),
+            (false, _) => format!(
+                "the shape of {name} is missing: it is a link to another object, and links like \
+                 this are not supported yet"
+            ),
+        }
+    }
 }
 
 /// A body of the source that SolidCraft did not import.
@@ -670,6 +721,7 @@ impl MissingGeometry {
             && self.bodies_missing == 0
             && self.volumes.is_empty()
             && self.balls.is_none()
+            && self.missing_copies.is_none()
             && !self.first_feature_only
     }
 
@@ -680,7 +732,9 @@ impl MissingGeometry {
             (Some(one), Some(another)) => one == another,
             _ => true,
         };
+        // An empty part that opens as it was written says nothing of the copies it lacks.
         same_file
+            && self.missing_copies.is_some() == other.missing_copies.is_some()
             && (self.own_name(), self.faces, self.solids, self.bodies)
                 == (other.own_name(), other.faces, other.solids, other.bodies)
     }
@@ -727,6 +781,7 @@ impl MissingGeometry {
         let are = |n: u64| if n == 1 { "is" } else { "are" };
         // The part is named once, in the first clause.
         let mut said: Vec<String> = Vec::new();
+        said.extend(self.missing_copies.map(|copies| copies.words(&name)));
         if self.bodies_missing > 0 {
             let which = self.named_bodies();
             said.push(if self.bodies == 0 {
@@ -1853,6 +1908,23 @@ impl Report {
         if !missing.is_none() {
             self.missing_geometry.push(missing);
         }
+        self.refresh_check();
+    }
+
+    /// Drops the missing copies that `keep` refuses, with the loss that names each: they are in
+    /// a part that is not converted.
+    pub(crate) fn keep_missing_copies(&mut self, keep: impl Fn(&MissingGeometry) -> bool) {
+        let mut dropped = std::collections::BTreeSet::new();
+        self.missing_geometry.retain(|missing| {
+            let stays = missing.missing_copies.is_none() || keep(missing);
+            if !stays {
+                dropped.insert(missing.name.clone());
+            }
+            stays
+        });
+        self.losses.retain(|loss| {
+            loss.code.as_deref() != Some(SHAPE_MISSING) || !dropped.contains(&loss.subject)
+        });
         self.refresh_check();
     }
 
