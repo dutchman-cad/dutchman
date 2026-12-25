@@ -525,7 +525,12 @@ fn faces_of_several_bodies_are_told_apart_by_their_planes() {
     let features = written("offset", &offset(&[face.clone()]), &stacked).unwrap();
     assert_eq!(features.last().unwrap()["body"], "Low");
     let deleted = json!({"faces": picks(&[face]), "heal": true});
-    refused("delete", &deleted, &stacked, "cannot name its body");
+    refused(
+        "delete",
+        &deleted,
+        &stacked,
+        "not supported yet for deleted faces",
+    );
 }
 
 /// A model whose step has the top of a block, `low` to `high`, as its face, in an input state of
@@ -596,7 +601,7 @@ fn deleted_moved_and_shelled_faces_are_found_the_same_way() {
     let features = written("delete", &deleted, &drilled()).unwrap();
     let step = features.last().unwrap();
     assert_eq!(step["type"], "delete_face");
-    assert!(step.get("body").is_none());
+    assert_eq!(step["body"], "Block");
     let at = point(&step["faces"][0]);
     let from_hole = (at[0] - 5.0).hypot(at[1] - 5.0);
     assert!(from_hole > 2.0 && (at[2] - 10.0).abs() < 1e-9, "{at:?}");

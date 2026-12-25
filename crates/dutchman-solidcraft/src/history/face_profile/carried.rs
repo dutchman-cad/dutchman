@@ -48,8 +48,9 @@ struct CarriedFace {
 pub(in super::super) enum Fill {
     /// The profile sketch of an extrude.
     Sketch,
-    /// The step's list of face points, and its body when the step names one.
-    Faces { body: bool },
+    /// The step's list of face points and its body. `several` is whether faces of several bodies
+    /// on the stated plane may be told apart by their side and boundary.
+    Faces { several: bool },
     /// The one face point of a step that names its body.
     Face,
     /// Only the step's body, and why the step stops when it is not found.
@@ -340,13 +341,7 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
             let (sketch, profiles) = sketch.ok_or(INCOMPLETE)?;
             Found::Sketch { sketch, profiles }
         }
-        Fill::Faces { body } => {
-            let mut fields = vec![("faces", json!(points))];
-            if body {
-                fields.push(("body", json!(name)));
-            }
-            Found::Fields(fields)
-        }
+        Fill::Faces { .. } => Found::Fields(vec![("faces", json!(points)), ("body", json!(name))]),
         Fill::Face => Found::Fields(vec![
             ("face", json!(points.first().ok_or(INCOMPLETE)?)),
             ("body", json!(name)),
@@ -435,10 +430,9 @@ fn matching(
             );
         }
     }
-    // The point written for the face would lie on the other body's face as well.
-    if several_bodies && fill == (Fill::Faces { body: false }) {
+    if several_bodies && fill == (Fill::Faces { several: false }) {
         return Err(
-            "faces of several rebuilt bodies lie on the plane its face pick states, and this step cannot name its body yet"
+            "faces of several rebuilt bodies lie on the plane its face pick states, which is not supported yet for deleted faces"
                 .to_owned(),
         );
     }

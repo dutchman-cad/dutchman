@@ -296,7 +296,7 @@ fn queue_carried(definition: &Value, selection: &Value, ctx: &mut Context) -> Re
     face_profile::carried::queue(
         selection,
         ctx,
-        face_profile::carried::Fill::Faces { body: true },
+        face_profile::carried::Fill::Faces { several: true },
     )
 }
 
