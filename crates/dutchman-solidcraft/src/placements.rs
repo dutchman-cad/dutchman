@@ -684,15 +684,24 @@ mod tests {
         let admitted = prepare(&plain, true, &mut Report::default()).unwrap();
         assert!(std::ptr::eq(&plain.parts[0], &admitted.parts[0]));
 
+        // Placed both ways, the original stays, shared, and its mirrored copy is added.
+        let mut both = placed(MIRROR_X);
+        both.placements
+            .extend(placed(dutchman_core::placement::IDENTITY).placements);
+        let admitted = prepare(&both, true, &mut Report::default()).unwrap();
+        assert_eq!(admitted.parts.len(), 2);
+        assert!(std::ptr::eq(&both.parts[0], &admitted.parts[0]));
+        assert!(!std::ptr::eq(&both.parts[0], &admitted.parts[1]));
+        assert_eq!(admitted.placements[1].part, 0);
+        let copy = format!("{} (mirrored)", both.parts[0].name);
+        assert_eq!(admitted.parts[admitted.placements[0].part].name, copy);
+
+        // Only placed mirrored, the copy is all there is: SolidCraft would show an original that
+        // nothing places as a body the source does not have.
         let mirrored = placed(MIRROR_X);
         let admitted = prepare(&mirrored, true, &mut Report::default()).unwrap();
-        // The unused original definition stays, shared; its mirrored copy is added.
-        assert_eq!(admitted.parts.len(), 2);
-        assert!(std::ptr::eq(&mirrored.parts[0], &admitted.parts[0]));
-        assert!(!std::ptr::eq(&mirrored.parts[0], &admitted.parts[1]));
-        assert_eq!(
-            admitted.parts[admitted.placements[0].part].name,
-            format!("{} (mirrored)", mirrored.parts[0].name)
-        );
+        assert_eq!(admitted.parts.len(), 1);
+        assert!(!std::ptr::eq(&mirrored.parts[0], &admitted.parts[0]));
+        assert_eq!(admitted.parts[admitted.placements[0].part].name, copy);
     }
 }
