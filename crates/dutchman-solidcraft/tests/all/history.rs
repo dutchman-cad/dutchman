@@ -13634,6 +13634,64 @@ fn based_cube_changed_later_fixture(nested: bool) -> (Model, Value) {
     (model, wire)
 }
 
+#[test]
+fn stored_geometry_a_later_step_changed_is_imported_only_as_it_stood_before() {
+    let _integration_test = crate::parallel_test();
+    let imported = |nested: bool, states: bool| {
+        let (mut model, mut wire) = based_cube_changed_later_fixture(nested);
+        let body = wire["geometry"]["bodies"][0]["id"].clone();
+        let base = wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["name"] == "Base Feature 1")
+            .unwrap();
+        base["definition"] =
+            json!({"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}});
+        base["outputs"] = json!([body]);
+        // SolidWorks names the bodies a step changed; one that names none can have changed any.
+        let wire = wire
+            .to_string()
+            .replace("f3d:model:feature#", "sldprt:model:feature#");
+        let ir = common::legacy::from_str(&wire).unwrap();
+        let mut wire = serde_json::to_value(&ir).unwrap();
+        if !states {
+            // Only what a step's own result captured is left, no state between the steps.
+            wire["design"]["evaluations"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|row| row["of"]["kind"] == "tool");
+        }
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let features = &report.outcome().unwrap().features;
+        let base = features
+            .iter()
+            .find(|row| row.name.as_deref() == Some("Base Feature 1"));
+        base.cloned().unwrap()
+    };
+    // The finished body can have the hole and the shell in it already.
+    let base = imported(false, false);
+    assert_ne!(base.status, dutchman_core::FeatureStatus::Mapped);
+    let reason = base.reason.unwrap_or_default();
+    assert!(reason.contains("it may hold the later feature"), "{reason}");
+    // The fixture's state after the import shows the finished body: no later step changed it.
+    // The captured result shows the body without them.
+    for (nested, states) in [(false, true), (true, false)] {
+        let base = imported(nested, states);
+        assert_eq!(
+            base.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{:?}",
+            base.reason
+        );
+        assert!(!base.final_body && !base.reapplied);
+    }
+}
+
 // A second candidate needs a distinct body identity, not merely a second
 // wrapper around the same body. Use only the fixture's explicit captured B-rep.
 fn with_alternative_capture(model: &Model, producer: &str, topology: &Value) -> Model {

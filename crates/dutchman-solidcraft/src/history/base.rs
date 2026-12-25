@@ -1913,7 +1913,37 @@ fn later_rows<'a>(
     rows
 }
 
-/// Stored geometry names its retained bodies in the feature's outputs, not its operation.
+/// Whether the later feature `row` may have changed the bodies of the stored geometry `feature`
+/// without saying so. A SolidWorks feature names the bodies its surviving faces lie on, so one
+/// that names none may have changed any of them. Other formats leave the bodies out for other
+/// reasons.
+fn may_change(feature: &Value, row: &Value) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("sldprt:"))
+        && super::operation(row).get("op").and_then(Value::as_str) != Some("new_body")
+        && row
+            .get("outputs")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+}
+
+/// The refusal of stored geometry whose finished body holds the later feature `change` already,
+/// or may hold it: replayed on that body, the feature would change nothing.
+fn already_holds(change: &Value, stated: bool) -> String {
+    format!(
+        "its body is stored only as the design ends, and {} the later feature \"{}\" already; \
+         replaying that feature needs the body as it was imported, which this file does not \
+         give yet",
+        if stated { "it holds" } else { "it may hold" },
+        name(change).unwrap_or("?")
+    )
+}
+
+/// Stored geometry names its retained bodies in the feature's outputs, not its operation. When a
+/// later feature changes one of them, the finished body has that change in it: the body is taken
+/// from a stored state that shows it as it was imported, or refused.
 pub(super) fn stored(
     feature: &Value,
     ctx: &mut Context,
@@ -1924,9 +1954,12 @@ pub(super) fn stored(
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
-    let displaced = later_rows(feature, &ids, ctx, |row, ids| displaces(row, ids, ctx));
-    let mapped = match displaced
+    let changes = later_rows(feature, &ids, ctx, |row, ids| {
+        outputs_any(row, ids) || displaces(row, ids, ctx) || may_change(feature, row)
+    });
+    let mapped = match changes
         .first()
+        .filter(|_| !ids.is_empty())
         .filter(|_| !stands_as_final(feature, &ids, ctx))
     {
         None => import(feature, &ids, ctx)?,
@@ -1941,7 +1974,8 @@ pub(super) fn stored(
             match (stood.as_deref(), ids.as_slice()) {
                 (Some([nest]), [body]) => import_history_body(feature, body, nest, ctx)?,
                 (Some(nests), [_, _, ..]) => import_history_bodies(feature, nests, ctx)?,
-                _ => return Err(only_as_the_design_ends(later)),
+                _ if displaces(later, &ids, ctx) => return Err(only_as_the_design_ends(later)),
+                _ => return Err(already_holds(later, outputs_any(later, &ids))),
             }
         }
     };
