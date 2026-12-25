@@ -1828,10 +1828,12 @@ impl Report {
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, copies, geometry, bodies, edges, steps, script]
-            .into_iter()
-            .flatten()
-            .collect();
+        let said: Vec<String> = [
+            links, unplaced, copies, geometry, bodies, edges, steps, script,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         Some(said.join(" "))
     }
 
