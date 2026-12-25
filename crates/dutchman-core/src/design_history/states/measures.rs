@@ -64,14 +64,6 @@ pub struct StoredBox {
     pub inner: Option<Corners>,
 }
 
-/// How far computing the measures of a body can have missed, in their own units. The errors
-/// stated for them also hold what the file's own tolerances leave open.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ComputingError {
-    pub volume: f64,
-    pub centroid: f64,
-}
-
 /// A solid or sheet body of a stored state. A measure that isn't known is `None`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeasuredBody {
@@ -85,7 +77,9 @@ pub struct MeasuredBody {
     pub volume: Option<(f64, f64)>,
     /// The center of mass of a solid and the error stated for it, in millimeters.
     pub centroid: Option<([f64; 3], f64)>,
-    pub computing: ComputingError,
+    /// The part of the volume's error that comes from computing it. The rest is what the file
+    /// leaves open: the tolerances it declares, and gaps and offsets between its faces and edges.
+    pub volume_computing: f64,
     /// The number of separate pieces the body has.
     pub pieces: usize,
     /// The design ends with this body exactly as it is here: no later step changes it.
@@ -986,7 +980,7 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
                 faces: faces.get(id).copied().filter(|_| known),
                 volume: row.volume.filter(|_| solid),
                 centroid: row.centroid.filter(|_| solid),
-                computing: row.computing,
+                volume_computing: row.volume_computing,
                 pieces: pieces.get(id).copied().unwrap_or(0),
                 as_it_ends: false,
             }
@@ -1000,7 +994,7 @@ struct Row {
     bounds: Option<StoredBox>,
     volume: Option<(f64, f64)>,
     centroid: Option<([f64; 3], f64)>,
-    computing: ComputingError,
+    volume_computing: f64,
 }
 
 fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
@@ -1047,25 +1041,18 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                         )
                     });
                 let bounds = stored_box(row.bbox());
-                let computing = ComputingError {
-                    volume: row
-                        .volume()
-                        .as_ref()
-                        .and_then(Quantity::measured)
-                        .map_or(0.0, |volume| volume.numeric_error().get()),
-                    centroid: row
-                        .centroid()
-                        .as_ref()
-                        .and_then(Quantity::measured)
-                        .map_or(0.0, |at| at.numeric_error().get()),
-                };
+                let volume_computing = row
+                    .volume()
+                    .as_ref()
+                    .and_then(Quantity::measured)
+                    .map_or(f64::INFINITY, |volume| volume.numeric_error().get());
                 (
                     row.body().clone(),
                     Row {
                         bounds,
                         volume,
                         centroid,
-                        computing,
+                        volume_computing,
                     },
                 )
             })
