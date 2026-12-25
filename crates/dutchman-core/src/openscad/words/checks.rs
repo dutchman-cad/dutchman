@@ -29,6 +29,52 @@ const ITSELF: &str = "dutchman_itself_";
 /// A range with another number of steps than the reader counts.
 const RANGE: &str = "dutchman_range";
 
+/// OpenSCAD's own functions, which read no variable of the script.
+const OWN_FUNCTIONS: [&str; 37] = [
+    "abs",
+    "acos",
+    "asin",
+    "assert",
+    "atan",
+    "atan2",
+    "ceil",
+    "chr",
+    "concat",
+    "cos",
+    "cross",
+    "echo",
+    "exp",
+    "floor",
+    "is_bool",
+    "is_function",
+    "is_list",
+    "is_num",
+    "is_string",
+    "is_undef",
+    "len",
+    "ln",
+    "log",
+    "lookup",
+    "max",
+    "min",
+    "norm",
+    "ord",
+    "pow",
+    "rands",
+    "round",
+    "search",
+    "sign",
+    "sin",
+    "sqrt",
+    "str",
+    "tan",
+];
+
+/// Whether an argument hands a special variable on as it is.
+fn handed_on(a: &Argument) -> bool {
+    matches!(&a.value.kind, E::Name(name) if a.name.as_ref() == Some(name))
+}
+
 /// The arguments of a shape in OpenSCAD's order.
 fn order(shape: &str) -> &'static [&'static str] {
     match shape {
@@ -220,6 +266,8 @@ struct Known<'a> {
     /// The arguments of each module and function, and none where a name has two of them.
     modules: BTreeMap<&'a str, Option<&'a [Argument]>>,
     functions: BTreeMap<&'a str, Option<&'a [Argument]>>,
+    /// What each function reads, by its name.
+    bodies: BTreeMap<&'a str, Vec<&'a Expr>>,
     /// The variables that only ever hold a range.
     ranges: BTreeSet<&'a str>,
     /// Whether the script compares or measures a text made from numbers.
@@ -231,6 +279,7 @@ impl<'a> Known<'a> {
         let mut known = Self {
             modules: BTreeMap::new(),
             functions: BTreeMap::new(),
+            bodies: BTreeMap::new(),
             ranges: BTreeSet::new(),
             texts: false,
         };
@@ -249,6 +298,7 @@ impl<'a> Known<'a> {
                     others.extend(params.iter().filter_map(|a| a.name.as_deref()));
                 }
                 S::Function { name, params, .. } => {
+                    known.bodies.entry(name).or_default().extend(expressions(s));
                     known
                         .functions
                         .entry(name)
@@ -265,6 +315,7 @@ impl<'a> Known<'a> {
                             known.ranges.insert(name);
                         }
                         E::Function(params, _) => {
+                            known.bodies.entry(name).or_default().extend(inside(e));
                             known.functions.insert(name, Some(params));
                         }
                         _ => {
@@ -300,6 +351,36 @@ impl<'a> Known<'a> {
         }
         known.ranges.retain(|name| !others.contains(name));
         known
+    }
+
+    /// Adds what an expression reads by way of the functions it calls. Gives whether all of them
+    /// are known here.
+    fn reads_through(&self, e: &Expr, read: &mut BTreeSet<String>) -> bool {
+        let mut open = vec![e];
+        let mut seen = BTreeSet::new();
+        let mut all = true;
+        while let Some(e) = open.pop() {
+            open.extend(inside(e));
+            match &e.kind {
+                // A name can also hand a function on.
+                E::Name(name) => {
+                    read.insert(name.clone());
+                    if let Some((name, bodies)) = self.bodies.get_key_value(name.as_str()) {
+                        if seen.insert(*name) {
+                            open.extend(bodies);
+                        }
+                    }
+                }
+                E::Call(f, _) => {
+                    all &= matches!(&f.kind, E::Name(name)
+                        if self.bodies.contains_key(name.as_str())
+                            || OWN_FUNCTIONS.contains(&name.as_str())
+                            || name.starts_with("dutchman_"));
+                }
+                _ => {}
+            }
+        }
+        all
     }
 
     /// Whether a module is one of OpenSCAD's own.
@@ -466,34 +547,46 @@ impl Around<'_> {
 
     /// Stops where a call reads a special variable that it sets for what it builds: the value
     /// outside counts there. A module's only such argument can read its own.
-    fn sets_and_reads(&self, name: &str, args: &[Argument], edits: &mut Edits) -> bool {
-        let own = self.known.modules.get(name);
-        if !passes_on(name, own.is_some()) || matches!(name, "echo" | "assert" | "children") {
+    fn sets_and_reads(&self, call: &str, args: &[Argument], edits: &mut Edits) -> bool {
+        let own = self.known.modules.get(call);
+        if !passes_on(call, own.is_some()) || matches!(call, "echo" | "assert" | "children") {
             return false;
         }
         let special = |a: &Argument| a.name.clone().filter(|name| name.starts_with('$'));
-        let set: BTreeSet<String> = args.iter().filter_map(special).collect();
-        let reading: Vec<(&Argument, String)> = args
-            .iter()
-            .filter_map(|a| {
-                let mut read = BTreeSet::new();
-                reads(&a.value, &mut read);
-                Some((a, read.intersection(&set).next()?.clone()))
-            })
-            .collect();
-        let listed = match own {
-            Some(Some(params)) => params
-                .iter()
-                .any(|p| p.name.as_ref().is_some_and(|p| set.contains(p))),
+        let listed = |name: &String| match own {
+            Some(Some(params)) => params.iter().any(|p| p.name.as_ref() == Some(name)),
             Some(None) => true,
-            None => !self.known.shape(name),
+            None => !self.known.shape(call),
         };
-        if let [(a, read)] = reading.as_slice() {
-            if set.len() == 1 && special(a).as_ref() == Some(read) && !listed {
+        // `$fa = $fa` changes nothing, unless the module has a value of its own for it.
+        let set: BTreeSet<String> = args
+            .iter()
+            .filter(|a| !handed_on(a) || special(a).is_some_and(|name| listed(&name)))
+            .filter_map(special)
+            .collect();
+        if set.is_empty() {
+            return false;
+        }
+        let mut reading: Vec<(&Argument, String, bool)> = Vec::new();
+        for a in args {
+            let mut direct = BTreeSet::new();
+            reads(&a.value, &mut direct);
+            let mut read = BTreeSet::new();
+            let known = self.known.reads_through(&a.value, &mut read);
+            let found = read.intersection(&set).next().cloned();
+            if let Some(found) = found {
+                let own = known && direct.contains(&found) && read == direct;
+                reading.push((a, found, own));
+            } else if !known {
+                reading.extend(set.first().map(|name| (a, name.clone(), false)));
+            }
+        }
+        if let [(a, read, true)] = reading.as_slice() {
+            if set.len() == 1 && special(a).as_ref() == Some(read) && !listed(read) {
                 return false;
             }
         }
-        for (a, read) in &reading {
+        for (a, read, _) in &reading {
             edits.insert(a.value.span.start, format!("{ITSELF}{read}() + "));
         }
         !reading.is_empty()
@@ -746,6 +839,7 @@ impl Around<'_> {
             let listed = params(Some(own));
             let special = args
                 .iter()
+                .filter(|a| !handed_on(a))
                 .filter_map(|a| a.name.as_ref())
                 .find(|name| name.starts_with('$') && !listed.contains(name));
             if let Some(special) = special {

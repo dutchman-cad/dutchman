@@ -2833,6 +2833,10 @@ mod tests {
     #[test]
     fn a_value_openscad_takes_differently_stops_the_reading_by_name() {
         for (text, name) in [
+            ("$w = 2;\nfunction f() = $w;\nmodule m(r) { cube(r); }\nm($w = 5, r = f());", "`$w`"),
+            ("$w = 2;\nfunction g() = $w;\nfunction f() = g() + 1;\nmodule m(r) { cube(r); }\nm($w = 5, r = f());", "`$w`"),
+            ("$w = 2;\nfunction f() = $w;\nmodule m() { cube($w); }\nm($w = f());", "`$w`"),
+            ("$w = 2;\nmodule m($w = 4) { cube($w); }\nm($w = $w);", "`$w`"),
             (
                 "linear_extrude(center = true, 5) square(2);",
                 "without a name",
@@ -2909,6 +2913,9 @@ mod tests {
     #[test]
     fn a_value_that_fits_is_read_as_before() {
         for (text, volume_of_it) in [
+            ("$w = 3;\nmodule m(r) { cube(r); }\nm($fa = $fa, $fs = $fs, $w = $w, r = $w);", 27),
+            ("$w = 3;\nfunction f(x) = x + 1;\nmodule m(r) { cube(r); }\nm($w = 5, r = f(2));", 27),
+            ("module cubes(size) { cube(size); }\nmodule m() { cubes($s); }\nm($s = max(2, 3));", 27),
             ("translate(0) cube(3);", 27),
             ("cube(str(0, 12, 0.5) == \"0120.5\" ? 3 : 1);", 27),
             ("s = [2, 3, 4];\ncube(s, false);", 24),
