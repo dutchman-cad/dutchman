@@ -978,6 +978,10 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                     "bodies": part.bodies,
                     "bodies_missing": part.bodies_missing,
                     "first_feature_only": part.first_feature_only,
+                    "missing_copies": part.missing_copies.map(|copies| json!({
+                        "kind": copies.kind(),
+                        "count": copies.count,
+                    })),
                     "checked": !part.unchecked,
                 })
             })
@@ -2250,6 +2254,12 @@ mod tests {
             bodies: 3,
             first_feature_only: true,
             unchecked: true,
+            missing_copies: Some(dutchman_core::MissingCopies {
+                array: true,
+                count: Some(4),
+            }),
+            held_in: Vec::new(),
+            unprefixed: None,
         });
         report.record_wrong_bodies(vec!["Test".into()]);
         report.record_script_differences(vec!["Test".into()]);

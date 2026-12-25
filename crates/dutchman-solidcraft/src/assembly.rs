@@ -139,8 +139,14 @@ pub(crate) fn write(
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<Vec<u8>, Error> {
     // Use the source catalog before mirrored definitions are added or repeats shared.
+    let named: Vec<String> = report
+        .missing_geometry()
+        .filter(|missing| missing.missing_copies.is_some())
+        .map(|missing| missing.name.clone())
+        .collect();
     for part in dutchman_core::parts::catalog(model) {
-        if !part.assembly && part.bodies == 0 {
+        // One that is named with what it lacks is not named again.
+        if !part.assembly && part.bodies == 0 && !named.contains(&part.name) {
             report.push(
                 Severity::Degraded,
                 format!("part {}", part.number),

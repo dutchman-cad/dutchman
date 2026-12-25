@@ -167,6 +167,93 @@ pub fn select(model: &Model, number: usize, children: bool) -> Result<Model, Sel
     }
 }
 
+/// What the parts that [`select`] keeps were built from.
+pub(crate) enum Chosen<'a> {
+    /// The design is one part: everything in it stays.
+    Whole,
+    /// Some of the parts of an assembly.
+    Parts {
+        /// The definitions of the parts from the design's own file.
+        definitions: BTreeSet<&'a str>,
+        /// The files the other parts are linked from; `None` for one that does not say.
+        files: BTreeSet<Option<&'a str>>,
+    },
+}
+
+impl<'a> Chosen<'a> {
+    /// The parts that [`select`] keeps for the same `number` and `children`.
+    pub(crate) fn of(model: &'a Model, number: usize, children: bool) -> Self {
+        let Some(assembly) = &model.assembly else {
+            return Self::Whole;
+        };
+        let (mut definitions, mut files) = (BTreeSet::new(), BTreeSet::new());
+        gather(assembly, &mut |at, part, definition, held| {
+            let chosen = at == number || (held && children);
+            match definition {
+                Some(definition) if chosen => {
+                    definitions.insert(definition);
+                }
+                None if chosen => {
+                    files.insert(part.source_file.as_deref());
+                }
+                _ => {}
+            }
+            chosen
+        });
+        Self::Parts { definitions, files }
+    }
+
+    /// Whether the missing copies `missing` belong to these parts.
+    pub(crate) fn holds(&self, missing: &crate::MissingGeometry) -> bool {
+        let Self::Parts { definitions, files } = self else {
+            return true;
+        };
+        // What a linked file lacks has the file's name before its own.
+        if missing.unprefixed.is_some() {
+            return files.iter().any(|file| {
+                file.is_none_or(|file| {
+                    let prefix = format!("{file}: ");
+                    missing.name.starts_with(&prefix)
+                        || missing.name.contains(&format!(": {prefix}"))
+                })
+            });
+        }
+        // A part that names neither its definition nor its file can be the one that holds it.
+        files.contains(&None)
+            || missing
+                .held_in
+                .iter()
+                .any(|definition| definitions.contains(definition.as_str()))
+    }
+}
+
+/// Visits every part of `assembly` in number order: its number, the part, its definition in the
+/// design's own file, and what `visit` said of the part that holds it. The parts of a linked
+/// design have definitions of another file, so they have none here.
+fn gather<'a>(
+    assembly: &'a Assembly,
+    visit: &mut impl FnMut(usize, &'a Model, Option<&'a str>, bool) -> bool,
+) {
+    let mut seen = 0_usize;
+    let mut open = vec![(assembly, 0_usize, false, false)];
+    while let Some((assembly, index, held, linked)) = open.pop() {
+        let Some(part) = assembly.parts.get(index) else {
+            continue;
+        };
+        open.push((assembly, index + 1, held, linked));
+        seen += 1;
+        let definition = assembly
+            .definitions
+            .get(index)
+            .and_then(Option::as_deref)
+            .filter(|_| !linked);
+        let said = visit(seen, part, definition, held);
+        if let Some(inner) = &part.assembly {
+            open.push((inner, 0, said, definition.is_none()));
+        }
+    }
+}
+
 /// How many features of `model`'s history a conversion would try: those not suppressed.
 pub fn history_length(model: &Model) -> usize {
     model
@@ -460,5 +547,80 @@ mod tests {
         }
         .to_string()
         .contains("1 part ("));
+    }
+
+    #[cfg(feature = "freecad")]
+    #[test]
+    fn what_one_component_lacks_is_said_of_no_other() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/product_assembly.FCStd");
+        let mut report = crate::Report::default();
+        let model = crate::read(crate::Format::FreeCadDocument, &path, &mut report).unwrap();
+        let missing: Vec<_> = report
+            .missing_geometry()
+            .filter(|missing| missing.missing_copies.is_some())
+            .collect();
+        assert_eq!(missing.len(), 1);
+        assert_eq!(missing[0].name, "NestedBracketOccurrence");
+        let parts = catalog(&model);
+        let holding = |children: bool| -> Vec<&PartInfo> {
+            parts
+                .iter()
+                .filter(|part| Chosen::of(&model, part.number, children).holds(missing[0]))
+                .collect()
+        };
+        let alone = holding(false);
+        assert_eq!(alone.len(), 1, "{alone:?}");
+        assert_eq!((alone[0].bodies, alone[0].assembly), (0, false));
+        // With the parts inside them, the components that hold it lack it too.
+        let mut held = vec![alone[0].number];
+        let mut at = alone[0].parent;
+        while let Some(number) = at {
+            held.insert(0, number);
+            at = parts[number - 1].parent;
+        }
+        let inside: Vec<usize> = holding(true).iter().map(|part| part.number).collect();
+        assert_eq!(inside, held);
+    }
+
+    #[cfg(feature = "freecad")]
+    #[test]
+    fn a_part_that_names_no_origin_keeps_what_may_be_missing_from_it() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/product_assembly.FCStd");
+        let mut model = crate::read(
+            crate::Format::FreeCadDocument,
+            &path,
+            &mut crate::Report::default(),
+        )
+        .unwrap();
+        let entry = |held_in: &[&str], unprefixed: Option<&str>| crate::MissingGeometry {
+            name: "Bolts".to_owned(),
+            unprefixed: unprefixed.map(str::to_owned),
+            held_in: held_in.iter().map(|id| (*id).to_owned()).collect(),
+            missing_copies: Some(crate::MissingCopies {
+                array: true,
+                count: Some(2),
+            }),
+            ..crate::MissingGeometry::default()
+        };
+        let entries = [
+            entry(&["test:elsewhere"], None),
+            entry(&[], None),
+            entry(&[], Some("Bolts")),
+        ];
+        let kept = |model: &Model| {
+            entries
+                .each_ref()
+                .map(|e| Chosen::of(model, 1, false).holds(e))
+        };
+        assert_eq!(kept(&model), [false; 3]);
+
+        let assembly = model.assembly.as_mut().unwrap();
+        assembly.definitions[0] = None;
+        for part in assembly.parts.iter_mut().take(1) {
+            part.source_file = None;
+        }
+        assert_eq!(kept(&model), [true; 3]);
     }
 }
