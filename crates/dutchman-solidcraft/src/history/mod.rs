@@ -6544,7 +6544,7 @@ pub(crate) struct Edit {
 
 impl Edit {
     /// The top-level fields that differ between `before` and `after`, two lists of one length.
-    fn between(before: &[Value], after: &[Value]) -> Vec<Self> {
+    pub(crate) fn between(before: &[Value], after: &[Value]) -> Vec<Self> {
         let mut edits = Vec::new();
         for (old, new) in before.iter().zip(after) {
             let (Some(id), Some(old), Some(new)) = (

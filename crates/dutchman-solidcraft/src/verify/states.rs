@@ -474,8 +474,8 @@ fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     Agreement::Matches { shape }
 }
 
-/// Whether the replay holds exactly the bodies the source shows here, each the same in every
-/// measure, though the source's list may lack one. Such a body would be missing from both, so
+/// Whether the replay holds exactly the bodies the source shows here, each the same in box, volume
+/// and center, and in faces where both sides know them, though the source's list may lack one. Such a body would be missing from both, so
 /// nothing the replay holds is wrong. It is no proof that the history is whole.
 pub(crate) fn shows_the_same(stored: &StoredStep, replayed: &[Replayed]) -> bool {
     let listed = StoredStep {
@@ -533,7 +533,7 @@ pub(crate) fn changed<'a>(
 }
 
 /// Whether two measurements of a replay show the same bodies.
-fn unchanged(before: &[Replayed], after: &[Replayed]) -> bool {
+pub(crate) fn unchanged(before: &[Replayed], after: &[Replayed]) -> bool {
     let (share, distance) = crate::tolerances::STEP_IDLE;
     !before.is_empty()
         && before.len() == after.len()

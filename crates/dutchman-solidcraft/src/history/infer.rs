@@ -1130,26 +1130,24 @@ pub(super) fn made_alone(
     {
         return None;
     }
-    // The bodies the state after the step gives to it, or where it gives none, all it lists.
+    // The bodies the state after the step lists, where it gives none of them to the step.
     let mut states: Vec<Vec<&str>> = Vec::new();
     for state in ctx.arena("feature_result_topologies") {
         if state.get("output_of").and_then(Value::as_str) != Some(id) {
             continue;
         }
         let own = super::extrude::own_bodies(state).unwrap_or_default();
-        // It names the body already.
-        if own.len() == 1 {
+        // One names the body already. Several say that the step made more than the one shown.
+        if !own.is_empty() {
             return None;
         }
-        states.push(if own.is_empty() {
-            let all = state.get("bodies").and_then(Value::as_array);
+        let all = state.get("bodies").and_then(Value::as_array);
+        states.push(
             all.into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .collect()
-        } else {
-            own
-        });
+                .collect(),
+        );
     }
     let (body, shown) = check.shown_alone(id)?;
     if !states.iter().all(|held| held.contains(&body.as_str())) {
@@ -2774,6 +2772,13 @@ mod spatial_profile_tests {
         assert_eq!(alone(among, one(), vec![body(50.0)]), proven);
         let without = listing(json!(["other", "another"]));
         assert_eq!(alone(without, one(), vec![body(50.0)]).0, None);
+        // The state gives the step two bodies of its own, though the part shows one.
+        let several = |source: &mut Value, _: &mut Vec<(String, String)>| {
+            source["feature_result_topologies"] = json!([{"id": "after", "output_of": "step",
+                "members": [{"kind": "body", "id": "made"}, {"kind": "body", "id": "second"}],
+                "bodies": ["made", "second"]}]);
+        };
+        assert_eq!(alone(several, one(), vec![body(50.0)]), (None, None));
         // A body that another step already made is not this one's.
         let known = |_: &mut Value, named: &mut Vec<(String, String)>| {
             named.push(("made".to_owned(), "Block".to_owned()));

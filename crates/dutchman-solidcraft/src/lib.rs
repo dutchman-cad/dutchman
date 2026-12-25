@@ -2734,7 +2734,7 @@ impl SolidCraftWriter {
                     {
                         // A step no checkpoint passed also needs the recorded size and faces:
                         // a wrong symmetric step keeps every center.
-                        shown = shown_at_end(history, walked.as_ref()).is_some();
+                        shown = still_shown(history, walked.as_ref(), bodies.as_deref());
                         let matches = shown
                             || verify::bodies_match(stored, bodies.as_deref())
                                 && (checkpoint_verified
@@ -2852,7 +2852,12 @@ impl SolidCraftWriter {
                         }
                         if let Some(walk) = walked.as_ref().filter(|_| shown) {
                             let kept = Compared::of(history, None, true).confirmed;
-                            compared.confirmed.extend(walk.shown.intersection(&kept));
+                            // A step that changes nothing in the replay may make a body that the
+                            // source's list lacks.
+                            let proven = walk.shown.difference(&walk.idle);
+                            compared
+                                .confirmed
+                                .extend(proven.filter(|row| kept.contains(row)));
                         }
                     }
                     if whole {
@@ -2943,6 +2948,22 @@ impl SolidCraftWriter {
                     })
             })
             .map(|((_, row), _)| *row)
+            .collect();
+        walk.idle = steps
+            .iter()
+            .zip(&replays)
+            .enumerate()
+            .filter(|(at, (_, after))| {
+                let Some(before) = at.checked_sub(1) else {
+                    return false;
+                };
+                let before = replays.get(before).and_then(|replay| replay.as_deref());
+                // Not known to change anything.
+                before
+                    .zip(after.as_deref())
+                    .is_none_or(|(before, after)| verify::states::unchanged(before, after))
+            })
+            .map(|(_, ((_, row), _))| *row)
             .collect();
         walk.holes_proven = steps
             .iter()
@@ -5150,6 +5171,8 @@ struct StateWalk {
     /// The source rows after which the replay holds exactly the bodies the source shows, whether
     /// or not it says that it shows them all.
     shown: history::Confirmed,
+    /// The source rows whose step is not known to change anything in the replay.
+    idle: history::Confirmed,
     /// Those of them, or others, whose stored state also proves that no hole was filled.
     holes_proven: history::Confirmed,
     /// The source rows whose step differs from a stored state that may be short of the step's
@@ -5278,6 +5301,23 @@ fn only_body_stop(
 fn shown_at_end(history: &history::History, walk: Option<&StateWalk>) -> Option<u64> {
     let (last, row) = *history::stored_states::steps(history).last()?;
     walk?.shown.contains(&row).then_some(last)
+}
+
+/// Whether `replayed`, measured from `history` as it is now, holds exactly the bodies the source
+/// shows after its last step. [`shown_at_end`] was measured on the whole history. Cutting that
+/// takes back what later steps wrote into the features kept.
+fn still_shown(
+    history: &history::History,
+    walk: Option<&StateWalk>,
+    replayed: Option<&[verify::Placed]>,
+) -> bool {
+    let last = shown_at_end(history, walk).and_then(|last| history.sources.get(&last));
+    let stored = last
+        .and_then(|row| history.stored_states.get(row))
+        .and_then(history::stored_states::shown);
+    stored
+        .zip(replayed)
+        .is_some_and(|(stored, replayed)| verify::same_as_stored(&stored, replayed) == Some(Ok(())))
 }
 
 /// Whether a retained feature changes a body, beyond sketches and imported bodies.

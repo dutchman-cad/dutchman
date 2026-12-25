@@ -153,6 +153,31 @@ fn fixture() -> (Model, String, history::History) {
     (model, step, history)
 }
 
+/// What the mapping says of a feature with this name.
+fn outcome(
+    (name, status, reason): (&str, dutchman_core::FeatureStatus, Option<&str>),
+) -> dutchman_core::FeatureOutcome {
+    dutchman_core::FeatureOutcome {
+        source_id: None,
+        selected_face_ids: Vec::new(),
+        fillet_order_evidence: None,
+        blend_diagnostics: Vec::new(),
+        output: Default::default(),
+        name: Some(name.to_owned()),
+        kind: "synthetic".to_owned(),
+        status,
+        reason: reason.map(str::to_owned),
+        ordinal: None,
+        variant: None,
+        profile_unverified: false,
+        body_unchecked: false,
+        reapplied: false,
+        final_body: false,
+        inferred: None,
+        stated: None,
+    }
+}
+
 /// A base, an extrude, a thread with its resize, and a step no history can carry: the full
 /// replay never runs, and nothing compares the kept steps.
 #[test]
@@ -176,25 +201,7 @@ fn a_thread_resize_nobody_confirmed_ends_the_history_before_it() {
             ("Thread1", Mapped, None),
             ("Chamfer1", Blocked, Some("not supported yet")),
         ]
-        .map(|(name, status, reason)| dutchman_core::FeatureOutcome {
-            source_id: None,
-            selected_face_ids: Vec::new(),
-            fillet_order_evidence: None,
-            blend_diagnostics: Vec::new(),
-            output: Default::default(),
-            name: Some(name.to_owned()),
-            kind: "synthetic".to_owned(),
-            status,
-            reason: reason.map(str::to_owned),
-            ordinal: None,
-            variant: None,
-            profile_unverified: false,
-            body_unchecked: false,
-            reapplied: false,
-            final_body: false,
-            inferred: None,
-            stated: None,
-        })
+        .map(outcome)
         .into();
         mapping.result = Ok(history::History {
             features: vec![
@@ -958,12 +965,34 @@ fn a_whole_replay_that_differs_gives_up_its_confirmed_last_step_only() {
     }
 }
 
+/// Answers every design with one box, lighter by what each of its edits takes away.
+#[derive(Debug)]
+struct Lighter;
+impl SolidCraftEvaluator for Lighter {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let features = doc["features"].as_array().unwrap().iter();
+        let taken: f64 = features
+            .filter_map(|feature| feature["taken"].as_f64())
+            .sum();
+        Ok(
+            json!({"bodies":[{"volume_mm3":1000.0 - taken,"faces":6,"center_of_mass":[5,5,5],
+            "bbox":{"min":[0,0,0],"max":[10,10,10]}}],"timeline":[]}),
+        )
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no commands are needed".into())
+    }
+}
+
 #[test]
 fn a_whole_replay_that_differs_ends_at_the_last_step_the_source_shows_the_same() {
     let (model, step, history) = stated_fixture();
     let why = "replay differs (a body's area is 600.100000 mm², the original's 600.000000 mm² \
                (difference 0.100000 mm²))";
-    let checked = |volumes: [Option<f64>; 3], extra: bool| {
+    let checked = |volumes: [Option<f64>; 3], change: &dyn Fn(&mut history::History)| {
         let mut history = history.clone();
         for (row, volume) in volumes.into_iter().enumerate() {
             set_volume(&mut history, row, volume);
@@ -971,19 +1000,20 @@ fn a_whole_replay_that_differs_ends_at_the_last_step_the_source_shows_the_same()
             // Nothing says that the source shows every body here.
             stored.counted = false;
             stored.complete = false;
-            if extra {
-                stored.bodies.push(stored.bodies[0].clone());
-            }
         }
+        // The second and the third step each take 10 mm³ away.
+        for feature in &mut history.features[2..] {
+            feature["taken"] = json!(10.0);
+        }
+        change(&mut history);
         let writer = SolidCraftWriter::new()
-            .evaluator(std::sync::Arc::new(Host {
-                batch: false,
-                fault: Fault::None,
-                calls: Mutex::default(),
-            }))
+            .evaluator(std::sync::Arc::new(Lighter))
             .target_version(Some(SolidCraftVersion::default()));
         let mut mapping = history::map(&model, &mut Report::default(), writer.resolved_version());
         mapping.result = Ok(history);
+        mapping.features = ["Synthetic edit 2", "Synthetic edit 3", "Synthetic edit 4"]
+            .map(|name| outcome((name, dutchman_core::FeatureStatus::Mapped, None)))
+            .into();
         let check = writer
             .partial(
                 &model,
@@ -999,29 +1029,59 @@ fn a_whole_replay_that_differs_ends_at_the_last_step_the_source_shows_the_same()
             let steps = history::stored_states::steps(&history);
             steps.iter().map(|(_, row)| *row).collect::<Vec<_>>()
         });
-        (check, rows.unwrap_or_default())
+        let unchecked = mapping.features.iter().enumerate();
+        let unchecked = unchecked.filter(|(_, feature)| feature.body_unchecked);
+        let unchecked: Vec<usize> = unchecked.map(|(row, _)| row).collect();
+        (check, rows.unwrap_or_default(), unchecked)
     };
-    let known = Some(1000.0);
+    let message = |check: Check| match check {
+        Check::Partial(message) => message,
+        other => panic!("{other:?}"),
+    };
+    let [first, second, third] = [Some(1000.0), Some(990.0), Some(980.0)];
+    let compared = "the bodies they make match the ones the original stores at that point";
     // The last step's volume isn't known closely enough to say that it is right.
-    let (check, rows) = checked([known, known, None], false);
+    let (check, rows, unchecked) = checked([first, second, None], &|_| ());
     assert_eq!(rows, [0, 1]);
-    let Check::Partial(message) = check else {
-        panic!("{check:?}");
-    };
+    assert!(unchecked.is_empty(), "{unchecked:?}");
+    let message_kept = message(check);
     for part in [
         why,
         "Synthetic edit 3 is the last step that matches the bodies the source shows there",
-        "the bodies they make match the ones the original stores at that point",
+        compared,
     ] {
-        assert!(message.contains(part), "{message}");
+        assert!(message_kept.contains(part), "{message_kept}");
     }
     // A step whose volume isn't known isn't kept either.
-    assert_eq!(checked([known, None, None], false).1, [0]);
+    assert_eq!(checked([first, None, None], &|_| ()).1, [0]);
     // The last step is right by its own state, and the whole still differs.
-    assert_eq!(checked([known, known, known], false).1, [0, 1]);
+    assert_eq!(checked([first, second, third], &|_| ()).1, [0, 1]);
+    // A step that changes nothing stays, but nothing says that it is right.
+    let (check, rows, unchecked) = checked([first, first, None], &|history| {
+        history.features[2]["taken"] = json!(0.0);
+    });
+    assert_eq!((rows, unchecked), (vec![0, 1], vec![1]));
+    let idle = message(check);
+    assert!(!idle.contains(compared), "{idle}");
+    // The third step wrote into the second, which matched only with that.
+    let (_, rows, _) = checked([first, second, None], &|history| {
+        let after = history.features.clone();
+        let mut before = after.clone();
+        before[2]["taken"] = json!(200.0);
+        let edits = history::Edit::between(&before, &after);
+        history.consumed.insert(2, edits);
+    });
+    assert_eq!(rows, [0]);
     // Nothing the source shows confirms a step, or it shows a body the replay doesn't have.
-    for (volumes, extra) in [([None; 3], false), ([known; 3], true)] {
-        let (check, rows) = checked(volumes, extra);
+    let twice = |history: &mut history::History| {
+        for stored in history.stored_states.values_mut() {
+            stored.bodies.push(stored.bodies[0].clone());
+        }
+    };
+    for (check, rows, _) in [
+        checked([None; 3], &|_| ()),
+        checked([first, second, third], &twice),
+    ] {
         assert!(matches!(check, Check::Flattened(_)), "{check:?}");
         assert!(rows.is_empty(), "{rows:?}");
     }
@@ -1249,6 +1309,7 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
         stop: None,
         confirmed: [10, 13].into(),
         shown: Default::default(),
+        idle: Default::default(),
         holes_proven: Default::default(),
         unsure: vec![(12, "Mirror".to_owned()), (13, "Cut off".to_owned())],
     };
