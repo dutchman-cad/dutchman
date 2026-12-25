@@ -264,6 +264,11 @@ pub(super) fn read<'a, 's>(
             (kind, None) if made.is_none() && CAN_PART.contains(&kind) => {
                 counted &= leaves_one(feature);
             }
+            // One plane can cut a body into more pieces than the step names.
+            ("split", _) => {
+                counted = false;
+                live.extend(made.into_iter().flatten());
+            }
             // Copies can also stand apart from the body they are added to.
             ("pattern" | "mirror", None)
                 if made.is_none()
@@ -390,6 +395,16 @@ mod tests {
         let late = json!({"type": "extrude", "operation": "new_body", "suppressed": true,
             "body_names": ["C"]});
         assert!(end(&model, &named, &[strips(), late]).short.is_some());
+    }
+
+    #[test]
+    fn a_split_can_leave_more_pieces_than_it_names() {
+        // One plane cuts two posts off a plate.
+        let model = json!({"bodies": [body("a", true), body("b", true), body("c", true)]});
+        let block = json!({"type": "extrude", "operation": "new_body", "body_names": ["A"]});
+        let split = json!({"type": "split", "target": "A", "body_names": ["A", "B"]});
+        let named = [("a", "A"), ("b", "B")];
+        assert_eq!(end(&model, &named, &[block, split]).short, None);
     }
 
     #[test]
