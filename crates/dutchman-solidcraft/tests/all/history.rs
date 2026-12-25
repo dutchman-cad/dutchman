@@ -12918,6 +12918,82 @@ fn pasted_copies_are_imported_where_the_paste_stands_in_the_timeline() {
     );
 }
 
+/// The outcome of the step "Paste 1", and what the report notes of its stored bodies.
+fn paste_outcome(model: &Model) -> (dutchman_core::FeatureOutcome, Option<String>) {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = convert(model, &writer);
+    let outcome = report.outcome().unwrap();
+    let mut steps = outcome.features.iter();
+    let step = steps.find(|f| f.name.as_deref() == Some("Paste 1"));
+    let note = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some("history/pasted-body-stored"));
+    (step.unwrap().clone(), note.map(|loss| loss.detail.clone()))
+}
+
+#[test]
+fn stored_bodies_of_a_paste_without_a_proven_source_are_reported() {
+    let _integration_test = crate::parallel_test();
+    for why in [None, Some("its source body is not resolved")] {
+        let mut model = based_cube();
+        let mut wire = unshared_value(&model.ir).unwrap();
+        let features = wire["model"]["features"].as_array_mut().unwrap();
+        let paste = features.iter_mut().find(|f| f["ordinal"] == 0).unwrap();
+        paste["name"] = json!("Paste 1");
+        if let Some(why) = why {
+            paste["definition"]["value"]["value"]["unsourced"] = json!(why);
+        }
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (step, note) = paste_outcome(&model);
+        assert_eq!(step.status, dutchman_core::FeatureStatus::Mapped);
+        assert_eq!(note.is_some(), why.is_some(), "{note:?}");
+        assert!(note.unwrap_or_default().ends_with(why.unwrap_or_default()));
+    }
+}
+
+#[test]
+fn a_paste_of_a_body_known_only_as_the_design_ends_is_its_stored_copy() {
+    let _integration_test = crate::parallel_test();
+    let copy = "synthetic:copy:body#0";
+    for (stored, mapped) in [
+        (Some(copy), true),
+        (Some("synthetic:gone:body#0"), false),
+        (None, false),
+    ] {
+        let mut model = based_cube();
+        let mut wire = unshared_value(&model.ir).unwrap();
+        for rows in wire["geometry"].as_object_mut().unwrap().values_mut() {
+            let Some(rows) = rows.as_array_mut() else {
+                continue;
+            };
+            let text = serde_json::to_string(rows).unwrap();
+            let copies: Vec<Value> =
+                serde_json::from_str(&text.replace("synthetic:cube:", "synthetic:copy:")).unwrap();
+            rows.extend(copies);
+        }
+        let mut paste = json!({"id": "f3d:model:feature#7", "ordinal": 1, "name": "Paste 1",
+            "suppressed": false, "definition": {"kind": "operation", "value": {
+                "kind": "move_body", "value": {"bodies": cube_body(), "copies": 1,
+                    "translation": {"x": 0.0, "y": 0.0, "z": 0.0}}}},
+            "dependencies": [], "source_properties": {}, "source_content": [],
+            "outputs": [copy]});
+        if let Some(stored) = stored {
+            paste["definition"]["value"]["value"]["stored"] = json!([stored]);
+        }
+        let features = wire["model"]["features"].as_array_mut().unwrap();
+        features.push(paste);
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (step, note) = paste_outcome(&model);
+        let found = step.status == dutchman_core::FeatureStatus::Mapped;
+        assert_eq!(found, mapped, "{:?}", step.reason);
+        assert_eq!(note.is_some(), mapped, "{note:?}");
+        // Without a readable stored copy the step stops for the reason it always had.
+        let stops = step.reason.is_some_and(|why| why.contains("pre-move body"));
+        assert_eq!(stops, !mapped);
+    }
+}
+
 /// The based cube with a later shell of its body, which changes it, and, when `nested`, the
 /// base feature's own body as the source keeps it: a history body with a nest of its own.
 fn based_cube_changed_later(nested: bool) -> Model {
