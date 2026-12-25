@@ -12014,6 +12014,52 @@ mod tests {
         let topology = index.input_topology(&design::feature_id(3)).unwrap();
         assert_eq!(topology["bodies"], json!([block]));
 
+        // Only the finished design names and colors its bodies, so the state before the last step
+        // restates each of them. A component the design starts between two steps changes nothing.
+        let mut wire = wire.clone();
+        let mut plain = theirs["bodies"][0].clone();
+        for field in ["name", "color", "visible"] {
+            plain.as_object_mut().unwrap().remove(field);
+        }
+        let mut shown = earlier.clone();
+        shown["bodies"] = json!([plain]);
+        wire["design"]["evaluations"][0]["content"]["delta"]["records"] = shown;
+        let finished = wire["geometry"]["bodies"].as_array_mut().unwrap();
+        let named = finished.iter_mut().find(|row| row["id"] == other).unwrap();
+        named["name"] = json!("Other body");
+        named["visible"] = json!(true);
+        let placed = json!({"kind": "place", "value": {
+            "occurrence": wire["model"]["occurrences"][0]["id"], "constraints": [],
+            "native_options": {}, "source_settings": {"f3d:item_kind":
+                {"kind": "text", "value": {"kind": "literal", "value": "NewComponent"}}}}});
+        for new_component in [false, true] {
+            let mut wire = wire.clone();
+            if new_component {
+                let item = design::feature(9, "New component", placed.clone());
+                wire["design"]["features"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(item);
+                let members = wire["design"]["containers"][0]["value"]["members"]
+                    .as_array_mut()
+                    .unwrap();
+                let last = json!({"kind": "feature", "value": design::feature_id(3)});
+                let at = members.iter().position(|member| *member == last).unwrap();
+                members.insert(
+                    at,
+                    json!({"kind": "feature", "value": design::feature_id(9)}),
+                );
+            }
+            let ir = crate::test_products::read(&wire);
+            let index = stored_states::Index::new(&ir).unwrap();
+            let changed = |n| {
+                let bodies = index.feature_bodies.get(&design::feature_id(n));
+                bodies.map(|bodies| json!(bodies))
+            };
+            assert_eq!(changed(3), Some(json!([block])), "{new_component}");
+            assert_eq!(changed(2), Some(json!([other])), "{new_component}");
+        }
+
         // The states leave out Other's body, whose history stops at Other's step. Block has all of
         // its own, and its first step made the body its second one changes.
         let base_two = json!({"kind": "evaluation", "value": "test:design:evaluation#after-2"});

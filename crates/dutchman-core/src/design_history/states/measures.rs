@@ -638,7 +638,7 @@ const BODY_ITEMS: [&str; 4] = [
 ];
 
 /// Whether an operation touches occurrences only: it leaves every body and its owner alone.
-fn only_occurrences(operation: &FeatureOperation) -> bool {
+pub(crate) fn only_occurrences(operation: &FeatureOperation) -> bool {
     match operation {
         FeatureOperation::Joint(_)
         | FeatureOperation::Place(_)

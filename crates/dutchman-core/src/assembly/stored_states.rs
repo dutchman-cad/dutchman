@@ -21,6 +21,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use super::strings;
+use crate::design_history::states::measures::only_occurrences;
 use crate::ir_retain;
 
 /// The records of a whole document by the bodies they belong to, in every state that holds them.
@@ -75,6 +76,30 @@ struct Stated {
     gone: Vec<String>,
     /// Whether it holds a body.
     holds: bool,
+}
+
+/// The bodies a state stored against the finished design `last` restates only to leave out their
+/// name, color and visibility: a source can state those for the finished design alone. That is no
+/// change a step made.
+fn dressed<'a>(content: &'a StateContent, last: &Topology) -> BTreeSet<&'a str> {
+    if !matches!(content.base, StateBase::Current(_)) {
+        return BTreeSet::new();
+    }
+    let rows = &content.delta.records.bodies;
+    rows.iter()
+        .filter(|row| row.name.is_none() && row.color.is_none() && row.visible.is_none())
+        .filter(|row| {
+            last.bodies
+                .iter()
+                .find(|body| body.id == row.id)
+                .is_some_and(|body| {
+                    let mut plain = body.clone();
+                    (plain.name, plain.color, plain.visible) = (None, None, None);
+                    plain == **row
+                })
+        })
+        .map(|row| row.id.as_str())
+        .collect()
 }
 
 /// The current state a chain of evaluations starts from.
@@ -300,7 +325,7 @@ impl Index {
                         .pointer("/definition/operation/value/kind")
                         .and_then(Value::as_str)
                         .is_some_and(crate::is_native_occurrence_item)
-                })
+                }) && !only_occurrences(&f.definition.operation)
             })
             .map(|f| f.id.as_str())
             .collect();
@@ -514,8 +539,11 @@ impl Index {
                     self.settled.insert(feature.to_owned());
                 }
                 let mut changed = BTreeSet::new();
+                let dressed = dressed(content, &ir.geometry);
                 ir_retain::each_identity(&content.delta.records, &mut |id| {
-                    changed.extend(self.bodies(id));
+                    if !dressed.contains(id) {
+                        changed.extend(self.bodies(id));
+                    }
                 });
                 for record in &content.delta.removed {
                     changed.extend(self.bodies(removed_id(record)));
@@ -988,8 +1016,11 @@ pub(super) fn retain(
         {
             continue;
         }
+        let dressed = dressed(content, &source.geometry);
         ir_retain::each_identity(&content.delta.records, &mut |id| {
-            bodies.extend(index.bodies(id));
+            if !dressed.contains(id) {
+                bodies.extend(index.bodies(id));
+            }
         });
         for record in &content.delta.removed {
             bodies.extend(index.bodies(removed_id(record)));
