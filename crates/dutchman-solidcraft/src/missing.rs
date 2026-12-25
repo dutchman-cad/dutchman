@@ -11,12 +11,18 @@ use dutchman_core::{MissingGeometry, Model, Report, Severity, Stage};
 
 use crate::{verify::Opened, GEOMETRY};
 
+/// The code for the note that bodies of the written design are open surfaces.
+const OPEN_SURFACE: &str = "geometry/open-surface";
+
 /// What the source holds of one part.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Source {
     name: String,
     faces: u64,
     unread_faces: u64,
+    /// Only the first of several features is there, rebuilt by the reader, so an unknown part of
+    /// the shape is missing.
+    first_feature_only: bool,
     unread_edges: u64,
     solids: u64,
     bodies: u64,
@@ -102,6 +108,7 @@ impl Source {
                 .count() as u64,
             solids: solids as u64,
             bodies: solids.saturating_add(sheets) as u64,
+            first_feature_only: false,
             volume: stated_volume(model),
         }
     }
@@ -110,8 +117,14 @@ impl Source {
     /// report doesn't say which part a loss belongs to, so its parts go by [`Self::of`].
     fn alone(model: &Model, report: &Report) -> Self {
         let source = Self::of(model);
-        let left_out = left_out_faces(report);
+        let named = left_out_faces(report);
+        // Faces of a feature that the reader rebuilt itself are there, though it names them.
+        let any_rebuilt = named > 0 && model.ir.geometry.bodies.iter().any(rebuilt);
+        let left_out = if any_rebuilt { 0 } else { named };
         Self {
+            // A body that was read beside a rebuilt one may lack some of the faces named.
+            first_feature_only: any_rebuilt
+                && !(only_feature(model) && model.ir.geometry.bodies.iter().all(rebuilt)),
             faces: source.faces.saturating_add(left_out),
             unread_faces: source.unread_faces.saturating_add(left_out),
             ..source
@@ -128,6 +141,41 @@ impl Source {
             ..MissingGeometry::default()
         }
     }
+}
+
+/// Whether the reader built `body` itself, from the first feature of the part. It does so only when
+/// it gave the stored faces of that feature up, so these are no missing faces.
+fn rebuilt(body: &cadmpeg_ir::topology::Body) -> bool {
+    ["creo:feature:extrusion#", "creo:feature:revolution#"]
+        .iter()
+        .any(|built| body.id.as_str().starts_with(built))
+}
+
+/// Whether the history in `rows` has exactly one feature that can shape the part. A suppressed
+/// one shapes nothing; one whose kind is not known counts.
+fn one_shaping_feature(rows: &[serde_json::Value]) -> bool {
+    use serde_json::Value;
+    let text = |value: Option<&Value>| value.and_then(Value::as_str).map(str::to_owned);
+    let mut shaping = rows.iter().filter(|row| {
+        let kind = match text(row.pointer("/definition/kind")).as_deref() {
+            Some("operation") => text(row.pointer("/definition/value/kind")),
+            kind => kind.map(str::to_owned),
+        };
+        let shapes_nothing = kind.is_some_and(|kind| {
+            kind.starts_with("datum")
+                || matches!(kind.as_str(), "sketch" | "spatial_sketch" | "tree_node")
+        });
+        !shapes_nothing && row.get("suppressed").and_then(Value::as_bool) != Some(true)
+    });
+    shaping.next().is_some() && shaping.next().is_none()
+}
+
+/// Whether the part's history has exactly one feature that can shape it.
+fn only_feature(model: &Model) -> bool {
+    serde_json::to_value(&model.ir.model.features)
+        .ok()
+        .and_then(|rows| rows.as_array().map(|rows| one_shaping_feature(rows)))
+        .unwrap_or(false)
 }
 
 /// The volume the source states for all its solids together. Any other statement (of some
@@ -159,9 +207,19 @@ fn stated_volume(model: &Model) -> Option<f64> {
     (volumes.next().is_none() && volume > 0.0).then_some(volume)
 }
 
-/// How many faces the reader names as left out of the geometry.
+/// How many faces the reader names as left out of the geometry: those of a component in one note,
+/// and a face it gives up by itself in a note of its own. A face that both name counts once.
 fn left_out_faces(report: &Report) -> u64 {
     const LEFT_OUT: &str = "creo/geometry.brep-compact-frame-component-unresolved";
+    const GIVEN_UP: &str = "decode/record.undecoded";
+    let given_up = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(GIVEN_UP))
+        .filter_map(|loss| {
+            let record = loss.detail.strip_prefix("record creo:visibgeom:face#")?;
+            record.split_once(" given up: ")?.0.parse().ok()
+        });
     let faces: std::collections::BTreeSet<u32> = report
         .losses()
         .iter()
@@ -169,6 +227,7 @@ fn left_out_faces(report: &Report) -> u64 {
         .filter_map(|loss| loss.detail.split_once('[')?.1.split_once(']'))
         .flat_map(|(list, _)| list.split(','))
         .filter_map(|face| face.trim().parse().ok())
+        .chain(given_up)
         .collect();
     faces.len() as u64
 }
@@ -241,6 +300,34 @@ pub(crate) fn opened(model: &Model, opened: &Opened, report: &mut Report) {
     report.record_missing_geometry(judge(&Source::of(model), opened));
 }
 
+/// Says how many bodies of the written design are open surfaces. What was said of a design opened
+/// earlier no longer holds and goes, also when SolidCraft didn't open this one (`None`), and so does
+/// what was said of a part of the assembly by itself, whose note names the part. A surface model has
+/// open surfaces too, so this is a note and leaves the exit code alone.
+pub(crate) fn note_open_surfaces(opened: Option<&Opened>, report: &mut Report) {
+    let earlier: Vec<(String, String)> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(OPEN_SURFACE))
+        .map(|loss| (loss.subject.clone(), loss.detail.clone()))
+        .collect();
+    for (subject, detail) in earlier {
+        report.withdraw(&subject, &detail);
+    }
+    let detail = match opened.map_or(0, |opened| opened.open_surfaces) {
+        0 => return,
+        1 => "1 body is an open surface, not a solid.".to_owned(),
+        n => format!("{n} bodies are open surfaces, not solids."),
+    };
+    report.push_coded_at(
+        Stage::SolidCraft,
+        Severity::Info,
+        GEOMETRY,
+        OPEN_SURFACE,
+        detail,
+    );
+}
+
 /// As [`opened`], for a part converted on its own.
 pub(crate) fn opened_alone(model: &Model, opened: &Opened, report: &mut Report) {
     let source = Source::alone(model, report);
@@ -263,7 +350,11 @@ fn record_unchecked(source: &Source, report: &mut Report) {
         .missing_geometry()
         .find(|known| known.same_part(&record))
         .cloned();
-    if known.is_none() && source.unread_faces == 0 && source.unread_edges == 0 {
+    if known.is_none()
+        && source.unread_faces == 0
+        && source.unread_edges == 0
+        && !source.first_feature_only
+    {
         return;
     }
     let known = known.unwrap_or(record);
@@ -271,6 +362,7 @@ fn record_unchecked(source: &Source, report: &mut Report) {
         faces: known.faces.max(source.faces),
         faces_missing: known.faces_missing.max(source.unread_faces),
         edges_unread: source.unread_edges,
+        first_feature_only: source.first_feature_only,
         unchecked: true,
         ..known
     });
@@ -330,13 +422,16 @@ fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
             // a surface.
             || (volume_matches.is_none() && source.unread_faces == 0 && !opened.omitted)
             || (opened.faces.is_some() && short == 0));
-    if complete {
+    // Nothing but a matching volume shows that later features changed nothing.
+    let first_feature_only = source.first_feature_only && volume_matches != Some(true);
+    if complete && !first_feature_only {
         return source.record();
     }
     MissingGeometry {
         faces_missing: short.max(source.unread_faces),
         open_solids: without_volume.saturating_sub(no_volume),
         no_volume,
+        first_feature_only,
         bodies_missing,
         ..source.record()
     }
@@ -362,6 +457,7 @@ mod tests {
             with_volume: 1,
             closed_without_volume: 0,
             faces: Some(faces),
+            open_surfaces: 0,
             volume: 1000.0,
             omitted: false,
         }
@@ -577,6 +673,217 @@ mod tests {
             message(&source, &open_surface(27)).as_deref(),
             Some("3 of 30 faces are missing from \"Cover\".")
         );
+    }
+
+    #[test]
+    fn faces_the_reader_gives_up_one_by_one_are_missing() {
+        let mut report = Report::default();
+        let mut note = |code: &str, detail: &str| {
+            report.push_coded_at(Stage::Project, Severity::Degraded, GEOMETRY, code, detail);
+        };
+        let given_up = "decode/record.undecoded";
+        note(
+            given_up,
+            "record creo:visibgeom:face#273 given up: no loops",
+        );
+        note(
+            given_up,
+            "record creo:visibgeom:face#273 given up: no carrier",
+        );
+        note(given_up, "record creo:visibgeom:face#56 given up: no loops");
+        // Neither another kind of record nor another code is a face.
+        note(
+            given_up,
+            "record creo:visibgeom:curve#7 given up: no carrier",
+        );
+        note(
+            "creo/other",
+            "record creo:visibgeom:face#8 given up: no loops",
+        );
+        note(
+            "creo/geometry.brep-compact-frame-component-unresolved",
+            "source component has unresolved faces [56, 65]; its admitted face set is incomplete",
+        );
+        opened_alone(&part(), &open_surface(0), &mut report);
+        assert_eq!(
+            report.missing_geometry_message().as_deref(),
+            Some("3 of 3 faces are missing from \"Cover\".")
+        );
+    }
+
+    #[test]
+    fn the_last_opened_design_says_how_many_surfaces_are_open() {
+        let surface_open = |open_surfaces| Opened {
+            open_surfaces,
+            ..open_surface(6)
+        };
+        let mut report = Report::default();
+        for (count, said) in [
+            (0, None),
+            (2, Some("2 bodies are open surfaces, not solids.")),
+            (1, Some("1 body is an open surface, not a solid.")),
+            (0, None),
+        ] {
+            note_open_surfaces(Some(&surface_open(count)), &mut report);
+            let notes: Vec<_> = report
+                .losses()
+                .iter()
+                .map(|loss| (loss.severity, loss.detail.as_str()))
+                .collect();
+            let expected: Vec<_> = said
+                .map(|said| (Severity::Info, said))
+                .into_iter()
+                .collect();
+            assert_eq!(notes, expected);
+            assert_eq!(report.incomplete_message(), None);
+        }
+        note_open_surfaces(Some(&surface_open(1)), &mut report);
+        note_open_surfaces(None, &mut report);
+        assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn the_whole_assembly_replaces_what_a_part_said_of_its_open_surfaces() {
+        let surface_open = |open_surfaces| Opened {
+            open_surfaces,
+            ..open_surface(6)
+        };
+        let with_part_notes = || {
+            let mut assembly = Report::default();
+            for part in ["Cover", "Base"] {
+                let mut report = Report::default();
+                note_open_surfaces(Some(&surface_open(1)), &mut report);
+                assembly.append_prefixed(report, part);
+            }
+            assert_eq!(assembly.losses().len(), 2);
+            assembly
+        };
+        let mut report = with_part_notes();
+        note_open_surfaces(Some(&surface_open(3)), &mut report);
+        let notes: Vec<_> = report
+            .losses()
+            .iter()
+            .map(|loss| (loss.subject.as_str(), loss.detail.as_str()))
+            .collect();
+        assert_eq!(
+            notes,
+            [(GEOMETRY, "3 bodies are open surfaces, not solids.")]
+        );
+        for opened in [None, Some(&surface_open(0))] {
+            let mut report = with_part_notes();
+            note_open_surfaces(opened, &mut report);
+            assert!(report.losses().is_empty());
+        }
+    }
+
+    /// The cube as the reader leaves it after it rebuilt the first feature of a Creo part itself,
+    /// with `features` as its history.
+    fn rebuilt_cube(features: serde_json::Value) -> Model {
+        let model = crate::testing::cube();
+        let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let body = wire["geometry"]["bodies"][0]["id"].clone();
+        let wire = wire
+            .to_string()
+            .replace(&body.to_string(), "\"creo:feature:extrusion#7:body\"");
+        let ir = dutchman_core::ir_wire::from_str(&wire).unwrap();
+        let mut model = crate::testing::with(
+            Model {
+                ir,
+                name: "Cover".to_owned(),
+                ..model
+            },
+            features,
+            serde_json::json!([]),
+        );
+        model.ir.model.declared_measures.clear();
+        model
+    }
+
+    #[test]
+    fn only_a_feature_that_can_shape_the_part_counts() {
+        use serde_json::json;
+        let row = |kind: &str, suppressed: bool| {
+            json!({"suppressed": suppressed,
+                "definition": {"kind": "operation", "value": {"kind": kind}}})
+        };
+        let (plane, sketch) = (row("datum_plane", false), row("sketch", false));
+        let (extrude, hole) = (row("extrude", false), row("hole", false));
+        assert!(one_shaping_feature(&[
+            plane.clone(),
+            sketch.clone(),
+            extrude.clone()
+        ]));
+        assert!(one_shaping_feature(&[extrude.clone(), row("hole", true)]));
+        assert!(!one_shaping_feature(&[extrude.clone(), hole]));
+        // What is not known may shape the part.
+        assert!(!one_shaping_feature(&[
+            extrude.clone(),
+            row("native", false)
+        ]));
+        assert!(!one_shaping_feature(&[extrude, json!({})]));
+        assert!(!one_shaping_feature(&[plane, sketch]));
+        assert!(!one_shaping_feature(&[]));
+    }
+
+    #[test]
+    fn later_features_that_were_not_read_make_a_rebuilt_part_incomplete() {
+        let source = Source {
+            first_feature_only: true,
+            ..source()
+        };
+        let expected = "only the first feature of \"Cover\" could be read, so later changes to its shape may be missing.";
+        assert_eq!(message(&source, &solid(27)).as_deref(), Some(expected));
+        // The stated volume of the finished part shows that nothing is missing.
+        let stated = |volume| Source {
+            volume: Some(volume),
+            ..source.clone()
+        };
+        assert_eq!(message(&stated(1000.0), &solid(27)), None);
+        assert!(message(&stated(900.0), &solid(27)).is_some());
+    }
+
+    #[test]
+    fn a_part_rebuilt_from_its_only_feature_misses_no_face() {
+        use crate::testing::feature;
+        let one = |key| {
+            feature(
+                key,
+                u64::from(key),
+                "Mystery",
+                serde_json::json!({"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}),
+            )
+        };
+        // The reader names two stored faces of the feature that it gave up.
+        let mut report = Report::default();
+        for face in [273, 274] {
+            report.push_coded_at(
+                Stage::Project,
+                Severity::Degraded,
+                GEOMETRY,
+                "decode/record.undecoded",
+                format!("record creo:visibgeom:face#{face} given up: no carrier"),
+            );
+        }
+        let single = rebuilt_cube(serde_json::json!([one(1)]));
+        let faces = single.ir.geometry.faces.len() as u64;
+        opened_alone(&single, &solid(faces), &mut report);
+        assert_eq!(report.missing_geometry_message(), None);
+        unchecked_alone(&single, &mut report);
+        assert_eq!(report.missing_geometry_message(), None);
+        // A second feature may have changed the shape.
+        let two = rebuilt_cube(serde_json::json!([one(1), one(2)]));
+        opened_alone(&two, &solid(faces), &mut report);
+        assert_eq!(
+            report.missing_geometry_message().as_deref(),
+            Some("only the first feature of \"Cover\" could be read, so later changes to its shape may be missing.")
+        );
+        // Beside a rebuilt body, one that was read may lack the faces that the reader names.
+        let mut mixed = single;
+        let mut read = mixed.ir.geometry.bodies.first().unwrap().clone();
+        read.id = cadmpeg_ir::ids::BodyId::mint("creo:brep:body#1").unwrap();
+        mixed.ir.geometry.bodies.push(read);
+        opened_alone(&mixed, &solid(faces), &mut report);
+        assert!(report.incomplete_message().is_some());
     }
 
     #[test]

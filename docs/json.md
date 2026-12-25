@@ -1065,6 +1065,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].edges_unread` | unsigned integer | Edges whose curves could not be read. | For each affected part. |
 | `missing_geometry.parts[].faces` | unsigned integer | Source face count. | For each affected part. |
 | `missing_geometry.parts[].faces_missing` | unsigned integer | Source faces absent from the result, including unread faces. | For each affected part. |
+| `missing_geometry.parts[].first_feature_only` | boolean | True when only the part's first feature could be read, so an unknown part of its shape may be missing. | For each affected part. |
 | `missing_geometry.parts[].message` | string | What is missing from this part. | For each affected part. |
 | `missing_geometry.parts[].name` | string | Part or body name. | For each affected part. |
 | `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces. | For each affected part. |
@@ -2997,6 +2998,7 @@ has. `ok` is then `false`, `verification.status` is `partial`, the `reason` code
 | `parts[].name` | The part. |
 | `parts[].message` | What is missing from this part. |
 | `parts[].faces`, `parts[].faces_missing` | Faces in the source, and how many of them the result lacks. Faces we couldn't read are included. |
+| `parts[].first_feature_only` | `true` when the part's stored faces couldn't be read and only its first feature could be rebuilt. What later features change may be missing, and we can't say how many faces that is. |
 | `parts[].edges_unread` | Edges whose curve we couldn't read, when SolidCraft didn't check the result. |
 | `parts[].solids`, `parts[].open_solids`, `parts[].solids_without_volume` | Solids in the source, how many open as open surfaces, and how many SolidCraft can't measure a volume for. |
 | `parts[].bodies`, `parts[].bodies_missing` | Bodies in the source, and how many the result lacks. |
@@ -3010,6 +3012,9 @@ found does not make the result partial.
 Faces and edges that we couldn't read always give a loss with their count, with the code
 `geometry/faces-not-read` or `geometry/edges-not-read`, even when the opened result is
 complete.
+
+When bodies of the geometry shown are open surfaces and not solids, one Info loss with the code
+`geometry/open-surface` says how many. A surface model has them too, so the exit code doesn't change.
 
 ### Steps that don't rebuild
 

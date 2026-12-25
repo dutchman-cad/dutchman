@@ -977,6 +977,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                     "solids_without_volume": part.no_volume,
                     "bodies": part.bodies,
                     "bodies_missing": part.bodies_missing,
+                    "first_feature_only": part.first_feature_only,
                     "checked": !part.unchecked,
                 })
             })
@@ -2247,6 +2248,7 @@ mod tests {
             solids: 2,
             bodies_missing: 1,
             bodies: 3,
+            first_feature_only: true,
             unchecked: true,
         });
         report.record_wrong_bodies(vec!["Test".into()]);

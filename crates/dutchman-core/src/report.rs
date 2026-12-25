@@ -442,6 +442,9 @@ pub struct MissingGeometry {
     pub bodies_missing: u64,
     /// Source bodies in the part.
     pub bodies: u64,
+    /// The reader could rebuild only the first feature of the part and gave its stored faces up,
+    /// so what the later features change is missing, and nobody knows how many faces that is.
+    pub first_feature_only: bool,
     /// SolidCraft did not open the result, so only what was read is known.
     pub unchecked: bool,
 }
@@ -454,6 +457,7 @@ impl MissingGeometry {
             && self.open_solids == 0
             && self.no_volume == 0
             && self.bodies_missing == 0
+            && !self.first_feature_only
     }
 
     /// Whether both describe the same part of the design.
@@ -553,6 +557,13 @@ impl MissingGeometry {
                         self.no_volume, self.solids
                     )
                 }
+            });
+        }
+        if self.first_feature_only {
+            said.push(if said.is_empty() {
+                format!("only the first feature of {name} could be read, so later changes to its shape may be missing")
+            } else {
+                "only its first feature could be read, so more may be missing".to_owned()
             });
         }
         if self.unchecked {
@@ -1045,6 +1056,19 @@ impl Report {
             detail: crate::counted_text(&detail.into()),
             stage,
         });
+    }
+
+    /// Takes back one loss recorded with [`Report::push`], for something that turned out not
+    /// to be written.
+    pub fn withdraw(&mut self, subject: &str, detail: &str) {
+        let detail = crate::counted_text(detail);
+        if let Some(at) = self
+            .losses
+            .iter()
+            .position(|loss| loss.subject == subject && loss.detail == detail)
+        {
+            self.losses.remove(at);
+        }
     }
 
     /// Records cadmpeg's loss notes from reading a file, each under its loss code: at the
