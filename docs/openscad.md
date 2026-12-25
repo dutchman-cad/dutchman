@@ -11,7 +11,9 @@ dutchman convert bracket.scad bracket.sc
 ```
 
 A script has no B-rep to compare against, so the check is SolidCraft's replay: every written
-feature must build, and the design must hold a body. The report says whether it did.
+feature must build, and the design must hold a body. The report says whether it did. If a
+statement is left out or built another way, the result is partial (exit code 3) and the report
+names it, even when every feature builds.
 
 ## What converts
 

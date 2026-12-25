@@ -1040,6 +1040,10 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `wrong_bodies.message` | string | How many bodies differ, and what to do. | With `wrong_bodies`. |
 | `wrong_bodies.count` | integer | Bodies of the original without a match, and bodies too many. | With `wrong_bodies`. |
 | `wrong_bodies.names` | array of strings | The names of those bodies, at most 100. | With `wrong_bodies`. |
+| `script_differences` | object | The design is not the shape its OpenSCAD script describes; see [Designs that differ from their script](#designs-that-differ-from-their-script). | When a statement of the script is left out or built another way. |
+| `script_differences.message` | string | How many places differ, the first three, and what to do. | With `script_differences`. |
+| `script_differences.count` | integer | Statements left out or built another way. | With `script_differences`. |
+| `script_differences.statements` | array of strings | What became of each, at most 100. | With `script_differences`. |
 | `failed_steps` | object | Steps of the written design that SolidCraft can't rebuild; see [Steps that don't rebuild](#steps-that-dont-rebuild). | When the finished file has such a step. |
 | `failed_steps.message` | string | How many steps fail, the first of them, and what to do. | With `failed_steps`. |
 | `failed_steps.steps` | array of objects | The steps that fail. | With `failed_steps`. |
@@ -3013,6 +3017,14 @@ with the same assembly written from its original geometry. If a body has another
 `ok` is `false`, `verification.status` is `partial`, and the exit code is 3. The `reason` code is
 `wrong_bodies`, unless geometry or parts are also missing. The file keeps its history, also in a
 folder run with a STEP file of the same name beside it.
+
+### Designs that differ from their script
+
+SolidCraft can rebuild a design whose shape isn't the one its OpenSCAD script describes. When a
+statement is left out or built another way, such as a `linear_extrude` with a twist, `ok` is `false`,
+`verification.status` is `partial`, and the exit code is 3. `script_differences` says what became of
+each statement. The `reason` code is `differs_from_script`, unless steps don't rebuild. Losses that
+leave the shape alone, such as an expression kept as its value, don't count.
 
 ### FreeCAD relationship losses
 
