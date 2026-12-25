@@ -95,8 +95,8 @@ fn balled() -> Model {
             let at = sum / 4.0;
             // Out of the cube on the axis the side is across.
             match at {
-                at if at == 0.0 => -RISE,
-                at if at == 10.0 => 10.0 + RISE,
+                0.0 => -RISE,
+                10.0 => 10.0 + RISE,
                 at => at,
             }
         });
