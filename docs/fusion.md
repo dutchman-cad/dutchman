@@ -722,8 +722,8 @@ Each piece is told apart by which side of the plane its vertices lie on, and the
 facing the piece that the source treats as the split body: the one with its id, or else its name. A piece whose body
 has a placement of its own is placed by it first, so a piece of a moved body is named too.
 A Split Body by a plane needs only the list of bodies right before it, so it also works when that
-model is too large to read face by face. A Split Face whose tool is a body that can't be read is left
-out like one with any other unread tool, and the features after it keep their history.
+model is too large to read face by face. A Split Face whose tool is picked as a body by Fusion's own
+record is left out with its reason, and the features after it can keep their history.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.

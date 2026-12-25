@@ -3728,53 +3728,49 @@ fn native_cube() -> Value {
         "resolved":[{"kind":"body","value":"synthetic:cube:body#0"}]})
 }
 
-/// A split of the picked cube by the XY plane, which keeps every piece. `form` says what the
-/// pieces are.
-fn split_by_the_xy_plane(form: &str) -> Value {
+/// A split of the picked `body` by the XY plane, which keeps every piece.
+fn split_by_the_xy_plane(body: &str) -> Value {
+    let mut pick = native_cube();
+    pick["resolved"][0]["value"] = json!(body);
     json!({"kind":"split","value":{"mode":{"kind":"by_tools",
-        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[native_cube()]}},
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
         "tools":{"kind":"plane","inputs":[{
             "role":{"subject":"whole","relation":{"kind":"coincident"}},
             "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named",
                 "value":[{"target":{"kind":"principal","value":{"entity":"xy_plane"}}}]}}}}],
             "after":[],"resolved_in":{}},
-        "kept":{"kind":"all","value":{"form":form}}},
+        "kept":{"kind":"all","value":{"form":"bodies"}}},
         "native_options":{},"source_settings":{}}})
 }
 
 #[test]
 fn a_split_of_a_whole_body_by_a_plane_needs_only_the_bodies_of_its_input() {
+    let cube = "synthetic:cube:body#0";
     // The state right before the split, and one that only a sketch and a plane follow.
     for between in [vec![], vec![sketch_feature(2), plane_feature(3)]] {
-        let (row, messages) = stepped_after(
-            between,
-            "Split",
-            split_by_the_xy_plane("bodies"),
-            |records| vec![state(1, 1, records)],
-        );
+        let (row, messages) =
+            stepped_after(between, "Split", split_by_the_xy_plane(cube), |records| {
+                vec![state(1, 1, records)]
+            });
         assert_eq!(row["kind"], "split_body", "{row} {messages}");
-        assert_eq!(
-            row["value"]["targets"]["value"]["bodies"],
-            json!(["synthetic:cube:body#0"])
-        );
+        assert_eq!(row["value"]["targets"]["value"]["bodies"], json!([cube]));
         assert_eq!(row["value"]["pieces"], "all");
     }
 }
 
 #[test]
-fn a_split_whose_input_does_not_hold_the_picked_body_stays_refused() {
-    let (row, messages) = stepped_after(
-        vec![],
-        "Split",
-        split_by_the_xy_plane("bodies"),
-        |records| {
-            let mut other = records.clone();
-            other["bodies"][0]["id"] = json!("synthetic:other:body#0");
-            other["regions"][0]["body"] = json!("synthetic:other:body#0");
-            vec![state(1, 1, &other)]
-        },
-    );
-    assert_ne!(row["kind"], "split_body", "{row} {messages}");
+fn a_split_takes_only_a_body_that_its_large_input_holds() {
+    let other = "synthetic:other:body#0";
+    for (picked, held) in [(other, true), ("synthetic:cube:body#0", false)] {
+        let (row, messages) =
+            stepped_after(vec![], "Split", split_by_the_xy_plane(picked), |records| {
+                let mut records = records.clone();
+                records["bodies"][0]["id"] = json!(other);
+                records["regions"][0]["body"] = json!(other);
+                vec![state(1, 1, &records)]
+            });
+        assert_eq!(row["kind"] == "split_body", held, "{row} {messages}");
+    }
 }
 
 #[test]

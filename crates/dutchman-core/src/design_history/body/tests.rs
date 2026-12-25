@@ -511,7 +511,10 @@ fn a_body_tool_that_is_not_read_leaves_out_a_face_split_but_stops_a_body_split()
     // Splitting faces changes no volume, so the steps after it can go on.
     let (row, _) = split("face", "faces").unwrap();
     assert_eq!(row["kind"], "split_face");
-    assert_eq!(row["value"]["tool"], json!({"kind":"unresolved"}));
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"body","value":{"kind":"unresolved"}})
+    );
     assert!(split("body", "bodies").is_err());
 }
 

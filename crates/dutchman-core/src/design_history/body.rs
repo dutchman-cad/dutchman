@@ -221,8 +221,10 @@ pub(super) fn project(
                         Ok(bodies) => {
                             json!({"kind":"body","value":{"kind":"bodies","value":bodies}})
                         }
-                        // As for any other tool, only the face split itself is left out.
-                        Err(_) if label == "split_face" => json!({"kind":"unresolved"}),
+                        // As for faces that are not read, only the face split itself is left out.
+                        Err(_) if label == "split_face" => {
+                            json!({"kind":"body","value":{"kind":"unresolved"}})
+                        }
                         Err(reason) => return Err(reason),
                     },
                     Some("faces") if label == "split_face" => {

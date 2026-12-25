@@ -794,3 +794,26 @@ fn result_row(id: &str, bodies: &[String], sample: Option<Value>) -> Option<Valu
     (!members.is_empty())
         .then(|| json!({"id":format!("design-result:{id}"),"output_of":id,"members":members}))
 }
+
+#[cfg(test)]
+mod split_tests {
+    use super::splits_bodies_by_a_plane;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_split_into_bodies_by_a_plane_needs_no_faces() {
+        let split = |form, tool: &str| {
+            json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+                "tools":{"kind":tool},"kept":{"kind":"all","value":form}}}})
+        };
+        let bodies = json!({"form":"bodies"});
+        assert!(splits_bodies_by_a_plane(&split(bodies.clone(), "plane")));
+        assert!(!splits_bodies_by_a_plane(&split(bodies, "geometry")));
+        // Pieces that are faces, or that the source doesn't state.
+        assert!(!splits_bodies_by_a_plane(&split(
+            json!({"form":"faces"}),
+            "plane"
+        )));
+        assert!(!splits_bodies_by_a_plane(&split(json!({}), "plane")));
+    }
+}
