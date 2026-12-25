@@ -51,6 +51,23 @@ fn unmoved(body: &Body) -> bool {
         .is_none_or(|placed| placed == Transform::identity())
 }
 
+/// Whether `body` has a cylinder or cone after a hole that it did not have before.
+pub(super) fn gains_wall(before: &Topology, after: &Topology, body: &str) -> bool {
+    let round = |topology: &Topology| -> Vec<Value> {
+        surfaces(topology, &faces(topology, body))
+            .into_iter()
+            .filter(|surface| {
+                matches!(
+                    surface.get("kind").and_then(Value::as_str),
+                    Some("cylinder" | "cone")
+                )
+            })
+            .collect()
+    };
+    let earlier = round(before);
+    round(after).iter().any(|wall| !earlier.contains(wall))
+}
+
 fn surfaces(topology: &Topology, ids: &BTreeSet<String>) -> Vec<Value> {
     let carriers: BTreeMap<&str, &SurfaceGeometry> = topology
         .surfaces

@@ -1822,10 +1822,10 @@ fn hole_target_uses_complete_topology_at_its_own_endpoints() {
             vec![state(1, 1, &before), state(2, 2, &after)]
         });
         let index = super::StateIndex::new(&ir);
-        let result = index.unique_hole_target(&feature_id(2));
+        let result = index.hole_targets(&feature_id(2));
         match case {
             "one" | "forward_base" | "name_collision" => {
-                assert_eq!(result.unwrap(), "synthetic:earlier:body#0", "{case}");
+                assert_eq!(result.unwrap(), ["synthetic:earlier:body#0"], "{case}");
             }
             "two_outputs" | "two_outputs_reversed" => {
                 assert!(result.unwrap_err().contains("output state is ambiguous"));
@@ -3529,7 +3529,7 @@ fn states_that_omit_a_history_name_no_sole_result_and_bound_no_window() {
     let index = super::StateIndex::new(&ir);
     assert_eq!(index.sole_result(&feature_id(1)), None);
     assert!(index.input_may_hold_bodies(&feature_id(2)));
-    assert!(index.unique_hole_target(&feature_id(2)).is_err());
+    assert!(index.hole_targets(&feature_id(2)).is_err());
     let feature = feature_id(2);
     assert!(index
         .body_windows(&std::collections::BTreeSet::from([feature.as_str()]))
@@ -3775,10 +3775,44 @@ fn a_saved_free_edge_is_no_body_that_a_hole_changes() {
     });
     let index = super::StateIndex::new(&ir);
     assert_eq!(
-        index.unique_hole_target(&feature_id(2)).unwrap(),
-        "synthetic:earlier:body#0"
+        index.hole_targets(&feature_id(2)).unwrap(),
+        ["synthetic:earlier:body#0"]
     );
     assert!(index.input_wires(&feature_id(2)).is_empty());
+}
+
+#[test]
+fn a_hole_through_two_bodies_changes_both() {
+    let targets = |bored: &[&str]| {
+        let ir = history(|earlier, _| {
+            let mut before = earlier.clone();
+            for name in ["second", "third"] {
+                add(&mut before, &named_body(earlier, name));
+            }
+            let mut after = before.clone();
+            for name in ["earlier", "second"] {
+                if bored.contains(&name) {
+                    bore_into(&mut after, name);
+                } else {
+                    // Changed, but not by a wall of the hole.
+                    for body in after["bodies"].as_array_mut().unwrap() {
+                        if body["id"] == format!("synthetic:{name}:body#0") {
+                            body["name"] = json!("Renamed");
+                        }
+                    }
+                }
+            }
+            vec![state(1, 1, &before), state(2, 2, &after)]
+        });
+        super::StateIndex::new(&ir).hole_targets(&feature_id(2))
+    };
+    assert_eq!(
+        targets(&["earlier", "second"]).unwrap(),
+        ["synthetic:earlier:body#0", "synthetic:second:body#0"]
+    );
+    assert!(targets(&["earlier"])
+        .unwrap_err()
+        .contains("not each of them gained a wall"));
 }
 
 #[test]
@@ -3935,10 +3969,7 @@ fn the_pass_gives_each_reader_the_answer_it_gets_alone() {
         assert_eq!(shell.is_some(), !two_bodies, "{case}");
         assert_eq!(own_input(&plan, 100).get("shell_result"), shell.as_ref());
         let holes = if two_bodies {
-            BTreeMap::from([(
-                feature_id(110),
-                alone().unique_hole_target(&feature_id(110)),
-            )])
+            BTreeMap::from([(feature_id(110), alone().hole_targets(&feature_id(110)))])
         } else {
             BTreeMap::new()
         };

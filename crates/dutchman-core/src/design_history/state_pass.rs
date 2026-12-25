@@ -291,7 +291,7 @@ pub(super) fn read(
                 if hole::omits(bodies) || (several && index.omits_bodies(id)) {
                     hole_changes.insert(id.clone(), index.hole_change(id));
                 } else if several {
-                    hole_targets.insert(id.clone(), index.unique_hole_target(id));
+                    hole_targets.insert(id.clone(), index.hole_targets(id));
                 }
                 if !wires.is_empty() {
                     hole_wires.insert(id.clone(), wires);

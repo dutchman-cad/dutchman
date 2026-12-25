@@ -1747,9 +1747,10 @@ impl<'a> StateIndex<'a> {
         target
     }
 
-    /// A single modified body, using the feature's timeline endpoints rather than
-    /// the storage base (which may point forward in the timeline).
-    pub(super) fn unique_hole_target(&self, feature: &str) -> Result<String, String> {
+    /// The modified bodies, using the feature's timeline endpoints rather than the storage
+    /// base (which may point forward in the timeline). Where several bodies changed, each of
+    /// them has to gain a wall of the hole.
+    pub(super) fn hole_targets(&self, feature: &str) -> Result<Vec<String>, String> {
         let missing = "its input or output state is missing";
         let place = self.outputs.places.get(feature).ok_or(missing)?;
         if self.omits_around(place) {
@@ -1770,14 +1771,26 @@ impl<'a> StateIndex<'a> {
         if !old.keys().eq(new.keys()) {
             return Err("a body appeared or vanished across the hole".into());
         }
-        let mut changed = old
+        let targets: Vec<String> = old
             .iter()
-            .filter(|(id, records)| new.get(*id) != Some(*records));
-        let (target, _) = changed.next().ok_or("no body changed across the hole")?;
-        if changed.next().is_some() {
-            return Err("several bodies changed across the hole; multiple hole targets are not supported yet".into());
+            .filter(|(id, records)| new.get(*id) != Some(*records))
+            .map(|(id, _)| id.clone())
+            .collect();
+        let (before, after) = (input.state.records(), output.state.records());
+        match targets.as_slice() {
+            [] => Err("no body changed across the hole".into()),
+            [_] => Ok(targets),
+            several => {
+                if several
+                    .iter()
+                    .all(|body| hole_change::gains_wall(before, after, body))
+                {
+                    Ok(targets)
+                } else {
+                    Err("several bodies changed across the hole, and not each of them gained a wall of it".into())
+                }
+            }
         }
-        Ok(target.clone())
     }
 
     /// The input bodies a step changed, read from the stored states on each side of it. A body

@@ -939,8 +939,8 @@ struct Plan<'a> {
     /// For each Boolean or combine with a pick the source does not resolve, what the states
     /// around it show it did to its input bodies, or why they do not show it.
     touched_bodies: BTreeMap<String, Result<states::Touched, String>>,
-    /// The one body each hole with unread targets changes among several, or why none is proven.
-    hole_targets: BTreeMap<String, Result<String, String>>,
+    /// The bodies each hole with unread targets changes among several, or why none is proven.
+    hole_targets: BTreeMap<String, Result<Vec<String>, String>>,
     /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
     /// and axis still have to confirm it.
     hole_changes: BTreeMap<String, Result<states::HoleChange, states::NoChange>>,

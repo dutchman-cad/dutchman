@@ -168,10 +168,10 @@ pub(super) fn project(
         .filter(|_| infer_body)
         .and_then(|change| change.as_ref().ok());
     if infer_body && change.is_none() {
-        if let Some(Ok(body)) = plan.hole_targets.get(feature) {
+        if let Some(Ok(bodies)) = plan.hole_targets.get(feature) {
             row.insert(
                 "targets".to_owned(),
-                json!({"kind":"bodies","value":[body]}),
+                json!({"kind":"bodies","value":bodies}),
             );
         } else {
             row.insert("infer_target_body".to_owned(), json!(true));

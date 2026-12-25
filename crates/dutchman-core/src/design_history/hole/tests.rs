@@ -854,7 +854,7 @@ fn a_hole_in_a_body_named_by_its_feature_maps_like_the_resolved_body() {
 }
 
 #[test]
-fn a_proven_multibody_hole_writes_only_its_target() {
+fn a_proven_multibody_hole_writes_only_its_targets() {
     let ir = design_only(
         vec![
             feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
@@ -866,8 +866,9 @@ fn a_proven_multibody_hole_writes_only_its_target() {
     let design = serde_json::to_value(&ir.design).unwrap();
     let mut plan = super::Plan::new(&design).unwrap();
     plan.input_topologies
-        .push(json!({"input_of":feature_id(2),"bodies":["first","second"]}));
-    plan.hole_targets.insert(feature_id(2), Ok("second".into()));
+        .push(json!({"input_of":feature_id(2),"bodies":["first","second","third"]}));
+    let targets = vec!["second".to_owned(), "third".to_owned()];
+    plan.hole_targets.insert(feature_id(2), Ok(targets));
     let operation = hole(bore(4.0), |v| {
         v["targets"] = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
     });
@@ -882,7 +883,7 @@ fn a_proven_multibody_hole_writes_only_its_target() {
     .0;
     assert_eq!(
         row["value"]["targets"],
-        json!({"kind":"bodies","value":["second"]})
+        json!({"kind":"bodies","value":["second", "third"]})
     );
     assert!(row["value"].get("infer_target_body").is_none());
 }
