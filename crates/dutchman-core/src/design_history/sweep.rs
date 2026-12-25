@@ -559,6 +559,9 @@ fn native_options(op: &Value) -> Result<bool, String> {
             let refusal = match key.as_str() {
                 "dutchman:path_tangent" if value == &json!(false) => None,
                 "dutchman:path_tangent" => Some("sweeps that extend the path through tangent-connected edges are not mapped yet"),
+                // Fusion's "Chain Selection" switched off: the path is the picked curves and no
+                // others, which is how a path is read. Switched on, it is not stated.
+                "f3d:is_chain_selection" if value == &json!(false) => None,
                 "dutchman:linearize" if value == &json!(false) => None,
                 "dutchman:linearize" => Some("sweeps that simplify linear edges and planar faces are not mapped yet"),
                 "dutchman:extra_sections" if value == &json!(false) => None,
