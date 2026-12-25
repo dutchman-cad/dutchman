@@ -1988,7 +1988,7 @@ fn a_closed_corner_that_cannot_be_written_names_its_condition() {
         },
     )
     .unwrap_err();
-    assert!(offset.contains("not centred"), "{offset}");
+    assert!(offset.contains("not centered"), "{offset}");
     type Change = fn(&mut Value);
     let cases: [(Change, &str); 6] = [
         (
