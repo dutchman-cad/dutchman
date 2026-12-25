@@ -6284,7 +6284,7 @@ fn typed_part(
             own_patterns::adjusts(&feature.definition.operation)
         };
         if ir.design.features.iter().any(adjusts) {
-            own_patterns::record(&mut ir, slices.states(source)?, own);
+            own_patterns::record(&mut ir, source, slices.states(source)?, own);
         }
     }
     ir.set_scope(source.scope());

@@ -1864,9 +1864,8 @@ impl<'a> StateIndex<'a> {
                 .replaced
                 .iter()
                 .chain(change.results.iter().map(|(id, _)| id));
-            return if ids.all(|id| ends.contains(id.as_str()))
-                || crate::assembly::own_patterns::recorded(self.ir, feature)
-            {
+            let shown = crate::assembly::own_patterns::recorded(self.ir, feature);
+            return if ids.all(|id| ends.contains(id.as_str()) || shown.contains(id)) {
                 Ok(())
             } else {
                 Err(ELSEWHERE.into())

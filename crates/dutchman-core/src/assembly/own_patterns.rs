@@ -4,7 +4,7 @@
 //! states store for it. The states of a part's slice name no owners, so what the whole design
 //! says of them is noted on the slice before its history is mapped.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_core::text::NonBlankString;
 use cadmpeg_ir::design::feature::FeatureOperation;
@@ -12,6 +12,7 @@ use cadmpeg_ir::design::ops::body::{PatternMethod, PatternSeeds};
 use cadmpeg_ir::CadIr;
 
 use super::stored_states::Index;
+use crate::design_history::states::StateIndex;
 
 const ATTRIBUTE: &str = "dutchman.patterns-of-own-bodies";
 
@@ -23,22 +24,46 @@ pub(super) fn adjusts(operation: &FeatureOperation) -> bool {
     }))
 }
 
-/// Notes on `slice`, the part of the component `own`, its patterns that change and add only
-/// bodies of that component, as `index` read them from the whole design. The step has to be the
-/// component's own too: a state gives a body the owner it has last, which can be a later one.
-pub(super) fn record(slice: &mut CadIr, index: &Index, own: &str) {
-    let steps: BTreeSet<&str> = slice
+/// The bodies a pattern changes and adds, all of one component.
+pub(super) struct Changed {
+    pub owner: String,
+    pub bodies: BTreeSet<String>,
+}
+
+impl StateIndex<'_> {
+    /// What the pattern `step` changes and adds, when the states give all of it to one component.
+    pub(super) fn patterned(&self, step: &str) -> Option<Changed> {
+        let change = self.rewritten(step).ok()?;
+        let owner = self.sole_component(step, &change)?;
+        let made = change.results.into_iter().map(|(id, _)| id);
+        Some(Changed {
+            owner,
+            bodies: change.replaced.into_iter().chain(made).collect(),
+        })
+    }
+}
+
+/// Notes on `slice`, the part of the component `own`, the bodies its patterns change and add, as
+/// `index` read them from `source`, the whole design. Only for patterns whose bodies are all that
+/// component's. The step has to be its own in `source` too, where no step is adopted yet: a state
+/// gives a body the owner it has last, which can be a later one.
+pub(super) fn record(slice: &mut CadIr, source: &CadIr, index: &Index, own: &str) {
+    let kept: BTreeSet<&str> = slice
         .design
         .features
         .iter()
-        .filter(|feature| {
-            feature.component.as_ref().map(|id| id.as_str()) == Some(own)
-                && index
-                    .pattern_owners
-                    .get(feature.id.as_str())
-                    .is_some_and(|owner| owner == own)
-        })
         .map(|feature| feature.id.as_str())
+        .collect();
+    let steps: BTreeMap<&str, &BTreeSet<String>> = source
+        .design
+        .features
+        .iter()
+        .filter(|feature| kept.contains(feature.id.as_str()))
+        .filter(|feature| feature.component.as_ref().map(|id| id.as_str()) == Some(own))
+        .filter_map(|feature| {
+            let changed = index.patterned.get(feature.id.as_str())?;
+            (changed.owner == own).then_some((feature.id.as_str(), &changed.bodies))
+        })
         .collect();
     if steps.is_empty() {
         return;
@@ -54,13 +79,14 @@ pub(super) fn record(slice: &mut CadIr, index: &Index, own: &str) {
     }
 }
 
-/// Whether [`record`] noted `step` on `ir`.
-pub(crate) fn recorded(ir: &CadIr, step: &str) -> bool {
+/// The bodies [`record`] noted for `step` on `ir`.
+pub(crate) fn recorded(ir: &CadIr, step: &str) -> BTreeSet<String> {
     ir.source
         .as_ref()
         .and_then(|source| source.attributes.get(&NonBlankString::new(ATTRIBUTE)?))
-        .and_then(|value| serde_json::from_str::<BTreeSet<String>>(value).ok())
-        .is_some_and(|steps| steps.contains(step))
+        .and_then(|value| serde_json::from_str::<BTreeMap<String, BTreeSet<String>>>(value).ok())
+        .and_then(|mut steps| steps.remove(step))
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -70,7 +96,6 @@ mod tests {
     use serde_json::{json, Value};
 
     use super::*;
-    use crate::design_history::states::StateIndex;
     use crate::design_history::tests::{
         blind, construction, design_only, extrude, feature, feature_id, new_body, square_sketch,
         xyz, FIRST_TIMELINE,
@@ -149,8 +174,22 @@ mod tests {
     }
 
     /// The part `PART` cut out of `ir`, as far as its history and states go: they name no owners.
-    fn slice() -> CadIr {
-        let wire = crate::ir_wire::to_value(&patterned("adjust", None)).unwrap();
+    /// With `foreign`, its state after the pattern also holds a body that a step of another part
+    /// made in between, as a slice without that step has it.
+    fn slice(foreign: bool) -> CadIr {
+        let mut wire = crate::ir_wire::to_value(&patterned("adjust", None)).unwrap();
+        if foreign {
+            let text = wire["geometry"].to_string();
+            let more: Value =
+                serde_json::from_str(&text.replace("synthetic:cube:", "synthetic:foreign:"))
+                    .unwrap();
+            let records = &mut wire["design"]["evaluations"][1]["content"]["delta"]["records"];
+            for (arena, rows) in more.as_object().unwrap() {
+                if let (Some(all), Some(rows)) = (records[arena].as_array_mut(), rows.as_array()) {
+                    all.extend(rows.clone());
+                }
+            }
+        }
         let text = wire.to_string().replace(
             &json!(FIRST_TIMELINE).to_string(),
             "\"dutchman:slice:container#timeline\"",
@@ -163,7 +202,6 @@ mod tests {
     #[test]
     fn a_part_takes_a_pattern_result_that_the_whole_design_shows_to_be_its_own() {
         let step = feature_id(2);
-        let index = |method, owners| Index::new(&patterned(method, Some(owners))).unwrap();
         for (method, owners, own, takes) in [
             ("adjust", [PART, PART], PART, true),
             // The bodies, or one of them, are another component's.
@@ -174,13 +212,24 @@ mod tests {
             // Identical copies need no stored result.
             ("identical", [PART, PART], PART, false),
         ] {
-            let mut slice = slice();
-            record(&mut slice, &index(method, owners), own);
-            assert_eq!(recorded(&slice, &step), takes, "{method} {owners:?} {own}");
-            let states = StateIndex::new(&slice);
-            let change = states.rewritten(&step).unwrap();
-            assert_eq!(change.results.len(), 2);
-            assert_eq!(states.stays_in_component(&step, &change).is_ok(), takes);
+            for foreign in [false, true] {
+                let whole = patterned(method, Some(owners));
+                let mut slice = slice(foreign);
+                // What a step adopted from another component looks like in the slice.
+                slice.design.features[1].component = serde_json::from_value(json!(own)).unwrap();
+                record(&mut slice, &whole, &Index::new(&whole).unwrap(), own);
+                let noted = recorded(&slice, &step).len();
+                assert_eq!(
+                    noted,
+                    if takes { 2 } else { 0 },
+                    "{method} {owners:?} {own}"
+                );
+                let states = StateIndex::new(&slice);
+                let change = states.rewritten(&step).unwrap();
+                assert_eq!(change.results.len(), if foreign { 3 } else { 2 });
+                let stays = states.stays_in_component(&step, &change);
+                assert_eq!(stays.is_ok(), takes && !foreign, "{stays:?}");
+            }
         }
     }
 }

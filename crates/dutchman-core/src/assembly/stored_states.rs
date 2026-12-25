@@ -41,9 +41,9 @@ pub(super) struct Index {
     pub settled: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
-    /// The one component that owns every body a pattern changes or adds, for the patterns whose
-    /// copies may differ.
-    pub pattern_owners: BTreeMap<String, String>,
+    /// What each pattern whose copies may differ changes and adds, when one component owns all
+    /// of it.
+    pub patterned: BTreeMap<String, super::own_patterns::Changed>,
     /// The features with two stored states that only they stand between, so that the difference
     /// shows everything they change.
     pub isolated: BTreeSet<String>,
@@ -209,7 +209,7 @@ impl Index {
             settled: BTreeSet::new(),
             consumed: super::consumed::Consumed::default(),
             isolated: BTreeSet::new(),
-            pattern_owners: BTreeMap::new(),
+            patterned: BTreeMap::new(),
             descendants: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
@@ -366,10 +366,8 @@ impl Index {
         for feature in &ir.design.features {
             let id = feature.id.as_str();
             if super::own_patterns::adjusts(&feature.definition.operation) {
-                let change = stored.rewritten(id).ok();
-                if let Some(owner) = change.and_then(|change| stored.sole_component(id, &change)) {
-                    self.pattern_owners.insert(id.to_owned(), owner);
-                }
+                self.patterned
+                    .extend(stored.patterned(id).map(|changed| (id.to_owned(), changed)));
             }
         }
         let mut links: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
