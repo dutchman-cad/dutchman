@@ -42,6 +42,15 @@ pub(super) fn body_free_marker(operation: &Value) -> Option<&'static str> {
     }
 }
 
+/// Why a pasted component that changes the bodies stops the history.
+pub(crate) const PASTE_CHANGES_BODIES: &str =
+    "a pasted component that changes the design's bodies is not supported yet";
+
+/// Whether this is Fusion's Copy/Paste of a component.
+pub(super) fn pastes_a_component(operation: &Value) -> bool {
+    kind(operation) == Some("native") && text(payload(operation), "kind") == Some("f3d:CopyPaste")
+}
+
 pub(super) fn project(
     operation: &Value,
     feature: &str,
@@ -78,6 +87,7 @@ fn name_step(step: Option<&str>, reason: String) -> String {
         Some("delete_faces") => "face deletion",
         Some("replace_faces") => "face replacement",
         Some("transform_bodies") => "body move",
+        Some("extract") => "body copy",
         Some("split") => "split",
         Some("combine") => "combine",
         _ => return reason,
@@ -246,6 +256,12 @@ fn project_operation(
             super::sheet::project(payload(operation), feature, plan, sketches, binder)
         }
         Some("stored") => {
+            if super::body::pasted::is_cut(operation) {
+                return Err(super::body::pasted::cut_refusal(operation, feature, plan));
+            }
+            if let Some(reason) = plan.cuts.get(feature) {
+                return Err(reason.clone());
+            }
             let value = payload(operation);
             refuse_stated(
                 value,
@@ -286,10 +302,13 @@ fn project_operation(
                 }
                 None => json!({"kind":"unresolved"}),
             };
-            Ok((
-                json!({"kind":"base_feature","value":{"bodies":bodies}}),
-                Vec::new(),
-            ))
+            let mut held = json!({"bodies":bodies});
+            if let (Some(why), Some(fields)) =
+                (super::body::pasted::note(operation), held.as_object_mut())
+            {
+                fields.insert("unsourced".into(), json!(why));
+            }
+            Ok((json!({"kind":"base_feature","value":held}), Vec::new()))
         }
         Some("primitive") => {
             let value = payload(operation);
@@ -305,6 +324,10 @@ fn project_operation(
             "move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "split"
             | "combine" | "delete_bodies",
         ) => super::body::project(operation, feature, plan, sketches, binder),
+        // Other sources state a refinement or a linked part as a copy too.
+        Some("extract") if super::body::pasted::is_copy(feature, operation) => {
+            super::body::project(operation, feature, plan, sketches, binder)
+        }
         Some("unresolved") if text(payload(operation), "family") == Some("thread") => Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".into()),
         Some("unresolved") => Err(super::json::kind_reason(
             "the source states only its family",

@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Design;
 use cadmpeg_ir::ids::ProductDefinitionId;
@@ -80,8 +81,70 @@ pub(super) fn refuse(
     Ok(())
 }
 
+/// Turns each paste in `pasted` that is not in `refused` into a step that holds the bodies it
+/// made. The part a body is pasted into has no source for it.
+pub(super) fn keep_as_stored(
+    slice: &mut Design,
+    pasted: &BTreeMap<String, Vec<String>>,
+    refused: &BTreeMap<String, &'static str>,
+) -> Result<(), String> {
+    for feature in &mut slice.features {
+        let id = feature.id.as_str();
+        let Some(bodies) = pasted.get(id).filter(|_| !refused.contains_key(id)) else {
+            continue;
+        };
+        feature.definition = serde_json::from_value(json!({"operation": {"kind": "stored",
+            "value": {"bodies": bodies, "tessellations": [], "origin": {"kind": "base"},
+                "native_options": {}, "source_settings": {}}}}))
+        .map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+/// States on each paste in `notes` what the whole design knows of it and the slice can't show.
+/// A step that was refused is no paste any more.
+pub(super) fn note_pastes(
+    slice: &mut Design,
+    notes: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    for feature in &mut slice.features {
+        let Some(note) = notes.get(feature.id.as_str()) else {
+            continue;
+        };
+        let mut definition =
+            serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+        if !matches!(
+            definition
+                .pointer("/operation/kind")
+                .and_then(Value::as_str),
+            Some("stored" | "extract")
+        ) {
+            continue;
+        }
+        let settings = definition
+            .pointer_mut("/operation/value")
+            .and_then(Value::as_object_mut)
+            .map(|value| value.entry("source_settings").or_insert_with(|| json!({})))
+            .and_then(Value::as_object_mut)
+            .ok_or("a paste has no settings to note its source in")?;
+        settings.insert(
+            crate::design_history::PASTE_NOTE.to_owned(),
+            json!({"kind": "text", "value": {"kind": "literal", "value": note}}),
+        );
+        feature.definition = serde_json::from_value(definition).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
 /// The identity of the timeline a slice writes.
 const TIMELINE: &str = "dutchman:slice:container#timeline";
+
+/// Whether `design` holds the history of one part, as [`retain`] writes it.
+pub(crate) fn is_slice(design: &Design) -> bool {
+    design.containers.iter().any(
+        |container| matches!(container, Container::Ordered { id, .. } if id.as_str() == TIMELINE),
+    )
+}
 
 /// Writes the history of the kept features of `design` into `slice`, whose design records were
 /// picked by identity from `design`. `carried` maps the sketches carried in from another

@@ -12918,6 +12918,136 @@ fn pasted_copies_are_imported_where_the_paste_stands_in_the_timeline() {
     );
 }
 
+/// The outcome of the step "Paste 1", and what the report notes of its stored bodies.
+fn paste_outcome(model: &Model) -> (dutchman_core::FeatureOutcome, Option<String>) {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = convert(model, &writer);
+    let outcome = report.outcome().unwrap();
+    let mut steps = outcome.features.iter();
+    let step = steps.find(|f| f.name.as_deref() == Some("Paste 1"));
+    let note = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some("history/pasted-body-stored"));
+    (step.unwrap().clone(), note.map(|loss| loss.detail.clone()))
+}
+
+/// A cube that is there without a step that made it, and a paste of it, as the design states
+/// them, with the states stored after each. The paste names its source when it is `resolved`.
+fn pasted_cube(resolved: bool) -> Model {
+    let cube = "synthetic:cube:body#0";
+    let copy = "synthetic:copy:body#0";
+    let mut pick = json!({"target": {"kind": "native", "value": {}},
+        "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}}});
+    if resolved {
+        pick["resolved"] = json!([{"kind": "body", "value": cube}]);
+    }
+    let model = Model {
+        ir: cadmpeg_ir::examples::unit_cube().unwrap().into(),
+        ..cube_with_history(10.0, first_profile(), None)
+    };
+    let model = common::with_design(
+        model,
+        vec![
+            common::feature(
+                1,
+                "Base Feature 1",
+                json!({"kind": "stored", "value": {"bodies": [cube], "tessellations": [],
+                    "origin": {"kind": "base"}, "native_options": {}, "source_settings": {}}}),
+            ),
+            common::feature(
+                2,
+                "Paste 1",
+                json!({"kind": "extract", "value": {
+                    "source": {"at": {"kind": "input"},
+                        "picks": {"kind": "named", "value": [pick]}},
+                    "native_options": {}, "source_settings": {}}}),
+            ),
+        ],
+        vec![],
+        vec![],
+    );
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let before = wire["geometry"].clone();
+    let copies: Value = serde_json::from_str(
+        &before
+            .to_string()
+            .replace("synthetic:cube:", "synthetic:copy:"),
+    )
+    .unwrap();
+    let mut after = before.clone();
+    for (arena, rows) in after.as_object_mut().unwrap() {
+        if let (Some(rows), Some(copies)) = (rows.as_array_mut(), copies[arena].as_array()) {
+            rows.extend(copies.iter().cloned());
+        }
+    }
+    let state = |n: u32, records: &Value, bodies: &[&str]| {
+        let mut delta =
+            serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+        delta["records"] = records.clone();
+        for body in bodies {
+            delta["owners"][*body] = json!(common::SCOPE);
+        }
+        json!({"id": format!("test:design:evaluation#{n}"), "scope": common::SCOPE,
+            "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": common::feature_id(n)}}},
+            "content": {"base": {"kind": "empty"}, "delta": delta}})
+    };
+    wire["design"]["evaluations"] =
+        json!([state(1, &before, &[cube]), state(2, &after, &[cube, copy])]);
+    wire["geometry"] = after;
+    // Only cadmpeg's Fusion steps are read as pastes.
+    let text = wire
+        .to_string()
+        .replace("synthetic:design:feature#", "f3d:design:feature#");
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&text).unwrap().into(),
+        ..model
+    }
+}
+
+#[test]
+fn a_paste_without_a_body_to_copy_reaches_the_writer_as_its_stored_copy() {
+    let _integration_test = crate::parallel_test();
+    for (resolved, kind, why) in [
+        // The source is proven, and its body is there only as the design ends.
+        (true, "move_body", "available only as the design ends"),
+        (false, "base_feature", "its source body is not resolved"),
+    ] {
+        let (step, note) = paste_outcome(&pasted_cube(resolved));
+        let mapped = dutchman_core::FeatureStatus::Mapped;
+        assert_eq!(step.status, mapped, "{:?}", step.reason);
+        assert_eq!(step.kind, kind);
+        assert!(note.as_ref().is_some_and(|n| n.contains(why)), "{note:?}");
+    }
+}
+
+#[test]
+fn solidcraft_replays_the_stored_copy_of_a_paste() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let verification = Verification::With(cli.clone());
+    if dutchman_solidcraft::SolidCraftVersion::detected(&verification)
+        < dutchman_solidcraft::SolidCraftVersion::V0_69_0
+    {
+        eprintln!("skipped: the stored copy of a paste is tested on SolidCraft 0.69 or newer");
+        return;
+    }
+    let writer = SolidCraftWriter::new().verification(verification);
+    for resolved in [true, false] {
+        let (bytes, report) = written_with(&pasted_cube(resolved), &writer);
+        let check = &report.outcome().unwrap().check;
+        assert_eq!(check, &Check::Verified, "{report:?}");
+        // The cube and its copy.
+        let found = volumes(&cli, &bytes);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|v| (v - 1000.0).abs() < 1e-3), "{found:?}");
+        let noted =
+            |loss: &dutchman_core::Loss| loss.code.as_deref() == Some("history/pasted-body-stored");
+        assert!(report.losses().iter().any(noted), "{report:?}");
+    }
+}
+
 /// The based cube with a later shell of its body, which changes it, and, when `nested`, the
 /// base feature's own body as the source keeps it: a history body with a nest of its own.
 fn based_cube_changed_later(nested: bool) -> Model {
