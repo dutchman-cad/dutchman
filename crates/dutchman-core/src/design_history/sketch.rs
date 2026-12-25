@@ -897,6 +897,36 @@ impl<'a> Sketches<'a> {
         loops <= 1 && fragments::one_region(&curves.iter().collect::<Vec<_>>())
     }
 
+    /// Whether no closed loop of the sketch lies inside a hole of another one, by proof. Such a
+    /// sketch has the same regions whether an island in a hole is material or not allowed.
+    pub(super) fn has_no_island(&self, sketch: &str) -> bool {
+        let sketch = self.resolve(sketch).unwrap_or(sketch);
+        if self.has_one_region(sketch) {
+            return true;
+        }
+        let boundary = self.without_helpers(sketch, &self.solid_boundary(sketch));
+        let Ok(curves) = self.curve_boundary(sketch, &boundary) else {
+            return false;
+        };
+        match self.prove_curve_boundary(sketch, &curves) {
+            Ok(Loops::Holed { .. } | Loops::Several(_)) => true,
+            // Outlines side by side may each have holes.
+            Ok(Loops::Regions(regions)) => {
+                let outlines = json!(regions
+                    .iter()
+                    .flat_map(|(outer, _)| outer.as_array().into_iter().flatten())
+                    .map(|edge| json!({"entity": edge.get("entity")}))
+                    .collect::<Vec<_>>());
+                matches!(
+                    self.prove_curve_boundary(sketch, &outlines),
+                    Ok(Loops::Several(_))
+                )
+            }
+            // One loop can also stand for a curve whose nesting nothing here proves.
+            Ok(Loops::One(_)) | Err(_) => false,
+        }
+    }
+
     /// Whether the sketch curve `entity` is a straight line that lies on the model-space line
     /// through `origin` along `direction`.
     pub(super) fn curve_on_line(

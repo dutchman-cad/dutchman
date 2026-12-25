@@ -2460,6 +2460,30 @@ fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     Ok(side)
 }
 
+/// Whether nesting the closed loops of the profile alternately, as the mapper does, is what the
+/// operation states. Where one level of holes is all it allows, that is so for a whole sketch
+/// without an island in a hole.
+fn nests_alternately(operation: &Value, sketches: &Sketches<'_>) -> bool {
+    match operation.get("loops").and_then(Value::as_str) {
+        Some("alternate") => true,
+        Some("one_level") => {
+            let picks = operation
+                .pointer("/profile/picks/value")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice);
+            let Some([pick]) = picks else {
+                return false;
+            };
+            pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch")
+                && pick
+                    .pointer("/target/value")
+                    .and_then(Value::as_str)
+                    .is_some_and(|sketch| sketches.has_no_island(sketch))
+        }
+        _ => false,
+    }
+}
+
 pub(super) fn extrude(
     operation: &Value,
     feature: &str,
@@ -2487,9 +2511,8 @@ fn extrude_of(
         profile
     };
     let open_side = open_profile_side(operation)?.map(str::to_owned);
-    // The mapper nests closed sketch loops alternately, matching this explicit rule.
     let mut operation = operation.clone();
-    if operation.get("loops").and_then(Value::as_str) == Some("alternate") {
+    if nests_alternately(&operation, sketches) {
         if let Some(fields) = operation.as_object_mut() {
             fields.remove("loops");
         }
@@ -2930,9 +2953,8 @@ pub(super) fn revolve(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
-    // The mapper nests closed sketch loops alternately, matching this explicit rule.
     let mut operation = operation.clone();
-    if operation.get("loops").and_then(Value::as_str) == Some("alternate") {
+    if nests_alternately(&operation, sketches) {
         if let Some(fields) = operation.as_object_mut() {
             fields.remove("loops");
         }

@@ -778,17 +778,64 @@ fn alternate_loops_keep_the_existing_nesting_projection() {
     assert_eq!(rows(&with_nesting), expected);
 }
 
+/// The square sketch with circles of these radii around its middle.
+fn square_with_circles(radii: &[f64]) -> (Value, Vec<Value>) {
+    let (sketch, mut entities) = square_sketch(1, 1);
+    for (k, radius) in radii.iter().enumerate() {
+        entities.push(json!({"id": format!("test:design:sketch-entity#circle{k}"),
+            "sketch": sketch_id(1),
+            "definition": {"kind": "free", "value": {"kind": "circle", "value": {
+                "center": {"u": 5.0, "v": 5.0}, "radius": radius}}},
+            "roles": [], "native_options": {}, "source_settings": {}}));
+    }
+    (sketch, entities)
+}
+
 #[test]
-fn stated_loops_refuse_the_feature_by_name() {
-    let nesting = json!("one_level");
-    let detail = refusal_with(
+fn one_level_of_holes_is_the_alternate_nesting_where_no_island_is_drawn() {
+    for operation in [
         extrude(1, Some(blind(5.0)), new_body()),
-        "loops",
-        nesting.clone(),
-    );
-    assert!(detail.contains("loop"), "{detail}");
-    let detail = refusal_with(revolve(1, blind(1.0)), "loops", nesting);
-    assert!(detail.contains("loop"), "{detail}");
+        revolve(1, blind(1.0)),
+    ] {
+        for radii in [&[][..], &[3.0]] {
+            let projected = |nesting: &str| {
+                let mut operation = operation.clone();
+                operation["value"]["loops"] = json!(nesting);
+                let mut ir = design_only(
+                    vec![feature(1, "Feature", operation)],
+                    vec![square_with_circles(radii)],
+                    None,
+                );
+                let mut report = Report::default();
+                let written = project(&mut ir, &mut report).unwrap();
+                assert_eq!(written.unprojected, 0, "{:?}", report.losses());
+                rows(&ir)
+            };
+            assert_eq!(projected("one_level"), projected("alternate"));
+        }
+    }
+}
+
+#[test]
+fn one_level_of_holes_with_an_island_refuses_the_feature_by_name() {
+    // The square, a hole in it and an island in the hole: the alternate nesting would add
+    // material that one level of holes does not have.
+    for mut operation in [
+        extrude(1, Some(blind(5.0)), new_body()),
+        revolve(1, blind(1.0)),
+    ] {
+        operation["value"]["loops"] = json!("one_level");
+        let mut ir = design_only(
+            vec![feature(1, "Feature", operation)],
+            vec![square_with_circles(&[3.0, 1.0])],
+            None,
+        );
+        let mut report = Report::default();
+        assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 1);
+        assert!(report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some(CODE_FEATURE) && loss.detail.contains("loop nesting")
+        }));
+    }
 }
 
 #[test]
