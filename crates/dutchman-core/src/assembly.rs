@@ -9864,31 +9864,24 @@ mod tests {
             let stored = json!({"kind": "stored", "value": {
                 "tessellations": [], "origin": {"kind": "base"},
                 "native_options": {}, "source_settings": {}}});
+            // One timeline for the whole design, of a component without a body. With several,
+            // an import already goes to the component that holds its body.
             let mut model = component_histories(
-                design::two_scopes(
-                    vec![
-                        design::feature(
-                            1,
-                            "Block",
-                            design::extrude(1, Some(design::blind(5.0)), design::new_body()),
-                        ),
-                        design::feature(2, "Import", stored),
-                    ],
-                    vec![design::square_sketch(1, 1)],
-                    &[2],
-                ),
+                design::design_only(vec![design::feature(2, "Import", stored)], Vec::new(), None),
                 "other",
                 false,
                 0,
             );
             let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            assert_eq!(wire["design"]["scopes"].as_array().unwrap().len(), 1);
+            wire["design"]["scopes"][0]["definition"] = json!("f3d:model:component#other");
             let body = wire["model"]["product_definitions"][0]["bodies"][0]
                 .as_str()
                 .unwrap()
                 .to_owned();
-            wire["design"]["features"][1]["definition"]["operation"]["value"]["bodies"] =
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["bodies"] =
                 json!([body]);
-            wire["design"]["scopes"][1]["current"] = current(&body);
+            wire["design"]["scopes"][0]["current"] = current(&body);
             assert!(wire["design"]["evaluations"]
                 .as_array()
                 .is_none_or(Vec::is_empty));
