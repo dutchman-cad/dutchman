@@ -4,10 +4,13 @@
 //! the edges around them ([`super::face_profile`]). SolidCraft picks a face by a point on it,
 //! on the body as it rebuilds it before the feature, so each face is written as a point inside
 //! it. A selection cadmpeg leaves native or unresolved is refused for that reason.
+//!
+//! The feature names the body it deletes from: without it, SolidCraft takes the face of any part
+//! that has one at the point, and parts touch. A step whose body stays unknown is refused.
 
 use serde_json::{json, Map, Value};
 
-use super::{face_profile, name, Context};
+use super::{face_profile, move_face, name, Context};
 
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     let selection = definition.get("faces").ok_or("its faces are not given")?;
@@ -31,11 +34,15 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         .get("heal")
         .and_then(Value::as_bool)
         .ok_or("whether it heals the gap is not given")?;
+    let body = move_face::picked_body(feature, selection, ctx)?;
     let id = ctx.id();
     let mut out = Map::new();
     out.insert("type".to_owned(), json!("delete_face"));
     out.insert("suppressed".to_owned(), json!(false));
     out.insert("faces".to_owned(), json!(points));
+    if let Some(body) = body {
+        out.insert("body".to_owned(), json!(body));
+    }
     out.insert("heal".to_owned(), json!(heal));
     out.insert("id".to_owned(), json!(id));
     out.insert(

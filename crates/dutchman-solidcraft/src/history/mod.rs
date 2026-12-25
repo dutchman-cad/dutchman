@@ -3457,6 +3457,38 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping) -> usize {
     count
 }
 
+/// Ends the history of a part of an assembly before the first step that deletes a face without
+/// naming its body: SolidCraft would take the face of any part that has one at that point.
+pub(crate) fn stop_at_bare_delete(mapping: &mut Mapping) {
+    let Some(row) = bare_delete(mapping) else {
+        return;
+    };
+    let why = "this step works on a body that no step of its part names, so inside an assembly \
+               it could change another part's body";
+    shorten(mapping, row, why.to_owned());
+}
+
+/// Whether a step of `mapping` deletes a face without naming its body.
+pub(crate) fn has_bare_delete(mapping: &Mapping) -> bool {
+    bare_delete(mapping).is_some()
+}
+
+/// The source row of the first step that deletes a face without naming its body.
+fn bare_delete(mapping: &Mapping) -> Option<usize> {
+    let history = mapping.result.as_ref().ok()?;
+    let step = history.features.iter().find(|feature| {
+        feature.get("type").and_then(Value::as_str) == Some("delete_face")
+            && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && feature.get("body").is_none()
+    })?;
+    // A step with no row of its own stops the whole history.
+    let id = step.get("id").and_then(Value::as_u64);
+    Some(
+        id.and_then(|id| history.sources.get(&id).copied())
+            .unwrap_or(0),
+    )
+}
+
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
 pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
     let first_blocker = mapping

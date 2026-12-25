@@ -2630,6 +2630,17 @@ fn a_retained_prefix_with_a_measured_source_state_difference_uses_the_final_impo
 
 /// The design's container with parameter `name`'s expression changed, every other entry kept.
 fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
+    with_document(bytes, |document| {
+        for param in document["params"].as_array_mut().unwrap() {
+            if param["name"] == name {
+                param["expr"] = json!(expr);
+            }
+        }
+    })
+}
+
+/// The design with its `document.json` edited by `change`.
+fn with_document(bytes: &[u8], change: impl Fn(&mut Value)) -> Vec<u8> {
     let mut archive = ZipArchive::new(Cursor::new(bytes.to_vec())).unwrap();
     let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
     for index in 0..archive.len() {
@@ -2639,11 +2650,7 @@ fn with_param(bytes: &[u8], name: &str, expr: &str) -> Vec<u8> {
         entry.read_to_end(&mut data).unwrap();
         if path == "document.json" {
             let mut document: Value = serde_json::from_slice(&data).unwrap();
-            for param in document["params"].as_array_mut().unwrap() {
-                if param["name"] == name {
-                    param["expr"] = json!(expr);
-                }
-            }
+            change(&mut document);
             data = serde_json::to_vec(&document).unwrap();
         }
         out.start_file(path, zip::write::SimpleFileOptions::default())
@@ -20601,6 +20608,121 @@ fn a_historical_face_is_deleted_by_a_point_inside_it() {
         assert!(
             p[0] > 1.0 && p[0] < 9.0 && p[1] > 1.0 && p[1] < 9.0,
             "a point well inside the top face: {p:?}"
+        );
+    }
+}
+
+/// The cube with its upright edge at (0, 0) chamfered by 1 mm, and with `deleted` a Delete Face
+/// that takes the chamfer away again.
+fn chamfered_cube_part(name: &str, deleted: bool) -> Model {
+    let model = input_blend(
+        "chamfer",
+        json!({"kind": "distance", "distance": 1.0}),
+        false,
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    if deleted {
+        let state = "test:touch:feature-input#4";
+        let corners = [
+            [1.0, 0.0, 0.0],
+            [1.0, 0.0, 10.0],
+            [0.0, 1.0, 10.0],
+            [0.0, 1.0, 0.0],
+        ];
+        let xyz = |at: [f64; 3]| json!({"x": at[0], "y": at[1], "z": at[2]});
+        let edges: Vec<Value> = (0..4)
+            .map(|k| {
+                let (a, b) = (corners[k], corners[(k + 1) % 4]);
+                let run: [f64; 3] = std::array::from_fn(|i| b[i] - a[i]);
+                let length = run.iter().map(|v| v * v).sum::<f64>().sqrt();
+                json!({"edge": format!("slope{k}"), "start": xyz(a), "end": xyz(b),
+                    "interior": xyz(std::array::from_fn(|i| (a[i] + b[i]) / 2.0)),
+                    "tangent": xyz(run.map(|v| v / length)),
+                    "supports": [], "faces": ["slope", format!("beside{k}")]})
+            })
+            .collect();
+        wire["model"]["feature_input_topologies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": state, "input_of": "f3d:model:feature#4",
+                "edges": ["slope0", "slope1", "slope2", "slope3"],
+                "faces": ["slope", "beside0", "beside1", "beside2", "beside3"],
+                "edge_geometry": edges, "bodies": [], "face_owners": [], "face_geometry": [],
+                "body_writers": [], "vertices": []}));
+        wire["model"]["features"].as_array_mut().unwrap().push(
+            json!({"id": "f3d:model:feature#4", "ordinal": 3, "name": "Chamfer away",
+                "suppressed": false, "dependencies": ["f3d:model:feature#3"],
+                "outputs": ["synthetic:cube:body#0"],
+                "definition": {"kind": "operation", "value": {"kind": "delete_face", "value": {
+                    "faces": {"kind": "historical", "value": {"state": state,
+                        "faces": ["slope"], "native": "synthetic selection"}},
+                    "heal": true}}},
+                "source_properties": {}, "source_content": []}),
+        );
+    }
+    Model {
+        name: name.to_owned(),
+        source_file: Some(format!("{name}.ipt")),
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+/// Two parts that lie on each other hold a face at the same point. SolidCraft takes a face
+/// picked by a point from whichever part it finds first, so the step has to name its body.
+#[test]
+fn solidcraft_deletes_the_face_of_the_steps_own_part_and_not_of_one_touching_it() {
+    let Some(cli) = solidcraft() else { return };
+    for own_first in [false, true] {
+        let mut model = assembly_of_histories();
+        let assembly = model.assembly.as_mut().unwrap();
+        assembly.parts = vec![
+            chamfered_cube_part("First", own_first),
+            chamfered_cube_part("Second", !own_first),
+        ]
+        .into();
+        assembly.placements.truncate(2);
+        assembly.placements[1].transform = assembly.placements[0].transform;
+        let (bytes, report) = written_with(&model, &replaying(&cli));
+        let document: Value = serde_json::from_reader(
+            ZipArchive::new(Cursor::new(&bytes))
+                .unwrap()
+                .by_name("document.json")
+                .unwrap(),
+        )
+        .unwrap();
+        let step = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["type"] == "delete_face")
+            .cloned()
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert!(step["body"].is_string(), "{step}");
+        // The cube is whole again, and its neighbor keeps the chamfer.
+        let expected = if own_first {
+            [1000.0, 995.0]
+        } else {
+            [995.0, 1000.0]
+        };
+        for (volume, wanted) in volumes(&cli, &bytes).into_iter().zip(expected) {
+            assert!(
+                (volume - wanted).abs() < 1e-3,
+                "{own_first}: {volume}, not {wanted}"
+            );
+        }
+        // Without the name, SolidCraft changes the first part, whichever part the step is in.
+        let bare = with_document(&bytes, |document| {
+            for step in document["features"].as_array_mut().unwrap() {
+                if step["type"] == "delete_face" {
+                    step.as_object_mut().unwrap().remove("body");
+                }
+            }
+        });
+        let bare = volumes(&cli, &bare);
+        assert!(
+            (bare[0] - 1000.0).abs() < 1e-3 && (bare[1] - 995.0).abs() < 1e-3,
+            "{bare:?}"
         );
     }
 }

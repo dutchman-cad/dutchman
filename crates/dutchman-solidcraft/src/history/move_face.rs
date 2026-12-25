@@ -74,19 +74,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
         if owner.is_some() {
             owner
         } else {
-            // Import and historical source IDs can name the same live written body.
-            // Keep those aliases for identity resolution, but count each body once.
-            let live: BTreeSet<_> = ctx
-                .named_bodies
-                .iter()
-                .map(|(_, name)| name)
-                .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
-                .collect();
-            let mut live = live.into_iter();
-            match (live.next(), live.next()) {
-            (Some(name), None) => Some(name.clone()),
-            _ => return Err("its offset face target is not a unique earlier named body; selecting among several input bodies is not supported yet".to_owned()),
-        }
+            Some(only_live(ctx).ok_or("its offset face target is not a unique earlier named body; selecting among several input bodies is not supported yet")?)
         }
     } else {
         None
@@ -168,6 +156,49 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
     Ok(Value::Object(out))
 }
 
+/// The one live written body, when earlier steps name exactly one.
+fn only_live(ctx: &Context) -> Option<String> {
+    // Import and historical source IDs can name the same live written body.
+    // Keep those aliases for identity resolution, but count each body once.
+    let live: BTreeSet<_> = ctx
+        .named_bodies
+        .iter()
+        .map(|(_, name)| name)
+        .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+        .collect();
+    let mut live = live.into_iter();
+    match (live.next(), live.next()) {
+        (Some(name), None) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+/// Whether the source model of the part holds exactly one body.
+fn one_body(ctx: &Context) -> bool {
+    let bodies = ctx.geometry.get("bodies").and_then(Value::as_array);
+    bodies.is_some_and(|bodies| bodies.len() == 1)
+}
+
+/// The written name of the body that owns the faces a step picks by points. `None` where the
+/// part has one body and names none: there is no other to mix up. Such a step does not join an
+/// assembly ([`super::stop_at_bare_delete`]).
+pub(super) fn picked_body(
+    feature: &Value,
+    selection: &Value,
+    ctx: &Context,
+) -> Result<Option<String>, String> {
+    if let Some(name) = owner_body(feature, selection, ctx)?.or_else(|| only_live(ctx)) {
+        return Ok(Some(name));
+    }
+    if ctx.named_bodies.is_empty() && ctx.generated_bodies.is_empty() && one_body(ctx) {
+        return Ok(None);
+    }
+    Err(
+        "its faces' owner body is not one body an earlier feature named; this is not supported yet"
+            .to_owned(),
+    )
+}
+
 /// The written body that owns every selected face, when the input state holds several bodies.
 /// `None` for a state of one body or none. The state's `face_owners` bind each face to one body;
 /// faces of two bodies, an unowned face, or a body that is not one named earlier refuse.
@@ -196,7 +227,7 @@ fn owner_body(feature: &Value, selection: &Value, ctx: &Context) -> Result<Optio
         .get("face_owners")
         .and_then(Value::as_array)
         .filter(|owners| !owners.is_empty())
-        .ok_or("its offset face input topology holds several bodies without face ownership; this is not supported yet")?;
+        .ok_or("its input topology holds several bodies without face ownership; this is not supported yet")?;
     let mut owner: Option<&Value> = None;
     for face in faces {
         let mut found = owners
@@ -207,7 +238,7 @@ fn owner_body(feature: &Value, selection: &Value, ctx: &Context) -> Result<Optio
             return Err("one of its faces has no single owner body in its input topology; this is not supported yet".to_owned());
         };
         if owner.is_some_and(|known| known != body) {
-            return Err("its faces belong to several bodies; moving faces of several bodies is not supported yet".to_owned());
+            return Err("its faces belong to several bodies; changing faces of several bodies in one step is not supported yet".to_owned());
         }
         owner = Some(body);
     }
@@ -241,6 +272,34 @@ mod tests {
             let definition = json!({"motion": motion, "faces": {"kind": "native", "value": "synthetic"}});
             assert_eq!(map(&json!({}), &definition, &mut ctx), Err(expected.to_owned()));
         }
+    }
+
+    #[test]
+    fn a_step_that_picks_by_points_names_its_body_or_is_refused() {
+        let model = json!({"bodies": [{"id": "a"}], "feature_input_topologies": [
+            {"id": "one", "bodies": ["a"], "faces": ["top"]},
+            {"id": "two", "bodies": ["a", "b"], "faces": ["top"], "face_owners": []}]});
+        let feature = json!({"id": "f:delete", "ordinal": 3});
+        let of = |state: &str| json!({"kind": "historical", "value": {"state": state, "faces": ["top"]}});
+        let mut ctx = Context::testing(&model);
+        // The one body of a part that names none.
+        assert_eq!(picked_body(&feature, &of("one"), &ctx), Ok(None));
+        // Several bodies without a name: which one it is stays open, and the step is refused.
+        let mut several = model.clone();
+        several["bodies"] = json!([{"id": "a"}, {"id": "b"}]);
+        several["feature_input_topologies"][0]["bodies"] = json!([]);
+        assert!(picked_body(&feature, &of("one"), &Context::testing(&several)).is_err());
+        // One name is live, twice over.
+        ctx.named_bodies.push(("a".into(), "Body 1".into()));
+        ctx.generated_bodies = vec![(("f:one".into(), "a".into()), "Body 1".into())];
+        assert_eq!(
+            picked_body(&feature, &of("one"), &ctx),
+            Ok(Some("Body 1".to_owned()))
+        );
+        // Several are live, and nothing says which.
+        ctx.named_bodies.push(("b".into(), "Body 2".into()));
+        assert!(picked_body(&feature, &of("one"), &ctx).is_err());
+        assert!(picked_body(&feature, &of("two"), &ctx).is_err());
     }
 
     #[test]

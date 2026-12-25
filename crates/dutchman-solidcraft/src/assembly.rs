@@ -941,6 +941,7 @@ fn prepare_history(
         progress,
         &own_losses(&part.name, source_losses),
     );
+    history::stop_at_bare_delete(&mut mapping);
     if let Ok(history) = &mut mapping.result {
         if let Err(why) = history::base::restate(history, part) {
             mapping.result = Err(why);
@@ -962,12 +963,16 @@ fn prepare_history(
         None
     };
     if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
-        if let Some((confirmed, notes, said)) = writer.confirm_historical_profile(
+        let confirmed = writer.confirm_historical_profile(
             part,
             step,
             progress,
             &own_losses(&part.name, source_losses),
-        ) {
+        );
+        // What was confirmed alone may not hold beside other parts.
+        if let Some((confirmed, notes, said)) =
+            confirmed.filter(|(mapping, ..)| !history::has_bare_delete(mapping))
+        {
             mapping = confirmed;
             part_report = notes;
             checked = Some(verify::Outcome::Matches);
