@@ -53,4 +53,4 @@ pub(super) fn cone(cone: &Cone) -> Option<Grid<'_>> {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests;
+pub(super) mod tests;

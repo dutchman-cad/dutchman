@@ -3,7 +3,8 @@
 //! Only a surface whose arc across the rims the file states too is taken. Where the reader worked
 //! that arc out from the corners, it could have been drawn as a line with corners, and stays so.
 //! [`super::round`] checks each surface and writes it. Those of one set share rims, so they are
-//! written together or not at all, with the cylinders beside them.
+//! written together or not at all, with the cylinders and cones beside them. A barrel, whose arc has
+//! its center beyond the axis, stays as it is.
 
 use std::collections::HashSet;
 
@@ -12,13 +13,14 @@ use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
 use cadmpeg_ir::math::Vector3;
 use dutchman_skp::Turned;
 
+use super::cones::cone;
 use super::round::{cylinder, frame, is_full, vector, Grid, Kind, Profile, Rim, OFF};
 use super::{minus, point};
 
 pub use crate::sketchup_notes::SPHERES_AND_TORI;
 
-/// The spheres and tori of a body, and the cylinders that go with them. A set is left out when one
-/// of its surfaces can't be written.
+/// The spheres and tori of a body, and the cylinders and cones that go with them. A set is left out
+/// when one of its surfaces can't be written.
 pub(super) fn grids(turned: &[Turned]) -> Vec<Grid<'_>> {
     let mut grids = Vec::new();
     let mut refused = HashSet::new();
@@ -26,8 +28,14 @@ pub(super) fn grids(turned: &[Turned]) -> Vec<Grid<'_>> {
         let own = grid(surface).filter(|_| surface.profile_from_file);
         let beside = surface.beside.iter();
         let beside = beside.map(|beside| cylinder(beside, Some(surface.set)));
+        let cones = surface.beside_cones.iter().map(|beside| {
+            let mut grid = cone(beside)?;
+            grid.set = Some(surface.set);
+            Some(grid)
+        });
         match std::iter::once(own)
             .chain(beside)
+            .chain(cones)
             .collect::<Option<Vec<_>>>()
         {
             Some(found) => grids.extend(found),
@@ -50,8 +58,8 @@ fn grid(turned: &Turned) -> Option<Grid<'_>> {
     } else if ring - radius > OFF {
         SolvedSurfaceGeometry::Torus(TorusSurface::try_new(center, axis, start, ring, radius).ok()?)
     } else {
-        // A torus that crosses itself at its axis. This part of it may be sound, but not every
-        // program takes such a surface.
+        // A torus that crosses itself at its axis, such as that of a barrel. This part of it may be
+        // sound, but not every program takes such a surface.
         return None;
     };
     // Where a corner is from the center: across the axis, and along it.

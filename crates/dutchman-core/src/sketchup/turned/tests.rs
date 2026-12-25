@@ -5,11 +5,12 @@ use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::CadIr;
 use dutchman_skp::{Body, Cavity, Document, Face, Point};
 
+use super::super::cones::tests::{facets as slopes, upright_cone};
 use super::super::round::tests::{
     arcs, block, checked, counts, document, flat, placed, reversed, solid, strips, upright, volume,
     SIDES,
 };
-use super::super::ROUND_FACES;
+use super::super::{CONES, ROUND_FACES};
 use super::*;
 
 const RED: [u8; 4] = [255, 0, 0, 255];
@@ -55,6 +56,7 @@ fn about_z(
         rims: (0..rows + usize::from(!whole)).map(rim).collect(),
         set: 0,
         beside: Vec::new(),
+        beside_cones: Vec::new(),
     }
 }
 
@@ -165,6 +167,66 @@ fn a_dome_shares_its_rim_with_the_rod_below() {
     assert_eq!(counts(&ir), [5, 8, 5]);
     assert_eq!(arcs(&ir), 6);
     assert_near(volume(&ir), DOMED);
+}
+
+/// The top of a ball that goes on into a taper without a crease, down to a flat floor.
+fn tapered() -> Body {
+    let start = FRAC_PI_2 / 3.0;
+    let (sin, cos) = start.sin_cos();
+    let rows = SIDES / 6;
+    let profile = (start, FRAC_PI_2 - start);
+    let mut dome = about_z([0.0, 0.0, 20.0], 0.0, profile, rows, TAU, 1 + SIDES);
+    // 20 mm along the slope.
+    let ends = [
+        (20.0 + 10.0 * sin - 20.0 * cos, 10.0 * cos + 20.0 * sin),
+        (20.0 + 10.0 * sin, 10.0 * cos),
+    ];
+    let mut cone = upright_cone([0.0; 2], ends, (0.0, TAU), true, 1);
+    // The corners that both have are the same to the last bit.
+    cone.rims[1] = dome.rims[0].clone();
+    let mut faces = vec![flat(reversed(&cone.rims[0]), Vec::new())];
+    faces.extend(slopes(&cone));
+    dome.beside_cones = vec![cone];
+    with(dome, faces)
+}
+
+#[test]
+fn a_dome_goes_on_into_its_taper() {
+    let (ir, report) = checked(&document(tapered()), &[CONES, SPHERES_AND_TORI]);
+    for code in [CONES, SPHERES_AND_TORI] {
+        let mut losses = report.losses().iter();
+        assert!(losses.any(|loss| loss.code.as_deref() == Some(code)));
+    }
+    // The floor, and two faces for each of the two surfaces.
+    assert_eq!(counts(&ir), [5, 8, 5]);
+    let (sin, cos) = (FRAC_PI_2 / 3.0).sin_cos();
+    let (low, high) = (10.0 * cos + 20.0 * sin, 10.0 * cos);
+    let slope = 20.0 * cos * (low * low + low * high + high * high) / 3.0;
+    // A cap of a ball of 10 mm that is 5 mm high.
+    assert_near(volume(&ir), PI * (slope + 25.0 * 25.0 / 3.0));
+}
+
+#[test]
+fn a_taper_stays_flat_with_the_dome_it_goes_with() {
+    let mut body = tapered();
+    body.turned[0].profile_from_file = false;
+    let (ir, said) = written(&document(body));
+    assert_eq!((said, arcs(&ir)), ([0, 0], 0));
+}
+
+#[test]
+fn a_barrel_stays_flat() {
+    // Its arc has its center 5 mm beyond the axis.
+    let middle = (-FRAC_PI_2 / 3.0, FRAC_PI_2 / 1.5);
+    let barrel = about_z([0.0; 3], -5.0, middle, SIDES / 6, TAU, 2);
+    let ends = [&barrel.rims[0], &barrel.rims[SIDES / 6]];
+    let faces = vec![
+        flat(reversed(ends[0]), Vec::new()),
+        flat(ends[1].clone(), Vec::new()),
+    ];
+    let (ir, said) = written(&document(with(barrel, faces)));
+    assert_eq!((said, arcs(&ir)), ([0, 0], 0));
+    assert_eq!(ir.geometry.faces.len(), 2 + SIDES * SIDES / 6);
 }
 
 #[test]

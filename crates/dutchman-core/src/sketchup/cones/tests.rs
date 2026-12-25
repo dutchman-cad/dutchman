@@ -16,7 +16,7 @@ const RED: [u8; 4] = [255, 0, 0, 255];
 
 /// An upright cone between two heights with a radius at each. Its strips are the faces from number
 /// `first` on.
-fn upright_cone(
+pub(in crate::sketchup) fn upright_cone(
     [x, y]: [f64; 2],
     ends: [(f64, f64); 2],
     (from, sweep): (f64, f64),
@@ -49,7 +49,7 @@ fn upright_cone(
 }
 
 /// The flat facets a cone stands for.
-fn facets(cone: &Cone) -> Vec<Face> {
+pub(in crate::sketchup) fn facets(cone: &Cone) -> Vec<Face> {
     let [low, high] = &cone.rims;
     let at = |rim: &[Point], i: usize| rim[if rim.len() == 1 { 0 } else { i % rim.len() }];
     (0..cone.faces.len())
