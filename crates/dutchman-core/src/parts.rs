@@ -345,10 +345,12 @@ impl<'a> Chosen<'a> {
                 })
             });
         }
-        missing
-            .held_in
-            .iter()
-            .any(|definition| definitions.contains(definition.as_str()))
+        // A part that names neither its definition nor its file can be the one that holds it.
+        files.contains(&None)
+            || missing
+                .held_in
+                .iter()
+                .any(|definition| definitions.contains(definition.as_str()))
     }
 }
 
@@ -1587,5 +1589,46 @@ mod tests {
         }
         let inside: Vec<usize> = holding(true).iter().map(|part| part.number).collect();
         assert_eq!(inside, held);
+    }
+
+    #[cfg(feature = "freecad")]
+    #[test]
+    fn a_part_that_names_no_origin_keeps_what_may_be_missing_from_it() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/product_assembly.FCStd");
+        let mut model = crate::read(
+            crate::Format::FreeCadDocument,
+            &path,
+            &mut crate::Report::default(),
+        )
+        .unwrap();
+        let entry = |held_in: &[&str], unprefixed: Option<&str>| crate::MissingGeometry {
+            name: "Bolts".to_owned(),
+            unprefixed: unprefixed.map(str::to_owned),
+            held_in: held_in.iter().map(|id| (*id).to_owned()).collect(),
+            missing_copies: Some(crate::MissingCopies {
+                array: true,
+                count: Some(2),
+            }),
+            ..crate::MissingGeometry::default()
+        };
+        let entries = [
+            entry(&["test:elsewhere"], None),
+            entry(&[], None),
+            entry(&[], Some("Bolts")),
+        ];
+        let kept = |model: &Model| {
+            entries
+                .each_ref()
+                .map(|e| Chosen::of(model, 1, false).holds(e))
+        };
+        assert_eq!(kept(&model), [false; 3]);
+
+        let assembly = model.assembly.as_mut().unwrap();
+        assembly.definitions[0] = None;
+        for part in assembly.parts.iter_mut().take(1) {
+            part.source_file = None;
+        }
+        assert_eq!(kept(&model), [true; 3]);
     }
 }

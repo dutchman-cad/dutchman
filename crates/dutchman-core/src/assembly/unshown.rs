@@ -236,18 +236,17 @@ impl<'a> Objects<'a> {
         members
     }
 
-    /// The members a link group hides one by one: its list has a bit for each, and the last
+    /// The members a link group lists as shown or hidden, each with whether it is shown. Such a
+    /// member's own visibility does not count. The list has a bit for each member, and the last
     /// one written is the first member's.
-    fn hidden_members(&self, id: &str) -> Vec<&'a str> {
+    fn listed_members(&self, id: &str) -> Vec<(&'a str, bool)> {
         if self.type_name(id) != "App::LinkGroup" {
             return Vec::new();
         }
         let shown = self.value(id, "VisibilityList").unwrap_or_default();
         self.linked(id, "ElementList")
             .into_iter()
-            .zip(shown.bytes().rev())
-            .filter(|(_, bit)| *bit == b'0')
-            .map(|(member, _)| member)
+            .zip(shown.bytes().rev().map(|bit| bit != b'0'))
             .collect()
     }
 
@@ -335,10 +334,12 @@ impl<'a> Objects<'a> {
         {
             return true;
         }
-        let unseen = self.hidden_members(id);
+        let listed: BTreeMap<&str, bool> = self.listed_members(id).into_iter().collect();
         self.members(id).into_iter().any(|member| {
-            self.value(member, "Visibility") != Some("false")
-                && !unseen.contains(&member)
+            listed
+                .get(member)
+                .copied()
+                .unwrap_or_else(|| self.value(member, "Visibility") != Some("false"))
                 && self.shows_a_shape(member, placed, seen)
         })
     }
@@ -346,12 +347,21 @@ impl<'a> Objects<'a> {
     /// The objects the file hides, by themselves or through a container that holds them.
     fn hidden(&self, document: &'a Value) -> BTreeSet<&'a str> {
         let mut hidden = BTreeSet::new();
+        let listed: BTreeMap<&str, bool> = self
+            .order
+            .iter()
+            .flat_map(|id| self.listed_members(id))
+            .collect();
         let mut queue: Vec<&str> = crate::hidden::hidden_objects(document)
             .into_iter()
+            .filter(|id| !listed.contains_key(id))
             .collect();
-        for id in &self.order {
-            queue.extend(self.hidden_members(id));
-        }
+        queue.extend(
+            listed
+                .iter()
+                .filter(|(_, shown)| !**shown)
+                .map(|(id, _)| *id),
+        );
         while let Some(id) = queue.pop() {
             if hidden.insert(id) {
                 queue.extend(self.members(id));
@@ -742,7 +752,7 @@ mod tests {
 
     #[test]
     fn a_link_group_hides_what_it_holds_whole_or_one_by_one() {
-        let group = |visible: bool, bits: &str| {
+        let group = |visible: bool, bits: &str, own: bool| {
             let mut properties = vec![
                 links("Set", "ElementList", &["First", "Second"]),
                 shown("Set", visible),
@@ -756,7 +766,7 @@ mod tests {
             ];
             for name in ["First", "Second"] {
                 properties.push(links(name, "LinkedObject", &["Bolt"]));
-                properties.push(shown(name, true));
+                properties.push(shown(name, own));
             }
             let objects = [
                 ("Set", "App::LinkGroup"),
@@ -767,11 +777,13 @@ mod tests {
             find(&model.ir, &wire, None)
         };
         assert_eq!(
-            names(&group(true, "11")),
+            names(&group(true, "11", true)),
             [("First", Some(1)), ("Second", Some(1))]
         );
-        assert_eq!(names(&group(true, "10")), [("Second", Some(1))]);
-        assert!(group(false, "11").is_empty());
+        assert_eq!(names(&group(true, "10", true)), [("Second", Some(1))]);
+        assert!(group(false, "11", true).is_empty());
+        // FreeCAD shows a member its group lists as shown, whatever the member itself says.
+        assert_eq!(names(&group(true, "10", false)), [("Second", Some(1))]);
     }
 
     #[test]
