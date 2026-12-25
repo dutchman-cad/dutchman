@@ -374,7 +374,9 @@ version being released). It checks the tagged sources before selecting artifacts
 on dry runs, which use the workspace version and never publish. An approved known
 issue can ship using `--allow-file scripts/release-blockers-allowed.txt`; each line
 must be `#1234: Reason to ship`, with `//` for comments. An entry that matches no
-blocker is only pointed out.
+blocker is only pointed out. To allow an issue after the tag exists, merge its line to main and
+start the release again from there: `gh workflow run release.yml -f tag=vX.Y.Z`. A rerun of the
+old run still uses the old list; a closed issue counts in a rerun too.
 Malformed markers always fail, including allowed issues.
 
 ### Use CI-built binaries instead of building locally

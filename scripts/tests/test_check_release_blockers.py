@@ -42,6 +42,22 @@ const TEXT: &str = r##"#[ignore = "0.7-blocker"]"##;
 '''
         self.assertEqual(GUARD.scan('a.rs', source), ([], []))
 
+    def test_a_quote_in_a_character_or_raw_string_hides_no_marker(self):
+        marked = '\n#[test] #[ignore = "0.7-blocker #1234: Fix it."] fn b() {}\n'
+        for before in ("fn a() { b'\"' }", "fn a() { '\"' }", "fn a() { ('\\'', '\"', '\\u{22}') }",
+                       'fn a() { br"\\" }', 'fn a() { cr#"\\"# }',
+                       "fn a<'x, 'y>(v: &'x str, w: &'y str) -> &'x str { v }"):
+            with self.subTest(before=before):
+                found, errors = GUARD.scan('a.rs', before + marked)
+                self.assertFalse(errors)
+                self.assertEqual([blocker['test'] for blocker in found], ['b'])
+
+    def test_a_marker_that_cannot_be_read_is_an_error(self):
+        for reason in ('0.7-blocker #1234: Fix \\\n    it.', '0.7-blocker #1234: caf\\u{e9}'):
+            with self.subTest(reason=reason):
+                self.assertTrue(GUARD.scan('a.rs', f'#[ignore = "{reason}"] fn a() {{}}')[1])
+        self.assertEqual(GUARD.scan('a.rs', '#[ignore = "caf\\u{e9}"] fn a() {}'), ([], []))
+
     def test_raw_and_conditional_attribute(self):
         found, errors = GUARD.scan('a.rs', '''#[cfg_attr(windows, ignore = r#"0.7-blocker #1234: Fix it."#)]
 #[test] fn a() {}''')

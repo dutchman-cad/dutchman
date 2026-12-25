@@ -8,8 +8,11 @@ import subprocess
 import sys
 import tomllib
 
-# Preserve strings as single tokens; skip comments, including nested block comments.
-LEX = re.compile(r'//[^\n]*|/\*|r(?P<h>\#*)".*?"(?P=h)|"(?:\\.|[^"\\])*"|\w+|[^\s]', re.S)
+# Preserve strings and character literals as single tokens, so a quote in '"' opens no string and
+# lifetimes stay apart; skip comments, including nested block comments.
+LEX = re.compile(r'//[^\n]*|/\*|(?:b|c)?r(?P<h>\#*)".*?"(?P=h)|'
+                 r"b?'(?:\\[^\n][^'\n]*|[^\\'\n])'|"
+                 r'"(?:\\.|[^"\\])*"|\w+|[^\s]', re.S)
 MARKER = re.compile(r'^(\d+\.\d+(?:\.\d+)?)-blocker\s+#([1-9]\d*):\s*(\S[^\n]*)$', re.S)
 
 
@@ -58,6 +61,9 @@ def scan(path, source):
                     try:
                         reason = json.loads(literal)
                     except (ValueError, TypeError):
+                        if '-blocker' in literal:
+                            line = source.count('\n', 0, pos) + 1
+                            errors.append(f'{path}:{line}: write the blocker as one plain line without escapes')
                         continue
                 if not isinstance(reason, str) or not re.match(r'^\S*-blocker\b', reason):
                     continue

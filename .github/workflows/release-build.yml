@@ -321,9 +321,7 @@ jobs:
           ./scripts/windows-msi.ps1 -Version $version
           ./scripts/test-windows-msi.ps1 -Version $version
           $env:DUTCHMAN_PORTABLE_TEST_ARCHIVE = (Resolve-Path "dist/$env:ARCHIVE").Path
-          & ./target/x86_64-pc-windows-msvc/release/windows-updater.exe update::
-          if ($LASTEXITCODE -ne 0) { throw 'The Windows updater tests failed' }
-          & ./target/x86_64-pc-windows-msvc/release/windows-updater.exe update:: --ignored
+          & ./target/x86_64-pc-windows-msvc/release/windows-updater.exe update:: --include-ignored
           if ($LASTEXITCODE -ne 0) { throw 'The Windows updater tests failed' }
       - name: Keep Windows installer logs
         if: always() && runner.os == 'Windows'

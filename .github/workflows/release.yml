@@ -71,6 +71,8 @@ jobs:
           echo "version=$cargo_version" >> "$GITHUB_OUTPUT"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      # The markers come from the tagged sources. The list of allowed issues comes from the commit
+      # this workflow runs from, so an issue allowed on main counts for a tag made before it.
       - name: Check release blockers
         env:
           GH_TOKEN: ${{ github.token }}
@@ -79,7 +81,7 @@ jobs:
           gh issue list --repo "$REPO" --label "${RELEASE_VERSION%.*}-blocker" --state open --limit 500 \
             --json number,title > "$RUNNER_TEMP/blockers.json"
           python3 .release-tools/scripts/check-release-blockers.py --tag "v$RELEASE_VERSION" \
-            --allow-file scripts/release-blockers-allowed.txt --open-issues "$RUNNER_TEMP/blockers.json"
+            --allow-file .release-tools/scripts/release-blockers-allowed.txt --open-issues "$RUNNER_TEMP/blockers.json"
       - name: Require full CI on the release commit
         run: python3 .release-tools/scripts/require-green-ci.py "$REPO" "$(git rev-parse HEAD)" "$TAG"
       - id: find
