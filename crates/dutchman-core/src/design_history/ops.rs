@@ -6643,7 +6643,14 @@ mod face_extent_tests {
         let (row, _) = extrude(&operation, &feature_id(2), &plan, &sketches, &binder).unwrap();
         assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
         // The picks a rule came to say the same, unless it also removes some or goes past them.
-        let listed = &faces["picks"]["value"];
+        // They carry no name of their own.
+        let mut listed = faces["picks"]["value"].clone();
+        listed[0].as_object_mut().unwrap().remove("native");
+        let listed = &listed;
+        let mut by_name = operation.clone();
+        by_name["profile"]["picks"]["value"] = listed.clone();
+        let (row, _) = extrude(&by_name, &feature_id(2), &plan, &sketches, &binder).unwrap();
+        assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
         let term = json!({"rule":{"kind":"native","value":"f3d:operand_group"},
             "seeds":[{"target":{"kind":"native","value":{}}}]});
         let mut tangent = term.clone();
