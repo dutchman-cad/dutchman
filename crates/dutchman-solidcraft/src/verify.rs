@@ -2277,9 +2277,9 @@ fn parsed_deviation(compared: &Value) -> Option<Deviation> {
     })
 }
 
-/// Most bodies whose surfaces are compared at once. All of them take the same three launches: with
-/// 12 bodies of 389 faces together those took 5.7 s, and the time allowed for a check ends longer
-/// ones.
+/// Most bodies whose surfaces are compared at once. All of them take the same three launches, each
+/// with its own time limit, and one more command per body in the last. Measured with 12 bodies of
+/// 389 faces together: 5.7 s for the three.
 const MAX_COMPARED_BODIES: usize = 32;
 
 /// Compare every replayed body's surface with its uniquely matching source body.
