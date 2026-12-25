@@ -353,8 +353,9 @@ pub(crate) fn find(proof: &Proof, carried: &Carried, replay: &Replay) -> Result<
     })
 }
 
-/// The index of the one rebuilt body that has every face of `stored`. A face two bodies share,
-/// or faces found on different bodies, name none.
+/// The index of the one rebuilt body that has every face of `stored`. A face that two bodies
+/// share names one only where the source's own body for it has a name here, and faces found on
+/// different bodies name none.
 fn stored_owner(stored: &[Proof], replay: &Replay) -> Result<usize, String> {
     let mut owner = None;
     for face in stored {
