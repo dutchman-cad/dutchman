@@ -187,9 +187,15 @@ impl Copies<'_> {
                         self.reflected += 1;
                     }
                 }
-                // The writer drops these while preserving occurrence indices for joint paths.
+                // The writer drops these while preserving occurrence indices for joint paths. The
+                // report names their file, so they have to follow their part to its new place.
                 Err(_) => {
                     p.transform = t;
+                    p.part = indices
+                        .get(&(p.part, false))
+                        .or_else(|| indices.get(&(p.part, true)))
+                        .copied()
+                        .unwrap_or(usize::MAX);
                 }
             }
         }
