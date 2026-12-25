@@ -21,9 +21,6 @@ pub(super) fn stored_copy(
     let made = definition
         .get("stored")
         .filter(|made| made.as_array().is_some_and(|made| !made.is_empty()))?;
-    if !crate::VersionGate::MoveBody.supported(ctx.target_version) {
-        return None;
-    }
     let bodies = modify::body_names(feature, definition.get("bodies")?, ctx).ok()?;
     only_final(&bodies, preceding)
         .then(|| json!({"bodies": {"kind": "resolved", "value": {"bodies": made}}}))
