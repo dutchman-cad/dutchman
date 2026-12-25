@@ -46,7 +46,7 @@ pub(super) struct Index {
     /// they state every body they add.
     pub settled: BTreeSet<String>,
     /// The steps that can change a body and whose change no stored state shows. `None` when the
-    /// design has no stored history to ask.
+    /// design has no stored history to ask, or its states leave no body out, so that nothing asks.
     unshown: Option<BTreeSet<String>>,
     /// The differences several steps share.
     shared: super::shared_change::Shared,
@@ -344,6 +344,15 @@ impl Index {
             .map(|f| f.id.as_str())
             .collect();
         let stored = crate::design_history::states::StateIndex::new(ir);
+        // The bodies by their number, for the questions only a design with left-out bodies asks.
+        let named: Option<HashMap<usize, String>> =
+            (!crate::design_history::omitted::OmittedBodies::of(ir).is_empty()).then(|| {
+                self.ids
+                    .iter()
+                    .filter(|(_, number)| self.reach.contains_key(number))
+                    .map(|(id, number)| (*number, id.clone()))
+                    .collect()
+            });
         let mut shared = super::shared_bodies::SharedBodies::default();
         let mut observe = |topology: &Topology| {
             shared.read(
@@ -385,12 +394,12 @@ impl Index {
                             Stated {
                                 complete: stored.complete(evaluation),
                                 gone: gone.collect(),
-                                holds: state
-                                    .records()
-                                    .bodies
-                                    .iter()
-                                    .map(|body| body.id.as_str().to_owned())
-                                    .collect(),
+                                holds: if named.is_some() {
+                                    let bodies = state.records().bodies.iter();
+                                    bodies.map(|body| body.id.as_str().to_owned()).collect()
+                                } else {
+                                    Vec::new()
+                                },
                             },
                         );
                     }
@@ -537,10 +546,10 @@ impl Index {
                         .iter()
                         .find(|id| ranks.get(**id) == Some(&a.max(b)))
                         .filter(|id| current && !history.rolled_back.contains(**id));
-                    if let Some(last) = last {
+                    if let Some((last, named)) = last.zip(named.as_ref()) {
                         let others: Vec<&str> =
                             steps.iter().copied().filter(|id| id != last).collect();
-                        let owners = self.owners_changed(content, &ir.geometry);
+                        let owners = self.owners_changed(content, &ir.geometry, named);
                         self.shared.add(last, &others, owners);
                     }
                     continue;
@@ -587,21 +596,23 @@ impl Index {
                 self.opened.insert(first.to_owned(), opened);
             }
         }
-        self.shared.read(&ir.design.features);
-        self.unshown = Some(
-            ir.design
-                .features
-                .iter()
-                .filter(|step| step.suppressed != Some(Dimension::Literal(true)))
-                .map(|step| step.id.as_str())
-                .filter(|id| {
-                    shape.contains(id)
-                        && !opening.contains(id)
-                        && self.feature_bodies.get(*id).is_none_or(BTreeSet::is_empty)
-                })
-                .map(str::to_owned)
-                .collect(),
-        );
+        if named.is_some() {
+            self.shared.read(&ir.design.features);
+            self.unshown = Some(
+                ir.design
+                    .features
+                    .iter()
+                    .filter(|step| step.suppressed != Some(Dimension::Literal(true)))
+                    .map(|step| step.id.as_str())
+                    .filter(|id| {
+                        shape.contains(id)
+                            && !opening.contains(id)
+                            && self.feature_bodies.get(*id).is_none_or(BTreeSet::is_empty)
+                    })
+                    .map(str::to_owned)
+                    .collect(),
+            );
+        }
         for feature in &ir.design.features {
             let Some(changed) = self.feature_bodies.get_mut(feature.id.as_str()) else {
                 continue;
@@ -875,16 +886,11 @@ impl Index {
         &self,
         content: &StateContent,
         last: &Topology,
+        names: &HashMap<usize, String>,
     ) -> BTreeSet<BTreeSet<String>> {
-        let names: HashMap<usize, &str> = self
-            .ids
-            .iter()
-            .filter(|(_, number)| self.reach.contains_key(number))
-            .map(|(id, number)| (*number, id.as_str()))
-            .collect();
         let mut out = BTreeSet::new();
         let mut add = |id: &str| {
-            let named = |number| names.get(&number).map(|id| (*id).to_owned());
+            let named = |number: usize| names.get(&number).cloned();
             out.insert(self.bodies(id).filter_map(named).collect());
         };
         let dressed = dressed(content, last);
