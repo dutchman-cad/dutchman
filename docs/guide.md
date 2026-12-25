@@ -1236,7 +1236,8 @@ plane alone. Otherwise the body is not stored as the step took it, the history s
 step, and the original geometry is kept.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
+thickness and inward or outward direction, and an earlier named body: the only one, or the one
+that holds all the removed faces in the model right before the shell. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling. A face that the source names only
 by its own identity is found by the plane or cylinder that the pick states, when exactly one
