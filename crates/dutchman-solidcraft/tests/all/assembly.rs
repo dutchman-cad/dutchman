@@ -4154,44 +4154,65 @@ fn a_part_that_ends_early_keeps_its_later_steps_suppressed_in_an_assembly() {
 }
 
 #[test]
-fn a_freecad_body_alone_that_ends_before_its_last_step_opens_at_its_end() {
+fn a_freecad_body_alone_opens_at_the_step_the_source_ends_it() {
     let _integration_test = crate::parallel_test();
     if !Format::FreeCadDocument.can_convert() {
         return;
     }
-    // Body1 ends at 527 mm³ after two of its four steps; with all four it has 617 mm³.
-    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/part-ends/single_ends_early.FCStd");
-    let model = read(Format::FreeCadDocument, &input, &mut Report::default()).unwrap();
-    let steps = [
-        "Body1S0", "Body1F0", "Body1S1", "Body1F1", "Body1S2", "Body1F2", "Body1S3", "Body1F3",
-    ];
-    // A design of one body has a timeline of its own, so its marker ends it: the later steps
-    // stay in it, not suppressed.
-    let ends_at_its_mark = |doc: &Value| {
-        assert_eq!(doc["marker"], 4, "{doc}");
-        let written: Vec<_> = suppressed_steps(doc).into_iter().take(8).collect();
-        assert_eq!(written, steps.map(|step| (step.to_owned(), false)));
-    };
-    let unchecked = written(&model).0;
-    ends_at_its_mark(&document(&unchecked));
-    let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
-        return;
-    };
-    let mut bytes = Vec::new();
-    let mut report = Report::default();
-    SolidCraftWriter::new()
-        .verification(Verification::With(cli.clone()))
-        .write(&model, &mut bytes, &mut report)
-        .unwrap();
-    ends_at_its_mark(&document(&bytes));
-    assert_eq!(report.incomplete_message(), None);
-    // Without the check nothing else would notice a wrong shape.
-    for (how, design) in [("checked", &bytes), ("unchecked", &unchecked)] {
-        let bodies = evaluate(&cli, design);
-        assert_eq!(bodies.len(), 1, "{how}: {bodies:?}");
-        let volume = bodies[0]["volume_mm3"].as_f64().unwrap();
-        assert!((volume - 527.0).abs() < 1e-3, "{how}: {volume}");
+    // Body1 ends at 527 mm³ after two pads. In the first file two more pads follow, which would
+    // make it 617 mm³. A design of one body has a timeline of its own, so its marker ends it and
+    // the later steps stay in it, not suppressed. In the second file only a sketch follows: it
+    // changes no shape, so it stays live and no marker is written.
+    for (name, marker, steps) in [
+        (
+            "single_ends_early",
+            Some(4),
+            &[
+                "Body1S0", "Body1F0", "Body1S1", "Body1F1", "Body1S2", "Body1F2", "Body1S3",
+                "Body1F3",
+            ][..],
+        ),
+        (
+            "single_loose_sketch_after",
+            None,
+            &["Body1S0", "Body1F0", "Body1S1", "Body1F1", "Body1S2"],
+        ),
+    ] {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/part-ends")
+            .join(format!("{name}.FCStd"));
+        let model = read(Format::FreeCadDocument, &input, &mut Report::default()).unwrap();
+        let ends_at_its_mark = |doc: &Value| {
+            let written = doc.get("marker").and_then(Value::as_u64);
+            assert_eq!(written, marker, "{name}: {doc}");
+            let found = suppressed_steps(doc);
+            for step in steps {
+                assert!(
+                    found.contains(&((*step).to_owned(), false)),
+                    "{name}: {step}"
+                );
+            }
+        };
+        let unchecked = written(&model).0;
+        ends_at_its_mark(&document(&unchecked));
+        let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        ends_at_its_mark(&document(&bytes));
+        assert_eq!(report.incomplete_message(), None, "{name}");
+        // Without the check nothing else would notice a wrong shape.
+        for (how, design) in [("checked", &bytes), ("unchecked", &unchecked)] {
+            let bodies = evaluate(&cli, design);
+            assert_eq!(bodies.len(), 1, "{name}, {how}: {bodies:?}");
+            let volume = bodies[0]["volume_mm3"].as_f64().unwrap();
+            assert!((volume - 527.0).abs() < 1e-3, "{name}, {how}: {volume}");
+        }
     }
 }
 

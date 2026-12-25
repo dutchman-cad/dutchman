@@ -3490,18 +3490,26 @@ fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
             _ => None,
         }
     }
-    // One of several bodies can end early while a later one still builds. A bar before those
-    // steps would leave out that body too, so it is only set when nothing after it builds.
+    // A bar ends the whole timeline, so a body only sets one when every step after it that builds
+    // is the body's own. A body with nothing but sketches or datums after its end needs none:
+    // they stay live and the shape is the same.
     let ends_all = |at: usize| {
-        features.iter().skip(at).all(|feature| {
-            !builds_geometry(feature)
-                || kind(feature) == "sketch"
-                || operation_kind(feature) == Some("spatial_sketch")
-                || feature
+        let mut building = features
+            .iter()
+            .skip(at)
+            .filter(|feature| {
+                builds_geometry(feature)
+                    && kind(feature) != "sketch"
+                    && operation_kind(feature) != Some("spatial_sketch")
+            })
+            .map(|feature| {
+                feature
                     .pointer("/source_properties/rolled_back")
                     .and_then(Value::as_str)
                     == Some("true")
-        })
+            })
+            .peekable();
+        building.peek().is_some() && building.all(|rolled_back| rolled_back)
     };
     ordered.iter().find_map(|container| {
         // A FreeCAD body is a timeline of its own: it ends at its Tip.
