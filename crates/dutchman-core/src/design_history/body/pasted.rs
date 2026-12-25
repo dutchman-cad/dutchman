@@ -107,6 +107,22 @@ pub(crate) fn sources(operation: &Value) -> Result<Vec<String>, String> {
         .collect()
 }
 
+/// The reason `why` a paste is no copy, for a note on a step that was written all the same.
+fn cause(why: &str) -> &str {
+    if why == super::super::states::SEVERAL {
+        return "it copies several bodies at once";
+    }
+    let cause = why
+        .strip_suffix(", which is not supported yet")
+        .or_else(|| why.strip_suffix("; this is not supported yet"))
+        .unwrap_or(why);
+    if cause.contains("not supported") {
+        "its source body is not read"
+    } else {
+        cause
+    }
+}
+
 /// The row of a step that inserts the bodies `made` as they are stored, and why it does so
 /// instead of copying their source, where that is what the source design does.
 fn as_stored(made: &[String], unsourced: Option<&str>) -> Value {
@@ -141,7 +157,7 @@ pub(super) fn copy(value: &Value, feature: &str, plan: &Plan) -> Result<Value, S
         .ok_or("the states around this copy are not stored")?;
     let shown = match (&paste.shown, &paste.stored) {
         (Ok(shown), _) => shown,
-        (Err(why), Some(made)) => return Ok(as_stored(made, Some(why))),
+        (Err(why), Some(made)) => return Ok(as_stored(made, Some(cause(why)))),
         (Err(why), None) => return Err(why.clone()),
     };
     if shown.elsewhere {

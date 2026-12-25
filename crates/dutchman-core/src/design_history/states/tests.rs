@@ -3988,9 +3988,12 @@ fn a_copied_body_is_rebuilt_from_the_source_the_states_prove() {
 
 /// Why a paste's row holds its bodies as stored ones instead of a copy.
 fn unsourced(row: &Value) -> &str {
-    row["definition"]["value"]["value"]["unsourced"]
+    let why = row["definition"]["value"]["value"]["unsourced"]
         .as_str()
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // The step was written, so its note must not read like a refusal.
+    assert!(!why.contains("not supported"), "{why}");
+    why
 }
 
 #[test]

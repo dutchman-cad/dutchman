@@ -12,6 +12,10 @@ use serde_json::Value;
 use super::motion::{covers, positions_of, POINTS};
 use super::{bodies, body_records, StateIndex};
 
+/// Why a paste of several bodies is no copy.
+pub(in crate::design_history) const SEVERAL: &str =
+    "copying several bodies in one paste is not supported yet";
+
 /// How far two numbers of one curve or surface may differ, in millimetres or as a share of one.
 const SAME: f64 = 1e-6;
 
@@ -287,7 +291,7 @@ impl StateIndex<'_> {
         }
         if !elsewhere && !cut {
             let ([source], [made]) = (sources, touched.made.as_slice()) else {
-                return Err("copying several bodies in one paste is not supported yet".into());
+                return Err(SEVERAL.into());
             };
             let beside: Vec<&String> = touched
                 .held
