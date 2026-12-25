@@ -691,14 +691,14 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 70];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 72];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 69];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 61, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 62, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -5998,7 +5998,7 @@ mod cli_tests {
 
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
-        assert_eq!(WINDOW_OLDEST, [0, 61, 0]);
+        assert_eq!(WINDOW_OLDEST, [0, 62, 0]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
@@ -6307,6 +6307,7 @@ mod version_tests {
         assert!(target_version_notice(target, "0.69.0").is_none());
         assert!(target_version_notice(target, "0.69.2").is_none());
         assert!(target_version_notice(target, "0.70.0").is_none());
+        assert!(target_version_notice(target, "0.72.1").is_none());
         assert!(target_version_notice(target, "0.18.1").is_none());
         assert!(target_version_notice("0.61.0".parse().unwrap(), "0.60")
             .unwrap()
@@ -7074,6 +7075,33 @@ mod version_tests {
     }
 
     #[test]
+    fn target_072_keeps_070_writer_capabilities() {
+        // SolidCraft 0.71 and 0.72 still opens our format 23 design.
+        let target: SolidCraftVersion = "0.72.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.70.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TwoDistanceFillet,
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         let [major, minor] = NEWEST_SOLIDCRAFT;
         let newer = format!("{major}.{}.0", minor + 1);
@@ -7156,6 +7184,12 @@ mod version_tests {
             ("0.70.0", "current"),
             ("0.70.1", "current"),
             ("0.70.9", "current"),
+            ("0.71.0", "current"),
+            ("0.71.1", "current"),
+            ("0.71.9", "current"),
+            ("0.72.0", "current"),
+            ("0.72.1", "current"),
+            ("0.72.9", "current"),
             (newer.as_str(), "newer"),
             ("0.17.99", "too_old"),
         ] {
