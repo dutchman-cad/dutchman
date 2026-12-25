@@ -32,8 +32,21 @@ names it, even when every feature builds.
 | `color` | The body's color (names such as `"red"`, `#rrggbb` and an alpha are read). |
 | `%` and `*` | Left out, as in OpenSCAD: they build no geometry. `#` keeps its geometry, and `!` keeps only its own subtree. |
 
-Circles are true circles. The reader records `$fn`, `$fa` and `$fs`, but Dutchman does not turn
-them into facets, so volumes differ from the polygons OpenSCAD itself would export.
+A `circle` or `cylinder` with a `$fn` of 1 to 8 is the polygon it is in OpenSCAD: `$fn = 6` is a
+hexagon, with its corners at the radius and the first one on the X axis. It does not matter whether
+the script sets `$fn` at the top, in a module, or as an argument. A sphere, a cone, or a
+`rotate_extrude` with so few sides stays round, and the report names it.
+
+Every other circle is a true circle, so a volume differs from the polygon OpenSCAD exports. A circle
+there is 8% smaller with 9 sides and 1% with 25, and a sphere 17% and 2%. Without a `$fn`, OpenSCAD
+gives small ones as few as 5 sides: a circle is then 24% smaller, and a sphere 43%.
+
+### Values OpenSCAD takes differently
+
+OpenSCAD uses a default, without stopping, where a value has another kind or another number of
+entries than an argument needs: `cube([1, 2])` is a cube of 1 mm, and `translate(5)` moves nothing.
+Dutchman follows OpenSCAD 2021.01 where it can, and otherwise stops and names the line, the shape,
+and the argument. The same goes for functions that it works out differently, such as `search`.
 
 ### Parameters drive features
 
@@ -92,6 +105,10 @@ Each of these is a named loss in the report (`code` in `dutchman convert --json`
 | `openscad/flat-shape` | Dropped | A 2D shape outside an extrusion, or a solid inside a profile. |
 | `openscad/extrude-twist`, `openscad/extrude-scale` | Degraded | `linear_extrude` with a twist or scale is kept as a straight extrusion at its start size. |
 | `openscad/non-rigid-transform` | Degraded | A scale or skew stretches a cylinder, cone, sphere, or revolve unevenly; the closest round shape is kept. |
+| `openscad/few-sided-cone`, `openscad/few-sided-sphere`, `openscad/few-sided-rotate-extrude` | Degraded | A shape with a `$fn` of 1 to 8 has flat sides in OpenSCAD and is round in the design. |
+| `openscad/setting-for-children` | Degraded | A module sets a `$` variable for its children, and they are read without it. |
+| `openscad/calculation` | Degraded | A calculation has no result (a division by zero, or lists that do not fit together), and OpenSCAD can go on with one. |
+| `openscad/unchecked` | Degraded | The script is too large or too deeply nested to check its values against what OpenSCAD takes. |
 | `openscad/empty-solid` | Dropped | A solid with no volume, or one a transform flattens, builds nothing. |
 | `openscad/polygon-invalid` | Dropped | A polygon without usable points or paths. |
 | `openscad/revolve-crosses-axis` | Dropped | A `rotate_extrude` profile reaches across the axis. |
@@ -102,7 +119,7 @@ Each of these is a named loss in the report (`code` in `dutchman convert --json`
 | `openscad/parameter-flag`, `openscad/parameter-renamed`, `openscad/special-variable`, `openscad/customizer-comment` | Info | A true/false variable written as 1 or 0; a renamed parameter; a `$` setting such as `$fn`, which is not a parameter; customizer details kept in a comment. |
 | `openscad/color-mixed` | Degraded | One solid has parts of different colors; SolidCraft colors a body, so the first color is used. |
 | `openscad/pattern-expanded` | Info | A repeat SolidCraft's patterns cannot express is written out copy by copy. |
-| `openscad/exact-curves` | Info | Circles and spheres are exact, not polygons. |
+| `openscad/exact-curves` | Info | Circles and spheres are exact, not polygons, and by how much that differs. |
 
 Missing `include` and `use` messages name the requesting line when it can be identified
 unambiguously, for example, "line 3: `gears.scad` is not in the script's folder."
