@@ -630,26 +630,37 @@ mod tests {
             ),
             (2, body(22, 21, "Own", up)),
         ];
-        for extent in [
-            json!({"direction": "positive", "distance": "0 mm", "to": [1.5, 2.0, 10.0]}),
-            json!({"direction": "positive", "distance": "15 mm", "from": [1.5, 2.0, 10.0],
-                "start_offset": "0 mm"}),
+        let square = |z: f64| {
+            let corners = [[1.0, 1.0], [3.0, 1.0], [3.0, 3.0], [1.0, 3.0]];
+            polygon(31, [0.0, 0.0, z], [0.0, 1.0, 0.0], &corners)
+        };
+        // What each post is on its own part's face, drawn with numbers alone: SolidCraft 0.18
+        // can't end an extrude on a sloped face.
+        let sloped = polygon(
+            31,
+            [0.0, 3.0, 0.0],
+            [0.0, 0.0, 1.0],
+            &[[1.0, 0.0], [3.0, 0.0], [3.0, 11.5], [1.0, 9.5]],
+        );
+        for (extent, drawn, length) in [
+            (
+                json!({"direction": "positive", "distance": "0 mm", "to": [1.5, 2.0, 10.0]}),
+                sloped,
+                "2 mm",
+            ),
+            (
+                json!({"direction": "positive", "distance": "15 mm", "from": [1.5, 2.0, 10.0],
+                    "start_offset": "0 mm"}),
+                square(10.5),
+                "15 mm",
+            ),
         ] {
-            let post = [
-                (
-                    2,
-                    polygon(
-                        31,
-                        [0.0; 3],
-                        [0.0, 1.0, 0.0],
-                        &[[1.0, 1.0], [3.0, 1.0], [3.0, 3.0], [1.0, 3.0]],
-                    ),
-                ),
-                (2, body(32, 31, "Post", extent)),
-            ];
-            let finished = [&neighbor[..], &own, &post].concat();
-            // Built before the neighbor, the post can only meet its own part's face.
-            let right = [&own[..], &post, &neighbor].concat();
+            let parts = [&neighbor[..], &own].concat();
+            let post = [(2, square(0.0)), (2, body(32, 31, "Post", extent))];
+            let finished = [&parts[..], &post].concat();
+            let plain = json!({"direction": "positive", "distance": length});
+            let post = [(2, drawn), (2, body(32, 31, "Post", plain))];
+            let right = [&parts[..], &post].concat();
             let Some(check) = said_of(&finished, &right) else {
                 return;
             };
