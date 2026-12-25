@@ -306,6 +306,9 @@ pub struct App {
     sender: Sender<Message>,
     /// A one-line notice, such as an app that could not be opened.
     notice: Option<String>,
+    /// Which SolidCraft the last run's files need, above their results: nothing is wrong, so it
+    /// is no [`Self::notice`].
+    release_note: Option<String>,
     /// A neutral one-line note, such as files dropped during a conversion; cleared on Convert.
     note: Option<String>,
     has_app: bool,
@@ -433,6 +436,27 @@ fn drop_is_supported(path: &Path) -> bool {
             || dutchman::batch::extension_of(path) == "zip";
     }
     true
+}
+
+/// What a finished file's report says about SolidCraft.
+#[derive(Debug, PartialEq, Eq)]
+enum SolidCraftNote {
+    /// Only which release the file needs, or which would keep more of it.
+    Release(String),
+    /// Something about the installed SolidCraft to act on.
+    Problem(String),
+}
+
+fn solidcraft_note(report: &Value) -> Option<SolidCraftNote> {
+    use dutchman::json::{release_notice, solidcraft_notice_for, Reader};
+    let whole = solidcraft_notice_for(report, Reader::Desktop)?;
+    Some(
+        if release_notice(report, Reader::Desktop).as_ref() == Some(&whole) {
+            SolidCraftNote::Release(whole)
+        } else {
+            SolidCraftNote::Problem(whole)
+        },
+    )
 }
 
 /// The line for dropped files and folders that were left out of the list.
@@ -898,6 +922,7 @@ impl App {
             messages,
             sender,
             notice: None,
+            release_note: None,
             note: None,
             has_app: platform::has_solidcraft_app(),
             checker: dutchman_solidcraft::usable_cli(&checking_with),
@@ -1870,7 +1895,7 @@ impl App {
         let job = job.clone();
         let job = self.retry_job(job);
         self.pending = Some(PendingRun {
-            options: self.options.clone(),
+            options: self.run_options(),
             kind: RunKind::Retry {
                 job: Box::new(job),
                 index: job_index,
@@ -2199,7 +2224,7 @@ impl App {
         let Some(out_dir) = self.out_dir.clone() else {
             return;
         };
-        let options = self.options.clone();
+        let options = self.run_options();
         if self.replace_choice.is_none() {
             let files = dutchman::batch::collisions(&self.inputs, &out_dir, &options);
             if !files.is_empty() {
@@ -2227,6 +2252,7 @@ impl App {
         self.refresh_blocked_checker();
         self.batch_report_saved = None;
         self.notice = None;
+        self.release_note = None;
         self.diagnostic_stopped = false;
         self.diagnostic_path = None;
         // A retry keeps its run's salt: the other rows' ids stay as they were given.
@@ -2526,7 +2552,7 @@ impl App {
         job.search.models_dir = Some(folder);
         let job = job.clone();
         Some(PendingRun {
-            options: self.options.clone(),
+            options: self.run_options(),
             kind: RunKind::Retry {
                 job: Box::new(self.retry_job(job)),
                 index: job_index,
@@ -2737,8 +2763,10 @@ impl App {
                         }
                         continue;
                     }
-                    if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
-                        self.notice = Some(notice);
+                    match solidcraft_note(&report) {
+                        Some(SolidCraftNote::Release(note)) => self.release_note = Some(note),
+                        Some(SolidCraftNote::Problem(notice)) => self.notice = Some(notice),
+                        None => {}
                     }
                     self.ai_prompts.remove(&(self.offset + index));
                     // A file ended by Stop did not fail: it was not finished.
@@ -3576,6 +3604,19 @@ impl App {
         }
     }
 
+    /// The options a run converts with. With the target on Automatic and no SolidCraft found,
+    /// no release is passed on: nobody picked one, and the report says which one the file takes.
+    fn run_options(&self) -> ConvertOptions {
+        let mut options = self.options.clone();
+        if self.automatic_target
+            && self.found_version.is_none()
+            && !dutchman_solidcraft::version_timed_out(&checking_with(options.solidcraft.as_ref()))
+        {
+            options.solidcraft_version = None;
+        }
+        options
+    }
+
     fn solidcraft_report(&self) -> Value {
         serde_json::json!({"solidcraft": dutchman::json::solidcraft_values(
             self.options.solidcraft_version, self.found_version.clone())})
@@ -3605,7 +3646,8 @@ impl App {
             (None, true) => "not found".into(),
             (None, false) => "SolidCraft not found".into(),
         };
-        let notice = dutchman::json::solidcraft_notice(&report);
+        let notice =
+            dutchman::json::solidcraft_notice_for(&report, dutchman::json::Reader::Desktop);
         if theme::header_button_with(ui, egui::Button::new(RichText::new(label).color(color)))
             .on_hover_text(notice.unwrap_or_else(|| {
                 crate::i18n::current_text(crate::i18n::Text::SolidCraftTargetAndInstalledVersion)
@@ -3792,7 +3834,7 @@ impl App {
                 row.job = Some(job.clone());
             }
             self.pending = Some(PendingRun {
-                options: self.options.clone(),
+                options: self.run_options(),
                 kind: RunKind::Retry {
                     job: Box::new(job),
                     index,
@@ -3818,7 +3860,9 @@ impl App {
             .default_width(480.0)
             .show(ctx, |ui| {
                 let report = self.solidcraft_report();
-                if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
+                if let Some(notice) =
+                    dutchman::json::solidcraft_notice_for(&report, dutchman::json::Reader::Desktop)
+                {
                     ui.add(egui::Label::new(notice).wrap());
                 } else if self.found_version.is_none() && self.solidcraft_cli_error.is_some() {
                     // The error below says what is missing and which downloads have it.
@@ -5250,6 +5294,7 @@ impl App {
         }
         self.refresh_blocked_checker();
         self.notice = None;
+        self.release_note = None;
         self.diagnostic_path = None;
         self.diagnostic_stopped = false;
         self.row_logs.clear();
@@ -5773,6 +5818,9 @@ impl App {
         if reveal == Some(Reveal::Results) {
             heading.scroll_to_me(Some(Align::Min));
         }
+        if let (false, Some(note)) = (self.rows.is_empty(), &self.release_note) {
+            ui.add(egui::Label::new(RichText::new(note).color(p.ink)).wrap());
+        }
         let log_ready = !self.running();
         if log_ready && self.rows.len() > 1 {
             self.batch_summary(ui);
@@ -5972,7 +6020,7 @@ impl App {
                     .ok_or("Add the board again to convert a variant.")?;
                 job.search.board_variant = Some(name.clone());
                 let job = self.retry_job(job);
-                let mut options = self.options.clone();
+                let mut options = self.run_options();
                 options.board_variant = Some(name);
                 self.pending = Some(PendingRun {
                     options,
@@ -7883,7 +7931,41 @@ mod tests {
         assert_eq!(report["solidcraft"]["status"], "older_than_target");
         assert!(dutchman::json::solidcraft_notice(&report)
             .unwrap()
-            .contains("older than 0.60"));
+            .contains("older than 0.69"));
+    }
+
+    #[test]
+    fn a_needed_release_is_a_note_and_a_wrong_solidcraft_a_problem() {
+        let note = |found: Option<&str>, reason: &str| {
+            let target = Some("0.69.0".parse().unwrap());
+            let mut solidcraft =
+                dutchman::json::solidcraft_values(target, found.map(str::to_owned));
+            solidcraft["target_reason"] = reason.into();
+            solidcraft_note(&serde_json::json!({ "solidcraft": solidcraft }))
+        };
+        assert!(matches!(
+            note(None, "no_cli"),
+            Some(SolidCraftNote::Release(note)) if note.starts_with("This file needs SolidCraft 0.69")
+        ));
+        assert!(matches!(
+            note(Some("0.17.0"), "picked"),
+            Some(SolidCraftNote::Problem(_))
+        ));
+        assert_eq!(note(Some("0.69.0"), "found"), None);
+    }
+
+    #[test]
+    fn an_automatic_target_without_solidcraft_is_not_passed_to_a_run_as_picked() {
+        let mut harness = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let mut target = |found: Option<&str>, picked: bool| {
+            let app = harness.state_mut();
+            app.preview_solidcraft(found);
+            app.automatic_target = !picked;
+            app.run_options().solidcraft_version
+        };
+        assert_eq!(target(None, false), None);
+        assert!(target(None, true).is_some());
+        assert!(target(Some("0.69.0"), false).is_some());
     }
 
     #[test]
