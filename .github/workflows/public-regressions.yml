@@ -76,7 +76,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl git build-essential pkg-config python3
       - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.1
       # The cache placements.yml saves on main, for the same programs and settings; never saved here.
       - uses: Swatinem/rust-cache@v2
         with:

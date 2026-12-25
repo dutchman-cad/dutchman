@@ -81,7 +81,7 @@ them the newest or the default. Published changelog entries are not checked.
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 69]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 70]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -376,6 +376,9 @@ A Linux job runs on one of our `flyer` runners while there is a place in their s
 GitHub's when the line is full or ours are offline. `scripts/assign-flyer.py` gives each free place
 to one job, in a fixed order that starts with the Linux `test` job. `.github/hosted-linux-jobs.txt` lists the Linux jobs that always
 stay on GitHub and why.
+On GitHub's runners every workflow names one Rust version, so a new release of Rust can't change the
+compiler under a release or turn every pull request red. Raise it in all workflows in one pull request;
+`scripts/tests/test_rust_version.py` checks that they agree. Our own runners use the version they carry.
 The `wasm`, `msrv`, and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.89
 toolchain beside stable, both wasm targets, `wasm-tools`, and a permanent swap file, so the jobs
 never install anything or need root there. A job uses them only when the run is a merge queue group, a

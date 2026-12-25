@@ -3,7 +3,7 @@
 This guide is for anyone willing to run Dutchman over their own CAD library and tell us what
 broke. You convert everything on your own machine and choose what, if anything, reaches us:
 an **anonymous report**, which says what converted and what did not, by cause, with no file
-names, paths, part names, or geometry in it, or a report you review and send from the app.
+names, paths, part names, or models in it, or a report you review and send from the app.
 
 If you have a report-anon.json from an older release, re-run with the newest release before sharing it.
 
@@ -47,7 +47,7 @@ sending anything anywhere. The button only copies text; nothing is sent.
    `dutchman` command inside it, which the guide shows how to put on your `PATH`); elsewhere, the release archive. Check that `dutchman --version`
    prints the version.
 2. Optional, recommended: install a current SolidCraft (any release from the last
-   two weeks, currently 0.58–0.69). Older targets down to 0.18.2 get simplified features. With it, Dutchman checks every converted design
+   two weeks, currently 0.61–0.70). Older targets down to 0.18.2 get simplified features. With it, Dutchman checks every converted design
    in SolidCraft: whether a feature history replays to the same shape, and whether the
    geometry shows whole, with a volume. Dutchman finds the command-line tool inside an
    installed SolidCraft app (`SolidCraft.app` on macOS, under Program Files on Windows). If
@@ -142,7 +142,7 @@ see which of your files it is. [The report's fields](report-anon.md) are all des
 
 | File | Share? |
 |---|---|
-| `report-anon.json` | **Yes**, after reading it. It holds no names, paths, or geometry. If you find a name in it, leave that part out and tell us: it is a bug. |
+| `report-anon.json` | **Yes**, after reading it. It holds no names, paths, or models. A message can still quote single measurements from your design. If you find a name in it, leave that part out and tell us: it is a bug. |
 | Parts of it (one cause, a few ids) | Yes. |
 | `report-key.json`, the salt | **No.** They turn ids back into your file paths. |
 | The journal, `dutchman.log`, `--json` output, the printed results | No. They hold your file paths and names. |
