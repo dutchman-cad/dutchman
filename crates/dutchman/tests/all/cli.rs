@@ -4509,8 +4509,10 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
         .unwrap()
         .contains(&format!("--part {first}")));
 
-    // That part alone fails; the others convert.
+    // That part alone fails; the others convert. One of them stands for a link that shows
+    // another link, whose shape is not read yet: only its own conversion says so.
     let scratch = tempfile::tempdir().unwrap();
+    let mut without_shape = 0;
     for (number, _) in &names {
         let output = scratch.path().join(format!("part{number}.sc"));
         let out = dutchman_with(
@@ -4536,10 +4538,16 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
             assert_eq!(result["ok"], false, "{result}");
             assert_eq!(result["error"]["kind"], "restate");
         } else if !is_container {
-            assert_eq!(result["ok"], true, "part {number}: {result}");
+            let missing = result["missing_geometry"]["parts"].as_array();
+            assert_eq!(result["ok"], missing.is_none(), "part {number}: {result}");
+            for part in missing.into_iter().flatten() {
+                assert_eq!(part["name"], "NestedBracketOccurrence");
+                without_shape += 1;
+            }
             assert!(output.is_file());
         }
     }
+    assert_eq!(without_shape, 1);
 }
 
 #[test]
@@ -5127,10 +5135,12 @@ fn a_conversion_the_machine_cannot_finish_stops_early_naming_the_largest_parts()
     assert!(stderr.contains("dutchman diagnose"), "{stderr}");
     assert!(stderr.contains("--part N"), "{stderr}");
     assert!(!output.exists());
-    // The override converts anyway; so does converting one part.
+    // The override converts anyway; so does converting one part. The whole design lacks the
+    // shape of a link that shows another link.
     let mut forced = args.to_vec();
     forced.push("--no-memory-check");
-    assert!(dutchman_with(&forced, &env).status.success());
+    assert_eq!(dutchman_with(&forced, &env).status.code(), Some(3));
+    assert!(output.is_file());
     let mut one = args.to_vec();
     one.extend(["--part", leaf.as_str()]);
     assert!(dutchman_with(&one, &env).status.success());
@@ -5475,8 +5485,10 @@ fn automatic_assembly_workers_use_the_synthetic_free_memory_budget() {
         ],
         &[("DUTCHMAN_TEST_MEMORY", "100000000,500000000")],
     );
-    assert!(
-        out.status.success(),
+    // The design is written; the shape of a link that shows another link is not read yet.
+    assert_eq!(
+        out.status.code(),
+        Some(3),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );

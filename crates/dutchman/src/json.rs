@@ -2537,6 +2537,7 @@ mod tests {
                 array: true,
                 count: Some(4),
             }),
+            held_in: Vec::new(),
             source_file: None,
             unprefixed: None,
         });

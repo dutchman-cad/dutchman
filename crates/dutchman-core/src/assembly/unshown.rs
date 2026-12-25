@@ -13,8 +13,14 @@ use serde_json::Value;
 
 use crate::{MissingCopies, MissingGeometry, Report, Severity, Stage};
 
-/// The loss code for a shown object without the shape it shows.
-const SHAPE_MISSING: &str = "freecad/shown-shape-missing";
+/// A shown object without the shape it shows.
+struct Unshown {
+    /// Its label, with its internal name when another one has the same label.
+    name: String,
+    missing: MissingCopies,
+    /// The component definitions it belongs to; see [`MissingGeometry::held_in`].
+    held_in: Vec<String>,
+}
 
 /// Whether the document of `ir` can hold such an object at all.
 pub(super) fn possible(ir: &CadIr) -> bool {
@@ -41,7 +47,12 @@ pub(super) fn record(
     file: Option<&str>,
     report: &mut Report,
 ) {
-    for (name, missing) in find(ir, document, within) {
+    for Unshown {
+        name,
+        missing,
+        held_in,
+    } in find(ir, document, within)
+    {
         let record = MissingGeometry {
             name: match file {
                 Some(file) => format!("{file}: {name}"),
@@ -49,13 +60,14 @@ pub(super) fn record(
             },
             unprefixed: file.map(|_| name),
             missing_copies: Some(missing),
+            held_in,
             ..MissingGeometry::default()
         };
         report.push_coded_at(
             Stage::Decode,
             Severity::Dropped,
             &record.name,
-            SHAPE_MISSING,
+            crate::report::SHAPE_MISSING,
             record.message(),
         );
         report.record_missing_geometry(record);
@@ -63,7 +75,7 @@ pub(super) fn record(
 }
 
 /// The objects by name, in the order of the document.
-fn find(ir: &CadIr, document: &Value, within: Option<&str>) -> Vec<(String, MissingCopies)> {
+fn find(ir: &CadIr, document: &Value, within: Option<&str>) -> Vec<Unshown> {
     let objects = Objects::of(document);
     let placed = Placed::of(ir);
     let hidden = objects.hidden(document);
@@ -82,6 +94,7 @@ fn find(ir: &CadIr, document: &Value, within: Option<&str>) -> Vec<(String, Miss
     for (id, _) in &found {
         *labels.entry(objects.label(id)).or_default() += 1;
     }
+    let components = Components::of(ir);
     found
         .into_iter()
         .map(|(id, missing)| {
@@ -92,9 +105,62 @@ fn find(ir: &CadIr, document: &Value, within: Option<&str>) -> Vec<(String, Miss
             } else {
                 label.to_owned()
             };
-            (name, missing)
+            Unshown {
+                name,
+                missing,
+                held_in: components.holding(id, &objects),
+            }
         })
         .collect()
+}
+
+/// The component definitions that each object of a document became.
+struct Components<'a>(BTreeMap<&'a str, BTreeSet<&'a str>>);
+
+impl<'a> Components<'a> {
+    fn of(ir: &'a CadIr) -> Self {
+        let mut of: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for definition in &ir.model.product_definitions {
+            if let Some(object) = &definition.native_ref {
+                of.entry(object.as_str())
+                    .or_default()
+                    .insert(definition.id.as_str());
+            }
+        }
+        for occurrence in &ir.model.occurrences {
+            if let Some(object) = &occurrence.native_ref {
+                of.entry(object.as_str())
+                    .or_default()
+                    .insert(occurrence.prototype.as_str());
+            }
+        }
+        Self(of)
+    }
+
+    /// The definitions of object `id`, or of the nearest objects that hold it when it became
+    /// none itself. Empty when nothing that holds it is a component.
+    fn holding(&self, id: &str, objects: &Objects<'_>) -> Vec<String> {
+        let mut found = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut queue = vec![id];
+        while let Some(id) = queue.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some(definitions) = self.0.get(id) {
+                found.extend(definitions.iter().map(|id| (*id).to_owned()));
+                continue;
+            }
+            queue.extend(
+                objects
+                    .order
+                    .iter()
+                    .copied()
+                    .filter(|holder| objects.members(holder).contains(&id)),
+            );
+        }
+        found.into_iter().collect()
+    }
 }
 
 /// The decoded objects of a document and their properties.
@@ -158,6 +224,30 @@ impl<'a> Objects<'a> {
             .filter(|link| link.get("document").is_none_or(Value::is_null))
             .filter_map(|link| link.get("object")?.as_str())
             .filter(|object| self.rows.contains_key(object))
+            .collect()
+    }
+
+    /// The objects that `id` holds: a group's, and a link group's, which lists them apart.
+    fn members(&self, id: &str) -> Vec<&'a str> {
+        let mut members = self.linked(id, "Group");
+        if self.type_name(id) == "App::LinkGroup" {
+            members.extend(self.linked(id, "ElementList"));
+        }
+        members
+    }
+
+    /// The members a link group hides one by one: its list has a bit for each, and the last
+    /// one written is the first member's.
+    fn hidden_members(&self, id: &str) -> Vec<&'a str> {
+        if self.type_name(id) != "App::LinkGroup" {
+            return Vec::new();
+        }
+        let shown = self.value(id, "VisibilityList").unwrap_or_default();
+        self.linked(id, "ElementList")
+            .into_iter()
+            .zip(shown.bytes().rev())
+            .filter(|(_, bit)| *bit == b'0')
+            .map(|(member, _)| member)
             .collect()
     }
 
@@ -245,8 +335,10 @@ impl<'a> Objects<'a> {
         {
             return true;
         }
-        self.linked(id, "Group").into_iter().any(|member| {
+        let unseen = self.hidden_members(id);
+        self.members(id).into_iter().any(|member| {
             self.value(member, "Visibility") != Some("false")
+                && !unseen.contains(&member)
                 && self.shows_a_shape(member, placed, seen)
         })
     }
@@ -257,9 +349,12 @@ impl<'a> Objects<'a> {
         let mut queue: Vec<&str> = crate::hidden::hidden_objects(document)
             .into_iter()
             .collect();
+        for id in &self.order {
+            queue.extend(self.hidden_members(id));
+        }
         while let Some(id) = queue.pop() {
             if hidden.insert(id) {
-                queue.extend(self.linked(id, "Group"));
+                queue.extend(self.members(id));
             }
         }
         hidden
@@ -276,7 +371,7 @@ impl<'a> Objects<'a> {
             .collect();
         while let Some(id) = queue.pop() {
             if held.insert(id) {
-                queue.extend(self.linked(id, "Group"));
+                queue.extend(self.members(id));
                 queue.extend(self.target(id));
             }
         }
@@ -482,10 +577,17 @@ mod tests {
 
     const ARRAY: &str = "Part::FeaturePython";
 
-    fn names(found: &[(String, MissingCopies)]) -> Vec<(&str, Option<u64>)> {
+    fn names(found: &[Unshown]) -> Vec<(&str, Option<u64>)> {
         found
             .iter()
-            .map(|(name, missing)| (name.as_str(), missing.count))
+            .map(|unshown| (unshown.name.as_str(), unshown.missing.count))
+            .collect()
+    }
+
+    fn held_in(found: &[Unshown]) -> Vec<Vec<&str>> {
+        found
+            .iter()
+            .map(|unshown| unshown.held_in.iter().map(String::as_str).collect())
             .collect()
     }
 
@@ -508,7 +610,10 @@ mod tests {
                     arrays like this are not supported yet.";
         assert_eq!(report.incomplete_message().as_deref(), Some(said));
         assert_eq!(report.losses().len(), 1);
-        assert_eq!(report.losses()[0].code.as_deref(), Some(SHAPE_MISSING));
+        assert_eq!(
+            report.losses()[0].code.as_deref(),
+            Some(crate::report::SHAPE_MISSING)
+        );
         // The empty part opens as written, which withdraws nothing.
         report.record_missing_geometry(MissingGeometry {
             name: "M6 bolts".to_owned(),
@@ -606,7 +711,7 @@ mod tests {
         let (model, wire) = document(&objects, properties.clone(), &[]);
         let found = find(&model.ir, &wire, None);
         assert_eq!(names(&found), [("Link", Some(1))]);
-        assert!(!found[0].1.array);
+        assert!(!found[0].missing.array);
         let (model, wire) = document(&objects, properties, &[("Link", true)]);
         assert!(find(&model.ir, &wire, None).is_empty());
     }
@@ -633,5 +738,72 @@ mod tests {
         assert_eq!(names(&found), [("Rows", Some(4)), ("Other", Some(5))]);
         let found = find(&model.ir, &wire, Some("Frame"));
         assert_eq!(names(&found), [("Rows", Some(4))]);
+    }
+
+    #[test]
+    fn a_link_group_hides_what_it_holds_whole_or_one_by_one() {
+        let group = |visible: bool, bits: &str| {
+            let mut properties = vec![
+                links("Set", "ElementList", &["First", "Second"]),
+                shown("Set", visible),
+                value(
+                    "Set",
+                    "VisibilityList",
+                    "App::PropertyBoolList",
+                    "BoolList",
+                    bits,
+                ),
+            ];
+            for name in ["First", "Second"] {
+                properties.push(links(name, "LinkedObject", &["Bolt"]));
+                properties.push(shown(name, true));
+            }
+            let objects = [
+                ("Set", "App::LinkGroup"),
+                ("First", "App::Link"),
+                ("Second", "App::Link"),
+            ];
+            let (model, wire) = document(&objects, properties, &[]);
+            find(&model.ir, &wire, None)
+        };
+        assert_eq!(
+            names(&group(true, "11")),
+            [("First", Some(1)), ("Second", Some(1))]
+        );
+        assert_eq!(names(&group(true, "10")), [("Second", Some(1))]);
+        assert!(group(false, "11").is_empty());
+    }
+
+    #[test]
+    fn a_missing_array_belongs_to_the_nearest_component_that_holds_it() {
+        let mut properties = array("Own", "Bolt", 2);
+        properties.extend(array("Held", "Bolt", 3));
+        properties.extend(array("Loose", "Bolt", 4));
+        properties.push(links("Folder", "Group", &["Held"]));
+        properties.push(links("Frame", "Group", &["Own", "Folder"]));
+        let (model, wire) = document(
+            &[
+                ("Frame", "App::Part"),
+                ("Folder", "App::DocumentObjectGroup"),
+                ("Own", ARRAY),
+                ("Held", ARRAY),
+                ("Loose", ARRAY),
+            ],
+            properties,
+            &[("Frame", false), ("Own", false)],
+        );
+        let found = find(&model.ir, &wire, None);
+        assert_eq!(
+            names(&found),
+            [("Own", Some(2)), ("Held", Some(3)), ("Loose", Some(4))]
+        );
+        assert_eq!(
+            held_in(&found),
+            [
+                vec!["test:unshown:product_definition#Own"],
+                vec!["test:unshown:product_definition#Frame"],
+                vec![]
+            ]
+        );
     }
 }

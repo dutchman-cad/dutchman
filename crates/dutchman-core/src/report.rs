@@ -580,7 +580,13 @@ pub struct MissingGeometry {
     /// The source shows another object here, once or as several copies, and none of it is in
     /// the design.
     pub missing_copies: Option<MissingCopies>,
+    /// With [`Self::missing_copies`]: the component definitions (CADIR product definition ids)
+    /// it belongs to. Empty when it is in none, and for what a linked file lacks.
+    pub held_in: Vec<String>,
 }
+
+/// The loss code for a shown object without the shape it shows.
+pub(crate) const SHAPE_MISSING: &str = "freecad/shown-shape-missing";
 
 /// Copies of another object that the source shows and the design does not have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1902,6 +1908,23 @@ impl Report {
         if !missing.is_none() {
             self.missing_geometry.push(missing);
         }
+        self.refresh_check();
+    }
+
+    /// Drops the missing copies that `keep` refuses, with the loss that names each: they are in
+    /// a part that is not converted.
+    pub(crate) fn keep_missing_copies(&mut self, keep: impl Fn(&MissingGeometry) -> bool) {
+        let mut dropped = std::collections::BTreeSet::new();
+        self.missing_geometry.retain(|missing| {
+            let stays = missing.missing_copies.is_none() || keep(missing);
+            if !stays {
+                dropped.insert(missing.name.clone());
+            }
+            stays
+        });
+        self.losses.retain(|loss| {
+            loss.code.as_deref() != Some(SHAPE_MISSING) || !dropped.contains(&loss.subject)
+        });
         self.refresh_check();
     }
 

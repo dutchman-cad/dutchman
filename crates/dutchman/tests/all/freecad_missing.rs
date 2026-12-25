@@ -42,7 +42,12 @@ fn add_array(xml: &str, visible: bool) -> String {
     let changes = [
         (
             r#"<Objects Count="15" Dependencies="1">"#,
-            r#"<Objects Count="16" Dependencies="1"><ObjectDeps Name="Array" Count="1"><Dep Name="Body"/></ObjectDeps>"#.to_owned(),
+            r#"<Objects Count="16" Dependencies="1">"#.to_owned(),
+        ),
+        // The file lists what each object needs first, in the order of the objects.
+        (
+            r#"<Object type="App::FeaturePython" name="CorpusMetadata" id="1" />"#,
+            r#"<ObjectDeps Name="Array" Count="1"><Dep Name="Body"/></ObjectDeps><Object type="App::FeaturePython" name="CorpusMetadata" id="1" />"#.to_owned(),
         ),
         (
             "</Objects>",
