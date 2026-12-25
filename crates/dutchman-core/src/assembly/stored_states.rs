@@ -41,6 +41,8 @@ pub(super) struct Index {
     pub settled: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
+    /// The bodies each pasted component made or took away, as the states of the whole design show.
+    pub pasted: BTreeMap<String, BTreeSet<String>>,
     /// The features with two stored states that only they stand between, so that the difference
     /// shows everything they change.
     pub isolated: BTreeSet<String>,
@@ -206,6 +208,7 @@ impl Index {
             settled: BTreeSet::new(),
             consumed: super::consumed::Consumed::default(),
             isolated: BTreeSet::new(),
+            pasted: BTreeMap::new(),
             descendants: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
@@ -359,6 +362,18 @@ impl Index {
                 Read::Step(feature) => made.push((feature, stored.proven_made_by(feature))),
             }
         }
+        for feature in &ir.design.features {
+            let id = feature.id.as_str();
+            if matches!(&feature.definition.operation,
+                cadmpeg_ir::design::feature::FeatureOperation::Native { kind, .. }
+                    if kind.as_str() == "f3d:CopyPaste")
+            {
+                if let Some(change) = stored.list_change(id) {
+                    self.pasted
+                        .insert(id.to_owned(), change.into_keys().collect());
+                }
+            }
+        }
         let mut links: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
         for bodies in record_bodies.values() {
             let Some(first) = bodies.first() else {
@@ -487,6 +502,19 @@ impl Index {
                 if steps.next().is_some() {
                     continue;
                 }
+                // A pasted component between them made or took away its part of the difference.
+                let pasted: BTreeSet<usize> = self
+                    .pasted
+                    .iter()
+                    .filter(|(id, _)| {
+                        ranks
+                            .get(id.as_str())
+                            .is_some_and(|r| *r > a.min(b) && *r <= a.max(b))
+                    })
+                    .flat_map(|(_, bodies)| bodies)
+                    .filter_map(|body| self.ids.get(body).copied())
+                    .collect();
+                let alone = pasted.is_empty();
                 let from_complete = match &content.base {
                     StateBase::Empty => true,
                     StateBase::Current(_) => !stored.omits_in(&history.definition),
@@ -496,11 +524,11 @@ impl Index {
                             .map_or_else(|| stored.complete(base), |state| state.complete)
                     }),
                 };
-                if state.complete && from_complete && !stored.rests_on_assumed(feature) {
+                if alone && state.complete && from_complete && !stored.rests_on_assumed(feature) {
                     self.settled.insert(feature.to_owned());
                 }
                 // A body the reader only assumed on one side shows nothing about the step.
-                if !stored.rests_on_assumed(feature) {
+                if alone && !stored.rests_on_assumed(feature) {
                     self.isolated.insert(feature.to_owned());
                 }
                 let mut changed = BTreeSet::new();
@@ -511,8 +539,8 @@ impl Index {
                     changed.extend(self.bodies(removed_id(record)));
                 }
                 let targets = self.feature_bodies.entry(feature.to_owned()).or_default();
-                for body in changed {
-                    targets.extend(descendants.get(&body).into_iter().flatten().cloned());
+                for body in changed.difference(&pasted) {
+                    targets.extend(descendants.get(body).into_iter().flatten().cloned());
                 }
             }
         }
@@ -783,6 +811,13 @@ impl Index {
             .flatten()
             .cloned()
             .collect()
+    }
+
+    /// Whether `id` names `body` or a record of it.
+    pub fn is_of(&self, id: &str, body: &str) -> bool {
+        self.ids
+            .get(body)
+            .is_some_and(|body| self.bodies(id).any(|held| held == *body))
     }
 
     fn bodies(&self, id: &str) -> impl Iterator<Item = usize> + '_ {

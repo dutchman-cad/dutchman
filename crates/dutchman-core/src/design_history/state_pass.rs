@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::state_parts::Parts;
 
 use super::json::{kind, payload, state_input_after, text};
-use super::states::{StateIndex, Touched};
+use super::states::{Paste, StateIndex, Touched};
 use super::{
     body, construction, consumed_picks, extent, hole, imported, loft, ops, pattern,
     pinned_selections, Plan, EXTRUDE_FACE_SELECTIONS,
@@ -66,6 +66,7 @@ enum Read<'r> {
     Hole(usize),
     Wires(usize),
     Moved(usize),
+    Pasted(usize),
     MayHoldBodies(usize),
     Step(usize),
     Seeds(&'r str),
@@ -173,6 +174,9 @@ pub(super) fn read(
         if plan.joins_unread_targets(id) {
             reads.push((index.nearest_visit(id), Read::MayHoldBodies(at)));
         }
+        if operation(plan, id).is_some_and(|step| body::pasted::is_copy(id, step)) {
+            reads.push((index.step_visit(id), Read::Pasted(at)));
+        }
         reads.push((index.step_visit(id), Read::Step(at)));
     }
     for id in &producers {
@@ -201,6 +205,8 @@ pub(super) fn read(
     let mut proven_joins = BTreeMap::new();
     let mut removed_bodies = BTreeMap::new();
     let mut touched_bodies = BTreeMap::new();
+    let mut pastes = BTreeMap::new();
+    let mut changing = Vec::new();
     let mut hole_targets = BTreeMap::new();
     let mut hole_changes = BTreeMap::new();
     let mut input_wires = BTreeMap::new();
@@ -335,6 +341,18 @@ pub(super) fn read(
                 };
                 touched_bodies.insert(id.clone(), moved_bodies(index, id, step));
             }
+            Read::Pasted(at) => {
+                let Some((id, step)) = members
+                    .get(at)
+                    .and_then(|id| Some((id, operation(plan, id)?)))
+                else {
+                    continue;
+                };
+                pastes.insert(
+                    id.clone(),
+                    index.paste(id, body::pasted::sources(step), plan.sliced),
+                );
+            }
             Read::Seeds(id) => {
                 if let Some(solids) = index.solids_around(id) {
                     seed_solids.insert(id.to_owned(), solids);
@@ -366,6 +384,11 @@ pub(super) fn read(
                     if let Some(body) = index.unique_join(id) {
                         proven_joins.insert(id.clone(), body);
                     }
+                }
+                if operation(plan, id).is_some_and(ops::pastes_a_component)
+                    && changes_its_component(plan, index, id)
+                {
+                    changing.push(id.clone());
                 }
                 if operation(plan, id).is_some_and(super::body::removes_an_unread_body) {
                     if let Some(bodies) = index.removed_bodies(id) {
@@ -471,6 +494,8 @@ pub(super) fn read(
     plan.proven_joins = proven_joins;
     plan.removed_bodies = removed_bodies;
     plan.touched_bodies = touched_bodies;
+    place_pastes(plan, &pastes);
+    plan.pastes = pastes;
     plan.hole_targets = hole_targets;
     plan.hole_changes = hole_changes;
     plan.input_wires = input_wires;
@@ -483,11 +508,46 @@ pub(super) fn read(
     plan.step_changes = step_changes;
     plan.collect_pinned_faces(&extents, extent_faces);
     imported::prepare(plan, index.document(), &imports);
+    for id in changing {
+        plan.imported
+            .insert(id, Err(ops::PASTE_CHANGES_BODIES.to_owned()));
+    }
     index.release_states();
     Answers {
         steps,
         result_topologies,
         entities,
+    }
+}
+
+/// Whether the pasted component `id` made or removed a body of the component it is in. A slice of
+/// one part does not decide it: its states leave out steps and owners, so a body can seem to
+/// come from the wrong step. `assembly::pastes` carries over what the whole design shows.
+fn changes_its_component(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> bool {
+    if plan.sliced {
+        return false;
+    }
+    index.list_change(id).is_some_and(|change| {
+        change
+            .values()
+            .any(|owner| owner.is_some() && owner.as_deref() == plan.component(id))
+    })
+}
+
+/// Gives each paste of bodies that states no component the one its bodies are in, which need not
+/// be the one whose timeline lists the step.
+fn place_pastes(plan: &mut Plan<'_>, pastes: &BTreeMap<String, Paste>) {
+    for (id, paste) in pastes {
+        let stated = plan
+            .features
+            .get(id)
+            .is_some_and(|feature| text(feature, "component").is_some());
+        let Some(owner) = paste.owner.as_deref().filter(|_| !stated) else {
+            continue;
+        };
+        if plan.component(id) != Some(owner) {
+            plan.owners.insert(id.clone(), Some(owner.to_owned()));
+        }
     }
 }
 
@@ -577,10 +637,15 @@ fn input(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> Option<Value> {
         .or_else(|| {
             operation(plan, id)
                 .and_then(kind)
-                .filter(|kind| matches!(*kind, "pattern" | "transform_bodies" | "delete_bodies"))
+                .filter(|kind| {
+                    matches!(
+                        *kind,
+                        "pattern" | "transform_bodies" | "extract" | "delete_bodies"
+                    )
+                })
                 .and_then(|kind| {
-                    // A move of whole bodies needs none of their faces or edges.
-                    if kind == "transform_bodies" {
+                    // A move or a copy of whole bodies needs none of their faces or edges.
+                    if matches!(kind, "transform_bodies" | "extract") {
                         index.moved_input(id)
                     } else {
                         index.input_bodies(id)
