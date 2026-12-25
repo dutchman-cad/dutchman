@@ -2278,6 +2278,7 @@ impl SolidCraftWriter {
                 sheets: sheet_bodies(model),
                 single_body_regions: single_body_regions(model),
                 surfaced: 0,
+                sheets_only: false,
             },
             progress,
             model,
@@ -2330,6 +2331,7 @@ impl SolidCraftWriter {
                 sheets: sheet_bodies(model),
                 single_body_regions: single_body_regions(model),
                 surfaced: 0,
+                sheets_only: false,
             },
             progress,
             &model.name,
@@ -2926,6 +2928,7 @@ pub(crate) fn expected_bodies(model: &Model) -> verify::Expected {
         sheets: sheet_bodies(model),
         single_body_regions: single_body_regions(model),
         surfaced: 0,
+        sheets_only: false,
     }
 }
 
@@ -3229,6 +3232,7 @@ impl SolidCraftWriter {
             let expected = verify::Expected {
                 sheets: placed_sheets(assembly, 0),
                 surfaced: empty_bodies::surfaced(report),
+                sheets_only: true,
                 ..verify::Expected::default()
             };
             let opened = self.check_geometry(
