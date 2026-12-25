@@ -1599,6 +1599,7 @@ fn decode_native(
         refuse_unsupported_steps(bytes, &mut ir, report)?;
     }
     crate::cam_note::record(&ir, report);
+    crate::removed_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
     edrawings_note(format, report);

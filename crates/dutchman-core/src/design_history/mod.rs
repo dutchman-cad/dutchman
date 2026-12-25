@@ -240,6 +240,22 @@ pub(crate) fn histories(design: &cadmpeg_ir::document::Design) -> Option<Vec<Sco
     )
 }
 
+/// The steps that have no part in the design as it stands: those that are suppressed and those
+/// after the timeline marker. Where the design states no order, only the suppressed ones show.
+pub(crate) fn inactive(design: &cadmpeg_ir::document::Design) -> BTreeSet<String> {
+    let after_marker = histories(design)
+        .into_iter()
+        .flatten()
+        .flat_map(|scope| scope.rolled_back.into_iter().chain(scope.ended));
+    let off = design.features.iter().filter(|feature| {
+        serde_json::to_value(&feature.suppressed)
+            .is_ok_and(|state| literal_bool(&state) == Some(true))
+    });
+    off.map(|feature| feature.id.as_str().to_owned())
+        .chain(after_marker)
+        .collect()
+}
+
 /// The boolean a dimension states as a literal.
 pub(crate) fn literal_bool(dimension: &Value) -> Option<bool> {
     json::literal(dimension).and_then(Value::as_bool)
