@@ -316,6 +316,9 @@ fn a_loss_that_cannot_be_read_makes_every_state_unknown() {
 /// The Remove of a component, as cadmpeg names it.
 const REMOVE: &str = "f3d:D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
 
+/// A Mirror Component, as cadmpeg names it.
+const MIRROR: &str = "f3d:71BBEDD5-81F8-4585-816B-05908C207204";
+
 const PART_BODY: &str = "synthetic:other:body#0";
 
 /// A design with the cube at its root and a second one in a component of its own, and the
@@ -422,6 +425,7 @@ fn occurrences_that_move_later_leave_the_bodies_of_a_component_alone() {
         "f3d:Position",
         REMOVE,
         "f3d:d3dc9613-9714-4dbe-99c4-0a76db3327f1",
+        MIRROR,
     ] {
         let (whole, part) = component(native(kind), &[3]);
         let step = states(&whole, &[POSES])
