@@ -2476,6 +2476,22 @@ fn open_profile_side(operation: &Value) -> Result<Option<&str>, String> {
     Ok(side)
 }
 
+/// A profile selected by a rule, with the picks the source says the rule came to in its place.
+/// `None` for any other profile, and for a rule that also removes or extends picks.
+fn listed_rule(selection: &Value) -> Option<Value> {
+    let picks = selection.get("picks")?;
+    if kind(picks) != Some("rule") {
+        return None;
+    }
+    let listed = super::extent::listed_picks(picks).ok()??;
+    let mut selection = selection.clone();
+    selection
+        .as_object_mut()
+        .filter(|_| !listed.is_empty())?
+        .insert("picks".into(), json!({"kind": "named", "value": listed}));
+    Some(selection)
+}
+
 pub(super) fn extrude(
     operation: &Value,
     feature: &str,
@@ -2498,6 +2514,12 @@ pub(super) fn extrude(
         ) {
             fields.insert("profile".into(), whole);
         }
+    }
+    if let (Some(listed), Some(fields)) = (
+        operation.get("profile").and_then(listed_rule),
+        operation.as_object_mut(),
+    ) {
+        fields.insert("profile".into(), listed);
     }
     let operation = &operation;
     if let Some(mode) = operation.get("mode").filter(|v| !v.is_null()) {
@@ -6620,6 +6642,29 @@ mod face_extent_tests {
             "span":span,"output":output});
         let (row, _) = extrude(&operation, &feature_id(2), &plan, &sketches, &binder).unwrap();
         assert_eq!(row["value"]["profile"]["value"]["kind"], "historical");
+        // The picks a rule came to say the same, unless it also removes some or goes past them.
+        let listed = &faces["picks"]["value"];
+        let term = json!({"rule":{"kind":"native","value":"f3d:operand_group"},
+            "seeds":[{"target":{"kind":"native","value":{}}}]});
+        let mut tangent = term.clone();
+        tangent["propagation"] = json!({"kind":"tangent"});
+        for (terms, excluded, resolved, same) in [
+            (&term, json!([]), listed, true),
+            (&term, listed.clone(), listed, false),
+            (&tangent, json!([]), listed, false),
+            (&term, json!([]), &json!([]), false),
+            (&term, json!([]), &Value::Null, false),
+        ] {
+            let mut by_rule = operation.clone();
+            by_rule["profile"]["picks"] = json!({"kind":"rule","value":{
+                "terms":[terms],"excluded":excluded,"resolved":resolved}});
+            let found = extrude(&by_rule, &feature_id(2), &plan, &sketches, &binder);
+            if same {
+                assert_eq!(found.unwrap().0, row);
+            } else {
+                assert!(found.unwrap_err().contains("not a named pick"));
+            }
+        }
         operation.as_object_mut().unwrap().remove("direction");
         assert!(
             extrude(&operation, &feature_id(2), &plan, &sketches, &binder)
