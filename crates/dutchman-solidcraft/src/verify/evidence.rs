@@ -1029,7 +1029,7 @@ mod tests {
             b"source",
             Expected {
                 surfaced: 0,
-                sheets_only: false,
+                at_least: None,
                 solids: 1,
                 sheets: 0,
                 single_body_regions: 1,
@@ -1485,7 +1485,7 @@ mod tests {
             &source,
             Expected {
                 surfaced: 0,
-                sheets_only: false,
+                at_least: None,
                 solids: 1,
                 sheets: 0,
                 single_body_regions: 1,

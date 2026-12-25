@@ -130,15 +130,40 @@ fn planned_work(
     }
 }
 
+/// How many bodies of a part SolidCraft has to show: those with a face that the source does not
+/// hide.
+fn shown_bodies(part: &Model) -> usize {
+    let geometry = &part.ir.geometry;
+    let shells: BTreeSet<_> = geometry.faces.iter().map(|face| &face.shell).collect();
+    let regions: BTreeSet<_> = geometry
+        .shells
+        .iter()
+        .filter(|shell| shells.contains(&shell.id))
+        .map(|shell| &shell.region)
+        .collect();
+    let with_faces: BTreeSet<_> = geometry
+        .regions
+        .iter()
+        .filter(|region| regions.contains(&region.id))
+        .map(|region| &region.body)
+        .collect();
+    geometry
+        .bodies
+        .iter()
+        .filter(|body| body.visible != Some(false) && with_faces.contains(&body.id))
+        .count()
+}
+
 /// Writes `assembly`, the assembly `model` places, as a SolidCraft design container, and
-/// records what became of its parts' histories.
+/// records what became of its parts' histories. Also returns how many bodies the design shows at
+/// least.
 pub(crate) fn write(
     writer: &SolidCraftWriter,
     model: &Model,
     assembly: &Assembly,
     report: &mut Report,
     progress: Option<&dutchman_core::Progress<'_>>,
-) -> Result<Vec<u8>, Error> {
+) -> Result<(Vec<u8>, usize), Error> {
     // Use the source catalog before mirrored definitions are added or repeats shared.
     for part in dutchman_core::parts::catalog(model) {
         if !part.assembly && part.bodies == 0 {
@@ -230,6 +255,7 @@ pub(crate) fn write(
         bodies: history::BodyNames::default(),
         names: Vec::new(),
         placed: BTreeMap::new(),
+        shows: BTreeMap::new(),
         repeats,
         written: BTreeMap::new(),
         path: Vec::new(),
@@ -388,7 +414,8 @@ pub(crate) fn write(
     );
     crate::state_tolerances(builder.report, &result);
     builder.report.set_outcome(result);
-    builder.container.finish(&doc)
+    let least = builder.shows.get(&0).copied().unwrap_or_default();
+    Ok((builder.container.finish(&doc)?, least))
 }
 
 /// The body names an import feature lists.
@@ -1182,6 +1209,9 @@ struct Builder<'r> {
     names: Vec<String>,
     /// Occurrences made so far under each component name, for naming the next.
     placed: BTreeMap<String, usize>,
+    /// How many bodies one occurrence of each component shows at least, those of its own
+    /// occurrences included (0: the root).
+    shows: BTreeMap<u64, usize>,
     /// The parts that repeat a part before them, with where that one is.
     repeats: BTreeMap<PartPath, PartPath>,
     /// The component each part became (`None` for a part left out), by where the part is.
@@ -1314,6 +1344,10 @@ impl Builder<'_> {
             self.placements.insert(id, (component, transform));
             if placement.hidden {
                 self.hidden.insert(id);
+            } else {
+                let inside = self.shows.get(&component).copied().unwrap_or_default();
+                let all = self.shows.entry(parent).or_default();
+                *all = all.saturating_add(inside);
             }
             occurrences.push(Some(id));
         }
@@ -1631,6 +1665,18 @@ impl Builder<'_> {
                     prepared_history,
                     prepared_references,
                 )?;
+                let bodies = shown_bodies(part);
+                match replayed {
+                    // The pieces are joined into one body below.
+                    Replay::None if part.merge_bodies => {
+                        self.shows.insert(component, bodies.min(1));
+                    }
+                    Replay::None | Replay::IsOriginal => {
+                        self.shows.insert(component, bodies);
+                    }
+                    // What a history made in part is compared on its own.
+                    _ => {}
+                }
                 if replayed == Replay::IsOriginal {
                     return Ok(Some((component, name)));
                 }
@@ -2436,6 +2482,80 @@ mod hidden_tests {
 mod prepare_tests {
     use super::*;
     use dutchman_core::{Format, Writer};
+
+    #[test]
+    fn only_the_bodies_that_are_placed_and_visible_are_required() {
+        let part = dutchman_core::read(
+            Format::InventorPart,
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dutchman-core/tests/fixtures/synthetic_cube.ipt"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let at = |part, hidden, transform| dutchman_core::Placement {
+            unproven: false,
+            hidden,
+            name: None,
+            part,
+            transform,
+        };
+        let holding = |parts: Vec<Model>, placements| {
+            let mut model = part.clone();
+            model.assembly = Some(Assembly {
+                parts,
+                placements,
+                own_part: None,
+                joints: Vec::new(),
+                left_out: Vec::new(),
+                held: Vec::new(),
+                joint_notes: Vec::new(),
+                stored_placements: Vec::new(),
+                identities: Vec::new(),
+                definitions: Vec::new(),
+            });
+            model
+        };
+        let least = |model: &Model| {
+            let writer = SolidCraftWriter::new().verification(crate::Verification::Off);
+            let assembly = model.assembly.as_ref().unwrap();
+            write(&writer, model, assembly, &mut Report::default(), None)
+                .unwrap()
+                .1
+        };
+        let mut scaled = IDENTITY;
+        for (i, row) in scaled.iter_mut().enumerate() {
+            row[i] = 2.0;
+        }
+        // Two are shown; the hidden one and the one that can't be placed are not required.
+        let pair = holding(
+            vec![part.clone()],
+            vec![
+                at(0, false, IDENTITY),
+                at(0, false, IDENTITY),
+                at(0, true, IDENTITY),
+                at(0, false, scaled),
+            ],
+        );
+        assert_eq!(least(&pair), 2);
+        // A sub-assembly shows its bodies each time it is placed.
+        let nested = holding(
+            vec![pair, part.clone()],
+            vec![
+                at(0, false, IDENTITY),
+                at(0, false, IDENTITY),
+                at(1, false, IDENTITY),
+            ],
+        );
+        assert_eq!(least(&nested), 5);
+        let mut unseen = part.clone();
+        for body in &mut unseen.ir.geometry.bodies {
+            body.visible = Some(false);
+        }
+        assert_eq!(
+            least(&holding(vec![unseen], vec![at(0, false, IDENTITY)])),
+            0
+        );
+    }
 
     #[test]
     fn a_worker_panic_retries_the_part_serially_without_changing_the_design() {

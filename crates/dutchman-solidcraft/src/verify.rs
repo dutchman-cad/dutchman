@@ -2701,9 +2701,9 @@ pub(crate) struct Expected {
     /// Solids written as open surfaces because SolidCraft showed nothing of them as solids;
     /// the report already says so, and they are still counted in `solids`.
     pub surfaced: usize,
-    /// Only the sheets are counted, as for an assembly, whose parts are placed any number of
-    /// times: SolidCraft shows the solids on top of them.
-    pub sheets_only: bool,
+    /// For an assembly, whose solids are not counted above: how many bodies its placements show
+    /// at least. A solid in several pieces can be more than one.
+    pub at_least: Option<usize>,
 }
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
@@ -2800,14 +2800,13 @@ fn shown(eval: &Eval, expected: Expected) -> Shown {
     let mut problems: Vec<String> = eval.errors.clone();
     problems.extend(volume_problems(&eval.volumes(), expected));
     let wanted = expected.solids.saturating_add(expected.sheets);
-    let short = if expected.sheets_only {
-        eval.bodies.len() < wanted
-    } else {
-        eval.bodies.len() != wanted
+    let required = match expected.at_least {
+        Some(least) => (eval.bodies.len() < least).then(|| format!("at least {least}")),
+        None => (wanted > 0 && eval.bodies.len() != wanted).then(|| wanted.to_string()),
     };
-    if wanted > 0 && short {
+    if let Some(required) = required {
         problems.push(format!(
-            "SolidCraft shows {} bodies, but the decoded source requires {wanted}; \
+            "SolidCraft shows {} bodies, but the decoded source requires {required}; \
              check the imported geometry before using it",
             eval.bodies.len()
         ));
@@ -5265,10 +5264,10 @@ mod tests {
         };
         merged.bodies.extend(body(0.0, 100.0, 10.0));
         assert_eq!(shown(&merged, one_sheet), Shown::Whole);
-        // An assembly counts its sheets alone, so more bodies than those are no fault.
-        let placed = |sheets| Expected {
-            sheets,
-            sheets_only: true,
+        // An assembly may show more bodies than it needs, but not fewer.
+        let placed = |least| Expected {
+            sheets: 1,
+            at_least: Some(least),
             ..Expected::default()
         };
         assert_eq!(merged.bodies.len(), 2);
@@ -5276,7 +5275,7 @@ mod tests {
         assert_eq!(shown(&merged, placed(2)), Shown::Whole);
         assert!(matches!(
             shown(&merged, placed(3)),
-            Shown::Short(why) if why.contains("shows 2 bodies, but the decoded source requires 3")
+            Shown::Short(why) if why.contains("shows 2 bodies, but the decoded source requires at least 3")
         ));
         for (volume, area, measure) in [(900.0, 600.0, "volume"), (1000.0, 500.0, "area")] {
             let mut missing = eval(3, Some(open));
