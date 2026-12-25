@@ -73,7 +73,7 @@ fn step_name(step: &Value) -> Option<&str> {
 }
 
 /// The names of the steps `step` repeats.
-pub(crate) fn repeated(step: &Value) -> impl Iterator<Item = &str> {
+fn repeated(step: &Value) -> impl Iterator<Item = &str> {
     step.get("features")
         .and_then(Value::as_array)
         .into_iter()
