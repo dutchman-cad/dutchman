@@ -10,6 +10,7 @@ use cadmpeg_core::text::NonBlankString;
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::report::loss::LossNote;
 use cadmpeg_ir::CadIr;
+use serde_json::Value;
 
 /// Where the document keeps them, so that every copy and slice of it does too.
 const ATTRIBUTE: &str = "dutchman.omitted-state-bodies";
@@ -22,6 +23,9 @@ struct Omission {
     scope: Option<String>,
     /// The bodies of the history; empty when the loss names none.
     bodies: BTreeSet<String>,
+    /// The step whose stored state does not meet the later ones.
+    #[serde(default)]
+    step: Option<String>,
 }
 
 /// The omissions of one document.
@@ -34,24 +38,24 @@ pub struct OmittedBodies(Vec<Omission>);
 fn omission(message: &str) -> Option<Omission> {
     let (_, rest) = message.split_once("scope ")?;
     let (scope, rest) = rest.split_once(": the states after its timeline items omit ")?;
-    let bodies: BTreeSet<String> = if let Some(rest) = rest.strip_prefix("the bodies ") {
+    let (bodies, reason) = if let Some(rest) = rest.strip_prefix("the bodies ") {
         let (bodies, rest) = rest.split_once(" of the head of ")?;
         let (_, reason) = rest.split_once(": ")?;
-        reason_of_stop(reason).then(|| bodies.split(", ").map(str::to_owned).collect())?
+        (bodies.split(", ").map(str::to_owned).collect(), reason)
     } else {
         let (_, reason) = rest
             .strip_prefix("the states of ")?
             .split_once(", whose head names no body: ")?;
-        reason_of_stop(reason).then(BTreeSet::new)?
+        (BTreeSet::new(), reason)
     };
+    let (step, _) = reason
+        .strip_prefix("feature ")?
+        .split_once(" stores state ")?;
     Some(Omission {
         scope: Some(scope.to_owned()),
         bodies,
+        step: Some(step.to_owned()),
     })
-}
-
-fn reason_of_stop(reason: &str) -> bool {
-    reason.starts_with("feature ") && reason.contains(" stores state ")
 }
 
 /// Keeps on the document what the decode's `losses` say its states omit.
@@ -72,14 +76,43 @@ pub(crate) fn record(ir: &mut CadIr, losses: &[LossNote]) {
                 .any(|scope| scope.definition.as_str() == named)
         });
     }
+    store(ir, &found);
+}
+
+fn store(ir: &mut CadIr, omissions: &[Omission]) {
     let (Some(source), Some(key), Ok(value)) = (
         ir.source.as_mut(),
         NonBlankString::new(ATTRIBUTE),
-        serde_json::to_string(&found),
+        serde_json::to_string(omissions),
     ) else {
         return;
     };
     source.attributes.insert(key, value);
+}
+
+/// Takes from `slice`, one component of a design, the omissions that leave out nothing of it. Its
+/// states hold no body of another component, so one left out there is not missing here.
+/// `finals` gives the bodies of the finished design that a body became.
+pub(crate) fn narrow(
+    slice: &mut CadIr,
+    finals: impl Fn(&str) -> Result<BTreeSet<String>, String>,
+) -> Result<(), String> {
+    let found = OmittedBodies::of(slice).0;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let steps = serde_json::to_string(&slice.design.features).map_err(|err| err.to_string())?;
+    let count = found.len();
+    let mut kept = Vec::new();
+    for omission in found {
+        if omission.concerns_slice(slice, &steps, &finals)? {
+            kept.push(omission);
+        }
+    }
+    if kept.len() < count {
+        store(slice, &kept);
+    }
+    Ok(())
 }
 
 impl OmittedBodies {
@@ -148,6 +181,34 @@ impl OmittedBodies {
 }
 
 impl Omission {
+    /// Whether a step of `slice`, as `steps` states them, made or uses a body left out, or a body
+    /// of it came from one. Also when the decode or the design doesn't say.
+    fn concerns_slice(
+        &self,
+        slice: &CadIr,
+        steps: &str,
+        finals: &impl Fn(&str) -> Result<BTreeSet<String>, String>,
+    ) -> Result<bool, String> {
+        let Some(stop) = self.step.as_deref().filter(|_| !self.bodies.is_empty()) else {
+            return Ok(true);
+        };
+        let design = &slice.design;
+        if design.features.iter().any(|step| step.id.as_str() == stop) {
+            return Ok(true);
+        }
+        for body in &self.bodies {
+            let became = finals(body)?;
+            let held = &slice.geometry.bodies;
+            if became.is_empty()
+                || held.iter().any(|kept| became.contains(kept.id.as_str()))
+                || steps.contains(&Value::from(body.as_str()).to_string())
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn hides(&self, scope: &str, records: &Topology) -> bool {
         self.scope.as_deref().is_none_or(|named| named == scope)
             && !records

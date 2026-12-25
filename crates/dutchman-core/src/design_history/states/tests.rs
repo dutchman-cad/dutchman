@@ -3442,8 +3442,17 @@ fn loss(message: String) -> cadmpeg_ir::report::loss::LossNote {
 
 /// The loss of a stopped history that holds `bodies`.
 fn stopped(bodies: &str) -> cadmpeg_ir::report::loss::LossNote {
+    stopped_at(SCOPE, bodies, "test:design:feature#9")
+}
+
+/// The loss of a history of `scope` that holds `bodies` and stops at `step`.
+pub(crate) fn stopped_at(
+    scope: &str,
+    bodies: &str,
+    step: &str,
+) -> cadmpeg_ir::report::loss::LossNote {
     loss(format!(
-        "scope {SCOPE}: the states after its timeline items omit the bodies {bodies} of the head of BREP.x: feature test:design:feature#9 stores state 4 of BREP.x, and the items after it leave that history at state 3."
+        "scope {scope}: the states after its timeline items omit the bodies {bodies} of the head of BREP.x: feature {step} stores state 4 of BREP.x, and the items after it leave that history at state 3."
     ))
 }
 

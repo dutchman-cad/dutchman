@@ -6339,6 +6339,9 @@ fn typed_part(
         carried_features,
         definition,
     )?;
+    crate::design_history::omitted::narrow(&mut ir, |body| {
+        Ok(slices.states(source)?.holders(body))
+    })?;
     ir.set_scope(source.scope());
     Ok(ir)
 }
@@ -11998,6 +12001,70 @@ mod tests {
         let index = crate::design_history::states::StateIndex::new(&part.ir);
         let topology = index.input_topology(&design::feature_id(3)).unwrap();
         assert_eq!(topology["bodies"], json!([block]));
+
+        // The states leave out Other's body, whose history stops at Other's step. Block has all of
+        // its own, and its first step made the body its second one changes.
+        let input = |omitted: &Value, stop: u32, name: &str, n: u32| {
+            let mut wire = wire.clone();
+            wire["source"] =
+                json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+            wire["design"]["evaluations"] = json!([
+                state(
+                    2,
+                    json!({"kind": "current", "value": after(3)}),
+                    &earlier,
+                    if omitted == &other {
+                        removed.as_slice()
+                    } else {
+                        &[]
+                    }
+                ),
+                state(
+                    1,
+                    json!({"kind": "evaluation", "value": "test:design:evaluation#after-2"}),
+                    &nothing,
+                    if omitted == &other {
+                        &[]
+                    } else {
+                        removed.as_slice()
+                    }
+                ),
+            ]);
+            let mut model = model.clone();
+            *model.ir = crate::test_products::read(&wire);
+            let loss = crate::design_history::states::tests::stopped_at(
+                "synthetic:fixture:definition#file",
+                omitted.as_str().unwrap(),
+                &design::feature_id(stop),
+            );
+            crate::design_history::omitted::record(&mut model.ir, &[loss]);
+            let (assembly, _) = local_components_with_threads(
+                &model,
+                &BTreeMap::new(),
+                1,
+                crate::PartPositions::LastShown,
+                &mut Report::default(),
+            )
+            .unwrap()
+            .unwrap();
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == name)
+                .unwrap();
+            let index = crate::design_history::states::StateIndex::new(&part.ir);
+            let bodies = index
+                .input_topology(&design::feature_id(n))
+                .map(|input| input["bodies"].clone());
+            (bodies, index.omits_bodies(&design::feature_id(n)))
+        };
+        let whole = (Some(json!([block])), false);
+        assert_eq!(input(&other, 2, "Block", 3), whole);
+        // A step of Block stops the history, or the source doesn't say what became of the body.
+        assert!(input(&other, 3, "Block", 3).1);
+        assert!(input(&json!("synthetic:unknown:body#0"), 2, "Block", 3).1);
+        // The state after Other's own step still leaves its body out.
+        assert!(input(&other, 2, "Other", 2).1);
     }
 
     #[test]

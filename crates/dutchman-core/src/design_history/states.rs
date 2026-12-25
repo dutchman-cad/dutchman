@@ -4131,4 +4131,4 @@ fn by_id<T: serde::Serialize, R>(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
