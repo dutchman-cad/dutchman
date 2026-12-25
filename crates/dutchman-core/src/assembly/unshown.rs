@@ -347,23 +347,26 @@ impl<'a> Objects<'a> {
     /// The objects the file hides, by themselves or through a container that holds them.
     fn hidden(&self, document: &'a Value) -> BTreeSet<&'a str> {
         let mut hidden = BTreeSet::new();
-        let listed: BTreeMap<&str, bool> = self
-            .order
-            .iter()
-            .flat_map(|id| self.listed_members(id))
-            .collect();
+        // Each link group that lists an object, and whether it shows it.
+        let mut listed: BTreeMap<&str, Vec<(&str, bool)>> = BTreeMap::new();
+        for group in self.order.iter().copied() {
+            for (member, shown) in self.listed_members(group) {
+                listed.entry(member).or_default().push((group, shown));
+            }
+        }
         let mut queue: Vec<&str> = crate::hidden::hidden_objects(document)
             .into_iter()
-            .filter(|id| !listed.contains_key(id))
             .collect();
-        queue.extend(
-            listed
-                .iter()
-                .filter(|(_, shown)| !**shown)
-                .map(|(id, _)| *id),
-        );
+        queue.extend(listed.keys());
         while let Some(id) = queue.pop() {
-            if hidden.insert(id) {
+            // One shown group that shows it is enough. It comes back here when that group turns
+            // out to be hidden.
+            let seen = listed.get(id).is_some_and(|groups| {
+                groups
+                    .iter()
+                    .any(|(group, shown)| *shown && !hidden.contains(group))
+            });
+            if !seen && hidden.insert(id) {
                 queue.extend(self.members(id));
             }
         }
@@ -784,6 +787,44 @@ mod tests {
         assert!(group(false, "11", true).is_empty());
         // FreeCAD shows a member its group lists as shown, whatever the member itself says.
         assert_eq!(names(&group(true, "10", false)), [("Second", Some(1))]);
+    }
+
+    #[test]
+    fn an_object_in_two_link_groups_is_shown_when_one_of_them_shows_it() {
+        let groups = |[first, second]: [(bool, &str); 2]| {
+            let mut properties = vec![
+                links("Link", "LinkedObject", &["Bolt"]),
+                shown("Link", false),
+            ];
+            for (name, (visible, bits)) in [("First", first), ("Second", second)] {
+                properties.push(links(name, "ElementList", &["Link"]));
+                properties.push(shown(name, visible));
+                properties.push(value(
+                    name,
+                    "VisibilityList",
+                    "App::PropertyBoolList",
+                    "BoolList",
+                    bits,
+                ));
+            }
+            let objects = [
+                ("First", "App::LinkGroup"),
+                ("Second", "App::LinkGroup"),
+                ("Link", "App::Link"),
+            ];
+            let (model, wire) = document(&objects, properties, &[]);
+            find(&model.ir, &wire, None).len()
+        };
+        for (one, other, missing) in [
+            ((true, "1"), (true, "0"), 1),
+            ((true, "1"), (false, "1"), 1),
+            ((true, "0"), (true, "0"), 0),
+            ((false, "1"), (true, "0"), 0),
+            ((false, "1"), (false, "1"), 0),
+        ] {
+            assert_eq!(groups([one, other]), missing, "{one:?} {other:?}");
+            assert_eq!(groups([other, one]), missing, "{other:?} {one:?}");
+        }
     }
 
     #[test]
