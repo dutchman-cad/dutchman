@@ -665,6 +665,31 @@ pub(super) fn swept_area(profile: Option<&Value>, ctx: &Context) -> Option<f64> 
     super::crossing::selected_area(row, &entities, &wanted)
 }
 
+/// [`swept_area`], or for picked regions the area of those bounded by whole loops. Zero when none
+/// is known, so it is never more than the profile's own.
+pub(super) fn known_area(profile: Option<&Value>, ctx: &Context) -> f64 {
+    let Some(regions) = profile
+        .filter(|profile| profile.get("kind").and_then(Value::as_str) == Some("sketch_regions"))
+        .and_then(|profile| profile.get("value"))
+    else {
+        return swept_area(profile, ctx).unwrap_or(0.0);
+    };
+    regions
+        .get("regions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|region| region.get("kind").and_then(Value::as_str) == Some("loops"))
+        .filter_map(|region| {
+            let holes = region.get("holes")?.as_array()?;
+            let loops: Vec<&Value> = region.get("outer").into_iter().chain(holes).collect();
+            let whole = json!({"kind": "sketch_profiles",
+                "value": {"sketch": regions.get("sketch"), "profiles": loops}});
+            swept_area(Some(&whole), ctx)
+        })
+        .sum()
+}
+
 /// A selection of whole profiles, each the entities of its outer loop and of its holes in
 /// `mapped`'s sketch: a loop inside another is a hole of it, and the region inside the hole is not taken.
 pub(super) fn whole_faces(

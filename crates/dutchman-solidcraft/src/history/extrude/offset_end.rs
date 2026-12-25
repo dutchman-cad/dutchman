@@ -9,6 +9,7 @@ use serde_json::Value;
 
 use super::super::sketch::{along, dot, minus, number, unit, v3, V3};
 use super::super::Context;
+use super::place::{Cylinder, Settled, Sphere, Start};
 
 /// The largest distance in millimeters between a measured offset and the stated one.
 const SAME: f64 = 0.01;
@@ -19,6 +20,83 @@ const LEAST_ALONG: f64 = 0.05;
 
 /// The point on a copied face that To Object picks, and the signed offset past it along `travel`.
 pub(super) fn side(termination: &Value, ctx: &Context, travel: V3) -> Result<(V3, f64), String> {
+    picks(termination, ctx, travel)?
+        .into_iter()
+        .next()
+        .ok_or_else(runs_along)
+}
+
+fn runs_along() -> String {
+    "its end surface runs along the extrusion".to_owned()
+}
+
+/// [`side`] for an end that states its place, and what the geometry says of that place. The point is on the half of a cylinder that the stated place is on, where one is.
+pub(super) fn placed_side(
+    termination: &Value,
+    ctx: &Context,
+    travel: V3,
+    start: &Start,
+    far: bool,
+) -> Result<(V3, f64, Settled), String> {
+    let picks = picks(termination, ctx, travel)?;
+    let first = picks.first().copied().ok_or_else(runs_along)?;
+    let source = termination.pointer("/faces/0/source");
+    let distance = number(termination.get("distance")).unwrap_or(0.0);
+    let read = |key: &str| source.and_then(|source| v3(source.get(key)));
+    let radius = source
+        .and_then(|source| number(source.get("radius")))
+        .map(f64::abs);
+    let kind = source
+        .and_then(|source| source.get("kind"))
+        .and_then(Value::as_str);
+    // How far a point lies from `center`, across `axis` where there is one, along the travel.
+    let ahead = |point: V3, center: V3, axis: Option<V3>| {
+        let from = minus(point, center);
+        let beside = axis.map_or(0.0, |axis| dot(from, axis) * dot(axis, travel));
+        dot(from, travel) - beside
+    };
+    // The copy is larger than its source where it lies on the outer side of it.
+    let copied = |radius: f64, forward: f64| {
+        if (first.1 > 0.0) == (forward > 0.0) {
+            radius + distance
+        } else {
+            radius - distance
+        }
+    };
+    let (mut chosen, mut settled) = (first, Settled::default());
+    match (kind, radius) {
+        (Some("cylinder"), Some(radius)) => {
+            if let (Some(origin), Some(axis)) = (read("origin"), read("axis").and_then(unit)) {
+                settled = Cylinder {
+                    origin,
+                    axis,
+                    radius: copied(radius, ahead(first.0, origin, Some(axis))),
+                    band: None,
+                }
+                .settle(travel, start, far, 0.0);
+                chosen = picks
+                    .iter()
+                    .copied()
+                    .find(|(point, _)| (ahead(*point, origin, Some(axis)) < 0.0) == settled.enters)
+                    .unwrap_or(first);
+            }
+        }
+        (Some("sphere"), Some(radius)) => {
+            if let Some(center) = read("center") {
+                let sphere = Sphere {
+                    center,
+                    radius: copied(radius, ahead(first.0, center, None)),
+                };
+                settled = sphere.settle(travel, start, 0.0);
+            }
+        }
+        _ => {}
+    }
+    Ok((chosen.0, chosen.1, settled))
+}
+
+/// A point on each copied face that is not along the travel, and the signed offset past it.
+fn picks(termination: &Value, ctx: &Context, travel: V3) -> Result<Vec<(V3, f64)>, String> {
     let malformed = "its end at an offset surface is malformed";
     let faces = termination
         .get("faces")
@@ -38,7 +116,7 @@ pub(super) fn side(termination: &Value, ctx: &Context, travel: V3) -> Result<(V3
                 .to_owned(),
         );
     }
-    let mut pick = None;
+    let mut picks = Vec::new();
     for face in faces {
         let id = face.get("face").and_then(Value::as_str).ok_or(malformed)?;
         let point = super::super::faces::interior_point(ctx, id)
@@ -49,11 +127,11 @@ pub(super) fn side(termination: &Value, ctx: &Context, travel: V3) -> Result<(V3
             return Err(several());
         }
         let along = dot(away, travel) / distance;
-        if pick.is_none() && along.abs() >= LEAST_ALONG {
-            pick = Some((base, distance.copysign(along)));
+        if along.abs() >= LEAST_ALONG {
+            picks.push((base, distance.copysign(along)));
         }
     }
-    pick.ok_or_else(|| "its end surface runs along the extrusion".to_owned())
+    Ok(picks)
 }
 
 /// Why an end surface of several copied faces stops the history.

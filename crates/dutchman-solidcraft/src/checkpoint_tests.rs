@@ -1079,6 +1079,40 @@ fn a_result_agrees_with_a_stored_state_in_box_volume_and_number() {
 }
 
 #[test]
+fn a_place_is_not_proven_by_an_unchanged_box() {
+    use history::infer::Fit;
+    let (model, step, mut history) = fixture();
+    let host = std::sync::Arc::new(Host {
+        batch: false,
+        fault: Fault::None,
+        calls: Mutex::default(),
+    });
+    let writer = SolidCraftWriter::new()
+        .evaluator(host.clone())
+        .target_version(Some(SolidCraftVersion::default()));
+    let mut fit = |volume: Option<f64>| {
+        // The box is the replay's own each time, as after a pocket of another depth.
+        let stored = verify::StoredBody {
+            lengths: Some([10.0; 3]),
+            center: [5.0; 3],
+            exact: true,
+            volume,
+            faces: None,
+        };
+        history.stored_bodies.insert(4, vec![stored]);
+        writer.place_fit(&model, &history, 4, &step, host.as_ref())
+    };
+    assert!(matches!(fit(Some(1000.0)), Ok(Fit::Matches(_))));
+    assert!(matches!(fit(Some(900.0)), Ok(Fit::Differs(_))));
+    assert!(fit(None).is_err());
+    // The comparison lets 0.1 mm³ of this 1000 mm³ body pass.
+    let shows = |volume: f64| writer.place_shows(&model, &history, 4, &step, host.as_ref(), volume);
+    assert!(shows(50.0).is_ok());
+    assert!(shows(0.2).unwrap_err().contains("too close together"));
+    assert!(shows(0.0).unwrap_err().contains("not known"));
+}
+
+#[test]
 fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
     let history = history::History {
         features: [1, 2, 3].map(|id| json!({"id": id})).into(),
