@@ -352,15 +352,15 @@ pub(super) fn assumed_pick(
         ]
         .iter()
         .any(|suffix| named_loss(feature, losses, suffix));
-    // A face loss names no feature. It covers the design, unless the face it names is the pick
-    // of other steps alone.
+    // A face loss names no feature. It covers the design, unless the face it names is known to be
+    // the pick of other steps alone.
     let lost = |suffix: &str| {
         losses.iter().any(|loss| {
             loss.code
                 .as_deref()
                 .is_some_and(|code| code.ends_with(suffix))
                 && !assumed_face(&loss.detail)
-                    .is_some_and(|face| picked_elsewhere(face, operation, features))
+                    .is_some_and(|face| picked_elsewhere(&face, id, operation, features))
         })
     };
     // The replaced and replacement faces can be exchanged. A split's face operand can be
@@ -375,57 +375,127 @@ pub(super) fn assumed_pick(
     })
 }
 
-/// The number of the face that a decoder loss says it assumed, where it names one.
-fn assumed_face(detail: &str) -> Option<u64> {
-    let (_, named) = detail.split_once(" selects preceding face ")?;
+/// A face the decoder assumed. Its number says which one within its stream only.
+#[derive(Debug, PartialEq)]
+struct AssumedFace {
+    /// How the id of every step of the operand's stream starts.
+    steps: String,
+    /// How the id of every face of the operand's file starts, up to the number.
+    faces: String,
+    number: u64,
+}
+
+/// The face that a decoder loss says it assumed, where it names one and its operand.
+fn assumed_face(detail: &str) -> Option<AssumedFace> {
+    let (before, named) = detail.split_once(" selects preceding face ")?;
+    let (operand, _) = before
+        .split_whitespace()
+        .find_map(|word| word.split_once(":design-face-operand#"))?;
     let end = named
         .find(|c: char| !c.is_ascii_digit())
         .unwrap_or(named.len());
-    named.get(..end)?.parse().ok()
+    let number = named.get(..end)?.parse().ok()?;
+    // An operand is `f3d:STREAM:…`, or `f3d:FILE@STREAM:…` in a file with several designs. Steps
+    // and faces hold the file in front, a step also `f3d:STREAM` escaped, behind its length.
+    let local = operand.strip_prefix("f3d:")?;
+    let (file, stream) = match local.split_once('@') {
+        Some((file, stream)) => (format!("{file}@"), stream),
+        None => (String::new(), local),
+    };
+    let stream = format!("f3d:{stream}")
+        .replace('%', "%25")
+        .replace(':', "%3A");
+    let steps = format!("f3d:{file}model:feature#{}:{stream}", stream.len());
+    let faces = format!("f3d:{file}brep:entity#");
+    Some(AssumedFace {
+        steps,
+        faces,
+        number,
+    })
 }
 
-/// Whether some step of `features` picks `face`, and `operation` picks only faces that are known
-/// to be others.
-fn picked_elsewhere(face: u64, operation: &Value, features: &[Value]) -> bool {
+/// Whether the step `id` picks only faces known to be others than `face`, and another step of
+/// the same stream picks it.
+fn picked_elsewhere(face: &AssumedFace, id: &str, operation: &Value, features: &[Value]) -> bool {
     let mut own = Vec::new();
-    resolved_faces(operation, &mut own);
-    if own.is_empty() || own.iter().any(|&pick| pick.is_none_or(|pick| pick == face)) {
+    picked_faces(operation, &face.faces, &mut own);
+    if !id.starts_with(&face.steps)
+        || own.is_empty()
+        || own
+            .iter()
+            .any(|&pick| pick.is_none_or(|pick| pick == face.number))
+    {
         return false;
     }
     let mut picks = Vec::new();
     for feature in features {
-        if let Some(operation) = feature.pointer("/definition/operation") {
-            resolved_faces(operation, &mut picks);
+        let id = feature.get("id").and_then(Value::as_str);
+        if id.is_some_and(|id| id.starts_with(&face.steps)) {
+            if let Some(operation) = feature.pointer("/definition/operation") {
+                picked_faces(operation, &face.faces, &mut picks);
+            }
         }
     }
-    picks.contains(&Some(face))
+    picks.contains(&Some(face.number))
 }
 
-/// The number of every face `value` picks, `None` where its id does not end in one.
-fn resolved_faces(value: &Value, faces: &mut Vec<Option<u64>>) {
+/// The number of every face `value` picks, behind `prefix`. `None` stands for a pick that can be
+/// any face: it has no resolved entity, its face has another id, or the selection is not a list
+/// of picks.
+fn picked_faces(value: &Value, prefix: &str, faces: &mut Vec<Option<u64>>) {
     match value {
         Value::Object(fields) => {
-            let resolved = fields.get("resolved").and_then(Value::as_array);
-            for row in resolved.into_iter().flatten() {
-                if row.get("kind").and_then(Value::as_str) == Some("face") {
-                    let id = row.get("value").and_then(Value::as_str);
-                    faces.push(
-                        id.and_then(|id| id.rsplit_once('#'))
-                            .and_then(|(_, number)| number.parse().ok()),
-                    );
+            if let Some(picks) = fields.get("picks") {
+                if picks.get("kind").and_then(Value::as_str) != Some("named") {
+                    faces.push(None);
                 }
             }
+            let target = fields.get("target").and_then(|target| target.get("kind"));
+            let resolved = fields
+                .get("resolved")
+                .and_then(Value::as_array)
+                .filter(|rows| !rows.is_empty());
+            if let Some(rows) = resolved {
+                for row in rows {
+                    if row.get("kind").and_then(Value::as_str) == Some("face") {
+                        let id = row.get("value").and_then(Value::as_str);
+                        faces.push(
+                            id.and_then(|id| id.strip_prefix(prefix))
+                                .and_then(|number| number.parse().ok()),
+                        );
+                    }
+                }
+            } else if target
+                .and_then(Value::as_str)
+                .is_some_and(|kind| !names_no_face(kind))
+            {
+                faces.push(None);
+            }
             for field in fields.values() {
-                resolved_faces(field, faces);
+                picked_faces(field, prefix, faces);
             }
         }
         Value::Array(rows) => {
             for row in rows {
-                resolved_faces(row, faces);
+                picked_faces(row, prefix, faces);
             }
         }
         _ => {}
     }
+}
+
+/// Whether the target of a pick says that it is something else than a face.
+fn names_no_face(kind: &str) -> bool {
+    matches!(
+        kind,
+        "sketch"
+            | "sketch_entity"
+            | "spatial_sketch_entity"
+            | "sketch_region"
+            | "sketch_loop_region"
+            | "sketch_frame"
+            | "principal"
+    )
 }
 
 /// Whether an operand that binds by the source's name holds such a pick of `entity`: a
@@ -2425,49 +2495,112 @@ mod tests {
         assert!(assumed_pick(&row(2), &design, split.losses()).is_none());
     }
 
-    #[test]
-    fn an_assumed_face_that_only_another_step_picks_leaves_a_split() {
-        let step = |n: u32, kind: &str, faces: &[&str]| {
-            let picks: Vec<Value> = faces
-                .iter()
-                .map(|face| {
-                    json!({"target": {"kind": "native", "value": {}},
-                        "native": {"codec": "f3d", "value": {"kind": "integers", "value": [n]}},
-                        "resolved": [{"kind": "face", "value": face}]})
-                })
-                .collect();
-            json!({"id": format!("synthetic:feature#{n}"), "definition": {"operation": {
+    /// A step of `stream` in the design file `file`, with one pick for each of `faces`.
+    fn picking_step(file: &str, stream: &str, kind: &str, faces: &[Value]) -> Value {
+        let picks: Vec<Value> = faces
+            .iter()
+            .map(|resolved| {
+                let mut pick = json!({"target": {"kind": "native", "value": {}},
+                    "native": {"codec": "f3d", "value": {"kind": "integers", "value": [3]}}});
+                if !resolved.is_null() {
+                    pick["resolved"] = resolved.clone();
+                }
+                pick
+            })
+            .collect();
+        let stream = format!("f3d%3A{stream}");
+        json!({
+            "id": format!("f3d:{file}model:feature#{}:{stream}5:Step1:{kind}", stream.len()),
+            "definition": {"operation": {
                 "kind": kind,
                 "value": {"faces": {"picks": {"kind": "named", "value": picks}}}}}})
-        };
-        let refused = |features: &[Value], detail: &str| {
-            let mut report = Report::default();
-            let code = "f3d/feature.face-recipe-prior-feature-assumed";
-            report.push_coded(Severity::Degraded, "source", code, detail);
-            let design = json!({ "features": features });
-            assumed_pick(&features[0], &design, report.losses()).is_some()
-        };
-        let named = "Face operand synthetic:operand#9 selects preceding face 40 by a boundary.";
-        let split = step(1, "split", &["synthetic:entity#7"]);
-        let extrude = step(
-            2,
-            "extrude",
-            &["synthetic:entity#40", "synthetic:entity#41"],
-        );
-        assert!(!refused(&[split.clone(), extrude.clone()], named));
+    }
+
+    fn face(number: u32) -> Value {
+        face_of("", number)
+    }
+
+    fn face_of(file: &str, number: u32) -> Value {
+        json!([{"kind": "face", "value": format!("f3d:{file}brep:entity#{number}")}])
+    }
+
+    /// Whether the first of `features` is refused for a loss with this detail.
+    fn refused_for(features: &[Value], detail: &str) -> bool {
+        let mut report = Report::default();
+        let code = "f3d/feature.face-recipe-prior-feature-assumed";
+        report.push_coded(Severity::Degraded, "source", code, detail);
+        assumed_pick(
+            &features[0],
+            &json!({ "features": features }),
+            report.losses(),
+        )
+        .is_some()
+    }
+
+    const ASSUMED: &str =
+        "Face operand f3d:A/B.dat:design-face-operand#9 selects preceding face 40 by a boundary.";
+
+    #[test]
+    fn an_assumed_face_that_only_another_step_picks_leaves_a_split() {
+        let split = picking_step("", "A/B.dat", "split", &[face(7)]);
+        let extrude = picking_step("", "A/B.dat", "extrude", &[face(40), face(41)]);
+        assert!(!refused_for(&[split.clone(), extrude.clone()], ASSUMED));
+        // The body a split cuts is no face, and a region of a sketch is none either.
+        let body = json!([{"kind": "body", "value": "f3d:brep:entity#1"}]);
+        let mut cut = picking_step("", "A/B.dat", "split", &[body, face(7)]);
+        assert!(!refused_for(&[cut.clone(), extrude.clone()], ASSUMED));
+        cut["definition"]["operation"]["value"]["profile"] = json!({"picks": {"kind": "named",
+            "value": [{"target": {"kind": "sketch_region", "value": {}}}]}});
+        assert!(!refused_for(&[cut, extrude.clone()], ASSUMED));
         // The step that picks the assumed face, alone or beside others, is still refused.
-        assert!(refused(&[extrude.clone(), split.clone()], named));
-        let both = step(3, "split", &["synthetic:entity#7", "synthetic:entity#40"]);
-        assert!(refused(&[both, extrude.clone()], named));
+        assert!(refused_for(&[extrude.clone(), split.clone()], ASSUMED));
+        let both = picking_step("", "A/B.dat", "split", &[face(7), face(40)]);
+        assert!(refused_for(&[both, extrude.clone()], ASSUMED));
         // Nothing shows whose the assumed face is: no step picks it, or the loss names none.
-        assert!(refused(std::slice::from_ref(&split), named));
-        assert!(refused(
-            &[split, extrude.clone()],
-            "Face operand synthetic:operand#9 selects a face."
+        assert!(refused_for(std::slice::from_ref(&split), ASSUMED));
+        assert!(refused_for(
+            &[split, extrude],
+            "Face operand f3d:A/B.dat:design-face-operand#9 selects a face."
         ));
-        // A pick whose face number is not known can be the assumed one.
-        let unknown = step(4, "split", &["synthetic:entity#7", "synthetic:face"]);
-        assert!(refused(&[unknown, extrude], named));
+    }
+
+    #[test]
+    fn a_split_with_a_pick_of_no_known_face_stays_refused_for_an_assumed_one() {
+        let extrude = picking_step("", "A/B.dat", "extrude", &[face(40)]);
+        let unnumbered = json!([{"kind": "face", "value": "f3d:brep:face"}]);
+        for unknown in [Value::Null, json!([]), unnumbered] {
+            let split = picking_step("", "A/B.dat", "split", &[face(7), unknown.clone()]);
+            assert!(refused_for(&[split, extrude.clone()], ASSUMED), "{unknown}");
+        }
+        let mut split = picking_step("", "A/B.dat", "split", &[face(7)]);
+        split["definition"]["operation"]["value"]["tools"] = json!({"picks": {"kind": "unread"}});
+        assert!(refused_for(&[split, extrude], ASSUMED));
+    }
+
+    #[test]
+    fn a_face_number_of_another_stream_is_not_the_assumed_face() {
+        let split = picking_step("", "A/B.dat", "split", &[face(7)]);
+        let far_split = picking_step("", "A/C.dat", "split", &[face(7)]);
+        let extrude = picking_step("", "A/B.dat", "extrude", &[face(40)]);
+        // The only step with this number is of another stream or another file.
+        for (file, stream) in [("", "A/C.dat"), ("part@", "A/B.dat")] {
+            let far = picking_step(file, stream, "extrude", &[face(40)]);
+            assert!(refused_for(&[split.clone(), far], ASSUMED));
+        }
+        assert!(refused_for(&[far_split, extrude.clone()], ASSUMED));
+        // In a file with several designs, the loss names the file as the steps do.
+        let named = "xref Part: Face operand f3d:part@A/B.dat:design-face-operand#9 selects \
+                     preceding face 40 by a boundary.";
+        let near = [
+            picking_step("part@", "A/B.dat", "split", &[face_of("part@", 7)]),
+            picking_step("part@", "A/B.dat", "extrude", &[face_of("part@", 40)]),
+        ];
+        assert!(!refused_for(&near, named));
+        assert!(refused_for(&near, ASSUMED));
+        // A face of another file has a number of its own.
+        let mixed = picking_step("part@", "A/B.dat", "split", &[face(7)]);
+        assert!(refused_for(&[mixed, near[1].clone()], named));
+        assert!(refused_for(&[split, extrude], named));
     }
 
     #[test]
