@@ -324,7 +324,7 @@ impl SolidCraftWriter {
         notes.push(
             Severity::Info,
             "openscad/exact-curves",
-            "circles, cylinders, cones, and spheres are exact; OpenSCAD's own output is a polygon at its $fn, inside the circle. A circle there is 8% smaller with 9 sides and 1% with 25, and a sphere 17% and 2%. Without a $fn, OpenSCAD gives small ones as few as 5 sides: a circle is then 24% smaller, and a sphere 43%".to_owned(),
+            "circles, cylinders, cones, and spheres are exact; OpenSCAD's own output is a polygon at its $fn, inside the circle. A circle there is 8% smaller with 9 sides and 1% with 25, and a sphere 17% and 2%. Without a $fn, small ones and those with a large $fa or $fs have as few as 5 sides: a circle is then 24% smaller, and a sphere 43%".to_owned(),
         );
         notes.flush(report);
         let mut design = json!({

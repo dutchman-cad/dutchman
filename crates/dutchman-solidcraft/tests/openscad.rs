@@ -407,6 +407,11 @@ fn only_a_loss_that_changes_the_shape_makes_a_design_differ_from_its_script() {
         ("n = [3]; cube(n[0]);", false),
         ("color(\"red\") cube(3); color(\"blue\") cube(4);", false),
         ("use <none.scad>\ncube(3);", false),
+        ("include <none.scad>\ncube(3);", true),
+        ("include <../none.scad>\ncube(3);", true),
+        ("square(5); cube(3);", true),
+        ("cube(3); square(5);", false),
+        ("sphere(5, $fn = 6); hull() cube(9);", true),
     ] {
         let (_, report) = convert_ok("differs.scad", text);
         assert_eq!(
