@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::history::{body_references, step_names::repeated};
+use crate::history::body_references;
 use crate::SolidCraftEvaluator;
 
 /// Most steps whose bodies are read back.
@@ -24,32 +24,6 @@ pub(crate) enum Owners {
     Foreign(Vec<(Value, String)>),
     /// The names could not be read, and why.
     Unread(String),
-}
-
-/// Whether a step the design shows works on a body or repeats a step that it names. Without one
-/// no step can act on another part. A design that can't be read counts as having one.
-pub(crate) fn acts_by_name(bytes: &[u8]) -> bool {
-    let Ok(mut archive) = zip::ZipArchive::new(Cursor::new(bytes)) else {
-        return true;
-    };
-    let Ok(entry) = archive.by_name("document.json") else {
-        return true;
-    };
-    let Ok(document) = serde_json::from_reader::<_, Value>(entry) else {
-        return true;
-    };
-    let Some(features) = document.get("features").and_then(Value::as_array) else {
-        return false;
-    };
-    let end = document
-        .get("marker")
-        .and_then(Value::as_u64)
-        .and_then(|marker| usize::try_from(marker).ok())
-        .unwrap_or(features.len());
-    features.iter().take(end).any(|step| {
-        step.get("suppressed").and_then(Value::as_bool) != Some(true)
-            && (!body_references(step).is_empty() || repeated(step).next().is_some())
-    })
 }
 
 /// `name` without its case and numbered suffixes, as two names SolidCraft could take for one.
@@ -362,24 +336,6 @@ mod tests {
             &json!({"bodies": []}),
         );
         assert!(matches!(owners, Owners::Own));
-    }
-
-    #[test]
-    fn a_step_that_repeats_a_named_step_acts_by_name() {
-        let design = |suppressed: bool| {
-            crate::container::Container::empty()
-                .finish(&json!({
-                    "components": [{"id": 1}, {"id": 2}],
-                    "features": [
-                        {"id": 10, "name": "Cut", "type": "extrude", "component": 1},
-                        {"id": 11, "name": "Copy", "type": "mirror", "component": 2,
-                            "features": ["Cut"], "suppressed": suppressed}
-                    ]
-                }))
-                .unwrap()
-        };
-        assert!(acts_by_name(&design(false)));
-        assert!(!acts_by_name(&design(true)));
     }
 
     #[test]
