@@ -697,10 +697,18 @@ pub(super) fn one_region(curves: &[&Value]) -> bool {
     if reached.contains(&false) {
         return false;
     }
-    // No two curves meet away from their ends: a crossing would make a second region.
+    // No two curves meet away from their ends: a crossing would make a second region. All pairs
+    // with a spline share the work one profile may take.
+    let mut budget = BUDGET;
     for (i, (a, a_ends)) in curves.iter().zip(&ends).enumerate() {
         for (b, b_ends) in curves.iter().zip(&ends).skip(i + 1) {
-            let Ok(points) = intersections(*a, *b) else {
+            let points = match (a, b) {
+                (Curve::Spline(..), _) | (_, Curve::Spline(..)) => a
+                    .path()
+                    .and_then(|a| meet(a.as_ref(), b.path()?.as_ref(), &mut budget)),
+                _ => intersections(*a, *b),
+            };
+            let Ok(points) = points else {
                 return false;
             };
             let crossed = points.into_iter().any(|p| {
@@ -1810,9 +1818,30 @@ mod tests {
         assert!(!closed_by(&[(4., 3.), (3.5, -9.), (3., 4.)]));
         assert!(!closed_by(&[(4., 3.), (0., 7.), (7., 7.), (3., 4.)]));
         assert!(!closed_by(&[(4., 3.), (4., 4.), (3., 4.1)]));
-        // Two that close alone may be fine, but a whole turn is not judged.
+        // A whole turn is not judged.
         let round = [(4., 3.), (9., 3.), (9., 9.), (-2., 9.), (-2., 3.), (3., 4.)];
         assert!(!closed_by(&round));
+        // Many splines of many spans: all pairs together get the work of one profile.
+        let divided = |from: P, to: P| {
+            let at = |n: usize| {
+                let t = n as f64 / 100.;
+                json!({"u": from.0 + (to.0 - from.0) * t, "v": from.1 + (to.1 - from.1) * t})
+            };
+            let mut knots = vec![0.];
+            knots.extend((0..=100).map(f64::from));
+            knots.push(100.);
+            json!({"kind": "nurbs", "curve": {"degree": 1, "periodic": false, "knots": knots,
+                "poles": {"kind": "polynomial", "points": (0..=100).map(at).collect::<Vec<_>>()}}})
+        };
+        let ring = |n: usize| -> Vec<Value> {
+            let corner = |k: usize| {
+                let (sin, cos) = (TAU * (k % n) as f64 / n as f64).sin_cos();
+                (50. * cos, 50. * sin)
+            };
+            (0..n).map(|k| divided(corner(k), corner(k + 1))).collect()
+        };
+        assert!(region(&ring(3)));
+        assert!(!region(&ring(200)));
     }
 
     #[test]

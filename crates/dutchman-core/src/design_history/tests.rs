@@ -6239,6 +6239,26 @@ fn a_part_of_a_sketch_with_one_region_is_that_region() {
 }
 
 #[test]
+fn a_part_of_a_sketch_of_one_loop_with_a_spline_is_that_loop() {
+    let mut operation = extrude(1, Some(blind(5.0)), new_body());
+    operation["value"]["profile"] = picked(vec![part_of_sketch(1)]);
+    // The second side of the square bulges out, or reaches back past the fourth one.
+    for (pull, settled) in [(14.0, true), (-30.0, false)] {
+        let (sketch, mut entities) = square_sketch(1, 1);
+        let pole = |u: f64, v: f64| json!({"u": u, "v": v});
+        entities[1]["definition"]["value"] = json!({"kind": "nurbs", "value": {"degree": 2,
+            "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "periodic": false,
+            "poles": {"kind": "polynomial",
+                "points": [pole(10.0, 0.0), pole(pull, 5.0), pole(10.0, 10.0)]}}});
+        let (ir, unprojected, refusal) = one_feature(operation.clone(), vec![(sketch, entities)]);
+        assert_eq!(unprojected, 0, "{refusal}");
+        let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+        let waits = rows.to_string().contains("\"needs_body_check\":true");
+        assert_eq!(waits, !settled, "{pull}");
+    }
+}
+
+#[test]
 fn a_part_of_a_sketch_that_may_hold_two_regions_waits_for_a_body_check() {
     let line = |k: u32, a: [f64; 2], b: [f64; 2]| {
         json!({"id": format!("test:design:sketch-entity#9{k}"), "sketch": sketch_id(1),

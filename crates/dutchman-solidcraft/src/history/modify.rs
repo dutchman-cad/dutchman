@@ -1055,6 +1055,8 @@ fn joined_in_its_states(
         let input = inputs.next().filter(|_| inputs.next().is_none())?;
         let seed = match input.get("bodies")?.as_array()?.as_slice() {
             [held] => held.as_str(),
+            // A body the reader only assumed shows nothing about the bodies beside it.
+            _ if ctx.states()?.rests_on_assumed(id) => None,
             _ => match picks {
                 [pick] => pick.get("value").and_then(selected_id),
                 _ => None,
