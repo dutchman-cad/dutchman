@@ -321,6 +321,9 @@ pub struct Report {
     pub(crate) wrong_bodies: Vec<String>,
     /// See [`Report::record_opens_empty`].
     pub(crate) opens_empty: bool,
+    /// What a script says that the design does not have; see
+    /// [`Report::record_script_differences`].
+    pub(crate) script_differences: Vec<String>,
     /// What the last check didn't reach; see [`Report::record_unchecked_steps`].
     pub(crate) unchecked_steps: Option<crate::UncheckedSteps>,
     /// The check the writer gave, before anything missing made it partial.
@@ -1583,6 +1586,8 @@ impl Report {
         self.failed_steps.extend(other.failed_steps.iter().cloned());
         self.wrong_bodies.extend(other.wrong_bodies.iter().cloned());
         self.opens_empty |= other.opens_empty;
+        self.script_differences
+            .extend(other.script_differences.iter().cloned());
         self.add_unchecked_steps(&other);
         self.released_meshes
             .extend(other.released_meshes.iter().cloned());
@@ -1665,6 +1670,8 @@ impl Report {
         // That one member opens empty says nothing of the whole design, so only the geometry it
         // lacks is said, under its name.
         self.wrong_bodies.extend(other.wrong_bodies.iter().cloned());
+        self.script_differences
+            .extend(other.script_differences.iter().cloned());
         for step in &other.failed_steps {
             self.failed_steps.push(crate::FailedStep {
                 name: format!("{prefix}: {}", step.name),
@@ -1808,18 +1815,20 @@ impl Report {
         let bodies = self.wrong_body_message();
         let edges = self.edge_gap_message();
         let steps = self.failed_step_message();
+        let script = self.script_difference_message();
         if unplaced.is_none()
             && copies.is_none()
             && geometry.is_none()
             && bodies.is_none()
             && edges.is_none()
             && steps.is_none()
+            && script.is_none()
         {
             return None;
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, copies, geometry, bodies, edges, steps]
+        let said: Vec<String> = [links, unplaced, copies, geometry, bodies, edges, steps, script]
             .into_iter()
             .flatten()
             .collect();

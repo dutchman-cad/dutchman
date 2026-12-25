@@ -57,6 +57,47 @@ impl Notes {
     }
 }
 
+/// Losses that leave the shape the script builds: names, values, and colors of the design, a
+/// solid that OpenSCAD does not build either, and a file whose modules, if the script uses them,
+/// have a loss of their own.
+const SAME_SHAPE: [&str; 9] = [
+    "openscad/parameter-expression",
+    "openscad/parameter-not-numeric",
+    "openscad/color-mixed",
+    "openscad/render",
+    "openscad/group",
+    "openscad/empty-solid",
+    "openscad/flat-shape",
+    "openscad/library-missing",
+    "openscad/include-refused",
+];
+
+/// What the report says of the shape the design does not have: every other OpenSCAD loss, so a
+/// new one counts until it is listed above.
+fn differences(report: &Report) -> Vec<String> {
+    let lost: Vec<&str> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.severity != Severity::Info)
+        .filter(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.starts_with("openscad/") && !SAME_SHAPE.contains(&code))
+        })
+        .map(|loss| loss.detail.as_str())
+        .collect();
+    // The reader names a line, and the writer what became of the shape: that says more.
+    let written: Vec<&&str> = lost
+        .iter()
+        .filter(|said| !said.starts_with("line "))
+        .collect();
+    if written.is_empty() {
+        lost.iter().map(|said| (*said).to_owned()).collect()
+    } else {
+        written.into_iter().map(|said| (*said).to_owned()).collect()
+    }
+}
+
 const RESERVED: [&str; 40] = [
     "mm", "cm", "m", "um", "in", "inch", "ft", "yd", "km", "mil", "nm", "deg", "rad", "sin", "cos",
     "tan", "asin", "acos", "atan", "atan2", "sqrt", "abs", "min", "max", "floor", "ceil", "round",
@@ -328,6 +369,7 @@ impl SolidCraftWriter {
             check,
             features: Vec::new(),
         });
+        report.record_script_differences(differences(report));
         let bytes = self.with_thumbnail(bytes, report);
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
