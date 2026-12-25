@@ -987,7 +987,7 @@ fn add_shell(
 }
 
 /// Two faces that leave an edge closer together than this, in radians, count as one on the other.
-const SAME_WAY: f64 = 1e-3;
+const ONE_ANGLE: f64 = 1e-3;
 
 /// Gives faces that lie on another one at an edge an edge of their own there, in the same place.
 ///
@@ -1053,7 +1053,7 @@ fn take_overlaps(sides: &mut Vec<Side>) -> Vec<Side> {
             let angle = way.dot(quarter).atan2(way.dot(zero));
             // Just before a full turn is the same way as just after the start.
             let angle = angle.rem_euclid(std::f64::consts::TAU);
-            let near = std::f64::consts::TAU - angle < SAME_WAY;
+            let near = std::f64::consts::TAU - angle < ONE_ANGLE;
             Some((if near { 0.0 } else { angle }, at))
         })
         .collect();
@@ -1061,7 +1061,7 @@ fn take_overlaps(sides: &mut Vec<Side>) -> Vec<Side> {
     let mut last = f64::NEG_INFINITY;
     let mut apart = BTreeSet::new();
     for (angle, at) in angles {
-        if angle - last < SAME_WAY {
+        if angle - last < ONE_ANGLE {
             apart.insert(at);
         } else {
             last = angle;
