@@ -443,7 +443,7 @@
             "type": "boolean"
           },
           "verify_timeout": {
-            "description": "Seconds each SolidCraft check may run before the history is written unverified (default 120).",
+            "description": "Seconds the check of the saved design may take before it is reported as not confirmed (default 120). The checks made while the design is built always have 120 seconds.",
             "minimum": 1,
             "type": "integer"
           }
@@ -751,7 +751,7 @@
             "type": "boolean"
           },
           "verify_timeout": {
-            "description": "Seconds each SolidCraft check may run before the history is written unverified (default 120).",
+            "description": "Seconds the check of the saved design may take before it is reported as not confirmed (default 120). The checks made while the design is built always have 120 seconds.",
             "minimum": 1,
             "type": "integer"
           }

@@ -675,6 +675,34 @@ fn an_opening_for_another_computer_takes_no_time_from_the_check_of_the_steps() {
 }
 
 #[test]
+fn an_opening_without_an_answer_of_the_build_takes_no_time_from_the_steps() {
+    let model = many_steps();
+    let allowance = Duration::from_secs(1);
+    let host = OpensElsewhere::new(false, Elsewhere::TooSlow);
+    let writer = SolidCraftWriter::new()
+        .evaluator(host.clone())
+        .opening_timeout(allowance);
+    let mut report = Report::default();
+    writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+    let before = host.given("saved design checkpoints").len();
+    // The build says nothing of these bytes, so the opening gets all of the time and uses it up.
+    let unknown = written_verification::LastOpening::default();
+    writer.verify_written(&model, b"design", &unknown, &mut report, None);
+    let opening = host.given("saved design opening");
+    assert!(*opening.last().unwrap() * 8 > allowance * 7, "{opening:?}");
+    let steps = host.given("saved design checkpoints");
+    assert!(steps.len() > before, "{steps:?}");
+    assert!(steps[before] * 8 > allowance * 7, "{steps:?}");
+
+    let evidence = report.verification_checks().last().unwrap();
+    assert_eq!(evidence["opening"], "not_confirmed", "{evidence}");
+    assert_eq!(evidence["status"], "incomplete");
+    assert_eq!(evidence["not_checked"], 0, "{evidence}");
+    assert!(evidence["checked"].as_u64().unwrap() > 0);
+    assert!(!matches!(report.outcome().unwrap().check, Check::Verified));
+}
+
+#[test]
 fn a_design_with_its_picture_is_opened_by_the_check_of_its_steps() {
     let model = many_steps();
     let host = OpensElsewhere::new(true, Elsewhere::Same);
