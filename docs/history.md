@@ -53,7 +53,7 @@ no stored body between the steps. Dutchman follows those bodies through the time
   the step with the list, and the reason names the earlier step.
 
 An offset surface is written as SolidCraft's Offset Surface when the source file stores exactly one
-surface body that the step makes, with plane, cylinder, sphere or torus faces. Each face of the
+surface body that the step makes, with plane, cylinder, sphere, or torus faces. Each face of the
 new body is picked on the face it copies, and the body is hidden when the source hides it.
 SolidCraft keeps it a surface body, which no Join or Cut takes. An offset of several faces needs
 SolidCraft 0.69 or newer. Every other construction step is left out: an offset of a swept, blended
@@ -75,12 +75,12 @@ An end at a surface body that no earlier offset makes, or at an offset copy of s
 flat faces, ends at the plane of one face of the body when the profile lies over that face only:
 
 - Every face of the body is flat and bounded by one loop of straight edges.
-- The whole profile sketch is closed lines, arcs and circles. Its convex hull reaches over exactly
+- The whole profile sketch is closed lines, arcs, and circles. Its convex hull reaches over exactly
   one face, lies wholly within that face, and that face is convex. A face that the hull only
   touches does not count. A face behind the extrusion does count.
 - That face lies wholly ahead of the other end, in the direction of the extrusion. The other end
   is the sketch plane or a plane parallel to it.
-- The extrusion starts on the sketch plane and has no draft, thin wall or outside cut.
+- The extrusion starts on the sketch plane and has no draft, thin wall, or outside cut.
 
 Both kinds of end read the surface body as the file stores it right before the extrusion. Without
 such a state, they use the finished body, and only when no later step may have moved or changed it.
@@ -509,7 +509,7 @@ SolidCraft dimension at the value the sketch has. One that the sketch does not m
 that the other constraints already fix, is left out, as is one in a sketch with constraints
 Dutchman cannot check; one line per sketch says how many. The stored geometry does not move.
 A Solid Edge named variable keeps its name (made usable for SolidCraft where it must be), and
-a fillet radius, chamfer setback, shell thickness, hole size or counterbore size bound to it
+a fillet radius, chamfer setback, shell thickness, hole size, or counterbore size bound to it
 is written as that name where SolidCraft rebuilds the same bodies with it.
 
 A feature keeps the parameter that sets it: a blind extrude distance and a partial revolve
@@ -1207,7 +1207,7 @@ and the later flange takes the corner relief. A round relief is SolidCraft's rou
 same diameter, and a square centered on the point where the bend centerlines meet is its
 rectangular relief. No relief, the intersect treatment, and a square with no offset cut nothing,
 and are written as a tear. These are fixed numbers, and the corner step can't be suppressed on its
-own. The rebuilt shape must match the original. A square with another offset, a U, V or mitered
+own. The rebuilt shape must match the original. A square with another offset, a U, V, or mitered
 relief, overlapping walls, a second gap on one sheet and a second relief on one flange are refused
 with the reason. A corner seam from another program isn't written.
 

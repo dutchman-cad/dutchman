@@ -1754,7 +1754,7 @@ fn closed_corner(sheet: &Value, binder: &Binder<'_>) -> Result<Value, String> {
         (Some("square"), _) => ("rectangular", Some(size("width", "square")?)),
         (Some("native"), Some("solidedge:corner-relief-square")) => {
             if length("solidedge:corner_relief_offset", "relief offset")? > NO_OFFSET {
-                return Err("its square corner relief is not centred on the corner point, and SolidCraft cuts a rectangular corner relief only there".into());
+                return Err("its square corner relief is not centered on the corner point, and SolidCraft cuts a rectangular corner relief only there".into());
             }
             ("tear", None)
         }

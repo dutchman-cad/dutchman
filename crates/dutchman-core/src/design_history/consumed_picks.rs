@@ -15,7 +15,7 @@ use super::json::{kind, payload, text, vector};
 /// The row of an input state that holds the shape after the step.
 pub(super) const RESULT: &str = "blend_result";
 
-/// How far apart two stored positions of one point may be, in millimetres.
+/// How far apart two stored positions of one point may be, in millimeters.
 const NEAR: f64 = 1e-6;
 /// The most edges of a shape that are judged for a pick that states no candidate.
 const UNSTATED: usize = 4096;

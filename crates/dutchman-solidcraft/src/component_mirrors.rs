@@ -18,7 +18,7 @@ type Placement = [[f64; 4]; 3];
 
 /// How far two unit directions may differ.
 const DIRECTION: f64 = 1e-6;
-/// How far two positions may differ, in millimetres.
+/// How far two positions may differ, in millimeters.
 const POSITION: f64 = 1e-4;
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {

@@ -222,7 +222,7 @@ pub(super) fn sweep<'a>(
     let thin = value.pointer("/output/body").and_then(kind) == Some("thin");
     if outside || thin || value.get("draft").is_some() {
         return Err(refused(
-            "its draft, thin wall or outside cut can reach past the profile sketch",
+            "its draft, thin wall, or outside cut can reach past the profile sketch",
         ));
     }
     if value.get("origin").and_then(kind) != Some("profile_plane") {
@@ -244,7 +244,7 @@ pub(super) fn sweep<'a>(
         .map(hull)
         .filter(|region| region.len() > 2)
         .ok_or_else(|| {
-            refused("its profile sketch is not proven closed by lines, arcs and circles")
+            refused("its profile sketch is not proven closed by lines, arcs, and circles")
         })?;
     let direction = value.get("direction");
     let travel = match direction.and_then(kind) {

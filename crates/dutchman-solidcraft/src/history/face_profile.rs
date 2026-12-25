@@ -685,7 +685,7 @@ pub(super) fn wall_point(
         let (_, across) = plane(&other, &points).map_err(|_| SHAPE)?;
         if beside.contains(&member) && dot(across, normal).abs() > ANGLE {
             return Err(
-                "a face with its own shell thickness that meets a neighbour at another than a \
+                "a face with its own shell thickness that meets a neighbor at another than a \
                  right angle is not supported yet"
                     .to_owned(),
             );
