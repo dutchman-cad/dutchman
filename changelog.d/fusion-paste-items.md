@@ -1,3 +1,3 @@
 ### History
 
-- Fusion: bodies cut and pasted into another component no longer stay in the part they came from when the file says only that something was pasted. The model stored after the paste shows which bodies left.
+- Fusion: when the file says only that bodies were pasted, a part whose bodies went to another component now loses them at that step, if the models stored around the paste show which ones went. Before, it kept them.

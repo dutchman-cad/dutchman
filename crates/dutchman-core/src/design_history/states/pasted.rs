@@ -143,8 +143,9 @@ impl StateIndex<'_> {
             .collect()
     }
 
-    /// The bodies the states stored around `feature` show it made.
-    pub(crate) fn brought_by(&self, feature: &str) -> BTreeSet<String> {
+    /// The bodies the states stored around `feature` show it made, each with the component that
+    /// owns it, where that is certain.
+    pub(crate) fn brought_by(&self, feature: &str) -> BTreeMap<String, Option<String>> {
         let after = self
             .outputs
             .places
@@ -154,8 +155,8 @@ impl StateIndex<'_> {
             .zip(after)
             .map(|(change, (_, after, _))| {
                 change
-                    .into_keys()
-                    .filter(|id| after.contains_key(id))
+                    .into_iter()
+                    .filter(|(id, _)| after.contains_key(id))
                     .collect()
             })
             .unwrap_or_default()

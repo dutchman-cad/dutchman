@@ -51,7 +51,7 @@ pub(super) struct Index {
     /// that owned it, or `None` where that is not certain.
     pub taken: BTreeMap<String, BTreeMap<String, Option<String>>>,
     /// The bodies each step of `taken` made.
-    pub brought: BTreeMap<String, BTreeSet<String>>,
+    pub brought: BTreeMap<String, BTreeMap<String, Option<String>>>,
     /// The steps of `taken` that put back the one body they took, with the same coordinates.
     pub put_back: BTreeMap<String, PutBack>,
     /// The features with two stored states that only they stand between, beside steps that change

@@ -9215,26 +9215,42 @@ mod tests {
         let before: Owned = &[("cube", BLOCK), ("gone", BLOCK)];
         let moved: Owned = &[("cube", BLOCK), ("pasted", PASTED_INTO)];
         let copied: Owned = &[("cube", BLOCK), ("gone", BLOCK), ("pasted", PASTED_INTO)];
-        for (kind, after, leaves) in [
-            ("f3d:CopyPasteBodies", moved, true),
-            ("f3d:CopyPasteBodies", copied, false),
-            ("f3d:SomethingElse", moved, false),
+        let returned: Owned = &[("cube", BLOCK), ("pasted", BLOCK)];
+        let paste = "f3d:CopyPasteBodies";
+        for (kind, component, after, becomes) in [
+            (paste, None, moved, "delete_body"),
+            // The step can belong to the part the body leaves, or to the one it goes to.
+            (paste, Some(BLOCK), moved, "delete_body"),
+            (paste, Some(PASTED_INTO), moved, "delete_body"),
+            (paste, Some(BLOCK), returned, "move_body"),
+            // It takes nothing out, or it is no paste.
+            (paste, None, copied, ""),
+            ("f3d:SomethingElse", None, moved, ""),
         ] {
-            let [from, _] = Pasting {
-                steps: vec![
-                    block_step(),
-                    design::feature(2, "Paste", design::native(kind)),
-                ],
+            let mut step = design::feature(2, "Paste", design::native(kind));
+            if let Some(component) = component {
+                step["component"] = json!(component);
+            }
+            let [from, to] = Pasting {
+                steps: vec![block_step(), step],
                 states: &[(1, before), (2, after)],
             }
             .slices();
-            let removed = step_in(&from.unwrap(), 2)
-                .map(|(_, row)| row["definition"]["value"].clone())
-                .filter(|step| step["kind"] == "delete_body");
-            assert_eq!(removed.is_some(), leaves, "{kind}");
-            if let Some(removed) = removed {
+            let found =
+                step_in(&from.unwrap(), 2).map(|(_, row)| row["definition"]["value"].clone());
+            let found = found.filter(|step| step["kind"] != "native");
+            let kind = found
+                .as_ref()
+                .map_or("", |step| step["kind"].as_str().unwrap());
+            assert_eq!(kind, becomes, "{component:?}");
+            if let Some(removed) = found.filter(|_| becomes == "delete_body") {
                 let bodies = &removed["value"]["bodies"]["value"]["bodies"];
                 assert_eq!(bodies, &json!([gone]));
+            }
+            // Where the body lands, the step still says no more than its kind.
+            if component == Some(PASTED_INTO) {
+                let (landed, _) = step_in(&to.unwrap(), 2).unwrap();
+                assert_eq!(landed["kind"], "native", "{landed}");
             }
         }
     }

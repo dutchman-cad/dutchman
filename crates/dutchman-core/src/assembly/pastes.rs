@@ -300,7 +300,25 @@ impl<'a> Pastes<'a> {
             if gone.is_empty() && !missed {
                 continue;
             }
-            if keep.contains_key(id.as_str()) {
+            let brought = index.brought.get(id);
+            let ends_here = |body: &String| {
+                let ends = index.holders(body);
+                ends.iter().any(|body| bodies.contains(&body.as_str()))
+            };
+            let all_shown = gone
+                .iter()
+                .all(|body| shown.is_some_and(|shown| shown.contains_key(body)));
+            // A step of the part itself, or of no stated component, can move its body too.
+            let moves_away = all_shown
+                && !missed
+                && brought.is_some_and(|brought| {
+                    !brought.is_empty()
+                        && brought.iter().all(|(body, owner)| {
+                            owner.as_deref().is_some_and(|owner| !(part.own)(owner))
+                                && !ends_here(body)
+                        })
+                });
+            if keep.contains_key(id.as_str()) && !moves_away {
                 self.stored.remove(id);
                 let back = index.put_back.get(id);
                 let goes_on = back.filter(|back| {
@@ -331,21 +349,27 @@ impl<'a> Pastes<'a> {
                 }
                 continue;
             }
-            let brought = index.brought.get(id);
-            let lands_here = brought.into_iter().flatten().any(|body| {
-                let ends = index.holders(body);
-                ends.iter().any(|body| bodies.contains(&body.as_str()))
+            let lands_here = brought
+                .into_iter()
+                .flatten()
+                .any(|(body, _)| ends_here(body));
+            let stays = brought.into_iter().flatten().any(|(_, owner)| {
+                let owner = owner.as_deref();
+                owner.is_some_and(|owner| (part.own)(owner))
             });
-            let all_shown = gone
-                .iter()
-                .all(|body| shown.is_some_and(|shown| shown.contains_key(body)));
             // What is known of this part's body says more than that the paste is not proven.
             self.refused.remove(id);
-            if all_shown && !missed && !lands_here {
-                self.departed.extend(brought.into_iter().flatten().cloned());
+            self.stored.remove(id);
+            if all_shown && !missed && !lands_here && !stays {
+                self.departed
+                    .extend(brought.into_iter().flatten().map(|(body, _)| body.clone()));
                 self.removed.insert(id, gone.into_iter().collect());
             } else {
-                let why = if certain { LEAVES } else { MAY_LEAVE };
+                let why = match (certain, stays) {
+                    (true, true) => CUT_WITHIN,
+                    (true, false) => LEAVES,
+                    (false, _) => MAY_LEAVE,
+                };
                 self.leaving.insert(id, why);
             }
         }
