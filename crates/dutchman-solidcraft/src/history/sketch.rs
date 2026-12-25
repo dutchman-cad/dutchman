@@ -93,6 +93,17 @@ impl Mapped {
     }
 }
 
+/// What to say when joining the ends of sketch curves moved a point by `displacement` (mm).
+/// Positions this close are one point, so a rounding difference is no move.
+fn moved_points(displacement: f64) -> Option<String> {
+    (displacement > COINCIDENT).then(|| {
+        format!(
+            "sharing sketch endpoints moved a defining point by up to {displacement} mm; \
+             check the sketch's closed regions before editing"
+        )
+    })
+}
+
 /// Maps a sketch feature whose operation is `definition`.
 pub(crate) fn map(
     feature: &Value,
@@ -182,16 +193,8 @@ pub(crate) fn map(
     let name = name(feature)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Sketch{id}"));
-    if builder.point_displacement > 0.0 {
-        report.push(
-            Severity::Degraded,
-            format!("sketch \"{name}\""),
-            format!(
-                "sharing sketch endpoints moved a defining point by up to {} mm; \
-                 check the sketch's closed regions before editing",
-                builder.point_displacement,
-            ),
-        );
+    if let Some(note) = moved_points(builder.point_displacement) {
+        report.push(Severity::Degraded, format!("sketch \"{name}\""), note);
     }
     if stray_count > 0 {
         report.push(
@@ -2028,6 +2031,13 @@ mod tests {
         json!({"placement": {"kind": "resolved", "frame": {
             "origin": v(origin), "normal": v(normal), "u_axis": v(u)
         }}})
+    }
+
+    #[test]
+    fn a_rounding_difference_is_no_moved_point() {
+        assert_eq!(moved_points(0.0), None);
+        assert_eq!(moved_points(1.4e-14), None);
+        assert!(moved_points(5e-5).unwrap().contains("by up to 0.00005 mm"));
     }
 
     #[test]
