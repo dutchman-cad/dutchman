@@ -62,6 +62,8 @@ pub(crate) struct Source {
     sheet_faces: u64,
     /// Faces whose surface was read neither as a shape nor as a construction.
     unread_faces: u64,
+    /// Of `unread_faces`, those only the reader's report names: the geometry doesn't hold them.
+    unstated_faces: u64,
     /// Faces whose surface was read only as a construction (an extruded curve), which the STEP
     /// file states as such.
     constructed_faces: u64,
@@ -160,6 +162,7 @@ impl Source {
                 .filter(|face| matches!(unsolved_surfaces.get(&face.surface), Some(None)))
                 .count() as u64
                 + unstated,
+            unstated_faces: unstated,
             constructed_faces: geometry
                 .faces
                 .iter()
@@ -183,17 +186,25 @@ impl Source {
     }
 
     /// The source as the STEP file states it, going by the losses in `report`. The file states a
-    /// constructed surface as its construction; where it left faces out, any of the constructed
-    /// ones may be among them.
+    /// constructed surface as its construction. Where it left faces out, the loss says how many;
+    /// those beyond the unread ones are constructed. Without a number, any of them may be.
     fn into_written(self, report: &Report) -> Self {
-        let left_out = report
-            .losses()
-            .iter()
-            .any(|loss| loss.code.as_deref() == Some(SURFACE_NOT_WRITTEN));
-        if left_out {
-            self.without_constructions()
-        } else {
-            self
+        let mut left_out = 0_u64;
+        for loss in report.losses() {
+            if loss.code.as_deref() != Some(SURFACE_NOT_WRITTEN) {
+                continue;
+            }
+            let Some(faces) = leading_count(&loss.message) else {
+                return self.without_constructions();
+            };
+            left_out = left_out.saturating_add(faces);
+        }
+        let unread = self.unread_faces.saturating_sub(self.unstated_faces);
+        let constructed = left_out.saturating_sub(unread).min(self.constructed_faces);
+        Self {
+            unread_faces: self.unread_faces.saturating_add(constructed),
+            constructed_faces: self.constructed_faces.saturating_sub(constructed),
+            ..self
         }
     }
 
@@ -583,6 +594,11 @@ fn stated_volume(model: &Model) -> Option<(f64, f64)> {
         });
     let volume = volumes.next()?;
     (volumes.next().is_none() && volume.0 > 0.0).then_some(volume)
+}
+
+/// The number a loss message starts with.
+fn leading_count(message: &str) -> Option<u64> {
+    message.split_whitespace().next()?.parse().ok()
 }
 
 /// Records what is already known to be missing when the part is written: faces whose surface
@@ -1582,6 +1598,43 @@ mod tests {
                 .faces_missing,
             1
         );
+    }
+
+    #[test]
+    fn only_the_faces_the_step_file_left_out_are_missing() {
+        // Two unread faces were left out; the twelve constructed ones were written.
+        let part = || Source {
+            faces: 594,
+            unread_faces: 2,
+            unstated_faces: 0,
+            constructed_faces: 12,
+            ..source()
+        };
+        let left_out = |message: &str| {
+            let mut report = Report::default();
+            report.push_coded_at(
+                Stage::Write,
+                Severity::Degraded,
+                GEOMETRY,
+                SURFACE_NOT_WRITTEN,
+                message.to_owned(),
+            );
+            report
+        };
+        let written = part().into_written(&left_out("2 faces rest on an unknown surface"));
+        assert_eq!((written.unread_faces, written.constructed_faces), (2, 12));
+        let written = part().into_written(&left_out("5 faces rest on an unknown surface"));
+        assert_eq!((written.unread_faces, written.constructed_faces), (5, 9));
+        // Without a number, every constructed face may be missing.
+        let written = part().into_written(&left_out("Faces rest on an unknown surface"));
+        assert_eq!((written.unread_faces, written.constructed_faces), (14, 0));
+        // A face only the reader names is not among those the STEP file left out.
+        let named = Source {
+            unstated_faces: 2,
+            ..part()
+        };
+        let written = named.into_written(&left_out("2 faces rest on an unknown surface"));
+        assert_eq!((written.unread_faces, written.constructed_faces), (4, 10));
     }
 
     #[test]
