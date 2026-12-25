@@ -2882,7 +2882,7 @@ mod tests {
                 "without a name",
             ),
             (
-                "rotate_extrude(angle = -90) translate([5, 0]) square(2);",
+                "rotate_extrude(angle = \"x\") translate([5, 0]) square(2);",
                 "`angle`",
             ),
             (
@@ -2907,6 +2907,22 @@ mod tests {
             };
             assert!(error.message.contains(name), "{text}: {}", error.message);
             assert!(!error.message.contains("dutchman_"), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn a_negative_angle_of_a_turn_is_read() {
+        for text in [
+            "rotate_extrude(angle = -90) translate([5, 0]) square(2);",
+            "a = -90;\nrotate_extrude(angle = a) translate([5, 0]) square(2);",
+            "w = 45;\nrotate_extrude(angle = -2 * w) translate([5, 0]) square(2);",
+        ] {
+            let tree = run(text, PathBuf::new())
+                .0
+                .unwrap_or_else(|error| panic!("{text}: {}", error.message))
+                .tree;
+            let read = format!("{tree:?}");
+            assert!(read.contains("angle: -90.0"), "{text}: {read}");
         }
     }
 

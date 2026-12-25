@@ -265,6 +265,39 @@ fn a_revolved_square_is_a_sketch_and_a_true_revolve() {
 }
 
 #[test]
+fn a_negative_angle_turns_the_profile_backward() {
+    let ring = "translate([5, 0]) square([2, 3]);";
+    // The profile's corners, turned by the angle, give each box.
+    let half = 7.0 * std::f64::consts::FRAC_1_SQRT_2;
+    for (angle, turned, low, high) in [
+        ("-90", 90.0, [0.0, -7.0, 0.0], [7.0, 0.0, 3.0]),
+        ("90", 90.0, [0.0, 0.0, 0.0], [7.0, 7.0, 3.0]),
+        ("-135", 135.0, [-half, -7.0, 0.0], [7.0, 0.0, 3.0]),
+        ("-270", 270.0, [-7.0, -7.0, 0.0], [7.0, 7.0, 3.0]),
+        ("-360", 360.0, [-7.0, -7.0, 0.0], [7.0, 7.0, 3.0]),
+        ("-450", 360.0, [-7.0, -7.0, 0.0], [7.0, 7.0, 3.0]),
+    ] {
+        let text = format!("rotate_extrude(angle = {angle}) {ring}");
+        let (bytes, report) = convert_ok("turn.scad", &text);
+        let doc = document(&bytes);
+        assert_eq!(feature_types(&doc), ["sketch", "revolve"], "{angle}");
+        // Round where OpenSCAD has flat sides, as every turn, and nothing else to say.
+        assert_eq!(codes(&report), ["openscad/exact-curves"], "{angle}");
+        let Some(cli) = cli() else { continue };
+        let result = eval(&cli, &bytes, &[]);
+        close(volume(&result), PI * 24.0 * 3.0 * turned / 360.0, angle);
+        same_box(&result, low, high);
+    }
+    // The end of the turn is on its own side of the start, also where the script moves it.
+    let text = format!("mirror([1, 0, 0]) rotate_extrude(angle = -135) {ring}");
+    let (bytes, _) = convert_ok("turn.scad", &text);
+    if let Some(cli) = cli() {
+        let result = eval(&cli, &bytes, &[]);
+        same_box(&result, [-7.0, -7.0, 0.0], [half, 0.0, 3.0]);
+    }
+}
+
+#[test]
 fn a_circular_loop_of_holes_is_one_pattern() {
     let (bytes, report) = convert("circular_pattern.scad", None);
     let doc = document(&bytes);

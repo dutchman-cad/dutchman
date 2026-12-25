@@ -25,7 +25,7 @@ names it, even when every feature builds.
 | `cylinder` | A Cylinder, or a Cone when the two radii differ (SolidCraft 0.24 patch 1 or newer). A cone that ends in a point stands on its wide end. |
 | `sphere` | A Sphere. |
 | `linear_extrude` with no twist and no scale | A Box or Cylinder for a `square` or `circle`; a sketch and an Extrude for a `polygon`. `center` is kept. |
-| `rotate_extrude` | A sketch and a Revolve about the Z axis, the full turn or `angle`. |
+| `rotate_extrude` | A sketch and a Revolve about the Z axis, the full turn or `angle`, backward where `angle` is negative. |
 | `union`, `difference`, `intersection`, and the implicit top-level union | Join, Cut and Intersect. One solid on its own body applies its operation directly; a nested boolean is built as its own body and joined with a Combine. |
 | `for` loops the reader recognizes as a pattern | A linear or circular Pattern. Anything else is written out copy by copy. |
 | `translate`, `rotate`, `mirror`, `scale`, `multmatrix` | The solid's placement. A scale that stretches a box is exact; a scale or skew that stretches a cylinder, cone, or sphere unevenly keeps the closest round shape and says so. |
