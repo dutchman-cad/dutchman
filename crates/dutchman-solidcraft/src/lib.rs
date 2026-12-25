@@ -12,6 +12,7 @@
 
 mod assembly;
 // Advisory comparisons include native CLI snapshots; conversion checks use the evaluator.
+mod balls;
 mod body_owners;
 #[cfg(not(target_family = "wasm"))]
 pub mod compare;
@@ -5776,13 +5777,29 @@ impl SolidCraftWriter {
     /// it opened nothing although checking was asked for, and the source has something to
     /// compare with, says that nothing was compared.
     fn compare_shape(&self, model: &Model, opened: Option<&verify::Opened>, report: &mut Report) {
-        match opened {
-            Some(opened) => shape::compare(model, opened, report),
+        let unconfirmed = match opened {
+            Some(opened) => {
+                shape::compare(model, opened, report);
+                None
+            }
             None if !matches!(self.verification, Verification::Off) => {
                 let why = self.unopened("SolidCraft did not open the result");
                 shape::skipped(model, report, &why);
+                Some(why)
             }
-            None => {}
+            None => return,
+        };
+        let balls = balls::doubtful(model);
+        if balls.is_empty() {
+            return;
+        }
+        let why = unconfirmed.or_else(|| {
+            let source = SourceShape::of(model, report);
+            let solids = opened.map_or(&[][..], |opened| opened.solids.as_slice());
+            balls::unconfirmed(&balls, source.as_ref().map_err(String::as_str), solids)
+        });
+        if let Some(why) = why {
+            balls::record(model, balls, why, report);
         }
     }
 
@@ -5814,6 +5831,7 @@ impl SolidCraftWriter {
             .iter()
             .map(|part| SourceShape::of_part(part, report))
             .collect();
+        let balls: Vec<_> = parts.iter().map(|part| balls::doubtful(part)).collect();
         let mut uncompared = shape::Uncompared::default();
         let (Some(opened), Some(cli)) = (opened, evaluator) else {
             let compares = !matches!(self.verification, Verification::Off);
@@ -5824,6 +5842,12 @@ impl SolidCraftWriter {
                         &part.name,
                         self.unopened("SolidCraft did not open the result"),
                     );
+                }
+            }
+            for (part, balls) in parts.iter().zip(balls) {
+                if compares && !balls.is_empty() {
+                    let why = self.unopened("SolidCraft did not open the result");
+                    balls::record(part, balls, why, report);
                 }
             }
             uncompared.report(report);
@@ -5838,7 +5862,7 @@ impl SolidCraftWriter {
             })
             .collect();
         let doubt = missing::parts_in_doubt(&parts, placed_sheets(assembly, 0), opened, report);
-        let settled = if doubt {
+        let mut settled = if doubt {
             vec![false; parts.len()]
         } else {
             let sought: Vec<_> = parts
@@ -5854,6 +5878,10 @@ impl SolidCraftWriter {
                 .collect();
             shape::settle(&sought, &opened.solids)
         };
+        // Among the solids of the assembly another one can hide a ball face on the wrong side.
+        for (settled, balls) in settled.iter_mut().zip(&balls) {
+            *settled &= balls.is_empty();
+        }
         // Surface bodies don't show by closing that they are whole: their faces are counted
         // over the whole assembly.
         let totals: Vec<usize> = placed.iter().map(|placed| placed.total).collect();
@@ -5994,9 +6022,26 @@ impl SolidCraftWriter {
             }
         }
         // After every part was judged: a part's record replaces one of the same name and counts.
-        for (part, source, mirrored, opened) in alone {
-            if let Some(why) = shape::compare_part(part, &opened, source, mirrored, report) {
+        for (part, source, mirrored, opened) in &alone {
+            if let Some(why) = shape::compare_part(part, opened, source, *mirrored, report) {
                 uncompared.add(&part.name, why);
+            }
+        }
+        for (((&part, source), placed), balls) in parts.iter().zip(&sources).zip(&placed).zip(balls)
+        {
+            if balls.is_empty() || placed.total == 0 {
+                continue;
+            }
+            let by_itself = alone.iter().find(|(known, ..)| std::ptr::eq(*known, part));
+            let why = match (source, by_itself) {
+                (Ok(source), Some((.., opened))) => {
+                    balls::unconfirmed(&balls, Ok(source), &opened.solids)
+                }
+                (Ok(_), None) => Some("SolidCraft did not open the part by itself".to_owned()),
+                (Err(why), _) => Some(why.clone()),
+            };
+            if let Some(why) = why {
+                balls::record(part, balls, why, report);
             }
         }
         for &(_, part, source, placed, ..) in &checks {

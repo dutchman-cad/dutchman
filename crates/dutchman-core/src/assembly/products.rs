@@ -333,6 +333,29 @@ pub(super) const UNSTATED: &str = "placement_unstated";
 /// the component, but what it holds is not stated, and it holds no bodies, parts or children.
 pub(super) const UNRESOLVED_REFERENCE: &str = "reference_unresolved";
 
+/// Whether a definition stands for a SolidWorks component whose own part was not found: the
+/// assembly places it, but names no file and states nothing it holds. It is no component of
+/// this design without bodies, so it is left out by name like a part whose file is missing.
+fn is_unread_component(definition: &Value) -> bool {
+    let empty = |key: &str| {
+        definition
+            .get(key)
+            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty) || value.is_null())
+    };
+    definition
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("sldprt:assembly:unresolved#"))
+        && [
+            "bodies",
+            "occurrences",
+            "instance_bodies",
+            "representations",
+        ]
+        .into_iter()
+        .all(empty)
+}
+
 /// Whether a definition is an Onshape reference the decoder left unresolved: its members are
 /// marked unstated and it holds nothing the assembly could place. In another format the mark
 /// alone doesn't say that a file is missing, so its component stays, empty.
@@ -539,7 +562,8 @@ impl Products<'_> {
             }
             let id = self.fresh_id(original);
             let storage = prototype.get("storage").unwrap_or(&Value::Null);
-            let external = storage.get("kind").and_then(Value::as_str) == Some("external");
+            let external = storage.get("kind").and_then(Value::as_str) == Some("external")
+                || is_unread_component(prototype);
             let fields = placed
                 .as_object_mut()
                 .ok_or("a component placement has no fields")?;

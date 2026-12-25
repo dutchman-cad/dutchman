@@ -20,6 +20,9 @@ const SCHEMA: &str = "ap214";
 /// The name cadmpeg's STEP writer gives a product it has no name for.
 const PLACEHOLDER: &str = "'cadmpeg_model'";
 
+/// cadmpeg's code for a sphere that no loop of its face goes round.
+const BALL_SIDE_UNSTATED: &str = "step/geometry.revolved-sphere-side-unstated";
+
 /// cadmpeg's code for procedural surfaces its STEP writer had no form for.
 const PROCEDURAL_NOT_WRITTEN: &str = "step/geometry.procedural-definition-not-written";
 
@@ -135,6 +138,21 @@ fn plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
         )));
     }
     geometry_plan(model)
+}
+
+/// Whether the STEP text of `model` states which side of its edges every ball face covers.
+/// A model that cannot be planned states nothing.
+pub(crate) fn states_ball_sides(model: &Model) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        geometry_plan_checked(model, false).is_ok_and(|plan| {
+            !plan
+                .report()
+                .losses
+                .iter()
+                .any(|loss| loss.code.to_string() == BALL_SIDE_UNSTATED)
+        })
+    }))
+    .unwrap_or(false)
 }
 
 /// Check geometry alone, without consulting sketch-only history classification.
