@@ -23,6 +23,7 @@ mod primitive_frame;
 pub(crate) mod products;
 mod profile_frame;
 mod shared_bodies;
+mod shared_change;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
@@ -6339,6 +6340,20 @@ fn typed_part(
         carried_features,
         definition,
     )?;
+    let part = shared_change::Part {
+        steps: ir
+            .design
+            .features
+            .iter()
+            .map(|step| step.id.as_str().to_owned())
+            .collect(),
+        bodies: ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str().to_owned())
+            .collect(),
+    };
     crate::design_history::omitted::narrow(
         &mut ir,
         |body| {
@@ -6352,7 +6367,7 @@ fn typed_part(
             };
             Ok((!became.is_empty() && became.iter().all(last)).then_some(became))
         },
-        |step| Ok(slices.states(source)?.shows(step)),
+        |step| Ok(slices.states(source)?.shows(step, &part)),
     )?;
     ir.set_scope(source.scope());
     Ok(ir)
@@ -12063,38 +12078,41 @@ mod tests {
         // The states leave out Other's body, whose history stops at Other's step. Block has all of
         // its own, and its first step made the body its second one changes.
         let base_two = json!({"kind": "evaluation", "value": "test:design:evaluation#after-2"});
-        let input_of = |states: Value, omitted: &Value, stop: u32, name: &str, n: u32| {
-            let mut wire = wire.clone();
-            wire["source"] =
-                json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
-            wire["design"]["evaluations"] = states;
-            let mut model = model.clone();
-            *model.ir = crate::test_products::read(&wire);
-            let loss = crate::design_history::states::tests::stopped_at(
-                "synthetic:fixture:definition#file",
-                omitted.as_str().unwrap(),
-                &design::feature_id(stop),
-            );
-            crate::design_history::omitted::record(&mut model.ir, &[loss]);
-            let (assembly, _) = local_components_with_threads(
-                &model,
-                &BTreeMap::new(),
-                1,
-                crate::PartPositions::LastShown,
-                &mut Report::default(),
-            )
-            .unwrap()
-            .unwrap();
-            let part = assembly
-                .parts
-                .iter()
-                .find(|part| part.name == name)
+        let input_from =
+            |mut wire: Value, states: Value, omitted: &Value, stop: u32, name: &str, n: u32| {
+                wire["source"] =
+                    json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+                wire["design"]["evaluations"] = states;
+                let mut model = model.clone();
+                *model.ir = crate::test_products::read(&wire);
+                let loss = crate::design_history::states::tests::stopped_at(
+                    "synthetic:fixture:definition#file",
+                    omitted.as_str().unwrap(),
+                    &design::feature_id(stop),
+                );
+                crate::design_history::omitted::record(&mut model.ir, &[loss]);
+                let (assembly, _) = local_components_with_threads(
+                    &model,
+                    &BTreeMap::new(),
+                    1,
+                    crate::PartPositions::LastShown,
+                    &mut Report::default(),
+                )
+                .unwrap()
                 .unwrap();
-            let index = crate::design_history::states::StateIndex::new(&part.ir);
-            let bodies = index
-                .input_topology(&design::feature_id(n))
-                .map(|input| input["bodies"].clone());
-            (bodies, index.omits_bodies(&design::feature_id(n)))
+                let part = assembly
+                    .parts
+                    .iter()
+                    .find(|part| part.name == name)
+                    .unwrap();
+                let index = crate::design_history::states::StateIndex::new(&part.ir);
+                let bodies = index
+                    .input_topology(&design::feature_id(n))
+                    .map(|input| input["bodies"].clone());
+                (bodies, index.omits_bodies(&design::feature_id(n)))
+            };
+        let input_of = |states: Value, omitted: &Value, stop: u32, name: &str, n: u32| {
+            input_from(wire.clone(), states, omitted, stop, name, n)
         };
         let input = |omitted: &Value, stop: u32, name: &str, n: u32| {
             let left_out: &[Value] = if omitted == &other { &removed[..] } else { &[] };
@@ -12161,6 +12179,62 @@ mod tests {
             state(1, base_two.clone(), &nothing, &[]),
         ]);
         assert!(input_of(hidden, &other, 2, "Block", 3).1);
+
+        // One difference spans Block's last step and what stands before it without a state.
+        let boolean = |op: &str, target: Value| {
+            let mut cut = design::extrude(1, Some(design::blind(1.0)), design::new_body());
+            cut["value"]["output"]["boolean"] = json!({"kind": "apply", "op": {"kind": op},
+                "targets": {"kind": "selected", "at": {"kind": "input"},
+                    "picks": {"kind": "named", "value": [target]}}});
+            cut
+        };
+        let native = json!({"kind": "native", "value": {}});
+        let by_id =
+            |body: &Value| json!({"target": native, "resolved": [{"kind": "body", "value": body}]});
+        let by_maker = json!({"target": {"kind": "entity", "value": {"kind": "generated",
+            "value": {"kind": "body", "feature": design::feature_id(2)}}}});
+        let new = || design::extrude(1, Some(design::blind(2.0)), design::new_body());
+        let marked = |second: Value, more: Option<Value>| {
+            let mut wire = wire.clone();
+            let features = wire["design"]["features"].as_array_mut().unwrap();
+            features[1]["definition"]["operation"] = second;
+            if let Some(more) = more {
+                let mut step = features[1].clone();
+                step["id"] = json!(design::feature_id(8));
+                step["definition"]["operation"] = more;
+                features.push(step);
+                let members = wire["design"]["containers"][0]["value"]["members"]
+                    .as_array_mut()
+                    .unwrap();
+                let last = json!({"kind": "feature", "value": design::feature_id(3)});
+                let at = members.iter().position(|member| *member == last).unwrap();
+                members.insert(
+                    at,
+                    json!({"kind": "feature", "value": design::feature_id(8)}),
+                );
+            }
+            let states = json!([state(
+                1,
+                json!({"kind": "current", "value": after(3)}),
+                &earlier,
+                &removed
+            )]);
+            input_from(wire, states, &other, 2, "Block", 3).1
+        };
+        // Other only makes its own body, also when it works on it again.
+        assert!(!marked(new(), None));
+        assert!(!marked(new(), Some(boolean("cut", by_maker.clone()))));
+        assert!(!marked(new(), Some(boolean("cut", by_id(&other)))));
+        // Other's step works on Block's body, or doesn't say on which.
+        assert!(marked(boolean("cut", by_id(&block)), None));
+        assert!(marked(new(), Some(boolean("cut", by_id(&block)))));
+        assert!(marked(
+            new(),
+            Some(boolean("cut", json!({"target": native})))
+        ));
+        assert!(marked(new(), Some(design::native("f3d:Unknown"))));
+        // An item that can give Other's body to Block.
+        assert!(marked(new(), Some(design::native("f3d:BodyToComponent"))));
     }
 
     #[test]

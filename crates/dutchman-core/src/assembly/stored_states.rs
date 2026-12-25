@@ -48,6 +48,12 @@ pub(super) struct Index {
     /// The steps that can change a body and whose change no stored state shows. `None` when the
     /// design has no stored history to ask.
     unshown: Option<BTreeSet<String>>,
+    /// The differences several steps share.
+    shared: super::shared_change::Shared,
+    /// The bodies the first shape step of a history left behind it, by that step.
+    opened: BTreeMap<String, BTreeSet<String>>,
+    /// The bodies of the finished design.
+    finals: BTreeSet<String>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
     /// The bodies whose geometry reaches a record, in any state.
@@ -74,8 +80,8 @@ struct Stated {
     complete: bool,
     /// Its bodies that the finished design does not have.
     gone: Vec<String>,
-    /// Whether it holds a body.
-    holds: bool,
+    /// Its bodies.
+    holds: Vec<String>,
 }
 
 /// The bodies a state stored against the finished design `last` restates only to leave out their
@@ -240,6 +246,14 @@ impl Index {
             descendants: BTreeMap::new(),
             settled: BTreeSet::new(),
             unshown: None,
+            shared: super::shared_change::Shared::new(&ir.design.features),
+            opened: BTreeMap::new(),
+            finals: ir
+                .geometry
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str().to_owned())
+                .collect(),
             consumed: super::consumed::Consumed::default(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
@@ -371,7 +385,12 @@ impl Index {
                             Stated {
                                 complete: stored.complete(evaluation),
                                 gone: gone.collect(),
-                                holds: !state.records().bodies.is_empty(),
+                                holds: state
+                                    .records()
+                                    .bodies
+                                    .iter()
+                                    .map(|body| body.id.as_str().to_owned())
+                                    .collect(),
                             },
                         );
                     }
@@ -450,7 +469,7 @@ impl Index {
             let first = begins.first().copied();
             let second = begins.get(1).map(|(rank, _)| *rank);
             let mut starts_empty = true;
-            let mut first_shows = false;
+            let mut opened: BTreeSet<String> = BTreeSet::new();
             for evaluation in &ir.design.evaluations {
                 if evaluation.scope.as_str() != history.definition
                     || !ir.design.scopes.iter().any(|scope| {
@@ -471,11 +490,13 @@ impl Index {
                 };
                 if let Some(at) = rank(position) {
                     lives.read(&history.definition, at, state.complete, &state.gone);
-                    if state.holds {
+                    if !state.holds.is_empty() {
                         if first.is_some_and(|(rank, _)| at < rank) {
                             starts_empty = false;
                         } else if second.is_none_or(|rank| at < rank) {
-                            first_shows |= evaluation.status == EvaluationStatus::Current;
+                            if evaluation.status == EvaluationStatus::Current {
+                                opened.extend(state.holds.iter().cloned());
+                            }
                         }
                     }
                 }
@@ -496,16 +517,11 @@ impl Index {
                 let (Some(a), Some(b)) = (rank(position), base) else {
                     continue;
                 };
-                let mut steps = ranks
+                let steps: Vec<&str> = ranks
                     .iter()
-                    .filter(|(id, r)| **r > a.min(b) && **r <= a.max(b) && shape.contains(**id));
-                let Some((&feature, _)) = steps.next() else {
-                    continue;
-                };
-                if steps.next().is_some() {
-                    continue;
-                }
-                self.isolated.insert(feature.to_owned());
+                    .filter(|(id, r)| **r > a.min(b) && **r <= a.max(b) && shape.contains(**id))
+                    .map(|(id, _)| *id)
+                    .collect();
                 let based = match &content.base {
                     StateBase::Evaluation(id) => evaluations
                         .get(id.as_str())
@@ -515,10 +531,23 @@ impl Index {
                         current_state(&ir.design, evaluation.scope.as_str(), at)
                     }
                 };
-                if based
-                    && evaluation.status == EvaluationStatus::Current
-                    && !history.rolled_back.contains(feature)
-                {
+                let current = based && evaluation.status == EvaluationStatus::Current;
+                let [feature] = steps.as_slice() else {
+                    let last = steps
+                        .iter()
+                        .find(|id| ranks.get(**id) == Some(&a.max(b)))
+                        .filter(|id| current && !history.rolled_back.contains(**id));
+                    if let Some(last) = last {
+                        let others: Vec<&str> =
+                            steps.iter().copied().filter(|id| id != last).collect();
+                        let owners = self.owners_changed(content, &ir.geometry);
+                        self.shared.add(last, &others, owners);
+                    }
+                    continue;
+                };
+                let feature = *feature;
+                self.isolated.insert(feature.to_owned());
+                if current && !history.rolled_back.contains(feature) {
                     let later = match &content.base {
                         StateBase::Evaluation(id) if b > a => Some(id.as_str()),
                         StateBase::Current(_) if b > a => None,
@@ -553,10 +582,12 @@ impl Index {
                     targets.extend(descendants.get(&body).into_iter().flatten().cloned());
                 }
             }
-            if starts_empty && first_shows {
-                opening.extend(first.map(|(_, id)| id));
+            if let Some((_, first)) = first.filter(|_| starts_empty && !opened.is_empty()) {
+                opening.insert(first);
+                self.opened.insert(first.to_owned(), opened);
             }
         }
+        self.shared.read(&ir.design.features);
         self.unshown = Some(
             ir.design
                 .features
@@ -839,11 +870,65 @@ impl Index {
         }
     }
 
-    /// Whether the stored states show what `step` changed, or it can change no body.
-    pub fn shows(&self, step: &str) -> bool {
-        self.unshown
-            .as_ref()
-            .is_some_and(|unshown| !unshown.contains(step))
+    /// The bodies each record that `content` changes belongs to, in any state.
+    fn owners_changed(
+        &self,
+        content: &StateContent,
+        last: &Topology,
+    ) -> BTreeSet<BTreeSet<String>> {
+        let names: HashMap<usize, &str> = self
+            .ids
+            .iter()
+            .filter(|(_, number)| self.reach.contains_key(number))
+            .map(|(id, number)| (*number, id.as_str()))
+            .collect();
+        let mut out = BTreeSet::new();
+        let mut add = |id: &str| {
+            let named = |number| names.get(&number).map(|id| (*id).to_owned());
+            out.insert(self.bodies(id).filter_map(named).collect());
+        };
+        let dressed = dressed(content, last);
+        ir_retain::each_identity(&content.delta.records, &mut |id| {
+            if !dressed.contains(id) {
+                add(id);
+            }
+        });
+        for record in &content.delta.removed {
+            add(removed_id(record));
+        }
+        out
+    }
+
+    /// Whether the stored states show what `step` changed in `part`, or it can change no body.
+    pub fn shows(&self, step: &str, part: &super::shared_change::Part) -> bool {
+        self.unshown.as_ref().is_some_and(|unshown| {
+            !unshown.contains(step)
+                || self
+                    .shared
+                    .shows(step, part, &|body| self.apart(body, part))
+        })
+    }
+
+    /// Whether `body` has nothing to do with `part`: it became only final bodies of others, or it
+    /// is gone and the steps known to have changed it are all outside.
+    fn apart(&self, body: &str, part: &super::shared_change::Part) -> bool {
+        let became = self.holders(body);
+        !became.is_empty()
+            && became.iter().all(|id| {
+                if self.finals.contains(id) {
+                    return !part.bodies.contains(id);
+                }
+                let opened = part.steps.iter().filter_map(|step| self.opened.get(step));
+                let mut known = self
+                    .feature_bodies
+                    .iter()
+                    .filter(|(_, changed)| changed.contains(id))
+                    .map(|(step, _)| step)
+                    .peekable();
+                known.peek().is_some()
+                    && known.all(|step| !part.steps.contains(step))
+                    && !opened.flatten().any(|held| held == id)
+            })
     }
 
     /// The final bodies, or unresolved identities, of the bodies that reach the record `id`.

@@ -1,0 +1,171 @@
+//! What a stored difference that several steps share says about one of them.
+//!
+//! A step whose state the source does not store shares the difference around it with the next
+//! step that has one. Such a difference is no step's own. For one part it still shows the change
+//! of the part's step when none of the others can have made it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cadmpeg_ir::design::feature::Feature;
+use serde_json::Value;
+
+/// The differences several steps share, by the step whose state ends each.
+#[derive(Default)]
+pub(super) struct Shared {
+    spans: BTreeMap<String, Span>,
+    works: BTreeMap<String, Works>,
+    components: BTreeMap<String, String>,
+    /// Whether an item can give a body to another component, so that where a body was made does
+    /// not say where it ends.
+    gives: bool,
+}
+
+struct Span {
+    others: BTreeSet<String>,
+    /// The bodies each changed record belongs to, in any state.
+    owners: BTreeSet<BTreeSet<String>>,
+}
+
+/// The bodies a step can change beside the ones it makes.
+#[derive(Default)]
+struct Works {
+    makes: bool,
+    bodies: BTreeSet<String>,
+    /// The steps that made a body this one names by its maker.
+    makers: BTreeSet<String>,
+}
+
+/// The part a question is about: its steps and its final bodies.
+pub(super) struct Part {
+    pub steps: BTreeSet<String>,
+    pub bodies: BTreeSet<String>,
+}
+
+impl Shared {
+    pub fn new(features: &[Feature]) -> Self {
+        let gives = features.iter().any(|step| {
+            crate::design_history::states::measures::gives_bodies(&step.definition.operation)
+        });
+        Self {
+            gives,
+            ..Self::default()
+        }
+    }
+
+    /// Notes the difference that `step`'s state ends and `others` share.
+    pub fn add(&mut self, step: &str, others: &[&str], owners: BTreeSet<BTreeSet<String>>) {
+        let others = others.iter().map(|id| (*id).to_owned()).collect();
+        self.spans.insert(step.to_owned(), Span { others, owners });
+    }
+
+    /// Reads what the steps of the noted differences work on.
+    pub fn read(&mut self, features: &[Feature]) {
+        if self.spans.is_empty() {
+            return;
+        }
+        for feature in features {
+            let id = feature.id.as_str();
+            if let Some(component) = &feature.component {
+                self.components
+                    .insert(id.to_owned(), component.as_str().to_owned());
+            }
+            let works = serde_json::to_value(&feature.definition)
+                .ok()
+                .and_then(|row| works(&row));
+            if let Some(works) = works {
+                self.works.insert(id.to_owned(), works);
+            }
+        }
+    }
+
+    /// Whether the difference `step` ends shows its change to a body of `part`: a record that only
+    /// bodies of the part ever hold changed, and no other step there can have done it. `apart`
+    /// says whether a body has nothing to do with the part.
+    pub fn shows(&self, step: &str, part: &Part, apart: &dyn Fn(&str) -> bool) -> bool {
+        let Some(span) = self.spans.get(step) else {
+            return false;
+        };
+        let own = |owners: &BTreeSet<String>| {
+            !owners.is_empty() && owners.iter().all(|body| part.bodies.contains(body))
+        };
+        !self.gives
+            && span.owners.iter().any(own)
+            && span.others.iter().all(|other| {
+                !part.steps.contains(other)
+                    && self.works.get(other).is_some_and(|works| {
+                        works.bodies.iter().all(|body| apart(body))
+                            && works.makers.iter().all(|by| self.elsewhere(step, by, part))
+                    })
+            })
+    }
+
+    /// Whether `maker` made its body in another component than `step`'s and outside the part.
+    fn elsewhere(&self, step: &str, maker: &str, part: &Part) -> bool {
+        let component = |id: &str| self.components.get(id);
+        !part.steps.contains(maker)
+            && self.works.get(maker).is_some_and(|works| works.makes)
+            && component(maker)
+                .zip(component(step))
+                .is_some_and(|(theirs, ours)| theirs != ours)
+    }
+}
+
+/// What the step with the definition `row` works on. `None` when it doesn't say all of it.
+fn works(row: &Value) -> Option<Works> {
+    let text = |at: &str| row.pointer(at).and_then(Value::as_str);
+    match text("/operation/kind")? {
+        "extrude" | "revolve" => match text("/operation/value/output/boolean/kind")? {
+            "new_body" => Some(Works {
+                makes: true,
+                ..Works::default()
+            }),
+            "apply" => {
+                let targets = row.pointer("/operation/value/output/boolean/targets")?;
+                (targets.get("kind")?.as_str()? == "selected").then_some(())?;
+                picked(targets)
+            }
+            _ => None,
+        },
+        "delete_bodies" => {
+            (text("/operation/value/retain")? == "delete_selected").then_some(())?;
+            picked(row.pointer("/operation/value/bodies")?)
+        }
+        _ => None,
+    }
+}
+
+/// The bodies a selection names, each by its id or by the step that made it.
+fn picked(selection: &Value) -> Option<Works> {
+    let picks = selection.get("picks")?;
+    (picks.get("kind")?.as_str()? == "named").then_some(())?;
+    let picks = picks.get("value")?.as_array()?;
+    let mut out = Works::default();
+    for pick in picks {
+        let resolved = pick.get("resolved").and_then(Value::as_array);
+        if let Some(resolved) = resolved.filter(|rows| !rows.is_empty()) {
+            for row in resolved {
+                out.bodies.insert(body(row)?.to_owned());
+            }
+            continue;
+        }
+        let target = pick.get("target")?;
+        let text = |at: &str| target.pointer(at).and_then(Value::as_str);
+        match (text("/kind")?, text("/value/kind")) {
+            ("entity", Some("generated")) => {
+                (text("/value/value/kind")? == "body").then_some(())?;
+                out.makers.insert(text("/value/value/feature")?.to_owned());
+            }
+            ("entity", Some("body")) => {
+                out.bodies.insert(body(target.get("value")?)?.to_owned());
+            }
+            _ => return None,
+        }
+    }
+    (!picks.is_empty()).then_some(out)
+}
+
+/// The id of a body `row` refers to.
+fn body(row: &Value) -> Option<&str> {
+    (row.get("kind")?.as_str()? == "body").then_some(())?;
+    row.get("value")?.as_str()
+}
