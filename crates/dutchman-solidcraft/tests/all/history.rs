@@ -13022,6 +13022,32 @@ fn a_paste_without_a_body_to_copy_reaches_the_writer_as_its_stored_copy() {
     }
 }
 
+#[test]
+fn solidcraft_replays_the_stored_copy_of_a_paste() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let verification = Verification::With(cli.clone());
+    if dutchman_solidcraft::SolidCraftVersion::detected(&verification)
+        < dutchman_solidcraft::SolidCraftVersion::V0_69_0
+    {
+        eprintln!("skipped: the stored copy of a paste is tested on SolidCraft 0.69 or newer");
+        return;
+    }
+    let writer = SolidCraftWriter::new().verification(verification);
+    for resolved in [true, false] {
+        let (bytes, report) = written_with(&pasted_cube(resolved), &writer);
+        let check = &report.outcome().unwrap().check;
+        assert_eq!(check, &Check::Verified, "{report:?}");
+        // The cube and its copy.
+        let found = volumes(&cli, &bytes);
+        assert_eq!(found.len(), 2, "{found:?}");
+        assert!(found.iter().all(|v| (v - 1000.0).abs() < 1e-3), "{found:?}");
+        let noted =
+            |loss: &dutchman_core::Loss| loss.code.as_deref() == Some("history/pasted-body-stored");
+        assert!(report.losses().iter().any(noted), "{report:?}");
+    }
+}
+
 /// The based cube with a later shell of its body, which changes it, and, when `nested`, the
 /// base feature's own body as the source keeps it: a history body with a nest of its own.
 fn based_cube_changed_later(nested: bool) -> Model {
