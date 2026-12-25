@@ -98,6 +98,10 @@ pub(crate) struct History {
     pub(crate) pattern_replay_required: bool,
     /// Newly mapped topological picks cannot replace the original after an inconclusive check.
     pub(crate) topological_replay_required: bool,
+    /// Ids of the resizes a thread wrote on a face only its input state gives. The point that
+    /// picks such a face can lie on its rim and take the flat face beside it, so each stays
+    /// only where a comparison confirmed the bodies ([`History::first_input_resize`]).
+    pub(crate) input_resizes: BTreeSet<u64>,
     /// Source features that became SolidCraft features or needed none.
     pub(crate) mapped: usize,
     /// Of those, the ones that needed no feature: a component insert, a joint, a default plane.
@@ -623,6 +627,18 @@ impl History {
                 )
             };
             Some((*self.sources.get(&id)?, why))
+        })
+    }
+
+    /// The source row of the first kept thread whose resize nothing but a comparison can
+    /// confirm.
+    pub(crate) fn first_input_resize(&self) -> Option<usize> {
+        self.features.iter().find_map(|feature| {
+            let id = feature.get("id").and_then(Value::as_u64)?;
+            self.input_resizes
+                .contains(&id)
+                .then(|| self.sources.get(&id).copied())
+                .flatten()
         })
     }
 
@@ -1183,6 +1199,8 @@ pub(crate) struct Context<'a> {
     pattern_features: BTreeMap<String, Vec<String>>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
+    /// See [`History::input_resizes`].
+    input_resizes: BTreeSet<u64>,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
     /// Body identities two bodies have until a later join, with the timeline ordinal of the
@@ -1274,6 +1292,7 @@ impl<'a> Context<'a> {
             pattern_features: BTreeMap::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
+            input_resizes: BTreeSet::new(),
             named_bodies: Vec::new(),
             shared_ids: Vec::new(),
             body_aliases: std::collections::BTreeSet::new(),
@@ -2701,6 +2720,7 @@ fn map_into(
     history.next_id = ctx.next_id;
     history.pattern_replay_required = ctx.pattern_replay_required;
     history.topological_replay_required = ctx.topological_replay_required;
+    history.input_resizes = std::mem::take(&mut ctx.input_resizes);
     history.blends = std::mem::take(&mut ctx.blends);
     Ok(history)
 }

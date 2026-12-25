@@ -2295,6 +2295,31 @@ fn solidcraft() -> Option<PathBuf> {
     cli
 }
 
+/// The release `cli` says it is.
+fn release(cli: &Path) -> dutchman_solidcraft::SolidCraftVersion {
+    let version = std::process::Command::new(cli)
+        .arg("--version")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(version.stdout).unwrap();
+    text.split_whitespace().last().unwrap().parse().unwrap()
+}
+
+/// The history line of a design whose `steps` features all rebuild and match the original.
+/// Dutchman measures a design step by step from SolidCraft 0.52 on. With an older release it
+/// says so for a body measured from a mesh.
+fn all_verified(cli: &Path, steps: usize) -> String {
+    let mut line =
+        format!("{steps} of {steps} features rebuilt; verified against the original in SolidCraft");
+    if release(cli) < dutchman_solidcraft::SolidCraftVersion::V0_52_0 {
+        line.push_str(
+            "; whether a feature is too small for the check to see on a body measured from a \
+             mesh could not be told: SolidCraft did not measure the design step by step",
+        );
+    }
+    line
+}
+
 const PLANE_CUT: &str = "f3d:model:sketch#3";
 
 /// The example cube with a 4 mm square cut from its top face, sketched on a work plane
@@ -2378,12 +2403,9 @@ fn a_faithful_history_is_verified_in_solidcraft() {
     let model = cube_with_history(10.0, first_profile(), None);
     let (document, report) = convert(
         &model,
-        &SolidCraftWriter::new().verification(Verification::With(cli)),
+        &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
     );
-    assert_eq!(
-        history_line(&report),
-        "2 of 2 features rebuilt; verified against the original in SolidCraft"
-    );
+    assert_eq!(history_line(&report), all_verified(&cli, 2));
     assert_eq!(types(&document).len(), 3);
 }
 
@@ -4819,14 +4841,7 @@ fn solidcraft_replays_a_hole_on_an_extrusions_side_wall() {
 /// Circular entry boundaries need replay support from SolidCraft 0.40 or newer.
 fn curved_hole_cli() -> Option<PathBuf> {
     let cli = solidcraft()?;
-    let version = std::process::Command::new(&cli)
-        .arg("--version")
-        .output()
-        .unwrap();
-    let text = String::from_utf8(version.stdout).unwrap();
-    let version: dutchman_solidcraft::SolidCraftVersion =
-        text.split_whitespace().last().unwrap().parse().unwrap();
-    if version < "0.40.0".parse().unwrap() {
+    if release(&cli) < dutchman_solidcraft::SolidCraftVersion::V0_40_0 {
         eprintln!("skipped: circular entry boundary replay needs SolidCraft 0.40.0 or newer");
         return None;
     }
@@ -10791,12 +10806,9 @@ fn a_base_feature_alone_is_verified_against_the_original() {
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (_, report) = convert(
         &model,
-        &SolidCraftWriter::new().verification(Verification::With(cli)),
+        &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
     );
-    assert_eq!(
-        history_line(&report),
-        "1 of 1 features rebuilt; verified against the original in SolidCraft"
-    );
+    assert_eq!(history_line(&report), all_verified(&cli, 1));
 }
 
 /// The example cube's history with its extrude replaced by a sheet-metal base flange of the
@@ -10854,12 +10866,9 @@ fn solidcraft_builds_the_base_flange_as_the_original() {
     let Some(cli) = solidcraft() else { return };
     let (_, report) = convert(
         &flanged_cube(10.0, "forward"),
-        &SolidCraftWriter::new().verification(Verification::With(cli)),
+        &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
     );
-    assert_eq!(
-        history_line(&report),
-        "2 of 2 features rebuilt; verified against the original in SolidCraft"
-    );
+    assert_eq!(history_line(&report), all_verified(&cli, 2));
 }
 
 /// Synthetic open section; the saved cube is deliberately unrelated to the section, so
@@ -17728,7 +17737,7 @@ fn solidcraft_cuts_unequal_chamfers_on_the_faces_the_source_shows() {
         let (bytes, report) = written_with(&model, &writer);
         assert_eq!(
             history_line(&report),
-            "3 of 3 features rebuilt; verified against the original in SolidCraft",
+            all_verified(&cli, 3),
             "{spec} cut ({on_top}, {on_front})"
         );
         let path = dir.path().join("chamfered.sc");
@@ -17882,10 +17891,7 @@ fn solidcraft_flips_an_unequal_chamfer_per_body() {
         .replay(Verification::With(cli.clone()));
     let model = chamfered_stack();
     let (bytes, report) = written_with(&model, &writer);
-    assert_eq!(
-        history_line(&report),
-        "4 of 4 features rebuilt; verified against the original in SolidCraft"
-    );
+    assert_eq!(history_line(&report), all_verified(&cli, 4));
     let (document, _) = convert(&model, &writer);
     let chamfers: Vec<_> = document["features"]
         .as_array()
@@ -30296,13 +30302,25 @@ fn the_bodies_of_a_partial_history_are_removed_in_every_release() {
     for names in NAME_PAIRS {
         let case = format!("{names:?}");
         let model = second_block_listing_both_bodies(names, true);
-        for (document, _, report) in assert_same_bodies_in_every_release(&model, &case) {
+        let written = assert_same_bodies_in_every_release(&model, &case);
+        for (cli, (document, _, report)) in body_name_releases().iter().zip(written) {
             assert_eq!(
                 report.outcome().unwrap().mode,
                 Mode::PartialHistory,
                 "{case}: {report:?}"
             );
             let features = document["features"].as_array().unwrap();
+            if release(cli) < dutchman_solidcraft::SolidCraftVersion::V0_40_0 {
+                // No Remove there: the steps that make bodies are suppressed instead, and only
+                // the imported shape is live.
+                for feature in features.iter().filter(|f| f["type"] != "sketch") {
+                    let rest = feature["type"] == "import";
+                    assert_eq!(feature["suppressed"], !rest, "{case}: {feature}");
+                }
+                assert!(features.iter().any(|f| f["type"] == "import"), "{case}");
+                assert!(features.iter().any(|f| f["type"] == "extrude"), "{case}");
+                continue;
+            }
             let remove = features.iter().position(|f| f["type"] == "remove");
             let remove = remove.unwrap_or_else(|| panic!("{case}: no Remove: {document}"));
             let mut made: Vec<_> = features[..remove].iter().flat_map(names_made).collect();
@@ -30703,9 +30721,12 @@ fn steps_by_identity() -> [(&'static str, Value); 2] {
     ]
 }
 
-/// The features of one type in what `model` becomes, with its report.
+/// The features of one type in what `model` becomes, with its report. Written for the default
+/// release, whichever SolidCraft is installed: 0.18.2 has no body move, for one.
 fn features_of_type(model: &Model, kind: &str) -> (Vec<Value>, Report) {
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()));
     let (document, report) = convert(model, &writer);
     let features = document["features"].as_array().unwrap();
     let found = features.iter().filter(|f| f["type"] == kind);

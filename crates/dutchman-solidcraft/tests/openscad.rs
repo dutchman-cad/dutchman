@@ -305,7 +305,10 @@ fn a_hull_keeps_its_parts_and_names_the_loss() {
         all.contains(&"openscad/unsupported-kept".to_owned()),
         "{all:?}"
     );
-    check_replayed(&report);
+    // SolidCraft can replay the design, but it is not the script's shape.
+    assert_eq!(report.script_differences().len(), 1);
+    assert!(report.script_differences()[0].contains("hull"));
+    assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
     let Some(cli) = cli() else { return };
     let base = eval(&cli, &bytes, &[]);
     close(
@@ -313,6 +316,39 @@ fn a_hull_keeps_its_parts_and_names_the_loss() {
         125.0 + 4.0 / 3.0 * PI * 8.0,
         "cube and sphere without the hull",
     );
+}
+
+#[test]
+fn a_step_that_solidcraft_leaves_out_makes_the_design_differ_from_its_script() {
+    if cli().is_none() {
+        return;
+    }
+    for text in [
+        // OpenSCAD builds nothing here, and the first step alone is a cube.
+        "intersection() { cube(4); translate([20, 0, 0]) cube(4); }",
+        "intersection_for (x = [0, 20]) translate([x, 0, 0]) cube(4);",
+        "cube(3); translate([50, 0, 0]) intersection() { cube(4); translate([20, 0, 0]) cube(4); }",
+        "cube(3); translate([50, 0, 0]) linear_extrude(2) polygon([[0, 0], [4, 4], [4, 0], [0, 4]]);",
+    ] {
+        let (_, report) = convert_text("left_out.scad", text);
+        assert!(!report.script_differences().is_empty(), "{text}: {:?}", codes(&report));
+        assert!(report.incomplete_message().is_some(), "{text}");
+    }
+    // Where nothing at all remains, the check itself says so.
+    let (_, report) = convert_text(
+        "gone.scad",
+        "difference() { cube(4); translate([-1, -1, -1]) cube(9); }",
+    );
+    assert!(matches!(report.outcome().unwrap().check, Check::Differs(_)));
+    // A cut or a part that only misses the others changes nothing.
+    for text in [
+        "difference() { cube(4); translate([20, 0, 0]) cube(4); }",
+        "cube(4); translate([20, 0, 0]) cube(4);",
+    ] {
+        let (_, report) = convert_text("misses.scad", text);
+        assert_eq!(report.script_differences(), [""; 0], "{text}");
+        assert!(report.incomplete_message().is_none(), "{text}");
+    }
 }
 
 #[test]
@@ -388,6 +424,37 @@ fn convert_text(name: &str, text: &str) -> (Result<Vec<u8>, dutchman_core::Error
         .write(&model, &mut bytes, &mut report)
         .map(|()| bytes);
     (result, report)
+}
+
+#[test]
+fn only_a_loss_that_changes_the_shape_makes_a_design_differ_from_its_script() {
+    for (text, differs) in [
+        ("linear_extrude(5, scale = 2) square(3);", true),
+        ("linear_extrude(5, twist = 90) square(3);", true),
+        ("linear_extrude(5) offset(r = 1) square(3);", true),
+        ("scale([2, 1, 1]) cylinder(r = 3, h = 2);", true),
+        ("cube(3); linear_extrude(1) text(\"A\");", true),
+        ("cube(3);", false),
+        ("render() cube(3);", false),
+        ("cube(3); cube(0);", false),
+        ("n = [3]; cube(n[0]);", false),
+        ("color(\"red\") cube(3); color(\"blue\") cube(4);", false),
+        ("use <none.scad>\ncube(3);", false),
+        ("include <none.scad>\ncube(3);", true),
+        ("include <../none.scad>\ncube(3);", true),
+        ("square(5); cube(3);", true),
+        ("cube(3); square(5);", false),
+        ("sphere(5, $fn = 6); hull() cube(9);", true),
+    ] {
+        let (_, report) = convert_ok("differs.scad", text);
+        assert_eq!(
+            !report.script_differences().is_empty(),
+            differs,
+            "{text}: {:?}",
+            report.script_differences()
+        );
+        assert_eq!(report.incomplete_message().is_some(), differs, "{text}");
+    }
 }
 
 #[test]

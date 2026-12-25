@@ -738,14 +738,17 @@ pub fn ensure_reason(report: &mut Value) {
     let geometry = missing_geometry_message(report);
     let bodies = wrong_body_message(report);
     let steps = failed_step_message(report);
+    let script = script_difference_message(report);
     let code = if geometry.is_some() {
         "missing_geometry"
     } else if bodies.is_some() {
         "wrong_bodies"
+    } else if steps.is_none() && script.is_some() {
+        "differs_from_script"
     } else {
         "steps_do_not_rebuild"
     };
-    let geometry = [geometry, bodies, steps]
+    let geometry = [geometry, bodies, steps, script]
         .into_iter()
         .flatten()
         .reduce(|said, more| format!("{said} {more}"));
@@ -990,6 +993,13 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                 "names": report.wrong_bodies().iter().take(100).collect::<Vec<_>>()}),
         );
     }
+    if let Some(message) = report.script_difference_message() {
+        out.insert(
+            "script_differences".to_owned(),
+            json!({"message": message, "count": report.script_differences().len(),
+                "statements": report.script_differences().iter().take(100).collect::<Vec<_>>()}),
+        );
+    }
     if let Some(message) = report.failed_step_message() {
         let steps: Vec<Value> = report
             .failed_steps()
@@ -1115,6 +1125,14 @@ pub fn wrong_body_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// That the design is not the shape its script describes, in words.
+pub fn script_difference_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/script_differences/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
 /// The steps of the written design that SolidCraft can't rebuild, in words.
 pub fn failed_step_message(report: &Value) -> Option<String> {
     report
@@ -1124,13 +1142,14 @@ pub fn failed_step_message(report: &Value) -> Option<String> {
 }
 
 /// Why a written design is incomplete: parts without a place, missing geometry, wrong bodies,
-/// or steps that don't rebuild.
+/// steps that don't rebuild, or a shape that is not the script's.
 pub fn incomplete_message(report: &Value) -> Option<String> {
     let said: Vec<String> = [
         unplaced_message(report),
         missing_geometry_message(report),
         wrong_body_message(report),
         failed_step_message(report),
+        script_difference_message(report),
     ]
     .into_iter()
     .flatten()
@@ -2231,6 +2250,7 @@ mod tests {
             unchecked: true,
         });
         report.record_wrong_bodies(vec!["Test".into()]);
+        report.record_script_differences(vec!["Test".into()]);
         report.record_failed_steps(vec![FailedStep {
             name: "Test".into(),
             reason: "Synthetic reason".into(),
@@ -2383,6 +2403,46 @@ mod tests {
             incomplete_message(&partial).as_deref(),
             partial["wrong_bodies"]["message"].as_str()
         );
+    }
+
+    #[test]
+    fn a_design_that_is_not_the_scripts_shape_is_partial_and_says_so() {
+        let report = || {
+            let mut report = Report::default();
+            report.push_coded(
+                dutchman_core::Severity::Degraded,
+                "openscad",
+                "openscad/extrude-twist",
+                "it is straight",
+            );
+            report
+        };
+        // The loss alone changes nothing: only the script's writer records a difference.
+        let mut plain = Value::Object(success(CONVERT, input(Path::new("a.scad")), &report()));
+        ensure_reason(&mut plain);
+        assert_eq!(plain["ok"], true);
+        assert!(plain.get("script_differences").is_none());
+        let mut differs = report();
+        differs.record_script_differences(vec!["it is straight".to_owned()]);
+        let mut partial = Value::Object(success(CONVERT, input(Path::new("a.scad")), &differs));
+        ensure_reason(&mut partial);
+        assert_eq!(partial["ok"], false);
+        assert_eq!(partial["verification"]["status"], "partial");
+        assert_eq!(partial["reason"]["code"], "differs_from_script");
+        assert_eq!(
+            partial["script_differences"]["statements"],
+            json!(["it is straight"])
+        );
+        assert_eq!(
+            incomplete_message(&partial).as_deref(),
+            partial["script_differences"]["message"].as_str()
+        );
+        // Without it both reports are the same.
+        for key in ["ok", "verification", "reason", "script_differences"] {
+            plain.as_object_mut().unwrap().remove(key);
+            partial.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(plain, partial);
     }
 
     #[test]

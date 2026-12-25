@@ -40,6 +40,9 @@ private names and paths. The CLI and MCP summary paths are described in
 
 ## What it never holds
 
+**Read the report before you share it.** It is plain JSON. If you find a name or a size from your
+design in it, leave that line out and say so in your issue; it is a bug in Dutchman.
+
 - **No file or folder names, no paths.** Each file appears only as an id, `f` and 16 hex
   digits: a SHA-256 hash of the file's full path and a secret salt. Nobody can turn an id back
   into a path without the salt and the path.
@@ -50,16 +53,16 @@ private names and paths. The CLI and MCP summary paths are described in
   or property (each convert report lists them in `names`). Every path, file name, quoted name
   (`"…"`, `'…'`, `` `…` ``, `“…”`), word with a path separator in it, and long hexadecimal id
   (a GUID, a hash) is replaced by `<path>`, `<file>`, `<name>` or `<id>` too. A name is taken
-  out where it stands as a word of its own; plain lower-case words (`import`, `parts`) are
-  left, as messages are made of them.
+  out where it stands as a word of its own, even a plain lower-case one. Only the ordinary words
+  that messages are made of, such as `body` or `import`, stay.
 - **No names in codes.** A loss code is cadmpeg's own fixed code, or `dutchman/` and one of a
   fixed set of words (`history`, `feature`, `sketch`, `joints`, `parts`, …, `other`) or an exact [appearance cause](#appearance-loss-causes).
-- **No geometry**: no coordinates, sizes, volumes, or models.
+- **No geometry.** It holds no models. Sizes and positions are taken out of the messages
+  from 0.6.5 on: each becomes `[size]`, and an expression becomes `<expression>`. Counts, step
+  numbers, exit codes, times, and versions stay. Reports from older versions can quote single
+  measurements; read them before you share them.
 - **No salt.** The salt is printed on your screen when the run ends, and written to the key
   file if you ask for one. It is never in the report.
-
-Read the report before you share it. It is plain JSON. If you find a name in it, leave that
-line out and say so in your issue; it is a bug in Dutchman.
 
 ## Matching an id to your file
 
@@ -79,7 +82,7 @@ When a maintainer asks about `f3a9c0e1d2b4f5a6`, look it up in your key.
   "schema": "dutchman.report-anon/1",
   "versions": {"dutchman": "0.1.5", "cadmpeg": "0.6.5+63ebadd", "solidcraft": "0.18.2",
                "solidcraft_search": null, "os": "linux", "arch": "x86_64"},
-  "run": {"verify": true, "import_only": false, "jobs": 8, "timeout_s": 900,
+  "run": {"verify": true, "import_only": false, "jobs": 8, "timeout_s": 1800,
           "max_memory_mb": null, "resumed": 0},
   "totals": {"files": 105, "converted": 77, "history_verified": 3, "history_unverified": 0,
              "geometry_only": 74, "degraded": 77, "incomplete": 3, "failed": 28,

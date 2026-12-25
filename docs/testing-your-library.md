@@ -90,7 +90,7 @@ dutchman convert-all ~/CAD \
 - A thousand files take from minutes to a few hours, depending on their size and whether
   SolidCraft checks them. `--jobs N` sets how many convert at once (default: your cores, at
   most 8); use fewer if the machine is busy.
-- A file that takes over 15 minutes, or that runs the computer low on memory, is stopped and
+- A file that takes over 30 minutes, or that runs the computer low on memory, is stopped and
   counted as failed; set your own limits with `--timeout SECONDS` and `--max-memory MB`.
 - **Stopped part way?** Run the same command again. The journal remembers every file already
   done, and only the rest are converted.
@@ -142,7 +142,7 @@ see which of your files it is. [The report's fields](report-anon.md) are all des
 
 | File | Share? |
 |---|---|
-| `report-anon.json` | **Yes**, after reading it. It holds no names, paths, or geometry. If you find a name in it, leave that part out and tell us: it is a bug. |
+| `report-anon.json` | **Yes**, after reading it. It holds no names, paths, or geometry. Sizes and positions are taken out from 0.6.5 on. Reports from older versions can quote single measurements; read them before you share them. If you find a name or a size in it, leave that part out and tell us: it is a bug. |
 | Parts of it (one cause, a few ids) | Yes. |
 | `report-key.json`, the salt | **No.** They turn ids back into your file paths. |
 | The journal, `dutchman.log`, `--json` output, the printed results | No. They hold your file paths and names. |

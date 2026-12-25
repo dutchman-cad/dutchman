@@ -1,3 +1,3 @@
 ### Reports
 
-- A large design with imported bodies has its steps checked again. Dutchman opens such a design once more as a new computer would, and that could use up all the time for the check. The opening now has its own time, and the report says when it ran out.
+- The steps of a large design are checked again when opening the finished design takes long. The opening could use up the time for the whole check. The steps now have their own time, and the report says when the opening ran out.

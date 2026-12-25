@@ -57,6 +57,51 @@ impl Notes {
     }
 }
 
+/// Losses that leave the shape the script builds: names, values, and colors of the design, a
+/// solid that OpenSCAD does not build either, and a file whose modules, if the script uses them,
+/// have a loss of their own.
+const SAME_SHAPE: [&str; 7] = [
+    "openscad/parameter-expression",
+    "openscad/parameter-not-numeric",
+    "openscad/color-mixed",
+    "openscad/empty-solid",
+    "openscad/flat-shape",
+    "openscad/library-missing",
+    "openscad/include-refused",
+];
+
+/// What the report says of the shape the design does not have: every step that was left out, and
+/// every other OpenSCAD loss, so a new one counts until it is listed above.
+fn differences(report: &Report) -> Vec<String> {
+    let lost: Vec<&str> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.severity != Severity::Info)
+        .filter(|loss| {
+            loss.code.as_deref().is_some_and(|code| {
+                // A step that SolidCraft cannot build is left out, as where an
+                // intersection leaves nothing.
+                code == "history/rebuild-failed"
+                    || (code.starts_with("openscad/") && !SAME_SHAPE.contains(&code))
+            })
+        })
+        .map(|loss| loss.detail.as_str())
+        .collect();
+    // Where the writer says what became of a statement, it repeats the reader's reason.
+    let repeated = |said: &str| {
+        said.strip_prefix("line ")
+            .and_then(|rest| rest.split_once(": "))
+            .is_some_and(|(_, reason)| {
+                lost.iter()
+                    .any(|other| *other != said && other.contains(&format!("({reason})")))
+            })
+    };
+    lost.iter()
+        .filter(|said| !repeated(said))
+        .map(|said| (*said).to_owned())
+        .collect()
+}
+
 const RESERVED: [&str; 40] = [
     "mm", "cm", "m", "um", "in", "inch", "ft", "yd", "km", "mil", "nm", "deg", "rad", "sin", "cos",
     "tan", "asin", "acos", "atan", "atan2", "sqrt", "abs", "min", "max", "floor", "ceil", "round",
@@ -282,7 +327,7 @@ impl SolidCraftWriter {
         notes.push(
             Severity::Info,
             "openscad/exact-curves",
-            "circles, cylinders, cones, and spheres are exact; OpenSCAD's own output is a polygon at its $fn, so volumes differ slightly from the facets OpenSCAD would export".to_owned(),
+            "circles, cylinders, cones, and spheres are exact; OpenSCAD's own output is a polygon at its $fn, inside the circle. A circle there is 8% smaller with 9 sides and 1% with 25, and a sphere 17% and 2%. Without a $fn, small ones, and those with a large $fa or $fs, have as few as 5 sides: a circle is then 24% smaller, and a sphere 43%".to_owned(),
         );
         notes.flush(report);
         let mut design = json!({
@@ -328,6 +373,7 @@ impl SolidCraftWriter {
             check,
             features: Vec::new(),
         });
+        report.record_script_differences(differences(report));
         let bytes = self.with_thumbnail(bytes, report);
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))

@@ -317,3 +317,24 @@ fn failing_summary_leads_with_plain_help_and_bounds_large_diagnostics() {
         assert!(md.text.contains(heading), "{heading}");
     }
 }
+
+#[test]
+fn the_anonymous_report_beside_the_summary_holds_no_measure_or_plain_name() {
+    let input = Path::new("/home/someone/Gearbox 4471.f3d");
+    let mut report = report(input);
+    report["names"] = json!(["Gearbox Housing", "Lid Mount", "wobble"]);
+    report["history"]["features"][3]["reason"] =
+        json!("parameter wobble is wobble*2 + 7.25, at (1.5, -2, 30)");
+    let scrub = scrubber(&report, input);
+    let anonymous = anonymous(&report, input, Path::new("/home/someone/out"));
+    let md = summary(&report, &anonymous, None, None, &scrub);
+    let beside = anonymous.to_string();
+    for text in [&beside, &md.text] {
+        for gone in [
+            "76.8", "146852", "182.1342", "3.25", "7.25", "1.5", "wobble",
+        ] {
+            assert!(!text.contains(gone), "{gone} is in:\n{text}");
+        }
+    }
+    assert!(beside.contains("[size] mm2, 61 boundary edges"), "{beside}");
+}

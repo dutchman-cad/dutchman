@@ -356,7 +356,7 @@ minutes (the 60 follows at three times it; `0` turns the limit off). In a Fusion
 out and the archive converted again without it, so the other designs still convert; the report
 names the design that was left out (at most three per archive). A stuck single-design file
 fails with a message naming it. Mapping and writing have no independent wall-clock limit.
-`convert-all --timeout` is a separate whole-file limit (900 s by default): it stops that
+`convert-all --timeout` is a separate whole-file limit (1800 s by default): it stops that
 file's worker and reports failure. The desktop has no practical whole-file timeout, but the
 per-design limit above applies there too. **Stop** starts no further files and promptly terminates the isolated converter and its children. Closing the app ends its workers through their parent-exit
 guard. The shared CLI supervisor separately allows a 30 s grace period when a shutdown
@@ -449,7 +449,7 @@ edited companions are kept and the conversion reports the conflict.
 Large batches:
 
 - **Each file in its own process.** A file that takes longer than `--timeout SECONDS` (default
-  900) or holds more than `--max-memory MB` (default `0`, no limit) is stopped and
+  1800) or holds more than `--max-memory MB` (default `0`, no limit) is stopped and
   reported as failed. Any file also stops if the computer really runs low on memory, and the rest carry on. A file that crashes the converter fails alone.
 - **Carry on where you stopped.** `--journal FILE` records each file's result as it finishes. Its folder is made if it does not exist yet, as are those of `--report-anon` and `--report-key` (for `convert` too).
   Run the same command again and the files already recorded, unchanged since, are not
@@ -560,7 +560,7 @@ The inbox is only read: mount it read-only in a container if desired. Choose a s
 output folder, with neither folder inside the other and no symbolic links in output subfolders.
 
 Each conversion runs in the existing isolated batch worker. `--jobs` defaults to the
-machine's cores, at most 8. `--timeout` defaults to 900 seconds per file, and
+machine's cores, at most 8. `--timeout` defaults to 1800 seconds per file, and
 `--max-memory` to 0, no limit. A file also stops if the computer really runs low on memory. The same conversion options as
 `convert-all` apply, including `--to`, `--import-only`, `--no-verify`, `--solidcraft`, `--solidcraft-version`,
 `--project` and `--search`.
