@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use cadmpeg_ir::design::dimension::Dimension;
 use cadmpeg_ir::design::evaluation::{
     Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
 };
@@ -43,6 +44,9 @@ pub(super) struct Index {
     /// The steps whose whole change is known: the states on both sides of them are complete, or
     /// they state every body they add.
     pub settled: BTreeSet<String>,
+    /// The steps that can change a body and whose change no stored state shows. `None` when the
+    /// design has no stored history to ask.
+    unshown: Option<BTreeSet<String>>,
     /// The bodies the history made that are gone at its end, and the steps that use them.
     pub consumed: super::consumed::Consumed,
     /// The bodies whose geometry reaches a record, in any state.
@@ -69,6 +73,8 @@ struct Stated {
     complete: bool,
     /// Its bodies that the finished design does not have.
     gone: Vec<String>,
+    /// Whether it holds a body.
+    holds: bool,
 }
 
 /// The current state a chain of evaluations starts from.
@@ -208,6 +214,7 @@ impl Index {
             isolated: BTreeSet::new(),
             descendants: BTreeMap::new(),
             settled: BTreeSet::new(),
+            unshown: None,
             consumed: super::consumed::Consumed::default(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
@@ -339,6 +346,7 @@ impl Index {
                             Stated {
                                 complete: stored.complete(evaluation),
                                 gone: gone.collect(),
+                                holds: !state.records().bodies.is_empty(),
                             },
                         );
                     }
@@ -387,6 +395,7 @@ impl Index {
         // `None` for the final geometry. Nothing after the step changed a body before it.
         let mut later_state: BTreeMap<&str, Option<&str>> = BTreeMap::new();
         let mut lives = super::consumed::Lives::default();
+        let mut opening: BTreeSet<&str> = BTreeSet::new();
         for history in &histories {
             let ranks: BTreeMap<&str, usize> = history
                 .members
@@ -405,6 +414,18 @@ impl Index {
                 Position::After(Member::Feature(id)) => ranks.get(id.as_str()).copied(),
                 Position::After(Member::Container(_)) => None,
             };
+            // Nothing stands before the first shape step of a history that starts without a body,
+            // so any body right after it shows its change.
+            let mut begins = ranks
+                .iter()
+                .filter(|(id, _)| shape.contains(**id))
+                .map(|(id, rank)| (*rank, *id))
+                .collect::<Vec<_>>();
+            begins.sort_unstable();
+            let first = begins.first().copied();
+            let second = begins.get(1).map(|(rank, _)| *rank);
+            let mut starts_empty = true;
+            let mut first_shows = false;
             for evaluation in &ir.design.evaluations {
                 if evaluation.scope.as_str() != history.definition
                     || !ir.design.scopes.iter().any(|scope| {
@@ -425,6 +446,13 @@ impl Index {
                 };
                 if let Some(at) = rank(position) {
                     lives.read(&history.definition, at, state.complete, &state.gone);
+                    if state.holds {
+                        if first.is_some_and(|(rank, _)| at < rank) {
+                            starts_empty = false;
+                        } else if second.is_none_or(|rank| at < rank) {
+                            first_shows |= evaluation.status == EvaluationStatus::Current;
+                        }
+                    }
                 }
                 let base = match &content.base {
                     StateBase::Empty => Some(0),
@@ -497,7 +525,24 @@ impl Index {
                     targets.extend(descendants.get(&body).into_iter().flatten().cloned());
                 }
             }
+            if starts_empty && first_shows {
+                opening.extend(first.map(|(_, id)| id));
+            }
         }
+        self.unshown = Some(
+            ir.design
+                .features
+                .iter()
+                .filter(|step| step.suppressed != Some(Dimension::Literal(true)))
+                .map(|step| step.id.as_str())
+                .filter(|id| {
+                    shape.contains(id)
+                        && !opening.contains(id)
+                        && self.feature_bodies.get(*id).is_none_or(BTreeSet::is_empty)
+                })
+                .map(str::to_owned)
+                .collect(),
+        );
         for feature in &ir.design.features {
             let Some(changed) = self.feature_bodies.get_mut(feature.id.as_str()) else {
                 continue;
@@ -764,6 +809,13 @@ impl Index {
                 },
             );
         }
+    }
+
+    /// Whether the stored states show what `step` changed, or it can change no body.
+    pub fn shows(&self, step: &str) -> bool {
+        self.unshown
+            .as_ref()
+            .is_some_and(|unshown| !unshown.contains(step))
     }
 
     /// The final bodies, or unresolved identities, of the bodies that reach the record `id`.

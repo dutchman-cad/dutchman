@@ -92,14 +92,22 @@ fn store(ir: &mut CadIr, omissions: &[Omission]) {
 
 /// Takes from `slice`, one component of a design, the omissions that leave out nothing of it. Its
 /// states hold no body of another component, so one left out there is not missing here.
-/// `finals` gives the bodies of the finished design that a body became.
+/// `finals` gives the bodies of the finished design that a body became, `None` when it is gone
+/// there or unknown. `shown` says whether the stored states show what a step changed: a step that
+/// worked on a body they leave out shows nothing.
 pub(crate) fn narrow(
     slice: &mut CadIr,
-    finals: impl Fn(&str) -> Result<BTreeSet<String>, String>,
+    finals: impl Fn(&str) -> Result<Option<BTreeSet<String>>, String>,
+    shown: impl Fn(&str) -> Result<bool, String>,
 ) -> Result<(), String> {
     let found = OmittedBodies::of(slice).0;
     if found.is_empty() {
         return Ok(());
+    }
+    for step in &slice.design.features {
+        if !shown(step.id.as_str())? {
+            return Ok(());
+        }
     }
     let steps = serde_json::to_string(&slice.design.features).map_err(|err| err.to_string())?;
     let count = found.len();
@@ -130,6 +138,7 @@ impl OmittedBodies {
             vec![Omission {
                 scope: None,
                 bodies: BTreeSet::new(),
+                step: None,
             }]
         }))
     }
@@ -187,7 +196,7 @@ impl Omission {
         &self,
         slice: &CadIr,
         steps: &str,
-        finals: &impl Fn(&str) -> Result<BTreeSet<String>, String>,
+        finals: &impl Fn(&str) -> Result<Option<BTreeSet<String>>, String>,
     ) -> Result<bool, String> {
         let Some(stop) = self.step.as_deref().filter(|_| !self.bodies.is_empty()) else {
             return Ok(true);
@@ -197,10 +206,11 @@ impl Omission {
             return Ok(true);
         }
         for body in &self.bodies {
-            let became = finals(body)?;
+            let Some(became) = finals(body)? else {
+                return Ok(true);
+            };
             let held = &slice.geometry.bodies;
-            if became.is_empty()
-                || held.iter().any(|kept| became.contains(kept.id.as_str()))
+            if held.iter().any(|kept| became.contains(kept.id.as_str()))
                 || steps.contains(&Value::from(body.as_str()).to_string())
             {
                 return Ok(true);

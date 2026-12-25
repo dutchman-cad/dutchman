@@ -6339,9 +6339,21 @@ fn typed_part(
         carried_features,
         definition,
     )?;
-    crate::design_history::omitted::narrow(&mut ir, |body| {
-        Ok(slices.states(source)?.holders(body))
-    })?;
+    crate::design_history::omitted::narrow(
+        &mut ir,
+        |body| {
+            let became = slices.states(source)?.holders(body);
+            let last = |id: &String| {
+                source
+                    .geometry
+                    .bodies
+                    .iter()
+                    .any(|body| body.id.as_str() == id)
+            };
+            Ok((!became.is_empty() && became.iter().all(last)).then_some(became))
+        },
+        |step| Ok(slices.states(source)?.shows(step)),
+    )?;
     ir.set_scope(source.scope());
     Ok(ir)
 }
@@ -12004,32 +12016,12 @@ mod tests {
 
         // The states leave out Other's body, whose history stops at Other's step. Block has all of
         // its own, and its first step made the body its second one changes.
-        let input = |omitted: &Value, stop: u32, name: &str, n: u32| {
+        let base_two = json!({"kind": "evaluation", "value": "test:design:evaluation#after-2"});
+        let input_of = |states: Value, omitted: &Value, stop: u32, name: &str, n: u32| {
             let mut wire = wire.clone();
             wire["source"] =
                 json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
-            wire["design"]["evaluations"] = json!([
-                state(
-                    2,
-                    json!({"kind": "current", "value": after(3)}),
-                    &earlier,
-                    if omitted == &other {
-                        removed.as_slice()
-                    } else {
-                        &[]
-                    }
-                ),
-                state(
-                    1,
-                    json!({"kind": "evaluation", "value": "test:design:evaluation#after-2"}),
-                    &nothing,
-                    if omitted == &other {
-                        &[]
-                    } else {
-                        removed.as_slice()
-                    }
-                ),
-            ]);
+            wire["design"]["evaluations"] = states;
             let mut model = model.clone();
             *model.ir = crate::test_products::read(&wire);
             let loss = crate::design_history::states::tests::stopped_at(
@@ -12058,6 +12050,25 @@ mod tests {
                 .map(|input| input["bodies"].clone());
             (bodies, index.omits_bodies(&design::feature_id(n)))
         };
+        let input = |omitted: &Value, stop: u32, name: &str, n: u32| {
+            let left_out = if omitted == &other { &removed[..] } else { &[] };
+            let rest = if omitted == &other { &[] } else { &removed[..] };
+            input_of(
+                json!([
+                    state(
+                        2,
+                        json!({"kind": "current", "value": after(3)}),
+                        &earlier,
+                        left_out
+                    ),
+                    state(1, base_two.clone(), &nothing, rest),
+                ]),
+                omitted,
+                stop,
+                name,
+                n,
+            )
+        };
         let whole = (Some(json!([block])), false);
         assert_eq!(input(&other, 2, "Block", 3), whole);
         // A step of Block stops the history, or the source doesn't say what became of the body.
@@ -12065,6 +12076,45 @@ mod tests {
         assert!(input(&json!("synthetic:unknown:body#0"), 2, "Block", 3).1);
         // The state after Other's own step still leaves its body out.
         assert!(input(&other, 2, "Other", 2).1);
+
+        // A tool that Block's first step made and Other's step used up is left out after the first
+        // and stands after the second. It is in the reader's list and gone in the end.
+        let mut tool = ours.to_string();
+        for id in &ids {
+            tool = tool.replace(&format!("\"{id}\""), &format!("\"{id}-tool\""));
+        }
+        let tool: Value = serde_json::from_str(&tool).unwrap();
+        let mut with_tool = tool.clone();
+        with_tool["points"]
+            .as_array_mut()
+            .unwrap()
+            .push(moved.clone());
+        let body = tool["bodies"][0]["id"].clone();
+        let mut both_gone = removed.clone();
+        both_gone.extend(removed.iter().map(|record| {
+            let id = record["value"].as_str().unwrap();
+            let id = id.strip_suffix("-other").unwrap();
+            json!({"kind": record["kind"], "value": format!("{id}-tool")})
+        }));
+        let last = json!({"kind": "current", "value": after(3)});
+        let used_up = json!([
+            state(2, last.clone(), &with_tool, &[]),
+            state(1, base_two.clone(), &nothing, &both_gone),
+        ]);
+        assert!(input_of(used_up, &body, 2, "Block", 3).1);
+
+        // Block's first step shows nothing: what it made can be in the stopped history, used up
+        // before the end, and then nothing names it.
+        let mut every = removed.clone();
+        every.extend(removed.iter().map(|record| {
+            let id = record["value"].as_str().unwrap();
+            json!({"kind": record["kind"], "value": id.strip_suffix("-other").unwrap()})
+        }));
+        let hidden = json!([
+            state(2, last, &nothing, &every),
+            state(1, base_two.clone(), &nothing, &[]),
+        ]);
+        assert!(input_of(hidden, &other, 2, "Block", 3).1);
     }
 
     #[test]
