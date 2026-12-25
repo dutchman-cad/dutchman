@@ -337,9 +337,8 @@ pub(super) fn assumed_pick(
     losses: &[dutchman_core::Loss],
 ) -> Option<String> {
     let id = feature.get("id").and_then(Value::as_str)?;
-    let operation = design
-        .get("features")?
-        .as_array()?
+    let features = design.get("features")?.as_array()?;
+    let operation = features
         .iter()
         .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
         .pointer("/definition/operation")?;
@@ -353,12 +352,15 @@ pub(super) fn assumed_pick(
         ]
         .iter()
         .any(|suffix| named_loss(feature, losses, suffix));
-    // A face loss cannot be traced to a feature, so any one of them covers the design.
+    // A face loss names no feature. It covers the design, unless the face it names is the pick
+    // of other steps alone.
     let lost = |suffix: &str| {
         losses.iter().any(|loss| {
             loss.code
                 .as_deref()
                 .is_some_and(|code| code.ends_with(suffix))
+                && !assumed_face(&loss.detail)
+                    .is_some_and(|face| picked_elsewhere(face, operation, features))
         })
     };
     // The replaced and replacement faces can be exchanged. A split's face operand can be
@@ -371,6 +373,59 @@ pub(super) fn assumed_pick(
     (body || face).then(|| {
         "the decoder assumed which face or body it picks, which is not supported yet".to_owned()
     })
+}
+
+/// The number of the face that a decoder loss says it assumed, where it names one.
+fn assumed_face(detail: &str) -> Option<u64> {
+    let (_, named) = detail.split_once(" selects preceding face ")?;
+    let end = named
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(named.len());
+    named.get(..end)?.parse().ok()
+}
+
+/// Whether some step of `features` picks `face`, and `operation` picks only faces that are known
+/// to be others.
+fn picked_elsewhere(face: u64, operation: &Value, features: &[Value]) -> bool {
+    let mut own = Vec::new();
+    resolved_faces(operation, &mut own);
+    if own.is_empty() || own.iter().any(|&pick| pick.is_none_or(|pick| pick == face)) {
+        return false;
+    }
+    let mut picks = Vec::new();
+    for feature in features {
+        if let Some(operation) = feature.pointer("/definition/operation") {
+            resolved_faces(operation, &mut picks);
+        }
+    }
+    picks.contains(&Some(face))
+}
+
+/// The number of every face `value` picks, `None` where its id does not end in one.
+fn resolved_faces(value: &Value, faces: &mut Vec<Option<u64>>) {
+    match value {
+        Value::Object(fields) => {
+            let resolved = fields.get("resolved").and_then(Value::as_array);
+            for row in resolved.into_iter().flatten() {
+                if row.get("kind").and_then(Value::as_str) == Some("face") {
+                    let id = row.get("value").and_then(Value::as_str);
+                    faces.push(
+                        id.and_then(|id| id.rsplit_once('#'))
+                            .and_then(|(_, number)| number.parse().ok()),
+                    );
+                }
+            }
+            for field in fields.values() {
+                resolved_faces(field, faces);
+            }
+        }
+        Value::Array(rows) => {
+            for row in rows {
+                resolved_faces(row, faces);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether an operand that binds by the source's name holds such a pick of `entity`: a
@@ -2368,6 +2423,51 @@ mod tests {
         );
         assert!(assumed_pick(&row(6), &design, split.losses()).is_some());
         assert!(assumed_pick(&row(2), &design, split.losses()).is_none());
+    }
+
+    #[test]
+    fn an_assumed_face_that_only_another_step_picks_leaves_a_split() {
+        let step = |n: u32, kind: &str, faces: &[&str]| {
+            let picks: Vec<Value> = faces
+                .iter()
+                .map(|face| {
+                    json!({"target": {"kind": "native", "value": {}},
+                        "native": {"codec": "f3d", "value": {"kind": "integers", "value": [n]}},
+                        "resolved": [{"kind": "face", "value": face}]})
+                })
+                .collect();
+            json!({"id": format!("synthetic:feature#{n}"), "definition": {"operation": {
+                "kind": kind,
+                "value": {"faces": {"picks": {"kind": "named", "value": picks}}}}}})
+        };
+        let refused = |features: &[Value], detail: &str| {
+            let mut report = Report::default();
+            let code = "f3d/feature.face-recipe-prior-feature-assumed";
+            report.push_coded(Severity::Degraded, "source", code, detail);
+            let design = json!({ "features": features });
+            assumed_pick(&features[0], &design, report.losses()).is_some()
+        };
+        let named = "Face operand synthetic:operand#9 selects preceding face 40 by a boundary.";
+        let split = step(1, "split", &["synthetic:entity#7"]);
+        let extrude = step(
+            2,
+            "extrude",
+            &["synthetic:entity#40", "synthetic:entity#41"],
+        );
+        assert!(!refused(&[split.clone(), extrude.clone()], named));
+        // The step that picks the assumed face, alone or beside others, is still refused.
+        assert!(refused(&[extrude.clone(), split.clone()], named));
+        let both = step(3, "split", &["synthetic:entity#7", "synthetic:entity#40"]);
+        assert!(refused(&[both, extrude.clone()], named));
+        // Nothing shows whose the assumed face is: no step picks it, or the loss names none.
+        assert!(refused(std::slice::from_ref(&split), named));
+        assert!(refused(
+            &[split, extrude.clone()],
+            "Face operand synthetic:operand#9 selects a face."
+        ));
+        // A pick whose face number is not known can be the assumed one.
+        let unknown = step(4, "split", &["synthetic:entity#7", "synthetic:face"]);
+        assert!(refused(&[unknown, extrude], named));
     }
 
     #[test]
