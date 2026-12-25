@@ -2573,10 +2573,8 @@ mod extent_surface_tests {
             Ok(match label {
                 "extent bodies" => vec![json!({"bodies": bodies("R")})],
                 "extent source bodies" => {
-                    vec![
-                        json!({}),
-                        json!({"bodies": [bodies("R"), bodies("S")].concat()}),
-                    ]
+                    let both = [bodies("R"), bodies("S")].concat();
+                    vec![json!({}), json!({"bodies": both})]
                 }
                 _ => {
                     let mut results = vec![json!({})];
