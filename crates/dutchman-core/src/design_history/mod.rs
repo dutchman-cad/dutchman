@@ -58,6 +58,7 @@ mod imported;
 mod json;
 pub(crate) mod left_out;
 mod loft;
+mod mirrored;
 mod native_picks;
 pub mod omitted;
 mod ops;
@@ -541,6 +542,7 @@ fn project_planned<'a>(
         }
     };
     plan.idle_meshes = crate::assembly::consumed::idle_meshes(ir);
+    plan.mirrored = mirrored::holders(ir);
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
@@ -701,6 +703,7 @@ fn project_planned<'a>(
         &plan.owners,
         &plan.features,
         &plan.constructions,
+        &plan.mirrored,
     );
     for (id, reason) in refusals {
         plan.order.refusals.entry(id).or_insert(reason);
@@ -919,6 +922,8 @@ struct Plan<'a> {
     stored_inputs: BTreeSet<String>,
     /// Features with an earlier possible body producer in their component.
     after_possible_body: BTreeSet<String>,
+    /// The components that hold the copies each component mirror makes, where they are known.
+    mirrored: mirrored::Holders,
     /// Positions in `input_topologies` by the feature that reads the state, built at the first
     /// lookup, after every state is collected.
     input_index: OnceCell<BTreeMap<String, Vec<usize>>>,
@@ -1362,8 +1367,13 @@ impl<'a> Plan<'a> {
             .map(|(position, id)| (id.clone(), position))
             .collect();
         // No step is known to make construction geometry only yet.
-        let after_possible_body =
-            after_possible_body(&order.members, &owners, &features, &BTreeSet::new());
+        let after_possible_body = after_possible_body(
+            &order.members,
+            &owners,
+            &features,
+            &BTreeSet::new(),
+            &mirrored::Holders::new(),
+        );
         Ok(Self {
             imported: BTreeMap::new(),
             design,
@@ -1372,6 +1382,7 @@ impl<'a> Plan<'a> {
             input_topologies: Vec::new(),
             stored_inputs: BTreeSet::new(),
             after_possible_body,
+            mirrored: mirrored::Holders::new(),
             input_index: OnceCell::new(),
             input_topology_limit_exceeded: false,
             parts: crate::state_parts::Parts::default(),
@@ -1764,7 +1775,7 @@ impl<'a> Plan<'a> {
         };
         let refusal = refusal.or_else(|| {
             let unresolved = |value: &Value| unresolved_body_free_reference(value, &self.features);
-            unresolved(operation).or_else(|| {
+            unresolved(mirrored::needed(operation)).or_else(|| {
                 let sketch = sketch_of(feature)?;
                 let plane = json::rows(self.design, "sketches")
                     .find(|row| text(row, "id") == Some(sketch))?
@@ -2504,17 +2515,24 @@ fn after_possible_body(
     owners: &BTreeMap<String, Option<String>>,
     features: &BTreeMap<String, &Value>,
     constructions: &BTreeSet<String>,
+    holders: &mirrored::Holders,
 ) -> BTreeSet<String> {
     let mut after = BTreeSet::new();
     let mut producing = BTreeSet::new();
+    let mut copies = mirrored::Reached::default();
     for id in members {
         let owner = owners.get(id).cloned();
-        if producing.contains(&owner) {
+        let component = owner.as_ref().and_then(Option::as_deref);
+        if producing.contains(&owner) || copies.step(component).is_some() {
             after.insert(id.clone());
         }
         let operation = features
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"));
+        if operation.is_some_and(mirrored::brings_bodies) {
+            copies.add(holders, id, id, component);
+            continue;
+        }
         if !constructions.contains(id)
             && !matches!(operation.and_then(kind), Some("sketch" | "datum"))
         {
