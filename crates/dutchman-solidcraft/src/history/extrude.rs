@@ -1,5 +1,7 @@
 //! Extrudes, as SolidCraft extrude features.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{json, Map, Value};
 
 use super::profile::{profile, profile_beside_text};
@@ -2457,8 +2459,13 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
         .and_then(Value::as_array)
         .filter(|edges| !edges.is_empty() && edges.len() <= 10_000)
         .ok_or("a displaced extrusion start needs 1 to 10000 stored source result edges")?;
+    let beside = bodies_beside(feature, state, ctx);
+    let owners = face_bodies(state);
     let mut samples = Vec::new();
-    for edge in edges {
+    for edge in edges
+        .iter()
+        .filter(|edge| !only_borders(edge, &owners, &beside))
+    {
         for key in ["start", "interior", "end"] {
             let sample = edge
                 .get(key)
@@ -2467,7 +2474,86 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
             samples.push(sample.clone());
         }
     }
+    if samples.is_empty() {
+        return Err(
+            "the extrusion's stored result has no edge of a body of this history".to_owned(),
+        );
+    }
     Ok(samples)
+}
+
+/// The bodies of the stored result `state` that this history does not build: no step of it made
+/// them, and `feature` leaves every one of their edges as the stored state before it has them.
+/// A component's states also hold a body of another component that one of its steps names.
+fn bodies_beside(feature: &Value, state: &Value, ctx: &Context) -> BTreeSet<String> {
+    let mut inputs = ctx.arena("feature_input_topologies").iter().filter(|row| {
+        row.get("input_of") == feature.get("id") && row.get("selection_at").is_none()
+    });
+    let (Some(before), None) = (inputs.next(), inputs.next()) else {
+        return BTreeSet::new();
+    };
+    let before = ctx.whole(before);
+    let made: BTreeSet<&str> = ctx
+        .arena("features")
+        .iter()
+        .filter_map(|row| row.get("outputs")?.as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .chain(
+            ctx.arena("feature_result_topologies")
+                .iter()
+                .filter_map(|row| row.get("members")?.as_array())
+                .flatten()
+                .filter_map(|member| member.get("id")?.as_str()),
+        )
+        .collect();
+    let (old, new) = (body_edges(&before), body_edges(state));
+    new.into_iter()
+        .filter(|(body, edges)| {
+            !made.contains(body) && !edges.is_empty() && old.get(body) == Some(edges)
+        })
+        .map(|(body, _)| body.to_owned())
+        .collect()
+}
+
+/// The sampled edges of each body of a stored state, in the order of the state.
+fn body_edges(state: &Value) -> BTreeMap<&str, Vec<&Value>> {
+    let owners = face_bodies(state);
+    let mut found: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    for edge in list(state, "edge_geometry") {
+        let bodies: BTreeSet<&str> = list(edge, "faces")
+            .iter()
+            .filter_map(|face| owners.get(face.as_str()?).copied())
+            .collect();
+        for body in bodies {
+            found.entry(body).or_default().push(edge);
+        }
+    }
+    found
+}
+
+/// Whether `edge` borders faces, and all of them belong to `bodies`.
+fn only_borders(edge: &Value, owners: &BTreeMap<&str, &str>, bodies: &BTreeSet<String>) -> bool {
+    let faces = list(edge, "faces");
+    !faces.is_empty()
+        && faces.iter().all(|face| {
+            face.as_str()
+                .and_then(|face| owners.get(face))
+                .is_some_and(|body| bodies.contains(*body))
+        })
+}
+
+fn face_bodies(state: &Value) -> BTreeMap<&str, &str> {
+    list(state, "face_owners")
+        .iter()
+        .filter_map(|row| Some((row.get("face")?.as_str()?, row.get("body")?.as_str()?)))
+        .collect()
+}
+
+fn list<'v>(row: &'v Value, key: &str) -> &'v [Value] {
+    row.get(key)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
 }
 
 /// A displaced parallel start needs a translated untapered section. Negative
@@ -3393,6 +3479,71 @@ mod tests {
             let model = json!({"feature_result_topologies":results});
             assert!(start_result_samples(&feature, &Context::testing(&model)).is_err());
         }
+    }
+
+    /// A state of one body `part` and one body `other`, with one edge each.
+    fn beside_state(owner: (&str, &str), part: f64, other: f64) -> Value {
+        let edge = |id: &str, face: &str, z: f64| {
+            let point = json!({"x":0.0,"y":0.0,"z":z});
+            json!({"edge":id,"faces":[face],"start":point,"interior":point,"end":point})
+        };
+        json!({"id":format!("state:{}", owner.0), (owner.0):owner.1, "bodies":["part","other"],
+            "face_owners":[{"face":"p","body":"part"},{"face":"o","body":"other"}],
+            "edge_geometry":[edge("pe","p",part), edge("oe","o",other)]})
+    }
+
+    fn sampled_heights(model: &Value) -> Result<Vec<f64>, String> {
+        let feature = json!({"id":"test:extrude", "ordinal":2});
+        Ok(start_result_samples(&feature, &Context::testing(model))?
+            .iter()
+            .filter_map(|sample| sample.get("z")?.as_f64())
+            .collect())
+    }
+
+    #[test]
+    fn a_result_check_leaves_out_an_unchanged_body_that_no_step_made() {
+        let model = json!({
+            "features":[{"id":"test:base","ordinal":1,"outputs":["part"]}],
+            "feature_input_topologies":[beside_state(("input_of","test:extrude"), 1.0, 9.0)],
+            "feature_result_topologies":[beside_state(("output_of","test:extrude"), 7.0, 9.0)]});
+        assert_eq!(sampled_heights(&model).unwrap(), vec![7.0; 3]);
+    }
+
+    #[test]
+    fn a_result_check_keeps_every_body_that_the_history_may_have_built() {
+        let both = [7.0, 7.0, 7.0, 9.0, 9.0, 9.0];
+        let after = beside_state(("output_of", "test:extrude"), 7.0, 9.0);
+        let before = beside_state(("input_of", "test:extrude"), 1.0, 9.0);
+        // An earlier step made it.
+        let made = json!({
+            "features":[{"id":"test:base","ordinal":1,"outputs":["part","other"]}],
+            "feature_input_topologies":[before], "feature_result_topologies":[after]});
+        assert_eq!(sampled_heights(&made).unwrap(), both);
+        // A stored result names it as made here.
+        let mut named = after.clone();
+        named["members"] = json!([{"kind":"body","id":"other"}]);
+        let named = json!({"feature_input_topologies":[before],
+            "feature_result_topologies":[named]});
+        assert_eq!(sampled_heights(&named).unwrap(), both);
+        // The step changed it.
+        let changed = json!({
+            "feature_input_topologies":[beside_state(("input_of","test:extrude"), 1.0, 8.0)],
+            "feature_result_topologies":[after]});
+        assert_eq!(sampled_heights(&changed).unwrap(), both);
+        // Nothing shows what stood before the step, or two states do.
+        for inputs in [json!([]), json!([before, before])] {
+            let unknown = json!({"feature_input_topologies":inputs,
+                "feature_result_topologies":[after]});
+            assert_eq!(sampled_heights(&unknown).unwrap(), both);
+        }
+    }
+
+    #[test]
+    fn a_result_check_needs_an_edge_of_a_body_of_the_history() {
+        let model = json!({
+            "feature_input_topologies":[beside_state(("input_of","test:extrude"), 7.0, 9.0)],
+            "feature_result_topologies":[beside_state(("output_of","test:extrude"), 7.0, 9.0)]});
+        assert!(sampled_heights(&model).is_err());
     }
 
     #[test]
