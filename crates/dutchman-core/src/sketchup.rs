@@ -1006,34 +1006,87 @@ fn part_overlaps(
             _ => continue,
         };
         for side in apart {
-            let edge = ir.geometry.edges.get(first.0 + number).cloned();
-            let curve = ir.geometry.curves.get(first.1 + number).cloned();
-            let Some((mut edge, mut curve)) = edge.zip(curve) else {
-                continue;
-            };
-            let key = body.clone().colon(around.len() as u64);
-            let Ok(carrier) = EdgeCarrier::new(
-                Some(id!(CurveId, "curve", key.clone())),
-                edge.carrier.param_range().map(|range| range.get()),
-            ) else {
-                continue;
-            };
-            curve.id = id!(CurveId, "curve", key.clone());
-            edge.id = id!(EdgeId, "edge", key);
-            edge.carrier = carrier;
-            if let Some(coedge) = ir.geometry.coedges.get_mut(side.coedge) {
-                coedge.edge = edge.id.clone();
-            }
-            ir.geometry.curves.push(curve);
-            ir.geometry.edges.push(edge);
-            around.push(vec![side]);
+            give_own_edge(ir, body, first, number, side, around);
         }
+    }
+    free_an_edge(ir, body, first, around);
+}
+
+/// Gives one face an edge of its own in the place of edge `number`, which it must be taken out of.
+fn give_own_edge(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    first: (usize, usize),
+    number: usize,
+    side: Side,
+    around: &mut Vec<Vec<Side>>,
+) {
+    let edge = ir.geometry.edges.get(first.0 + number).cloned();
+    let curve = ir.geometry.curves.get(first.1 + number).cloned();
+    let Some((mut edge, mut curve)) = edge.zip(curve) else {
+        return;
+    };
+    let key = body.clone().colon(around.len() as u64);
+    let Ok(carrier) = EdgeCarrier::new(
+        Some(id!(CurveId, "curve", key.clone())),
+        edge.carrier.param_range().map(|range| range.get()),
+    ) else {
+        return;
+    };
+    curve.id = id!(CurveId, "curve", key.clone());
+    edge.id = id!(EdgeId, "edge", key);
+    edge.carrier = carrier;
+    if let Some(coedge) = ir.geometry.coedges.get_mut(side.coedge) {
+        coedge.edge = edge.id.clone();
+    }
+    ir.geometry.curves.push(curve);
+    ir.geometry.edges.push(edge);
+    around.push(vec![side]);
+}
+
+/// Leaves a free edge in a shell that has none, where the faces around an edge can't be the outside
+/// of a solid.
+///
+/// SolidCraft takes a shell without a free edge for a solid. When the faces around one of its edges
+/// don't have material and space between them in turn, it leaves out the whole body. With one free
+/// edge it is a surface, and all of its faces come in.
+fn free_an_edge(
+    ir: &mut CadIr,
+    body: &IdentityKey,
+    first: (usize, usize),
+    around: &mut Vec<Vec<Side>>,
+) {
+    if around.iter().any(|sides| sides.len() == 1) {
+        return;
+    }
+    let number = around
+        .iter()
+        .position(|sides| sides.len() > 2 && !take_turns(ir, sides));
+    let Some(number) = number else {
+        return;
+    };
+    if let Some(side) = around.get_mut(number).and_then(Vec::pop) {
+        give_own_edge(ir, body, first, number, side, around);
     }
 }
 
-/// Takes out the sides that lie on another one, which stays.
-fn take_overlaps(sides: &mut Vec<Side>) -> Vec<Side> {
-    // The angle around the edge, from the first flat side on.
+/// Whether the faces around an edge surely have material and space between them in turn, so that each
+/// runs along the edge the other way than the next.
+fn take_turns(ir: &CadIr, sides: &[Side]) -> bool {
+    let order = angles(sides);
+    if order.len() != sides.len() || sides.len() % 2 != 0 {
+        return false;
+    }
+    let senses: Option<Vec<Sense>> = order
+        .iter()
+        .map(|&(_, at)| Some(ir.geometry.coedges.get(sides.get(at)?.coedge)?.sense))
+        .collect();
+    // The number is even, so the last differs from the first, too.
+    senses.is_some_and(|senses| senses.windows(2).all(|pair| pair.first() != pair.last()))
+}
+
+/// The angle of each flat side around the edge, from the first one on, in order, with its place.
+fn angles(sides: &[Side]) -> Vec<(f64, usize)> {
     let Some(zero) = sides.iter().find_map(|side| side.inward) else {
         return Vec::new();
     };
@@ -1058,9 +1111,14 @@ fn take_overlaps(sides: &mut Vec<Side>) -> Vec<Side> {
         })
         .collect();
     angles.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    angles
+}
+
+/// Takes out the sides that lie on another one, which stays.
+fn take_overlaps(sides: &mut Vec<Side>) -> Vec<Side> {
     let mut last = f64::NEG_INFINITY;
     let mut apart = BTreeSet::new();
-    for (angle, at) in angles {
+    for (angle, at) in angles(sides) {
         if angle - last < ONE_ANGLE {
             apart.insert(at);
         } else {
@@ -1775,6 +1833,48 @@ mod tests {
     fn three_walls_on_each_other_have_three_edges() {
         let walls = [3.0, 5.0, 8.0].map(|height| wall(height, 0.0, false));
         assert_eq!(faces_per_edge(&walls), [1; 12]);
+    }
+
+    /// The corners of a box, each side seen from outside.
+    fn sides(low: dutchman_skp::Point, high: dutchman_skp::Point) -> Vec<[dutchman_skp::Point; 4]> {
+        let at = |x: usize, y: usize, z: usize| {
+            [
+                [low[0], high[0]][x],
+                [low[1], high[1]][y],
+                [low[2], high[2]][z],
+            ]
+        };
+        vec![
+            [at(0, 0, 0), at(0, 1, 0), at(1, 1, 0), at(1, 0, 0)],
+            [at(0, 0, 1), at(1, 0, 1), at(1, 1, 1), at(0, 1, 1)],
+            [at(0, 0, 0), at(1, 0, 0), at(1, 0, 1), at(0, 0, 1)],
+            [at(1, 0, 0), at(1, 1, 0), at(1, 1, 1), at(1, 0, 1)],
+            [at(1, 1, 0), at(0, 1, 0), at(0, 1, 1), at(1, 1, 1)],
+            [at(0, 1, 0), at(0, 0, 0), at(0, 0, 1), at(0, 1, 1)],
+        ]
+    }
+
+    #[test]
+    fn a_wall_that_keeps_a_body_from_being_a_solid_leaves_a_free_edge() {
+        // Two rooms with one wall between them: four edges with three faces, and no free one.
+        let mut outlines = sides([0.0; 3], [4.0, 5.0, 6.0]);
+        outlines.extend(sides([4.0, 0.0, 0.0], [9.0, 5.0, 6.0]));
+        // The second room's own copy of the wall.
+        outlines.remove(11);
+        let counts = faces_per_edge(&outlines);
+        let (free, shared) = (counts[0], &counts[1..]);
+        assert_eq!(free, 1);
+        assert_eq!(shared.iter().filter(|&&count| count == 3).count(), 3);
+        assert_eq!(shared.iter().filter(|&&count| count == 2).count(), 17);
+    }
+
+    #[test]
+    fn solids_that_touch_along_an_edge_keep_it_whole() {
+        let mut outlines = sides([0.0; 3], [4.0, 5.0, 6.0]);
+        outlines.extend(sides([4.0, 5.0, 0.0], [9.0, 8.0, 6.0]));
+        let counts = faces_per_edge(&outlines);
+        assert_eq!(counts.last(), Some(&4));
+        assert_eq!(counts[..counts.len() - 1], [2; 22]);
     }
 
     /// A hollow the shape of a cube, its faces looking inward.
