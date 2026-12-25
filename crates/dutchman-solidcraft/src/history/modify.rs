@@ -2315,7 +2315,8 @@ mod tests {
             );
             let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
             let scope = wire["design"]["scopes"][0]["definition"].clone();
-            let mut before = wire["geometry"].clone();
+            let block = cadmpeg_ir::examples::unit_cube().unwrap();
+            let mut before = serde_json::to_value(&block.geometry).unwrap();
             let beside: Value = serde_json::from_str(
                 &before
                     .to_string()
