@@ -2823,6 +2823,32 @@ fn reflection_definitions_share_geometry_and_write_only_proper_occurrences() {
 }
 
 #[test]
+fn reflection_leaves_no_original_of_a_part_that_is_only_placed_mirrored() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::{compose, MIRROR_X};
+    let mut model = placed_twice();
+    let a = model.assembly.as_mut().unwrap();
+    for placement in &mut a.placements {
+        placement.transform = compose(&placement.transform, &MIRROR_X);
+    }
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    assert_proper_occurrences(&doc);
+    // The one component there is has both occurrences. Another would show without any.
+    let components = doc["components"].as_array().unwrap();
+    assert_eq!(components.len(), 1);
+    let occurrences = doc["occurrences"].as_array().unwrap();
+    assert_eq!(occurrences.len(), 2);
+    assert!(occurrences
+        .iter()
+        .all(|o| o["component"] == components[0]["id"]));
+    assert_eq!(report.completeness().unwrap().placed, 2);
+    if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
+        assert_eq!(evaluate(&cli, &bytes).len(), 2);
+    }
+}
+
+#[test]
 fn reflection_nested_placements_compose_and_cancel() {
     let _integration_test = crate::parallel_test();
     use dutchman_core::placement::{compose, IDENTITY, MIRROR_X};
