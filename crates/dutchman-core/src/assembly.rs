@@ -6391,6 +6391,9 @@ fn typed_part(
         },
         |step| Ok(slices.states(source)?.shows(step, &part)),
     )?;
+    if !crate::design_history::omitted::OmittedBodies::of(&ir).is_empty() {
+        crate::design_history::omitted::record_born(&mut ir, &slices.states(source)?.born);
+    }
     ir.set_scope(source.scope());
     Ok(ir)
 }

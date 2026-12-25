@@ -4,7 +4,7 @@
 //! is stopped. Such a state holds no body of the stopped history, so its body count and a body's
 //! absence from it prove nothing. A body or face the state holds is still evidence.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_core::text::NonBlankString;
 use cadmpeg_ir::document::Topology;
@@ -15,6 +15,8 @@ use serde_json::Value;
 /// Where the document keeps them, so that every copy and slice of it does too.
 const ATTRIBUTE: &str = "dutchman.omitted-state-bodies";
 const CODE: &str = "f3d/history.state-body-omitted";
+/// Where a part keeps the bodies the states of the whole design prove its steps made.
+const BORN: &str = "dutchman.bodies-born-beside-omitted";
 
 /// What one stopped history leaves out of the states of a scope.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -121,6 +123,39 @@ pub(crate) fn narrow(
         store(slice, &kept);
     }
     Ok(())
+}
+
+/// Keeps on `slice`, one component of a design, the body each of its steps made as the states of
+/// the whole design prove it. The slice's own states can't: the state before its first step is
+/// another component's, and a body that a step only refers to looks new after it.
+pub(crate) fn record_born(slice: &mut CadIr, born: &BTreeMap<String, String>) {
+    let own: BTreeMap<&str, &str> = slice
+        .design
+        .features
+        .iter()
+        .filter_map(|step| {
+            let (step, body) = born.get_key_value(step.id.as_str())?;
+            Some((step.as_str(), body.as_str()))
+        })
+        .collect();
+    if own.is_empty() {
+        return;
+    }
+    let (Ok(value), Some(key)) = (serde_json::to_string(&own), NonBlankString::new(BORN)) else {
+        return;
+    };
+    if let Some(source) = slice.source.as_mut() {
+        source.attributes.insert(key, value);
+    }
+}
+
+/// The body the whole design proves each step of `ir`, one component of it, made.
+pub(super) fn born(ir: &CadIr) -> BTreeMap<String, String> {
+    ir.source
+        .as_ref()
+        .and_then(|source| source.attributes.get(&NonBlankString::new(BORN)?))
+        .and_then(|value| serde_json::from_str(value).ok())
+        .unwrap_or_default()
 }
 
 impl OmittedBodies {

@@ -3708,6 +3708,35 @@ fn a_step_that_sweeps_one_region_names_its_body_beside_omitted_ones() {
     assert_eq!(made(elsewhere, json!([region(2)]), &unknown), none);
 }
 
+#[test]
+fn a_part_keeps_the_name_the_whole_design_proves_beside_omitted_bodies() {
+    let (ir, _, second) = second_body_after_a_sketch();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["source"] = json!({"identity":{"kind":"unclassified","format":"f3d"},"attributes":{}});
+    // As in a part whose first step this is: no state of its own stands before it.
+    wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    let made = |born: &[(u32, &str)]| {
+        let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        crate::design_history::omitted::record(&mut ir, &[stopped("synthetic:stopped:body#0")]);
+        let born = born
+            .iter()
+            .map(|(step, body)| (feature_id(*step), (*body).to_owned()))
+            .collect();
+        crate::design_history::omitted::record_born(&mut ir, &born);
+        let index = super::StateIndex::new(&ir);
+        crate::design_history::state_pass::step(&index, &feature_id(3), false).1
+    };
+    let none: [&str; 0] = [];
+    assert_eq!(made(&[]), none);
+    assert_eq!(made(&[(3, &second)]), [second.as_str()]);
+    // What is proven of another step, or a body the state after this one doesn't hold.
+    assert_eq!(made(&[(4, &second)]), none);
+    assert_eq!(made(&[(3, "synthetic:stopped:body#0")]), none);
+}
+
 /// The history whose decode said that its states leave `omitted` out.
 fn leaving_out(omitted: &str, evaluations: impl FnOnce(&Value) -> Vec<Value>) -> CadIr {
     let ir = history(|earlier, _| evaluations(earlier));
