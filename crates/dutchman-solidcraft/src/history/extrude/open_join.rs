@@ -565,7 +565,7 @@ fn closing(
         }
         Some(why) if reason == REFUSED => why,
         None if reason == REFUSED && unread_flange => {
-            "an open profile join can close only on a contour flange here, whose section is read only from lines without attached edges, along, or square to its sweep; this one is not supported yet".to_owned()
+            "an open profile join can close only on a contour flange here, whose section is read only from lines along or square to its sweep, without attached edges; this one is not supported yet".to_owned()
         }
         _ => reason,
     })
