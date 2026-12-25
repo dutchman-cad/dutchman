@@ -352,7 +352,7 @@ jobs:
         if: runner.environment == 'self-hosted'
         run: |
           echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-gui-shots" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-gui-shots"
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -473,6 +473,7 @@ jobs:
           PULL: ${{ github.event.pull_request.number }}
         run: python3 scripts/check-release-line.py --pull "$PULL"
       - run: python3 scripts/check-version-claims.py
+      - run: python3 scripts/check-release-blockers.py
       - run: python3 scripts/check-test-accept.py
       - run: python3 scripts/check-doc-anchors.py
       - run: python3 scripts/changelog.py check
@@ -524,7 +525,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-clippy" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-clippy"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh clippy
       - uses: Swatinem/rust-cache@v2
@@ -579,7 +580,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-wasm" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-$RUNNER_NAME-wasm"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-wasip2 target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
@@ -635,7 +636,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-size" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-$RUNNER_NAME-plugin-size"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
       - name: Install wasm-tools
@@ -694,7 +695,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-host" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-$RUNNER_NAME-plugin-host"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
@@ -784,7 +785,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target"
           bash scripts/ci-sccache.sh
           # Check, never install: the doc-tests need rustdoc and the default link needs rust-lld.
           bash scripts/ci-runner-toolchain.sh
@@ -1068,7 +1069,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
@@ -1317,7 +1318,7 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-roundtrip" >> "$GITHUB_ENV"
+          bash scripts/ci-keep-target.sh "target-roundtrip"
           bash scripts/ci-sccache.sh
           bash scripts/ci-runner-toolchain.sh
       # The Linux test job's build covers this one: restoring its cache keeps a second copy of the
@@ -1346,7 +1347,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.70); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.72); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
@@ -1386,6 +1387,7 @@ jobs:
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
           python3 -m unittest discover -s scripts/tests -p test_written_design_compare.py -v
+          python3 -m unittest discover -s scripts/tests -p test_release_retry.py -v
 
   # Share the Linux tools; queue groups run only the small placement smoke checks.
   placements:

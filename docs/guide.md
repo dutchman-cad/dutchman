@@ -833,7 +833,7 @@ what can be read; **Converts** describes what the output can keep.
 | Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; fastened, revolute, and slider mates as joints |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
-| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 4 to 10 boards, Eagle `.brd` (also from Fusion Electronics), IPC-2581 revision C `.xml` in millimeters, and ODB++ ZIPs in millimeters; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -857,11 +857,9 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 - [The desktop app](desktop.md): presets, estimates, the SolidCraft version, and updates.
 - [The command line](command-line.md): options, `inspect`, `contents`, whole folders, watching a folder.
 - [Choosing what to keep](presets.md): Fast, Standard, Full, and the memory and time estimate.
-- [Formats](formats.md): what converts from each program. Convert v0.6.2 bundles Electronics v0.3.0, which reads
-  Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 files; open older boards in KiCad 9
-  and save. For KiCad 6–10, install the separate [Electronics v0.4.0 update](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0)
-  in **Settings > Updates** or standalone. It also reads Eagle/Fusion Electronics XML `.brd`, IPC-2581 revision C `.xml`,
-  millimeter ODB++ jobs, and Gerber/ODB++ tar or gzip archives.
+- [Formats](formats.md): what converts from each program. The bundled electronics module reads
+  Altium `.PcbDoc` / `.PrjPcb`, KiCad 4 to 10, Eagle XML `.brd` (also from Fusion Electronics),
+  IPC-2581 revision C `.xml` in millimeters, ODB++ ZIPs in millimeters, and Gerber sets as a ZIP.
 - [Feature history](history.md): what maps onto SolidCraft, and what stops a history.
 - [Troubleshooting](troubleshooting.md): common problems and diagnostic logs.
 
@@ -2085,7 +2083,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. When no SolidCraft is found and you picked no version, the report and the end screen say "This file needs SolidCraft 0.69 or newer" and how to pick an older one. The desktop app says it above the results. For a target older than 0.69 they name the first step 0.69 or newer would keep editable, when that is known. The newest known release is 0.70. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](#with-a-solidcraft-older-than-069). In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.70 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. When no SolidCraft is found and you picked no version, the report and the end screen say "This file needs SolidCraft 0.69 or newer" and how to pick an older one. The desktop app says it above the results. For a target older than 0.69 they name the first step 0.69 or newer would keep editable, when that is known. The newest known release is 0.72. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](#with-a-solidcraft-older-than-069). In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.72 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,

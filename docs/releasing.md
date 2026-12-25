@@ -81,7 +81,7 @@ them the newest or the default. Published changelog entries are not checked.
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 70]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 72]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -348,6 +348,11 @@ delete them with `git push origin :refs/tags/<name>`) does all of it but creatin
 Programs between releases: `scripts/fetch-ci-binary.sh main <target> <dir>` takes the newest
 nightly build of `main`, `rc`, or a tag such as `v0.2.8-rc.1` takes a candidate's and a pull
 request number takes its full build when it has one (CONTRIBUTING.md).
+
+A candidate whose only fault is jobs that no machine picked up (GitHub says a job "was not
+acquired by Runner") is rerun once, by itself, by `release-retry.yml`
+(`scripts/rerun-unacquired-release.py`). A failed job, a job a person canceled, or a second attempt
+is left alone.
 
 ## Packaging
 

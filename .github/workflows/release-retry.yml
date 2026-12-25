@@ -1,0 +1,22 @@
+name: Retry unacquired release jobs
+on:
+  workflow_run:
+    workflows: [Release builds]
+    types: [completed]
+permissions:
+  contents: read
+  actions: write
+  checks: read
+jobs:
+  retry:
+    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt == 1 && startsWith(github.event.workflow_run.head_branch, 'v') && contains(github.event.workflow_run.head_branch, '-rc.')
+    runs-on: ubuntu-latest
+    steps:
+      # Use trusted default-branch code, never the triggering run's checkout or artifacts.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/rerun-unacquired-release.py
