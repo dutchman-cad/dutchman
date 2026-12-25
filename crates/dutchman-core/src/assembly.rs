@@ -9262,6 +9262,9 @@ mod tests {
         assert!(reason_after(&[one], &[one], Some("f3d:Ground"), false)
             .contains("different components or places"));
         assert!(reason_after(&[one], &[one], Some("test:Shape"), false).contains("no stored state"));
+        // So does the Remove of a component, which can have a state of its own.
+        let remove = "f3d:D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
+        assert!(reason_after(&[one], &[one], Some(remove), false).contains("no stored state"));
         assert!(reason(&[one, two], &[one, two]).contains("several parts"));
         assert!(reason(&[one], &[two]).contains("no part owns it"));
         assert!(reason(&[one], &[one]).contains("different components or places"));
