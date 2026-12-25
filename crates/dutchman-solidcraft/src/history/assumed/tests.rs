@@ -93,6 +93,7 @@ fn a_reading_that_was_always_given_changes_nothing() {
         ("feature.extrude-target-word-assumed", &whole, "Extrude f3d:model:feature#1 assumes that target word 0 of the first side selects the nearest place where the profile meets the target (DR-329).".to_owned()),
         ("feature.loft-end-condition-assumed", &loft(json!({"kind": "free"})), format!("Loft scope {RECORD} has a scope type of version 7.")),
         ("feature.extrude-profile-member-assumed", &whole, "Extrude f3d:model:feature#1: the profile has the further group members [7]; the wall location is read as a side of the chain of Sketch curves, and these are no curves of that chain (DR-4607).".to_owned()),
+        ("feature.hole-start-face-assumed", &whole, "feature f3d:model:feature#1: its start face is the one plane face of its input state that holds its positions and faces against its drilling direction; its face selection has no resolved historical face, and its transition does not state the face.".to_owned()),
     ];
     for (code, operation, detail) in &kept {
         assert_eq!(
@@ -108,6 +109,7 @@ fn a_reading_that_was_always_given_changes_nothing() {
         ("feature.extrude-target-direction-assumed", &whole, "Extrude f3d:model:feature#1 travels to its target plane as its offset moves it across the start plane (DR-461).".to_owned(), DIRECTION),
         ("feature.direction-frame-assumed", &whole, "feature f3d:model:feature#1: the vector of the direction is taken from the frame of the component that its record names into that of the component that owns the feature (DR-4642).".to_owned(), DIRECTION),
         ("feature.extrude-target-word-assumed", &whole, "Extrude f3d:model:feature#1 assumes that target word 2 of the first side selects the farthest place where the profile meets the target (DR-329).".to_owned(), "at which place of its target it ends"),
+        ("feature.hole-start-face-assumed", &whole, "feature f3d:model:feature#1: its start face is the one plane face of its input state that holds its positions, faces against its drilling direction, and is replaced by its transition with a face on the same surface; its face selection has no resolved historical face.".to_owned(), FACE_END),
         ("feature.loft-end-condition-assumed", &loft(json!({"kind": "tangent"})), format!("Loft scope {RECORD} has a scope type of version 7."), "how its ends leave their sections"),
     ];
     for (code, operation, detail, what) in &new {

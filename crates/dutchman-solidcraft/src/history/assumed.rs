@@ -22,8 +22,8 @@
 //!   `history.edge-selection-updated-edge-assumed`
 //! - `feature.sheet-metal-settings-*-assumed`, which name a record and no step
 //! - `feature.draft-sides-assumed`
-//! - `feature.hole-start-face-assumed`. It covers holes that were left unread before as well, and
-//!   its text does not tell them apart.
+//! - `feature.hole-start-face-assumed`, but for the face the step replaces. The other text covers
+//!   holes that were left unread before as well, and does not tell them apart.
 //!
 //! Where one code covers old and new readings, the known text of the old one is what exempts it.
 //! A text that cadmpeg words anew therefore counts.
@@ -70,7 +70,7 @@ const ALWAYS: IsNew = |_| true;
 
 /// Losses that name the step they are about, by its id or by the id of its source record, what
 /// the decoder assumed, and when that reading is a new one.
-const NAMED: [(&str, &str, IsNew); 31] = [
+const NAMED: [(&str, &str, IsNew); 32] = [
     ("/feature.profile-lengthened-line-assumed", REGION, ALWAYS),
     ("/feature.profile-parts-outline-assumed", REGION, ALWAYS),
     // Regions that were never compared are the ones stated before. The others can hold further
@@ -102,6 +102,11 @@ const NAMED: [(&str, &str, IsNew); 31] = [
     ),
     ("/feature.revolve-axis-sense-assumed", DIRECTION, ALWAYS),
     ("/feature.hole-direction-control-assumed", DIRECTION, ALWAYS),
+    // Such a hole had no start face before.
+    ("/feature.hole-start-face-assumed", FACE_END, |said| {
+        said.detail
+            .contains("is replaced by its transition with a face on the same surface")
+    }),
     // Such a draft was read as not flipped before, which its file contradicts.
     (
         "/feature.draft-earlier-control-assumed",
