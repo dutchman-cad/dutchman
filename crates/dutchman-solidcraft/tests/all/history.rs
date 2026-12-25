@@ -8657,7 +8657,7 @@ fn solidcraft_closes_an_outline_whose_line_ends_just_beside_a_curve() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
     // Short of the curve and past it, up to nearly the largest gap the design reader joins.
-    for gap in [-9e-7, -3.5e-7, 3.5e-7, 9e-7] {
+    for gap in [-8.9e-6, -8e-6, -3.5e-7, 3.5e-7, 8e-6, 8.9e-6] {
         for (model, want) in nearly_met_histories(gap) {
             let writer = SolidCraftWriter::new().verification(Verification::Off);
             let (design, report) = written_with(&model, &writer);
@@ -8739,7 +8739,7 @@ fn a_design_region_that_nearly_closes_becomes_an_extrude_or_a_revolve() {
                 .find(|feature| feature["type"] == kind)
                 .cloned()
         };
-        let model = nearly_closed_region(3.5e-7, revolve);
+        let model = nearly_closed_region(8e-6, revolve);
         let (document, report) = convert(&model, &writer);
         let written = step(&document).unwrap_or_else(|| panic!("{report:?}"));
         assert_eq!(written["profiles"]["type"], "points", "{written}");
@@ -8748,7 +8748,7 @@ fn a_design_region_that_nearly_closes_becomes_an_extrude_or_a_revolve() {
             assert_eq!(got.len(), 1, "{got:?}");
             assert!((got[0] - volume).abs() / volume < 1e-3, "{got:?}");
         }
-        let (document, report) = convert(&nearly_closed_region(1.5e-6, revolve), &writer);
+        let (document, report) = convert(&nearly_closed_region(1.5e-5, revolve), &writer);
         assert!(step(&document).is_none(), "{document}");
         let (_, reason) = status_and_reason(&report, name);
         assert!(reason.contains("not uniquely closed"), "{reason}");

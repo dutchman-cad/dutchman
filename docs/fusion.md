@@ -886,10 +886,10 @@ arrangement must still prove the fragment numbering. Coincident ends remain
 unsupported because they do not distinguish an empty span from a complete turn.
 
 A line that stops beside another line or an arc is stated with its own end, while the piece it
-cuts off ends on its own curve, less than a millionth of a millimeter away. Where a line runs
+cuts off ends on its own curve, less than 0.000009 mm away. Where a line runs
 into an arc without a corner, rounding can put the line's cut as far from the arc's end. When
-an outline of such pieces doesn't close exactly, Dutchman joins two ends up to 0.000001 mm
-apart, but only when no other end of the outline lies within 0.00001 mm of either, and only
+an outline of such pieces doesn't close exactly, Dutchman joins two ends up to 0.000009 mm
+apart, but only when no other end of the outline lies within 0.00002 mm of either, and only
 when the closed outline is wider than the gaps. An end that stops this close beside a curve
 also divides it when the source counts the piece. The curves are not moved: SolidCraft joins
 curves this close itself. An outline that closes exactly is read as before, and one with a

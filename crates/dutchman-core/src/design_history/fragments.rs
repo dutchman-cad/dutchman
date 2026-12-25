@@ -21,12 +21,13 @@ const TOUCH: f64 = 1e-10;
 /// boundary does not close exactly. A line that stops beside another curve keeps its own end, and
 /// the piece it cuts off ends on its own curve. Where a line runs into an arc without a corner, the
 /// source can cut the line at a crossing that is only rounding: 2e-14 off a radius of 1 moves it
-/// by 2e-7. Measured Fusion sketches have ends up to 4.1e-7 apart. SolidCraft joins curves at up
-/// to 1e-5.
-const JOINED: f64 = 1e-6;
-/// How near (mm) no third end may lie to ends joined by `JOINED`. Fusion's modeling tolerance is
-/// 1e-5, so an end within it could be the one meant instead.
-const ALONE: f64 = 1e-5;
+/// by 2e-7. Curves that miss each other by less than Fusion's modeling tolerance, 1e-5, can be
+/// stated as meeting too: measured Fusion sketches have ends up to 8.0e-6 apart. SolidCraft joins
+/// curves at up to 1e-5, and the writer can leave a point up to 1e-6 off its place.
+const JOINED: f64 = 9e-6;
+/// How near (mm) no third end may lie to ends joined by `JOINED`. An end this close to one of the
+/// two could be the one meant instead.
+const ALONE: f64 = 2e-5;
 type P = (f64, f64);
 fn sub(a: P, b: P) -> P {
     (a.0 - b.0, a.1 - b.1)
@@ -1947,7 +1948,7 @@ mod tests {
             {"entity":"left"}
         ]);
         // The line stops short of the side, or runs past it.
-        for gap in [-3.13e-7, 3.13e-7, -9e-7, 9e-7] {
+        for gap in [-3.13e-7, 3.13e-7, -8e-6, 8e-6] {
             let curves = cut_side(21., gap);
             // Whole-curve readers keep the exact match.
             assert!(ring(&boundary, &curves).is_err(), "{gap}");
@@ -1956,7 +1957,7 @@ mod tests {
             assert_eq!(ring[2]["entity"], "across");
             assert_eq!(ring[2]["reversed"], true);
         }
-        let refusal = region(&boundary, &cut_side(21., 1.5e-6)).unwrap_err();
+        let refusal = region(&boundary, &cut_side(21., 1.5e-5)).unwrap_err();
         assert!(refusal.contains("unmatched ends=2"), "{refusal}");
     }
 
@@ -1991,7 +1992,7 @@ mod tests {
 
     #[test]
     fn an_outline_with_a_near_end_keeps_its_hole() {
-        for gap in [-9e-7, -3.13e-7, 3.13e-7, 9e-7] {
+        for gap in [-8e-6, -3.13e-7, 3.13e-7, 8e-6] {
             let mut curves = cut_side(21., gap);
             curves.insert(
                 "hole".into(),
@@ -2085,7 +2086,7 @@ mod tests {
             "a selected curve: the source divides this curve at 1 points, but 0 were found; \
              this profile is not supported yet"
         );
-        for (count, gap) in [(3, -3.13e-7), (2, -1.5e-6)] {
+        for (count, gap) in [(3, -3.13e-7), (2, -1.5e-5)] {
             let refusal = region(&boundary(count), &cut_side(1., gap)).unwrap_err();
             assert!(
                 refusal.contains("the source divides this curve"),
@@ -2120,15 +2121,17 @@ mod tests {
             region(&json!(boundary), &curves)
         };
         assert!(matches!(read(1e-3), Ok(Loops::Several(rings)) if rings.len() == 2));
-        let refusal = read(5e-6).unwrap_err();
-        assert!(refusal.contains("unmatched ends=2"), "{refusal}");
+        for apart in [5e-6, 1.2e-5] {
+            let refusal = read(apart).unwrap_err();
+            assert!(refusal.contains("unmatched ends=2"), "{refusal}");
+        }
     }
 
     #[test]
     fn a_narrow_slot_is_kept_and_its_ends_are_never_joined_across_it() {
-        // A plate with a slot 2e-6 wide in its top; the slot's right side misses the top by `gap`.
+        // A plate with a slot 1.2e-5 wide in its top; the slot's right side misses the top by `gap`.
         let slotted = |gap: f64, bottom: bool| {
-            let (left, right) = (5., 5. + 2e-6);
+            let (left, right) = (5., 5. + 1.2e-5);
             let points = [
                 (0., 0.),
                 (10., 0.),
