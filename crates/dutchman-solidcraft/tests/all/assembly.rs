@@ -2848,6 +2848,32 @@ fn reflection_leaves_no_original_of_a_part_that_is_only_placed_mirrored() {
     }
 }
 
+#[test]
+fn a_placement_left_out_names_its_own_file_when_parts_move_up() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::placement::MIRROR_X;
+    let mut model = placed_twice();
+    let a = model.assembly.as_mut().unwrap();
+    a.parts.push(a.parts[0].clone());
+    a.parts[0].source_file = Some("mirrored.ipt".to_owned());
+    a.parts[1].source_file = Some("scaled.ipt".to_owned());
+    // The original of the first part is left out, so the second one takes its place.
+    a.placements[0].transform = MIRROR_X;
+    a.placements[1].part = 1;
+    for (i, row) in a.placements[1].transform.iter_mut().enumerate() {
+        row[i] = 2.0;
+    }
+    let (_, report) = written(&model);
+    let completeness = report.completeness().unwrap();
+    assert_eq!(completeness.placed, 1);
+    let left_out: Vec<_> = completeness
+        .left_out
+        .iter()
+        .map(|group| (group.file.as_deref(), group.count))
+        .collect();
+    assert_eq!(left_out, [(Some("scaled.ipt"), 1)]);
+}
+
 /// A cube with one face on a surface that is the same plane, stated as a placed copy: it can be
 /// written, but has no mirrored form.
 fn no_mirrored_form(model: &mut Model) {
