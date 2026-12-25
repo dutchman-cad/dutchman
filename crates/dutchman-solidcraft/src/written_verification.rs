@@ -184,7 +184,7 @@ impl SolidCraftWriter {
                 // The file with its picture is opened by the check of its steps.
                 Some(built) if (built.same || steps_follow) && cli.answers_alike(bytes) => {
                     from_build = true;
-                    built.answer
+                    Some(built.answer)
                 }
                 // This opening computes every body again. Where the build's took longer than this
                 // one may, asking would only run out of time.
@@ -196,7 +196,7 @@ impl SolidCraftWriter {
                         opening_limit(allowance).as_secs_f64()
                     ));
                     from_build = true;
-                    built.answer
+                    Some(built.answer)
                 }
                 // The build saw every step rebuild. What is left to learn is whether another
                 // computer sees the same, and that has a time of its own: the steps keep theirs.
@@ -211,20 +211,38 @@ impl SolidCraftWriter {
                         Err(why) if why.starts_with("time limit") => {
                             unconfirmed = Some(why);
                             from_build = true;
-                            built.answer
+                            Some(built.answer)
                         }
-                        opened => opened?,
+                        opened => Some(opened?),
                     }
                 }
-                _ => cli
-                    .first_opening(bytes, time, "saved design opening")
-                    .map_err(|why| limit_reason(why, started.elapsed()))?,
+                // The build has no answer for this design, so the opening gets the whole time.
+                // The steps have the same again, whatever the opening took.
+                _ => {
+                    let opened = cli
+                        .first_opening(bytes, time, "saved design opening")
+                        .map_err(|why| limit_reason(why, started.elapsed()));
+                    if steps_follow {
+                        started = dutchman_core::time::Instant::now();
+                        drop(checking.take());
+                        checking = announce();
+                    }
+                    match opened {
+                        Err(why) if steps_follow && why.starts_with("time limit") => {
+                            unconfirmed = Some(why);
+                            None
+                        }
+                        opened => Some(opened?),
+                    }
+                }
             };
-            failed = failed_steps(&result);
-            if shows_no_body(&result) {
-                empty = shown_parts(model);
+            if let Some(result) = &result {
+                failed = failed_steps(result);
+                if shows_no_body(result) {
+                    empty = shown_parts(model);
+                }
+                accepted(result)?;
             }
-            accepted(&result)?;
             if rolls {
                 for chunk in features.chunks_mut(BATCH) {
                     step = format!(
