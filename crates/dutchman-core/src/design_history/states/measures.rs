@@ -589,6 +589,18 @@ pub(crate) const OCCURRENCE_ITEMS: [&str; 8] = [
     "f3d:CutPaste",
 ];
 
+/// The type of the Remove of a component, which cadmpeg gives as the kind of the item.
+const COMPONENT_REMOVE: &str = "D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
+
+/// Whether a native timeline item of this kind is the Remove of a component. It takes one
+/// occurrence away and gives no body to another component. That is no proof that it left every
+/// body as it was: cadmpeg can find a state for it that no other step accounts for. So it is none
+/// of [`OCCURRENCE_ITEMS`].
+fn removes_component(kind: &str) -> bool {
+    kind.strip_prefix("f3d:")
+        .is_some_and(|kind| kind.eq_ignore_ascii_case(COMPONENT_REMOVE))
+}
+
 /// The kinds of a native item that change or copy bodies where they are.
 const BODY_ITEMS: [&str; 4] = [
     "f3d:Align",
@@ -621,6 +633,16 @@ fn only_occurrences(operation: &FeatureOperation) -> bool {
     }
 }
 
+/// The type of a Mirror Component, which cadmpeg gives as the kind of the item.
+const COMPONENT_MIRROR: &str = "71BBEDD5-81F8-4585-816B-05908C207204";
+
+/// Whether a native timeline item of this kind is a Mirror Component. It makes a mirrored component
+/// with bodies of its own, and gives no existing body to another one.
+fn mirrors_component(kind: &str) -> bool {
+    kind.strip_prefix("f3d:")
+        .is_some_and(|kind| kind.eq_ignore_ascii_case(COMPONENT_MIRROR))
+}
+
 /// Whether an operation may move an existing body to another component. Such an item stores no
 /// state of its own, and cadmpeg then gives the body its final owner at every earlier step
 /// without saying so. Only native items can: a body-to-component item, or one whose kind isn't
@@ -628,7 +650,10 @@ fn only_occurrences(operation: &FeatureOperation) -> bool {
 fn gives_bodies(operation: &FeatureOperation) -> bool {
     match operation {
         FeatureOperation::Native { kind, .. } => {
-            !OCCURRENCE_ITEMS.contains(&kind.as_str()) && !BODY_ITEMS.contains(&kind.as_str())
+            !OCCURRENCE_ITEMS.contains(&kind.as_str())
+                && !BODY_ITEMS.contains(&kind.as_str())
+                && !removes_component(kind.as_str())
+                && !mirrors_component(kind.as_str())
         }
         _ => false,
     }
