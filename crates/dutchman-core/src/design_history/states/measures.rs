@@ -20,6 +20,7 @@ use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::refs::RecordRef;
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
+use cadmpeg_ir::schema::EntitySchema;
 use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
@@ -895,7 +896,89 @@ fn holders(records: &Topology) -> Holders<'_> {
             hold(&mut held, made.as_str(), curve.id.as_str());
         }
     }
+    hold_supports(records, &mut held);
     held
+}
+
+/// Gives the surfaces and curves a construction is made from, such as the two sides of a fillet,
+/// to the body that holds the construction, and so on through the constructions of those. No face
+/// or edge need lie on them. One that several bodies reach is shared.
+fn hold_supports<'t>(records: &'t Topology, held: &mut Holders<'t>) {
+    if records.procedural_surfaces.is_empty() && records.procedural_curves.is_empty() {
+        return;
+    }
+    // Each surface and curve a construction can name, and the construction it has itself.
+    let mut carriers: HashMap<&'t str, (&'t str, Option<&'t str>)> = HashMap::new();
+    for surface in &records.surfaces {
+        let made = surface.geometry.procedural_construction();
+        let id = surface.id.as_str();
+        carriers.insert(id, (id, made.map(|made| made.as_str())));
+    }
+    for curve in &records.curves {
+        let made = curve.geometry.procedural_construction();
+        let id = curve.id.as_str();
+        carriers.insert(id, (id, made.map(|made| made.as_str())));
+    }
+    for pcurve in &records.pcurves {
+        let id = pcurve.id.as_str();
+        carriers.insert(id, (id, None));
+    }
+    let mut named: HashMap<&'t str, Vec<&'t str>> = HashMap::new();
+    // What can't be read stays held by nothing, and then any body may have changed.
+    if name_carriers(&records.procedural_surfaces, &carriers, &mut named).is_none()
+        || name_carriers(&records.procedural_curves, &carriers, &mut named).is_none()
+    {
+        return;
+    }
+    // Each record goes from no holder to one, and from one to several, and never back. So the
+    // walk ends, also where constructions name each other in a circle.
+    let mut queue: Vec<&'t str> = named.keys().copied().collect();
+    while let Some(construction) = queue.pop() {
+        let Some(body) = held.get(construction).copied() else {
+            continue;
+        };
+        for carrier in named.get(construction).into_iter().flatten().copied() {
+            if !claim(held, carrier, body) {
+                continue;
+            }
+            let made = carriers.get(carrier).and_then(|(_, made)| *made);
+            if let Some(made) = made.filter(|made| claim(held, made, body)) {
+                queue.push(made);
+            }
+        }
+    }
+}
+
+/// Notes the surfaces and curves each construction of `rows` names. `None` when one can't be read.
+fn name_carriers<'t, T: EntitySchema>(
+    rows: &'t [T],
+    carriers: &HashMap<&'t str, (&'t str, Option<&'t str>)>,
+    named: &mut HashMap<&'t str, Vec<&'t str>>,
+) -> Option<()> {
+    let arena = DecodeArena::new();
+    let policy = crate::decode::policy();
+    let ctx = DecodeContext::for_loaded_input(&arena, &policy, 0).ok()?;
+    for row in rows {
+        let targets = named.entry(row.identity()).or_default();
+        row.visit_references(&ctx, &mut |target| {
+            targets.extend(carriers.get(target).map(|(id, _)| *id));
+            Ok(())
+        })
+        .ok()?;
+    }
+    Some(())
+}
+
+/// Gives `id` to `body` too, or to several bodies when `body` is `None`. Whether that changed who
+/// holds it.
+fn claim<'t>(held: &mut Holders<'t>, id: &'t str, body: Option<&'t str>) -> bool {
+    let now = match held.get(id) {
+        None => body,
+        Some(before) if *before == body || before.is_none() => return false,
+        Some(_) => None,
+    };
+    held.insert(id, now);
+    true
 }
 
 /// The bodies `delta` changes, going by who holds its records before and after. `None` when a
