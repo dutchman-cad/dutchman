@@ -161,15 +161,9 @@ fn project_operation(
                 .and_then(Value::as_str)
                 == Some("thin") =>
         {
-            let (operands, profile) =
+            let (operands, curves) =
                 super::dress_up::thin_operands(payload(operation), feature, plan, sketches)?;
-            let (mut row, dependencies) = extrude(&operands, feature, plan, sketches, binder)?;
-            if let Some(profile) = profile {
-                if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
-                    fields.insert("profile".into(), profile);
-                }
-            }
-            Ok((row, dependencies))
+            extrude_of(&operands, curves, feature, plan, sketches, binder)
         }
         Some("extrude") => extrude(payload(operation), feature, plan, sketches, binder),
         Some("revolve") => revolve(payload(operation), feature, plan, sketches, binder),
@@ -574,6 +568,20 @@ pub(super) fn profile<'a>(
     plan: &'a Plan,
     sketches: &Sketches<'_>,
 ) -> Result<(&'a str, &'a str), String> {
+    let found = profile_sketch(selection, feature, plan, sketches)?;
+    if let Some(selection) = selection {
+        sketches.profile_selection(selection, found.0)?;
+    }
+    Ok(found)
+}
+
+/// As [`profile`], for a step that needs the sketch but no region of it.
+fn profile_sketch<'a>(
+    selection: Option<&'a Value>,
+    feature: &str,
+    plan: &'a Plan,
+    sketches: &Sketches<'_>,
+) -> Result<(&'a str, &'a str), String> {
     let selection = selection.ok_or("it states no profile")?;
     // Native annotations are informative; named picks still need input-state membership.
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
@@ -663,7 +671,6 @@ pub(super) fn profile<'a>(
             return Err("its profile picks are not boundaries of one sketch".to_owned());
         }
     }
-    sketches.profile_selection(selection, sketch)?;
     let carrier = carrier(sketch, feature, plan, sketches)?;
     let (sketch, _) = plan
         .sketch_features
@@ -2460,6 +2467,25 @@ pub(super) fn extrude(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    extrude_of(operation, None, feature, plan, sketches, binder)
+}
+
+/// An extrude whose wall follows `curves` when they are stated. `operation` then names their
+/// whole sketch for its plane alone: the other curves of the sketch are not part of the step, so
+/// how they nest says nothing about it.
+fn extrude_of(
+    operation: &Value,
+    curves: Option<Value>,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> Projection {
+    let sketch_of = if curves.is_some() {
+        profile_sketch
+    } else {
+        profile
+    };
     let open_side = open_profile_side(operation)?.map(str::to_owned);
     // The mapper nests closed sketch loops alternately, matching this explicit rule.
     let mut operation = operation.clone();
@@ -2496,21 +2522,27 @@ pub(super) fn extrude(
         operation.get("profile"),
         operation.get("output").unwrap_or(&Value::Null),
     )?;
-    let unsettled = unsettled_parts(
-        operation.get("profile"),
-        feature,
-        plan,
-        sketches,
-        plan.stored_regions.get(feature),
-    )?;
-    let operation = &match unsettled {
+    let settled = match curves {
+        Some(curves) => {
+            let (_, carrier) = sketch_of(operation.get("profile"), feature, plan, sketches)?;
+            Some((curves, vec![carrier.to_owned()]))
+        }
+        None => unsettled_parts(
+            operation.get("profile"),
+            feature,
+            plan,
+            sketches,
+            plan.stored_regions.get(feature),
+        )?,
+    };
+    let operation = &match settled {
         Some(_) => operation.clone(),
         None => with_sole_region(operation, sketches, plan.stored_regions.get(feature))?,
     };
     // A profile the source did not read is an unresolved profile, as for a revolve: the
     // mapper names it, and may stand in the stored result when the source proves the sketch
     // absent from its design.
-    let (selected, dependencies) = match unsettled {
+    let (selected, dependencies) = match settled {
         Some(found) => found,
         None => match operation.get("profile") {
             Some(profile)
@@ -2593,7 +2625,7 @@ pub(super) fn extrude(
                 .map(|s| restated_profile(s, feature, plan, sketches))
                 .transpose()?
                 .flatten();
-            let (sketch, _) = profile(restated.as_ref().or(stated), feature, plan, sketches)?;
+            let (sketch, _) = sketch_of(restated.as_ref().or(stated), feature, plan, sketches)?;
             let normal = sketches
                 .normal(sketch)
                 .ok_or("its profile normal is not resolved")?;
@@ -2618,7 +2650,7 @@ pub(super) fn extrude(
         Some(direction) => return Err(extrusion_direction_refusal(direction)),
     };
     // Ends that a stored plane or vertex fixes become lengths before the span is read.
-    let plane = profile(operation.get("profile"), feature, plan, sketches)
+    let plane = sketch_of(operation.get("profile"), feature, plan, sketches)
         .ok()
         .and_then(|(sketch, _)| {
             Some(extent::Profile {
@@ -2730,7 +2762,7 @@ pub(super) fn extrude(
             if operation.get("draft").is_some() {
                 return Err(UNSUPPORTED.into());
             }
-            let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
+            let (sketch, _) = sketch_of(operation.get("profile"), feature, plan, sketches)?;
             let origin = sketches
                 .origin(sketch)
                 .ok_or("its profile plane is not resolved")?;

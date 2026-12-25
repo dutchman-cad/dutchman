@@ -818,9 +818,7 @@ pub(super) fn thin_operands(
     fields.insert("profile".into(), json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":sketch}}]}}));
     Ok((
         operands,
-        Some(
-            json!({"kind":"planar","value":{"kind":"sketch_entities","value":{"sketch":sketch,"entities":ids}}}),
-        ),
+        Some(json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":ids}})),
     ))
 }
 

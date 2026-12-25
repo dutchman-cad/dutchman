@@ -215,6 +215,68 @@ fn thin_curve_profile_uses_the_existing_extrusion_projection() {
 }
 
 #[test]
+fn a_thin_wall_along_picked_curves_ignores_how_other_loops_nest() {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+        whole_sketch,
+    };
+    // Three rings one inside the other, and an open line beside them.
+    let (sketch, square) = square_sketch(1, 1);
+    let curve = |id: &str, kind: &str, value: serde_json::Value| {
+        let mut curve = square[0].clone();
+        curve["id"] = json!(format!("test:design:sketch-entity#1{id}"));
+        curve["definition"]["value"] = json!({"kind":kind,"value":value});
+        curve
+    };
+    let ring = |id: &str, radius: f64| {
+        curve(
+            id,
+            "circle",
+            json!({"center":{"u":0.0,"v":0.0},"radius":radius}),
+        )
+    };
+    let line = curve(
+        "open",
+        "line",
+        json!({"start":{"u":20.0,"v":0.0},"end":{"u":20.0,"v":9.0}}),
+    );
+    // A point makes the whole sketch need a proof of its regions.
+    let point = curve("point", "point", json!({"u":20.0,"v":0.0}));
+    let entities = |more: Vec<serde_json::Value>| {
+        [vec![ring("a", 9.0), ring("b", 6.0), ring("c", 3.0)], more].concat()
+    };
+    let read = |profile: serde_json::Value, entities: Vec<serde_json::Value>| {
+        let mut operation = extrude(1, Some(blind(5.0)), new_body());
+        operation["value"]["output"]["body"] = json!({"kind":"thin","thickness":
+            {"kind":"symmetric","value":{"kind":"literal","value":1.0}}});
+        operation["value"]["profile"] = profile;
+        let ir = design_only(
+            vec![feature(1, "Thin", operation.clone())],
+            vec![(sketch.clone(), entities)],
+            None,
+        );
+        let design = serde_json::to_value(&ir.design).unwrap();
+        let plan = super::super::Plan::new(&design).unwrap();
+        let sketches = super::super::sketch::Sketches::new(&design);
+        let binder = Binder::new(&design);
+        super::super::ops::project(&operation, &feature_id(1), &plan, &sketches, &binder)
+    };
+    let picked = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"sketch_entity","value":line["id"]}}]}});
+    let (row, _) = read(picked, entities(vec![line.clone(), point.clone()])).unwrap();
+    assert_eq!(
+        row["value"]["profile"],
+        json!({"kind":"planar","value":{"kind":"sketch_entities",
+            "value":{"sketch":sketch_id(1),"entities":[line["id"]]}}})
+    );
+    // The whole sketch does not say which of the nested rings bound the wall.
+    assert_eq!(
+        read(whole_sketch(1), entities(vec![point])).unwrap_err(),
+        "its sketch has loops nested inside holes; this is not supported yet"
+    );
+}
+
+#[test]
 fn a_thin_ring_sketch_stays_a_whole_sketch_and_no_loop_becomes_a_hole() {
     use crate::design_history::tests::{
         blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
