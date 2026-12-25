@@ -39,7 +39,7 @@ the script sets `$fn` at the top, in a module, or as an argument. A sphere, a co
 
 Every other circle is a true circle, so a volume differs from the polygon OpenSCAD exports. A circle
 there is 8% smaller with 9 sides and 1% with 25, and a sphere 17% and 2%. Without a `$fn`, small
-ones and those with a large `$fa` or `$fs` have as few as 5 sides: a circle is then 24% smaller, and
+ones, and those with a large `$fa` or `$fs`, have as few as 5 sides: a circle is then 24% smaller, and
 a sphere 43%.
 
 ### Values OpenSCAD takes differently

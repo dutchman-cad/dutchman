@@ -2326,7 +2326,7 @@ mod tests {
             ("off by 1e-5 or 2.5E+3 or 2e-10", "off by [size] or [size] or [size]"),
             ("a 5mm hole, 5 mm deep", "a [size]mm hole, [size] mm deep"),
             ("45° and 45deg, 0.5rad, 90 degrees", "[size]° and [size]deg, [size]rad, [size] degrees"),
-            ("3 in long, 5' and .5 or 5.", "[size] in long, [size]' and [size] or [size]."),
+            ("3 in long, 5', and .5 or 5.", "[size] in long, [size]', and [size] or [size]."),
             ("10x20x5, M8x1.25, 1,250.5 and 12,5", "[size]x[size]x[size], M[size]x[size], [size] and [size],[size]"),
             ("radius 5, volume 12000, area = 3800", "radius [size], volume [size], area = [size]"),
             ("distance: 20, size 40 by 30", "distance: [size], size [size] by [size]"),
@@ -2384,8 +2384,8 @@ mod tests {
         }
         for (text, want) in [
             (
-                "parameters width, height and d1 repeat",
-                "parameters <name>, <name> and <name> repeat",
+                "parameters width, height, and d1 repeat",
+                "parameters <name>, <name>, and <name> repeat",
             ),
             ("body bracket is open", "body <name> is open"),
             ("width = 5, height = d1", "<name> = [size], <name> = <name>"),

@@ -57,8 +57,8 @@ design in it, leave that line out and say so in your issue; it is a bug in Dutch
   that messages are made of, such as `body` or `import`, stay.
 - **No names in codes.** A loss code is cadmpeg's own fixed code, or `dutchman/` and one of a
   fixed set of words (`history`, `feature`, `sketch`, `joints`, `parts`, …, `other`) or an exact [appearance cause](#appearance-loss-causes).
-- **No geometry.** It holds no models. From 0.6.5 on, sizes and positions are taken out of the
-  messages: each becomes `[size]`, and an expression becomes `<expression>`. Counts, step
+- **No geometry.** It holds no models. Sizes and positions are taken out of the messages
+  from 0.6.5 on: each becomes `[size]`, and an expression becomes `<expression>`. Counts, step
   numbers, exit codes, times, and versions stay. Reports from older versions can quote single
   measurements; read them before you share them.
 - **No salt.** The salt is printed on your screen when the run ends, and written to the key
