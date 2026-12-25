@@ -47,7 +47,7 @@ pub(super) struct Index {
     pub patterned: BTreeMap<String, super::own_patterns::Changed>,
     /// The bodies each pasted component made or took away, as the states of the whole design show.
     pub pasted: BTreeMap<String, BTreeSet<String>>,
-    /// The bodies each stored-body step of Fusion took out of the design, each with the component
+    /// The bodies each stored-body step or paste of Fusion took out of the design, each with the component
     /// that owned it, or `None` where that is not certain.
     pub taken: BTreeMap<String, BTreeMap<String, Option<String>>>,
     /// The bodies each step of `taken` made.
@@ -192,6 +192,16 @@ fn removed_id(record: &RecordRef) -> &str {
         RecordRef::Pcurve(id) => id.as_str(),
         RecordRef::ProceduralSurface(id) => id.as_str(),
         RecordRef::ProceduralCurve(id) => id.as_str(),
+    }
+}
+
+/// Whether `operation` can cut bodies out of one component and paste them into another: a step
+/// of stored bodies, or a paste of which the reader states only its kind.
+fn brings_bodies(operation: &FeatureOperation) -> bool {
+    match operation {
+        FeatureOperation::Stored { .. } => true,
+        FeatureOperation::Native { kind, .. } => kind.as_str() == "f3d:CopyPasteBodies",
+        _ => false,
     }
 }
 
@@ -366,9 +376,8 @@ impl Index {
             .features
             .iter()
             .filter(|feature| match &feature.definition.operation {
-                FeatureOperation::Stored { .. } => feature.id.as_str().starts_with("f3d:"),
-                FeatureOperation::Native { kind, .. } => kind.as_str() == "f3d:CopyPaste",
-                _ => false,
+                FeatureOperation::Native { kind, .. } if kind.as_str() == "f3d:CopyPaste" => true,
+                operation => feature.id.as_str().starts_with("f3d:") && brings_bodies(operation),
             })
             .map(|feature| (stored.step_visit(feature.id.as_str()), Read::Lists(feature)));
         let mut reads: Vec<(usize, Read<'_>)> = states.chain(steps).chain(lists).collect();
@@ -394,12 +403,7 @@ impl Index {
                 }
                 Read::Lists(feature) => {
                     let id = feature.id.as_str();
-                    if id.starts_with("f3d:")
-                        && matches!(
-                            feature.definition.operation,
-                            cadmpeg_ir::design::feature::FeatureOperation::Stored { .. }
-                        )
-                    {
+                    if id.starts_with("f3d:") && brings_bodies(&feature.definition.operation) {
                         let taken: BTreeMap<String, Option<String>> = stored
                             .taken_by(id)
                             .into_iter()

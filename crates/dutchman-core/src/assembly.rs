@@ -9209,6 +9209,37 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_stated_only_by_its_kind_takes_out_the_bodies_the_states_show() {
+        use crate::design_history::tests as design;
+        let gone = "synthetic:gone:body#0";
+        let before: Owned = &[("cube", BLOCK), ("gone", BLOCK)];
+        let moved: Owned = &[("cube", BLOCK), ("pasted", PASTED_INTO)];
+        let copied: Owned = &[("cube", BLOCK), ("gone", BLOCK), ("pasted", PASTED_INTO)];
+        for (kind, after, leaves) in [
+            ("f3d:CopyPasteBodies", moved, true),
+            ("f3d:CopyPasteBodies", copied, false),
+            ("f3d:SomethingElse", moved, false),
+        ] {
+            let [from, _] = Pasting {
+                steps: vec![
+                    block_step(),
+                    design::feature(2, "Paste", design::native(kind)),
+                ],
+                states: &[(1, before), (2, after)],
+            }
+            .slices();
+            let removed = step_in(&from.unwrap(), 2)
+                .map(|(_, row)| row["definition"]["value"].clone())
+                .filter(|step| step["kind"] == "delete_body");
+            assert_eq!(removed.is_some(), leaves, "{kind}");
+            if let Some(removed) = removed {
+                let bodies = &removed["value"]["bodies"]["value"]["bodies"];
+                assert_eq!(bodies, &json!([gone]));
+            }
+        }
+    }
+
+    #[test]
     fn a_body_cut_and_put_back_in_its_part_goes_on_there() {
         let gone = "synthetic:gone:body#0";
         for source in [Some(body_pick(gone)), None] {
