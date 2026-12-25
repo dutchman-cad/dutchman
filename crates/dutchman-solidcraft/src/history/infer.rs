@@ -132,6 +132,12 @@ pub(crate) trait Host {
         None
     }
 
+    /// The one body of this part a Fusion design shows right after the source feature with this
+    /// id, by its source id, known exactly. For [`Self::state_fit`] alone, as [`Self::shown`] is.
+    fn shown_alone(&mut self, _feature: &str) -> Option<(String, crate::verify::StoredBody)> {
+        None
+    }
+
     /// What to do with the extrude of this source feature id, when the check rejected its
     /// whole sketch in an earlier pass over the same design.
     fn retry(&mut self, _feature: &str) -> Option<whole_sketch::Retry> {
@@ -1099,6 +1105,76 @@ fn choose_extent_candidate(
         }.to_owned()));
     }
     Some(Ok(winner?))
+}
+
+/// The source id of the body `feature` makes, where the source doesn't say which one that is: the
+/// state before the step can be missing, and the one after it can list the bodies of other parts
+/// as well. When the part holds one body right after the step and the
+/// replay up to it makes exactly that one, in the same place and as large, it is the step's.
+/// Asked only for a new body that a later step picks and nothing names.
+pub(super) fn made_alone(
+    feature: &Value,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut Check<'_>,
+) -> Option<String> {
+    let operation = super::operation(feature);
+    let id = feature.get("id").and_then(Value::as_str)?;
+    if super::operation_kind(feature) != Some("extrude")
+        || operation.get("op").and_then(Value::as_str) != Some("new_body")
+        || feature
+            .get("outputs")
+            .and_then(Value::as_array)
+            .is_some_and(|outputs| !outputs.is_empty())
+    {
+        return None;
+    }
+    // The bodies the state after the step gives to it, or where it gives none, all it lists.
+    let mut states: Vec<Vec<&str>> = Vec::new();
+    for state in ctx.arena("feature_result_topologies") {
+        if state.get("output_of").and_then(Value::as_str) != Some(id) {
+            continue;
+        }
+        let own = super::extrude::own_bodies(state).unwrap_or_default();
+        // It names the body already.
+        if own.len() == 1 {
+            return None;
+        }
+        states.push(if own.is_empty() {
+            let all = state.get("bodies").and_then(Value::as_array);
+            all.into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect()
+        } else {
+            own
+        });
+    }
+    let (body, shown) = check.shown_alone(id)?;
+    if !states.iter().all(|held| held.contains(&body.as_str())) {
+        return None;
+    }
+    let named = ctx.named_bodies.iter().any(|(known, _)| *known == body)
+        || ctx
+            .generated_bodies
+            .iter()
+            .any(|((_, known), _)| *known == body);
+    let at = feature.get("ordinal").and_then(Value::as_u64)?;
+    let picked = ctx.arena("features").iter().any(|row| {
+        row.get("ordinal")
+            .and_then(Value::as_u64)
+            .is_some_and(|later| later > at)
+            && super::operation(row)
+                .pointer("/targets/value/bodies")
+                .and_then(Value::as_array)
+                .is_some_and(|bodies| bodies.iter().any(|picked| picked.as_str() == Some(&body)))
+    });
+    if named || !picked {
+        return None;
+    }
+    let trial = Trial::map(feature, None, ctx, history, params, &mut None)?;
+    matches!(check.state_fit(&trial.prefix, &[shown]), Fit::Matches(_)).then_some(body)
 }
 
 /// One candidate mapped on a copy of the mapping state, with the history it would end.
@@ -2567,6 +2643,13 @@ mod spatial_profile_tests {
             self.shown.clone()
         }
 
+        fn shown_alone(&mut self, feature: &str) -> Option<(String, StoredBody)> {
+            match self.shown(feature)?.as_slice() {
+                [alone] => Some(("made".to_owned(), *alone)),
+                _ => None,
+            }
+        }
+
         fn state_fit(&mut self, _: &History, stored: &[StoredBody]) -> Fit {
             if stored != self.replayed {
                 return Fit::Differs("synthetic mismatch".to_owned());
@@ -2588,7 +2671,19 @@ mod spatial_profile_tests {
         }
     }
 
-    /// Maps an extrude of a closed square of a 3D sketch that a later step follows.
+    /// An extrude of a closed square of a 3D sketch into a new body.
+    fn step() -> Value {
+        json!({"id": "step", "ordinal": 1, "definition": {"kind": "operation", "value": {
+            "kind": "extrude", "value": {
+                "profile": {"kind": "spatial_sketch_profiles",
+                    "value": {"sketch": "s", "profiles": [0]}},
+                "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+                "extent": {"kind": "one_sided", "side": {
+                    "termination": {"kind": "blind", "length": 2.0}}},
+                "op": "new_body", "solid": true}}}})
+    }
+
+    /// Maps that extrude, which a later step follows.
     fn run(shown: Option<Vec<StoredBody>>, replayed: Vec<StoredBody>) -> Result<Value, String> {
         let source = spatial::profile::square(Vec::new());
         let mut ctx = Context::testing(&source);
@@ -2599,16 +2694,8 @@ mod spatial_profile_tests {
                 wires: Default::default(),
             },
         );
-        let feature = json!({"id": "step", "definition": {"kind": "operation", "value": {
-            "kind": "extrude", "value": {
-                "profile": {"kind": "spatial_sketch_profiles",
-                    "value": {"sketch": "s", "profiles": [0]}},
-                "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
-                "extent": {"kind": "one_sided", "side": {
-                    "termination": {"kind": "blind", "length": 2.0}}},
-                "op": "new_body", "solid": true}}}});
         let found = map(
-            &feature,
+            &step(),
             &mut ctx,
             &mut dutchman_core::Report::default(),
             &mut History::default(),
@@ -2621,6 +2708,88 @@ mod spatial_profile_tests {
             Some(Err(why)) => Err(why),
             _ => panic!("a 3D sketch profile is always confirmed or refused"),
         }
+    }
+
+    /// The body proven to be the step's own, and the names of the bodies the step makes then.
+    fn alone(
+        restate: impl FnOnce(&mut Value, &mut Vec<(String, String)>),
+        shown: Option<Vec<StoredBody>>,
+        replayed: Vec<StoredBody>,
+    ) -> (Option<String>, Option<Vec<String>>) {
+        let mut source = spatial::profile::square(Vec::new());
+        source["features"] = json!([step(), {"id": "cut", "ordinal": 2,
+            "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+                "op": "cut", "targets": {"kind": "historical",
+                    "value": {"state": "input", "bodies": ["made"]}}}}}}]);
+        let mut named = Vec::new();
+        restate(&mut source, &mut named);
+        let feature = source["features"][0].clone();
+        let mut ctx = Context::testing(&source);
+        ctx.named_bodies = named;
+        ctx.spatial.insert(
+            "s".to_owned(),
+            spatial::Mapped {
+                feature: 1,
+                wires: Default::default(),
+            },
+        );
+        let mut host = Partial { shown, replayed };
+        let body = super::made_alone(&feature, &ctx, &History::default(), &[], &mut host);
+        if let Some(body) = &body {
+            ctx.made_alone.insert("step".to_owned(), body.clone());
+        }
+        let names = crate::history::extrude::body_names(&feature, &mut ctx, "new_body");
+        if names.is_some() {
+            let made = ("step".to_owned(), "made".to_owned());
+            assert!(ctx.generated_bodies.iter().any(|(known, _)| *known == made));
+        }
+        (body, names)
+    }
+
+    #[test]
+    fn the_one_body_a_part_shows_after_a_step_is_the_one_its_replay_makes() {
+        let one = || Some(vec![body(50.0)]);
+        let proven = alone(|_, _| (), one(), vec![body(50.0)]);
+        assert_eq!(
+            proven,
+            (Some("made".to_owned()), Some(vec!["Body 1".to_owned()]))
+        );
+        // Another size, one body more or less, or nothing shown at all.
+        for (shown, replayed) in [
+            (Some(vec![body(75.0)]), vec![body(50.0)]),
+            (one(), vec![body(50.0), body(25.0)]),
+            (Some(vec![body(50.0), body(25.0)]), vec![body(50.0)]),
+            (None, vec![body(50.0)]),
+        ] {
+            assert_eq!(alone(|_, _| (), shown, replayed), (None, None));
+        }
+        // The state after the step lists the bodies of other parts too, or not this body at all.
+        let listing = |bodies: Value| {
+            move |source: &mut Value, _: &mut Vec<(String, String)>| {
+                source["feature_result_topologies"] =
+                    json!([{"id": "after", "output_of": "step", "members": [], "bodies": bodies}]);
+            }
+        };
+        let among = listing(json!(["other", "made", "dutchman:omitted-state-bodies"]));
+        assert_eq!(alone(among, one(), vec![body(50.0)]), proven);
+        let without = listing(json!(["other", "another"]));
+        assert_eq!(alone(without, one(), vec![body(50.0)]).0, None);
+        // A body that another step already made is not this one's.
+        let known = |_: &mut Value, named: &mut Vec<(String, String)>| {
+            named.push(("made".to_owned(), "Block".to_owned()));
+        };
+        assert_eq!(alone(known, one(), vec![body(50.0)]).0, None);
+        // Nothing picks the body later, so no measuring is spent on it.
+        let unpicked = |source: &mut Value, _: &mut Vec<(String, String)>| {
+            source["features"][1]["definition"]["value"]["value"]["targets"]["value"]["bodies"] =
+                json!(["other"]);
+        };
+        assert_eq!(alone(unpicked, one(), vec![body(50.0)]).0, None);
+        // A join adds to a body that was there before.
+        let join = |source: &mut Value, _: &mut Vec<(String, String)>| {
+            source["features"][0]["definition"]["value"]["value"]["op"] = json!("join");
+        };
+        assert_eq!(alone(join, one(), vec![body(50.0)]).0, None);
     }
 
     #[test]

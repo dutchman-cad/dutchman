@@ -3141,6 +3141,18 @@ pub(super) fn operation(op: Option<&Value>) -> Result<&'static str, String> {
     }
 }
 
+/// The ids of the bodies a result state gives to its feature.
+pub(super) fn own_bodies(state: &Value) -> Option<Vec<&str>> {
+    let members = state.get("members").and_then(Value::as_array)?;
+    Some(
+        members
+            .iter()
+            .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
+            .filter_map(|member| member.get("id").and_then(Value::as_str))
+            .collect(),
+    )
+}
+
 /// The name of the one body a new-body extrude makes when cadmpeg lists it in the extrude's
 /// result state and not among its outputs, because the final model leaves it out or a later
 /// feature changes it. The later feature can then select it.
@@ -3151,16 +3163,12 @@ fn generated_body_name(feature: &Value, ctx: &mut Context) -> Option<Vec<String>
         .iter()
         .filter(|state| state.get("output_of").and_then(Value::as_str) == Some(id))
         .collect();
-    let [state] = states.as_slice() else {
-        return None;
+    let proven = ctx.made_alone.get(id).cloned();
+    let bodies: Vec<&str> = match (states.as_slice(), &proven) {
+        (_, Some(body)) => vec![body.as_str()],
+        ([state], None) => own_bodies(state)?,
+        _ => return None,
     };
-    let bodies: Vec<&str> = state
-        .get("members")
-        .and_then(Value::as_array)?
-        .iter()
-        .filter(|member| member.get("kind").and_then(Value::as_str) == Some("body"))
-        .filter_map(|member| member.get("id").and_then(Value::as_str))
-        .collect();
     let [local] = bodies.as_slice() else {
         return super::body_groups::form(feature, &bodies, ctx);
     };

@@ -2001,6 +2001,9 @@ pub(crate) struct Context<'a> {
     /// Body identities two bodies have until a later join, with the timeline ordinal of the
     /// step that made the second.
     shared_ids: Vec<(String, u64)>,
+    /// The body a source step made, by its source ids, as the replay up to that step proves it
+    /// ([`infer::made_alone`]).
+    made_alone: BTreeMap<String, String>,
     /// The bodies written as imports that no later step has changed, by written name, with the
     /// records each was written from.
     imported: BTreeMap<String, std::rc::Rc<cadmpeg_ir::document::Topology>>,
@@ -2223,6 +2226,7 @@ impl<'a> Context<'a> {
             input_resizes: BTreeSet::new(),
             named_bodies: Vec::new(),
             shared_ids: Vec::new(),
+            made_alone: BTreeMap::new(),
             imported: BTreeMap::new(),
             removed_bodies: std::collections::BTreeSet::new(),
             combined_bodies: BTreeSet::new(),
@@ -3965,6 +3969,11 @@ fn map_into(
         {
             Err(reason)
         } else {
+            if let Some(body) = infer::made_alone(feature, &ctx, &history, &params, check) {
+                if let Some(step) = feature.get("id").and_then(Value::as_str) {
+                    ctx.made_alone.insert(step.to_owned(), body);
+                }
+            }
             let mapped = infer::map(
                 feature,
                 &mut ctx,

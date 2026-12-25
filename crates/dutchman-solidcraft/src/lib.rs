@@ -4699,6 +4699,15 @@ impl history::infer::Host for Measuring<'_, '_> {
         history::stored_states::shown(&self.stored.after(self.model, feature)?)
     }
 
+    fn shown_alone(&mut self, feature: &str) -> Option<(String, verify::StoredBody)> {
+        let step = self.stored.after(self.model, feature)?;
+        let shown = history::stored_states::shown(&step)?;
+        let ([row], [body]) = (step.bodies.as_slice(), shown.as_slice()) else {
+            return None;
+        };
+        Some((row.id.clone(), *body))
+    }
+
     fn start_search(&mut self, budget: Duration) -> bool {
         self.search = None;
         if self.writer.memory_refusal().is_some() {
