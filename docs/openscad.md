@@ -131,7 +131,8 @@ Comments and strings do not count as requests. If the reader provides only a fil
 and more than one directive could have requested it, the message leaves out the line.
 The rest of the script still converts, with the same `openscad/library-missing` code.
 
-An `intersection` whose parts do not overlap leaves nothing, and SolidCraft reports that feature as an error in the written design.
+An `intersection` whose parts do not overlap leaves nothing in OpenSCAD. SolidCraft refuses such a
+step, so it is left out, the report names it, and the design counts as different from the script.
 
 `echo` and `assert` messages appear as Info notes. A failed `assert` stops the conversion.
 
