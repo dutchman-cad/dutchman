@@ -1,7 +1,7 @@
 # Modules
 
 The included electronics module reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`),
-KiCad 4 to 10 boards (`.kicad_pcb`), Eagle and Fusion Electronics boards (`.brd`), and IPC-2581
+KiCad 4 to 10 boards (`.kicad_pcb`), Eagle boards (`.brd`, also from Fusion Electronics), and IPC-2581
 revision C files (`.xml`) and ODB++ jobs as a ZIP, both in millimeters. It also reads tscircuit boards (see
 [tscircuit boards](#tscircuit-boards)).
 

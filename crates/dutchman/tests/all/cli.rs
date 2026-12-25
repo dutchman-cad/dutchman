@@ -1224,7 +1224,7 @@ fn formats_describes_the_included_board_module() {
             ".kicad_pcb",
             "bundled with the app and command-line packages",
             "KiCad 4 to 10",
-            "Eagle and Fusion Electronics `.brd`",
+            "Eagle `.brd` (also from Fusion Electronics)",
             "IPC-2581",
             "ODB++",
         ] {
