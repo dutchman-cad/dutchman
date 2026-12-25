@@ -359,8 +359,13 @@ impl Flatten<'_> {
                         self.notes,
                     );
                 }
-                let sweep = if *angle > 360.0 { 360.0 } else { *angle };
-                if !positive(sweep) {
+                // A negative angle turns backward. From a whole turn on, either way, it is a ring.
+                let sweep = if angle.abs() > 360.0 || same(*angle, -360.0) {
+                    360.0
+                } else {
+                    *angle
+                };
+                if !positive(sweep.abs()) {
                     self.lose(
                         Severity::Dropped,
                         "openscad/empty-solid",
