@@ -473,6 +473,7 @@ jobs:
           PULL: ${{ github.event.pull_request.number }}
         run: python3 scripts/check-release-line.py --pull "$PULL"
       - run: python3 scripts/check-version-claims.py
+      - run: python3 scripts/check-release-blockers.py
       - run: python3 scripts/check-test-accept.py
       - run: python3 scripts/check-doc-anchors.py
       - run: python3 scripts/changelog.py check

@@ -144,6 +144,7 @@ Before you open a pull request, run the checks CI runs (`.github/workflows/ci.ym
 scripts/solidcraft-window.sh --print
 python3 scripts/check-version-gates.py --base HEAD
 python3 scripts/check-test-accept.py
+python3 scripts/check-release-blockers.py
 python3 scripts/check-doc-anchors.py
 python3 -m unittest discover -s scripts/tests -v
 cargo fmt --all --check
@@ -357,6 +358,26 @@ passed only on the retry does not fail the run, but it is listed in the job summ
 week. `scripts/known-failing.txt` lists tests that are red on main (one `crate::module::tests::name`
 per line, with the reason in a comment); they do not eject a pull request from the merge queue,
 though pull request runs still fail on them. Remove the line when the test is fixed.
+
+Mark a known release-blocking test with
+`#[ignore = "0.7-blocker #1234: One plain sentence explaining the failure."]`.
+The issue number and reason are required. Markers are checked even under platform
+conditions. Run the ignored test explicitly with
+`cargo test -p <crate> <test_filter> -- --ignored`; keep normal CI from using
+`--include-ignored`.
+
+`python3 scripts/check-release-blockers.py --tag v0.7.0` refuses blockers for that
+version or any earlier version (a minor version means patch zero). Without `--tag`,
+it checks marker syntax only. `--list --json` prints the inventory for a PR body.
+Release promotion also stops on every open issue labeled `0.7-blocker` (the label of the
+version being released). It checks the tagged sources before selecting artifacts, including
+on dry runs, which use the workspace version and never publish. An approved known
+issue can ship using `--allow-file scripts/release-blockers-allowed.txt`; each line
+must be `#1234: Reason to ship`, with `//` for comments. An entry that matches no
+blocker is only pointed out. To allow an issue after the tag exists, merge its line to main and
+start the release again from there: `gh workflow run release.yml -f tag=vX.Y.Z`. A rerun of the
+old run still uses the old list; a closed issue counts in a rerun too.
+Malformed markers always fail, including allowed issues.
 
 ### Use CI-built binaries instead of building locally
 
