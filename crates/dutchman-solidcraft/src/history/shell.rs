@@ -117,6 +117,15 @@ fn target(
         // The state before the shell says which body holds each of its faces.
         [_, _, ..] if selection.get("kind").and_then(Value::as_str) == Some("historical") => {
             match super::draft::face_bodies(feature, selection, ctx, UNKNOWN)?.as_slice() {
+                // SolidCraft would take the first body of a name that two have.
+                [name]
+                    if ctx
+                        .named_bodies
+                        .iter()
+                        .any(|(id, known)| known == name && ctx.body_name_shared(id, name)) =>
+                {
+                    Err(UNKNOWN.to_owned())
+                }
                 [name] => Ok(Some(name.clone())),
                 _ => Err("shelling several bodies at once is not supported yet".to_owned()),
             }
@@ -210,6 +219,33 @@ mod tests {
         ] {
             let refused = found(step, kind, &[face]).unwrap_err();
             assert!(refused.contains("not a unique earlier named body"));
+        }
+    }
+
+    #[test]
+    fn a_state_that_only_numbers_its_bodies_names_the_shelled_one_unless_two_share_the_name() {
+        let block = |n: u64| {
+            json!({"id": format!("block{n}"), "ordinal": n, "outputs": [format!("final{n}")],
+                "source_properties": {"affected_bodies": n.to_string()}})
+        };
+        let model = json!({"features": [block(1), block(2), block(3)],
+            "feature_input_topologies": [{"id": "s", "input_of": "shell",
+                "bodies": ["held:1", "held:2", "held:3"],
+                "face_owners": [{"face": "f", "body": "held:2"}]}]});
+        for (names, found) in [
+            (["Lid", "Box", "Pin"], Some("Box")),
+            (["Box", "Box", "Pin"], None),
+            (["Lid", "Box", "Lid"], Some("Box")),
+        ] {
+            let mut ctx = Context::testing(&model);
+            for (n, name) in (1..).zip(names) {
+                let body = (format!("final{n}"), name.to_owned());
+                ctx.named_bodies.push(body);
+            }
+            let selection = json!({"kind": "historical", "value": {"state": "s", "faces": ["f"]}});
+            let shell = json!({"id": "shell", "ordinal": 4});
+            let body = target(&shell, &selection, &ctx, &[]);
+            assert_eq!(body.ok().flatten().as_deref(), found, "{names:?}");
         }
     }
 

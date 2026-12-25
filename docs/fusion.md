@@ -129,7 +129,8 @@ Face, Replace Face, or Delete Face pick states its surface and the picked point,
 faces lie on that surface, the one face whose boundary holds the point is taken. A point in no face
 or in two, or a face whose boundary is not read, stops the step with the same reason.
 A Shell states only the faces it removes. When the part has several bodies, the shell works on the
-body that holds those faces in the model right before it.
+body that holds all of those faces in the model right before it. That body needs a name of its own
+from an earlier step; otherwise the step stops with that reason.
 
 The reader also retains more box, Pipe, unequal-wall Shell, and UnStitch definitions in
 neutral history. These still need the operands and feature forms Dutchman supports;

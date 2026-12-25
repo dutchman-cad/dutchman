@@ -1,3 +1,3 @@
 ### History
 
-- A Fusion Shell in a part with several bodies stays editable: it works on the body that holds the faces it removes.
+- A Shell in a part with several bodies stays editable when all the faces it removes are on one of them.
