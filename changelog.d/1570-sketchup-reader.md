@@ -11,3 +11,5 @@
   from the shape, with the depth and the radius of each circle to change.
 - State an accuracy that a SketchUp shape really keeps, at most 0.001 inch, so SolidCraft opens
   bodies whose corners are slightly off their faces much faster.
+- Write faces that a SketchUp model has twice in the same place only once, so SolidCraft no longer
+  takes a sheet drawn twice for a solid.

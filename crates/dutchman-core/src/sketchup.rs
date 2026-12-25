@@ -28,7 +28,9 @@ mod round;
 mod scenes;
 mod turned;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::hash_map::{DefaultHasher, Entry};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use cadmpeg_ir::appearance::{Appearance, AppearanceBinding, AppearanceTarget};
 use cadmpeg_ir::design::units::{UnitSymbol, UnitSystem};
@@ -65,9 +67,10 @@ pub use turned::SPHERES_AND_TORI;
 use wires::Drawings;
 
 pub use crate::sketchup_notes::{
-    COLOR_LIMIT, COPIED_FOR_COLOR, FACES_OPPOSED, FACES_UNREAD, FACE_DEGENERATE, FACE_FAULTS,
-    HIDDEN_FACES_SHOWN, HISTORY_LEFT_OUT, HISTORY_WORKED_OUT, LEFT_OUT, NO_FACES_INSIDE,
-    OLDER_LARGE, OPEN_BODIES, ROUND_FACES, TAGS_NOT_WRITTEN, TAG_FOLDERS_UNREAD, TAG_UNNAMED,
+    COLOR_LIMIT, COPIED_FOR_COLOR, FACES_OPPOSED, FACES_UNREAD, FACE_DEGENERATE, FACE_DOUBLED,
+    FACE_FAULTS, HIDDEN_FACES_SHOWN, HISTORY_LEFT_OUT, HISTORY_WORKED_OUT, LEFT_OUT,
+    NO_FACES_INSIDE, OLDER_LARGE, OPEN_BODIES, ROUND_FACES, TAGS_NOT_WRITTEN, TAG_FOLDERS_UNREAD,
+    TAG_UNNAMED,
 };
 
 /// The size from which reading an older file can take minutes, in bytes.
@@ -612,6 +615,8 @@ struct Definitions {
     paints: BTreeSet<Paint>,
     tagged: Vec<(BodyId, String)>,
     degenerate: usize,
+    /// Faces left out as they lie on another one.
+    doubled: usize,
     round: Counts,
     copies: usize,
     repainted_faces: usize,
@@ -676,8 +681,10 @@ impl Definitions {
         let mut bodies = Vec::with_capacity(source.bodies.len());
         for (at, body) in source.bodies.iter().enumerate() {
             let key = IdentityKey::from(number as u64).colon(at as u64);
-            let (dropped, round, cylinders) = add_body(ir, &key, body, paint, &mut self.paints)?;
+            let (lost, round, cylinders) = add_body(ir, &key, body, paint, &mut self.paints)?;
+            let dropped = lost.degenerate;
             self.degenerate += dropped;
+            self.doubled += lost.doubled;
             self.round.add(round);
             bodies.push((body.closed && dropped == 0).then_some(cylinders));
             let body_id = id!(BodyId, "body", key);
@@ -712,6 +719,14 @@ impl Definitions {
             FACE_DEGENERATE,
             "face left out, counting each copy written: too thin to have a plane",
             "faces left out, counting each copy written: too thin to have a plane",
+        );
+        say(
+            self.doubled,
+            Severity::Info,
+            "faces",
+            FACE_DOUBLED,
+            "face left out, counting each copy written: it lies exactly on another face of its body, which stays",
+            "faces left out, counting each copy written: they lie exactly on other faces of their body, which stay",
         );
         say(
             self.round.cylinders,
@@ -845,7 +860,16 @@ struct Side {
     inward: Option<Vector3>,
 }
 
-/// Adds a body and returns how many faces had no plane, how many round surfaces were written, and the
+/// How many faces of a body are not written.
+#[derive(Clone, Copy, Default)]
+struct Lost {
+    /// Those without a plane.
+    degenerate: usize,
+    /// Those that lie exactly on another one.
+    doubled: usize,
+}
+
+/// Adds a body and returns how many of its faces are not written, how many round surfaces were written, and the
 /// first strip of each cylinder among these. Unpainted faces take `paint`.
 fn add_body(
     ir: &mut CadIr,
@@ -853,11 +877,11 @@ fn add_body(
     body: &dutchman_skp::Body,
     paint: Option<Paint>,
     paints: &mut BTreeSet<Paint>,
-) -> Result<(usize, Counts, BTreeSet<usize>), Error> {
+) -> Result<(Lost, Counts, BTreeSet<usize>), Error> {
     let region = id!(RegionId, "region", key.clone());
     let body_id = id!(BodyId, "body", key.clone());
     let mut shells = Vec::with_capacity(body.cavities.len() + 1);
-    let (mut dropped, mut round) = (0, Counts::default());
+    let (mut dropped, mut round) = (Lost::default(), Counts::default());
     let mut cylinders = BTreeSet::new();
     let mut grids = grids_by_shell(body).into_iter();
     let mut start = 0;
@@ -877,9 +901,16 @@ fn add_body(
         start += faces.len();
         round.add(rounds.counts);
         cylinders.extend(rounds.cylinders.iter().copied());
-        let lost = add_shell(ir, &shell_key, &shell, faces, (paint, &mut *paints), rounds)?;
-        dropped += lost;
-        if number == 0 || lost < faces.len() {
+        let doubled = if body.closed {
+            HashSet::new()
+        } else {
+            doubled(faces)
+        };
+        let painted = (paint, &mut *paints);
+        let lost = add_shell(ir, &shell_key, &shell, faces, &doubled, painted, rounds)?;
+        dropped.degenerate += lost.degenerate;
+        dropped.doubled += lost.doubled;
+        if number == 0 || lost.degenerate < faces.len() {
             ir.geometry
                 .shells
                 .push(Shell::new(shell.clone(), region.clone()));
@@ -891,7 +922,7 @@ fn add_body(
         .push(Region::new(region, body_id.clone(), shells));
     ir.geometry.bodies.push(Body {
         id: body_id,
-        kind: if body.closed && dropped == 0 {
+        kind: if body.closed && dropped.degenerate == 0 {
             BodyKind::Solid
         } else {
             BodyKind::Sheet
@@ -935,21 +966,61 @@ fn grids_by_shell(body: &dutchman_skp::Body) -> Vec<Vec<Grid<'_>>> {
     shells
 }
 
-/// Adds the faces of one shell, joined along their edges, and returns how many had no plane.
+/// The faces that have the same sides as an earlier one, whichever way they look.
+///
+/// SolidCraft joins the edges of such a pair, and takes a sheet drawn twice for a solid.
+fn doubled(faces: &[dutchman_skp::Face]) -> HashSet<usize> {
+    let mut first: HashMap<u64, usize> = HashMap::with_capacity(faces.len());
+    let mut doubled = HashSet::new();
+    for (index, face) in faces.iter().enumerate() {
+        let own = sides_of(face);
+        let mut hasher = DefaultHasher::new();
+        own.hash(&mut hasher);
+        match first.entry(hasher.finish()) {
+            Entry::Vacant(place) => {
+                place.insert(index);
+            }
+            Entry::Occupied(earlier) => {
+                if faces.get(*earlier.get()).map(sides_of).as_ref() == Some(&own) {
+                    doubled.insert(index);
+                }
+            }
+        }
+    }
+    doubled
+}
+
+/// The sides of a face by the corners they join, the same for each way to list them.
+fn sides_of(face: &dutchman_skp::Face) -> Vec<[[u64; 3]; 2]> {
+    let mut sides = Vec::with_capacity(face.outer.len());
+    for points in std::iter::once(&face.outer).chain(&face.holes) {
+        for (&from, &to) in points.iter().zip(points.iter().cycle().skip(1)) {
+            let mut ends = [corner(from), corner(to)];
+            ends.sort_unstable();
+            sides.push(ends);
+        }
+    }
+    sides.sort_unstable();
+    sides
+}
+
+/// Adds the faces of one shell but the `doubled` ones, joined along their edges, and returns how
+/// many are not written.
 fn add_shell(
     ir: &mut CadIr,
     key: &IdentityKey,
     shell: &ShellId,
     faces: &[dutchman_skp::Face],
+    doubled: &HashSet<usize>,
     (paint, paints): (Option<Paint>, &mut BTreeSet<Paint>),
     rounds: Rounds,
-) -> Result<usize, Error> {
+) -> Result<Lost, Error> {
     let mut shared = Shared {
         rounds,
         ..Shared::default()
     };
     let first = (ir.geometry.edges.len(), ir.geometry.curves.len());
-    let mut dropped = 0;
+    let mut lost = Lost::default();
     for (index, face) in faces.iter().enumerate() {
         let face_key = key.clone().colon(index as u64);
         if shared.rounds.is_strip(index) {
@@ -960,8 +1031,10 @@ fn add_shell(
             if let Some(color) = face.color.or(paint) {
                 paint_face(ir, face_key, color, paints);
             }
+        } else if doubled.contains(&index) {
+            lost.doubled += 1;
         } else if !add_face(ir, key, face_key.clone(), shell, face, &mut shared)? {
-            dropped += 1;
+            lost.degenerate += 1;
         } else if let Some(color) = face.color.or(paint) {
             paint_face(ir, face_key, color, paints);
         }
@@ -983,7 +1056,7 @@ fn add_shell(
             }
         }
     }
-    Ok(dropped)
+    Ok(lost)
 }
 
 /// Two faces that leave an edge closer together than this, in radians, count as one on the other.
@@ -1852,6 +1925,41 @@ mod tests {
             [at(1, 1, 0), at(0, 1, 0), at(0, 1, 1), at(1, 1, 1)],
             [at(0, 1, 0), at(0, 0, 0), at(0, 0, 1), at(0, 1, 1)],
         ]
+    }
+
+    #[test]
+    fn a_sheet_drawn_twice_is_written_once() {
+        let folded = [FLOOR, wall(5.0, 0.0, false)];
+        let once = faces_per_edge(&folded);
+        // Again from another corner, the second one seen from the other side.
+        let mut again = folded;
+        again[0].rotate_left(1);
+        again[1].reverse();
+        let faces = folded
+            .iter()
+            .chain(&again)
+            .map(|outline| dutchman_skp::Face {
+                outer: outline.to_vec(),
+                ..cube(0.0, 1.0).remove(0)
+            });
+        let mut open = part(faces.collect());
+        open.bodies[0].closed = false;
+        let mut document = dutchman_skp::Document {
+            parts: vec![open],
+            root: Some(0),
+            ..Default::default()
+        };
+        let mut report = Report::default();
+        let ir = build(&document, &mut report).unwrap();
+        assert_eq!(ir.geometry.faces.len(), 2);
+        assert_eq!(ir.geometry.edges.len(), once.len());
+        let [note] = details(&report, FACE_DOUBLED).try_into().unwrap();
+        assert!(note.starts_with("2 faces left out"), "{note}");
+        // One with a hole is not the same as one without.
+        let hole = [[1.0, 1.0, 0.0], [2.0, 1.0, 0.0], [2.0, 2.0, 0.0]];
+        document.parts[0].bodies[0].faces[2].holes = vec![hole.to_vec()];
+        let ir = build(&document, &mut Report::default()).unwrap();
+        assert_eq!(ir.geometry.faces.len(), 3);
     }
 
     #[test]

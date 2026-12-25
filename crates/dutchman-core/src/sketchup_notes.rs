@@ -16,6 +16,8 @@ pub const COPIED_FOR_COLOR: &str = "sketchup/copied-for-color";
 pub const DRAWN_NOT_WRITTEN: &str = "sketchup/drawn-not-written";
 /// Code for a face too thin to have a plane.
 pub const FACE_DEGENERATE: &str = "sketchup/face-degenerate";
+/// Code for a face that lies exactly on another one of its body.
+pub const FACE_DOUBLED: &str = "sketchup/face-doubled";
 /// Code for faces the reader found a fault in, or could not check for one.
 pub const FACE_FAULTS: &str = "sketchup/face-faults";
 /// Code for edges whose two faces have their front sides facing opposite ways.
@@ -65,6 +67,7 @@ pub const CODES: &[&str] = &[
     COPIED_FOR_COLOR,
     DRAWN_NOT_WRITTEN,
     FACE_DEGENERATE,
+    FACE_DOUBLED,
     FACE_FAULTS,
     FACES_OPPOSED,
     FACES_UNREAD,

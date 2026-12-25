@@ -245,6 +245,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "sketchup/face-doubled",
+        "Some faces were drawn twice in the same place and are here once; there is nothing to do.",
+        Shown::Yes,
+    ),
+    coded(
         "sketchup/face-faults",
         "Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.",
         Shown::Yes,
