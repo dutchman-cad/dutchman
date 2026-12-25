@@ -666,8 +666,7 @@ mod tests {
             [1.0, 0.0, 0.0, 5.0],
             [0.0, 1.0, 0.0, 0.0],
             [0.0, 0.0, 1.0, 0.0],
-        ])
-        .ok();
+        ]);
         assert!(!stays_in_place(&placed, &cube, &ids));
         assert!(stays_in_place(&placed, &far, &ids));
         // One the design does not end with shows nothing.
