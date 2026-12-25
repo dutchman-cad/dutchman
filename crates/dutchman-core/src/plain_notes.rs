@@ -246,7 +246,7 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     ),
     coded(
         "sketchup/face-doubled",
-        "Some faces were drawn twice in the same place and are here once; there is nothing to do.",
+        "Faces drawn twice in the same place were written only once; there is nothing to do.",
         Shown::Yes,
     ),
     coded(

@@ -93,6 +93,7 @@ Bodies with walls inside, doubled faces, or parts that only touch were written a
 Some copies of a component show the color of an earlier copy, because one for each color would make the design too large
 Countersinks, chamfered rims, and tapered pins were written as true cones, so the volume differs slightly from SketchUp'
 Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert
+Faces drawn twice in the same place were written only once; there is nothing to do.
 Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in Sket
 Some neighboring faces have their front sides facing opposite ways, so inside and outside aren't clear there; if that ma
 Some faces of this file couldn't be read, so part of the design may be missing; save it in the format of SketchUp 2021 o

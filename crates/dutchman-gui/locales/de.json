@@ -447,6 +447,10 @@
     "source": "Some faces were left out because they are too thin to have a plane; if one is missing, redraw it in SketchUp and convert again.",
     "text": "Einige Flächen wurden weggelassen, weil sie zu schmal sind, um eine Ebene zu haben; falls eine fehlt, zeichnen Sie sie in SketchUp neu und konvertieren Sie erneut."
   },
+  "result.sketchup_face_doubled": {
+    "source": "Faces drawn twice in the same place were written only once; there is nothing to do.",
+    "text": "Flächen, die zweimal an derselben Stelle gezeichnet sind, wurden nur einmal geschrieben; Sie müssen nichts tun."
+  },
   "result.sketchup_face_faults": {
     "source": "Some faces have a fault in the file or couldn't be checked for one; if the shape looks wrong, redraw those faces in SketchUp and convert again.",
     "text": "Einige Flächen haben in der Datei einen Fehler oder konnten nicht darauf geprüft werden; falls die Form falsch aussieht, zeichnen Sie diese Flächen in SketchUp neu und konvertieren Sie erneut."
