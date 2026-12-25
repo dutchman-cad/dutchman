@@ -25,7 +25,8 @@ const MAX_FACES: usize = 20_000;
 const MAX_CURVES: usize = 2_000;
 
 /// A face of the body that can lie along an extruded curve or on a sketch's plane.
-enum Face {
+#[derive(Clone, Copy)]
+pub(super) enum Face {
     Plane {
         origin: Vector,
         normal: Vector,
@@ -72,6 +73,27 @@ pub(super) struct Evidence {
 }
 
 impl Evidence {
+    /// A symmetric extrude that added the outline `corners`, drawn square to `normal`.
+    #[cfg(test)]
+    pub fn symmetric(normal: Vector, corners: &[Vector], half: f64, faces: Vec<Face>) -> Self {
+        let next = corners.iter().cycle().skip(1);
+        Self {
+            sketch: "sketch".to_owned(),
+            origin: corners.first().copied().unwrap_or_default(),
+            normal,
+            axis: None,
+            full_turn: false,
+            fixed: false,
+            ends: Some(Ends { half, cut: false }),
+            curves: corners
+                .iter()
+                .zip(next)
+                .map(|(start, end)| Curve::Line(*start, *end))
+                .collect(),
+            faces,
+        }
+    }
+
     /// What `feature`, an extrude or a revolve, and `body`, as `records` hold it right after the step, say of
     /// where the sketch lies. `None` for another step, or a profile that names no curve.
     pub fn of(feature: &Feature, design: &Design, body: &str, records: &Topology) -> Option<Self> {
@@ -225,6 +247,46 @@ impl Evidence {
             .any(|a| directions.iter().any(|b| !parallel(*a, *b)))
     }
 
+    /// The faces the step swept or ended at, as far as the body in `held` still has them, with the
+    /// sketch moved by `by`.
+    pub fn made<'a>(&self, by: &Placement3x4, held: &'a [Face]) -> Vec<&'a Face> {
+        let origin = moved(self.origin, by);
+        let Some(normal) = unit(turned(self.normal, by)) else {
+            return Vec::new();
+        };
+        let ends: Vec<f64> = match self.ends {
+            Some(ends) => vec![ends.half, -ends.half],
+            None => vec![0.0],
+        };
+        let swept = |face: &&Face| match **face {
+            Face::Plane {
+                origin: at,
+                normal: up,
+            } => {
+                let height = dot(minus(at, origin), normal);
+                (parallel(up, normal) && ends.iter().any(|end| (height - end).abs() <= NEAR))
+                    || self.curves.iter().any(|curve| {
+                        matches!(curve, Curve::Line(start, end)
+                        if square(normal, up)
+                            && [start, end].iter().all(|point| {
+                                dot(minus(moved(**point, by), at), up).abs() <= NEAR
+                            }))
+                    })
+            }
+            Face::Cylinder {
+                origin: at,
+                axis,
+                radius,
+            } => self.curves.iter().any(|curve| {
+                matches!(curve, Curve::Round(center, size)
+                    if parallel(axis, normal)
+                        && (radius - size).abs() <= NEAR
+                        && length(cross(minus(moved(*center, by), at), axis)) <= NEAR)
+            }),
+        };
+        held.iter().filter(swept).collect()
+    }
+
     /// Whether the faces of the body lie about the axis as the lines of the profile do.
     fn turned_about(&self, origin: Vector, axis: Vector) -> bool {
         let distance = |point: Vector| length(cross(minus(point, origin), axis));
@@ -362,12 +424,12 @@ fn states_a_vector(value: &Value) -> bool {
     }
 }
 
-fn moved(point: Vector, by: &Placement3x4) -> Vector {
+pub(super) fn moved(point: Vector, by: &Placement3x4) -> Vector {
     let [x, y, z] = point;
     by.map(|[a, b, c, t]| a * x + b * y + c * z + t)
 }
 
-fn turned(direction: Vector, by: &Placement3x4) -> Vector {
+pub(super) fn turned(direction: Vector, by: &Placement3x4) -> Vector {
     let [x, y, z] = direction;
     by.map(|[a, b, c, _]| a * x + b * y + c * z)
 }
@@ -416,7 +478,7 @@ fn curve(definition: &Value, origin: Vector, x: Vector, y: Vector) -> Option<Cur
 }
 
 /// The plane and cylinder faces of `body`.
-fn faces(body: &str, records: &Topology) -> Option<Vec<Face>> {
+pub(super) fn faces(body: &str, records: &Topology) -> Option<Vec<Face>> {
     let found = surfaces(body, records, MAX_FACES)?;
     Some(
         found

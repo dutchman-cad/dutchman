@@ -14,6 +14,7 @@ mod history_slice;
 mod linked_copy;
 mod missing_parts;
 mod part_list;
+mod pattern_frame;
 mod placed_joints;
 mod poses;
 mod position_bounds;
@@ -5444,9 +5445,19 @@ fn slice(
                 placed.insert(id, IDENTITY);
                 continue;
             }
-            let Some(evidence) = index.evidence.get(id) else {
-                continue;
-            };
+            let fits: Box<dyn Fn(&Placement3x4) -> bool> =
+                if let Some(evidence) = index.evidence.get(id) {
+                    Box::new(move |by: &Placement3x4| evidence.fits(by))
+                } else if let Some(turned) = index.turned.get(id) {
+                    // Its axis can't be moved with a sketch, so it has to turn where it is stated.
+                    if !turned.fits(&IDENTITY, &index.evidence, &placed) {
+                        continue;
+                    }
+                    let placed = &placed;
+                    Box::new(move |by: &Placement3x4| turned.fits(by, &index.evidence, placed))
+                } else {
+                    continue;
+                };
             let between = match inside(&owner) {
                 Some(within) => Some(inverse(&within)),
                 None => here_world
@@ -5454,11 +5465,12 @@ fn slice(
                     .map(|(here, there)| compose(&inverse(&here), &there)),
             };
             // Drawn where the body still is, or before its component moved to its place.
-            let fits: Vec<Placement3x4> = std::iter::once(IDENTITY)
+            let found: Vec<Placement3x4> = std::iter::once(IDENTITY)
                 .chain(between.filter(|by| !poses::close(by, &IDENTITY)))
-                .filter(|by| evidence.fits(by))
+                .filter(|by| fits(by))
                 .collect();
-            if let [by] = fits.as_slice() {
+            drop(fits);
+            if let [by] = found.as_slice() {
                 placed.insert(id, *by);
             }
         }
@@ -6379,6 +6391,9 @@ fn typed_part(
         },
         |step| Ok(slices.states(source)?.shows(step, &part)),
     )?;
+    if !crate::design_history::omitted::OmittedBodies::of(&ir).is_empty() {
+        crate::design_history::omitted::record_born(&mut ir, &slices.states(source)?.born);
+    }
     ir.set_scope(source.scope());
     Ok(ir)
 }
@@ -10206,6 +10221,47 @@ mod tests {
         // A current state the source marks as out of date shows nothing about the step.
         whole["design"]["scopes"][0]["current"][0]["status"] = json!("stale");
         assert!(!index(&whole).evidence.contains_key(&design::feature_id(2)));
+    }
+
+    #[test]
+    fn a_circular_pattern_of_a_placed_step_joins_the_part_where_its_axis_is_proven() {
+        use crate::design_history::tests as design;
+        // The first step made the 10 mm cube. The second one repeats it four times about an axis
+        // along z: about the cube's own middle every copy stands on the cube itself.
+        // The part's component has moved since, so its place doesn't say that the step is its own.
+        let part = |x: f64, count: u32| {
+            let number = |value: f64| json!({"kind":"literal","value":value});
+            let vector = |x: f64, y: f64, z: f64| json!({"x":x,"y":y,"z":z});
+            let pattern = json!({"kind":"pattern","value":{
+                "seeds":{"kind":"features","features":{"at":{"kind":"input"},"picks":{"kind":"named",
+                    "value":[{"target":{"kind":"feature_result","value":design::feature_id(1)}}]}}},
+                "layout":{"kind":"circular","value":{
+                    "axis":{"inputs":[],"after":[],"resolved_in":{},
+                        "resolved":{"origin":vector(x,5.0,0.0),"direction":vector(0.0,0.0,1.0)}},
+                    "angular":{"sides":{"kind":"one"},"increments":[],
+                        "spacing":{"kind":"span","value":{"count":{"kind":"literal","value":count},
+                            "span":number(std::f64::consts::TAU)}}}}},
+                "instances":{"kind":"implicit","value":[]},
+                "native_options":{},"source_settings":{}}});
+            root_timeline_part_stating(true, false, true, false, None, |wire| {
+                let steps = wire["design"]["features"].as_array_mut().unwrap();
+                let step = steps
+                    .iter_mut()
+                    .find(|step| step["id"] == json!(design::feature_id(2)));
+                step.unwrap()["definition"]["operation"] = pattern;
+            })
+        };
+        let held = |part: &Model| {
+            (
+                feature_ids(part).contains(&design::feature_id(2)),
+                refusal(part, &design::feature_id(2)),
+            )
+        };
+        assert_eq!(held(&part(5.0, 4)), (true, None));
+        let unproven = "it changes this part's body, but its place in the part is not proven";
+        // About another axis, or at other angles, the copies stand beside the cube.
+        assert_eq!(held(&part(6.0, 4)), (true, Some(unproven.to_owned())));
+        assert_eq!(held(&part(5.0, 3)), (true, Some(unproven.to_owned())));
     }
 
     #[test]

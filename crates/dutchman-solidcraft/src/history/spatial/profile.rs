@@ -356,6 +356,30 @@ fn map_limited(
     Ok((key, json!({"type": "curves", "loops": loops})))
 }
 
+/// A closed 5 by 5 square of a 3D sketch, with `relations` on it.
+#[cfg(test)]
+pub(in crate::history) fn square(relations: Vec<Value>) -> Value {
+    let corners = [
+        [0.0, 0.0, 0.0],
+        [5.0, 0.0, 0.0],
+        [5.0, 5.0, 0.0],
+        [0.0, 5.0, 0.0],
+    ];
+    let xyz = |[x, y, z]: V3| json!({"x":x,"y":y,"z":z});
+    let next = corners.iter().cycle().skip(1);
+    json!({
+        "spatial_sketches":[{"id":"s","profiles":[{
+            "origin":xyz([0.0; 3]),"normal":xyz([0.0,0.0,1.0]),"u_axis":xyz([1.0,0.0,0.0]),
+            "boundary":(0..4).map(|i| json!({"entity":format!("e{i}"),"reversed":false})).collect::<Vec<_>>()
+        }]}],
+        "spatial_sketch_entities":corners.iter().zip(next).enumerate().map(|(i, (start, end))| {
+            json!({"id":format!("e{i}"),"sketch":"s","geometry":{
+                "kind":"line","start":xyz(*start),"end":xyz(*end)}})
+        }).collect::<Vec<_>>(),
+        "spatial_sketch_constraints":relations
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -367,26 +391,6 @@ mod tests {
             x: [1.0, 0.0, 0.0],
             y: [0.0, 0.0, -1.0],
         }
-    }
-
-    fn square(relations: Vec<Value>) -> Value {
-        let corners = [
-            [0.0, 0.0, 0.0],
-            [5.0, 0.0, 0.0],
-            [5.0, 5.0, 0.0],
-            [0.0, 5.0, 0.0],
-        ];
-        let xyz = |[x, y, z]: V3| json!({"x":x,"y":y,"z":z});
-        json!({
-            "spatial_sketches":[{"id":"s","profiles":[{
-                "origin":xyz(corners[0]),"normal":xyz([0.0,0.0,1.0]),"u_axis":xyz([1.0,0.0,0.0]),
-                "boundary":(0..4).map(|i| json!({"entity":format!("e{i}"),"reversed":false})).collect::<Vec<_>>()
-            }]}],
-            "spatial_sketch_entities":(0..4).map(|i| json!({"id":format!("e{i}"),"sketch":"s","geometry":{
-                "kind":"line","start":xyz(corners[i]),"end":xyz(corners[(i+1)%4])
-            }})).collect::<Vec<_>>(),
-            "spatial_sketch_constraints":relations
-        })
     }
 
     #[test]

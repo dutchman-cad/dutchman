@@ -671,6 +671,8 @@ pub struct StateIndex<'a> {
     resolve_calls: std::cell::Cell<usize>,
     ir: &'a CadIr,
     omitted: OmittedBodies,
+    /// What the states of the whole design prove of this part of it, by step.
+    born: BTreeMap<String, String>,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
     /// The resolved states read last, at most [`KEPT_STATES`] of them and, past
@@ -791,6 +793,7 @@ impl<'a> StateIndex<'a> {
             resolve_calls: std::cell::Cell::new(0),
             ir,
             omitted: OmittedBodies::of(ir),
+            born: super::omitted::born(ir),
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
@@ -1196,7 +1199,10 @@ impl<'a> StateIndex<'a> {
     /// hang together into one solid. With several stopped histories, one can return with a body the
     /// decode doesn't name while another leaves the step's own out. `None` where any of this is not
     /// certain.
-    fn born_beside_omitted(&self, feature: &str) -> Option<String> {
+    pub(crate) fn born_beside_omitted(&self, feature: &str) -> Option<String> {
+        if let Some(body) = self.born.get(feature) {
+            return Some(body.clone());
+        }
         let place = self.outputs.places.get(feature)?;
         let omitted = self
             .omitted
