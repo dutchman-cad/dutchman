@@ -35,6 +35,13 @@ pub(in crate::design_history) struct Paste {
 /// owns it, or `None` where the reader only assumed that component.
 pub(crate) type ListChange = BTreeMap<String, Option<String>>;
 
+/// A body that a step took out of the design.
+pub(crate) struct Taken {
+    pub body: String,
+    /// Whether the step made a body in the same component, so that both would be in one part.
+    pub within: bool,
+}
+
 impl StateIndex<'_> {
     /// The bodies the states stored around `feature` show made or taken away. `None` when there
     /// are none, or the states are not stored or rest on what the reader only assumed.
@@ -52,6 +59,41 @@ impl StateIndex<'_> {
             }
         }
         (!found.is_empty()).then_some(found)
+    }
+
+    /// The bodies the states stored around `feature` show gone. One whose faces go on in another
+    /// body only changed its identity, and is not among them, nor is one without faces.
+    pub(crate) fn taken_by(&self, feature: &str) -> Vec<Taken> {
+        let Some((change, place)) = self
+            .list_change(feature)
+            .zip(self.outputs.places.get(feature))
+        else {
+            return Vec::new();
+        };
+        let Some(((_, before, first), (_, after, last))) =
+            self.bodies_before(place)
+                .zip(bodies(self, place.scope, &place.after))
+        else {
+            return Vec::new();
+        };
+        let made: BTreeSet<&String> = change
+            .iter()
+            .filter(|(id, _)| after.contains_key(*id))
+            .filter_map(|(_, owner)| owner.as_ref())
+            .collect();
+        let goes_on: BTreeSet<String> = after.keys().flat_map(|id| last.faces(id)).collect();
+        change
+            .iter()
+            .filter(|(id, _)| before.contains_key(*id))
+            .filter(|(id, _)| {
+                let faces = first.faces(id);
+                !faces.is_empty() && faces.is_disjoint(&goes_on)
+            })
+            .map(|(id, owner)| Taken {
+                body: id.clone(),
+                within: owner.as_ref().is_some_and(|owner| made.contains(owner)),
+            })
+            .collect()
     }
 
     /// The component that owns `body` in `state`, unless the reader only assumed it. Where a state
@@ -95,7 +137,8 @@ impl StateIndex<'_> {
             .any(|other| positions.get(&other.after).is_none_or(|at| at > here))
     }
 
-    /// Reads the states around the paste `feature`. `sources` are the bodies it states as copied.
+    /// Reads the states around the paste `feature`. `sources` are the bodies it states as copied,
+    /// or, for a `cut`, as moved.
     /// A slice of one part (`sliced`) holds only copies that the whole design proved to lie in
     /// one component. Its own states name no owners, so they are not asked for any, nor whether
     /// another component's body in the same coordinates could be the source.
@@ -103,6 +146,7 @@ impl StateIndex<'_> {
         &self,
         feature: &str,
         sources: Result<Vec<String>, String>,
+        cut: bool,
         sliced: bool,
     ) -> Paste {
         let touched = if self.rests_on_assumed(feature) {
@@ -129,12 +173,14 @@ impl StateIndex<'_> {
             .and_then(|state| self.sole_owner(&state, &touched.made).ok());
         Paste {
             owner,
-            shown: sources.and_then(|sources| self.shows_paste(feature, &sources, touched, sliced)),
+            shown: sources
+                .and_then(|sources| self.shows_paste(feature, &sources, touched, cut, sliced)),
         }
     }
 
     /// Checks that `feature` made one body for each of `sources`, which its input holds, and did
-    /// nothing else to the bodies. A copy beside its source has to lie where the source does, in
+    /// nothing else to the bodies but take the sources away when it is a `cut`. A copy beside its
+    /// source has to lie where the source does, in
     /// the same shape: the reader finds the source by the final design's names, and only the
     /// stored shapes show that it is the right one.
     fn shows_paste(
@@ -142,6 +188,7 @@ impl StateIndex<'_> {
         feature: &str,
         sources: &[String],
         touched: super::Touched,
+        cut: bool,
         sliced: bool,
     ) -> Result<Pasted, String> {
         let named: BTreeSet<&String> = sources.iter().collect();
@@ -151,7 +198,9 @@ impl StateIndex<'_> {
         if !named.iter().all(|id| touched.held.contains(id)) {
             return Err("its source body is not in the state before it".into());
         }
-        if !touched.changed.is_empty() || !touched.gone.is_empty() {
+        let gone: BTreeSet<&String> = touched.gone.iter().collect();
+        let expected = if cut { named } else { BTreeSet::new() };
+        if !touched.changed.is_empty() || gone != expected {
             return Err(
                 "the stored states show it changing other bodies, which is not supported yet"
                     .into(),
@@ -185,7 +234,7 @@ impl StateIndex<'_> {
         if elsewhere && self.may_be_given_after(place) {
             return Err("a later step can have moved the copy or its source to another component, so the component each was in here is not certain; this is not supported yet".into());
         }
-        if !elsewhere {
+        if !elsewhere && !cut {
             let ([source], [made]) = (sources, touched.made.as_slice()) else {
                 return Err("copying several bodies in one paste is not supported yet".into());
             };

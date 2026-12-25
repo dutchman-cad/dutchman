@@ -256,6 +256,12 @@ fn project_operation(
             super::sheet::project(payload(operation), feature, plan, sketches, binder)
         }
         Some("stored") => {
+            if super::body::pasted::is_cut(operation) {
+                return Err(super::body::pasted::cut_refusal(operation, feature, plan));
+            }
+            if let Some(reason) = plan.cuts.get(feature) {
+                return Err(reason.clone());
+            }
             let value = payload(operation);
             refuse_stated(
                 value,

@@ -4072,6 +4072,65 @@ fn a_body_copied_into_another_component_is_a_stored_body() {
     }
 }
 
+/// A cut and paste as cadmpeg states it: stored bodies linked to a source that goes.
+fn cut_of(resolved: Option<&str>) -> Value {
+    json!({"kind":"stored","value":{"bodies":["synthetic:pasted:body#0"],"tessellations":[],
+        "origin":{"kind":"linked","source":paste_source(resolved)},
+        "native_options":{"f3d:source_removed":
+            {"kind":"bool","value":{"kind":"literal","value":true}}},
+        "source_settings":{}}})
+}
+
+#[test]
+fn a_cut_body_never_stays_beside_its_paste() {
+    use crate::design_history::{kept_copy, KeptCopy};
+    let source = ("source", 20.0, Some(SCOPE));
+    let elsewhere = ("pasted", 5.0, Some(OTHER));
+    let within = ("pasted", 20.0, Some(SCOPE));
+    let project = |operation: &Value, after: Held| {
+        let (row, messages) = project_paste(operation.clone(), Some(&[source]), after);
+        let kept = match kept_copy(PASTE, operation, &row) {
+            Some(KeptCopy::Stored(bodies)) => bodies,
+            _ => Vec::new(),
+        };
+        let kind = row["definition"]["value"]["kind"].clone();
+        (kind, kept, messages)
+    };
+    let cut = cut_of(Some(SOURCE));
+    // The part the body lands in keeps it as a stored body; the whole design stops there.
+    let (kind, kept, messages) = project(&cut, &[elsewhere]);
+    assert_eq!(kind, "native");
+    assert_eq!(kept, ["synthetic:pasted:body#0"]);
+    assert!(messages.contains("into another component"), "{messages}");
+    for (operation, after, reason) in [
+        (&cut, &[within][..], "takes a body out of its component"),
+        // The states still hold the source.
+        (&cut, &[source, elsewhere][..], "changing other bodies"),
+        (
+            &cut_of(None),
+            &[elsewhere][..],
+            "its source body is not resolved",
+        ),
+    ] {
+        let (kind, kept, messages) = project(operation, after);
+        assert_eq!(kind, "native");
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(messages.contains(reason), "{messages}");
+    }
+    // Without the option the states show what goes: a body of the same component would be there
+    // twice. One of another component is for its own part to leave.
+    let mut plain = cut;
+    plain["value"]["native_options"] = json!({});
+    for (after, expected) in [
+        (&[within][..], "native"),
+        (&[elsewhere][..], "base_feature"),
+        (&[source, within][..], "base_feature"),
+    ] {
+        let (kind, _, messages) = project(&plain, after);
+        assert_eq!(kind, expected, "{messages}");
+    }
+}
+
 #[test]
 fn a_copy_is_compared_by_its_surfaces_and_not_by_its_corners_alone() {
     let source = ("source", 20.0, None);

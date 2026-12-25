@@ -3,17 +3,24 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadmpeg_ir::design::feature::FeatureOperation as Operation;
+use cadmpeg_ir::design::feature::{Feature, FeatureOperation as Operation};
 use cadmpeg_ir::document::Design;
+use serde_json::Value;
 
 use super::{slicing, stored_states, strings};
-use crate::design_history::{kept_copy, KeptCopy, PASTE_CHANGES_BODIES};
+use crate::design_history::{
+    is_cut, kept_copy, paste_sources, KeptCopy, CUT_WITHIN, PASTE_CHANGES_BODIES,
+};
 
 /// Why a paste that made bodies of several parts is refused in each of them.
 pub(super) const SHARED: &str =
     "it pastes bodies into this part and into another, which is not supported yet";
 const UNPROVEN: &str = "the stored states of the whole design do not prove which body it copies, or into which component; this is not supported yet";
 
+const UNPROVEN_CUT: &str = "the stored states of the whole design do not prove which body it moves, or into which component; this is not supported yet";
+/// Why the part a body leaves stops at the step that takes it.
+pub(super) const LEAVES: &str =
+    "it moves a body of this part into another component, which is not supported yet";
 const USES_PASTED: &str = "it uses a face, an edge or a body of a pasted component that lies elsewhere than this part, which is not supported yet";
 
 /// The pastes of a design, as one part of it sees them.
@@ -25,6 +32,8 @@ pub(super) struct Pastes<'a> {
     pub refused: BTreeMap<String, &'static str>,
     /// Those that made a body of this part and one of another.
     pub shared: BTreeSet<&'a str>,
+    /// Steps of other parts that take away a body this part's steps work on.
+    pub leaving: BTreeSet<&'a str>,
     /// Those that made only bodies of other parts.
     elsewhere: BTreeSet<&'a str>,
 }
@@ -40,18 +49,18 @@ impl<'a> Pastes<'a> {
     ) -> Result<Self, String> {
         let mut found = Self::default();
         for feature in &design.features {
-            if !matches!(feature.definition.operation, Operation::Extract(_)) {
-                continue;
-            }
             let Some((id, entry)) = rows.get_key_value(feature.id.as_str()) else {
                 continue;
             };
-            let operation = serde_json::to_value(&feature.definition.operation)
-                .map_err(|err| err.to_string())?;
+            let Some(operation) = paste_operation(feature)? else {
+                continue;
+            };
             let (made, stored) = match kept_copy(id, &operation, entry.row) {
                 None => continue,
                 Some(KeptCopy::Unproven) => {
-                    found.refused.insert(id.clone(), UNPROVEN);
+                    let cut = is_cut(&operation);
+                    let reason = if cut { UNPROVEN_CUT } else { UNPROVEN };
+                    found.refused.insert(id.clone(), reason);
                     continue;
                 }
                 Some(KeptCopy::Stored(made)) => (made, true),
@@ -142,4 +151,79 @@ impl<'a> Pastes<'a> {
         }
         Ok(())
     }
+
+    /// Finds the active steps that take away a body a step in `keep` works on, unless a body of
+    /// the part goes on from it. Without them the part would keep that body. The stored states
+    /// show which bodies go, also where the step does not say so; one that says only that a body
+    /// goes, and not which, stops no part.
+    pub fn follow_cuts(
+        &mut self,
+        design: &Design,
+        rows: &'a BTreeMap<String, slicing::Entry<'_>>,
+        index: &stored_states::Index,
+        bodies: &[&str],
+        keep: &BTreeMap<&str, ()>,
+        scopes: &BTreeMap<String, &str>,
+    ) -> Result<(), String> {
+        for feature in &design.features {
+            let Some((id, entry)) = rows.get_key_value(feature.id.as_str()) else {
+                continue;
+            };
+            if entry.row.get("suppressed").and_then(Value::as_bool) == Some(true)
+                || entry
+                    .row
+                    .pointer("/source_properties/rolled_back")
+                    .is_some()
+            {
+                continue;
+            }
+            let mut taken = index.taken.get(id).cloned().unwrap_or_default();
+            if let Some(operation) = paste_operation(feature)?.filter(is_cut) {
+                taken.extend(paste_sources(&operation).unwrap_or_default());
+            }
+            let gone: BTreeSet<String> = taken
+                .into_iter()
+                .filter_map(|body| {
+                    let mut lines = index.holders(&body);
+                    if lines.iter().any(|body| bodies.contains(&body.as_str())) {
+                        return None;
+                    }
+                    lines.insert(body);
+                    Some(lines)
+                })
+                .flatten()
+                .collect();
+            let works_on = |step: &&str| {
+                *step != id.as_str()
+                    && scopes.get(*step) == scopes.get(id)
+                    && index
+                        .feature_bodies
+                        .get(*step)
+                        .is_some_and(|changed| !changed.is_disjoint(&gone))
+            };
+            if gone.is_empty() || !keep.keys().any(works_on) {
+                continue;
+            }
+            if keep.contains_key(id.as_str()) {
+                self.refused.entry(id.clone()).or_insert(CUT_WITHIN);
+                self.stored.remove(id);
+            } else {
+                self.leaving.insert(id);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The operation of a feature that can be a paste of bodies, as the design states it.
+fn paste_operation(feature: &Feature) -> Result<Option<Value>, String> {
+    if !matches!(
+        feature.definition.operation,
+        Operation::Extract(_) | Operation::Stored { .. } | Operation::Native { .. }
+    ) {
+        return Ok(None);
+    }
+    serde_json::to_value(&feature.definition.operation)
+        .map(Some)
+        .map_err(|err| err.to_string())
 }

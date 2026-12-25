@@ -6024,6 +6024,15 @@ fn slice(
             &body_owners,
             &same_place,
         )?;
+        if !saved_edges_only && !bodies.is_empty() {
+            pastes.follow_cuts(&model.ir.design, rows, index, bodies, &keep, &scopes)?;
+        }
+        for id in &pastes.leaving {
+            let id = *id;
+            refused.insert(id.to_owned(), pastes::LEAVES);
+            carried_features.insert(id.to_owned());
+            keep.insert(id, ());
+        }
     }
     taken.pasted = pastes.stored;
     taken.refused = pastes.refused;
@@ -8897,6 +8906,54 @@ mod tests {
                 .map(|body| body.id.as_str())
                 .collect();
             assert_eq!(bodies, [body]);
+        }
+    }
+
+    /// A step that pastes a body into the other component as stored geometry. With `source`,
+    /// what it states of a source that goes.
+    fn cut_step(source: Option<Value>) -> Value {
+        use crate::design_history::tests as design;
+        let mut paste = json!({"kind": "stored", "value": {"bodies": [PASTED],
+            "tessellations": [], "origin": {"kind": "base"}, "native_options": {},
+            "source_settings": {}}});
+        if let Some(source) = source {
+            paste["value"]["origin"] = json!({"kind": "linked", "source": source});
+            paste["value"]["native_options"]["f3d:source_removed"] =
+                json!({"kind": "bool", "value": {"kind": "literal", "value": true}});
+        }
+        let mut paste = design::feature(2, "Paste", paste);
+        paste["component"] = json!(PASTED_INTO);
+        paste
+    }
+
+    #[test]
+    fn a_cut_body_leaves_its_part_and_is_a_stored_body_where_it_lands() {
+        let gone = "synthetic:gone:body#0";
+        let unread = json!({"at": {"kind": "input"}, "picks": {"kind": "unread"}});
+        let before: Owned = &[("cube", BLOCK), ("gone", BLOCK)];
+        let moved: Owned = &[("cube", BLOCK), ("pasted", PASTED_INTO)];
+        let copied: Owned = &[("cube", BLOCK), ("gone", BLOCK), ("pasted", PASTED_INTO)];
+        for (source, after, leaves, lands) in [
+            (Some(body_pick(gone)), moved, true, true),
+            // The states alone show that the body goes, and that none does.
+            (None, moved, true, true),
+            (None, copied, false, true),
+            // Neither the step nor the states say which body goes: Block is not stopped for it.
+            (Some(unread), copied, false, false),
+        ] {
+            let steps = vec![block_step(), cut_step(source)];
+            let states = &[(1, before), (2, after)];
+            let [from, to] = Pasting { steps, states }.slices().map(Option::unwrap);
+            // The history of the part it leaves stops there, so its final shape stands.
+            let left = step_in(&from, 2).map(|(operation, _)| operation.to_string());
+            let named = left.as_ref().is_some_and(|left| {
+                left.contains("dutchman:validation-refused") && left.contains("of this part into")
+            });
+            assert_eq!((left.is_some(), named), (leaves, leaves), "{left:?}");
+            let (landed, _) = step_in(&to, 2).unwrap();
+            let stored = landed["kind"] == "stored" && landed["value"]["origin"]["kind"] == "base";
+            assert_eq!(stored, lands, "{landed}");
+            assert!(!landed.to_string().contains(gone), "{landed}");
         }
     }
 

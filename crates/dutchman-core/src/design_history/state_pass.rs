@@ -174,7 +174,9 @@ pub(super) fn read(
         if plan.joins_unread_targets(id) {
             reads.push((index.nearest_visit(id), Read::MayHoldBodies(at)));
         }
-        if operation(plan, id).is_some_and(|step| body::pasted::is_copy(id, step)) {
+        if operation(plan, id)
+            .is_some_and(|step| body::pasted::is_copy(id, step) || body::pasted::is_cut(step))
+        {
             reads.push((index.step_visit(id), Read::Pasted(at)));
         }
         reads.push((index.step_visit(id), Read::Step(at)));
@@ -207,6 +209,7 @@ pub(super) fn read(
     let mut touched_bodies = BTreeMap::new();
     let mut pastes = BTreeMap::new();
     let mut changing = Vec::new();
+    let mut cuts = BTreeMap::new();
     let mut hole_targets = BTreeMap::new();
     let mut hole_changes = BTreeMap::new();
     let mut input_wires = BTreeMap::new();
@@ -350,7 +353,12 @@ pub(super) fn read(
                 };
                 pastes.insert(
                     id.clone(),
-                    index.paste(id, body::pasted::sources(step), plan.sliced),
+                    index.paste(
+                        id,
+                        body::pasted::sources(step),
+                        body::pasted::is_cut(step),
+                        plan.sliced,
+                    ),
                 );
             }
             Read::Seeds(id) => {
@@ -389,6 +397,14 @@ pub(super) fn read(
                     && changes_its_component(plan, index, id)
                 {
                     changing.push(id.clone());
+                }
+                // A slice does not decide it, for the reason `changes_its_component` gives.
+                if !plan.sliced
+                    && id.starts_with("f3d:")
+                    && operation(plan, id).and_then(kind) == Some("stored")
+                    && index.taken_by(id).iter().any(|taken| taken.within)
+                {
+                    cuts.insert(id.clone(), body::pasted::CUT_WITHIN.to_owned());
                 }
                 if operation(plan, id).is_some_and(super::body::removes_an_unread_body) {
                     if let Some(bodies) = index.removed_bodies(id) {
@@ -496,6 +512,7 @@ pub(super) fn read(
     plan.touched_bodies = touched_bodies;
     place_pastes(plan, &pastes);
     plan.pastes = pastes;
+    plan.cuts = cuts;
     plan.hole_targets = hole_targets;
     plan.hole_changes = hole_changes;
     plan.input_wires = input_wires;

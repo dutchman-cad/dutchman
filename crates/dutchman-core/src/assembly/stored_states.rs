@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use cadmpeg_ir::design::evaluation::{
     Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
 };
+use cadmpeg_ir::design::feature::{Feature, FeatureOperation};
 use cadmpeg_ir::design::ids::ContainerId;
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position, RecordRef};
 use cadmpeg_ir::design::scope::DesignScope;
@@ -43,6 +44,8 @@ pub(super) struct Index {
     pub consumed: super::consumed::Consumed,
     /// The bodies each pasted component made or took away, as the states of the whole design show.
     pub pasted: BTreeMap<String, BTreeSet<String>>,
+    /// The bodies each stored-body step of Fusion took out of the design.
+    pub taken: BTreeMap<String, BTreeSet<String>>,
     /// The features with two stored states that only they stand between, so that the difference
     /// shows everything they change.
     pub isolated: BTreeSet<String>,
@@ -64,6 +67,8 @@ enum Read<'a> {
     State(&'a Evaluation),
     /// The bodies a step made.
     Step(&'a str),
+    /// The bodies a stored-body step or a pasted component made or took away.
+    Lists(&'a Feature),
 }
 
 /// What is noted of a stored state while it is at hand.
@@ -209,6 +214,7 @@ impl Index {
             consumed: super::consumed::Consumed::default(),
             isolated: BTreeSet::new(),
             pasted: BTreeMap::new(),
+            taken: BTreeMap::new(),
             descendants: BTreeMap::new(),
             bodies_of: Vec::new(),
             reach: BTreeMap::new(),
@@ -338,7 +344,17 @@ impl Index {
         let steps = shape
             .iter()
             .map(|&feature| (stored.step_visit(feature), Read::Step(feature)));
-        let mut reads: Vec<(usize, Read<'_>)> = states.chain(steps).collect();
+        let lists = ir
+            .design
+            .features
+            .iter()
+            .filter(|feature| match &feature.definition.operation {
+                FeatureOperation::Stored { .. } => feature.id.as_str().starts_with("f3d:"),
+                FeatureOperation::Native { kind, .. } => kind.as_str() == "f3d:CopyPaste",
+                _ => false,
+            })
+            .map(|feature| (stored.step_visit(feature.id.as_str()), Read::Lists(feature)));
+        let mut reads: Vec<(usize, Read<'_>)> = states.chain(steps).chain(lists).collect();
         reads.sort_by_key(|(visit, _)| *visit);
         let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
         let mut stated: BTreeMap<&str, Stated> = BTreeMap::new();
@@ -359,19 +375,34 @@ impl Index {
                         );
                     }
                 }
-                Read::Step(feature) => made.push((feature, stored.proven_made_by(feature))),
-            }
-        }
-        for feature in &ir.design.features {
-            let id = feature.id.as_str();
-            if matches!(&feature.definition.operation,
-                cadmpeg_ir::design::feature::FeatureOperation::Native { kind, .. }
-                    if kind.as_str() == "f3d:CopyPaste")
-            {
-                if let Some(change) = stored.list_change(id) {
-                    self.pasted
-                        .insert(id.to_owned(), change.into_keys().collect());
+                Read::Lists(feature) => {
+                    let id = feature.id.as_str();
+                    if id.starts_with("f3d:")
+                        && matches!(
+                            feature.definition.operation,
+                            cadmpeg_ir::design::feature::FeatureOperation::Stored { .. }
+                        )
+                    {
+                        let taken: BTreeSet<String> = stored
+                            .taken_by(id)
+                            .into_iter()
+                            .map(|taken| taken.body)
+                            .collect();
+                        if !taken.is_empty() {
+                            self.taken.insert(id.to_owned(), taken);
+                        }
+                    }
+                    if matches!(&feature.definition.operation,
+                        cadmpeg_ir::design::feature::FeatureOperation::Native { kind, .. }
+                            if kind.as_str() == "f3d:CopyPaste")
+                    {
+                        if let Some(change) = stored.list_change(id) {
+                            self.pasted
+                                .insert(id.to_owned(), change.into_keys().collect());
+                        }
+                    }
                 }
+                Read::Step(feature) => made.push((feature, stored.proven_made_by(feature))),
             }
         }
         let mut links: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();

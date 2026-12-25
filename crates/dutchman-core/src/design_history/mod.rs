@@ -106,7 +106,7 @@ use crate::{Report, Severity};
 
 use json::{kind, payload, text};
 
-pub(crate) use body::pasted::{kept_copy, KeptCopy};
+pub(crate) use body::pasted::{is_cut, kept_copy, sources as paste_sources, KeptCopy, CUT_WITHIN};
 pub(crate) use ops::PASTE_CHANGES_BODIES;
 pub use parameters::Parameter;
 pub(crate) use split::{
@@ -955,6 +955,8 @@ struct Plan<'a> {
     touched_bodies: BTreeMap<String, Result<states::Touched, String>>,
     /// What the states around each paste of bodies show of it.
     pastes: BTreeMap<String, states::Paste>,
+    /// Why each stored body that takes another one out of the design stops the history.
+    cuts: BTreeMap<String, String>,
     /// The one body each hole with unread targets changes among several, or why none is proven.
     hole_targets: BTreeMap<String, Result<String, String>>,
     /// The same for a hole beside a stored state that leaves bodies out. The hole's own size
@@ -1401,6 +1403,7 @@ impl<'a> Plan<'a> {
             removed_bodies: BTreeMap::new(),
             touched_bodies: BTreeMap::new(),
             pastes: BTreeMap::new(),
+            cuts: BTreeMap::new(),
             hole_targets: BTreeMap::new(),
             hole_changes: BTreeMap::new(),
             input_wires: BTreeMap::new(),
