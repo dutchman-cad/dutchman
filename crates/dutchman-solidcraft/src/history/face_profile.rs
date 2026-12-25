@@ -5,7 +5,8 @@
 //! face (its ends, the point halfway along its carrier and the tangent there), and each
 //! edge's faces. So the face is rebuilt from its boundary:
 //!
-//! - Every edge must be a straight line, a circular arc or a full circle, all in one plane.
+//! - Every edge must be a straight line, a circular arc, a full circle, or a piece of an
+//!   ellipse, all in one plane.
 //!   The plane comes from the boundary's points, never from the final model.
 //! - The edges must chain into closed loops. Loops inside loops are holes, as SolidCraft's
 //!   own profile rule has them.
@@ -30,6 +31,7 @@ use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
 pub(crate) mod carried;
+mod ellipse;
 mod stated;
 
 /// Most faces one profile may select, and edges all of them may have.
@@ -65,6 +67,7 @@ pub(super) enum Edge {
         radius: f64,
         axis: V3,
     },
+    Ellipse(ellipse::Ellipse),
 }
 
 impl Edge {
@@ -72,6 +75,7 @@ impl Edge {
         match self {
             Edge::Line { start, end } | Edge::Arc { start, end, .. } => (*start, *end),
             Edge::Circle { start, .. } => (*start, *start),
+            Edge::Ellipse(piece) => (piece.start, piece.end),
         }
     }
 
@@ -93,6 +97,7 @@ impl Edge {
                 radius * (first + second)
             }
             Edge::Circle { radius, .. } => TAU * radius,
+            Edge::Ellipse(piece) => piece.length(),
         }
     }
 }
@@ -135,6 +140,7 @@ pub(super) fn same_outline(a: &[Edge], b: &[Edge]) -> bool {
                     ..
                 },
             ) => close(*ac, *bc) && (ar - br).abs() < NEAR && dot(*aa, *ba).abs() > 1.0 - ANGLE,
+            (Edge::Ellipse(a), Edge::Ellipse(b)) => a.same(b),
             _ => false,
         }
     };
@@ -316,6 +322,18 @@ pub(super) fn outline_contains(edges: &[Edge], corners: &[V3], u: V3, v: V3, poi
                     }
                 }
             }
+            Edge::Ellipse(piece) => {
+                if !piece.encloses(point) {
+                    continue;
+                }
+                let c = flat(piece.center);
+                let along = piece.points();
+                for (a, b) in along.iter().zip(along.iter().skip(1)) {
+                    if side(flat(*a), flat(*b), p) * side(flat(*a), flat(*b), c) < 0.0 {
+                        within = !within;
+                    }
+                }
+            }
         }
     }
     within
@@ -420,6 +438,7 @@ pub(super) fn map(
             let mid = match edge {
                 Edge::Line { start, end } => scale(add(*start, *end), 0.5),
                 Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => *mid,
+                Edge::Ellipse(piece) => piece.mid,
             };
             [start, mid, end]
         })
@@ -539,6 +558,7 @@ impl Proof {
                         "end_angle": end,
                     })
                 }
+                Edge::Ellipse(piece) => piece.entity(at, self.x, y),
             };
             entities.push(json!({
                 "id": format!("face-edge-{k}"),
@@ -581,6 +601,7 @@ pub(super) fn bounds_by(ctx: &Context, at: impl Fn(V3) -> f64) -> Option<(f64, f
                     take(probe);
                 }
             }
+            Edge::Ellipse(piece) => piece.points().into_iter().for_each(|p| take(at(p))),
         }
     }
     (low.is_finite() && high.is_finite()).then_some((low, high))
@@ -1228,6 +1249,7 @@ fn cylinder_proof(mut face: Boundary, cylinder: &Cylinder) -> Result<Proof, Stri
             Edge::Line { .. } => continue,
             Edge::Arc { center, .. } => (*center, edge_sweep(edge).abs()),
             Edge::Circle { center, .. } => (*center, TAU),
+            Edge::Ellipse(_) => return Err(NOT_ROUND.to_owned()),
         };
         let along = dot(sub(center, cylinder.origin), cylinder.axis);
         if (along - cylinder.low).abs() <= NEAR {
@@ -1293,6 +1315,7 @@ impl Sweep {
                 Edge::Arc { center, radius, .. } | Edge::Circle { center, radius, .. } => {
                     ([*center, *center], *radius)
                 }
+                Edge::Ellipse(piece) => ([piece.center, piece.center], piece.reach()),
             };
             for point in ends {
                 low = low.min(self.height(point) - reach * tilt);
@@ -1317,11 +1340,11 @@ impl Sweep {
         let mut rings = Vec::new();
         for boundary in &face.proof.faces {
             for ring in loops(&boundary.edges)? {
-                rings.push(
-                    ring.iter()
-                        .map(|(index, _)| Ok(self.curve(boundary.edges.get(*index).ok_or(BAD)?)))
-                        .collect::<Result<Vec<_>, String>>()?,
-                );
+                let mut curves = Vec::new();
+                for (index, _) in ring {
+                    curves.extend(self.curves(boundary.edges.get(index).ok_or(BAD)?));
+                }
+                rings.push(curves);
             }
         }
         Ok(Some(Sheet {
@@ -1335,13 +1358,21 @@ impl Sweep {
     }
 
     /// An edge parallel to the start plane, or a straight one, as the sweep sees it.
-    fn curve(&self, edge: &Edge) -> Curve {
+    /// An ellipse's piece is seen as short straight lines.
+    fn curves(&self, edge: &Edge) -> Vec<Curve> {
+        let line = |start: V3, end: V3| Curve::Line {
+            start: self.flat(start),
+            end: self.flat(end),
+        };
         let (center, radius) = match edge {
-            Edge::Line { start, end } => {
-                return Curve::Line {
-                    start: self.flat(*start),
-                    end: self.flat(*end),
-                }
+            Edge::Line { start, end } => return vec![line(*start, *end)],
+            Edge::Ellipse(piece) => {
+                let along = piece.points();
+                return along
+                    .iter()
+                    .zip(along.iter().skip(1))
+                    .map(|(a, b)| line(*a, *b))
+                    .collect();
             }
             Edge::Arc { center, radius, .. } | Edge::Circle { center, radius, .. } => {
                 (self.flat(*center), *radius)
@@ -1352,12 +1383,12 @@ impl Sweep {
             Edge::Arc { axis, .. } => edge_sweep(edge) * dot(*axis, cross(self.x, self.y)).signum(),
             _ => TAU,
         };
-        Curve::Arc {
+        vec![Curve::Arc {
             center,
             radius,
             from: (v - center[1]).atan2(u - center[0]),
             turn,
-        }
+        }]
     }
 
     /// The area a cylinder covers, at least. `None` for one the sweep runs along.
@@ -1649,6 +1680,7 @@ fn entry_face(
             Edge::Circle { radius, .. } => {
                 radius * (2.0 * (TAU / (4.0 * f64::from(CIRCLE_STEPS))).sin().powi(2))
             }
+            Edge::Ellipse(piece) => piece.sagitta(),
         })
         .fold(0.0, f64::max);
     face.area = area(face, origin, x, y)?;
@@ -1708,6 +1740,7 @@ fn samples(face: &Boundary) -> Vec<V3> {
             let mid = match edge {
                 Edge::Line { start, end } => scale(add(*start, *end), 0.5),
                 Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => *mid,
+                Edge::Ellipse(piece) => piece.mid,
             };
             [start, mid, end]
         })
@@ -1724,6 +1757,7 @@ fn point_in(face: &Boundary, planar_only: bool, deep: bool) -> Result<V3, String
             let mid = match edge {
                 Edge::Line { start, end } => scale(add(*start, *end), 0.5),
                 Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => *mid,
+                Edge::Ellipse(piece) => piece.mid,
             };
             [start, mid, end]
         })
@@ -1783,6 +1817,7 @@ fn planar_point_with_clearance(
             Edge::Circle { radius, .. } => {
                 radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
             }
+            Edge::Ellipse(piece) => piece.sagitta(),
         };
         error.max(sagitta)
     });
@@ -1867,6 +1902,7 @@ fn planar_rings(
                         polygon.push([c[0] + radius * at.cos(), c[1] + radius * at.sin()]);
                     }
                 }
+                Edge::Ellipse(piece) => polygon.extend(inner_points(piece, forward).map(flat)),
                 Edge::Circle { center, radius, .. } => {
                     let c = flat(*center);
                     polygon.clear();
@@ -1977,7 +2013,7 @@ fn cylinder_carrier(face: &Boundary, require_seam: bool) -> Result<Cylinder, Str
                 radius,
                 ..
             } => Some((*center, *radius, *start, true)),
-            Edge::Line { .. } => None,
+            Edge::Line { .. } | Edge::Ellipse(_) => None,
         })
         .collect();
     let (first, rest) = curved.split_first().ok_or(NOT_ROUND)?;
@@ -2001,7 +2037,9 @@ fn cylinder_carrier(face: &Boundary, require_seam: bool) -> Result<Cylinder, Str
             Edge::Line { start, end } => {
                 unit(sub(*end, *start)).is_none_or(|line| norm(cross(line, axis)) > ANGLE)
             }
-            _ => false,
+            // A slanted cut leaves no wall of one height.
+            Edge::Ellipse(_) => true,
+            Edge::Arc { .. } | Edge::Circle { .. } => false,
         })
     {
         return Err(NOT_ROUND.to_owned());
@@ -2582,7 +2620,10 @@ fn coincide(a: &Edge, b: &Edge) -> bool {
             let (low, high) = (along(*from).min(along(*to)), along(*from).max(along(*to)));
             off(*from) <= NEAR && off(*to) <= NEAR && high.min(a.length()) - low.max(0.0) > NEAR
         }
-        (Edge::Line { .. }, _) | (_, Edge::Line { .. }) => false,
+        (Edge::Ellipse(a), Edge::Ellipse(b)) => a.overlaps(b),
+        (Edge::Line { .. } | Edge::Ellipse(_), _) | (_, Edge::Line { .. } | Edge::Ellipse(_)) => {
+            false
+        }
         _ => {
             let (Some((center, radius, axis)), Some((other, size, turned))) =
                 (carrier(a), carrier(b))
@@ -2628,7 +2669,7 @@ fn turn_from(edge: &Edge, axis: V3) -> Option<(V3, f64)> {
 
 const BAD: &str = "a boundary edge of its face is malformed";
 
-/// One sampled edge as a line, an arc or a circle.
+/// One sampled edge as a line, an arc, a circle, or a piece of an ellipse.
 fn edge(row: &Value) -> Result<Edge, String> {
     let mid = v3(row.get("interior")).ok_or(BAD)?;
     let start = v3(row.get("start")).ok_or("a boundary edge of its face has no end position")?;
@@ -2642,6 +2683,10 @@ fn edge(row: &Value) -> Result<Edge, String> {
         let radius = norm(diameter) / 2.0;
         let straight = unit(diameter).ok_or(BAD)?;
         if radius <= NEAR || dot(straight, tangent).abs() > ANGLE {
+            return Err("a closed boundary edge of its face is not a circle".to_owned());
+        }
+        // A whole ellipse that starts on one of its axes has the same samples.
+        if ellipse::on_one(row) {
             return Err("a closed boundary edge of its face is not a circle".to_owned());
         }
         let axis = unit(cross(diameter, tangent)).ok_or(BAD)?;
@@ -2690,6 +2735,10 @@ fn edge(row: &Value) -> Result<Edge, String> {
     {
         return Err("a boundary edge of its face is neither a line nor a circular arc".to_owned());
     }
+    // An ellipse's piece that lies evenly about one of its axes has the samples of an arc.
+    if let Some(piece) = ellipse::Ellipse::read(row)? {
+        return Ok(Edge::Ellipse(piece));
+    }
     Ok(Edge::Arc {
         start,
         mid,
@@ -2727,6 +2776,7 @@ fn plane(faces: &[Boundary], points: &[V3]) -> Result<(V3, V3), String> {
             .flat_map(|face| &face.edges)
             .find_map(|edge| match edge {
                 Edge::Arc { axis, .. } | Edge::Circle { axis, .. } => Some(*axis),
+                Edge::Ellipse(piece) => piece.normal(),
                 Edge::Line { .. } => None,
             }),
     }
@@ -2752,6 +2802,9 @@ fn plane(faces: &[Boundary], points: &[V3]) -> Result<(V3, V3), String> {
             Edge::Arc { axis, .. } | Edge::Circle { axis, .. } => {
                 norm(cross(*axis, normal)) > ANGLE
             }
+            Edge::Ellipse(piece) => piece
+                .normal()
+                .is_none_or(|axis| norm(cross(axis, normal)) > ANGLE),
             Edge::Line { .. } => false,
         })
     {
@@ -2810,6 +2863,13 @@ fn rings(face: &Boundary, origin: V3, x: V3, y: V3) -> Result<Vec<Ring>, String>
                         let at = first + turn * f64::from(k) / f64::from(ARC_STEPS);
                         polygon.push([c[0] + radius * at.cos(), c[1] + radius * at.sin()]);
                     }
+                }
+                Edge::Ellipse(piece) => {
+                    let c = flat(piece.center);
+                    let swept = piece.swept(normal);
+                    twice += if forward { swept } else { -swept } + c[0] * (q[1] - p[1])
+                        - c[1] * (q[0] - p[0]);
+                    polygon.extend(inner_points(piece, forward).map(flat));
                 }
                 Edge::Circle { center, radius, .. } => {
                     let c = flat(*center);
@@ -3082,6 +3142,16 @@ fn share_an_edge(faces: &[Boundary]) -> bool {
             .flat_map(|other| &other.edges)
             .any(|b| face.edges.iter().any(|a| same_edge(a, b)))
     })
+}
+
+/// The points along an ellipse's piece between its ends, in the order it is walked.
+fn inner_points(piece: &ellipse::Ellipse, forward: bool) -> impl Iterator<Item = V3> {
+    let mut points = piece.points();
+    if !forward {
+        points.reverse();
+    }
+    points.pop();
+    points.into_iter().skip(1)
 }
 
 const ARC_STEPS: u32 = 16;
@@ -3435,6 +3505,7 @@ fn contains_hole_face(
             Edge::Circle { radius, .. } => {
                 radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
             }
+            Edge::Ellipse(piece) => piece.sagitta(),
         })
         .fold(0.0, f64::max);
     let entry = EntryFace {
@@ -3538,6 +3609,7 @@ fn moved(edge: &Edge, by: V3) -> Edge {
             radius: *radius,
             axis: *axis,
         },
+        Edge::Ellipse(piece) => Edge::Ellipse(piece.moved(by)),
     }
 }
 
@@ -3678,6 +3750,7 @@ fn not_found(face: &Boundary, nearest: Option<Nearest<'_>>) -> String {
                     Edge::Line { .. } => "line",
                     Edge::Arc { .. } => "arc",
                     Edge::Circle { .. } => "circle",
+                    Edge::Ellipse(_) => "ellipse",
                 };
                 format!("{kind} {}-{} long {:.4}", shown(a), shown(b), edge.length())
             });
@@ -3863,7 +3936,8 @@ fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
         };
         let part = match edge {
             Edge::Line { .. } => rebuilt.length,
-            _ => piece_turn(edge, rebuilt).unwrap_or(0.0),
+            Edge::Ellipse(piece) => piece.covered_by(rebuilt),
+            Edge::Arc { .. } | Edge::Circle { .. } => piece_turn(edge, rebuilt).unwrap_or(0.0),
         };
         if let Some(total) = covered.get_mut(k) {
             *total += part;
@@ -3876,16 +3950,17 @@ fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
             Edge::Line { .. } => *total == 0.0,
             Edge::Arc { .. } => (total - edge_sweep(edge).abs()).abs() <= TURN_SLACK,
             Edge::Circle { .. } => (total - TAU).abs() <= TURN_SLACK,
+            Edge::Ellipse(piece) => (total - piece.turn().abs()).abs() <= TURN_SLACK,
         })
 }
 
 /// How far apart, in radians, the turn a curved edge's rebuilt pieces span may be from its own.
 const TURN_SLACK: f64 = crate::tolerances::FACE_TURN_RAD;
 
-/// The center, radius and axis of a curved edge.
+/// The center, radius and axis of a round edge.
 fn carrier(edge: &Edge) -> Option<(V3, f64, V3)> {
     match edge {
-        Edge::Line { .. } => None,
+        Edge::Line { .. } | Edge::Ellipse(_) => None,
         Edge::Arc {
             center,
             radius,
@@ -3919,6 +3994,7 @@ fn lies_on(edge: &Edge, rebuilt: &ReplayedEdge) -> bool {
         Edge::Line { start, end } => [rebuilt.start, rebuilt.mid, rebuilt.end]
             .into_iter()
             .all(|p| on_segment(p, *start, *end)),
+        Edge::Ellipse(piece) => piece.holds(rebuilt),
         Edge::Arc { .. } | Edge::Circle { .. } => {
             let Some((center, radius, axis)) = carrier(edge) else {
                 return false;
@@ -4680,6 +4756,7 @@ mod tests {
                     end,
                     mid: match edge {
                         Edge::Arc { mid, .. } | Edge::Circle { mid, .. } => *mid,
+                        Edge::Ellipse(piece) => piece.mid,
                         Edge::Line { .. } => scale(add(start, end), 0.5),
                     },
                     length: edge.length(),
@@ -6565,6 +6642,7 @@ pub(super) fn infer_hole_target(proof: &Proof, replay: &Replay) -> Result<String
                             Edge::Circle { radius, .. } => {
                                 radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
                             }
+                            Edge::Ellipse(piece) => piece.sagitta(),
                         })
                         .fold(0.0, f64::max);
                     let entry = EntryFace {
@@ -6971,6 +7049,7 @@ fn cylinder_drills_inward(
             .iter()
             .map(|e| match e {
                 Edge::Line { .. } => 0.0,
+                Edge::Ellipse(piece) => piece.sagitta(),
                 Edge::Circle { radius, .. } => {
                     radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
                 }

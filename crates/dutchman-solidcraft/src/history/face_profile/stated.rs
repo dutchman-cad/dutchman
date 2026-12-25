@@ -144,6 +144,7 @@ pub(super) fn point(face: &Boundary, surface: &Value) -> Option<V3> {
                 heights.push(round.ring(*center, *radius, *axis)?);
                 arcs.push(unit(round.split(*mid).1)?);
             }
+            Edge::Ellipse(_) => return None,
             Edge::Line { start, end } => {
                 // Three points of a straight edge on a round surface put all of it there.
                 round.on(scale(add(*start, *end), 0.5))?;
