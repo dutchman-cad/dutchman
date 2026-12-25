@@ -327,6 +327,39 @@ fn a_hull_keeps_its_parts_and_names_the_loss() {
 }
 
 #[test]
+fn a_step_that_solidcraft_leaves_out_makes_the_design_differ_from_its_script() {
+    if cli().is_none() {
+        return;
+    }
+    for text in [
+        // OpenSCAD builds nothing here, and the first step alone is a cube.
+        "intersection() { cube(4); translate([20, 0, 0]) cube(4); }",
+        "intersection_for (x = [0, 20]) translate([x, 0, 0]) cube(4);",
+        "cube(3); translate([50, 0, 0]) intersection() { cube(4); translate([20, 0, 0]) cube(4); }",
+        "cube(3); translate([50, 0, 0]) linear_extrude(2) polygon([[0, 0], [4, 4], [4, 0], [0, 4]]);",
+    ] {
+        let (_, report) = convert_text("left_out.scad", text);
+        assert!(!report.script_differences().is_empty(), "{text}: {:?}", codes(&report));
+        assert!(report.incomplete_message().is_some(), "{text}");
+    }
+    // Where nothing at all remains, the check itself says so.
+    let (_, report) = convert_text(
+        "gone.scad",
+        "difference() { cube(4); translate([-1, -1, -1]) cube(9); }",
+    );
+    assert!(matches!(report.outcome().unwrap().check, Check::Differs(_)));
+    // A cut or a part that only misses the others changes nothing.
+    for text in [
+        "difference() { cube(4); translate([20, 0, 0]) cube(4); }",
+        "cube(4); translate([20, 0, 0]) cube(4);",
+    ] {
+        let (_, report) = convert_text("misses.scad", text);
+        assert_eq!(report.script_differences(), [""; 0], "{text}");
+        assert!(report.incomplete_message().is_none(), "{text}");
+    }
+}
+
+#[test]
 fn an_intersection_keeps_the_part_inside_both() {
     let _integration_test = crate::parallel_test();
     let (bytes, report) = convert("intersection_of_cube_and_sphere.scad", None);
