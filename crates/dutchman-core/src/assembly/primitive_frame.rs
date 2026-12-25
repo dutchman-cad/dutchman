@@ -78,7 +78,8 @@ fn frame(operation: &Value) -> Option<Frame> {
     })
 }
 
-/// The solved surface of each face of `body`, as `(kind, value)`. `None` when the body is placed
+/// The solved surface of each face of `body`, as `(kind, value)`. The normal of a plane points out
+/// of the body, as its face does. `None` when the body is placed
 /// away from its own records, has more than `most` faces, or has a face without one.
 pub(super) fn surfaces(
     body: &str,
@@ -122,8 +123,16 @@ pub(super) fn surfaces(
         if geometry.get("kind").and_then(Value::as_str) != Some("solved") {
             return None;
         }
-        let solved = geometry.get("value")?;
-        found.push((solved.get("kind")?.as_str()?.to_owned(), solved.clone()));
+        let mut solved = geometry.get("value")?.clone();
+        let kind = solved.get("kind")?.as_str()?.to_owned();
+        if kind == "plane" && face.sense == cadmpeg_ir::topology::Sense::Reversed {
+            let [x, y, z] = field(&solved, "normal")?.map(|n| -n);
+            solved.as_object_mut()?.insert(
+                "normal".to_owned(),
+                serde_json::json!({"x": x, "y": y, "z": z}),
+            );
+        }
+        found.push((kind, solved));
     }
     (!found.is_empty()).then_some(found)
 }

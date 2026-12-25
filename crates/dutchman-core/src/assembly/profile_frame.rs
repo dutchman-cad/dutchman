@@ -37,6 +37,15 @@ enum Face {
     },
 }
 
+/// Where a symmetric extrude ends, and to which side its two end faces look.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ends {
+    /// How far it goes to each side of its sketch.
+    half: f64,
+    /// Whether it cut, so that its end faces look back at the sketch.
+    cut: bool,
+}
+
 /// A curve the extrude took, in the coordinates its sketch states.
 enum Curve {
     Line(Vector, Vector),
@@ -56,6 +65,8 @@ pub(super) struct Evidence {
     /// Whether the step states points or directions besides its sketch. They stay as they are
     /// when the sketch is moved, so such a step has to be drawn where the body is.
     fixed: bool,
+    /// The ends of a symmetric extrude.
+    ends: Option<Ends>,
     curves: Vec<Curve>,
     faces: Vec<Face>,
 }
@@ -132,14 +143,16 @@ impl Evidence {
             axis,
             full_turn: turns_fully(operation, design),
             fixed: states_a_vector(operation),
+            ends: symmetric_ends(operation, design),
             curves,
             faces: faces(body, records)?,
         })
     }
 
-    /// Whether the sketch, moved by `by`, lies on the body: a face on its plane, and faces square
-    /// to it along two of the lines it took that aren't parallel, or, where it took no line,
-    /// along every circle and arc. A revolve needs a cylinder and a flat face about its axis
+    /// Whether the sketch, moved by `by`, lies on the body: a face on its plane, or the two end
+    /// faces of a symmetric extrude as far from it as the extrude goes, and faces square to it along
+    /// two of the lines it took that aren't parallel, or, where it took no line, along every circle
+    /// and arc. A revolve needs a cylinder and a flat face about its axis
     /// where its lines are.
     pub fn fits(&self, by: &Placement3x4) -> bool {
         if self.fixed && !super::poses::close(by, &crate::placement::IDENTITY) {
@@ -152,11 +165,38 @@ impl Evidence {
         let Some(normal) = unit(turned(self.normal, by)) else {
             return false;
         };
-        let based = self.faces.iter().any(|face| {
-            matches!(face, Face::Plane { origin: at, normal: up }
-                if parallel(*up, normal) && dot(minus(*at, origin), normal).abs() <= NEAR)
-        });
-        if !based {
+        // Which way the faces at `height` above the sketch look: along its normal, against it.
+        let looks = |height: f64| {
+            let (mut along, mut against) = (false, false);
+            for face in &self.faces {
+                let Face::Plane {
+                    origin: at,
+                    normal: up,
+                } = face
+                else {
+                    continue;
+                };
+                if parallel(*up, normal) && (dot(minus(*at, origin), normal) - height).abs() <= NEAR
+                {
+                    let same = dot(*up, normal) > 0.0;
+                    along |= same;
+                    against |= !same;
+                }
+            }
+            (along, against)
+        };
+        // A symmetric extrude ends on both sides of its sketch and leaves no face on its plane.
+        // Its ends look away from the sketch, or towards it where it cut. Two faces of two bosses
+        // with a gap between them look the other way.
+        let ended = |ends: Ends| {
+            let (above, below) = (looks(ends.half), looks(-ends.half));
+            if ends.cut {
+                above.1 && below.0
+            } else {
+                above.0 && below.1
+            }
+        };
+        if looks(0.0) == (false, false) && !self.ends.is_some_and(ended) {
             return false;
         }
         let mut directions: Vec<Vector> = Vec::new();
@@ -242,6 +282,47 @@ impl Evidence {
 /// Whether two unit vectors are square to each other.
 fn square(a: Vector, b: Vector) -> bool {
     dot(a, b).abs() <= super::primitive_frame::PARALLEL
+}
+
+/// Where a symmetric extrude ends. `None` for another extrude, and where the design doesn't state
+/// the length, how it is measured, or whether the extrude adds or cuts.
+fn symmetric_ends(operation: &Value, design: &Design) -> Option<Ends> {
+    let span = operation.get("span")?;
+    let text = |key: &str| span.get(key).and_then(Value::as_str);
+    if text("kind") != Some("symmetric") || span.get("limit").is_some_and(|limit| !limit.is_null())
+    {
+        return None;
+    }
+    let amount = span.get("amount")?;
+    let length = match amount.get("kind")?.as_str()? {
+        "literal" => amount.get("value")?.as_f64()?,
+        "parameter" => {
+            let id = amount.get("value")?.as_str()?;
+            let row = design.parameters.iter().find(|row| row.id.as_str() == id)?;
+            serde_json::to_value(&row.value)
+                .ok()?
+                .get("value")?
+                .as_f64()?
+        }
+        _ => return None,
+    }
+    .abs();
+    let half = match text("measure")? {
+        "total" => length / 2.0,
+        "per_side" => length,
+        _ => return None,
+    };
+    let boolean = operation.pointer("/output/boolean")?;
+    let cut = match boolean.get("kind")?.as_str()? {
+        "new_body" => false,
+        "apply" => match boolean.pointer("/op/kind")?.as_str()? {
+            "join" => false,
+            "cut" => true,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    (half.is_finite() && half > NEAR).then_some(Ends { half, cut })
 }
 
 /// Whether a revolve turns by a full circle from its sketch.
@@ -381,6 +462,7 @@ mod tests {
             axis: None,
             full_turn: false,
             fixed: false,
+            ends: None,
             curves: vec![
                 Curve::Line(a, b),
                 Curve::Line(b, c),
@@ -440,6 +522,101 @@ mod tests {
         assert!(!block.fits(&shift(3.0, -5.0, -2.0)));
     }
 
+    #[test]
+    fn a_symmetric_extrude_fits_between_its_two_ends() {
+        // Drawn in the middle of the block, which goes from height 1 to height 6.
+        let mut block = block();
+        let up = shift(0.0, 0.0, 2.5);
+        block.origin = moved(block.origin, &up);
+        for curve in &mut block.curves {
+            if let Curve::Line(start, end) = curve {
+                *start = moved(*start, &up);
+                *end = moved(*end, &up);
+            }
+        }
+        assert!(!block.fits(&IDENTITY));
+        let ends = |half, cut| Some(Ends { half, cut });
+        block.ends = ends(2.5, false);
+        assert!(block.fits(&IDENTITY));
+        for by in [shift(0.5, 0.0, 0.0), shift(0.0, 0.0, 0.5)] {
+            assert!(!block.fits(&by));
+        }
+        // Another length, and one end alone, place nothing.
+        block.ends = ends(2.0, false);
+        assert!(!block.fits(&IDENTITY));
+        // A cut of this length would have left two faces that look at each other.
+        block.ends = ends(2.5, true);
+        assert!(!block.fits(&IDENTITY));
+        block.ends = ends(2.5, false);
+        block.faces.remove(1);
+        assert!(!block.fits(&IDENTITY));
+    }
+
+    #[test]
+    fn two_equal_ribs_leave_a_symmetric_extrude_unplaced() {
+        // Two ribs of one outline, 5 thick, with a gap of 5 between them: from height 1 to 6 and
+        // from 11 to 16. The sketch lies in the middle of the first.
+        let mut ribs = block();
+        let up = shift(0.0, 0.0, 2.5);
+        ribs.origin = moved(ribs.origin, &up);
+        for curve in &mut ribs.curves {
+            if let Curve::Line(start, end) = curve {
+                *start = moved(*start, &up);
+                *end = moved(*end, &up);
+            }
+        }
+        ribs.faces.push(plane([0.0, 0.0, 11.0], [0.0, 0.0, -1.0]));
+        ribs.faces.push(plane([0.0, 0.0, 16.0], UP));
+        ribs.ends = Some(Ends {
+            half: 2.5,
+            cut: false,
+        });
+        // Either rib could be the one it made. The caller places a step only where one place fits.
+        assert!(ribs.fits(&IDENTITY));
+        assert!(ribs.fits(&shift(0.0, 0.0, 10.0)));
+        // The gap between them has the same length and is no rib.
+        assert!(!ribs.fits(&shift(0.0, 0.0, 5.0)));
+        // A cut is the other way round: it made the gap and neither rib.
+        ribs.ends = Some(Ends {
+            half: 2.5,
+            cut: true,
+        });
+        assert!(ribs.fits(&shift(0.0, 0.0, 5.0)));
+        assert!(!ribs.fits(&IDENTITY));
+        assert!(!ribs.fits(&shift(0.0, 0.0, 10.0)));
+    }
+
+    #[test]
+    fn a_symmetric_length_is_read_as_the_design_measures_it() {
+        let design = Design::default();
+        let new_body = serde_json::json!({"kind": "new_body"});
+        let ends = |span: Value, boolean: &Value| {
+            let operation = serde_json::json!({"span": span, "output": {"boolean": boolean}});
+            symmetric_ends(&operation, &design).map(|ends| (ends.half, ends.cut))
+        };
+        let span = |measure: Option<&str>| {
+            let mut span = serde_json::json!({"kind": "symmetric",
+                "amount": {"kind": "literal", "value": 5.0}});
+            if let Some(measure) = measure {
+                span["measure"] = measure.into();
+            }
+            span
+        };
+        assert_eq!(ends(span(Some("total")), &new_body), Some((2.5, false)));
+        assert_eq!(ends(span(Some("per_side")), &new_body), Some((5.0, false)));
+        assert_eq!(ends(span(None), &new_body), None);
+        let apply = |op: &str| serde_json::json!({"kind": "apply", "op": {"kind": op}});
+        let total = || span(Some("total"));
+        assert_eq!(ends(total(), &apply("join")), Some((2.5, false)));
+        assert_eq!(ends(total(), &apply("cut")), Some((2.5, true)));
+        // An intersection keeps faces of its body, so its ends need not show.
+        assert_eq!(ends(total(), &apply("intersect")), None);
+        assert_eq!(ends(total(), &Value::Null), None);
+        let one_side = serde_json::json!({"kind": "between", "start": {"kind": "at_origin"},
+            "end": {"kind": "amount", "value": {"kind": "literal", "value": 5.0}}});
+        assert_eq!(ends(one_side, &new_body), None);
+    }
+
     /// A disc of radius 3 from x = 1 to x = 5, turned about the x axis from the plane z = 0.
     fn disc() -> Evidence {
         const ALONG: Vector = [1.0, 0.0, 0.0];
@@ -457,6 +634,7 @@ mod tests {
             axis: Some(([0.0; 3], ALONG)),
             full_turn: true,
             fixed: true,
+            ends: None,
             curves: vec![
                 Curve::Line(a, b),
                 Curve::Line(b, c),
@@ -511,6 +689,7 @@ mod tests {
             axis: None,
             full_turn: false,
             fixed: false,
+            ends: None,
             curves: vec![Curve::Round([3.0, 4.0, 0.0], 1.5)],
             faces: vec![
                 plane([0.0; 3], [0.0, 0.0, -1.0]),
