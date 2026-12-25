@@ -1192,9 +1192,10 @@ impl<'a> StateIndex<'a> {
 
     /// The body `feature` made, where the states around it leave out the bodies of one stopped
     /// history. The decode names those, so any other one that first stands after the step is new
-    /// there. The step can't have made a body left out as well, because it sweeps one region into
-    /// one solid. With several stopped histories, one can return with a body the decode doesn't
-    /// name while another leaves the step's own out. `None` where any of this is not certain.
+    /// there. The step can't have made a body left out as well, because it sweeps regions that
+    /// hang together into one solid. With several stopped histories, one can return with a body the
+    /// decode doesn't name while another leaves the step's own out. `None` where any of this is not
+    /// certain.
     fn born_beside_omitted(&self, feature: &str) -> Option<String> {
         let place = self.outputs.places.get(feature)?;
         let omitted = self
@@ -1220,7 +1221,7 @@ impl<'a> StateIndex<'a> {
             .features
             .iter()
             .find(|step| step.id.as_str() == feature)?;
-        sweeps_one_region(&step.definition.operation).then_some(body)
+        sweeps_one_solid(&step.definition.operation).then_some(body)
     }
 
     /// The ids of the bodies `feature` made, and of their faces and edges, as far as the design
@@ -3415,10 +3416,11 @@ fn leaves_every_body(operation: &FeatureOperation) -> bool {
     }
 }
 
-/// Whether `operation` is an extrude that sweeps one region of a sketch into a new solid by stated
-/// lengths. The region is connected, so the solid is one body. A draft, a thin wall, or an end
-/// at a face could part it, and any other setting is not known to keep it whole.
-fn sweeps_one_region(operation: &FeatureOperation) -> bool {
+/// Whether `operation` is an extrude that sweeps one region of a sketch, or several that hang
+/// together, into a new solid by stated lengths. The area is connected, so the solid is one body.
+/// A draft, a thin wall, or an end at a face could part it, and any other setting is not known to
+/// keep it whole.
+fn sweeps_one_solid(operation: &FeatureOperation) -> bool {
     const PLAIN: [&str; 7] = [
         "profile",
         "direction",
@@ -3443,13 +3445,10 @@ fn sweeps_one_region(operation: &FeatureOperation) -> bool {
         Some("between") => stated_end("/span/start/kind") && stated_end("/span/end/kind"),
         _ => false,
     };
-    let one_region = value
+    let one_area = value
         .pointer("/profile/picks/value")
         .and_then(Value::as_array)
-        .is_some_and(|picks| {
-            matches!(picks.as_slice(), [pick]
-                if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_region"))
-        });
+        .is_some_and(|picks| hang_together(picks));
     // A setting without a place of its own could be a draft or a wall.
     let nothing_unread = ["/native_options", "/source_settings"].iter().all(|at| {
         value
@@ -3458,13 +3457,76 @@ fn sweeps_one_region(operation: &FeatureOperation) -> bool {
     });
     stated_span
         && nothing_unread
-        && one_region
+        && one_area
         && kind("/profile/picks/kind") == Some("named")
         && kind("/output/body/kind") == Some("solid")
         && kind("/output/boolean/kind") == Some("new_body")
         && value
             .as_object()
             .is_some_and(|fields| fields.keys().all(|key| PLAIN.contains(&key.as_str())))
+}
+
+/// The most regions a profile can have to be followed from one to the next.
+const MAX_REGIONS: usize = 256;
+
+/// Whether `picks` are regions of one sketch that each share a piece of their boundary with
+/// another, so that no part of the area stands alone. Regions that only touch at a point do not
+/// share a piece.
+fn hang_together(picks: &[Value]) -> bool {
+    if picks.len() > MAX_REGIONS {
+        return false;
+    }
+    let mut sketches = BTreeSet::new();
+    let mut areas: Vec<BTreeSet<(&str, Option<(u64, u64)>)>> = Vec::new();
+    for pick in picks {
+        if pick.pointer("/target/kind").and_then(Value::as_str) != Some("sketch_region") {
+            return false;
+        }
+        let Some(region) = pick.pointer("/target/value/region") else {
+            return false;
+        };
+        sketches.insert(pick.pointer("/target/value/sketch").and_then(Value::as_str));
+        let holes = region.get("holes").and_then(Value::as_array);
+        let rings = region
+            .get("outer")
+            .into_iter()
+            .chain(holes.into_iter().flatten());
+        areas.push(
+            rings
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(boundary_piece)
+                .collect(),
+        );
+    }
+    if areas.len() == 1 {
+        return true;
+    }
+    let Some(mut reached) = areas.pop() else {
+        return false;
+    };
+    while !areas.is_empty() {
+        let (joined, apart): (Vec<_>, Vec<_>) = areas
+            .into_iter()
+            .partition(|area| !area.is_disjoint(&reached));
+        if joined.is_empty() {
+            return false;
+        }
+        reached.extend(joined.into_iter().flatten());
+        areas = apart;
+    }
+    sketches.len() == 1 && !sketches.contains(&None)
+}
+
+/// The curve, and which of its pieces, that one side of a region runs along. `None` when the
+/// piece is not stated by its number.
+fn boundary_piece(side: &Value) -> Option<(&str, Option<(u64, u64)>)> {
+    let entity = side.get("entity")?.as_str()?;
+    let Some(fragment) = side.get("fragment").filter(|fragment| !fragment.is_null()) else {
+        return Some((entity, None));
+    };
+    let number = |key: &str| fragment.get(key).and_then(Value::as_u64);
+    Some((entity, Some((number("index")?, number("count")?))))
 }
 
 fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {

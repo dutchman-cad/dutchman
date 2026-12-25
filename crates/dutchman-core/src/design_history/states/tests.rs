@@ -3659,6 +3659,31 @@ fn a_step_that_sweeps_one_region_names_its_body_beside_omitted_ones() {
     assert_eq!(made(elsewhere, json!([region(2), region(1)]), &same), none);
     let whole = json!([{"target": {"kind": "sketch", "value": sketch_id(2)}}]);
     assert_eq!(made(elsewhere, whole, &same), none);
+    // Regions with a common side sweep into one body, in whatever order they are picked.
+    let beside = |n: u32, sides: &[(&str, Option<u64>)]| {
+        let ring: Vec<Value> = sides
+            .iter()
+            .map(|(curve, piece)| {
+                let mut side = json!({"entity": format!("test:design:sketch-entity#{curve}")});
+                if let Some(index) = piece {
+                    side["fragment"] = json!({"index": index, "count": 2});
+                }
+                side
+            })
+            .collect();
+        json!({"target": {"kind": "sketch_region", "value": {"sketch": sketch_id(n),
+            "region": {"outer": ring, "holes": []}}}})
+    };
+    let left = beside(2, &[("a", None), ("b", Some(0))]);
+    let middle = beside(2, &[("b", Some(0)), ("c", None)]);
+    let right = beside(2, &[("c", None), ("d", None)]);
+    let row = json!([left, right, middle]);
+    assert_eq!(made(elsewhere, row, &same), [second]);
+    // Without the one between them they stand apart.
+    assert_eq!(made(elsewhere, json!([left, right]), &same), none);
+    // Two pieces of one curve are two sides.
+    let far = beside(2, &[("b", Some(1)), ("e", None)]);
+    assert_eq!(made(elsewhere, json!([left, far]), &same), none);
     // The body is one the earlier state left out.
     assert_eq!(made(second, json!([region(2)]), &same), none);
     // With two stopped histories the new body can be one that returned.
