@@ -10,8 +10,8 @@ separate file, `dutchman-plugin.zip`, installed in SolidCraft with **Install plu
 
 Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
 It reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`), KiCad 4 to 10 boards
-(`.kicad_pcb`), Eagle and Fusion Electronics boards (`.brd`), IPC-2581 revision C files
-(`.xml`), and ODB++ jobs as a ZIP.
+(`.kicad_pcb`), Eagle and Fusion Electronics boards (`.brd`), and IPC-2581 revision C files
+(`.xml`) and ODB++ jobs as a ZIP, both in millimeters.
 
 Use Settings → Check for update to update the electronics module into your per-user
 modules folder. That folder survives Dutchman updates. Settings shows the selected version
