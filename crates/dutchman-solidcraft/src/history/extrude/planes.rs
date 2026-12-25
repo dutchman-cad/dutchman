@@ -58,7 +58,7 @@ pub(super) fn ends(
         Some("two_sided") => &["first", "second"],
         _ => return Ok(None),
     };
-    let mut planes = Vec::new();
+    let mut stated = Vec::new();
     for side in sides {
         let Some(termination) = extent
             .get(side)
@@ -67,14 +67,22 @@ pub(super) fn ends(
         else {
             return Ok(None);
         };
-        planes.push(limit(termination.get("plane"))?);
+        stated.push(termination.get("plane"));
     }
-    if planes
-        .iter()
-        .all(|plane| dot(plane.normal, base.normal).abs() >= ALONG_NORMAL)
-    {
+    // The ordinary mapping reads a level plane by its height and needs no axis on it.
+    let level = |plane: &Option<&Value>| {
+        plane
+            .and_then(|plane| v3(plane.get("normal")))
+            .and_then(unit)
+            .is_some_and(|normal| dot(normal, base.normal).abs() >= ALONG_NORMAL)
+    };
+    if stated.iter().all(level) {
         return Ok(None);
     }
+    let planes = stated
+        .into_iter()
+        .map(limit)
+        .collect::<Result<Vec<_>, _>>()?;
     if let Some(why) = base.unfit {
         return Err(format!(
             "an extrude to a plane at a slant to its sketch is not supported yet {why}"

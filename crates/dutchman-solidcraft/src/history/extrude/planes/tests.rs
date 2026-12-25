@@ -85,6 +85,28 @@ fn parallel_planes_are_left_to_the_ordinary_mapping() {
 }
 
 #[test]
+fn only_a_slanted_plane_needs_an_axis_on_it() {
+    let without_axis = |height: f64, slope: f64| {
+        let mut side = plane(height, slope);
+        side["termination"]["plane"]["u_axis"] = Value::Null;
+        side
+    };
+    let one = |side: Value| json!({"kind": "one_sided", "side": side});
+    assert_eq!(mapped(&one(without_axis(5.0, 0.0)), &base(true)), Ok(None));
+    let level = between(without_axis(5.0, 0.0), without_axis(1.0, 0.0));
+    assert_eq!(mapped(&level, &base(true)), Ok(None));
+    for slanted in [
+        one(without_axis(9.0, -0.25)),
+        between(without_axis(5.0, 0.0), without_axis(9.0, -0.25)),
+    ] {
+        assert_eq!(
+            mapped(&slanted, &base(true)),
+            Err("its terminating plane axes are malformed".to_owned())
+        );
+    }
+}
+
+#[test]
 fn an_arc_is_held_by_the_square_around_its_circle() {
     let rows = [
         json!({"geometry": {"kind": "arc", "center": {"u": 1.0, "v": 2.0}, "radius": 3.0,
