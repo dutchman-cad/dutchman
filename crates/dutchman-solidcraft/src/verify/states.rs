@@ -198,8 +198,8 @@ pub(crate) fn exact_box(stored: &StoredBox) -> Option<Corners> {
     (gap <= allowance(stored.outer)).then_some(stored.outer)
 }
 
-/// Whether a stored volume is known well enough to confirm a shape: its own error is within
-/// what two volumes of one shape may differ by. A looser one can still refute.
+/// Whether a stored volume is known well enough to decide how a step is written: its whole error
+/// is within what two volumes of one shape may differ by. A looser one can still refute.
 pub(crate) fn exact_volume((volume, error): (f64, f64)) -> bool {
     within(error, VOLUME_TOLERANCE * volume.abs())
 }
@@ -300,6 +300,10 @@ fn position_allowance(size: f64) -> f64 {
     (crate::tolerances::POSITION_DIAGONAL_RELATIVE * size).max(crate::tolerances::POSITION_MIN_MM)
 }
 
+/// How much of a stored volume the file may leave open for it still to confirm a shape. On small
+/// and thin bodies the tolerances Fusion states come to between 1e-4 and 3.4e-4.
+const OPEN_VOLUME: f64 = 1e-3;
+
 /// Whether the two agree in every measure of their shape, all of them known closely enough.
 fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     let faces = match (want.faces, got.faces) {
@@ -307,10 +311,14 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
         _ => true,
     };
     // The mesh's own allowance is right to refute with. On a thin part it is larger than a hole,
-    // so only measures that agree as closely as those of a whole replay confirm.
+    // so only measures that agree as closely as those of a whole replay confirm. The shape is
+    // compared as it is stored: what the file leaves open about it only has to stay small, so
+    // that a badly closed body confirms nothing.
     let volume = want.volume.is_some_and(|(volume, error)| {
         let most = VOLUME_TOLERANCE * volume.abs().max(got.volume.abs());
-        exact_volume((volume, error)) && within((volume - got.volume).abs(), most)
+        within(want.volume_computing, most)
+            && within(error, OPEN_VOLUME * volume.abs())
+            && within((volume - got.volume).abs(), most)
     });
     // A stored center that is known only loosely can refute, not confirm.
     let center = match (want.centroid, got.centroid) {
@@ -586,6 +594,7 @@ mod tests {
         let bounds = ([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);
         (
             MeasuredBody {
+                volume_computing: 0.0,
                 id: format!("synthetic:body#{x}"),
                 bounds: Some(StoredBox {
                     outer: bounds,
@@ -656,6 +665,7 @@ mod tests {
     fn an_unmeasured_stored_body_is_counted_but_never_a_match() {
         let (want, got) = cube_at(0.0);
         let unmeasured = MeasuredBody {
+            volume_computing: 0.0,
             id: "synthetic:body#unmeasured".to_owned(),
             bounds: None,
             faces: None,
@@ -824,13 +834,41 @@ mod tests {
     }
 
     #[test]
+    fn a_little_that_the_file_leaves_open_does_not_keep_a_shape_from_being_confirmed() {
+        // A 0.6 x 0.6 x 6 mm pin: moving its faces by 5e-5 mm changes the volume by 3e-4 of it.
+        let (mut want, mut got) = cube_at(0.0);
+        let bounds = ([0.0; 3], [0.6, 0.6, 6.0]);
+        want.bounds = Some(StoredBox {
+            outer: bounds,
+            inner: Some(bounds),
+        });
+        want.volume = Some((2.16, 7e-4));
+        want.centroid = Some(([0.3, 0.3, 3.0], 8e-4));
+        (got.bounds, got.volume, got.area) = (bounds, 2.16, Some(15.12));
+        got.centroid = Some([0.3, 0.3, 3.0]);
+        assert_eq!(against(std::slice::from_ref(&want), &[got]), SHAPE);
+        // The volumes still have to agree to 1e-4, inside that margin too.
+        let mut other = got;
+        other.volume = 2.1604;
+        assert_eq!(against(std::slice::from_ref(&want), &[other]), PLACE);
+        // One that was not computed closely, or that the file leaves too open, confirms nothing.
+        let mut loose = want.clone();
+        loose.volume_computing = 7e-4;
+        assert_eq!(against(&[loose], &[got]), PLACE);
+        want.volume = Some((2.16, 0.003));
+        assert_eq!(against(&[want], &[got]), PLACE);
+    }
+
+    #[test]
     fn a_volume_with_a_large_error_refutes_but_never_confirms() {
         let (mut want, mut got) = cube_at(0.0);
         want.faces = None;
         want.volume = Some((1000.0, 100.0));
         // Close enough for its error, which is far above 1e-4 of the volume.
-        got.volume = 950.0;
-        assert_eq!(against(std::slice::from_ref(&want), &[got]), PLACE);
+        for volume in [950.0, 1000.0] {
+            got.volume = volume;
+            assert_eq!(against(std::slice::from_ref(&want), &[got]), PLACE);
+        }
         got.volume = 500.0;
         assert!(why(against(&[want], &[got])).contains("volume is 500.000000"));
         assert!(exact_volume((1000.0, 0.1)) && !exact_volume((1000.0, 0.2)));

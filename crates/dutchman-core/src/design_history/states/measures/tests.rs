@@ -187,6 +187,24 @@ fn chain() -> CadIr {
 }
 
 #[test]
+fn what_a_file_leaves_open_is_told_from_how_closely_a_volume_was_computed() {
+    let errors = |linear: f64| {
+        let mut ir = chain();
+        ir.tolerances = cadmpeg_ir::units::Tolerances::new(linear, 1e-6).unwrap();
+        let part = model(ir);
+        let step = states(&part, &[]).after(&part, &feature_id(3)).unwrap();
+        let body = &step.bodies[0];
+        let (volume, error) = body.volume.unwrap();
+        (error / volume, body.volume_computing / volume)
+    };
+    let (close, computed) = errors(1e-6);
+    assert!(close < 1e-4 && computed < 1e-4, "{close} {computed}");
+    // A wide tolerance opens the volume and leaves the computation as it was.
+    let (open, computed) = errors(0.01);
+    assert!(open > 1e-3 && computed < 1e-6, "{open} {computed}");
+}
+
+#[test]
 fn a_chain_of_changes_is_measured_as_whole_states() {
     let part = model(chain());
     let states = states(&part, &[]);
