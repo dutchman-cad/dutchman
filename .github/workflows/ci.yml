@@ -1387,6 +1387,7 @@ jobs:
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
           python3 -m unittest discover -s scripts/tests -p test_written_design_compare.py -v
+          python3 -m unittest discover -s scripts/tests -p test_release_retry.py -v
 
   # Share the Linux tools; queue groups run only the small placement smoke checks.
   placements:
