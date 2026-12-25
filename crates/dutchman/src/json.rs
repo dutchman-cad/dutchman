@@ -1897,8 +1897,81 @@ pub fn solidcraft_line(report: &Value) -> Option<String> {
 /// SolidCraft's release download page, shared by desktop and CLI notices.
 pub const SOLIDCRAFT_DOWNLOAD: &str = "https://github.com/tangency-labs/solidcraft/releases";
 
+/// Where a person reads a report, which decides how they pick an older SolidCraft.
+#[derive(Clone, Copy)]
+pub enum Reader {
+    CommandLine,
+    Desktop,
+    Web,
+}
+
+/// Which SolidCraft the written file takes, in one line: the default target's release when no
+/// SolidCraft was found and none was picked; or, for a target older than 0.69, the first step
+/// that 0.69 would keep editable, when a step's reason says so.
+pub fn release_notice(report: &Value, reader: Reader) -> Option<String> {
+    solidcraft_line(report)?;
+    let target = report.pointer("/solidcraft/target")?.as_str()?;
+    if report
+        .pointer("/solidcraft/target_reason")
+        .and_then(Value::as_str)
+        == Some("no_cli")
+    {
+        let choose = match reader {
+            Reader::CommandLine => {
+                "For an older SolidCraft, add --solidcraft-version x.y.z (0.18.2 or newer)."
+            }
+            // One line in the desktop's results column.
+            Reader::Desktop => "For an older one, change Target SolidCraft.",
+            Reader::Web => {
+                "For an older SolidCraft, enter it as Target SolidCraft version on the upload page."
+            }
+        };
+        return Some(format!(
+            "This file needs SolidCraft {target} or newer. {choose}"
+        ));
+    }
+    let named = dutchman_solidcraft::SolidCraftVersion::V0_69_0;
+    if report_target_version(target)? >= named {
+        return None;
+    }
+    let needs = format!("SolidCraft {} or newer", named.minor());
+    let step = report
+        .pointer("/history/features")?
+        .as_array()?
+        .iter()
+        .find(|step| {
+            step.get("reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains(&needs))
+        })?
+        .get("name")?
+        .as_str()?;
+    Some(format!("{needs} would keep the step \"{step}\" editable."))
+}
+
 /// A non-blocking notice using the same report values in the CLI and desktop.
 pub fn solidcraft_notice(report: &Value) -> Option<String> {
+    solidcraft_notice_for(report, Reader::CommandLine)
+}
+
+/// [`solidcraft_notice`], worded for where it is read.
+pub fn solidcraft_notice_for(report: &Value, reader: Reader) -> Option<String> {
+    let release = release_notice(report, reader);
+    match (version_notice(report), release) {
+        // The step says which history a newer SolidCraft keeps; the general line adds nothing.
+        (Some(_), Some(release))
+            if report.pointer("/solidcraft/status").and_then(Value::as_str)
+                == Some("older_loses_history") =>
+        {
+            Some(release)
+        }
+        (Some(general), Some(release)) => Some(format!("{general} {release}")),
+        (general, release) => general.or(release),
+    }
+}
+
+/// What is wrong, or could be better, about the installed SolidCraft.
+fn version_notice(report: &Value) -> Option<String> {
     solidcraft_line(report)?;
     if report
         .pointer("/solidcraft/target_reason")
@@ -2172,7 +2245,7 @@ mod tests {
         });
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
-        full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.60.0".into()));
+        full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.69.0".into()));
         full["choices"] = placement_choices(
             &crate::ConvertOptions::default(),
             crate::ConvertOptions::default().choices(),
@@ -2327,7 +2400,7 @@ mod tests {
         let [floor_major, floor_minor, floor_patch] = dutchman_solidcraft::OLDEST_SOLIDCRAFT;
         let range = format!("{floor_major}.{floor_minor}.{floor_patch} through {major}.{minor}.x");
         let newer = format!("{major}.{}.0", minor + 1);
-        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.60 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
+        let newer_notice = format!("Found SolidCraft {newer}, newer than the supported range {range}. Designs are written for 0.69 and open fine in {newer}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.");
         let old_notice = |found| {
             format!("Found SolidCraft {found}, older than the supported range {range}. Install SolidCraft in that range and choose its solidcraft-cli.")
         };
@@ -2346,6 +2419,7 @@ mod tests {
             (Some("0.67.0"), "current", None),
             (Some("0.68.0"), "current", None),
             (Some("0.69.0"), "current", None),
+            (Some("0.70.0"), "current", None),
             (Some("0.17.9"), "too_old", Some(old_17.as_str())),
             (Some("0.18.1"), "too_old", Some(old_18.as_str())),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -2375,7 +2449,7 @@ mod tests {
         assert_eq!(report["solidcraft"]["status"], "older_than_target");
         assert!(solidcraft_notice(&report)
             .unwrap()
-            .contains("older than 0.60"));
+            .contains("older than 0.69"));
     }
 
     #[test]
@@ -2449,9 +2523,67 @@ mod tests {
     }
 
     #[test]
+    fn a_file_for_no_solidcraft_says_which_release_it_needs_once() {
+        let report = |found: Option<&str>, reason: &str| {
+            let mut solidcraft = solidcraft_values(None, found.map(str::to_owned));
+            solidcraft["target_reason"] = json!(reason);
+            json!({"solidcraft": solidcraft})
+        };
+        let [major, minor] = dutchman_solidcraft::DEFAULT_SOLIDCRAFT;
+        let needs = format!("This file needs SolidCraft {major}.{minor} or newer.");
+        for (reader, choose) in [
+            (Reader::CommandLine, "--solidcraft-version"),
+            (Reader::Desktop, "change Target SolidCraft"),
+            (Reader::Web, "Target SolidCraft version"),
+        ] {
+            let notice = solidcraft_notice_for(&report(None, "no_cli"), reader).unwrap();
+            assert_eq!(notice.matches(&needs).count(), 1, "{notice}");
+            assert!(notice.contains(choose), "{notice}");
+            assert!(!notice.contains('\n'), "{notice}");
+        }
+        for (found, reason) in [
+            (Some("0.69.0"), "installed_or_cached"),
+            (None, "explicit"),
+            (Some("0.70.0"), "explicit"),
+        ] {
+            assert_eq!(
+                release_notice(&report(found, reason), Reader::CommandLine),
+                None
+            );
+        }
+        // A failed conversion wrote no file.
+        let mut failed = report(None, "no_cli");
+        failed["error"] = json!({"message": "cannot read"});
+        assert_eq!(solidcraft_notice(&failed), None);
+    }
+
+    #[test]
+    fn an_older_target_names_the_first_step_069_would_keep_editable() {
+        let older = |found: Option<&str>, reason: &str| {
+            json!({"solidcraft": solidcraft_values(Some("0.60.0".parse().unwrap()), found.map(str::to_owned)),
+                "history": {"features": [
+                    {"name": "Block", "status": "mapped", "reason": null},
+                    {"name": "Wall", "status": "blocked", "reason": reason},
+                    {"name": "Rim", "status": "blocked",
+                        "reason": "after the first blocking feature"}]}})
+        };
+        let reason = "no sheet; needs SolidCraft 0.69 or newer";
+        let named = "SolidCraft 0.69 or newer would keep the step \"Wall\" editable.";
+        assert_eq!(
+            solidcraft_notice(&older(None, reason)).as_deref(),
+            Some(named)
+        );
+        assert_eq!(
+            solidcraft_notice(&older(Some("0.60.0"), reason)).as_deref(),
+            Some(named)
+        );
+        assert_eq!(solidcraft_notice(&older(None, "not mapped yet")), None);
+    }
+
+    #[test]
     fn older_than_target_notice_reads_a_minor_target() {
         let report = json!({"solidcraft": {
-            "target": "0.60", "found": "0.52.0", "status": "older_than_target"
+            "target": "0.69", "found": "0.52.0", "status": "older_than_target"
         }});
         assert!(solidcraft_notice(&report).is_some(), "report={report}");
     }
@@ -2482,7 +2614,7 @@ mod tests {
             solidcraft_values(None, Some("0.26.0".into()))["target"],
             "0.26"
         );
-        assert_eq!(solidcraft_values(None, None)["target"], "0.60");
+        assert_eq!(solidcraft_values(None, None)["target"], "0.69");
         for to in [
             crate::OutputFormat::Freecad,
             crate::OutputFormat::Fcstd,
