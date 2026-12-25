@@ -2414,6 +2414,7 @@ impl Builder<'_> {
                 verify::Outcome::Unverified(why)
                     if self.writer.keep_unverified_history_hidden(&history) =>
                 {
+                    let why = history.with_shortage(why);
                     self.report.push_at(
                         Stage::SolidCraft,
                         Severity::Degraded,

@@ -10190,6 +10190,190 @@ fn assembly_of_histories() -> Model {
     }
 }
 
+/// A plate that a second extrude makes of two strips of its sketch, one of which the source
+/// also keeps as a hidden body. `strips`: the bodies the first extrude's stored result holds.
+fn strips_joined_to_a_plate(strips: &[&str], hidden_strip: bool) -> Model {
+    strips_and_a_second_extrude(strips, hidden_strip, "join")
+}
+
+fn strips_and_a_second_extrude(strips: &[&str], hidden_strip: bool, op: &str) -> Model {
+    const STRIP: &str = "synthetic:strip:body#0";
+    let mut wire = cube_wire_with_history(10.0, first_profile(), None);
+    if hidden_strip {
+        let text = wire["geometry"]
+            .to_string()
+            .replace("synthetic:cube:", "synthetic:strip:");
+        let mut strip: Value = serde_json::from_str(&text).unwrap();
+        strip["bodies"][0]["visible"] = json!(false);
+        for (arena, rows) in wire["geometry"].as_object_mut().unwrap() {
+            let more = strip[arena].as_array().unwrap().iter().cloned();
+            rows.as_array_mut().unwrap().extend(more);
+        }
+    }
+    wire["geometry"]["bodies"][0]["visible"] = json!(true);
+    let model = &mut wire["model"];
+    let ring = |lines: [u32; 4]| {
+        lines.map(|n| json!({"entity": format!("f3d:model:sketch-entity#{n}"), "reversed": false}))
+    };
+    model["sketches"][0]["profiles"] = json!([ring([1, 11, 13, 4]), ring([21, 2, 3, 23])]);
+    model["sketch_constraints"] = json!([]);
+    model["sketch_entities"] = json!([
+        line(1, [0.0, 0.0], [10.0, 0.0]),
+        line(11, [10.0, 0.0], [10.0, 2.0]),
+        line(13, [10.0, 2.0], [0.0, 2.0]),
+        line(4, [0.0, 2.0], [0.0, 0.0]),
+        line(21, [0.0, 8.0], [10.0, 8.0]),
+        line(2, [10.0, 8.0], [10.0, 10.0]),
+        line(3, [10.0, 10.0], [0.0, 10.0]),
+        line(23, [0.0, 10.0], [0.0, 8.0]),
+    ]);
+    let rows = model["features"].as_array_mut().unwrap();
+    rows[1]["name"] = json!("Strips");
+    // The source binds a final body to the step only where no later step changes it.
+    rows[1]["outputs"] = if strips.contains(&"synthetic:cube:body#0") {
+        json!([STRIP])
+    } else {
+        json!([])
+    };
+    let mut plate = rows[1].clone();
+    plate["id"] = json!("f3d:model:feature#3");
+    plate["ordinal"] = json!(2);
+    plate["name"] = json!("Plate");
+    plate["outputs"] = json!([]);
+    plate["definition"]["value"]["value"]["op"] = json!(op);
+    rows.push(plate);
+    let members: Vec<Value> = strips
+        .iter()
+        .map(|id| json!({"kind": "body", "id": id.replace("STRIP", STRIP)}))
+        .collect();
+    model["feature_result_topologies"] = json!([
+        {"id": "synthetic:strips", "output_of": "f3d:model:feature#2", "members": members}]);
+    cube_model(&wire)
+}
+
+/// The bodies' stored result as the source may state it: one strip, or both.
+/// The third one is what the source gives where the plate keeps the identity of its strip: the
+/// strip nothing changes is bound to the step, and the stored result lists the other.
+const STATED_STRIPS: [&[&str]; 3] = [
+    &["STRIP"],
+    &["STRIP", "synthetic:other:body#0"],
+    &["synthetic:cube:body#0"],
+];
+
+/// A cut through the middle leaves two bodies, and no step or stored result says so. That is
+/// no reason to doubt the steps: they stay the visible model, as without a second body.
+#[test]
+fn a_cut_that_parts_a_body_is_not_called_short_of_bodies() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = strips_and_a_second_extrude(&["STRIP"], true, "cut");
+    let (document, report) = convert(&model, &writer);
+    let line = history_line(&report);
+    assert!(!line.contains("the source ends with"), "{line}");
+    assert_eq!(
+        types(&document),
+        [
+            ("sketch".to_owned(), false),
+            ("extrude".to_owned(), false),
+            ("extrude".to_owned(), false),
+            ("import".to_owned(), true)
+        ]
+    );
+}
+
+/// Whether the first step left more than one body for the plate to take in, which it need not.
+fn ends_short(strips: &[&str]) -> &'static str {
+    if strips == ["STRIP"] {
+        "the source ends with 2 bodies, but the rebuilt steps end with 1"
+    } else {
+        "the source ends with 2 bodies, but the rebuilt steps may end with only 1"
+    }
+}
+
+#[test]
+fn a_join_that_ends_with_fewer_bodies_leaves_the_unchecked_original_visible() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for strips in STATED_STRIPS {
+        let (document, report) = convert(&strips_joined_to_a_plate(strips, true), &writer);
+        let line = history_line(&report);
+        assert!(
+            line.contains(ends_short(strips)) && line.contains("kept hidden beside the original"),
+            "{line}"
+        );
+        // Every step stays editable; the source's own shape is what shows.
+        assert_eq!(
+            types(&document),
+            [
+                ("sketch".to_owned(), false),
+                ("extrude".to_owned(), true),
+                ("extrude".to_owned(), true),
+                ("import".to_owned(), false)
+            ]
+        );
+        // Only the third source lists both bodies of the first step, without saying which is which.
+        let untold = report.losses().iter().any(|note| {
+            note.subject.contains("Strips") && note.detail.contains("does not say which is which")
+        });
+        assert_eq!(untold, strips == ["synthetic:cube:body#0"]);
+        // The strip the source hides stays hidden in the original that shows, and the plate
+        // never takes over that state.
+        let hidden = document["visibility"]["hidden_bodies"].as_array().unwrap();
+        assert_eq!(hidden.len(), 1, "{hidden:?}");
+        for feature in document["features"].as_array().unwrap() {
+            let names = feature["body_names"].as_array();
+            assert_eq!(
+                names.is_some_and(|names| names.contains(&hidden[0])),
+                feature["type"] == "import",
+                "{hidden:?} in {feature}"
+            );
+        }
+    }
+    // The same steps are the whole model where the source ends with the plate alone.
+    let (document, report) = convert(
+        &strips_joined_to_a_plate(&["synthetic:other:body#0"], false),
+        &writer,
+    );
+    assert!(!history_line(&report).contains("the source ends with"));
+    assert_eq!(types(&document).last(), Some(&("import".to_owned(), true)));
+}
+
+#[test]
+fn an_assembly_part_that_ends_with_fewer_bodies_keeps_its_original_visible() {
+    let _integration_test = crate::parallel_test();
+    for strips in STATED_STRIPS {
+        let mut model = assembly_of_histories();
+        let part = &mut model.assembly.as_mut().unwrap().parts[1];
+        part.ir = strips_joined_to_a_plate(strips, true).ir;
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(report
+            .losses()
+            .iter()
+            .any(|note| note.detail.contains(ends_short(strips))));
+        let features = document["features"].as_array().unwrap();
+        let plate = features.iter().find(|f| f["name"] == "Plate").unwrap();
+        assert_eq!(plate["suppressed"], true);
+        let copy = document["components"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == plate["component"])
+            .unwrap();
+        assert_eq!(copy["name"], "Editable history (unverified)");
+        let original = features
+            .iter()
+            .find(|f| f["type"] == "import" && f["component"] == copy["parent"])
+            .unwrap();
+        assert_eq!(original["suppressed"], false);
+        // The other part ends as its source does, so its steps are the visible model.
+        let block = features.iter().find(|f| f["name"] == "Block").unwrap();
+        assert_eq!(block["suppressed"], false);
+    }
+}
+
 #[test]
 fn each_sketch_sits_under_the_part_that_owns_it_and_a_consumed_one_stays_shown() {
     let _integration_test = crate::parallel_test();

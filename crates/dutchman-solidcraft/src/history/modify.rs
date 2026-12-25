@@ -888,6 +888,11 @@ fn combine_named(source: &Value, definition: &Value, ctx: &mut Context) -> Resul
         json!({"target": target, "tools": tools, "operation": operation, "keep_tools": keep_tools}),
     );
     if !keep_tools {
+        let used = ctx
+            .named_bodies
+            .iter()
+            .filter(|(_, name)| tools.contains(name));
+        ctx.combined_bodies.extend(used.map(|(id, _)| id.clone()));
         ctx.named_bodies.retain(|(_, name)| !tools.contains(name));
         ctx.generated_bodies
             .retain(|(_, name)| !tools.contains(name));
