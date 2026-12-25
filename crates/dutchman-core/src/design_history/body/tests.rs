@@ -492,6 +492,33 @@ fn split_by_a_face(target: &str, pieces: &str, extend: &str) -> Value {
 }
 
 #[test]
+fn a_body_tool_that_is_not_read_leaves_out_a_face_split_but_stops_a_body_split() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"split",
+        "bodies":["test:model:body#1","test:model:body#tool"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let split = |target: &str, pieces: &str| {
+        let mut operation = split_by_a_face(target, pieces, "off");
+        operation["value"]["mode"]["tools"]["tools"]["picks"]["value"] = json!([{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[104]}},
+            "resolved":[{"kind":"body","value":"test:model:body#tool"}]}]);
+        project(&operation, "split", &plan, &sketches, &binder)
+    };
+    // Splitting faces changes no volume, so the steps after it can go on.
+    let (row, _) = split("face", "faces").unwrap();
+    assert_eq!(row["kind"], "split_face");
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"body","value":{"kind":"unresolved"}})
+    );
+    assert!(split("body", "bodies").is_err());
+}
+
+#[test]
 fn every_tool_may_keep_all_pieces_and_a_body_split_needs_no_method() {
     for (tool, mapped) in [
         ("face", "faces"),
