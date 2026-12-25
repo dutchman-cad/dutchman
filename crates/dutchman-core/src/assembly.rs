@@ -12,6 +12,7 @@ mod foreign;
 mod freecad;
 mod history_slice;
 mod linked_copy;
+pub(crate) mod own_patterns;
 mod part_list;
 mod poses;
 mod position_bounds;
@@ -6278,6 +6279,14 @@ fn typed_part(
         carried_features,
         definition,
     )?;
+    if let Some(own) = definition {
+        let adjusts = |feature: &cadmpeg_ir::design::feature::Feature| {
+            own_patterns::adjusts(&feature.definition.operation)
+        };
+        if ir.design.features.iter().any(adjusts) {
+            own_patterns::record(&mut ir, slices.states(source)?, own);
+        }
+    }
     ir.set_scope(source.scope());
     Ok(ir)
 }
