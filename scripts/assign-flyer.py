@@ -7,7 +7,7 @@ checks start only when their build is done, so they are handed out then (STAGE=p
 by placements.yml), from a fresh count, and not at the start of the run. Merge groups and pushes
 to main may take every free place; a pull request or a run started by hand leaves one free for
 them. Pull requests from forks and bots never get a place: they run code nobody has reviewed on
-machines we share.
+machines we share. A release tag may take every free place too: only people with write access can push one.
 """
 import json
 import os
@@ -54,7 +54,8 @@ def slots(env):
     if env.get("FLYER") == "off":
         return 0
     event = env.get("EVENT", "")
-    if event == "merge_group" or (event == "push" and env.get("REF") == "refs/heads/main"):
+    ref = env.get("REF", "")
+    if event == "merge_group" or (event == "push" and (ref == "refs/heads/main" or ref.startswith("refs/tags/v"))):
         return free
     if event == "workflow_dispatch":
         return max(0, free - 1)
