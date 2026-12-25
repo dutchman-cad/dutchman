@@ -34028,6 +34028,44 @@ fn spatial_044_cli() -> Option<PathBuf> {
     Some(cli)
 }
 
+/// A 3D sketch has no plane of its own, so a Fusion design states the profile's plane as the
+/// extrude's start. The extrude follows that plane's normal, and only the side the source body
+/// lies on passes.
+#[test]
+fn an_extrude_from_the_stated_plane_of_a_3d_sketch_goes_to_the_side_of_the_source_body() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = spatial_044_cli() else {
+        return;
+    };
+    let writer = SolidCraftWriter::new()
+        .target_version(Some("0.44.0".parse().unwrap()))
+        .verification(Verification::With(cli.clone()));
+    let model = |up: f64| {
+        let base = spatial_044_extrude(0.0);
+        let mut wire = unshared_value(&base.ir).unwrap();
+        wire["model"]["spatial_sketches"][0]["profiles"][0]["normal"] = xyz([0.0, 0.0, up]);
+        feature_row(&mut wire, "f3d:model:feature#2")["definition"]["value"]["value"]["start"] = json!({"kind": "from_plane", "plane": {
+            "origin": xyz([0.0, 0.0, 0.0]), "normal": xyz([0.0, 0.0, up]), "u_axis": xyz([1.0, 0.0, 0.0])}});
+        Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+            ..base
+        }
+    };
+    let (bytes, report) = written_with(&model(1.0), &writer);
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, Mode::History, "{report:?}");
+    assert_eq!(outcome.check, Check::Verified, "{report:?}");
+    assert!((volumes(&cli, &bytes)[0] - 1000.0).abs() < 1e-6);
+    // The other way round, the extrude would fill the space below the sketch.
+    let (_, report) = convert(&model(-1.0), &writer);
+    assert_ne!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+    assert!(
+        history_line(&report).contains("has not been confirmed against the source body"),
+        "{}",
+        history_line(&report)
+    );
+}
+
 #[test]
 fn spatial_044_constraints_and_extrude_replay_against_the_source_cube() {
     let _integration_test = crate::parallel_test();
