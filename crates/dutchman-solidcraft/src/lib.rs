@@ -1877,11 +1877,10 @@ impl SolidCraftWriter {
                  bodies could not be compared with the original"
             ),
         };
-        let message = compared.unsure.iter().fold(message, |message, why| {
-            format!(
-                "{message}; {why}, but the state the source stores there can lack its last changes"
-            )
-        });
+        let message = compared
+            .unsure
+            .iter()
+            .fold(message, |message, why| format!("{message}; {why}"));
         Ok(Check::Partial(match unchecked {
             0 if compared.finished => {
                 format!("{message}; the bodies they make match the original's finished bodies")
@@ -1959,7 +1958,9 @@ impl SolidCraftWriter {
                     .ok()
                     .map(|history| self.state_walk(model, history, step))
                     .unwrap_or_default();
-                let stop = walk.stop.clone();
+                // The finished shape differs, and nothing says that a body holding several of the
+                // source's is not the reason.
+                let stop = walk.stop.clone().or_else(|| walk.apart.clone());
                 walked = Some(walk);
                 let some_bodies = mapping
                     .result
@@ -2296,6 +2297,18 @@ impl SolidCraftWriter {
                             "history/body-mismatch",
                             &why,
                         );
+                        // Before a body that holds several of the source's, as above.
+                        let apart = walked.as_mut().and_then(|walk| walk.apart.take());
+                        let kept = |row: usize| {
+                            mapping
+                                .features
+                                .get(row)
+                                .is_some_and(|step| step.status == FeatureStatus::Mapped)
+                        };
+                        if let Some((source, reason)) = apart.filter(|(row, _)| kept(*row)) {
+                            history::shorten(mapping, source, reason);
+                            continue;
+                        }
                         let why = format!("replay differs ({why})");
                         if Self::stop_after_confirmed(mapping, walked.as_ref(), &why) {
                             continue;
@@ -2325,8 +2338,7 @@ impl SolidCraftWriter {
                     }
                     if whole {
                         compared
-                            .confirmed
-                            .extend(history::unchanged_corners(mapping));
+                            .confirm_corners(history::unchanged_corners(mapping), walked.as_ref());
                     }
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
@@ -2391,15 +2403,23 @@ impl SolidCraftWriter {
         };
         let steps = history::stored_states::steps(history);
         let (agreements, holes, replays) = self.compared_states(model, history, step, &cli, &steps);
+        // From the first replayed body that holds several stored ones on, nothing is confirmed.
+        let sure = agreements
+            .iter()
+            .position(|agreement| matches!(agreement, Agreement::Together { .. }))
+            .unwrap_or(steps.len());
+        walk.unproven = steps.iter().skip(sure).map(|(_, row)| *row).collect();
         walk.confirmed = steps
             .iter()
             .zip(&agreements)
+            .take(sure)
             .filter(|(_, agreement)| matches!(agreement, Agreement::Matches { shape: true }))
             .map(|((_, row), _)| *row)
             .collect();
         walk.holes_proven = steps
             .iter()
             .enumerate()
+            .take(sure)
             .filter(|(at, _)| holes.contains(at))
             .map(|(_, (_, row))| *row)
             .collect();
@@ -2420,12 +2440,19 @@ impl SolidCraftWriter {
             .iter()
             .zip(&agreements)
             .enumerate()
-            .filter(|(at, _)| short(*at))
-            .filter_map(|(_, ((id, row), agreement))| match agreement {
-                Agreement::Differs(why) => {
-                    Some((*row, format!("{}: {why}", step_name(history, *id))))
+            .filter_map(|(at, ((id, row), agreement))| {
+                let name = step_name(history, *id);
+                match agreement {
+                    Agreement::Differs(why) if short(at) => Some((
+                        *row,
+                        format!(
+                            "{name}: {why}, but the state the source stores there can lack its \
+                             last changes"
+                        ),
+                    )),
+                    Agreement::Together { why, .. } => Some((*row, format!("{name}: {why}"))),
+                    _ => None,
                 }
-                _ => None,
             })
             .collect();
         let cut = verify::states::cut(&agreements, short, import);
@@ -2437,27 +2464,40 @@ impl SolidCraftWriter {
             walk.stop = steps.get(at).map(|(_, row)| (*row, reason));
             return walk;
         }
-        let Some(cut) = cut else {
-            return walk;
+        let stop = |agreements: &[Agreement], cut: verify::states::Cut| {
+            let (Some((first, row)), Some((id, _)), Some(Agreement::Differs(why))) = (
+                steps.get(cut.before),
+                steps.get(cut.differs),
+                agreements.get(cut.differs),
+            ) else {
+                return None;
+            };
+            let mut reason = format!(
+                "{}: body differs from the source after this feature: {why}",
+                step_name(history, *id)
+            );
+            if cut.before != cut.differs {
+                reason.push_str(&format!(
+                    "; the steps from {} on could not be checked",
+                    step_name(history, *first)
+                ));
+            }
+            Some((*row, reason))
         };
-        let (Some((first, row)), Some((id, _)), Some(Agreement::Differs(why))) = (
-            steps.get(cut.before),
-            steps.get(cut.differs),
-            agreements.get(cut.differs),
-        ) else {
-            return walk;
-        };
-        let mut reason = format!(
-            "{}: body differs from the source after this feature: {why}",
-            step_name(history, *id)
-        );
-        if cut.before != cut.differs {
-            reason.push_str(&format!(
-                "; the steps from {} on could not be checked",
-                step_name(history, *first)
-            ));
+        if let Some(cut) = cut {
+            walk.stop = stop(&agreements, cut);
+        } else if sure < steps.len() {
+            // Where the history stops when the bodies are counted.
+            let apart: Vec<Agreement> = agreements
+                .into_iter()
+                .map(|agreement| match agreement {
+                    Agreement::Together { apart, .. } => Agreement::Differs(apart),
+                    agreement => agreement,
+                })
+                .collect();
+            walk.apart =
+                verify::states::cut(&apart, short, import).and_then(|cut| stop(&apart, cut));
         }
-        walk.stop = Some((*row, reason));
         walk
     }
 
@@ -2574,10 +2614,14 @@ impl SolidCraftWriter {
             }
         }
         // The search skips steps. A Boolean before the first difference that changes the source
-        // may be where it began, which only the replays on both sides of it can tell.
-        let differs = agreements
-            .iter()
-            .position(|agreement| matches!(agreement, Agreement::Differs(_)));
+        // may be where it began, which only the replays on both sides of it can tell. So may one
+        // before a body that agrees only with several taken together.
+        let differs = agreements.iter().position(|agreement| {
+            matches!(
+                agreement,
+                Agreement::Differs(_) | Agreement::Together { .. }
+            )
+        });
         for at in (1..=differs.unwrap_or(0)).rev() {
             if boolean_change(history, steps, at).is_none() {
                 continue;
@@ -4190,13 +4234,20 @@ fn boolean_change<'a>(
 struct StateWalk {
     /// The source row to stop before, and why, when a step differs.
     stop: Option<(usize, String)>,
+    /// The same when no step differs, but one replayed body holds several stored ones and agrees
+    /// with them only taken together: where to stop before that, once the finished shape or the
+    /// kept steps turn out to differ.
+    apart: Option<(usize, String)>,
+    /// The source rows from such a body on. Nothing confirms them.
+    unproven: history::Confirmed,
     /// The source rows after which every stored body agreed in place and in shape. A step that
     /// was merely compared without conflict confirms nothing.
     confirmed: history::Confirmed,
     /// Those of them, or others, whose stored state also proves that no hole was filled.
     holes_proven: history::Confirmed,
     /// The source rows whose step differs from a stored state that may be short of the step's
-    /// last changes, and how. Such a difference confirms nothing.
+    /// last changes, or agrees with several stored bodies only taken together, and how. That
+    /// confirms nothing.
     unsure: Vec<(usize, String)>,
 }
 
@@ -4205,7 +4256,7 @@ struct StateWalk {
 struct Compared {
     /// The kept source rows whose bodies match the source's.
     confirmed: history::Confirmed,
-    /// The differences found at kept steps whose stored state may be short.
+    /// What `unsure` of the walk says about the kept steps.
     unsure: Vec<String>,
     /// Whether `confirmed` rests on the original's finished bodies, not on stored states.
     finished: bool,
@@ -4231,6 +4282,7 @@ impl Compared {
             .iter()
             .filter(|row| end || walk.is_some_and(|walk| walk.confirmed.contains(row)))
             .filter(|row| unsure.iter().all(|(differs, _)| differs != *row))
+            .filter(|row| walk.is_none_or(|walk| !walk.unproven.contains(row)))
             .copied()
             .collect();
         Self {
@@ -4238,6 +4290,18 @@ impl Compared {
             unsure: unsure.into_iter().map(|(_, why)| why.clone()).collect(),
             finished: false,
         }
+    }
+
+    /// Confirms the rows `corners`, sheet-metal corners that change no shape, where every body
+    /// matches. They write no feature, so `walk` doesn't list them: those after the first row it
+    /// leaves unproven are unproven too.
+    fn confirm_corners(&mut self, corners: Vec<usize>, walk: Option<&StateWalk>) {
+        let end = walk.and_then(|walk| walk.unproven.first());
+        self.confirmed.extend(
+            corners
+                .into_iter()
+                .filter(|row| end.is_none_or(|end| row < end)),
+        );
     }
 }
 

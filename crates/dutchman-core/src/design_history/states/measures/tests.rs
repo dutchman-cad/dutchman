@@ -228,6 +228,76 @@ fn a_body_a_later_step_changes_is_measured_again_and_not_as_it_ends() {
     assert_eq!(states.after(&part, &feature_id(2)), None);
 }
 
+/// `geometry` with a construction for the curve `made`, as a part of the curve `source`.
+fn construct(geometry: &mut Value, made: &str, source: &str) {
+    let arenas = geometry.as_object_mut().unwrap();
+    let rows = arenas.entry("procedural_curves").or_insert(json!([]));
+    rows.as_array_mut().unwrap().push(
+        json!({"id": format!("{made}:construction"), "curve": made, "definition": {
+        "kind": "subset", "source": source, "parameter_range": [0.0, 1.0], "sense": true}}),
+    );
+}
+
+/// Adds the curves `ids` to `geometry`, each as the first curve is. No edge lies on them.
+fn loose_curves(geometry: &mut Value, ids: &[&str]) {
+    let rows = geometry["curves"].as_array_mut().unwrap();
+    for id in ids {
+        let mut row = rows[0].clone();
+        row["id"] = json!(id);
+        rows.push(row);
+    }
+}
+
+#[test]
+fn a_changed_support_of_a_construction_changes_only_its_own_body() {
+    let cube = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    let other = moved(&cube, "synthetic:second:", 100.0);
+    let curve = |geometry: &Value| geometry["edges"][0]["carrier"]["curve"].clone();
+    let (ours, theirs) = (curve(&cube), curve(&other));
+    let (ours, theirs) = (ours.as_str().unwrap(), theirs.as_str().unwrap());
+    let mut all = both(&cube, &other);
+    let loose = [
+        "test:model:curve#near",
+        "test:model:curve#far",
+        "test:model:curve#shared",
+        "test:model:curve#free",
+    ];
+    loose_curves(&mut all, &loose);
+    // An edge's curve is part of a curve that is itself part of another, and that one of the
+    // first again. Both bodies reach the shared one.
+    construct(&mut all, ours, "test:model:curve#near");
+    construct(&mut all, "test:model:curve#near", "test:model:curve#far");
+    construct(&mut all, "test:model:curve#far", "test:model:curve#near");
+    construct(&mut all, theirs, "test:model:curve#shared");
+    let edge = cube["edges"][1]["carrier"]["curve"].as_str().unwrap();
+    construct(&mut all, edge, "test:model:curve#shared");
+    let records: cadmpeg_ir::document::Topology = serde_json::from_value(all).unwrap();
+    let held = super::holders(&records);
+    assert_eq!(held.get("test:model:curve#near"), Some(&Some(CUBE)));
+    assert_eq!(held.get("test:model:curve#far"), Some(&Some(CUBE)));
+    assert_eq!(
+        held.get("test:model:curve#far:construction"),
+        Some(&Some(CUBE))
+    );
+    assert_eq!(held.get("test:model:curve#shared"), Some(&None));
+    assert_eq!(held.get("test:model:curve#free"), None);
+    // The bodies a change of one curve alone touches.
+    let touched = |id: &str| {
+        let mut delta = super::StateDelta::default();
+        delta.records.curves = records
+            .curves
+            .iter()
+            .filter(|curve| curve.id.as_str() == id)
+            .cloned()
+            .collect();
+        super::touched(&delta, &[&held])
+            .map(|bodies| bodies.into_iter().map(str::to_owned).collect::<Vec<_>>())
+    };
+    assert_eq!(touched("test:model:curve#far"), Some(vec![CUBE.to_owned()]));
+    assert_eq!(touched("test:model:curve#shared"), None);
+    assert_eq!(touched("test:model:curve#free"), None);
+}
+
 #[test]
 fn a_state_the_reader_inferred_is_unknown_and_the_others_stay() {
     let part = model(chain());

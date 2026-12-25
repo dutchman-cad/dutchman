@@ -3067,6 +3067,9 @@ reason also names the first step in between that could not be checked. A later s
 doesn't excuse a difference. A pattern, a mirror, or an import of several bodies can be stored
 without its last changes, so a difference there counts only if the next step compared differs
 too. Otherwise that step stays, marked `body_unchecked`, and the reason states the difference.
+A step after which one rebuilt body holds several separate bodies of the source can also stay, when
+their box, volume, and center of mass agree taken together and the finished bodies don't differ. That
+step and every later one are marked `body_unchecked`, and the reason names the step.
 A join, cut, intersection, or hole that changes nothing in the replay, while the states before
 and after it show a changed body, stops the history at that step with the same loss. Its reason
 says `changes nothing in the rebuilt design, but in the source it changes a body's volume`.
