@@ -12097,8 +12097,8 @@ mod tests {
             (bodies, index.omits_bodies(&design::feature_id(n)))
         };
         let input = |omitted: &Value, stop: u32, name: &str, n: u32| {
-            let left_out = if omitted == &other { &removed[..] } else { &[] };
-            let rest = if omitted == &other { &[] } else { &removed[..] };
+            let left_out: &[Value] = if omitted == &other { &removed[..] } else { &[] };
+            let rest: &[Value] = if omitted == &other { &[] } else { &removed[..] };
             input_of(
                 json!([
                     state(
