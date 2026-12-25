@@ -579,7 +579,7 @@ mod tests {
         }
         wire["model"]["product_definitions"] = json!(definitions);
         wire["model"]["occurrences"] = json!(occurrences);
-        *model.ir = crate::test_products::read(&wire);
+        model.ir = crate::test_products::read(&wire);
         let mut rows = vec![object("Bolt", "PartDesign::Body")];
         rows.extend(objects.iter().map(|(name, kind)| object(name, kind)));
         let mut all = vec![shown("Bolt", false)];

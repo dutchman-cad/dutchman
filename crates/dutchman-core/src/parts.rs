@@ -18,6 +18,8 @@
 //! Part names are private. [`PartInfo::name`] is for the key that stays on the user's
 //! machine, never for anything shared.
 
+use std::collections::BTreeSet;
+
 use crate::{Assembly, Model};
 
 /// One numbered part of a design.
