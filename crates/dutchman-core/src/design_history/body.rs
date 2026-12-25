@@ -7,6 +7,7 @@ use std::collections::{btree_map::Entry, BTreeMap, BTreeSet};
 
 mod entries;
 mod moves;
+pub(super) mod pasted;
 mod touched;
 pub(super) use moves::{needs_states, stated_motion};
 pub(super) use touched::reads_touched_bodies;
@@ -432,6 +433,8 @@ pub(super) fn project(
             }
             json!({"kind":"move_body","value":row})
         }
+        // Fusion's Copy/Paste Bodies.
+        "extract" => pasted::copy(value, feature, plan)?,
         "move_faces" => {
             super::ops::refuse_stated(
                 value,

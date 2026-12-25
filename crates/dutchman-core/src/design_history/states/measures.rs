@@ -625,7 +625,7 @@ fn only_occurrences(operation: &FeatureOperation) -> bool {
 /// state of its own, and cadmpeg then gives the body its final owner at every earlier step
 /// without saying so. Only native items can: a body-to-component item, or one whose kind isn't
 /// known to do something else.
-fn gives_bodies(operation: &FeatureOperation) -> bool {
+pub(super) fn gives_bodies(operation: &FeatureOperation) -> bool {
     match operation {
         FeatureOperation::Native { kind, .. } => {
             !OCCURRENCE_ITEMS.contains(&kind.as_str()) && !BODY_ITEMS.contains(&kind.as_str())

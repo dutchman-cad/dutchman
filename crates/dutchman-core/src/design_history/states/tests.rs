@@ -10,9 +10,10 @@ use super::{consumed_by, input_topology, made_by, topology};
 
 use crate::design_history::stored_profile::tests::{block, together};
 use crate::design_history::tests::{
-    blind, construction, cut, datum, design_only, extrude, feature, feature_id, new_body,
+    blind, construction, cut, datum, design_only, extrude, feature, feature_id, native, new_body,
     sketch_id, square_sketch, xyz,
 };
+use crate::Report;
 
 const SCOPE: &str = "test:design:product-definition#1";
 
@@ -3863,6 +3864,453 @@ fn joined(first: &Value, second: &Value) -> Value {
             .extend(rows.as_array().unwrap().clone());
     }
     all
+}
+
+const PASTE: &str = "f3d:design:feature#2";
+const OTHER: &str = "test:design:product-definition#2";
+
+/// The one source a paste states: the body `resolved`, or only the source's own record of it.
+fn paste_source(resolved: Option<&str>) -> Value {
+    let mut pick = json!({"target":{"kind":"native","value":{}},
+        "native":{"codec":"f3d","value":{"kind":"integers","value":[41]}}});
+    if let Some(body) = resolved {
+        pick["resolved"] = json!([{"kind":"body","value":body}]);
+    }
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}})
+}
+
+fn copy_of(resolved: Option<&str>) -> Value {
+    json!({"kind":"extract","value":{"source":paste_source(resolved),
+        "native_options":{},"source_settings":{}}})
+}
+
+/// The bodies `(name, x)` of one state, and the definition that owns each, where it is stated.
+type Held<'a> = &'a [(&'a str, f64, Option<&'a str>)];
+
+/// Projects a base extrude and the paste `operation`, with `before` and `after` stored around
+/// the paste. Returns the paste's row and the report's messages.
+fn project_paste(operation: Value, before: Option<Held>, after: Held) -> (Value, String) {
+    project_paste_with(operation, before, after, &[], |_| {})
+}
+
+/// [`project_paste`], after the reader reported `losses` as `(code, text)`, with the document
+/// changed by `edit`.
+fn project_paste_with(
+    operation: Value,
+    before: Option<Held>,
+    after: Held,
+    losses: &[(&str, &str)],
+    edit: impl FnOnce(&mut Value),
+) -> (Value, String) {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Paste", operation),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let earlier = elsewhere(&ir);
+    let stored = |n: u32, held: Held| {
+        let records = held
+            .iter()
+            .map(|(name, x, _)| placed_copy(&earlier, name, *x))
+            .reduce(|all, more| joined(&all, &more))
+            .unwrap();
+        let mut row = state(n, n, &records);
+        for (name, _, owner) in held {
+            if let Some(owner) = owner {
+                row["content"]["delta"]["owners"][format!("synthetic:{name}:body#0")] =
+                    json!(owner);
+            }
+        }
+        row
+    };
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["model"]["product_definitions"]
+        .as_array_mut()
+        .unwrap()
+        .push(
+            json!({"id": OTHER, "storage": {"kind": "embedded"}, "bom_properties": {},
+            "bodies": [], "occurrences": [], "instance_bodies": []}),
+        );
+    let mut states: Vec<Value> = before.map(|held| stored(1, held)).into_iter().collect();
+    states.push(stored(2, after));
+    wire["design"]["evaluations"] = Value::Array(states);
+    edit(&mut wire);
+    let text = wire.to_string().replace(&feature_id(2), PASTE);
+    let ir = crate::ir_wire::from_str(&text).unwrap();
+    let mut report = Report::default();
+    for (code, text) in losses {
+        let text = format!("scope {SCOPE}: {text}");
+        report.push_coded(crate::Severity::Info, *code, code, text);
+    }
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    let row = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == PASTE)
+        .unwrap()
+        .clone();
+    let messages: Vec<String> = report.losses().iter().map(|l| l.detail.clone()).collect();
+    (row, messages.join("\n"))
+}
+
+const SOURCE: &str = "synthetic:source:body#0";
+
+#[test]
+fn a_copied_body_is_rebuilt_from_the_source_the_states_prove() {
+    // With one component's owner on both sides, and with none stated, as in a part's slice.
+    for owner in [None, Some(SCOPE)] {
+        let source = ("source", 20.0, owner);
+        let (row, messages) = project_paste(
+            copy_of(Some(SOURCE)),
+            Some(&[source, ("other", 60.0, owner)]),
+            &[source, ("other", 60.0, owner), ("pasted", 20.0, owner)],
+        );
+        let operation = &row["definition"]["value"];
+        assert_eq!(operation["kind"], "move_body", "{row} {messages}");
+        assert_eq!(operation["value"]["copies"], 1);
+        assert_eq!(operation["value"]["translation"], xyz([0.0; 3]));
+        assert_eq!(
+            operation["value"]["bodies"]["value"]["bodies"],
+            json!([SOURCE])
+        );
+        assert_eq!(row["outputs"], json!(["synthetic:pasted:body#0"]));
+    }
+}
+
+#[test]
+fn a_copy_whose_source_the_states_do_not_prove_is_refused() {
+    let source = ("source", 20.0, None);
+    let other = ("other", 60.0, None);
+    let pasted = ("pasted", 20.0, None);
+    let refused = |operation: Value, before: Option<Held>, after: Held, reason: &str| {
+        let (row, messages) = project_paste(operation, before, after);
+        assert_eq!(row["definition"]["value"]["kind"], "native", "{row}");
+        assert!(messages.contains(reason), "{messages}");
+    };
+    let copy = || copy_of(Some(SOURCE));
+    let shape = "is not the shape of the source body it states";
+    // The pick names another body than the one that was copied.
+    refused(
+        copy_of(Some("synthetic:other:body#0")),
+        Some(&[source, other]),
+        &[source, other, pasted],
+        shape,
+    );
+    refused(
+        copy(),
+        Some(&[source]),
+        &[source, ("pasted", 21.0, None)],
+        shape,
+    );
+    refused(
+        copy_of(None),
+        Some(&[source]),
+        &[source, pasted],
+        "its source body is not resolved",
+    );
+    refused(
+        copy(),
+        Some(&[other]),
+        &[other, pasted],
+        "its source body is not in the state before it",
+    );
+    // Another body changes or goes, more bodies come, or the state before is not stored.
+    refused(
+        copy(),
+        Some(&[source, other]),
+        &[source, ("other", 61.0, None), pasted],
+        "changing other bodies",
+    );
+    refused(copy(), Some(&[source]), &[pasted], "changing other bodies");
+    refused(
+        copy(),
+        Some(&[source]),
+        &[source, pasted, other],
+        "2 new bodies where it pastes 1",
+    );
+    refused(copy(), None, &[source, pasted], "input");
+}
+
+#[test]
+fn a_body_copied_into_another_component_is_a_stored_body() {
+    let source = ("source", 20.0, Some(SCOPE));
+    // In the other component's coordinates the copy can lie elsewhere.
+    let (row, messages) = project_paste(
+        copy_of(Some(SOURCE)),
+        Some(&[source]),
+        &[source, ("pasted", 5.0, Some(OTHER))],
+    );
+    let operation = &row["definition"]["value"];
+    assert_eq!(operation["kind"], "base_feature", "{row} {messages}");
+    assert_eq!(
+        operation["value"]["bodies"]["value"]["bodies"],
+        json!(["synthetic:pasted:body#0"])
+    );
+    assert!(!row.to_string().contains(SOURCE), "{row}");
+    // The timeline is the other component's, and the step states no component.
+    assert_eq!(row["product_definition"], OTHER);
+    // A body whose owner no state gives belongs to the component whose timeline this is (CADIR
+    // §5.4), whichever of the two it is.
+    for (from, to, kind) in [
+        (Some(SCOPE), None, "move_body"),
+        (None, Some(SCOPE), "move_body"),
+        (None, Some(OTHER), "base_feature"),
+        (Some(OTHER), None, "base_feature"),
+    ] {
+        let source = ("source", 20.0, from);
+        let (row, messages) = project_paste(
+            copy_of(Some(SOURCE)),
+            Some(&[source]),
+            &[source, ("pasted", 20.0, to)],
+        );
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{from:?} {to:?} {messages}");
+    }
+}
+
+/// A cut and paste as cadmpeg states it: stored bodies linked to a source that goes.
+fn cut_of(resolved: Option<&str>) -> Value {
+    json!({"kind":"stored","value":{"bodies":["synthetic:pasted:body#0"],"tessellations":[],
+        "origin":{"kind":"linked","source":paste_source(resolved)},
+        "native_options":{"f3d:source_removed":
+            {"kind":"bool","value":{"kind":"literal","value":true}}},
+        "source_settings":{}}})
+}
+
+#[test]
+fn a_cut_body_never_stays_beside_its_paste() {
+    use crate::design_history::{kept_copy, KeptCopy};
+    let source = ("source", 20.0, Some(SCOPE));
+    let elsewhere = ("pasted", 5.0, Some(OTHER));
+    let within = ("pasted", 20.0, Some(SCOPE));
+    let project = |operation: &Value, after: Held| {
+        let (row, messages) = project_paste(operation.clone(), Some(&[source]), after);
+        let kept = match kept_copy(PASTE, operation, &row) {
+            Some(KeptCopy::Stored(bodies)) => bodies,
+            _ => Vec::new(),
+        };
+        let kind = row["definition"]["value"]["kind"].clone();
+        (kind, kept, messages)
+    };
+    let cut = cut_of(Some(SOURCE));
+    // The part the body lands in keeps it as a stored body; the whole design stops there.
+    let (kind, kept, messages) = project(&cut, &[elsewhere]);
+    assert_eq!(kind, "native");
+    assert_eq!(kept, ["synthetic:pasted:body#0"]);
+    assert!(messages.contains("into another component"), "{messages}");
+    for (operation, after, reason) in [
+        (&cut, &[within][..], "takes a body out of its component"),
+        // The states still hold the source.
+        (&cut, &[source, elsewhere][..], "changing other bodies"),
+        (
+            &cut_of(None),
+            &[elsewhere][..],
+            "its source body is not resolved",
+        ),
+    ] {
+        let (kind, kept, messages) = project(operation, after);
+        assert_eq!(kind, "native");
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(messages.contains(reason), "{messages}");
+    }
+    // Without the option the states show what goes: a body of the same component would be there
+    // twice. One of another component is for its own part to leave.
+    let mut plain = cut;
+    plain["value"]["native_options"] = json!({});
+    for (after, expected) in [
+        (&[within][..], "native"),
+        (&[elsewhere][..], "base_feature"),
+        (&[source, within][..], "base_feature"),
+    ] {
+        let (kind, _, messages) = project(&plain, after);
+        assert_eq!(kind, expected, "{messages}");
+    }
+}
+
+#[test]
+fn a_copy_is_compared_by_its_surfaces_and_not_by_its_corners_alone() {
+    let source = ("source", 20.0, None);
+    let project = |edit: fn(&mut Value)| {
+        project_paste_with(
+            copy_of(Some(SOURCE)),
+            Some(&[source]),
+            &[source, ("pasted", 20.0, None)],
+            &[],
+            edit,
+        )
+    };
+    let (row, messages) = project(|_| {});
+    assert_eq!(
+        row["definition"]["value"]["kind"], "move_body",
+        "{messages}"
+    );
+    // The copy's corners stay; one of its planes lies elsewhere.
+    let (row, messages) = project(|wire| {
+        let records = &mut wire["design"]["evaluations"][1]["content"]["delta"]["records"];
+        let surface = records["surfaces"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"].as_str().unwrap().starts_with("synthetic:pasted:"))
+            .unwrap();
+        fn shift(value: &mut Value) -> bool {
+            if let Some(x) = value.pointer_mut("/origin/x") {
+                *x = json!(x.as_f64().unwrap() + 0.5);
+                return true;
+            }
+            match value {
+                Value::Object(fields) => fields.values_mut().any(shift),
+                _ => false,
+            }
+        }
+        assert!(shift(&mut surface["geometry"]));
+    });
+    assert_eq!(row["definition"]["value"]["kind"], "native", "{row}");
+    assert!(
+        messages.contains("is not the shape of the source"),
+        "{messages}"
+    );
+}
+
+#[test]
+fn a_copy_of_one_of_two_equal_bodies_in_one_place_is_refused() {
+    let source = ("source", 20.0, Some(SCOPE));
+    let pasted = ("pasted", 20.0, Some(SCOPE));
+    for (twin, kind) in [
+        (("twin", 20.0, Some(SCOPE)), "native"),
+        (("twin", 21.0, Some(SCOPE)), "move_body"),
+        // In another component the same numbers are another place.
+        (("twin", 20.0, Some(OTHER)), "move_body"),
+    ] {
+        let (row, messages) = project_paste(
+            copy_of(Some(SOURCE)),
+            Some(&[source, twin]),
+            &[source, twin, pasted],
+        );
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{messages}");
+        let ambiguous = messages.contains("another body with the same shape");
+        assert_eq!(ambiguous, kind == "native", "{messages}");
+    }
+}
+
+#[test]
+fn an_assumed_owner_proves_no_component() {
+    let source = ("source", 20.0, Some(SCOPE));
+    let after = [source, ("pasted", 5.0, Some(OTHER))];
+    let assumed = |body: &str| {
+        format!("the states after its timeline items give the bodies {body} of x.smbh the owner {OTHER} of the current bodies of that history; the file states no owner for them.")
+    };
+    let fallback = |body: &str| {
+        format!("the states after its timeline items give the consumed bodies {body} of x.smbh the owner {SCOPE} that their entity cluster places them in, because x.")
+    };
+    let pasted = "synthetic:pasted:body#0";
+    for (code, text, kind) in [
+        ("f3d/history.state-owner-assumed", assumed(pasted), "native"),
+        (
+            "f3d/assembly.component-body-owner-fallback",
+            fallback(SOURCE),
+            "native",
+        ),
+        // A text that names no body can mean any.
+        (
+            "f3d/assembly.component-body-owner-unresolved",
+            "1 solved body binding has no owner.".to_owned(),
+            "native",
+        ),
+        (
+            "f3d/assembly.component-body-owner-roster-assumed",
+            "1 solved body binding takes the component of a roster as its owner.".to_owned(),
+            "native",
+        ),
+        (
+            "f3d/history.state-owner-assumed",
+            assumed("synthetic:cube:body#0"),
+            "base_feature",
+        ),
+    ] {
+        let (row, messages) = project_paste_with(
+            copy_of(Some(SOURCE)),
+            Some(&[source]),
+            &after,
+            &[(code, text.as_str())],
+            |_| {},
+        );
+        assert_eq!(row["definition"]["value"]["kind"], kind, "{messages}");
+        let unsure = messages.contains("do not show for certain which component");
+        assert_eq!(unsure, kind == "native", "{messages}");
+    }
+}
+
+#[test]
+fn a_later_item_that_can_move_a_body_leaves_the_components_open() {
+    let source = ("source", 20.0, Some(SCOPE));
+    let project = |later: &str, to: &str| {
+        let later = feature(3, "Later", native(later));
+        project_paste_with(
+            copy_of(Some(SOURCE)),
+            Some(&[source]),
+            &[source, ("pasted", 20.0, Some(to))],
+            &[],
+            move |wire| {
+                let member = json!({"kind":"feature","value":later["id"]});
+                let design = &mut wire["design"];
+                design["features"].as_array_mut().unwrap().push(later);
+                let members = &mut design["containers"][0]["value"]["members"];
+                members.as_array_mut().unwrap().push(member);
+            },
+        )
+    };
+    for (later, to, kind) in [
+        ("f3d:BodyToComponent", OTHER, "native"),
+        ("f3d:Ground", OTHER, "base_feature"),
+        // Both end in one component, so one part holds both.
+        ("f3d:BodyToComponent", SCOPE, "move_body"),
+    ] {
+        let (row, messages) = project(later, to);
+        let found = &row["definition"]["value"]["kind"];
+        assert_eq!(found, kind, "{later} {messages}");
+        let open = messages.contains("a later step can have moved");
+        assert_eq!(open, kind == "native", "{messages}");
+    }
+}
+
+#[test]
+fn a_pasted_component_stops_the_history_only_when_it_changes_its_own_component() {
+    let source = |owner| ("source", 20.0, owner);
+    let pasted = |owner| ("pasted", 20.0, owner);
+    let (here, there) = (Some(SCOPE), Some(OTHER));
+    for (before, after, stops) in [
+        (
+            Some(&[source(None)][..]),
+            &[source(None), pasted(None)][..],
+            true,
+        ),
+        (
+            Some(&[source(here)][..]),
+            &[source(here), pasted(here)][..],
+            true,
+        ),
+        // Paste New: the body is the new component's.
+        (
+            Some(&[source(here)][..]),
+            &[source(here), pasted(there)][..],
+            false,
+        ),
+        (Some(&[source(here)][..]), &[source(here)][..], false),
+        (None, &[source(None), pasted(None)][..], false),
+    ] {
+        let (row, messages) = project_paste(native("f3d:CopyPaste"), before, after);
+        let refused = messages.contains("a pasted component that changes the design's bodies");
+        assert_eq!(refused, stops, "{messages}");
+        // Under its own kind the writer leaves the step out; under another it stops.
+        let own = row["definition"]["value"]["value"]["kind"] == "f3d:CopyPaste";
+        assert_eq!(own, !stops, "{row}");
+    }
 }
 
 #[test]
