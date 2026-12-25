@@ -341,6 +341,16 @@ mod words {
     const APART: &str = "dutchman_apart_";
     /// A module that does not exist: what can be no part at all, as a child of a module.
     const MAYBE: &str = "dutchman_maybe_part";
+    /// The same around an `echo` or `assert` with children: one part, unless they are none.
+    const SPOKEN: &str = "dutchman_spoken_part";
+    /// Functions that do not exist, for what stops an extrusion.
+    const NEWER: &str = "dutchman_newer_";
+    const NO_HEIGHT: &str = "dutchman_no_height";
+    /// Arguments that newer releases of OpenSCAD use and 2021.01 ignores.
+    const NEWER_ARGUMENTS: [(&str, &[&str]); 2] = [
+        ("linear_extrude", &["h", "v"]),
+        ("rotate_extrude", &["a", "start"]),
+    ];
     const PI: &str = "3.141592653589793";
     /// The reader's own modules. Each builds one part.
     const SHAPES: [&str; 25] = [
@@ -394,17 +404,38 @@ mod words {
         "the script is too long once its included files are in place".to_owned()
     }
 
+    /// A place in the text that is not where the reader said: our mistake, not the script's.
+    fn misplaced() -> String {
+        "Dutchman lost its place in the script while preparing it for the reader".to_owned()
+    }
+
     fn tree(text: &str) -> Words<Vec<Statement>> {
         parse(text, &limits()).map_err(|error| error.message)
     }
 
     /// Changes to a text: what stands from the first to the second byte becomes the string.
     #[derive(Default)]
-    struct Edits(Vec<(usize, usize, String)>);
+    struct Edits {
+        list: Vec<(usize, usize, String)>,
+        /// The bytes of all strings, those left out for being too many included.
+        bytes: usize,
+    }
 
     impl Edits {
         fn replace(&mut self, start: usize, end: usize, with: impl Into<String>) {
-            self.0.push((start, end, with.into()));
+            let with = with.into();
+            self.bytes = self.bytes.saturating_add(with.len());
+            if self.fit().is_ok() {
+                self.list.push((start, end, with));
+            }
+        }
+
+        /// Whether the strings so far can still be part of a script.
+        fn fit(&self) -> Words<()> {
+            if self.bytes > MAX_SOURCE_BYTES {
+                return Err(too_large());
+            }
+            Ok(())
         }
 
         fn insert(&mut self, at: usize, with: impl Into<String>) {
@@ -414,15 +445,16 @@ mod words {
         /// The text with every change made. Of two insertions at one place the first one noted
         /// stands first.
         fn apply(mut self, text: &str) -> Words<String> {
-            self.0.sort_by_key(|(start, end, _)| (*start, *end));
+            self.fit()?;
+            self.list.sort_by_key(|(start, end, _)| (*start, *end));
             let mut out = String::with_capacity(text.len());
             let mut at = 0;
-            for (start, end, with) in self.0 {
-                out.push_str(text.get(at..start).ok_or_else(too_large)?);
+            for (start, end, with) in self.list {
+                out.push_str(text.get(at..start).ok_or_else(misplaced)?);
                 out.push_str(&with);
                 at = end;
             }
-            out.push_str(text.get(at..).ok_or_else(too_large)?);
+            out.push_str(text.get(at..).ok_or_else(misplaced)?);
             if out.len() > MAX_SOURCE_BYTES {
                 return Err(too_large());
             }
@@ -431,7 +463,7 @@ mod words {
     }
 
     fn slice(text: &str, start: usize, end: usize) -> Words<&str> {
-        text.get(start..end).ok_or_else(too_large)
+        text.get(start..end).ok_or_else(misplaced)
     }
 
     /// A text on one line without its comments, so what follows it keeps its line number.
@@ -597,7 +629,7 @@ mod words {
             let mut unknown = Edits::default();
             Scope::script(&inner).names(&own, &BTreeSet::new(), false, &mut unknown)?;
             // Of a file read with `use` the reader takes only what stands in it directly.
-            if used || !assigned(&own).is_empty() || !unknown.0.is_empty() {
+            if used || !assigned(&own).is_empty() || !unknown.list.is_empty() {
                 edits.replace(s.span.start, s.span.end, one_line(&inner)?);
             }
         }
@@ -641,14 +673,26 @@ mod words {
     fn defined(text: &str) -> Words<String> {
         let list = tree(text)?;
         let mut edits = Edits::default();
+        // Functions looked at, and the names they read.
+        let mut looked = 0_usize;
         for scope in scopes(&list) {
-            let mut functions: BTreeMap<&str, (usize, &Statement, BTreeSet<String>)> =
-                BTreeMap::new();
+            let mut functions: BTreeMap<&str, (usize, BTreeSet<String>)> = BTreeMap::new();
+            let mut again: BTreeMap<&str, String> = BTreeMap::new();
+            // Each variable is set once here: `settled` has seen to that.
+            let mut set_at: BTreeMap<&str, usize> = BTreeMap::new();
             for (at, s) in scope.iter().enumerate() {
-                if let S::Function { name, .. } = &s.kind {
-                    let mut read = BTreeSet::new();
-                    expressions(s).into_iter().for_each(|e| reads(e, &mut read));
-                    functions.insert(name, (at, s, read));
+                match &s.kind {
+                    S::Function { name, .. } => {
+                        let mut read = BTreeSet::new();
+                        expressions(s).into_iter().for_each(|e| reads(e, &mut read));
+                        functions.insert(name, (at, read));
+                        let own = slice(text, s.span.start, s.span.end)?;
+                        again.insert(name, one_line(own)?);
+                    }
+                    S::Assignment(name, _) => {
+                        set_at.insert(name, at);
+                    }
+                    _ => {}
                 }
             }
             for (at, s) in scope.iter().enumerate() {
@@ -657,26 +701,35 @@ mod words {
                 };
                 let mut open = BTreeSet::new();
                 reads(e, &mut open);
-                let mut open: Vec<String> = open.into_iter().collect();
-                let mut called = BTreeMap::new();
+                let mut open: Vec<&str> = open.iter().map(String::as_str).collect();
+                let mut called = BTreeSet::new();
+                let mut early = false;
                 while let Some(name) = open.pop() {
-                    if let Some((name, function)) = functions.get_key_value(name.as_str()) {
-                        if called.insert(*name, function).is_none() {
-                            open.extend(function.2.iter().cloned());
+                    let Some((name, (from, read))) = functions.get_key_value(name) else {
+                        continue;
+                    };
+                    if !called.insert(*name) {
+                        continue;
+                    }
+                    looked = looked.saturating_add(1 + read.len());
+                    if looked > MAX_SOURCE_BYTES {
+                        return Err(too_large());
+                    }
+                    early |= *from > at
+                        || read.iter().any(|name| {
+                            set_at
+                                .get(name.as_str())
+                                .is_some_and(|set| (*from..at).contains(set))
+                        });
+                    open.extend(read.iter().map(String::as_str));
+                }
+                if early {
+                    for name in called {
+                        if let Some(function) = again.get(name) {
+                            edits.insert(s.span.start, function.as_str());
                         }
                     }
-                }
-                let early = |(from, _, read): &(usize, &Statement, BTreeSet<String>)| {
-                    *from > at
-                        || scope.get(*from..at).is_some_and(|between| {
-                            assigned(between).iter().any(|name| read.contains(name))
-                        })
-                };
-                if called.values().any(|function| early(function)) {
-                    for (_, function, _) in called.values() {
-                        let (start, end) = (function.span.start, function.span.end);
-                        edits.insert(s.span.start, one_line(slice(text, start, end)?)?);
-                    }
+                    edits.fit()?;
                 }
             }
         }
@@ -889,6 +942,16 @@ mod words {
         if let Some((_, name)) = message.split_once(NO_VALUE) {
             return Some((name, format!("`{name}` has no value here, so the size of what uses it is not known. Set it above that line, or copy the file that sets it next to the script")));
         }
+        if message.contains(NO_HEIGHT) {
+            return Some((
+                "linear_extrude",
+                "the height of this `linear_extrude` is not a number, so its size is not known"
+                    .to_owned(),
+            ));
+        }
+        if let Some((_, name)) = message.split_once(NEWER) {
+            return Some((name, format!("releases of OpenSCAD differ on `{name}` here: 2021.01 ignores it, newer ones use it. Give the shape without `{name}`, for example with `height` or `angle`")));
+        }
         let (_, name) = message.split_once(APART)?;
         Some((name, format!("`{name}` is a variable of a file read with `use`, and Dutchman does not read those. Read the file with `include` instead")))
     }
@@ -918,7 +981,7 @@ mod words {
                 .map_err(|error| error.message)?
                 .into_iter()
                 .find(|token| token.kind == Kind::Symbol("-".to_owned()))
-                .ok_or_else(too_large)?;
+                .ok_or_else(misplaced)?;
             let (start, end) = (from + sign.span.start, from + sign.span.end);
             if files.minus == Minus::Asks {
                 let own = one_line(slice(text, of.span.start, of.span.end)?)?;
@@ -951,6 +1014,7 @@ mod words {
         let mut parts_of = Parts {
             modules,
             edits: Edits::default(),
+            closed: Vec::new(),
         };
         for s in all {
             let S::Call(name, args, body) = &s.kind else {
@@ -961,20 +1025,8 @@ mod words {
                 }
                 continue;
             };
-            if name == "linear_extrude" && !parts_of.modules.contains("linear_extrude") {
-                // OpenSCAD extrudes by 100 where the script gives no height.
-                let given = args.first().is_some_and(|a| a.name.is_none())
-                    || args.iter().any(|a| a.name.as_deref() == Some("height"));
-                if !given {
-                    let open = lex(slice(text, s.span.start, s.span.end)?, &limits())
-                        .map_err(|error| error.message)?
-                        .into_iter()
-                        .find(|token| token.kind == Kind::Symbol("(".to_owned()))
-                        .ok_or_else(too_large)?;
-                    let comma = if args.is_empty() { "" } else { ", " };
-                    let at = s.span.start + open.span.end;
-                    parts_of.edits.insert(at, format!("height = 100{comma}"));
-                }
+            if !parts_of.modules.contains(name.as_str()) {
+                parts_of.extruded(s, name, args, body, text)?;
             }
             if name == "children" {
                 parts_of.picked(s, args, text)?;
@@ -988,15 +1040,87 @@ mod words {
                 parts_of.first(parts(body));
             }
         }
+        let mut braces: BTreeMap<usize, (String, usize)> = BTreeMap::new();
+        for (at, last) in parts_of.closed {
+            braces.entry(at).or_insert((last, 0)).1 += 1;
+        }
+        for (at, (last, count)) in braces {
+            let end = at + last.len();
+            parts_of
+                .edits
+                .replace(at, end, format!("{last}{}", " }".repeat(count)));
+        }
         parts_of.edits.apply(text)
     }
 
     struct Parts<'a> {
         modules: BTreeSet<&'a str>,
         edits: Edits,
+        /// The last character of each statement that a brace is to close, once for each brace.
+        closed: Vec<(usize, String)>,
     }
 
     impl Parts<'_> {
+        /// Sees to an extrusion whose size OpenSCAD and the reader take differently.
+        fn extruded(
+            &mut self,
+            s: &Statement,
+            name: &str,
+            args: &[Argument],
+            body: &Statement,
+            text: &str,
+        ) -> Words<()> {
+            for (extrusion, newer) in NEWER_ARGUMENTS {
+                for a in args.iter().filter(|_| extrusion == name) {
+                    if let Some(own) = a.name.as_deref().filter(|own| newer.contains(own)) {
+                        let (start, end) = (a.value.span.start, a.value.span.end);
+                        self.edits.replace(start, end, format!("{NEWER}{own}()"));
+                        return Ok(());
+                    }
+                }
+            }
+            if name != "linear_extrude" {
+                return Ok(());
+            }
+            let height = args
+                .iter()
+                .find(|a| a.name.as_deref() == Some("height"))
+                .or_else(|| args.first().filter(|a| a.name.is_none()));
+            let Some(height) = height else {
+                // OpenSCAD extrudes by 100 where the script gives no height.
+                let open = lex(slice(text, s.span.start, s.span.end)?, &limits())
+                    .map_err(|error| error.message)?
+                    .into_iter()
+                    .find(|token| token.kind == Kind::Symbol("(".to_owned()))
+                    .ok_or_else(misplaced)?;
+                let comma = if args.is_empty() { "" } else { ", " };
+                let at = s.span.start + open.span.end;
+                self.edits.insert(at, format!("height = 100{comma}"));
+                return Ok(());
+            };
+            if matches!(height.value.kind, E::Literal(Value::Number(_))) {
+                return Ok(());
+            }
+            // The reader takes 1 for a height that is no number. The expression itself stays as
+            // it is, for the parameter it may be.
+            let (start, end) = (height.value.span.start, height.value.span.end);
+            let own = one_line(slice(text, start, end)?)?;
+            self.edits.insert(
+                body.span.start,
+                format!("{{ if (is_num(({own})) ? false : {NO_HEIGHT}()) {{}} "),
+            );
+            self.close(body, text)
+        }
+
+        /// A closing brace behind `s`, as part of its last character: an insertion there would
+        /// also be in front of what comes next.
+        fn close(&mut self, s: &Statement, text: &str) -> Words<()> {
+            let last = s.span.end.saturating_sub(1);
+            self.closed
+                .push((last, slice(text, last, s.span.end)?.to_owned()));
+            Ok(())
+        }
+
         fn builds_one(&self, name: &str) -> bool {
             (SHAPES.contains(&name) || MORE_SHAPES.contains(&name)) && !self.modules.contains(name)
         }
@@ -1046,7 +1170,7 @@ mod words {
                     "children" => {}
                     "echo" | "assert" => {
                         if !matches!(body.kind, S::Empty) {
-                            self.group(s);
+                            self.spoken(s, body);
                         }
                     }
                     _ if !self.builds_one(name) => self.group(s),
@@ -1077,11 +1201,30 @@ mod words {
                 S::Call(name, args, body) => match name.as_str() {
                     "children" if args.is_empty() => self.group(s),
                     "children" => self.maybe(s),
-                    "echo" | "assert" if matches!(body.kind, S::Empty) => self.maybe(s),
+                    "echo" | "assert" => {
+                        self.maybe(s);
+                        if !matches!(body.kind, S::Empty) {
+                            self.spoken(s, body);
+                        }
+                    }
                     _ if !self.builds_one(name) => self.group(s),
                     _ => {}
                 },
                 _ => {}
+            }
+        }
+
+        /// Makes an `echo` or `assert` one part where its children hold one, and none otherwise.
+        fn spoken(&mut self, s: &Statement, body: &Statement) {
+            self.edits.insert(s.span.start, format!("{SPOKEN}() "));
+            let mut open: Vec<&Statement> = vec![body];
+            while let Some(s) = open.pop() {
+                match &s.kind {
+                    S::Block(list) => open.extend(list),
+                    // What shows only while editing is an empty part.
+                    S::Modifier(sign, _) if sign == "%" => self.group(s),
+                    _ => self.part(s),
+                }
             }
         }
 
@@ -1098,25 +1241,22 @@ mod words {
             if matches!(which.kind, E::Literal(Value::Number(_))) {
                 return Ok(());
             }
-            let (start, end) = (which.span.start, which.span.end);
-            let own = one_line(slice(text, start, end)?)?;
+            let own = one_line(slice(text, which.span.start, which.span.end)?)?;
+            // A list or a range makes one part of its children. A single child stays what it is,
+            // which can be no part.
             self.edits.insert(
                 s.span.start,
-                format!("{{ if (is_list({own}) || ({own} >= 0 && {own} < $children)) union() for (dutchman_child = concat({own})) if (dutchman_child >= 0 && dutchman_child < $children) "),
+                format!("{{ if (is_list(({own}))) {{ union() for (dutchman_child = concat(({own}))) if (dutchman_child >= 0 && dutchman_child < $children) children(dutchman_child); }} else if (is_num(({own})) && ({own}) >= 0 && ({own}) < $children) "),
             );
-            self.edits.replace(start, end, "dutchman_child");
-            // Instead of the last character: an insertion behind it would also be in front of what
-            // comes next.
-            let last = s.span.end.saturating_sub(1);
-            let end = slice(text, last, s.span.end)?;
-            self.edits.replace(last, s.span.end, format!("{end} }}"));
-            Ok(())
+            self.close(s, text)
         }
     }
 
     /// Takes the marks for what can be no part out of the tree again.
     pub(super) fn unmarked(document: &mut Document) {
-        document.losses.retain(|loss| loss.kind != MAYBE);
+        document
+            .losses
+            .retain(|loss| loss.kind != MAYBE && loss.kind != SPOKEN);
         unmark(&mut document.tree);
     }
 
@@ -1133,8 +1273,16 @@ mod words {
                 Node::Boolean { children, .. } => unmark(children),
                 Node::Unsupported { kind, children, .. } => {
                     unmark(children);
-                    if kind == MAYBE {
+                    if kind == MAYBE || (kind == SPOKEN && children.len() < 2) {
                         kept.append(children);
+                        continue;
+                    }
+                    if kind == SPOKEN {
+                        kept.push(Node::Boolean {
+                            sources: BTreeMap::new(),
+                            op: BooleanOp::Union,
+                            children: std::mem::take(children),
+                        });
                         continue;
                     }
                 }
@@ -1724,6 +1872,10 @@ mod tests {
             ("if (false) cube(20);", 875),
             ("#if (false) cube(20);", 875),
             ("echo(\"x\");", 875),
+            ("echo(\"x\") {}", 875),
+            ("echo(\"x\") { if (false) cube(3); }", 875),
+            ("echo(\"x\") echo(\"y\");", 875),
+            ("assert(true) { if (false) cube(3); }", 875),
             ("assert(true);", 875),
             ("*cube(20);", 875),
             ("%cube(20);", 875),
@@ -1731,6 +1883,10 @@ mod tests {
             ("{}", 875),
             // An empty part, from which nothing can be taken.
             ("union() {}", 0),
+            ("echo(\"x\") union() {}", 0),
+            ("echo(\"x\") %cube(3);", 0),
+            ("echo(\"x\") for (x = []) cube(20);", 0),
+            ("let (a = 1) { if (false) cube(3); }", 0),
             ("for (x = []) cube(20);", 0),
             ("if (true) {}", 0),
             ("if (false) cube(20); else {}", 0),
@@ -1978,6 +2134,106 @@ mod tests {
         assert!(error
             .message
             .starts_with("`wide` is a variable of a file read with `use`"));
+    }
+
+    #[test]
+    fn a_child_picked_by_a_calculation_is_the_child_itself() {
+        for (first, expected) in [
+            // No part: the 10 mm cube is the first one, and the bar goes through it.
+            ("if (false) cube(3);", 960),
+            ("%cube(3);", 960),
+            ("echo(1);", 960),
+            ("echo(1) {}", 960),
+            // An empty part, or one that lies inside the 10 mm cube.
+            ("cube(3);", 0),
+            ("union() {}", 0),
+            ("if (true) {}", 0),
+        ] {
+            let built = format!(
+                "module cut(i = 0) {{ difference() {{ children(i); cube(10); {BAR} }} }}\ncut() {{ {first} cube(12); }}"
+            );
+            assert_eq!(volume(&[], &built), expected, "{first}");
+            // A list makes one part of its children, also of none.
+            let list = built.replace("cut(i = 0)", "cut(i = [0])");
+            assert_eq!(volume(&[], &list), 0, "a list with {first}");
+        }
+        for (which, expected) in [
+            ("i % 2 == 0 ? 0 : 1", 2250),
+            ("i > 1 ? 1 : 0", 2250),
+            ("i < 2 ? [0, 1] : []", 2000),
+            ("i - 2", 1125),
+        ] {
+            let text = format!(
+                "module m() {{ for (i = [0:3]) translate([15 * i, 0, 0]) children({which}); }}\nm() {{ cube(10); cube(5); }}"
+            );
+            assert_eq!(volume(&[], &text), expected, "{which}");
+        }
+    }
+
+    #[test]
+    fn an_extrusion_of_an_unclear_size_is_refused_by_name() {
+        for (text, name) in [
+            ("linear_extrude(h = 5) square(2);", "`h`"),
+            (
+                "linear_extrude(height = 5, v = [1, 0, 1]) square(2);",
+                "`v`",
+            ),
+            (
+                "rotate_extrude(angle = 90, start = 10) translate([5, 0]) square(2);",
+                "`start`",
+            ),
+            (
+                "x = undef;\nlinear_extrude(height = x) square(2);",
+                "not a number",
+            ),
+            ("x = [5];\nlinear_extrude(x) square(2);", "not a number"),
+        ] {
+            let error = run(text, PathBuf::new()).0.unwrap_err();
+            assert!(error.message.contains(name), "{text}: {}", error.message);
+            assert!(!error.message.contains("dutchman_"), "{}", error.message);
+            assert_eq!(error.span.line, text.lines().count(), "{text}");
+        }
+        // A module the script gives itself has its own arguments, and one it never calls has no say.
+        for text in [
+            "module linear_extrude(h) { cube(h); }\nlinear_extrude(h = 5);",
+            "module old() { linear_extrude(h = 5) square(2); }\ncube(5);",
+        ] {
+            assert_eq!(volume(&[], text), 125, "{text}");
+        }
+        // Heights inside each other keep their braces and their expression.
+        let text = "a = 3;\nlinear_extrude(a) projection() linear_extrude(a + 1) square(2);";
+        let document = run(text, PathBuf::new()).0.unwrap();
+        let [ir::Node::LinearExtrude {
+            height, sources, ..
+        }] = document.tree.as_slice()
+        else {
+            panic!("{:?}", document.tree)
+        };
+        assert_eq!(*height, 3.0);
+        let source = sources.get("height").and_then(|v| v.param_expr.as_deref());
+        assert_eq!(source, Some("a"));
+    }
+
+    #[test]
+    fn many_copies_of_a_function_stop_early() {
+        let sum = "1 + ".repeat(20_000);
+        let mut text: String = (0..20_000).map(|n| format!("a{n} = f(1);\n")).collect();
+        text.push_str(&format!("function f(x) = {sum} x;\ncube(a1);"));
+        let start = std::time::Instant::now();
+        let error = run(&text, PathBuf::new()).0.unwrap_err();
+        assert!(!error.message.is_empty());
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+        // The same with functions in order, each calling the one before it.
+        let mut text = "function f0(x) = x;\n".to_owned();
+        for n in 1..8_000 {
+            text.push_str(&format!("function f{n}(x) = f{}(x);\n", n - 1));
+        }
+        for n in 0..8_000 {
+            text.push_str(&format!("a{n} = f7999(1);\n"));
+        }
+        let start = std::time::Instant::now();
+        assert!(run(&text, PathBuf::new()).0.is_err());
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
     }
 
     #[test]
