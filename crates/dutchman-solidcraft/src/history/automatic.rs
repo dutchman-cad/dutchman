@@ -134,11 +134,15 @@ impl History {
         })
     }
 
-    /// The source row of the first step that works on a body no step states a name for.
+    /// The source row of the first step that works on a body no step states a name for, or that
+    /// deletes a face without saying of which body.
     fn first_unstated_row(&self) -> Option<usize> {
         let stated = self.stated_bodies();
         let step = self.features.iter().find(|feature| {
-            super::order::references(feature).iter().any(|reference| {
+            let bare = feature.get("type").and_then(Value::as_str) == Some("delete_face")
+                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                && feature.get("body").is_none();
+            bare || super::order::references(feature).iter().any(|reference| {
                 matches!(reference, super::order::Reference::Body(name) if !stated.contains(*name))
             })
         })?;
@@ -509,6 +513,8 @@ mod tests {
             json!({"id": 3, "type": "chamfer", "body": "Body1"}),
             json!({"id": 3, "type": "fillet", "body": "Body1"}),
             json!({"id": 3, "type": "shell", "body": "Body1"}),
+            json!({"id": 3, "type": "delete_face", "body": "Body1"}),
+            json!({"id": 3, "type": "delete_face"}),
             json!({"id": 3, "type": "combine", "target": "Block", "tools": ["Body1"]}),
             json!({"id": 3, "type": "split", "target": "Body1"}),
             json!({"id": 3, "type": "move", "bodies": ["Body1"]}),
