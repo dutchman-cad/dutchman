@@ -1176,4 +1176,45 @@ mod tests {
         );
         assert_eq!(result.left_out.len(), 1);
     }
+
+    #[test]
+    fn a_component_with_unread_contents_is_left_out_beside_bodies_of_the_assembly() {
+        let cube = cube();
+        let mut unread = occurrence(1, "unused", json!({"kind":"root"}));
+        unread["prototype"] = json!({"kind":"local", "definition":"sldprt:assembly:unresolved#1"});
+        unread["name"] = json!("Bracket^Top-1");
+        let rows = vec![unread, occurrence(2, "Pin.SLDPRT", json!({"kind":"root"}))];
+        let mut wire = assembly_wire(&cube, rows);
+        // A body of the assembly itself, which no component owns.
+        wire["geometry"]["bodies"] =
+            crate::ir_wire::to_value(&cube.ir).unwrap()["geometry"]["bodies"].clone();
+        wire["model"]["product_definitions"] =
+            json!([{"id":"sldprt:assembly:unresolved#1", "unstated":"members"}]);
+        let source = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..cube.clone()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Pin.SLDPRT"), b"").unwrap();
+        let decode = |_: Format, _: &Path, _: &mut Report| Ok(cube.clone());
+        let mut report = Report::default();
+        let result = resolve(
+            &source,
+            &dir.path().join("Top.SLDASM"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(dir.path())),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap()
+        .unwrap();
+        // The pin and the assembly's own body.
+        assert_eq!(result.placements.len(), 2);
+        let [left] = result.left_out.as_slice() else {
+            panic!("{:?}", result.left_out);
+        };
+        assert_eq!(left.name.as_deref(), Some("Bracket^Top-1"));
+        assert!(left.reason.contains("not in a separate file"), "{left:?}");
+    }
 }
