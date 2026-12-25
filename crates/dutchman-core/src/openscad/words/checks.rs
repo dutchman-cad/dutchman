@@ -931,6 +931,8 @@ pub(super) fn stopped(message: &str) -> Option<(&str, String)> {
         let (shape, argument) = both.split_once("__")?;
         let detail = if argument == "arguments" {
             format!("OpenSCAD takes a second value without a name in `{shape}` for something else than its manual says, so the shape it builds is not known. Give each value its name, for example `height = 5, center = true`")
+        } else if argument == "angle" {
+            "Dutchman reads the `angle` of a `rotate_extrude` only as a number from 0 up, and this one is something else. For a turn backward write `rotate([0, 0, -a]) rotate_extrude(angle = a)`, with `a` as a positive number".to_owned()
         } else {
             format!("OpenSCAD does not take the value of `{argument}` in this `{shape}` as it is given: it has another kind or another number of entries than `{argument}` needs, so the shape is not known. Give `{argument}` a value of the right kind")
         };

@@ -70,17 +70,20 @@ const SAME_SHAPE: [&str; 7] = [
     "openscad/include-refused",
 ];
 
-/// What the report says of the shape the design does not have: every other OpenSCAD loss, so a
-/// new one counts until it is listed above.
+/// What the report says of the shape the design does not have: every step that was left out, and
+/// every other OpenSCAD loss, so a new one counts until it is listed above.
 fn differences(report: &Report) -> Vec<String> {
     let lost: Vec<&str> = report
         .losses()
         .iter()
         .filter(|loss| loss.severity != Severity::Info)
         .filter(|loss| {
-            loss.code
-                .as_deref()
-                .is_some_and(|code| code.starts_with("openscad/") && !SAME_SHAPE.contains(&code))
+            loss.code.as_deref().is_some_and(|code| {
+                // A step that SolidCraft cannot build is left out, as where an
+                // intersection leaves nothing.
+                code == "history/rebuild-failed"
+                    || (code.starts_with("openscad/") && !SAME_SHAPE.contains(&code))
+            })
         })
         .map(|loss| loss.detail.as_str())
         .collect();
