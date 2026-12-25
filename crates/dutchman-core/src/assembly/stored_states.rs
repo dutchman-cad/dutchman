@@ -502,10 +502,10 @@ impl Index {
                     if !state.holds.is_empty() {
                         if first.is_some_and(|(rank, _)| at < rank) {
                             starts_empty = false;
-                        } else if second.is_none_or(|rank| at < rank) {
-                            if evaluation.status == EvaluationStatus::Current {
-                                opened.extend(state.holds.iter().cloned());
-                            }
+                        } else if second.is_none_or(|rank| at < rank)
+                            && evaluation.status == EvaluationStatus::Current
+                        {
+                            opened.extend(state.holds.iter().cloned());
                         }
                     }
                 }

@@ -93,7 +93,8 @@ impl Shared {
             && span.others.iter().all(|other| {
                 !part.steps.contains(other)
                     && self.works.get(other).is_some_and(|works| {
-                        works.bodies.iter().all(|body| apart(body))
+                        (!works.makes || self.elsewhere(step, other, part))
+                            && works.bodies.iter().all(|body| apart(body))
                             && works.makers.iter().all(|by| {
                                 span.others.contains(by) && self.elsewhere(step, by, part)
                             })
@@ -172,4 +173,39 @@ fn picked(selection: &Value) -> Option<Works> {
 fn body(row: &Value) -> Option<&str> {
     (row.get("kind")?.as_str()? == "body").then_some(())?;
     row.get("value")?.as_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A step that makes a body in the shared difference can only be left out of account when
+    /// that body is known to be in another component.
+    #[test]
+    fn a_body_made_in_the_shared_difference_is_elsewhere_only_when_its_component_says_so() {
+        let set = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        let part = Part {
+            steps: set(&["step"]),
+            bodies: set(&["body"]),
+        };
+        let shows = |component: Option<&str>| {
+            let mut shared = Shared::default();
+            shared.add("step", &["maker"], BTreeSet::from([set(&["body"])]));
+            let makes = Works {
+                makes: true,
+                ..Works::default()
+            };
+            shared.works.insert("maker".to_owned(), makes);
+            let stated = [("step", Some("ours")), ("maker", component)];
+            for (id, component) in stated {
+                let component = component.map(|component| (id.to_owned(), component.to_owned()));
+                shared.components.extend(component);
+            }
+            shared.shows("step", &part, &|_| true)
+        };
+        assert!(shows(Some("other")));
+        // The part's own component, though the part does not hold the step.
+        assert!(!shows(Some("ours")));
+        assert!(!shows(None));
+    }
 }
