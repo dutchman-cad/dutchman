@@ -2447,6 +2447,9 @@ impl SolidCraftWriter {
         // The replay makes only some of the original's bodies, so its final shape refutes no
         // step and confirms none.
         let mut fewer_bodies = false;
+        // Whether the kept steps end at one after which the replay holds exactly what the source
+        // shows, though nothing says that the source shows every body.
+        let mut shown = false;
         // Where the replay still differs after a blend took its listed edges only, and nothing
         // names the step, the history stops at that blend.
         let mut before_listed: Option<Unlisted> = None;
@@ -2556,12 +2559,7 @@ impl SolidCraftWriter {
                                 // as not compared.
                                 if !only_body_stop(mapping, &confirmed) {
                                     final_difference = Some(why.clone());
-                                    Self::omit_last_edit(
-                                        mapping,
-                                        format!(
-                                    "{why}; difference in the whole history; no step identified"
-                                ),
-                                    );
+                                    Self::omit_unexplained(mapping, walked.as_ref(), &why);
                                 }
                             }
                         }
@@ -2736,17 +2734,14 @@ impl SolidCraftWriter {
                     {
                         // A step no checkpoint passed also needs the recorded size and faces:
                         // a wrong symmetric step keeps every center.
-                        let matches = verify::bodies_match(stored, bodies.as_deref())
-                            && (checkpoint_verified
-                                || verify::recorded_shape_matches(stored, bodies.as_deref()));
+                        shown = shown_at_end(history, walked.as_ref()).is_some();
+                        let matches = shown
+                            || verify::bodies_match(stored, bodies.as_deref())
+                                && (checkpoint_verified
+                                    || verify::recorded_shape_matches(stored, bodies.as_deref()));
                         if !matches || conflict.is_some() {
                             if shorter_prefixes.charge().is_ok() {
-                                Self::omit_last_edit(
-                                    mapping,
-                                    format!(
-                                        "{why}; difference in the whole history; no step identified"
-                                    ),
-                                );
+                                Self::omit_unexplained(mapping, walked.as_ref(), why);
                             } else {
                                 Self::stop_geometry_difference(mapping, why.clone());
                             }
@@ -2855,6 +2850,10 @@ impl SolidCraftWriter {
                             compared.confirmed = rows;
                             compared.finished = true;
                         }
+                        if let Some(walk) = walked.as_ref().filter(|_| shown) {
+                            let kept = Compared::of(history, None, true).confirmed;
+                            compared.confirmed.extend(walk.shown.intersection(&kept));
+                        }
                     }
                     if whole {
                         compared
@@ -2930,6 +2929,19 @@ impl SolidCraftWriter {
             .iter()
             .zip(&agreements)
             .filter(|(_, agreement)| matches!(agreement, Agreement::Matches { shape: true }))
+            .map(|((_, row), _)| *row)
+            .collect();
+        walk.shown = steps
+            .iter()
+            .zip(&replays)
+            .filter(|((_, row), replayed)| {
+                let stored = history.stored_states.get(row);
+                stored
+                    .zip(replayed.as_deref())
+                    .is_some_and(|(stored, replayed)| {
+                        verify::states::shows_the_same(stored, replayed)
+                    })
+            })
             .map(|((_, row), _)| *row)
             .collect();
         walk.holes_proven = steps
@@ -3387,6 +3399,22 @@ impl SolidCraftWriter {
             history::shorten(mapping, source, reason);
         } else {
             mapping.result = Err(reason);
+        }
+    }
+
+    /// [`Self::omit_last_edit`] for a whole replay that differs (`why`) where nothing names the
+    /// step. The reason says so, and which step it ends at when `walk` found that one right.
+    fn omit_unexplained(mapping: &mut history::Mapping, walk: Option<&StateWalk>, why: &str) {
+        let reason = format!("{why}; difference in the whole history; no step identified");
+        Self::omit_last_edit(mapping, reason);
+        let Ok(history) = &mut mapping.result else {
+            return;
+        };
+        if let Some(last) = shown_at_end(history, walk) {
+            let last = step_name(history, last);
+            history.stop = history.stop.as_ref().map(|stop| {
+                format!("{stop}; {last} is the last step that matches the bodies the source shows there")
+            });
         }
     }
 
@@ -5119,6 +5147,9 @@ struct StateWalk {
     /// The source rows after which every stored body agreed in place and in shape. A step that
     /// was merely compared without conflict confirms nothing.
     confirmed: history::Confirmed,
+    /// The source rows after which the replay holds exactly the bodies the source shows, whether
+    /// or not it says that it shows them all.
+    shown: history::Confirmed,
     /// Those of them, or others, whose stored state also proves that no hole was filled.
     holes_proven: history::Confirmed,
     /// The source rows whose step differs from a stored state that may be short of the step's
@@ -5240,6 +5271,13 @@ fn only_body_stop(
         .as_ref()
         .is_ok_and(|history| !history.only_bodies.is_empty())
         && unconfirmed_stop(mapping, confirmed)
+}
+
+/// The last step of `history` when `walk` found that the replay after it holds exactly the bodies
+/// the source shows.
+fn shown_at_end(history: &history::History, walk: Option<&StateWalk>) -> Option<u64> {
+    let (last, row) = *history::stored_states::steps(history).last()?;
+    walk?.shown.contains(&row).then_some(last)
 }
 
 /// Whether a retained feature changes a body, beyond sketches and imported bodies.

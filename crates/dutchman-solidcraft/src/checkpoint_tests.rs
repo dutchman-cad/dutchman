@@ -959,6 +959,75 @@ fn a_whole_replay_that_differs_gives_up_its_confirmed_last_step_only() {
 }
 
 #[test]
+fn a_whole_replay_that_differs_ends_at_the_last_step_the_source_shows_the_same() {
+    let (model, step, history) = stated_fixture();
+    let why = "replay differs (a body's area is 600.100000 mm², the original's 600.000000 mm² \
+               (difference 0.100000 mm²))";
+    let checked = |volumes: [Option<f64>; 3], extra: bool| {
+        let mut history = history.clone();
+        for (row, volume) in volumes.into_iter().enumerate() {
+            set_volume(&mut history, row, volume);
+            let stored = history.stored_states.get_mut(&row).unwrap();
+            // Nothing says that the source shows every body here.
+            stored.counted = false;
+            stored.complete = false;
+            if extra {
+                stored.bodies.push(stored.bodies[0].clone());
+            }
+        }
+        let writer = SolidCraftWriter::new()
+            .evaluator(std::sync::Arc::new(Host {
+                batch: false,
+                fault: Fault::None,
+                calls: Mutex::default(),
+            }))
+            .target_version(Some(SolidCraftVersion::default()));
+        let mut mapping = history::map(&model, &mut Report::default(), writer.resolved_version());
+        mapping.result = Ok(history);
+        let check = writer
+            .partial(
+                &model,
+                &mut mapping,
+                &step,
+                Some(why.to_owned()),
+                &mut Report::default(),
+                None,
+                None,
+            )
+            .unwrap();
+        let rows = mapping.result.map(|history| {
+            let steps = history::stored_states::steps(&history);
+            steps.iter().map(|(_, row)| *row).collect::<Vec<_>>()
+        });
+        (check, rows.unwrap_or_default())
+    };
+    let known = Some(1000.0);
+    // The last step's volume isn't known closely enough to say that it is right.
+    let (check, rows) = checked([known, known, None], false);
+    assert_eq!(rows, [0, 1]);
+    let Check::Partial(message) = check else {
+        panic!("{check:?}");
+    };
+    for part in [
+        why,
+        "Synthetic edit 3 is the last step that matches the bodies the source shows there",
+        "the bodies they make match the ones the original stores at that point",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+    // A step whose volume isn't known isn't kept either.
+    assert_eq!(checked([known, None, None], false).1, [0]);
+    // The last step is right by its own state, and the whole still differs.
+    assert_eq!(checked([known, known, known], false).1, [0, 1]);
+    // Nothing the source shows confirms a step, or it shows a body the replay doesn't have.
+    for (volumes, extra) in [([None; 3], false), ([known; 3], true)] {
+        let (check, rows) = checked(volumes, extra);
+        assert!(matches!(check, Check::Flattened(_)), "{check:?}");
+        assert!(rows.is_empty(), "{rows:?}");
+    }
+}
+
+#[test]
 fn material_lost_in_the_middle_of_a_history_stops_it_there() {
     let (model, step, mut history) = stated_fixture();
     // The replay keeps the box and loses material in the third edit, as a fillet that deletes
@@ -1179,6 +1248,7 @@ fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
     let walk = StateWalk {
         stop: None,
         confirmed: [10, 13].into(),
+        shown: Default::default(),
         holes_proven: Default::default(),
         unsure: vec![(12, "Mirror".to_owned()), (13, "Cut off".to_owned())],
     };

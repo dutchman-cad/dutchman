@@ -474,6 +474,17 @@ fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     Agreement::Matches { shape }
 }
 
+/// Whether the replay holds exactly the bodies the source shows here, each the same in every
+/// measure, though the source's list may lack one. Such a body would be missing from both, so
+/// nothing the replay holds is wrong. It is no proof that the history is whole.
+pub(crate) fn shows_the_same(stored: &StoredStep, replayed: &[Replayed]) -> bool {
+    let listed = StoredStep {
+        complete: true,
+        ..stored.clone()
+    };
+    !stored.may_be_short && compare(&listed, replayed) == Agreement::Matches { shape: true }
+}
+
 /// The bodies on both sides of a step: the ones the source stores and the ones the replay has.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Side<'a> {
