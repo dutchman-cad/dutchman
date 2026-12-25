@@ -9855,6 +9855,76 @@ mod tests {
         )));
     }
 
+    #[test]
+    fn a_part_takes_the_import_whose_body_still_stands_without_a_stored_state() {
+        use crate::design_history::tests as design;
+        // The design stores no state at all. The step names the body it brought in, and
+        // `current` is what the design says of the state right after that step.
+        let kept = |current: &dyn Fn(&str) -> Value| {
+            let stored = json!({"kind": "stored", "value": {
+                "tessellations": [], "origin": {"kind": "base"},
+                "native_options": {}, "source_settings": {}}});
+            let mut model = component_histories(
+                design::two_scopes(
+                    vec![
+                        design::feature(
+                            1,
+                            "Block",
+                            design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                        ),
+                        design::feature(2, "Import", stored),
+                    ],
+                    vec![design::square_sketch(1, 1)],
+                    &[2],
+                ),
+                "other",
+                false,
+                0,
+            );
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            let body = wire["model"]["product_definitions"][0]["bodies"][0]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            wire["design"]["features"][1]["definition"]["operation"]["value"]["bodies"] =
+                json!([body]);
+            wire["design"]["scopes"][1]["current"] = current(&body);
+            assert!(wire["design"]["evaluations"]
+                .as_array()
+                .is_none_or(Vec::is_empty));
+            *model.ir = crate::test_products::read(&wire);
+            let document = placed_document(&model);
+            let slices = slicing::Index::value(&document).unwrap();
+            slice(
+                &model,
+                &slices,
+                &[body.as_str()],
+                HistoryOwner::Definition("f3d:model:component#block"),
+                "Block".to_owned(),
+                true,
+            )
+            .unwrap()
+            .ir
+            .design
+            .features
+            .iter()
+            .any(|row| row.id.as_str() == design::feature_id(2))
+        };
+        let after = |bodies: Value, status: &str| {
+            json!([{"at": {"kind": "after", "value": {"kind": "feature",
+                    "value": design::feature_id(2)}},
+                "status": status, "bodies": bodies, "poses": []}])
+        };
+        assert!(kept(&|body| after(json!([body]), "current")));
+        // Nothing says that the body stands as the step brought it in.
+        assert!(!kept(&|_| json!([])));
+        assert!(!kept(&|_| after(
+            json!(["synthetic:copy:body#copy"]),
+            "current"
+        )));
+        assert!(!kept(&|body| after(json!([body]), "stale")));
+    }
+
     /// One root timeline, a bodyless owner, colocated children and a turned outer
     /// placement. Historical body ids differ from the final body's id.
     fn root_timeline_part(moved: bool, mixed: bool, stored: bool, scope_owner: bool) -> Model {

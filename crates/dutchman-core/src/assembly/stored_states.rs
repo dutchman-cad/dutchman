@@ -266,6 +266,7 @@ impl Index {
             .iter()
             .all(|evaluation| evaluation.content.is_none())
         {
+            index.imports(ir);
             return Ok(index);
         }
         let held: Vec<&Topology> = std::iter::once(&ir.geometry)
@@ -308,6 +309,42 @@ impl Index {
         index.current_extents(ir);
         index.attribute_features(ir);
         Ok(index)
+    }
+
+    /// Gives an import whose change no stored state shows the bodies it states itself. A source
+    /// stores no separate state for one whose bodies the finished design still has: its scope
+    /// says that they stand right after the step, as the design now holds them.
+    fn imports(&mut self, ir: &CadIr) {
+        for feature in &ir.design.features {
+            let cadmpeg_ir::design::feature::FeatureOperation::Stored {
+                bodies: Some(added),
+                ..
+            } = &feature.definition.operation
+            else {
+                continue;
+            };
+            let id = feature.id.as_str();
+            let known = self
+                .feature_bodies
+                .get(id)
+                .is_some_and(|bodies| !bodies.is_empty());
+            if known
+                || added.is_empty()
+                || feature.suppressed == Some(Dimension::Literal(true))
+                || !added.iter().all(|body| self.finals.contains(body.as_str()))
+            {
+                continue;
+            }
+            let stands = current_bodies(&ir.design, id)
+                .is_some_and(|now| added.iter().all(|body| now.contains(body.as_str())));
+            if stands {
+                self.feature_bodies.insert(
+                    id.to_owned(),
+                    added.iter().map(|body| body.as_str().to_owned()).collect(),
+                );
+                self.settled.insert(id.to_owned());
+            }
+        }
     }
 
     /// A stored difference proves ownership only when exactly one shape step lies between
@@ -594,6 +631,7 @@ impl Index {
                 self.opened.insert(first.to_owned(), opened);
             }
         }
+        self.imports(ir);
         if named.is_some() {
             self.shared.read(&ir.design.features);
             self.unshown = Some(
