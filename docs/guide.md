@@ -481,6 +481,11 @@ needed. Non-finite, scaled, or sheared placements beyond tolerance are left out 
 Dropped `placements` note naming the occurrence index and kind. Check those placements
 in the source and convert again. Tiny numeric drift is corrected.
 
+A component that is only placed mirrored is in the design only as its mirrored copy. When a
+component can't be mirrored, its mirrored placements are left out and named, and the exit
+code is 3; if it is placed nowhere else, the component itself stays in the design, not
+mirrored.
+
 The count takes in every placement the assembly and its sub-assemblies record, each
 sub-assembly as often as it is placed. Each cause names the file and how many placements it
 cost. A part not found usually means its project folder is elsewhere: give it with
