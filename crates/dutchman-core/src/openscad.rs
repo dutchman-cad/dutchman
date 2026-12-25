@@ -6,7 +6,7 @@
 //! `use <...>` read only files inside the script's own folder. The tree travels in
 //! [`Model::openscad`]; the core knows nothing about what a writer makes of it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -207,7 +207,16 @@ fn evaluate(text: String, root: PathBuf) -> Result<Evaluated, Error> {
 fn run(text: &str, root: PathBuf) -> Evaluated {
     let mut includes = Includes::new(root);
     includes.sources.insert(None, text.to_owned());
-    let result = read_as_openscad(text, &mut includes);
+    let mut result = read_as_openscad(text, &mut includes);
+    if let Ok(document) = &mut result {
+        document
+            .losses
+            .extend(includes.left_out.iter().map(|name| ir::Loss {
+                kind: "include left out".to_owned(),
+                reason: format!("the script includes `{name}`, which was not read, and the file can hold solids and values that the design does not have"),
+                span: solidcraft_scad::Span::default(),
+            }));
+    }
     let skipped = includes
         .skipped
         .iter()
@@ -371,8 +380,10 @@ mod words {
     /// The same in front of `children()` where the module sets `$fn`, or with `true` where it
     /// sets another special variable.
     const SETTING: &str = "dutchman_setting";
-    /// Up to this many sides a circle is written as the polygon it is in OpenSCAD.
-    const FEW_SIDES: f64 = 8.0;
+    const SETTING_LOST: &str =
+        "this module sets a special variable for its children, and Dutchman reads them without it";
+    /// Below this `$fn` a circle is written as the polygon it is in OpenSCAD.
+    const FEW_SIDES: f64 = 9.0;
     /// The reader's own modules whose children see the special variables among their arguments.
     const PASS_ON: [&str; 13] = [
         "color",
@@ -698,6 +709,7 @@ mod words {
                 continue;
             }
             files.count_placed()?;
+            files.used = used;
             let inner = files.load(path)?;
             open.push(path.clone());
             let inner = in_place(&inner, used, files, open)?;
@@ -1139,6 +1151,14 @@ mod words {
         parts_of.edits.apply(text)
     }
 
+    /// Whether what a call builds sees the special variables among its arguments. `own` is
+    /// whether the script has a module of that name.
+    fn passes_on(name: &str, own: bool) -> bool {
+        own || !(SHAPES.contains(&name) || MORE_SHAPES.contains(&name))
+            || name == "translate"
+            || PASS_ON.contains(&name)
+    }
+
     /// An `assert` that always holds, for what stands behind it: the reader notes its values.
     fn said(what: &str, value: &str) -> String {
         format!("assert(true, \"{what}\", {value}) ")
@@ -1170,9 +1190,7 @@ mod words {
             args: &[Argument],
             text: &str,
         ) -> Words<()> {
-            let own = !(SHAPES.contains(&name) || MORE_SHAPES.contains(&name))
-                || self.modules.contains(name);
-            if !own && name != "translate" && !PASS_ON.contains(&name) {
+            if !passes_on(name, self.modules.contains(name)) {
                 return Ok(());
             }
             let mut given = Vec::new();
@@ -1423,12 +1441,14 @@ mod words {
             .losses
             .retain(|loss| !matches!(loss.kind.as_str(), MAYBE | SPOKEN | "render" | "group"));
         let losses = &mut document.losses;
+        // Children read with another `$fn` than the module gives them, though a round one.
+        let mut round = Vec::new();
         document.diagnostics.retain(|said| {
             let few = |value: &str| {
                 value == "true"
                     || value
                         .parse::<f64>()
-                        .is_ok_and(|sides| sides > 0.0 && sides <= FEW_SIDES)
+                        .is_ok_and(|sides| sides > 0.0 && sides < FEW_SIDES)
             };
             let value = |mark: &str| {
                 said.message
@@ -1439,7 +1459,10 @@ mod words {
             let (matters, kind, reason) = if let Some(value) = value(FEW_SIDED_TURN) {
                 (few(value), "few-sided rotate_extrude", "OpenSCAD turns this `rotate_extrude` in the few steps that `$fn` gives, and the design has a round one")
             } else if let Some(value) = value(SETTING) {
-                (few(value), "setting for children", "this module sets a special variable for its children, and Dutchman reads them without it")
+                if !few(value) {
+                    round.push(said.span);
+                }
+                (few(value), "setting for children", SETTING_LOST)
             } else if said.kind == "arithmetic" {
                 (true, "calculation", "a calculation here has no result (a division by zero, or lists that do not fit together), and OpenSCAD can go on with one")
             } else {
@@ -1469,13 +1492,27 @@ mod words {
             .tree
             .iter_mut()
             .for_each(|node| found.cornered(node));
+        if found.any {
+            document.losses.extend(round.into_iter().map(|span| Loss {
+                kind: "setting for children".to_owned(),
+                reason: SETTING_LOST.to_owned(),
+                span,
+            }));
+        }
         found.tell(&mut document.losses);
+        if mixed(&document.tree, false, false) {
+            document.losses.push(Loss {
+                kind: "flat and solid".to_owned(),
+                reason: "the script puts flat shapes and solids into one group, and OpenSCAD keeps only the kind that comes first".to_owned(),
+                span: solidcraft_scad::Span::default(),
+            });
+        }
     }
 
     /// How many sides OpenSCAD gives a circle of radius `r`, where `$fn` says so and they are few.
     fn few_sides(facets: &Facets) -> Option<usize> {
         match facets.fn_ {
-            Value::Number(n) if n > 0.0 && n <= FEW_SIDES => Some(n.max(3.0).ceil() as usize),
+            Value::Number(n) if n > 0.0 && n < FEW_SIDES => Some(n.max(3.0).floor() as usize),
             _ => None,
         }
     }
@@ -1495,11 +1532,58 @@ mod words {
         }
     }
 
+    /// Whether a shape is flat, or nothing for one that can be either.
+    fn flat(node: &Node) -> Option<bool> {
+        match node {
+            Node::Primitive2 { .. } | Node::Projection { .. } => Some(true),
+            Node::Primitive3 { .. } | Node::LinearExtrude { .. } | Node::RotateExtrude { .. } => {
+                Some(false)
+            }
+            Node::Transform { child, .. }
+            | Node::Color { child, .. }
+            | Node::Pattern { child, .. } => flat(child),
+            Node::Boolean { children, .. } | Node::Unsupported { children, .. } => {
+                children.iter().find_map(flat)
+            }
+        }
+    }
+
+    /// Whether a group holds flat shapes and solids in a way that leaves something else in
+    /// OpenSCAD: it keeps the kind of the first one. Several groups can stand in one list here,
+    /// so among solids only a flat shape with no solid behind it makes no difference.
+    fn mixed(nodes: &[Node], profile: bool, all_count: bool) -> bool {
+        let kinds: Vec<bool> = nodes.iter().filter_map(flat).collect();
+        let first_flat = kinds.iter().position(|flat| *flat);
+        let last_solid = kinds.iter().rposition(|flat| !*flat);
+        if let (Some(flat), Some(solid)) = (first_flat, last_solid) {
+            if profile || all_count || flat < solid {
+                return true;
+            }
+        }
+        nodes.iter().any(|node| match node {
+            Node::Primitive2 { .. } | Node::Primitive3 { .. } => false,
+            Node::Transform { child, .. }
+            | Node::Color { child, .. }
+            | Node::Pattern { child, .. } => mixed(std::slice::from_ref(child), profile, false),
+            Node::Projection { child, .. } => mixed(std::slice::from_ref(child), false, false),
+            Node::LinearExtrude { child2d: child, .. }
+            | Node::RotateExtrude { child2d: child, .. } => {
+                mixed(std::slice::from_ref(child), true, false)
+            }
+            Node::Boolean { op, children, .. } => {
+                mixed(children, profile, *op == BooleanOp::Intersection)
+            }
+            Node::Unsupported { children, .. } => mixed(children, profile, false),
+        })
+    }
+
     /// What was found among shapes with few sides.
     #[derive(Default)]
     struct Few {
         /// Cones and spheres, which stay round: SolidCraft has no step for them.
         round: BTreeSet<&'static str>,
+        /// Whether there was any.
+        any: bool,
         /// Variables that a radius depends on, which the corners do not follow.
         fixed: BTreeSet<String>,
     }
@@ -1530,6 +1614,7 @@ mod words {
                     else {
                         return;
                     };
+                    self.any = true;
                     if *r > 0.0 {
                         *shape = corners(*r, sides);
                         self.fix(std::mem::take(sources).into_values());
@@ -1543,6 +1628,10 @@ mod words {
                     let Some(sides) = few_sides(facets) else {
                         return;
                     };
+                    self.any |= !matches!(
+                        shape,
+                        Primitive3::Cube { .. } | Primitive3::Polyhedron { .. }
+                    );
                     match *shape {
                         Primitive3::Cylinder { h, r1, r2, center } if r1 == r2 && r1 > 0.0 => {
                             let mut sources = std::mem::take(sources);
@@ -1593,7 +1682,7 @@ mod words {
             for shape in self.round {
                 push(
                     &format!("few-sided {shape}"),
-                    format!("a {shape} with a `$fn` of {FEW_SIDES} or less has flat sides in OpenSCAD, and the design has a round one"),
+                    format!("a {shape} with a `$fn` below {FEW_SIDES} has flat sides in OpenSCAD, and the design has a round one"),
                 );
             }
             if !self.fixed.is_empty() {
@@ -1601,7 +1690,7 @@ mod words {
                     self.fixed.iter().map(|name| format!("`{name}`")).collect();
                 push(
                     "parameter-expression",
-                    format!("the corners of circles with a `$fn` of {FEW_SIDES} or less are kept as numbers, so editing {} will not move them", names.join(", ")),
+                    format!("the corners of circles with a `$fn` below {FEW_SIDES} are kept as numbers, so editing {} will not move them", names.join(", ")),
                 );
             }
         }
@@ -1777,6 +1866,10 @@ struct Includes {
     total: u64,
     /// Includes that were not read, each with its code and a plain sentence.
     skipped: Vec<(String, &'static str, String)>,
+    /// Whether the file asked for is read with `use`, and the names of those left out that are
+    /// not: such a file can hold solids and values, and not only modules.
+    used: bool,
+    left_out: BTreeSet<String>,
     sources: BTreeMap<Option<PathBuf>, String>,
 }
 
@@ -1797,6 +1890,8 @@ impl Includes {
             asked: false,
             total: 0,
             skipped: Vec::new(),
+            used: false,
+            left_out: BTreeSet::new(),
             sources: BTreeMap::new(),
         }
     }
@@ -1818,6 +1913,9 @@ impl Includes {
     }
 
     fn skip(&mut self, name: &str, code: &'static str, detail: String) -> Result<String, String> {
+        if !self.used && self.left_out.len() < 64 {
+            self.left_out.insert(name.to_owned());
+        }
         if !self.skipped.iter().any(|(_, _, seen)| *seen == detail) && self.skipped.len() < 64 {
             self.skipped.push((name.to_owned(), code, detail));
         }
@@ -1926,6 +2024,7 @@ impl Resolver for Includes {
         }
         self.resolved += 1;
         let own = path.strip_prefix(words::USED);
+        self.used = own.is_some();
         let text = self.load(own.unwrap_or(path))?;
         // A file that does not parse is left for the reader to refuse.
         if solidcraft_scad::parser::parse(&text, &limits()).is_err() {
@@ -2595,9 +2694,14 @@ mod tests {
     #[test]
     fn a_circle_with_a_small_fn_is_the_polygon_it_is_in_openscad() {
         for (text, count) in [
+            (
+                "$fn = 3;\nmodule m() cylinder(r = 5, h = 9);\nm($fn = $fn * 2);",
+                6,
+            ),
             ("cylinder(r = 5, h = 3, $fn = 6);", 6),
             ("cylinder(r = 5, h = 3, $fn = 2);", 3),
-            ("cylinder(r = 5, h = 3, $fn = 6.5);", 7),
+            ("cylinder(r = 5, h = 3, $fn = 6.5);", 6),
+            ("cylinder(r = 5, h = 3, $fn = 8.5);", 8),
             ("cylinder(r = 5, h = 3, $fn = 8);", 8),
             ("cylinder(r = 5, h = 3, $fn = 9);", 0),
             ("cylinder(r = 5, h = 3, $fn = 0);", 0),
@@ -2651,6 +2755,36 @@ mod tests {
     #[test]
     fn a_shape_with_few_sides_that_stays_round_is_named() {
         for (text, kind) in [
+            (
+                "$fn = 6;\nmodule m() { $fn = 60; children(); }\nm() cylinder(r = 3, h = 2);",
+                Some("setting for children"),
+            ),
+            ("square(5);\ncube(3);", Some("flat and solid")),
+            (
+                "module m() { square(5); cube(3); }\ncube(3);\nm();",
+                Some("flat and solid"),
+            ),
+            (
+                "difference() { square(5); cube(3); }",
+                Some("flat and solid"),
+            ),
+            (
+                "intersection() { cube(3); square(5); }",
+                Some("flat and solid"),
+            ),
+            (
+                "color(\"red\") circle(0);\ncube(3);",
+                Some("flat and solid"),
+            ),
+            (
+                "linear_extrude(2) union() { cube(3); square(5); }",
+                Some("flat and solid"),
+            ),
+            ("cube(3);\nsquare(5);", None),
+            ("difference() { cube(3); square(5); }", None),
+            ("include <none.scad>\ncube(3);", Some("include left out")),
+            ("include <../none.scad>\ncube(3);", Some("include left out")),
+            ("use <none.scad>\ncube(3);", None),
             ("sphere(5, $fn = 6);", Some("few-sided sphere")),
             (
                 "cylinder(r1 = 5, r2 = 0, h = 4, $fn = 4);",
@@ -2699,6 +2833,29 @@ mod tests {
     #[test]
     fn a_value_openscad_takes_differently_stops_the_reading_by_name() {
         for (text, name) in [
+            (
+                "linear_extrude(center = true, 5) square(2);",
+                "without a name",
+            ),
+            ("cube(str(-0) == \"0\" ? 2 : 1);", "`str`"),
+            (
+                "$w = 2;\nmodule m(r) { cube(r); }\nm($w = 5, r = $w);",
+                "`$w`",
+            ),
+            (
+                "$a = 2;\nmodule m() { cube($b); }\nm($a = 5, $b = $a);",
+                "`$a`",
+            ),
+            (
+                "$fn = 3;\nmodule m($fn = 5) { cylinder(r = 5, h = 9); }\nm($fn = $fn * 2);",
+                "`$fn`",
+            ),
+            ("$w = 2;\ntranslate([$w, 0, 0], $w = 5) cube($w);", "`$w`"),
+            ("$w = 1;\nfunction f() = $w;\ncube(f($w = 5));", "`$w`"),
+            (
+                "module m(a, b) cube(a);\nmodule m(b, a) cube(a);\nm(b = 5, 7);",
+                "without a name",
+            ),
             ("cube(4, 1);", "`center`"),
             (
                 "c = \"yes\";\ncylinder(h = 3, r = 2, center = c);",
@@ -2752,6 +2909,8 @@ mod tests {
     #[test]
     fn a_value_that_fits_is_read_as_before() {
         for (text, volume_of_it) in [
+            ("translate(0) cube(3);", 27),
+            ("cube(str(0, 12, 0.5) == \"0120.5\" ? 3 : 1);", 27),
             ("s = [2, 3, 4];\ncube(s, false);", 24),
             ("s = 5;\ncube(s);", 125),
             ("v = [1, 2];\ntranslate(v) cube(3);", 27),
