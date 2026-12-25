@@ -79,6 +79,33 @@ name that in their refusal. Loops that touch, cross, or nest more than one deep,
 separation is not proved, are refused with that reason. Outlines run counterclockwise and holes
 clockwise.
 
+A trimmed region (one with pieces of curves) can also state loops that touch in single points as
+one boundary: a circle tangent to a side of the plate it is cut from is part of the plate's outer
+boundary, which then passes the touch point twice. Such a boundary comes apart into simple loops
+in only one way, in whatever order it is stated, when it is in one part and no two loops share a
+second point. The exact lines, arcs, and circles must then prove that the loops meet nowhere else
+and that one lies around all the others. That one is the outline and the others are its holes,
+beside the holes stated separately. A stated hole that is several such loops side by side is
+several holes. Areas joined only in a point, loops that touch twice, a contact where the boundary
+is not divided, and stated directions that put the region on both sides of a loop stay refused.
+Where the curves leave this unproved, as with an ellipse or a spline, a boundary that states its
+directions and closes as one walk is kept as that walk.
+
+Fusion states each boundary as one closed walk. A circle that touches the outline can be one use of
+the whole circle there: the walk goes once around it from the touch point and then on. Dutchman
+finds that point from the curves, not from the order of the uses: the one point where the circle
+passes through a joint of the other uses, or where two whole circles are tangent. From there the
+circle is a loop that touches the others, under the same proof as above, and whole ellipses are
+proved too. Boundaries in pieces keep the reading above; where they are refused, they are read once
+more with ellipses proved. Refused, with the reason, are a whole circle that crosses another curve
+of the boundary, that has more than one such point, that touches a curve where the boundary does not
+divide it, that touches the outline from outside, or that runs against the rest of the walk, and a
+closed spline. A circle that touches two curves of the boundary is read when it is stated in pieces
+divided at both points and the region stays in one part. A whole circle that meets no joint and
+touches no other whole circle is still a separate loop. A boundary of whole curves with a spline
+among them stays as stated. Other formats do not promise such a walk, so a whole circle that touches
+the outline stays refused there.
+
 Unsupported thin features remain represented in the design layer. Regression
 coverage checks their native fallback after a typed document round-trip, preserves
 geometry and design records, and retains named refusal and source-fidelity checks.

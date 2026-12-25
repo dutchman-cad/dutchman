@@ -4599,7 +4599,8 @@ fn fragment_closure_uses_only_the_uniquely_selected_cadir_boundary() {
             true,
         ),
         ("sub-tolerance gap", square(5e-8), four.clone(), true),
-        ("above-tolerance gap", square(2e-7), four.clone(), false),
+        ("near gap", square(2e-7), four.clone(), true),
+        ("above-tolerance gap", square(2e-6), four.clone(), false),
         ("unselected T branch", junction.clone(), four.clone(), true),
         ("selected T branch", junction, ambiguous, false),
         (

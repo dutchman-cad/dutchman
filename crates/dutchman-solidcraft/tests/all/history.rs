@@ -8584,6 +8584,237 @@ fn solidcraft_extrudes_the_square_without_the_hole_that_touches_it() {
     assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
 }
 
+/// [`tangent_hole_history`] with the boundary as Fusion walks it: one ring that goes around the
+/// circle where it touches the right side, in the uses that `circle` states.
+fn walked_tangent_hole(circle: &[Value]) -> Model {
+    with_design(&tangent_hole_history(), |wire| {
+        let whole = |key: u32| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false});
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["definition"]["operation"]["kind"] == "extrude")
+            .unwrap();
+        let mut outer = vec![whole(5), whole(6)];
+        outer.extend(circle.iter().cloned());
+        outer.extend([whole(8), whole(9), whole(10)]);
+        feature["definition"]["operation"]["value"]["profile"]["picks"]["value"][0]["target"]
+            ["value"]["region"] = json!({"outer": outer, "holes": []});
+    })
+}
+
+#[test]
+fn a_circle_walked_whole_and_in_two_halves_cuts_the_same_hole() {
+    let _integration_test = crate::parallel_test();
+    let circle = "f3d:model:sketch-entity#7";
+    let half = |index: u32, from: [f64; 2], to: [f64; 2]| {
+        json!({"entity": circle, "reversed": true, "fragment": {"index": index, "count": 2,
+            "ends": [{"u": from[0], "v": from[1]}, {"u": to[0], "v": to[1]}]}})
+    };
+    let forms = [
+        vec![
+            half(1, [30.0, 10.0], [40.0, 10.0]),
+            half(0, [40.0, 10.0], [30.0, 10.0]),
+        ],
+        vec![json!({"entity": circle, "reversed": true})],
+        // A ring of whole curves need not state directions.
+        vec![json!({"entity": circle})],
+    ];
+    let writer = pinched_region_writer("0.69.0".parse().unwrap());
+    let written = forms.map(|form| {
+        let model = walked_tangent_hole(&form);
+        let (document, report) = convert(&model, &writer);
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{report:?}"
+        );
+        (
+            document["features"].clone(),
+            written_with(&model, &writer).0,
+        )
+    });
+    // The direction of the whole circle follows from where it lies.
+    assert_eq!(written[1].0, written[2].0);
+    let Some(cli) = solidcraft() else { return };
+    let want = 2.0 * (400.0 - 25.0 * std::f64::consts::PI);
+    for (_, design) in &written {
+        let got = volumes(&cli, design);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
+    }
+}
+
+/// Regions beside the cube's sketch that close only at a line's end `gap` off the inside of
+/// another curve: the lower half of a 20 mm square, and a quarter of a 5 mm disk.
+fn nearly_met_histories(gap: f64) -> [(Model, f64); 2] {
+    let use_ = |key: u32, to: f64, reversed: bool| {
+        json!({"entity": format!("f3d:model:sketch-entity#{key}"),
+        "parameter_range": [0.0, to], "reversed": reversed})
+    };
+    let quarter = std::f64::consts::FRAC_PI_2;
+    [
+        (
+            vec![
+                line(5, [20.0, 0.0], [40.0, 0.0]),
+                line(6, [40.0, 0.0], [40.0, 20.0]),
+                line(7, [20.0, 10.0], [40.0 + gap, 10.0]),
+                line(8, [20.0, 10.0], [20.0, 0.0]),
+                line(9, [40.0, 20.0], [20.0, 20.0]),
+                line(10, [20.0, 20.0], [20.0, 10.0]),
+            ],
+            vec![
+                use_(5, 1.0, false),
+                use_(6, 0.5, false),
+                use_(7, 1.0, true),
+                use_(8, 1.0, false),
+            ],
+            200.0,
+        ),
+        (
+            vec![
+                circle(5, [30.0, 10.0], 5.0),
+                line(6, [30.0, 10.0], [35.0 + gap, 10.0]),
+                line(7, [30.0, 10.0], [30.0, 15.0 + gap]),
+            ],
+            vec![
+                use_(6, 1.0, false),
+                use_(5, quarter, false),
+                use_(7, 1.0, true),
+            ],
+            12.5 * quarter,
+        ),
+    ]
+    .map(|(curves, outer, area)| {
+        let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
+            "regions": [{"kind": "trimmed", "outer_boundary": outer, "hole_boundaries": []}]}});
+        let mut wire = cube_wire_with_history(2.0, profile, None);
+        wire["model"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .extend(curves);
+        // Fusion states a curve it uses whole without a piece number.
+        let model = with_design(&cube_model(&wire), |wire| {
+            let feature = wire["design"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|feature| feature["definition"]["operation"]["kind"] == "extrude")
+                .unwrap();
+            let pick = &mut feature["definition"]["operation"]["value"]["profile"]["picks"]
+                ["value"][0]["target"]["value"]["region"]["outer"];
+            for edge in pick.as_array_mut().unwrap() {
+                if edge["fragment"]["count"] == 1 {
+                    edge.as_object_mut().unwrap().remove("fragment");
+                }
+            }
+        });
+        (model, 2.0 * area)
+    })
+}
+
+#[test]
+fn solidcraft_closes_an_outline_whose_line_ends_just_beside_a_curve() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // Short of the curve and past it, up to nearly the largest gap the design reader joins.
+    for gap in [-9e-7, -3.5e-7, 3.5e-7, 9e-7] {
+        for (model, want) in nearly_met_histories(gap) {
+            let writer = SolidCraftWriter::new().verification(Verification::Off);
+            let (design, report) = written_with(&model, &writer);
+            assert!(
+                history_line(&report).starts_with("2 of 2 features rebuilt"),
+                "{gap}: {report:?}"
+            );
+            let got = volumes(&cli, &design);
+            assert_eq!(got.len(), 1, "{gap}: {got:?}");
+            assert!(
+                (got[0] - want).abs() / want < 1e-3,
+                "{gap}: {got:?} vs {want}"
+            );
+        }
+    }
+}
+
+/// A 10 mm square with a 4 mm square hole, picked as one design region of curve pieces and
+/// extruded by 4 mm or turned around the axis. The outline and the hole each miss closing at one
+/// corner by `gap`.
+fn nearly_closed_region(gap: f64, revolve: bool) -> Model {
+    with_design(&unstated_loops(&[], revolve), |wire| {
+        let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+        let sample = entities[0].clone();
+        let [outer, hole] = [
+            (1, [[5.0, 0.0], [15.0, 0.0], [15.0, -10.0], [5.0, -10.0]]),
+            (31, [[8.0, -3.0], [12.0, -3.0], [12.0, -7.0], [8.0, -7.0]]),
+        ]
+        .map(|(first, corners): (usize, [[f64; 2]; 4])| {
+            let edges: Vec<Value> = (0..4)
+                .map(|side| {
+                    let id = json!(format!("f3d:model:sketch-entity#{}", first + side));
+                    let (from, mut to) = (corners[side], corners[(side + 1) % 4]);
+                    if side == 3 {
+                        to[1] -= gap;
+                    }
+                    let mut row = sample.clone();
+                    row["id"] = id.clone();
+                    row["definition"] = json!({"kind": "free", "value": {"kind": "line", "value": {
+                        "start": {"u": from[0], "v": from[1]}, "end": {"u": to[0], "v": to[1]}}}});
+                    match entities.iter().position(|known| known["id"] == id) {
+                        Some(at) => entities[at] = row,
+                        None => entities.push(row),
+                    }
+                    json!({"entity": id, "fragment": {"index": 0, "count": 1}})
+                })
+                .collect();
+            json!(edges)
+        });
+        let kind = if revolve { "revolve" } else { "extrude" };
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["definition"]["operation"]["kind"] == kind)
+            .unwrap();
+        feature["definition"]["operation"]["value"]["profile"] = json!({
+            "at": {"kind": "input"}, "picks": {"kind": "named", "value": [{"target": {
+                "kind": "sketch_region",
+                "value": {"sketch": SKETCH, "region": {"outer": outer, "holes": [hole]}}}}]}});
+    })
+}
+
+#[test]
+fn a_design_region_that_nearly_closes_becomes_an_extrude_or_a_revolve() {
+    let _integration_test = crate::parallel_test();
+    let cli = solidcraft();
+    for (revolve, name, volume) in [
+        (false, "Block", 4.0 * 84.0),
+        (true, "Ring", 84.0 * 10.0 * std::f64::consts::TAU),
+    ] {
+        let kind = if revolve { "revolve" } else { "extrude" };
+        let writer = SolidCraftWriter::new().verification(Verification::Off);
+        let step = |document: &Value| {
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|feature| feature["type"] == kind)
+                .cloned()
+        };
+        let model = nearly_closed_region(3.5e-7, revolve);
+        let (document, report) = convert(&model, &writer);
+        let written = step(&document).unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(written["profiles"]["type"], "points", "{written}");
+        if let Some(cli) = &cli {
+            let got = volumes(cli, &written_with(&model, &writer).0);
+            assert_eq!(got.len(), 1, "{got:?}");
+            assert!((got[0] - volume).abs() / volume < 1e-3, "{got:?}");
+        }
+        let (document, report) = convert(&nearly_closed_region(1.5e-6, revolve), &writer);
+        assert!(step(&document).is_none(), "{document}");
+        let (_, reason) = status_and_reason(&report, name);
+        assert!(reason.contains("not uniquely closed"), "{reason}");
+    }
+}
+
 /// The same square with a line that ends inside it and a circle on the end of that line, all
 /// stated as one boundary: it runs along the line both ways and around the circle once.
 fn bridged_hole_history() -> Model {

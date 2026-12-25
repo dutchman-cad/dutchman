@@ -1630,16 +1630,31 @@ impl Sketches<'_> {
                 ))
             })
             .collect();
+        // Fusion's rings are one closed walk each, in the order their uses join, and can state a
+        // circle that touches the outline whole. The other formats promise no such order.
+        let joined = sketch.starts_with("f3d:");
+        // Such a region is read like one with pieces, although it can use every curve whole.
+        let fragmented = fragmented
+            || joined
+                && region
+                    .get("outer")
+                    .into_iter()
+                    .chain(rows(region, "holes"))
+                    .any(|ring| {
+                        let edges = ring.as_array().map(Vec::as_slice).unwrap_or_default();
+                        edges.iter().all(|edge| edge.get("interval").is_none())
+                            && fragments::turns_at_a_joint(ring, &curves)
+                    });
         let resolve = |boundary: &Value, hole| {
             let resolved = if fragmented {
-                fragments::loops_named(boundary, &curves, &labels)
+                fragments::region_loops(boundary, &curves, &labels, hole, joined)
             } else if boundary
                 .as_array()
                 .is_some_and(|edges| edges.iter().any(|edge| edge.get("interval").is_some()))
             {
-                Ok(Loops::One(boundary.clone()))
+                Ok((Loops::One(boundary.clone()), false))
             } else {
-                fragments::whole_loops(boundary, &curves, hole)
+                fragments::whole_loops(boundary, &curves, hole).map(|loops| (loops, false))
             };
             resolved.map_err(|reason| {
                 format!(
@@ -1648,17 +1663,23 @@ impl Sketches<'_> {
                 )
             })
         };
-        let outer = resolve(region.get("outer").unwrap_or(&Value::Null), false)?;
-        let stated = rows(region, "holes")
+        // A hole that touches the outline from inside is part of the stated outer boundary, and
+        // holes that touch each other are one stated hole. Neither leaves a doubt about the rest.
+        let (outer, touched) = resolve(region.get("outer").unwrap_or(&Value::Null), false)?;
+        let stated: Vec<Value> = rows(region, "holes")
             .map(|hole| match resolve(hole, true)? {
-                Loops::One(ring) => Ok(ring),
+                (Loops::One(ring), _) => Ok(vec![ring]),
+                (Loops::Several(rings), true) => Ok(rings),
                 _ => Err(
                     "one of its stated holes is several separate closed loops; this is not supported yet"
                         .to_owned(),
                 ),
             })
-            .collect::<Result<Vec<_>, _>>()?;
-        if !stated.is_empty() && !matches!(outer, Loops::One(_)) {
+            .collect::<Result<Vec<_>, String>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        if !stated.is_empty() && !touched && !matches!(outer, Loops::One(_)) {
             return Err("its outer boundary is several separate closed loops and it also states holes; this is not supported yet".into());
         }
         let with = |outer: Value, holes: Vec<Value>| {
@@ -1671,7 +1692,10 @@ impl Sketches<'_> {
         };
         Ok(match outer {
             Loops::One(ring) => vec![with(ring, stated)],
-            Loops::Holed { outer, holes } => vec![with(outer, holes)],
+            Loops::Holed { outer, mut holes } => {
+                holes.extend(stated);
+                vec![with(outer, holes)]
+            }
             Loops::Regions(regions) if several => {
                 regions.into_iter().map(|(outer, holes)| with(outer, holes)).collect()
             }
@@ -3959,6 +3983,143 @@ mod separate_loop_tests {
                 .unwrap_err();
             assert!(error.contains(why), "{error}");
         }
+    }
+
+    #[test]
+    fn a_hole_that_touches_the_outline_joins_the_stated_holes_of_its_region() {
+        let line = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id":id,"sketch":"s","construction":false,"definition":{"kind":"free","value":{
+                "kind":"line","value":{"start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}})
+        };
+        let part = |id: &str, a: [f64; 2], b: [f64; 2], reversed: bool| {
+            json!({"entity":id,"reversed":reversed,"fragment":{"index":0,"count":2,
+                "ends":[{"u":a[0],"v":a[1]},{"u":b[0],"v":b[1]}]}})
+        };
+        let whole = |id: &str| json!({"entity":id,"reversed":false});
+        // The circle touches the bottom side at (0, -5).
+        let entities = vec![
+            line("bottom", [-10., -5.], [30., -5.]),
+            line("right", [30., -5.], [30., 20.]),
+            line("top", [30., 20.], [-10., 20.]),
+            line("left", [-10., 20.], [-10., -5.]),
+            round("touching", 0., 5.),
+            round("free", 15., 2.),
+        ];
+        let region = json!({"outer":[
+                part("bottom", [-10., -5.], [0., -5.], false),
+                part("touching", [0., 5.], [0., -5.], true),
+                part("touching", [0., -5.], [0., 5.], true),
+                part("bottom", [0., -5.], [30., -5.], false),
+                whole("right"), whole("top"), whole("left")],
+            "holes":[[{"entity":"free","reversed":true}]]});
+        let (design, selection) = design(entities, region);
+        for several in [false, true] {
+            let selected = Sketches::new(&design).selected_regions(&selection, "s", several);
+            let regions = selected["value"]["regions"].as_array().unwrap();
+            assert_eq!(regions.len(), 1, "{regions:?}");
+            assert_eq!(regions[0]["kind"], "trimmed", "{regions:?}");
+            // The touching circle is stated as a hole, so no step can take the region for one
+            // without holes.
+            let names = |ring: &Value| -> Vec<String> {
+                let edges = ring.as_array().unwrap().iter();
+                edges
+                    .map(|edge| edge["entity"].as_str().unwrap().to_owned())
+                    .collect()
+            };
+            let mut outer = names(&regions[0]["outer_boundary"]);
+            outer.sort();
+            assert_eq!(outer, ["bottom", "bottom", "left", "right", "top"]);
+            let holes = regions[0]["hole_boundaries"].as_array().unwrap();
+            assert_eq!(holes.len(), 2);
+            assert_eq!(names(&holes[0]), ["touching", "touching"]);
+            assert!(rows(&regions[0], "hole_boundaries")
+                .flat_map(|hole| hole.as_array().unwrap())
+                .all(|edge| edge["reversed"] == true));
+            assert_eq!(names(&holes[1]), ["free"]);
+        }
+    }
+
+    #[test]
+    fn a_fusion_region_of_whole_curves_can_touch_itself_at_a_corner() {
+        let corners = [
+            [-20., -10.],
+            [20., -10.],
+            [20., 4.],
+            [3., 4.],
+            [3., 20.],
+            [-20., 20.],
+        ];
+        // The circle passes through the inner corner at (3, 4) and lies inside the outline.
+        let mut entities: Vec<Value> = (0..6)
+            .map(|i| {
+                let [a, b] = [corners[i], corners[(i + 1) % 6]];
+                json!({"id":format!("side{i}"),"sketch":"s","construction":false,
+                    "definition":{"kind":"free","value":{"kind":"line","value":{
+                        "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}})
+            })
+            .collect();
+        entities.push(round("touching", 0., 5.));
+        entities.push(round("free", 12., 1.));
+        let region = json!({
+            "outer":edges(&["side0", "side1", "side2", "touching", "side3", "side4", "side5"]),
+            "holes":[edges(&["free"])]});
+        let read = |sketch: &str| {
+            let (design, selection) = design(entities.clone(), region.clone());
+            let named = |value: Value| -> Value {
+                let text = value.to_string().replace("\"s\"", &format!("\"{sketch}\""));
+                serde_json::from_str(&text).unwrap()
+            };
+            let (design, selection) = (named(design), named(selection));
+            let selected = Sketches::new(&design).selected_regions(&selection, sketch, false);
+            selected["value"]["regions"].clone()
+        };
+        let regions = read("f3d:model:sketch#1");
+        assert_eq!(regions.as_array().unwrap().len(), 1, "{regions}");
+        assert_eq!(regions[0]["kind"], "trimmed", "{regions}");
+        assert_eq!(regions[0]["outer_boundary"].as_array().unwrap().len(), 6);
+        let holes = regions[0]["hole_boundaries"].as_array().unwrap();
+        let names: Vec<&Value> = holes.iter().map(|hole| &hole[0]["entity"]).collect();
+        assert_eq!(names, ["touching", "free"]);
+        // Every piece states its range, so the writer reads the whole region the same way.
+        let full = json!([0., std::f64::consts::TAU]);
+        assert!(holes.iter().all(|hole| hole[0]["parameter_range"] == full));
+        // Another format does not say that its boundary is one walk.
+        let regions = read("sldprt:model:sketch#1");
+        assert_eq!(regions[0]["kind"], "unresolved", "{regions}");
+        let reason = regions[0]["reason"].as_str().unwrap();
+        assert!(reason.contains("touch or cross"), "{reason}");
+    }
+
+    #[test]
+    fn whole_curves_with_a_spline_stay_as_stated_beside_a_circle_at_a_joint() {
+        let side = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id":id,"sketch":"s","construction":false,"definition":{"kind":"free","value":{
+                "kind":"line","value":{"start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}})
+        };
+        // The circle passes through (3, 4), where two sides join; the third is a spline.
+        let entities = vec![
+            side("right", [20., 4.], [3., 4.]),
+            side("up", [3., 4.], [3., 20.]),
+            json!({"id":"arch","sketch":"s","construction":false,"definition":{"kind":"free",
+                "value":{"kind":"nurbs","value":{"degree":2,"periodic":false,
+                    "knots":[0.,0.,0.,1.,1.,1.],"poles":{"kind":"polynomial","points":[
+                        {"u":3.,"v":20.},{"u":-60.,"v":-60.},{"u":20.,"v":4.}]}}}}}),
+            round("touching", 0., 5.),
+        ];
+        let region = json!({"outer":edges(&["right", "touching", "up", "arch"]),"holes":[]});
+        let read = |sketch: &str| {
+            let (design, selection) = design(entities.clone(), region.clone());
+            let named = |value: Value| -> Value {
+                let text = value.to_string().replace("\"s\"", &format!("\"{sketch}\""));
+                serde_json::from_str(&text).unwrap()
+            };
+            let (design, selection) = (named(design), named(selection));
+            let selected = Sketches::new(&design).selected_regions(&selection, sketch, false);
+            selected["value"]["regions"].clone()
+        };
+        let regions = read("f3d:model:sketch#1");
+        assert_eq!(regions[0]["kind"], "loops", "{regions}");
+        assert_eq!(regions, read("sldprt:model:sketch#1"));
     }
 
     #[test]
