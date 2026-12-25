@@ -125,6 +125,13 @@ pub(crate) trait Host {
         None
     }
 
+    /// The bodies a Fusion design shows right after the source feature with this id, all known
+    /// exactly, where the design may hold more of them. Only [`Self::state_fit`] can use them: it
+    /// also counts, so a body the source leaves out can't pass as one the replay should have.
+    fn shown(&mut self, _feature: &str) -> Option<Vec<crate::verify::StoredBody>> {
+        None
+    }
+
     /// What to do with the extrude of this source feature id, when the check rejected its
     /// whole sketch in an earlier pass over the same design.
     fn retry(&mut self, _feature: &str) -> Option<whole_sketch::Retry> {
@@ -389,6 +396,14 @@ pub(super) fn map(
             .and_then(Value::as_str)
             .and_then(|id| check.stored(id));
     }
+    let shown = if spatial && stored.is_none() && !final_state {
+        feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| check.shown(id))
+    } else {
+        None
+    };
     let mut mapping_failure = None;
     let mut tried = 0usize;
     let mut difference = None;
@@ -464,7 +479,11 @@ pub(super) fn map(
             return Some(Ok(mapped));
         }
         tried += 1;
-        let measure = match check.fit(&trial.prefix, stored.as_deref(), final_state, false) {
+        let fit = match &shown {
+            Some(shown) => check.state_fit(&trial.prefix, shown),
+            None => check.fit(&trial.prefix, stored.as_deref(), final_state, false),
+        };
+        let measure = match fit {
             Fit::Matches(measure) => measure,
             Fit::Differs(why) => {
                 difference = Some(why);
@@ -2518,5 +2537,106 @@ mod flange_edge_tests {
         assert_eq!(host.1, 0);
         let why = run(&mut super::Unmeasured, true, json!({})).unwrap_err();
         assert!(why.contains("only by comparing"), "{why}");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod spatial_profile_tests {
+    use serde_json::{json, Value};
+
+    use super::{map, Fit, Host, Measure};
+    use crate::history::{spatial, Context, History, Mapped};
+    use crate::verify::StoredBody;
+
+    /// A design that shows `shown` after the step and may hold more. The replay is `replayed`.
+    struct Partial {
+        shown: Option<Vec<StoredBody>>,
+        replayed: Vec<StoredBody>,
+    }
+
+    impl Host for Partial {
+        fn fit(&mut self, _: &History, stored: Option<&[StoredBody]>, _: bool, _: bool) -> Fit {
+            // Nothing complete is stored, and the final geometry says nothing before the end.
+            assert!(stored.is_none());
+            Fit::Unknown
+        }
+
+        fn shown(&mut self, feature: &str) -> Option<Vec<StoredBody>> {
+            assert_eq!(feature, "step");
+            self.shown.clone()
+        }
+
+        fn state_fit(&mut self, _: &History, stored: &[StoredBody]) -> Fit {
+            if stored != self.replayed {
+                return Fit::Differs("synthetic mismatch".to_owned());
+            }
+            Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            })
+        }
+    }
+
+    fn body(volume: f64) -> StoredBody {
+        StoredBody {
+            lengths: Some([5.0, 5.0, volume / 25.0]),
+            center: [2.5, 2.5, volume / 50.0],
+            exact: true,
+            volume: Some(volume),
+            faces: Some(6),
+        }
+    }
+
+    /// Maps an extrude of a closed square of a 3D sketch that a later step follows.
+    fn run(shown: Option<Vec<StoredBody>>, replayed: Vec<StoredBody>) -> Result<Value, String> {
+        let source = spatial::profile::square(Vec::new());
+        let mut ctx = Context::testing(&source);
+        ctx.spatial.insert(
+            "s".to_owned(),
+            spatial::Mapped {
+                feature: 1,
+                wires: Default::default(),
+            },
+        );
+        let feature = json!({"id": "step", "definition": {"kind": "operation", "value": {
+            "kind": "extrude", "value": {
+                "profile": {"kind": "spatial_sketch_profiles",
+                    "value": {"sketch": "s", "profiles": [0]}},
+                "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+                "extent": {"kind": "one_sided", "side": {
+                    "termination": {"kind": "blind", "length": 2.0}}},
+                "op": "new_body", "solid": true}}}});
+        let found = map(
+            &feature,
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+            &mut History::default(),
+            &[],
+            false,
+            &mut Partial { shown, replayed },
+        );
+        match found {
+            Some(Ok(Mapped::Feature(extrude))) => Ok(extrude),
+            Some(Err(why)) => Err(why),
+            _ => panic!("a 3D sketch profile is always confirmed or refused"),
+        }
+    }
+
+    #[test]
+    fn a_3d_sketch_profile_is_confirmed_by_the_bodies_a_partial_state_shows() {
+        let unconfirmed = "has not been confirmed against the source body";
+        let extrude = run(Some(vec![body(50.0)]), vec![body(50.0)]).unwrap();
+        assert_eq!(extrude.get("type"), Some(&json!("extrude")));
+        // Another size, one body more or less, or nothing shown at all.
+        for (shown, replayed) in [
+            (Some(vec![body(75.0)]), vec![body(50.0)]),
+            (Some(vec![body(50.0)]), vec![body(50.0), body(25.0)]),
+            (Some(vec![body(50.0), body(25.0)]), vec![body(50.0)]),
+            (None, vec![body(50.0)]),
+        ] {
+            let why = run(shown, replayed).unwrap_err();
+            assert!(why.contains(unconfirmed), "{why}");
+        }
     }
 }

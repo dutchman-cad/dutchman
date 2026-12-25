@@ -4695,6 +4695,10 @@ impl history::infer::Host for Measuring<'_, '_> {
         history::stored_states::exact(&self.stored.after(self.model, feature)?)
     }
 
+    fn shown(&mut self, feature: &str) -> Option<Vec<verify::StoredBody>> {
+        history::stored_states::shown(&self.stored.after(self.model, feature)?)
+    }
+
     fn start_search(&mut self, budget: Duration) -> bool {
         self.search = None;
         if self.writer.memory_refusal().is_some() {
