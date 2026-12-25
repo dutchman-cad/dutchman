@@ -285,8 +285,13 @@ fn square(a: Vector, b: Vector) -> bool {
 }
 
 /// Where a symmetric extrude ends. `None` for another extrude, and where the design doesn't state
-/// the length, how it is measured, or whether the extrude adds or cuts.
+/// that it starts on the plane of its sketch, the length, how it is measured, or whether the extrude
+/// adds or cuts.
 fn symmetric_ends(operation: &Value, design: &Design) -> Option<Ends> {
+    // From an offset or a face the ends lie about that start, not about the sketch.
+    if operation.pointer("/origin/kind").and_then(Value::as_str) != Some("profile_plane") {
+        return None;
+    }
     let span = operation.get("span")?;
     let text = |key: &str| span.get(key).and_then(Value::as_str);
     if text("kind") != Some("symmetric") || span.get("limit").is_some_and(|limit| !limit.is_null())
@@ -591,7 +596,8 @@ mod tests {
         let design = Design::default();
         let new_body = serde_json::json!({"kind": "new_body"});
         let ends = |span: Value, boolean: &Value| {
-            let operation = serde_json::json!({"span": span, "output": {"boolean": boolean}});
+            let operation = serde_json::json!({"origin": {"kind": "profile_plane"}, "span": span,
+                "output": {"boolean": boolean}});
             symmetric_ends(&operation, &design).map(|ends| (ends.half, ends.cut))
         };
         let span = |measure: Option<&str>| {
@@ -615,6 +621,47 @@ mod tests {
         let one_side = serde_json::json!({"kind": "between", "start": {"kind": "at_origin"},
             "end": {"kind": "amount", "value": {"kind": "literal", "value": 5.0}}});
         assert_eq!(ends(one_side, &new_body), None);
+    }
+
+    #[test]
+    fn a_symmetric_extrude_from_an_offset_is_not_placed_by_its_ends() {
+        // The block goes from height 1 to height 6. Its sketch lies 3 below the middle, and the
+        // extrude starts at an offset of 3. Moved up by that offset, the sketch would lie in the
+        // middle of the block, which is the wrong place.
+        let mut block = block();
+        let up = shift(0.0, 0.0, -0.5);
+        block.origin = moved(block.origin, &up);
+        for curve in &mut block.curves {
+            if let Curve::Line(start, end) = curve {
+                *start = moved(*start, &up);
+                *end = moved(*end, &up);
+            }
+        }
+        let operation = |origin: Value| {
+            serde_json::json!({"origin": origin,
+                "span": {"kind": "symmetric", "measure": "total",
+                    "amount": {"kind": "literal", "value": 5.0}},
+                "output": {"boolean": {"kind": "new_body"}}})
+        };
+        let design = Design::default();
+        for origin in [
+            serde_json::json!({"kind": "offset", "value": {"kind": "literal", "value": 3.0}}),
+            serde_json::json!({"kind": "faces", "value": {}}),
+            // The start was not read.
+            Value::Null,
+        ] {
+            block.ends = symmetric_ends(&operation(origin), &design);
+            assert_eq!(block.ends, None);
+            assert!(!block.fits(&shift(0.0, 0.0, 3.0)));
+            assert!(!block.fits(&IDENTITY));
+        }
+        // The same extrude from the plane of its sketch belongs in the middle.
+        block.ends = symmetric_ends(
+            &operation(serde_json::json!({"kind": "profile_plane"})),
+            &design,
+        );
+        assert!(block.fits(&shift(0.0, 0.0, 3.0)));
+        assert!(!block.fits(&IDENTITY));
     }
 
     /// A disc of radius 3 from x = 1 to x = 5, turned about the x axis from the plane z = 0.
