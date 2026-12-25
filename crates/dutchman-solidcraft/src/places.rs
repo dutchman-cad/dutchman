@@ -301,6 +301,25 @@ mod tests {
         originals: Result<Value, String>,
         finished: &[(f64, f64)],
     ) -> Check {
+        let evaluator = Opens(originals, rows(finished));
+        checked(
+            mode,
+            places,
+            before,
+            std::sync::Arc::new(evaluator),
+            b"finished",
+        )
+    }
+
+    /// The check of an assembly with a cube at each of `places` after `evaluator` compared the
+    /// design `finished` with its originals.
+    fn checked(
+        mode: dutchman_core::Mode,
+        places: &[f64],
+        before: Check,
+        evaluator: std::sync::Arc<dyn SolidCraftEvaluator>,
+        finished: &[u8],
+    ) -> Check {
         let part = crate::testing::cube();
         let place = |x: &f64| dutchman_core::Placement {
             unproven: false,
@@ -327,8 +346,6 @@ mod tests {
             definitions: Vec::new(),
         };
         model.assembly = Some(assembly.clone());
-        let evaluator: std::sync::Arc<dyn SolidCraftEvaluator> =
-            std::sync::Arc::new(Opens(originals, rows(finished)));
         let mut report = Report::default();
         report.set_outcome(dutchman_core::Outcome {
             mode,
@@ -338,7 +355,7 @@ mod tests {
         SolidCraftWriter::new().check_places(
             &model,
             &assembly,
-            b"finished",
+            finished,
             &mut report,
             Some(&evaluator),
             dutchman_core::time::Instant::now(),
@@ -476,5 +493,206 @@ mod tests {
             count(&originals, &[cube(0.0, 1000.0), cube(0.0, 1000.0)]),
             Ok(1)
         );
+    }
+
+    /// The real SolidCraft: it opens `right` in place of the originals.
+    #[derive(Debug)]
+    struct Replaced {
+        cli: crate::evaluator::CliEvaluator,
+        finished: Vec<u8>,
+        right: Vec<u8>,
+    }
+
+    impl SolidCraftEvaluator for Replaced {
+        fn evaluate(&self, design: &[u8], limit: Duration, label: &str) -> Result<Value, String> {
+            self.measure(design, limit, label)
+        }
+
+        fn measure(&self, design: &[u8], limit: Duration, label: &str) -> Result<Value, String> {
+            let design = if design == self.finished {
+                &self.finished
+            } else {
+                &self.right
+            };
+            self.cli.measure(design, limit, label)
+        }
+
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            Err("No commands expected".to_owned())
+        }
+    }
+
+    /// A design of two parts that lie on each other, each step with the part it is in.
+    fn two_parts(steps: &[(u64, Value)]) -> Vec<u8> {
+        let still = json!([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]);
+        let mut features = Vec::new();
+        for (component, step) in steps {
+            let mut step = step.clone();
+            step["component"] = json!(component);
+            step["suppressed"] = json!(false);
+            features.push(step);
+        }
+        let document = json!({
+            "format": "solidcraft/23", "name": "Touching", "units": "mm", "params": [],
+            "next_id": 100, "features": features,
+            "components": [{"id": 1, "name": "Neighbor", "parent": 0},
+                {"id": 2, "name": "Own", "parent": 0}],
+            "occurrences": [
+                {"id": 3, "component": 1, "name": "Neighbor:1", "parent": 0, "grounded": false,
+                    "transform": still},
+                {"id": 4, "component": 2, "name": "Own:1", "parent": 0, "grounded": false,
+                    "transform": still}],
+            "sheet": {"active": "Sheet 1 mm", "rules": [{"name": "Sheet 1 mm",
+                "thickness": "1 mm", "bend_radius": "Thickness", "corner_relief": "Thickness * 4.0",
+                "corner_relief_shape": "notch", "gap": "Thickness", "hem_gap": "0.01 mm",
+                "k_factor": "0.44", "relief_depth": "Thickness * 0.5",
+                "relief_width": "Thickness"}]},
+        });
+        crate::container::Container::empty()
+            .finish(&document)
+            .unwrap()
+    }
+
+    /// A closed polygon on the plane at `origin` with the axes `x` and `y`.
+    fn polygon(id: u64, origin: [f64; 3], y: [f64; 3], corners: &[[f64; 2]]) -> Value {
+        let mut points = vec![json!({"fixed": true, "id": "origin", "pos": [0.0, 0.0]})];
+        let mut curves = Vec::new();
+        for (at, corner) in corners.iter().enumerate() {
+            points.push(json!({"fixed": false, "id": format!("p{}", at + 1), "pos": corner}));
+            curves.push(
+                json!({"type": "line", "id": format!("l{}", at + 1), "a": at + 1,
+                "b": (at + 1) % corners.len() + 1, "construction": false}),
+            );
+        }
+        json!({"id": id, "name": format!("Sketch{id}"), "type": "sketch",
+            "plane": {"type": "custom",
+                "plane": {"origin": origin, "x_dir": [1.0, 0.0, 0.0], "y_dir": y}},
+            "sketch": {"constraints": [], "points": points, "curves": curves}})
+    }
+
+    fn body(id: u64, sketch: u64, name: &str, extent: Value) -> Value {
+        json!({"id": id, "name": name, "type": "extrude", "operation": "new_body",
+            "sketch": sketch, "profiles": {"type": "all"}, "extent": extent,
+            "body_names": [name]})
+    }
+
+    /// What the comparison says of `finished` when `right` holds the bodies it should have.
+    fn said_of(finished: &[(u64, Value)], right: &[(u64, Value)]) -> Option<Check> {
+        let cli = std::env::var_os(crate::CLI_ENV)?;
+        let (finished, right) = (two_parts(finished), two_parts(right));
+        let evaluator = Replaced {
+            cli: crate::evaluator::CliEvaluator::new(std::path::Path::new(&cli)),
+            finished: finished.clone(),
+            right,
+        };
+        Some(checked(
+            dutchman_core::Mode::History,
+            &[0.0, 0.0],
+            Check::Verified,
+            std::sync::Arc::new(evaluator),
+            &finished,
+        ))
+    }
+
+    fn named(check: &Check, body: &str) -> bool {
+        matches!(check, Check::Partial(why)
+            if why.contains("of the finished assembly") && why.contains(&format!("\"{body}\"")))
+    }
+
+    /// SolidCraft takes the face a point lies on from whichever part it finds first. No step of
+    /// these designs names a body, and the wrong one is still found: by its volume where the
+    /// extrude ends on the neighbor's face, by its place alone where it starts there.
+    #[test]
+    fn solidcraft_ends_or_starts_an_extrude_on_a_touching_part_and_the_comparison_names_it() {
+        let up = json!({"direction": "positive", "distance": "10 mm"});
+        let neighbor = [
+            (
+                1,
+                polygon(
+                    11,
+                    [0.0; 3],
+                    [0.0, 1.0, 0.0],
+                    &[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]],
+                ),
+            ),
+            (1, body(12, 11, "Neighbor", up.clone())),
+        ];
+        // Its top slopes through the neighbor's flat top at x = 1.5.
+        let own = [
+            (
+                2,
+                polygon(
+                    21,
+                    [0.0, 5.0, 0.0],
+                    [0.0, 0.0, 1.0],
+                    &[[0.0, 0.0], [5.0, 0.0], [5.0, 13.5], [0.0, 8.5]],
+                ),
+            ),
+            (2, body(22, 21, "Own", up)),
+        ];
+        for extent in [
+            json!({"direction": "positive", "distance": "0 mm", "to": [1.5, 2.0, 10.0]}),
+            json!({"direction": "positive", "distance": "15 mm", "from": [1.5, 2.0, 10.0],
+                "start_offset": "0 mm"}),
+        ] {
+            let post = [
+                (
+                    2,
+                    polygon(
+                        31,
+                        [0.0; 3],
+                        [0.0, 1.0, 0.0],
+                        &[[1.0, 1.0], [3.0, 1.0], [3.0, 3.0], [1.0, 3.0]],
+                    ),
+                ),
+                (2, body(32, 31, "Post", extent)),
+            ];
+            let finished = [&neighbor[..], &own, &post].concat();
+            // Built before the neighbor, the post can only meet its own part's face.
+            let right = [&own[..], &post, &neighbor].concat();
+            let Some(check) = said_of(&finished, &right) else {
+                return;
+            };
+            assert!(named(&check, "Post"), "{check:?}");
+            assert_eq!(said_of(&right, &right), Some(Check::Verified));
+        }
+    }
+
+    /// A flange without a body takes the first sheet with an edge at its point. SolidCraft 0.58 and
+    /// newer look only among the sheets of the flange's own part, 0.54 and older in every part.
+    #[test]
+    fn solidcraft_bends_the_first_sheet_of_the_flanges_part_and_the_comparison_names_it() {
+        let sheet = |id: u64, component: u64, width: f64, name: &str| {
+            let corners = [[0.0, 0.0], [40.0, 0.0], [40.0, width], [0.0, width]];
+            [
+                (component, polygon(id, [0.0; 3], [0.0, 1.0, 0.0], &corners)),
+                (
+                    component,
+                    json!({"id": id + 1, "name": name, "type": "sheet_base", "sketch": id,
+                        "profiles": {"type": "all"}, "rule": "Sheet 1 mm", "body_names": [name]}),
+                ),
+            ]
+        };
+        let flange = json!({"id": 31, "name": "Wall", "type": "sheet_flange",
+            "edges": [[20.0, 0.0, 0.0]], "height": "10 mm", "angle": "90 deg",
+            "radius": "1 mm", "position": "inside"});
+        let mut stated = flange.clone();
+        stated["body"] = json!("Own");
+        for other in [1, 2] {
+            let sheets = [sheet(11, other, 30.0, "Other"), sheet(21, 2, 50.0, "Own")].concat();
+            let right = [&sheets[..], &[(2, stated.clone())]].concat();
+            let bare = [&sheets[..], &[(2, flange.clone())]].concat();
+            let Some(check) = said_of(&bare, &right) else {
+                return;
+            };
+            if other == 2 {
+                assert!(named(&check, "Own") && named(&check, "Other"), "{check:?}");
+            } else {
+                assert!(
+                    check == Check::Verified || named(&check, "Own"),
+                    "{check:?}"
+                );
+            }
+        }
     }
 }
