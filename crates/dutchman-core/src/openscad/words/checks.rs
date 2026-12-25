@@ -130,7 +130,7 @@ fn odd(shape: &str, argument: &str, args: &[Argument], text: &str) -> Option<Str
         ("multmatrix", "m") => {
             format!("is_list({v}) && len({v}) > 3 && {v}[3] != [0, 0, 0, 1]")
         }
-        ("rotate_extrude", "angle") => format!("!is_num({v}) || {v} < 0"),
+        ("rotate_extrude", "angle") => format!("!is_num({v})"),
         ("linear_extrude" | "rotate_extrude", "file" | "layer") => "true".to_owned(),
         _ => return None,
     })
@@ -145,8 +145,7 @@ fn plain(shape: &str, argument: &str, e: &Expr) -> bool {
     };
     match (&e.kind, argument) {
         (E::Literal(Value::Bool(_)), "center") => true,
-        (E::Literal(Value::Number(n)), "angle") => *n >= 0.0,
-        (_, "size" | "h" | "r" | "r1" | "r2") if number(e) => true,
+        (_, "size" | "h" | "r" | "r1" | "r2" | "angle") if number(e) => true,
         (E::Literal(Value::Number(_)), "v") => shape == "scale",
         (E::Vector(items), "size") => {
             items.len() == if shape == "cube" { 3 } else { 2 } && items.iter().all(number)
@@ -932,7 +931,7 @@ pub(super) fn stopped(message: &str) -> Option<(&str, String)> {
         let detail = if argument == "arguments" {
             format!("OpenSCAD takes a second value without a name in `{shape}` for something else than its manual says, so the shape it builds is not known. Give each value its name, for example `height = 5, center = true`")
         } else if argument == "angle" {
-            "Dutchman reads the `angle` of a `rotate_extrude` only as a number from 0 up, and this one is something else. For a turn backward write `rotate([0, 0, -a]) rotate_extrude(angle = a)`, with `a` as a positive number".to_owned()
+            "Dutchman reads the `angle` of a `rotate_extrude` only as a number, and this one is something else. Give it a number of degrees, or leave `angle` out for the full turn".to_owned()
         } else {
             format!("OpenSCAD does not take the value of `{argument}` in this `{shape}` as it is given: it has another kind or another number of entries than `{argument}` needs, so the shape is not known. Give `{argument}` a value of the right kind")
         };
