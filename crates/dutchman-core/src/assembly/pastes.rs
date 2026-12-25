@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use super::{slicing, stored_states, strings};
 use crate::design_history::{
-    is_cut, kept_copy, paste_sources, place_is_open, KeptCopy, CUT_WITHIN, OPEN_PLACE,
+    is_cut, kept_copy, paste_sources, place_is_open, KeptCopy, COPY_PLACE_OPEN, CUT_WITHIN,
     PASTE_CHANGES_BODIES,
 };
 
@@ -74,7 +74,7 @@ impl<'a> Pastes<'a> {
                 }
                 Some(KeptCopy::Copied(made)) => {
                     if !is_cut(&operation) && place_is_open(entry.row) {
-                        found.notes.insert(id.clone(), OPEN_PLACE.to_owned());
+                        found.notes.insert(id.clone(), COPY_PLACE_OPEN.to_owned());
                     }
                     (made, false)
                 }

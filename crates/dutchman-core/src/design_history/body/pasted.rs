@@ -23,11 +23,11 @@ pub(crate) const CUT_WITHIN: &str =
     "it takes a body out of its component and puts one in, which is not supported yet; use Move in the source design";
 
 /// The setting that carries what the whole design knows of a paste into a part of it: why the
-/// bodies of a stored step stand in for a copy, or [`OPEN_PLACE`] on a copy.
+/// bodies of a stored step stand in for a copy, or [`COPY_PLACE_OPEN`] on a copy.
 pub(crate) const NOTE: &str = "dutchman:paste";
 /// Says that the stored bodies of a copy cannot stand in for it, as they may be stated in the
 /// coordinates of another component.
-pub(crate) const OPEN_PLACE: &str = "open place";
+pub(crate) const COPY_PLACE_OPEN: &str = "open place";
 
 /// What [`NOTE`] says on `operation`.
 pub(in super::super) fn note(operation: &Value) -> Option<&str> {

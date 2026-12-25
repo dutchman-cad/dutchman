@@ -9201,6 +9201,23 @@ mod tests {
     }
 
     #[test]
+    fn a_paste_whose_stored_copy_is_not_read_stops_for_the_reason_of_the_copy() {
+        let model = json!({"features": []});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("body".into(), "Block".into()));
+        let value = json!({"bodies": {"kind": "bodies", "value": ["body"]}, "copies": 1,
+            "translation": {"x": 0.0, "y": 0.0, "z": 0.0}, "stored": ["copy"]});
+        let paste = op_row("p", 2, "Paste 1", "move_body", value, json!(["copy"]));
+        let mut report = Report::default();
+        // The context has no source geometry to read the copy from.
+        let mut preceding =
+            vec![json!({"type": "import", "_bodies": ["body"], "body_names": ["Block"]})];
+        let why = map_feature(&paste, &mut ctx, &mut report, &mut preceding).err();
+        assert!(why.is_some_and(|why| why.contains("pre-move body")));
+        assert!(report.losses().is_empty());
+    }
+
+    #[test]
     fn a_reference_image_builds_nothing() {
         let model = json!({"features": []});
         let mut ctx = Context::testing(&model);

@@ -107,8 +107,8 @@ use crate::{Report, Severity};
 use json::{kind, payload, text};
 
 pub(crate) use body::pasted::{
-    is_cut, kept_copy, place_is_open, sources as paste_sources, KeptCopy, CUT_WITHIN,
-    NOTE as PASTE_NOTE, OPEN_PLACE,
+    is_cut, kept_copy, place_is_open, sources as paste_sources, KeptCopy, COPY_PLACE_OPEN,
+    CUT_WITHIN, NOTE as PASTE_NOTE,
 };
 pub(crate) use ops::PASTE_CHANGES_BODIES;
 pub use parameters::Parameter;
