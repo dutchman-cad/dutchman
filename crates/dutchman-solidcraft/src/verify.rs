@@ -2277,6 +2277,11 @@ fn parsed_deviation(compared: &Value) -> Option<Deviation> {
     })
 }
 
+/// Most bodies whose surfaces are compared at once. All of them take the same three launches: with
+/// 12 bodies of 389 faces together those took 5.7 s, and the time allowed for a check ends longer
+/// ones.
+const MAX_COMPARED_BODIES: usize = 32;
+
 /// Compare every replayed body's surface with its uniquely matching source body.
 /// Names are discovered before and after enabling the source import. Colliding
 /// names, duplicate geometric matches and incomplete measurements remain unknown.
@@ -2315,7 +2320,7 @@ fn body_set_deviation_work(
         return None;
     }
     let bodies = replayed.get("bodies")?.as_array()?;
-    if bodies.is_empty() || bodies.len() > 8 {
+    if bodies.is_empty() || bodies.len() > MAX_COMPARED_BODIES {
         return None;
     }
     let names: std::collections::BTreeSet<_> = bodies
@@ -2544,6 +2549,63 @@ mod extent_surface_tests {
                 _ => Err("unexpected request".to_owned()),
             }
         }
+    }
+
+    /// As many equal bodies beside each other as it holds, each with its source body.
+    #[derive(Debug)]
+    struct Beside(usize);
+    impl SolidCraftEvaluator for Beside {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            Err("unexpected request to synthetic evaluator".to_owned())
+        }
+        fn run(
+            &self,
+            _: &[u8],
+            commands: &[Value],
+            _: Duration,
+            label: &str,
+        ) -> Result<Vec<Value>, String> {
+            let bodies = |side: &str| -> Vec<Value> {
+                (0..self.0)
+                    .map(|n| body(&format!("{side}{n}"), 1.0, 10.0 * n as f64))
+                    .collect()
+            };
+            Ok(match label {
+                "extent bodies" => vec![json!({"bodies": bodies("R")})],
+                "extent source bodies" => {
+                    vec![
+                        json!({}),
+                        json!({"bodies": [bodies("R"), bodies("S")].concat()}),
+                    ]
+                }
+                _ => {
+                    let mut results = vec![json!({})];
+                    for command in commands.iter().skip(1) {
+                        let name = |side: &str| {
+                            let name = command.pointer(&format!("/params/{side}"));
+                            name.and_then(Value::as_str).unwrap().split_at(1)
+                        };
+                        assert_eq!((name("a").0, name("b").0), ("R", "S"));
+                        assert_eq!(name("a").1, name("b").1);
+                        results.push(json!({"a": body("a", 1.0, 0.0), "b": body("b", 1.0, 0.0),
+                            "deviation": {"max_mm": 0.0}}));
+                    }
+                    results
+                }
+            })
+        }
+    }
+
+    #[test]
+    fn many_bodies_are_compared_each_with_its_own() {
+        let compared =
+            |bodies: usize| body_set_deviation(&Beside(bodies), Duration::from_secs(5), &[], 5);
+        for bodies in [9, 12, MAX_COMPARED_BODIES] {
+            let found = compared(bodies).unwrap().unwrap();
+            assert!(found.within());
+            assert_eq!(found.faces, Some((6 * bodies, 6 * bodies)));
+        }
+        assert_eq!(compared(MAX_COMPARED_BODIES + 1), None);
     }
 
     #[derive(Debug)]

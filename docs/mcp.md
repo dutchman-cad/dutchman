@@ -381,7 +381,7 @@ final imported shape and reports `the source states no result after this feature
 the source records the face at the opposite end of an identical profile, the extrusion
 starts from the end that the next feature's face or the final shape confirms. Unavailable
 checks and measured mismatches also keep the final imported shape. Surface checks cover up
-to eight bodies; larger states remain refused.
+to 32 bodies; larger states remain refused.
 
 Assembly visibility reports count source-hidden placements separately from retained
 editable history. An Info `visibility` note, `N editable-history component placements
