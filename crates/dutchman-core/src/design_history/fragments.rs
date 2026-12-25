@@ -636,18 +636,27 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
 }
 /// Whether `curves` bound exactly one region: one closed curve alone, or one chain of curves
 /// that closes and meets itself nowhere else. Every other arrangement may hold a second
-/// region, or cannot be judged.
+/// region, or cannot be judged. So may a spline that could cross itself.
 pub(super) fn one_region(curves: &[&Value]) -> bool {
     if curves.is_empty() || curves.len() > 256 {
         return false;
     }
-    let Ok(curves) = curves
+    let geometries: BTreeMap<String, Value> = curves
         .iter()
-        .map(|v| Curve::read(v))
+        .enumerate()
+        .map(|(index, curve)| (index.to_string(), (*curve).clone()))
+        .collect();
+    let paths = paths(&geometries);
+    let Ok(curves) = geometries
+        .iter()
+        .map(|(id, curve)| Curve::among(id, curve, &paths))
         .collect::<Result<Vec<_>, _>>()
     else {
         return false;
     };
+    if paths.values().flatten().any(Path::may_cross_itself) {
+        return false;
+    }
     if let [only] = curves.as_slice() {
         return only.closed();
     }
@@ -1769,6 +1778,41 @@ mod tests {
         let mut apart = square;
         apart.extend(chain(&[(9., 0.), (11., 0.), (10., 2.), (9., 0.)]));
         assert!(!region(&apart));
+    }
+
+    #[test]
+    fn one_region_can_have_splines_that_do_not_cross_themselves() {
+        let region = |curves: &[Value]| one_region(&curves.iter().collect::<Vec<_>>());
+        // A spline of one span through these poles.
+        let spline = |poles: &[P]| {
+            let mut knots = vec![0.; poles.len()];
+            knots.extend(vec![1.; poles.len()]);
+            let points: Vec<Value> = poles.iter().map(|p| json!({"u": p.0, "v": p.1})).collect();
+            json!({"kind": "nurbs", "curve": {"degree": poles.len() - 1, "periodic": false,
+                "knots": knots,
+                "poles": {"kind": "polynomial", "points": points}}})
+        };
+        let sides = [
+            line((0., 0.), (4., 0.)),
+            line((4., 0.), (4., 3.)),
+            line((3., 4.), (0., 4.)),
+            line((0., 4.), (0., 0.)),
+        ];
+        let closed_by = |poles: &[P]| {
+            let mut all = sides.to_vec();
+            all.push(spline(poles));
+            region(&all)
+        };
+        // A rounded corner, and a wave.
+        assert!(closed_by(&[(4., 3.), (4., 4.), (3., 4.)]));
+        assert!(closed_by(&[(4., 3.), (3.6, 3.2), (3.8, 3.8), (3., 4.)]));
+        // One that reaches past the lowest side, one with a loop of its own, one that misses.
+        assert!(!closed_by(&[(4., 3.), (3.5, -9.), (3., 4.)]));
+        assert!(!closed_by(&[(4., 3.), (0., 7.), (7., 7.), (3., 4.)]));
+        assert!(!closed_by(&[(4., 3.), (4., 4.), (3., 4.1)]));
+        // Two that close alone may be fine, but a whole turn is not judged.
+        let round = [(4., 3.), (9., 3.), (9., 9.), (-2., 9.), (-2., 3.), (3., 4.)];
+        assert!(!closed_by(&round));
     }
 
     #[test]

@@ -995,8 +995,9 @@ candidate edges apart.
 
 A Fusion extrude or revolve can pick a part of a sketch without the file saying which region.
 Dutchman rebuilds it only when the sketch holds exactly one closed region: one closed curve, or
-one loop of lines and arcs that doesn't cross itself, with no other curves apart from
-construction ones. In any other sketch, an extrude needs proof of the regions it used.
+one loop of lines, arcs, and splines that doesn't cross itself, with no other curves apart from
+construction ones. A spline that turns by half a turn or more could cross itself, so a loop with
+one doesn't count. In any other sketch, an extrude needs proof of the regions it used.
 
 Dutchman looks for that proof in the bodies Fusion stores right before and right after the
 extrude. Just past the profile plane, a cut leaves no material over the regions it used, and a
