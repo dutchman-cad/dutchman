@@ -450,7 +450,8 @@ final imported shape and reports `the source states no result after this feature
 the source records the face at the opposite end of an identical profile, the extrusion
 starts from the end that the next feature's face or the final shape confirms. Unavailable
 checks and measured mismatches also keep the final imported shape. Surface checks cover up
-to eight bodies; larger states remain refused.
+to 32 bodies after an earlier extrusion, and one body after the last feature that builds;
+larger states remain refused.
 
 Reading a design has a memory limit of its own: half of the memory free on the computer, at
 least 4 GiB and at most 32 GiB. A design that needs more stops with a message naming the limit
