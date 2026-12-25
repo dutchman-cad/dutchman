@@ -336,7 +336,7 @@ fn cross([ax, ay]: [f64; 2], [bx, by]: [f64; 2]) -> f64 {
 /// The direction and length of a vector, or `None` where it has no direction.
 pub(crate) fn direction([x, y]: [f64; 2]) -> Option<([f64; 2], f64)> {
     let length = x.hypot(y);
-    (length.is_finite() && length > SAME_POINT).then(|| ([x / length, y / length], length))
+    (length.is_finite() && length > SAME_POINT).then_some(([x / length, y / length], length))
 }
 
 /// The lines of one dimension, broken where its text stands.
