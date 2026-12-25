@@ -714,7 +714,7 @@ what can be read; **Converts** describes what the output can keep.
 | Onshape bundle | `.onshape-bundle` | Reads geometry | – | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
-| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 4 to 10 boards, Eagle `.brd` (also from Fusion Electronics), IPC-2581 revision C `.xml` in millimeters, and ODB++ ZIPs in millimeters; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -738,9 +738,9 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 - [The desktop app](desktop.md): presets, estimates, the SolidCraft version, and updates.
 - [The command line](command-line.md): options, `inspect`, `contents`, whole folders, watching a folder.
 - [Choosing what to keep](presets.md): Fast, Standard, Full, and the memory and time estimate.
-- [Formats](formats.md): what converts from each program. The included electronics module reads
-  Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 `.kicad_pcb` boards (file version
-  20241229 or later). Open older KiCad boards in KiCad 9 or 10 and save first.
+- [Formats](formats.md): what converts from each program. The bundled electronics module reads
+  Altium `.PcbDoc` / `.PrjPcb`, KiCad 4 to 10, Eagle XML `.brd` (also from Fusion Electronics),
+  IPC-2581 revision C `.xml` in millimeters, ODB++ ZIPs in millimeters, and Gerber sets as a ZIP.
 - [Feature history](history.md): what maps onto SolidCraft, and what stops a history.
 - [Troubleshooting](troubleshooting.md): common problems and diagnostic logs.
 

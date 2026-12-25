@@ -27,7 +27,7 @@ The **Designs** input row shows only the plain reader status.
 | Onshape bundle | `.onshape-bundle` | Reads geometry | – | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
-| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 4 to 10 boards, Eagle `.brd` (also from Fusion Electronics), IPC-2581 revision C `.xml` in millimeters, and ODB++ ZIPs in millimeters; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -62,8 +62,9 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
   parameters and features, not through STEP. See [OpenSCAD](openscad.md).
 - Circuit boards are read by `dutchman-electronics`, included beside the program in every
   Dutchman download since 0.4.0. It reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`),
-  and KiCad 9 and 10 boards (`.kicad_pcb`, file version 20241229 or later). For older KiCad
-  boards, open them in KiCad 9 or 10 and save. Settings can update the module into your
+  KiCad 4 to 10 boards (`.kicad_pcb`), Eagle boards (`.brd`, also from Fusion Electronics), and IPC-2581
+  revision C files (`.xml`) and ODB++ jobs as a ZIP, both in millimeters. IPC-2581 and ODB++ files
+  in inches are refused with a message; export them in millimeters. Settings can update the module into your
   per-user modules folder. See [Modules](modules.md#how-dutchman-finds-and-runs-a-module).
 - tscircuit boards are circuit boards too: a `.circuit.json` (or the `circuit.json` that
   `tsci build` saves under `dist/`) or a `.tsx` board file. A plain `.json` file is a board only

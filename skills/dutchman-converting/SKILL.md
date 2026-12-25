@@ -425,8 +425,9 @@ map, the invitation links to test-file recipes at <https://dutchmancad.xyz/fixtu
 send the file and its STEP export to Dutchy in Discord.
 
 Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
-It reads Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 `.kicad_pcb` boards (file
-version 20241229 or later). Open older KiCad boards in KiCad 9 or 10 and save first.
+It reads Altium `.PcbDoc` / `.PrjPcb`, KiCad 4 to 10 `.kicad_pcb`, Eagle and Fusion
+Electronics `.brd`, and IPC-2581 revision C `.xml` and ODB++ ZIPs in
+millimeters; files in inches are refused.
 Settings can update the module into the per-user modules folder.
 
 What the installed build converts is what its `formats` says; check it rather than this
