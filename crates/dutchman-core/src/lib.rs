@@ -247,9 +247,9 @@ pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NO
 pub use report::{
     AppearanceLoss, Area, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput,
     FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingBody,
-    MissingGeometry, MissingReason, Mode, Outcome, OutputMatch, PartHistory, PreviewArea,
-    PreviewSize, Report, RestImported, Severity, Size, SourceError, Stage, VolumeDifference,
-    HISTORY_CUT,
+    MissingCopies, MissingGeometry, MissingReason, Mode, Outcome, OutputMatch, PartHistory,
+    PreviewArea, PreviewSize, Report, RestImported, Severity, Size, SourceError, Stage,
+    VolumeDifference, HISTORY_CUT,
 };
 pub use source_shape::{ShapeSource, SourceShape, SourceSolid};
 

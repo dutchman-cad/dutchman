@@ -28,6 +28,7 @@ mod sketch_instance;
 mod slicing;
 mod solidworks;
 mod stored_states;
+mod unshown;
 mod visiting;
 
 pub(crate) use missing_parts::refuse_without_parts;

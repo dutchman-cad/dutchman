@@ -1038,6 +1038,10 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                         "reason": body.reason.map(|reason| reason.id()),
                     })).collect::<Vec<_>>(),
                     "first_feature_only": part.first_feature_only,
+                    "missing_copies": part.missing_copies.map(|copies| json!({
+                        "kind": copies.kind(),
+                        "count": copies.count,
+                    })),
                     "checked": !part.unchecked,
                     "volume_differences": part.volumes.iter().map(|volume| json!({
                         "body": volume.body,

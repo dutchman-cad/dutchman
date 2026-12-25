@@ -12,6 +12,10 @@ pub(super) fn resolve(
     let mut model = source.clone();
     let document =
         crate::ir_wire::to_value(&model.ir).map_err(|err| Error::Decode(err.to_string()))?;
+    // Of a linked document only the object the link selects is in the design.
+    if open.len() <= 1 {
+        unshown::record(&model.ir, &document, None, None, report);
+    }
     let objects = document
         .pointer("/native/fcstd/objects")
         .and_then(Value::as_array)
@@ -171,6 +175,17 @@ pub(super) fn resolve(
             .map_err(Clone::clone)?;
             let (mut selected, placement) =
                 select(loaded, object).map_err(|why| (Stage::Map, why))?;
+            if unshown::possible(&loaded.ir) {
+                let linked = crate::ir_wire::to_value(&loaded.ir)
+                    .map_err(|err| (Stage::Map, err.to_string()))?;
+                unshown::record(
+                    &loaded.ir,
+                    &linked,
+                    Some(object),
+                    Some(file.unwrap_or(stored)),
+                    report,
+                );
+            }
             if row.get("linked_prototype").is_some() && placement != IDENTITY {
                 let mut holder = only(
                     &selected,
