@@ -388,7 +388,8 @@ fn a_component_in_two_colors_has_its_lines_twice() {
     document.instances = vec![placement(0, [[1.0, 0.0], [0.0, 1.0]]), red.clone(), red];
     let (ir, report) = written(&document);
     assert_eq!(ir.design.sketches.len(), 2);
-    assert_eq!(ir.design.scopes.len(), 2);
+    // One for each of the two components, and one for the design that holds them.
+    assert_eq!(ir.design.scopes.len(), 3);
     let said = note(&report, LINES_IN_SKETCHES).unwrap();
     assert!(
         said.starts_with("2 drawn lines are in 2 sketches,"),

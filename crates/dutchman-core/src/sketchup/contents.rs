@@ -137,6 +137,7 @@ mod tests {
             sewn: Sewn {
                 pieces: 6,
                 bodies: 1,
+                ..Default::default()
             },
             cells: Cells {
                 divided_bodies: 1,
