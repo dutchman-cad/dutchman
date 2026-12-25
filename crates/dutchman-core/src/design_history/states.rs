@@ -3466,6 +3466,9 @@ fn sweeps_one_solid(operation: &FeatureOperation) -> bool {
             .is_some_and(|fields| fields.keys().all(|key| PLAIN.contains(&key.as_str())))
 }
 
+/// A curve, and which of its pieces: its number and how many there are. A whole curve has none.
+type Piece<'a> = (&'a str, Option<(u64, u64)>);
+
 /// The most regions a profile can have to be followed from one to the next.
 const MAX_REGIONS: usize = 256;
 
@@ -3477,7 +3480,7 @@ fn hang_together(picks: &[Value]) -> bool {
         return false;
     }
     let mut sketches = BTreeSet::new();
-    let mut areas: Vec<BTreeSet<(&str, Option<(u64, u64)>)>> = Vec::new();
+    let mut areas: Vec<BTreeSet<Piece<'_>>> = Vec::new();
     for pick in picks {
         if pick.pointer("/target/kind").and_then(Value::as_str) != Some("sketch_region") {
             return false;
@@ -3520,7 +3523,7 @@ fn hang_together(picks: &[Value]) -> bool {
 
 /// The curve, and which of its pieces, that one side of a region runs along. `None` when the
 /// piece is not stated by its number.
-fn boundary_piece(side: &Value) -> Option<(&str, Option<(u64, u64)>)> {
+fn boundary_piece(side: &Value) -> Option<Piece<'_>> {
     let entity = side.get("entity")?.as_str()?;
     let Some(fragment) = side.get("fragment").filter(|fragment| !fragment.is_null()) else {
         return Some((entity, None));
