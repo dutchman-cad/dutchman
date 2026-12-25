@@ -3657,28 +3657,35 @@ fn large_states_make_room_by_their_records() {
     assert_eq!(index.resolved.borrow().len(), super::FEWEST_KEPT_STATES);
 }
 
-/// Projects a Move of the cube, picked by the source's own record, after a base extrude and the
-/// steps `between`. `evaluations` gets the state's records with more faces than are sampled, so
-/// that only its bodies can be read. Returns the Move's operation and the report's messages.
+/// Projects a Move of the cube, picked by the source's own record, as [`stepped_after`] does.
 fn moved_after(
     between: Vec<Value>,
     pick: &Value,
     to: &Value,
     evaluations: impl FnOnce(&Value) -> Vec<Value>,
 ) -> (Value, String) {
+    let shift = json!({"kind":"transform_bodies","value":{
+        "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
+        "mode":{"kind":"move"},
+        "transformation":{"steps":[{"kind":"point_to_point","value":{
+            "from":construction(xyz([0.0; 3])),"to":to}}]},
+        "native_options":{},"source_settings":{}}});
+    stepped_after(between, "Shift", shift, evaluations)
+}
+
+/// Projects the step `name` that does `operation`, after a base extrude and the steps `between`.
+/// `evaluations` gets the state's records with more faces than are sampled, so that only its
+/// bodies can be read. Returns the step's operation and the report's messages.
+fn stepped_after(
+    between: Vec<Value>,
+    name: &str,
+    operation: Value,
+    evaluations: impl FnOnce(&Value) -> Vec<Value>,
+) -> (Value, String) {
     let mut features = vec![feature(1, "Base", extrude(1, Some(blind(5.0)), new_body()))];
     features.extend(between);
     let mover = u32::try_from(features.len()).unwrap() + 1;
-    features.push(feature(
-        mover,
-        "Shift",
-        json!({"kind":"transform_bodies","value":{
-            "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
-            "mode":{"kind":"move"},
-            "transformation":{"steps":[{"kind":"point_to_point","value":{
-                "from":construction(xyz([0.0; 3])),"to":to}}]},
-            "native_options":{},"source_settings":{}}}),
-    ));
+    features.push(feature(mover, name, operation));
     let mut sketches = vec![square_sketch(1, 1)];
     if mover > 2 {
         sketches.push(square_sketch(2, 2));
@@ -3719,6 +3726,55 @@ fn native_cube() -> Value {
     json!({"target":{"kind":"native","value":{}},
         "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
         "resolved":[{"kind":"body","value":"synthetic:cube:body#0"}]})
+}
+
+/// A split of the picked cube by the XY plane, which keeps every piece. `form` says what the
+/// pieces are.
+fn split_by_the_xy_plane(form: &str) -> Value {
+    json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[native_cube()]}},
+        "tools":{"kind":"plane","inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named",
+                "value":[{"target":{"kind":"principal","value":{"entity":"xy_plane"}}}]}}}}],
+            "after":[],"resolved_in":{}},
+        "kept":{"kind":"all","value":{"form":form}}},
+        "native_options":{},"source_settings":{}}})
+}
+
+#[test]
+fn a_split_of_a_whole_body_by_a_plane_needs_only_the_bodies_of_its_input() {
+    // The state right before the split, and one that only a sketch and a plane follow.
+    for between in [vec![], vec![sketch_feature(2), plane_feature(3)]] {
+        let (row, messages) = stepped_after(
+            between,
+            "Split",
+            split_by_the_xy_plane("bodies"),
+            |records| vec![state(1, 1, records)],
+        );
+        assert_eq!(row["kind"], "split_body", "{row} {messages}");
+        assert_eq!(
+            row["value"]["targets"]["value"]["bodies"],
+            json!(["synthetic:cube:body#0"])
+        );
+        assert_eq!(row["value"]["pieces"], "all");
+    }
+}
+
+#[test]
+fn a_split_whose_input_does_not_hold_the_picked_body_stays_refused() {
+    let (row, messages) = stepped_after(
+        vec![],
+        "Split",
+        split_by_the_xy_plane("bodies"),
+        |records| {
+            let mut other = records.clone();
+            other["bodies"][0]["id"] = json!("synthetic:other:body#0");
+            other["regions"][0]["body"] = json!("synthetic:other:body#0");
+            vec![state(1, 1, &other)]
+        },
+    );
+    assert_ne!(row["kind"], "split_body", "{row} {messages}");
 }
 
 #[test]
