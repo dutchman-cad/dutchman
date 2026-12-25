@@ -684,27 +684,6 @@ fn an_operand_not_projected_yet_is_refused_not_guessed() {
     );
 }
 
-/// Projects a one-feature history whose operation carries one extra operand, and returns the
-/// detail of the refusal.
-fn refusal_with(mut operation: Value, key: &str, value: Value) -> String {
-    operation["value"][key] = value;
-    let mut ir = design_only(
-        vec![feature(1, "Feature", operation)],
-        vec![square_sketch(1, 1)],
-        None,
-    );
-    let mut report = Report::default();
-    let written = project(&mut ir, &mut report).unwrap();
-    assert_eq!(written.unprojected, 1);
-    assert_eq!(operation_kind(&ir), "native");
-    report
-        .losses()
-        .iter()
-        .find(|loss| loss.code.as_deref() == Some(CODE_FEATURE))
-        .map(|loss| loss.detail.clone())
-        .expect("the refusal is reported")
-}
-
 fn operation_kind(ir: &CadIr) -> String {
     operation(&rows(ir)[1])["kind"].as_str().unwrap().to_owned()
 }
