@@ -12194,7 +12194,7 @@ mod tests {
         let by_maker = json!({"target": {"kind": "entity", "value": {"kind": "generated",
             "value": {"kind": "body", "feature": design::feature_id(2)}}}});
         let new = || design::extrude(1, Some(design::blind(2.0)), design::new_body());
-        let marked = |second: Value, more: Option<Value>| {
+        let marked_in = |states: Value, second: Value, more: Option<Value>| {
             let mut wire = wire.clone();
             let features = wire["design"]["features"].as_array_mut().unwrap();
             features[1]["definition"]["operation"] = second;
@@ -12213,18 +12213,31 @@ mod tests {
                     json!({"kind": "feature", "value": design::feature_id(8)}),
                 );
             }
-            let states = json!([state(
-                1,
-                json!({"kind": "current", "value": after(3)}),
-                &earlier,
-                &removed
-            )]);
             input_from(wire, states, &other, 2, "Block", 3).1
+        };
+        let finished = json!({"kind": "current", "value": after(3)});
+        let marked = |second: Value, more: Option<Value>| {
+            let states = json!([state(1, finished.clone(), &earlier, &removed)]);
+            marked_in(states, second, more)
         };
         // Other only makes its own body, also when it works on it again.
         assert!(!marked(new(), None));
         assert!(!marked(new(), Some(boolean("cut", by_maker.clone()))));
         assert!(!marked(new(), Some(boolean("cut", by_id(&other)))));
+        // The body Other's step made before the difference can be part of Block's by now. Its own
+        // difference shows nothing, or a change to Block's body.
+        let mut older = nothing.clone();
+        let mut point = moved.clone();
+        point["position"]["x"] = json!(-3.0);
+        older["points"] = json!([point]);
+        for before in [&nothing, &older] {
+            let states = json!([
+                state(2, finished.clone(), &earlier, &removed),
+                state(1, base_two.clone(), before, &[]),
+            ]);
+            let cut = boolean("cut", by_maker.clone());
+            assert!(marked_in(states, new(), Some(cut)));
+        }
         // Other's step works on Block's body, or doesn't say on which.
         assert!(marked(boolean("cut", by_id(&block)), None));
         assert!(marked(new(), Some(boolean("cut", by_id(&block)))));

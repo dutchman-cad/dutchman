@@ -94,12 +94,16 @@ impl Shared {
                 !part.steps.contains(other)
                     && self.works.get(other).is_some_and(|works| {
                         works.bodies.iter().all(|body| apart(body))
-                            && works.makers.iter().all(|by| self.elsewhere(step, by, part))
+                            && works.makers.iter().all(|by| {
+                                span.others.contains(by) && self.elsewhere(step, by, part)
+                            })
                     })
             })
     }
 
-    /// Whether `maker` made its body in another component than `step`'s and outside the part.
+    /// Whether `maker` made its body in another component than `step`'s and outside the part. That
+    /// is where the body still is only when `maker` stands in the same difference, whose steps are
+    /// all asked: before it, a step could have joined the body to one of the part's.
     fn elsewhere(&self, step: &str, maker: &str, part: &Part) -> bool {
         let component = |id: &str| self.components.get(id);
         !part.steps.contains(maker)
