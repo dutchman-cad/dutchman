@@ -1965,7 +1965,7 @@ dependencies = [
 [[package]]
 name = "dutchman-skp"
 version = "0.0.1"
-source = "git+https://github.com/dutchman-cad/skp?rev=f287a039894c0e5a3426b439fd5659d6a2eed6cf#f287a039894c0e5a3426b439fd5659d6a2eed6cf"
+source = "git+https://github.com/dutchman-cad/skp?rev=d064a476d73402bbe58ce9c5724304e9450dd6f4#d064a476d73402bbe58ce9c5724304e9450dd6f4"
 dependencies = [
  "openskp",
 ]
