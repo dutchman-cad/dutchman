@@ -3449,7 +3449,7 @@ fn hidden_bodies(ctx: &Context, unclear: &BTreeSet<String>) -> (Vec<String>, Vec
 pub(crate) const DESIGN_ONLY_UNMAPPED: &str = "CADIR v11 design-only history is not mapped: the design layer's history was not projected into model history (the design-history entries of the report say why)";
 
 /// The position, among `features` in timeline order, of the first feature the source's
-/// rollback bar leaves out, from the design's ordered timeline container. `None` when no
+/// rollback bar leaves out, from the design's ordered timeline or body container. `None` when no
 /// timeline is rolled back, or the bar sits at the end or at a member that is no row of
 /// `features`.
 fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
@@ -3490,19 +3490,36 @@ fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
             _ => None,
         }
     }
-    ordered
-        .iter()
-        .filter(|container| container.get("kind").and_then(Value::as_str) == Some("timeline"))
-        .find_map(|container| {
-            let rollback = container.get("rollback")?;
-            if rollback.get("kind")?.as_str()? != "before" {
-                return None;
-            }
-            let id = first_feature(rollback.get("value")?, &ordered, 0)?;
-            features
-                .iter()
-                .position(|feature| feature.get("id").and_then(Value::as_str) == Some(id.as_str()))
+    // One of several bodies can end early while a later one still builds. A bar before those
+    // steps would leave out that body too, so it is only set when nothing after it builds.
+    let ends_all = |at: usize| {
+        features.iter().skip(at).all(|feature| {
+            !builds_geometry(feature)
+                || kind(feature) == "sketch"
+                || operation_kind(feature) == Some("spatial_sketch")
+                || feature
+                    .pointer("/source_properties/rolled_back")
+                    .and_then(Value::as_str)
+                    == Some("true")
         })
+    };
+    ordered.iter().find_map(|container| {
+        // A FreeCAD body is a timeline of its own: it ends at its Tip.
+        let body = match container.get("kind")?.as_str()? {
+            "timeline" => false,
+            "body" => true,
+            _ => return None,
+        };
+        let rollback = container.get("rollback")?;
+        if rollback.get("kind")?.as_str()? != "before" {
+            return None;
+        }
+        let id = first_feature(rollback.get("value")?, &ordered, 0)?;
+        features
+            .iter()
+            .position(|feature| feature.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            .filter(|at| !body || ends_all(*at))
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
