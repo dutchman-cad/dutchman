@@ -77,14 +77,22 @@ impl Copies<'_> {
             })
             .collect();
         let mut needed = BTreeSet::new();
-        // Retain the original definition order for ordinary assemblies.
-        if !reflected {
-            needed.extend((0..source.parts.len()).map(|i| (i, false)));
-        }
         for (p, (_, admitted)) in source.placements.iter().zip(&transforms) {
             if let Ok((_, mirrored)) = admitted {
                 needed.insert((p.part, *mirrored));
             }
+        }
+        // Retain the original definition order for ordinary assemblies, with the parts that are
+        // placed nowhere. One that is only placed mirrored needs no original: SolidCraft shows a
+        // component without occurrences, so it would be one body more than the source has.
+        if !reflected {
+            let only_mirrored =
+                |i: usize| needed.contains(&(i, true)) && source.own_part != Some(i);
+            let originals: Vec<_> = (0..source.parts.len())
+                .filter(|&i| !only_mirrored(i))
+                .map(|i| (i, false))
+                .collect();
+            needed.extend(originals);
         }
         let mut parts = Vec::new();
         let mut definitions = Vec::new();
