@@ -2701,6 +2701,9 @@ pub(crate) struct Expected {
     /// Solids written as open surfaces because SolidCraft showed nothing of them as solids;
     /// the report already says so, and they are still counted in `solids`.
     pub surfaced: usize,
+    /// Only the sheets are counted, as for an assembly, whose parts are placed any number of
+    /// times: SolidCraft shows the solids on top of them.
+    pub sheets_only: bool,
 }
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
@@ -2797,7 +2800,12 @@ fn shown(eval: &Eval, expected: Expected) -> Shown {
     let mut problems: Vec<String> = eval.errors.clone();
     problems.extend(volume_problems(&eval.volumes(), expected));
     let wanted = expected.solids.saturating_add(expected.sheets);
-    if wanted > 0 && eval.bodies.len() != wanted {
+    let short = if expected.sheets_only {
+        eval.bodies.len() < wanted
+    } else {
+        eval.bodies.len() != wanted
+    };
+    if wanted > 0 && short {
         problems.push(format!(
             "SolidCraft shows {} bodies, but the decoded source requires {wanted}; \
              check the imported geometry before using it",
@@ -5257,6 +5265,19 @@ mod tests {
         };
         merged.bodies.extend(body(0.0, 100.0, 10.0));
         assert_eq!(shown(&merged, one_sheet), Shown::Whole);
+        // An assembly counts its sheets alone, so more bodies than those are no fault.
+        let placed = |sheets| Expected {
+            sheets,
+            sheets_only: true,
+            ..Expected::default()
+        };
+        assert_eq!(merged.bodies.len(), 2);
+        assert_eq!(shown(&merged, placed(1)), Shown::Whole);
+        assert_eq!(shown(&merged, placed(2)), Shown::Whole);
+        assert!(matches!(
+            shown(&merged, placed(3)),
+            Shown::Short(why) if why.contains("shows 2 bodies, but the decoded source requires 3")
+        ));
         for (volume, area, measure) in [(900.0, 600.0, "volume"), (1000.0, 500.0, "area")] {
             let mut missing = eval(3, Some(open));
             missing.bodies = body(volume, area, 17.32);
