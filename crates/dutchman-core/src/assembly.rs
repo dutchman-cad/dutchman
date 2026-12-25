@@ -180,6 +180,16 @@ impl Assembly {
                 *count = count.saturating_add(times);
                 continue;
             }
+            if placement.part >= self.parts.len() {
+                // A writer takes out a component it can't write, and keeps the placement's index.
+                let name = placement.name.as_deref().unwrap_or("unnamed");
+                let reason = format!(
+                    "Occurrence index {index} ({name}) is left out: its component could not be written"
+                );
+                let count = groups.entry((None, reason, Stage::Write)).or_default();
+                *count = count.saturating_add(times);
+                continue;
+            }
             let unproven = parent_unproven || placement.unproven;
             if unproven {
                 let name = placement

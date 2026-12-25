@@ -1,5 +1,6 @@
 //! Admit occurrence placements and move their reflection into component geometry.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::geometry::analytic::{
@@ -15,7 +16,7 @@ use cadmpeg_ir::transform::Transform;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::units::OrthonormalFrame3;
 use dutchman_core::placement::{compose, rigid, MIRROR_X};
-use dutchman_core::{Assembly, Error, Model, Report, Severity};
+use dutchman_core::{Assembly, Error, MissingGeometry, Model, Report, Severity};
 
 // Bound expansion when both parities of nested component definitions are needed.
 const MAX_DEFINITIONS: usize = 100_000;
@@ -113,20 +114,7 @@ impl Copies<'_> {
                         "mirrored assembly needs more than 100000 component definitions".to_owned(),
                     ));
                 }
-                // The subtree is prepared recursively below. Cloning it here would
-                // retain a complete throwaway copy while preparing another copy,
-                // repeated at every nesting level. Copy only this model's own data.
-                let mut copy = Model {
-                    ir: part.ir.clone(),
-                    fidelity: part.fidelity.clone(),
-                    name: part.name.clone(),
-                    source_file: part.source_file.clone(),
-                    assembly: None,
-                    source_step: part.source_step.clone(),
-                    configuration_geometry: Default::default(),
-                    merge_bodies: part.merge_bodies,
-                    openscad: part.openscad.clone(),
-                };
+                let mut copy = own_data(part);
                 if mirrored {
                     copy.name = format!("{} (mirrored)", part.name);
                 }
@@ -134,15 +122,31 @@ impl Copies<'_> {
                     copy.assembly = Some(self.assembly(sub, mirrored, depth + 1)?);
                 } else if mirrored {
                     if let Err(error) = reflect(&mut copy) {
-                        // Occurrences of this definition are left out by the writer.
+                        // Occurrences of this definition are left out by the writer. The design
+                        // then has at least the original, though nothing may place it.
+                        let mut kept = "";
+                        if let Entry::Vacant(original) = indices.entry((index, false)) {
+                            original.insert(parts.len());
+                            definitions.push(source.definitions.get(index).cloned().flatten());
+                            identities.push(source.identities.get(index).cloned().flatten());
+                            parts.push(own_data(part));
+                            kept = "; the component itself is kept, not mirrored and not placed";
+                        }
                         self.report.push(
                             Severity::Dropped,
                             "placements",
                             format!(
-                                "{}: occurrences placed by a reflection are left out: {error}",
+                                "{}: occurrences placed by a reflection are left out: {error}{kept}",
                                 part.name
                             ),
                         );
+                        let bodies = part.ir.geometry.bodies.len() as u64;
+                        self.report.record_missing_geometry(MissingGeometry {
+                            name: format!("{} (mirrored)", part.name),
+                            bodies_missing: bodies,
+                            bodies,
+                            ..MissingGeometry::default()
+                        });
                         continue;
                     }
                     if !part.ir.design.features.is_empty() || !part.ir.design.sketches.is_empty() {
@@ -214,6 +218,22 @@ impl Copies<'_> {
             identities,
             definitions,
         })
+    }
+}
+
+/// A copy of a model without the parts it places. Those are prepared one by one: copying them
+/// here would keep a whole throwaway copy at every level.
+fn own_data(part: &Model) -> Model {
+    Model {
+        ir: part.ir.clone(),
+        fidelity: part.fidelity.clone(),
+        name: part.name.clone(),
+        source_file: part.source_file.clone(),
+        assembly: None,
+        source_step: part.source_step.clone(),
+        configuration_geometry: Default::default(),
+        merge_bodies: part.merge_bodies,
+        openscad: part.openscad.clone(),
     }
 }
 
