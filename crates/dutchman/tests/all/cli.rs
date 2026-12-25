@@ -4509,10 +4509,9 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
         .unwrap()
         .contains(&format!("--part {first}")));
 
-    // That part alone fails; the others convert. One of them stands for a link that shows
-    // another link, whose shape is not read yet: only its own conversion says so.
+    // That part alone fails; the others convert, and none of them is blamed for the link whose
+    // shape is not read. A part without geometry of its own is refused, never written empty.
     let scratch = tempfile::tempdir().unwrap();
-    let mut without_shape = 0;
     for (number, _) in &names {
         let output = scratch.path().join(format!("part{number}.sc"));
         let out = dutchman_with(
@@ -4537,17 +4536,21 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
         if failing.contains(number) {
             assert_eq!(result["ok"], false, "{result}");
             assert_eq!(result["error"]["kind"], "restate");
-        } else if !is_container {
-            let missing = result["missing_geometry"]["parts"].as_array();
-            assert_eq!(result["ok"], missing.is_none(), "part {number}: {result}");
-            for part in missing.into_iter().flatten() {
-                assert_eq!(part["name"], "NestedBracketOccurrence");
-                without_shape += 1;
-            }
+        } else if is_container {
+            assert_eq!(result["ok"], false, "part {number}: {result}");
+            assert!(
+                matches!(
+                    result["error"]["kind"].as_str(),
+                    Some("assembly" | "no_geometry")
+                ),
+                "part {number}: {result}"
+            );
+            assert!(!output.exists());
+        } else {
+            assert_eq!(result["ok"], true, "part {number}: {result}");
             assert!(output.is_file());
         }
     }
-    assert_eq!(without_shape, 1);
 }
 
 #[test]
