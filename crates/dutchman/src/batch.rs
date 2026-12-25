@@ -1906,6 +1906,15 @@ fn kept_history_lost_only_geometry(result: &Value) -> bool {
             .is_some_and(|rebuilt| rebuilt > 0)
 }
 
+/// Whether a native result is partial only because the design differs from its script. The design
+/// keeps its history and the report names what differs, so a STEP export doesn't replace it.
+fn only_differs_from_script(result: &Value) -> bool {
+    result.pointer("/error/message").is_none()
+        && report::script_difference_message(result).is_some()
+        && report::missing_geometry_message(result).is_none()
+        && report::unplaced_message(result).is_none()
+}
+
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
     if result.get("ok").and_then(Value::as_bool) == Some(true) {
         return result;
@@ -1917,7 +1926,7 @@ fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) 
     let Some(input) = &job.fallback else {
         return result;
     };
-    if kept_history_lost_only_geometry(&result) {
+    if kept_history_lost_only_geometry(&result) || only_differs_from_script(&result) {
         return result;
     }
     let mut fallback = job.clone();
@@ -3349,6 +3358,30 @@ mod tests {
         let recovered = with_fallback(job, partial(0), |_| json!({"ok": true}));
         assert_eq!(recovered["ok"], true);
         assert!(recovered.get("native_failure").is_some());
+    }
+
+    #[test]
+    fn a_design_that_differs_from_its_script_is_not_replaced_by_step() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("cube.SLDPRT"), b"native").unwrap();
+        std::fs::write(dir.path().join("cube.step"), b"export").unwrap();
+        let planned = plan(&[dir.path().to_path_buf()], &dir.path().join("out"));
+        let job = planned
+            .jobs
+            .iter()
+            .find(|job| job.fallback.is_some())
+            .unwrap();
+        let mut result = json!({"ok": false, "history": {"rebuilt": 3, "total": 4}});
+        result["script_differences"] = json!({"message": "Something differs."});
+        let kept = with_fallback(job, result.clone(), |_| {
+            panic!("STEP has no history and must not replace a result that names what is wrong")
+        });
+        assert_eq!(kept, result);
+        // With geometry missing too and no history to lose, the STEP export completes it.
+        result["history"]["rebuilt"] = json!(0);
+        result["missing_geometry"] = json!({"message": "1 face is missing.", "parts": []});
+        let recovered = with_fallback(job, result, |_| json!({"ok": true}));
+        assert_eq!(recovered["ok"], true);
     }
 
     #[test]

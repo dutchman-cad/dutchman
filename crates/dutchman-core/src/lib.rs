@@ -1770,4 +1770,5 @@ mod missing_links_tests {
 }
 
 mod plurals;
+mod script_differences;
 pub use plurals::counted_text;

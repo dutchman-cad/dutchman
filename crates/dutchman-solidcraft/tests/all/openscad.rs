@@ -313,7 +313,10 @@ fn a_hull_keeps_its_parts_and_names_the_loss() {
         all.contains(&"openscad/unsupported-kept".to_owned()),
         "{all:?}"
     );
-    check_replayed(&report);
+    // SolidCraft can replay the design, but it is not the script's shape.
+    assert_eq!(report.script_differences().len(), 1);
+    assert!(report.script_differences()[0].contains("hull"));
+    assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
     let Some(cli) = cli() else { return };
     let base = eval(&cli, &bytes, &[]);
     close(
@@ -401,6 +404,32 @@ fn convert_text(name: &str, text: &str) -> (Result<Vec<u8>, dutchman_core::Error
         .write(&model, &mut bytes, &mut report)
         .map(|()| bytes);
     (result, report)
+}
+
+#[test]
+fn only_a_loss_that_changes_the_shape_makes_a_design_differ_from_its_script() {
+    for (text, differs) in [
+        ("linear_extrude(5, scale = 2) square(3);", true),
+        ("linear_extrude(5, twist = 90) square(3);", true),
+        ("linear_extrude(5) offset(r = 1) square(3);", true),
+        ("scale([2, 1, 1]) cylinder(r = 3, h = 2);", true),
+        ("cube(3); linear_extrude(1) text(\"A\");", true),
+        ("cube(3);", false),
+        ("render() cube(3);", false),
+        ("cube(3); cube(0);", false),
+        ("n = [3]; cube(n[0]);", false),
+        ("color(\"red\") cube(3); color(\"blue\") cube(4);", false),
+        ("use <none.scad>\ncube(3);", false),
+    ] {
+        let (_, report) = convert_ok("differs.scad", text);
+        assert_eq!(
+            !report.script_differences().is_empty(),
+            differs,
+            "{text}: {:?}",
+            report.script_differences()
+        );
+        assert_eq!(report.incomplete_message().is_some(), differs, "{text}");
+    }
 }
 
 #[test]

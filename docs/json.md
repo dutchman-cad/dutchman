@@ -1087,6 +1087,10 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
 | `losses[].summary` | string | Plain display summary. | For every loss. |
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
+| `script_differences` | object | The design is not the shape its OpenSCAD script describes; see [Designs that differ from their script](#designs-that-differ-from-their-script). | When a statement of the script is left out or built another way. |
+| `script_differences.message` | string | How many places differ, the first three, and what to do. | With `script_differences`. |
+| `script_differences.count` | integer | Statements left out or built another way. | With `script_differences`. |
+| `script_differences.statements` | array of strings | What became of each, at most 100. | With `script_differences`. |
 | `missing_geometry` | object | Faces or bodies of the source that the written design lacks; see [Missing geometry](#missing-geometry). | When the result lacks source geometry. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
@@ -3240,6 +3244,14 @@ found does not make the result partial.
 Faces and edges that we couldn't read always give a loss with their count, with the code
 `geometry/faces-not-read` or `geometry/edges-not-read`, even when the opened result is
 complete.
+
+### Designs that differ from their script
+
+SolidCraft can rebuild a design whose shape isn't the one its OpenSCAD script describes. When a
+statement is left out or built another way, such as a `linear_extrude` with a twist, `ok` is `false`,
+`verification.status` is `partial`, and the exit code is 3. `script_differences` says what became of
+each statement. The `reason` code is `differs_from_script`, unless geometry is also missing. Losses that
+leave the shape alone, such as an expression kept as its value, don't count.
 
 ### FreeCAD relationship losses
 

@@ -1156,6 +1156,15 @@ fn outcome_without_memory_note(report: &Value) -> String {
             _ => "Partial editable history; the rest is one imported body.".to_owned(),
         },
         Some("history") => {
+            // What differs from a script is said once, after this sentence.
+            if json::script_difference_message(report).is_some()
+                && field("/verification/reason") == json::incomplete_message(report).as_deref()
+            {
+                return match counts {
+                    (Some(m), Some(t)) => format!("Editable history, {}.", history(m, t)),
+                    _ => "Editable history.".to_owned(),
+                };
+            }
             let check = match (field("/verification/status"), field("/verification/reason")) {
                 (Some("verified"), _) => {
                     if field("/output/format").is_some_and(|format| format.starts_with("freecad-"))

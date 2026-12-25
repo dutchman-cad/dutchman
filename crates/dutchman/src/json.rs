@@ -731,6 +731,16 @@ pub fn ensure_reason(report: &mut Value) {
     let unplaced = unplaced_message(report);
     let missing = missing_links_message(report);
     let geometry = missing_geometry_message(report);
+    let script = script_difference_message(report);
+    let code = if geometry.is_none() && script.is_some() {
+        "differs_from_script"
+    } else {
+        "missing_geometry"
+    };
+    let geometry = [geometry, script]
+        .into_iter()
+        .flatten()
+        .reduce(|said, more| format!("{said} {more}"));
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -778,7 +788,7 @@ pub fn ensure_reason(report: &mut Value) {
         if let Some(message) = geometry {
             fields.insert(
                 "reason".into(),
-                json!({"stage": "write", "kind": "incomplete", "code": "missing_geometry",
+                json!({"stage": "write", "kind": "incomplete", "code": code,
                        "message": message}),
             );
             return;
@@ -965,6 +975,13 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             json!({"message": message, "parts": parts}),
         );
     }
+    if let Some(message) = report.script_difference_message() {
+        out.insert(
+            "script_differences".to_owned(),
+            json!({"message": message, "count": report.script_differences().len(),
+                "statements": report.script_differences().iter().take(100).collect::<Vec<_>>()}),
+        );
+    }
     if let Some(reason) = report.incomplete_message() {
         out.insert(
             "verification".to_owned(),
@@ -1062,12 +1079,25 @@ pub fn missing_geometry_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why a written design is incomplete: parts without a place, or missing geometry.
+/// That the design is not the shape its script describes, in words.
+pub fn script_difference_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/script_differences/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Why a written design is incomplete: parts without a place, missing geometry, or a shape that
+/// is not the script's.
 pub fn incomplete_message(report: &Value) -> Option<String> {
-    let said: Vec<String> = [unplaced_message(report), missing_geometry_message(report)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let said: Vec<String> = [
+        unplaced_message(report),
+        missing_geometry_message(report),
+        script_difference_message(report),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
 
@@ -2243,6 +2273,7 @@ mod tests {
             bodies: 3,
             unchecked: true,
         });
+        report.record_script_differences(vec!["Test".into()]);
         let mut full = Value::Object(success(CONVERT, input(Path::new("test.ipt")), &report));
         full["output"] = json!({"path":"test.sc","format":"solidcraft/23"});
         full["solidcraft"] = solidcraft_values(Some(Default::default()), Some("0.69.0".into()));
@@ -2346,6 +2377,46 @@ mod tests {
             }),
             "Add a changelog row for {documented_schema} in docs/json.md"
         );
+    }
+
+    #[test]
+    fn a_design_that_is_not_the_scripts_shape_is_partial_and_says_so() {
+        let report = || {
+            let mut report = Report::default();
+            report.push_coded(
+                dutchman_core::Severity::Degraded,
+                "openscad",
+                "openscad/extrude-twist",
+                "it is straight",
+            );
+            report
+        };
+        // The loss alone changes nothing: only the script's writer records a difference.
+        let mut plain = Value::Object(success(CONVERT, input(Path::new("a.scad")), &report()));
+        ensure_reason(&mut plain);
+        assert_eq!(plain["ok"], true);
+        assert!(plain.get("script_differences").is_none());
+        let mut differs = report();
+        differs.record_script_differences(vec!["it is straight".to_owned()]);
+        let mut partial = Value::Object(success(CONVERT, input(Path::new("a.scad")), &differs));
+        ensure_reason(&mut partial);
+        assert_eq!(partial["ok"], false);
+        assert_eq!(partial["verification"]["status"], "partial");
+        assert_eq!(partial["reason"]["code"], "differs_from_script");
+        assert_eq!(
+            partial["script_differences"]["statements"],
+            json!(["it is straight"])
+        );
+        assert_eq!(
+            incomplete_message(&partial).as_deref(),
+            partial["script_differences"]["message"].as_str()
+        );
+        // Without it both reports are the same.
+        for key in ["ok", "verification", "reason", "script_differences"] {
+            plain.as_object_mut().unwrap().remove(key);
+            partial.as_object_mut().unwrap().remove(key);
+        }
+        assert_eq!(plain, partial);
     }
 
     #[test]
