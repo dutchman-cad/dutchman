@@ -44,14 +44,19 @@ fn assert_near(actual: [f64; 3], expected: [f64; 3], what: &str) {
     );
 }
 
-/// The origin, normal, and X axis of the plane of the sketch called `name`.
+/// The origin, normal, and X axis of the plane of the sketch object called `name`. The name is in
+/// the sketch's id; the sketch row itself has none.
 fn plane(wire: &Value, name: &str) -> [[f64; 3]; 3] {
     let sketch = wire["model"]["sketches"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|sketch| sketch["name"] == name)
-        .unwrap_or_else(|| panic!("no sketch {name}"));
+        .find(|sketch| {
+            let id = sketch["id"].as_str().unwrap();
+            id.rsplit_once('#')
+                .is_some_and(|(_, object)| object == name)
+        })
+        .unwrap_or_else(|| panic!("no sketch {name} in {}", wire["model"]["sketches"]));
     let frame = &sketch["placement"]["frame"];
     [&frame["origin"], &frame["normal"], &frame["u_axis"]].map(numbers)
 }
@@ -202,6 +207,17 @@ fn the_stored_shapes_a_step_picks_from_stand_with_the_body() {
     };
     let (flat, placed) = (states(&flat), states(&placed));
     assert_eq!(flat.len(), placed.len());
+    // An id ends in the number of the location its shape is placed by. A Body with a Placement
+    // has more locations in its file, so that number differs for the same edge or face.
+    let same = |flat: &Value, placed: &Value| {
+        let base = |id: &Value| {
+            let id = id.as_str().unwrap();
+            id.split_once("%40location")
+                .map_or(id, |(base, _)| base)
+                .to_owned()
+        };
+        assert_eq!(base(flat), base(placed));
+    };
     let (mut edges, mut planes) = (0, 0);
     for (flat, placed) in flat.iter().zip(&placed) {
         let rows = |state: &Value, key: &str| state[key].as_array().unwrap().clone();
@@ -209,7 +225,7 @@ fn the_stored_shapes_a_step_picks_from_stand_with_the_body() {
             .iter()
             .zip(&rows(placed, "edge_geometry"))
         {
-            assert_eq!(flat["edge"], placed["edge"]);
+            same(&flat["edge"], &placed["edge"]);
             let expected = stand.point(numbers(&flat["start"]));
             assert_near(numbers(&placed["start"]), expected, "edge start");
             edges += 1;
@@ -218,7 +234,7 @@ fn the_stored_shapes_a_step_picks_from_stand_with_the_body() {
             .iter()
             .zip(&rows(placed, "face_geometry"))
         {
-            assert_eq!(flat["face"], placed["face"]);
+            same(&flat["face"], &placed["face"]);
             assert_eq!(flat["surface"]["kind"], placed["surface"]["kind"]);
             if flat["surface"]["kind"] == "plane" {
                 let origin = stand.point(numbers(&flat["surface"]["origin"]));

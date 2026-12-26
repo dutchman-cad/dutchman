@@ -61,8 +61,8 @@ fn a_turned_and_moved_body_is_rebuilt_where_it_stands() {
     let dir = tempfile::tempdir().unwrap();
     let path = document.write(dir.path());
     let model = read(Format::FreeCadDocument, &path, &mut Report::default()).unwrap();
-    // The Body, its sketch, the pad, the second sketch, and the pocket.
-    let model = parts::stop_at_feature(&model, 5).unwrap();
+    // The sketch, the pad, the second sketch, and the pocket, without the fillet after them.
+    let model = parts::stop_at_feature(&model, 4).unwrap();
     let mut report = Report::default();
     let mut design = Vec::new();
     SolidCraftWriter::new()
