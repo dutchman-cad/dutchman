@@ -1797,6 +1797,9 @@ pub(crate) struct Context<'a> {
     pattern_features: BTreeMap<String, Vec<String>>,
     /// Source ids of hollow coils, each written as an outer coil and a cut along it.
     hollow_coils: BTreeSet<String>,
+    /// Source ids of the patterns written as their stored result, each with the names of the
+    /// bodies that result replaced.
+    stored_patterns: BTreeMap<String, Vec<String>>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
     native_loft_replay_required: bool,
@@ -1993,6 +1996,7 @@ impl<'a> Context<'a> {
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             hollow_coils: BTreeSet::new(),
+            stored_patterns: BTreeMap::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
             native_loft_replay_required: false,
@@ -7294,6 +7298,12 @@ fn map_feature(
             let mapped = base::adjusted_pattern(feature, ctx)?;
             report.push_coded(Severity::Degraded, describe(feature), "history/adjust-pattern-imported",
                 "Stored result imported because Adjust re-evaluates each instance and identical copies are not proven; later features continue on the retained bodies");
+            Ok(Mapped::Feature(mapped))
+        }
+        Some("pattern") if pattern::repeats_a_stored_result(definition, ctx, preceding) => {
+            let mapped = base::adjusted_pattern(feature, ctx)?;
+            report.push_coded(Severity::Degraded, describe(feature), "history/adjust-pattern-imported",
+                "Stored result imported because it repeats a step that SolidCraft can't repeat: a pattern whose stored result was imported, or a step on a body that result replaced; later features continue on the retained bodies");
             Ok(Mapped::Feature(mapped))
         }
         Some("pattern") => pattern::map(feature, definition, ctx, preceding).map(Mapped::Feature),

@@ -40,6 +40,53 @@ pub(super) fn adjust_is_identity(definition: &Value) -> bool {
     })
 }
 
+/// Whether the pattern `definition` repeats a step SolidCraft has nothing to repeat for: a pattern
+/// written as its stored result ([`super::base::adjusted_pattern`]), or a step that works on a body
+/// such a result replaced, when no body has its name now. `preceding` holds the features written
+/// before it.
+pub(super) fn repeats_a_stored_result(
+    definition: &Value,
+    ctx: &Context,
+    preceding: &[Value],
+) -> bool {
+    if ctx.stored_patterns.is_empty() {
+        return false;
+    }
+    let seeds = definition.get("seeds").and_then(Value::as_array);
+    let ids = seeds.into_iter().flatten().filter_map(|seed| {
+        let feature = seed.get("kind").and_then(Value::as_str) == Some("feature");
+        feature.then(|| seed.get("value")?.as_str()).flatten()
+    });
+    let replaced = |name: &Value| {
+        let mut gone = ctx.stored_patterns.values().flatten();
+        let named = ctx.named_bodies.iter().map(|(_, name)| name);
+        let mut live = named.chain(ctx.generated_bodies.iter().map(|(_, name)| name));
+        name.as_str()
+            .is_some_and(|name| gone.any(|gone| gone == name) && !live.any(|live| live == name))
+    };
+    let works_on_one = |row: &Value| {
+        let listed = |key: &str| row.get(key).and_then(Value::as_array);
+        row.get("body").is_some_and(replaced)
+            || ["targets", "participants", "bodies"]
+                .iter()
+                .filter_map(|key| listed(key))
+                .flatten()
+                .any(replaced)
+    };
+    ids.into_iter().any(|id| {
+        let written = |name: &str| {
+            let mut rows = preceding.iter();
+            let row = rows.find(|row| row.get("name").and_then(Value::as_str) == Some(name));
+            row.is_some_and(works_on_one)
+        };
+        ctx.stored_patterns.contains_key(id)
+            || match ctx.pattern_features.get(id) {
+                Some(group) => group.iter().any(|name| written(name)),
+                None => ctx.feature_names.get(id).is_some_and(|name| written(name)),
+            }
+    })
+}
+
 /// Maps a pattern feature whose operation is `definition`.
 pub(crate) fn map(
     feature: &Value,
@@ -969,6 +1016,38 @@ mod tests {
         assert_eq!(names("shaft").unwrap(), ["Shaft"]);
         // No step before the pattern names this one.
         assert!(names("sleeve").is_err());
+    }
+
+    #[test]
+    fn a_pattern_of_a_stored_result_or_of_a_step_on_the_replaced_body_is_one_too() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        for (id, name) in [("cut", "Cut"), ("grid", "Grid"), ("slot", "Slot")] {
+            ctx.feature_names.insert(id.into(), name.into());
+        }
+        let written = [
+            json!({"name": "Cut", "type": "extrude", "targets": ["Base"]}),
+            json!({"name": "Grid", "type": "import", "body_names": ["Body"]}),
+            json!({"name": "Slot", "type": "extrude", "targets": ["Body"]}),
+        ];
+        let of = |id: &str| json!({"seeds": [{"kind": "feature", "value": id}]});
+        assert!(!repeats_a_stored_result(&of("grid"), &ctx, &written));
+        assert!(!repeats_a_stored_result(&of("cut"), &ctx, &written));
+        ctx.stored_patterns
+            .insert("grid".into(), vec!["Base".into()]);
+        assert!(repeats_a_stored_result(&of("grid"), &ctx, &written));
+        assert!(repeats_a_stored_result(&of("cut"), &ctx, &written));
+        assert!(!repeats_a_stored_result(&of("slot"), &ctx, &written));
+        let bodies = json!({"seeds": [{"kind": "bodies", "value": {"bodies": ["cut"]}}]});
+        assert!(!repeats_a_stored_result(&bodies, &ctx, &written));
+        // Several features written for one step count together.
+        ctx.pattern_features
+            .insert("slot".into(), vec!["Slot".into(), "Cut".into()]);
+        assert!(repeats_a_stored_result(&of("slot"), &ctx, &written));
+        // SolidCraft finds a body that has the name again.
+        ctx.named_bodies.push(("body".into(), "Base".into()));
+        assert!(!repeats_a_stored_result(&of("cut"), &ctx, &written));
+        assert!(repeats_a_stored_result(&of("grid"), &ctx, &written));
     }
 
     #[test]

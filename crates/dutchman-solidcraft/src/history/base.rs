@@ -1705,11 +1705,11 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     Ok(mapped)
 }
 
-/// Replaces the bodies an Adjust pattern changes with its stored result. The bodies it leaves as
+/// Replaces the bodies a pattern changes with its stored result. The bodies it leaves as
 /// they are stay the ones the history built.
 pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Value, String> {
     if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
-        return Err("Adjust pattern result imports need SolidCraft 0.69 or newer; keep the original geometry for this target".into());
+        return Err("pattern result imports need SolidCraft 0.69 or newer; keep the original geometry for this target".into());
     }
     require_history_version(ctx)?;
     let feature_id = feature
@@ -1742,6 +1742,8 @@ pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Val
             .push(json!({"id": id, "name": format!("{title} input"),
             "type": "remove", "suppressed": false, "bodies": names}));
     }
+    ctx.stored_patterns
+        .insert(feature_id.to_owned(), names.clone());
     ctx.named_bodies.retain(|(_, name)| !names.contains(name));
     ctx.generated_bodies
         .retain(|(_, name)| !names.contains(name));

@@ -1844,7 +1844,9 @@ state before the pattern, and one after it. When the pattern is the design's las
 finished bodies are that second state. A body that the states do not show to be this component's
 stops the history there; in a part of an assembly, so does one the part does not end with. A rectangular pattern with
 only its original slot keeps the native pattern because it makes no adjusted copies.
-Patterns using identical compute keep their existing output.
+A pattern or mirror that repeats such a pattern, or a step on a body that its stored result
+replaced, is written as its stored result in the same way, whatever it computes: SolidCraft has
+nothing it could repeat there. Other patterns using identical compute keep their existing output.
 
 Lofts through explicitly selected sketch regions can retain inner loops on SolidCraft
 0.69 and newer when every section has one material region and the same hole count.
