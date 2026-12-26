@@ -1245,7 +1245,8 @@ fn only_an_edge_of_a_wire_body_without_faces_is_marked_as_saved() {
             .unwrap();
         let edges = topology["edge_geometry"].as_array().unwrap();
         // It stays an edge that a pick can name.
-        assert_eq!(edges.len(), 12 + usize::from(own_edge));
+        let named = |edge: &Value| edge["edge"] == json!(id("edge"));
+        assert_eq!(edges.iter().any(named), own_edge);
         edges
             .iter()
             .filter(|edge| edge.get("saved_edge").is_some())
@@ -1271,6 +1272,55 @@ fn only_an_edge_of_a_wire_body_without_faces_is_marked_as_saved() {
         shell["members"].as_array_mut().unwrap().push(member);
     };
     assert_eq!(marked("wire", true, &shared), none);
+    // A saved edge has a body with one region, one shell and one edge.
+    let last = |rows: &mut Value| -> Value { rows.as_array().unwrap().last().unwrap().clone() };
+    let two_edges = |after: &mut Value| {
+        let first = after["edges"][0]["id"].clone();
+        let shells = after["shells"].as_array_mut().unwrap();
+        let members = shells.last_mut().unwrap()["members"].as_array_mut();
+        members
+            .unwrap()
+            .push(json!({"kind": "wire_edge", "id": first}));
+    };
+    let two_regions = |after: &mut Value| {
+        let mut region = last(&mut after["regions"]);
+        region["id"] = json!("synthetic:earlier:region#lost");
+        region["shells"] = json!([]);
+        after["regions"].as_array_mut().unwrap().push(region);
+    };
+    assert_eq!(marked("wire", true, &two_edges), none);
+    assert_eq!(marked("wire", true, &two_regions), none);
+
+    // Where a face may be missing, an edge can be all that is left to show it.
+    let row = |arena: &'static str, key: &'static str, value: Value| {
+        move |after: &mut Value| after[arena][0][key] = value.clone()
+    };
+    let loops = |after: &mut Value| {
+        let boundary = &mut after["faces"][0]["loops"];
+        *boundary = json!({"kind": "partial_unspecified", "loops": []});
+    };
+    // Its only face was not read, so nothing is left of a sheet but its body.
+    let hollow = |after: &mut Value| {
+        let body = json!({"id": "synthetic:earlier:body#lost", "kind": "wire"});
+        after["bodies"].as_array_mut().unwrap().push(body);
+    };
+    let without_body = |after: &mut Value| {
+        after["faces"][0]["shell"] = json!("synthetic:earlier:shell#lost");
+    };
+    let lost: [(&str, &dyn Fn(&mut Value)); 6] = [
+        ("body", &row("bodies", "unstated", json!("members"))),
+        (
+            "region",
+            &row("regions", "unstated", json!({"kind": "voids"})),
+        ),
+        ("shell", &row("shells", "unstated", json!("members"))),
+        ("loops", &loops),
+        ("hollow body", &hollow),
+        ("face without a body", &without_body),
+    ];
+    for (what, change) in lost {
+        assert_eq!(marked("wire", true, change), none, "{what}");
+    }
 }
 
 #[test]
