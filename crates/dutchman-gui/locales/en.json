@@ -784,6 +784,7 @@
   "result.note_24": "Parts were placed with the position rule chosen for this conversion.",
   "result.note_25": "Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.",
   "result.note_26": "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
+  "result.note_27": "This part's base body was modeled in synchronous mode. Solid Edge stores no feature steps for that body; its shape is kept as it is.",
   "result.reportfile": "Report this file…",
   "result.jointitle": "Join our Discord",
   "result.joinbutton": "Open invite",

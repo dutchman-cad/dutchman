@@ -18,6 +18,33 @@ fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
     super::project(ir, report).map(|(_, projected)| projected)
 }
 
+#[test]
+fn synchronous_report_survives_an_unreadable_timeline_and_is_not_duplicated() {
+    let mut base = feature(
+        1,
+        "Base body",
+        json!({"kind": "stored", "value": {"bodies": [], "tessellations": [],
+            "origin": {"kind": "base"}, "native_options": {}, "source_settings": {}}}),
+    );
+    base["id"] = json!("solidedge:design:feature#1");
+    base["source_tag"] = json!("SEDirectEditFeatureAssocFunc");
+    let mut wire = serde_json::to_value(design_only(vec![base], Vec::new(), None)).unwrap();
+    wire["design"]["containers"] = json!([]);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let mut report = Report::default();
+    assert!(super::project(&ir, &mut report).is_none());
+    assert!(super::project(&ir, &mut report).is_none());
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(super::CODE_SYNCHRONOUS))
+        .collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].severity, crate::Severity::Info);
+    assert_eq!(notes[0].subject, "solidedge:design:feature#1");
+    assert_eq!(notes[0].detail, super::SYNCHRONOUS_BASE_BODY);
+}
+
 const SCOPE: &str = "test:design:product-definition#1";
 const TIMELINE: &str = "test:design:container#1";
 /// The timeline of the first scope of [`two_scopes`].

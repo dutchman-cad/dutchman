@@ -76,3 +76,4 @@ technical note from the file reader
 approximate curve carrier
 sketch relation not read
 appearance scope not resolved
+This part's base body was modeled in synchronous mode. Solid Edge stores no feature steps for that body; its shape is kept as it is.

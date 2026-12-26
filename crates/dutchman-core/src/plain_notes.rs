@@ -213,6 +213,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
         Shown::Yes,
     ),
+    coded(
+        crate::design_history::CODE_SYNCHRONOUS,
+        crate::design_history::SYNCHRONOUS_BASE_BODY,
+        Shown::Yes,
+    ),
 ];
 
 /// The row that covers a note, from its loss code (or its subject and message when it has no code).

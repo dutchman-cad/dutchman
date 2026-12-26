@@ -101,6 +101,11 @@ If a reader supplies only CADIR v11 design history, the final geometry is kept a
 the report says its ordered selections and evaluation states are not mapped yet.
 See [the port audit](cadir-v11.md) for the pinned reader contract.
 
+For a Solid Edge base body identified as synchronous by the reader, the report explains
+that it was modeled in synchronous mode, Solid Edge stores no feature steps for that body,
+and its shape is kept as it is. The note applies to the base body even when ordered features
+follow it. See [Solid Edge](solidedge.md#testing) for the reader-pin and verification limits.
+
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
 `dutchman convert bracket.onshape-bundle bracket.sc`. The reader works offline on
 a root Part Studio plus its captured Derived studios, including sketch-only bundles

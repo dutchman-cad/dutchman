@@ -76,3 +76,4 @@ technical note from the file reader	technischer Hinweis des Dateilesers
 approximate curve carrier	angenäherter Kurventräger
 sketch relation not read	nicht gelesene Skizzenbeziehung
 appearance scope not resolved	nicht zugeordneter Darstellungsbereich
+This part's base body was modeled in synchronous mode. Solid Edge stores no feature steps for that body; its shape is kept as it is.	Der Basiskörper dieses Teils wurde im synchronen Modus modelliert. Solid Edge speichert dafür keine Konstruktionsschritte; seine Form bleibt unverändert.

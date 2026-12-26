@@ -30,7 +30,7 @@ The steps below track detection, geometry, and the remaining history and assembl
 | Detect `.par`, `.psm`, and `.asm` | The files are recognized and handed to cadmpeg's codec, with a plain report when the codec can't read one. | [#841](https://github.com/dutchman-cad/dutchman/issues/841) |
 | Part bodies | Parts convert as geometry, with a report that the history isn't read yet. | [#842](https://github.com/dutchman-cad/dutchman/issues/842) |
 | Units and template settings | The part's units carried into SolidCraft. | [#843](https://github.com/dutchman-cad/dutchman/issues/843) |
-| Synchronous-mode parts | A plain report for parts with no ordered history to replay. | [#844](https://github.com/dutchman-cad/dutchman/issues/844) |
+| Synchronous-mode parts | When the reader identifies a synchronous base body, the report says it was modeled in synchronous mode, Solid Edge stores no steps for that body, and its shape is kept as it is. Ordered features after it keep their current mapping. | [#844](https://github.com/dutchman-cad/dutchman/issues/844) |
 | Sketches and profiles | Editable sketches. | [#845](https://github.com/dutchman-cad/dutchman/issues/845) |
 | Extrudes and revolves | Protrusions and cutouts as editable features. | [#846](https://github.com/dutchman-cad/dutchman/issues/846) |
 | Holes | Hole features. | [#847](https://github.com/dutchman-cad/dutchman/issues/847) |
@@ -42,6 +42,14 @@ The steps below track detection, geometry, and the remaining history and assembl
 | Fixture Builder | Recipes for synthetic Solid Edge test files. | [#854](https://github.com/dutchman-cad/dutchman/issues/854) |
 
 ## Testing
+
+The synchronous-mode report uses the exact design-feature tag
+`SEDirectEditFeatureAssocFunc` on a `solidedge:` feature identity. A generic
+`JMBodyFeatureAssocFunc` base body does not establish synchronous modeling. The reader's
+`solidedge/feature.synchronous-empty-assumed` note means the synchronous section is empty
+and the part is ordered; it does not trigger this report. The current reader pin may not
+emit the identifying feature yet. Synthetic CADIR tests cover the report mapping; verification
+with a public CC0 synchronous part and its matching STEP export remains open.
 
 Native Solid Edge fixtures are not included. Design-history tests build synthetic CADIR
 documents in code; these prove shared mapping, not native decoding. Tests use synthetic files

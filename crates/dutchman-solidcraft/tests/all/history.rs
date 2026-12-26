@@ -24735,6 +24735,157 @@ fn design_block(span: Value) -> Model {
     )
 }
 
+const SYNCHRONOUS_MESSAGE: &str = "This part's base body was modeled in synchronous mode. Solid Edge stores no feature steps for that body; its shape is kept as it is.";
+
+/// Synthetic design-layer base body, optionally followed by an ordered extrusion. No native
+/// file is involved: the reader pin need not emit the synchronous feature yet.
+fn synchronous_report_model(tag: &str, ordered: bool, namespace: &str) -> Model {
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+    let geometry = serde_json::to_value(&cube.geometry).unwrap();
+    let mut base = design_feature(
+        1,
+        "Base body",
+        json!({"kind": "stored", "value": {"bodies": [geometry["bodies"][0]["id"]],
+            "tessellations": [], "origin": {"kind": "base"},
+            "native_options": {}, "source_settings": {}}}),
+    );
+    base["source_tag"] = json!(tag);
+    let mut features = vec![base];
+    if ordered {
+        features.push(design_feature(
+            2,
+            "Ordered extrusion",
+            design_extrude(
+                1,
+                design_span(json!({"kind": "at_origin"}), design_amount(10.0)),
+                json!({"kind": "new_body"}),
+            ),
+        ));
+    }
+    let mut model = design_cube(features, if ordered { &[(1, 2)] } else { &[] }, None);
+    // Rename design identities and references together; geometry remains the example cube.
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    fn rename(value: &mut Value, namespace: &str) {
+        match value {
+            Value::String(text) if text.starts_with("se:") => {
+                *text = text.replacen("se:", namespace, 1);
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(|row| rename(row, namespace)),
+            Value::Object(fields) => fields.values_mut().for_each(|row| rename(row, namespace)),
+            _ => {}
+        }
+    }
+    rename(&mut wire, namespace);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+/// Compare conversion with the same design bearing a generic base-body tag. Report wording
+/// is the only permitted difference: preserve geometry, feature statuses and conversion mode.
+fn assert_synchronous_report(model: Model, expected: bool) {
+    let before = serde_json::to_value(&model.ir.geometry).unwrap();
+    let mut baseline = model.clone();
+    let mut wire = serde_json::to_value(&baseline.ir).unwrap();
+    wire["design"]["features"][0]["source_tag"] = json!("JMBodyFeatureAssocFunc");
+    baseline.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (baseline_document, baseline_report) = projected(baseline);
+    let (document, report) = projected(model.clone());
+    assert_eq!(serde_json::to_value(&model.ir.geometry).unwrap(), before);
+    assert_eq!(types(&document), types(&baseline_document));
+    assert_eq!(report.outcome(), baseline_report.outcome());
+    let code = dutchman_core::design_history::CODE_SYNCHRONOUS;
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(code))
+        .collect();
+    assert_eq!(notes.len(), usize::from(expected));
+    if expected {
+        assert_eq!(notes[0].severity, Severity::Info);
+        assert_eq!(notes[0].subject, "solidedge:design:feature#1");
+        assert_eq!(notes[0].detail, SYNCHRONOUS_MESSAGE);
+        let view = dutchman_core::plain_view(
+            Severity::Info,
+            Some(code),
+            &notes[0].subject,
+            &notes[0].detail,
+        );
+        assert!(view.shown);
+        assert_eq!(view.summary, SYNCHRONOUS_MESSAGE);
+        assert_eq!(document["features"][0]["type"], "import");
+        assert!(document["features"][0]["step_blob"].as_str().is_some());
+    }
+    assert_eq!(
+        report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() != Some(code))
+            .collect::<Vec<_>>(),
+        baseline_report.losses().iter().collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn synchronous_report_names_a_base_body_once_and_keeps_its_shape() {
+    let _integration_test = crate::parallel_test();
+    assert_synchronous_report(
+        synchronous_report_model("SEDirectEditFeatureAssocFunc", false, "solidedge:"),
+        true,
+    );
+}
+
+#[test]
+fn synchronous_report_names_only_the_base_and_preserves_ordered_steps() {
+    let _integration_test = crate::parallel_test();
+    let model = synchronous_report_model("SEDirectEditFeatureAssocFunc", true, "solidedge:");
+    let (document, _) = projected(model.clone());
+    assert!(types(&document).iter().any(|(kind, _)| kind == "extrude"));
+    assert_synchronous_report(model, true);
+}
+
+#[test]
+fn synchronous_report_does_not_treat_an_empty_section_as_synchronous_modeling() {
+    let _integration_test = crate::parallel_test();
+    let mut model = synchronous_report_model("JMBodyFeatureAssocFunc", true, "solidedge:");
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["features"].as_array_mut().unwrap().remove(0);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .remove(0);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let mut report = Report::default();
+    report.push_coded(
+        Severity::Info,
+        "synchronous section",
+        "solidedge/feature.synchronous-empty-assumed",
+        "The synchronous section is empty; this part has ordered history",
+    );
+    dutchman_core::design_history::project(&model.ir, &mut report);
+    assert!(report.losses().iter().all(|loss| {
+        loss.code.as_deref() != Some(dutchman_core::design_history::CODE_SYNCHRONOUS)
+            && !loss.detail.contains(SYNCHRONOUS_MESSAGE)
+    }));
+    assert_synchronous_report(model, false);
+}
+
+#[test]
+fn synchronous_report_keeps_the_generic_base_body_reason() {
+    let _integration_test = crate::parallel_test();
+    assert_synchronous_report(
+        synchronous_report_model("JMBodyFeatureAssocFunc", false, "solidedge:"),
+        false,
+    );
+}
+
+#[test]
+fn synchronous_report_requires_solid_edge_feature_identity() {
+    let _integration_test = crate::parallel_test();
+    let mut model = synchronous_report_model("SEDirectEditFeatureAssocFunc", false, "f3d:");
+    model.source_file = Some("cube.f3d".to_owned());
+    assert_synchronous_report(model, false);
+}
+
 #[test]
 fn a_design_only_sketch_and_blind_extrude_are_mapped() {
     let _integration_test = crate::parallel_test();

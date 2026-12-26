@@ -191,6 +191,10 @@ pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 /// A sketch entity defined by a form that states no solved curve has no row.
 pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
+/// A Solid Edge base body modeled synchronously, with no construction steps to replay.
+pub const CODE_SYNCHRONOUS: &str = "solidedge/feature.synchronous-base-body";
+
+pub(crate) const SYNCHRONOUS_BASE_BODY: &str = "This part's base body was modeled in synchronous mode. Solid Edge stores no feature steps for that body; its shape is kept as it is.";
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -321,6 +325,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+    report_synchronous_bodies(design, report);
     if without_design_history(ir) {
         return project_without_history(design, report);
     }
@@ -718,6 +723,28 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         );
     }
     out.finish(report, &plan)
+}
+
+/// The reader's exact feature tag identifies synchronous modeling, independently of whether
+/// the timeline can be projected. A generic stored body or an empty synchronous section does
+/// not establish this. Only add information: projection and replay keep their existing gates.
+fn report_synchronous_bodies(design: &Value, report: &mut Report) {
+    let mut reported: BTreeSet<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(CODE_SYNCHRONOUS))
+        .map(|loss| loss.subject.clone())
+        .collect();
+    for feature in json::rows(design, "features") {
+        let Some(id) = text(feature, "id").filter(|id| id.starts_with("solidedge:")) else {
+            continue;
+        };
+        if text(feature, "source_tag") == Some("SEDirectEditFeatureAssocFunc")
+            && reported.insert(id.to_owned())
+        {
+            report.push_coded(Severity::Info, id, CODE_SYNCHRONOUS, SYNCHRONOUS_BASE_BODY);
+        }
+    }
 }
 
 /// The history the design states, ahead of any row.

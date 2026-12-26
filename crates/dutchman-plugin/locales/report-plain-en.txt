@@ -25,3 +25,4 @@ The features of each part were grouped into a folder in the timeline.
 Parts were placed with the position rule chosen for this conversion.
 Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.
 Some parts use a stored position that nothing else confirms; check them if one looks misplaced.
+This part's base body was modeled in synchronous mode. Solid Edge stores no feature steps for that body; its shape is kept as it is.

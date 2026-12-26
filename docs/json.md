@@ -343,6 +343,13 @@ not state which entities of that sketch are construction geometry and they were 
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema
 version. See [the port audit](cadir-v11.md).
 
+`solidedge/feature.synchronous-base-body` (Info, stage `map`, subject the design-feature ID)
+identifies a synchronous base body by the exact `SEDirectEditFeatureAssocFunc` source tag
+on a `solidedge:` feature. Its message and plain summary explain that Solid Edge stores no
+feature steps for that body and its shape is kept as it is. It adds no report fields or schema
+version and changes no history status or exit code. A generic `JMBodyFeatureAssocFunc` base
+body and `solidedge/feature.synchronous-empty-assumed` do not trigger this note.
+
 OpenSCAD scripts add the format identifier `openscad` and extension `scad` to the existing
 format fields and listings. Their losses are at stage `map` with subject `openscad` (or `includes`
 for a file that was not read) and a stable code starting `openscad/`; docs/openscad.md lists

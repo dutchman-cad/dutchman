@@ -127,6 +127,12 @@ read yet, so no sketches, features, or parameters are written, and the report sa
 assembly holds its parts in their own files and its component placements are not read yet:
 convert the part files, or expect the report to say that no placements were written.
 
+When the reader identifies a synchronous base body, the report explains that it was modeled
+in synchronous mode, Solid Edge stores no feature steps for that body, and its shape is kept
+as it is. The note applies only to that base body; later ordered features keep their current
+mapping. This mapping awaits a reader pin that emits the identifying feature and verification
+with a public CC0 part and its STEP export. See [Solid Edge](solidedge.md#testing).
+
 ## Onshape bundles
 
 `.onshape-bundle` converts one offline Part Studio, with editable sketches, extrudes,
