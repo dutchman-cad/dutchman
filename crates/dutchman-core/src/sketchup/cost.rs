@@ -5,9 +5,9 @@
 //! is as large as its largest kind of geometry, and its ID is a text of its own on top.
 //! [`what_a_file_costs`] prints the sizes and the counts, and what each step takes.
 
+use crate::time::Instant;
 use std::mem::size_of;
 use std::path::Path;
-use std::time::Instant;
 
 use super::*;
 use crate::Format;
