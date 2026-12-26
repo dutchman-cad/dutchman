@@ -2207,7 +2207,7 @@ pub(super) fn resolve_blend_edge<'a>(
                 .filter_map(Value::as_str)
                 .find(|member| member == id)
             {
-                return checked_blend_edge(pick, state, member);
+                return Ok(member);
             }
         } else if !ids.is_empty() {
             return Err("its whole-edge pick resolves to multiple edges".into());
@@ -2235,7 +2235,7 @@ pub(super) fn resolve_blend_edge<'a>(
             })
             .collect();
         match exact.as_slice() {
-            [id] => return checked_blend_edge(pick, state, id),
+            [id] => return Ok(*id),
             [] => {}
             _ => return Err("its historical input topology is ambiguous".into()),
         }
@@ -2257,7 +2257,7 @@ pub(super) fn resolve_blend_edge<'a>(
                 })
                 .collect();
             match matches.as_slice() {
-                [id] => return checked_blend_edge(pick, state, id),
+                [id] => return Ok(*id),
                 [] => {}
                 _ => return Err("its historical input topology is ambiguous".into()),
             }
@@ -2320,27 +2320,48 @@ pub(super) fn resolve_blend_edge<'a>(
         return Err("its native or generated edge identity has no resolved source geometry, which is not supported yet; its edge pick has no resolved input edge or witness".into());
     }
     match candidates.as_slice() {
-        [id] => checked_blend_edge(pick, state, id),
+        [id] => Ok(*id),
         [] if kind(target) == Some("native") => Err("its witness differs from the input edge endpoints, point, direction, or curve kind (or that geometry is missing)".into()),
         [] => Err("its selected edges are not in its historical input topology".into()),
         _ => Err("its historical input topology is ambiguous".into()),
     }
 }
 
-/// Identity chooses the edge; a contradictory geometric witness cannot choose another.
+/// An edge found by the faces beside it. A witness whose two endpoints lie elsewhere
+/// contradicts it. A witness that states less, or an edge without a sample, does not.
 fn checked_blend_edge<'a>(pick: &Value, state: &Value, id: &'a str) -> Result<&'a str, String> {
-    if let Some(witness) = pick.get("witness").filter(|witness| !witness.is_null()) {
-        let matches = state
-            .get("edge_geometry")
-            .and_then(Value::as_array)
-            .is_some_and(|samples| {
-                samples.iter().any(|sample| {
-                    sample.get("edge").and_then(Value::as_str) == Some(id)
-                        && blend_witness_matches(witness, sample)
-                })
-            });
-        if !matches {
-            return Err("its witness differs from the named input edge endpoints, point, direction, or curve kind (or that geometry is missing)".into());
+    let position = |value: &Value| {
+        let [x, y, z] = ["x", "y", "z"].map(|axis| value.get(axis).and_then(Value::as_f64));
+        Some([x?, y?, z?])
+    };
+    let ends = pick
+        .pointer("/witness/endpoints")
+        .and_then(Value::as_array)
+        .and_then(|ends| match ends.as_slice() {
+            [a, b] => Some([position(a)?, position(b)?]),
+            _ => None,
+        });
+    let sample = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .and_then(|samples| {
+            samples
+                .iter()
+                .find(|sample| sample.get("edge").and_then(Value::as_str) == Some(id))
+        })
+        .and_then(|sample| {
+            Some([
+                position(sample.get("start")?)?,
+                position(sample.get("end")?)?,
+            ])
+        });
+    if let Some(([a, b], [start, end])) = ends.zip(sample) {
+        let close = |a: [f64; 3], b: [f64; 3]| a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 1e-8);
+        if !(close(a, start) && close(b, end) || close(a, end) && close(b, start)) {
+            return Err(
+                "its witness has other endpoints than the input edge between its named faces"
+                    .into(),
+            );
         }
     }
     Ok(id)
@@ -2715,8 +2736,8 @@ mod blend_tests {
     #[test]
     fn bounded_edges_ignore_absent_end_names_and_empty_narrowings() {
         let (mut state, mut pick) = bounded_input();
-        let ends = &mut pick["target"]["value"]["value"]["ends"];
-        *ends = json!([{"kind":"generated","value":{"kind":"face","feature":"absent"}}]);
+        pick["target"]["value"]["value"]["ends"] =
+            json!([{"kind":"generated","value":{"kind":"face","feature":"absent"}}]);
         assert!(
             resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
                 .unwrap_err()
@@ -2724,7 +2745,7 @@ mod blend_tests {
         );
         // A real named end face which meets neither candidate must not remove both.
         state["entity_names"].as_array_mut().unwrap().push(json!({
-            "entity":{"kind":"face","value":"elsewhere"},"name":ends[0]}));
+            "entity":{"kind":"face","value":"elsewhere"},"name":pick["target"]["value"]["value"]["ends"][0]}));
         assert!(
             resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
                 .unwrap_err()
@@ -2801,28 +2822,26 @@ mod blend_tests {
             resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
             "b"
         );
-        let sample = &state["edge_geometry"][0];
-        pick["witness"] =
-            json!({"point":sample["interior"],"endpoints":[sample["start"],sample["end"]]});
-        assert!(
-            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
-                .unwrap_err()
-                .contains("witness differs")
+        // Identity wins over a witness of another edge.
+        let other = &state["edge_geometry"][0];
+        pick["witness"] = json!({"endpoints":[other["start"],other["end"]]});
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "b"
         );
-        pick["resolved"] = json!([{"kind":"edge","value":"b"}]);
-        assert!(
-            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
-                .unwrap_err()
-                .contains("witness differs")
-        );
+        // Without an identity the faces select a.
         state["entity_names"].as_array_mut().unwrap().pop();
         pick.as_object_mut().unwrap().remove("resolved");
-        pick["witness"]["point"]["z"] = json!(8.);
-        assert!(
-            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
-                .unwrap_err()
-                .contains("witness differs")
-        );
+        let members = state["edges"].as_array().unwrap();
+        assert_eq!(resolve_blend_edge(&pick, &state, members).unwrap(), "a");
+        // A witness that states no endpoints, or another interior point, is no contradiction.
+        pick["witness"] = json!({"point":{"x":0.,"y":0.,"z":0.5}});
+        assert_eq!(resolve_blend_edge(&pick, &state, members).unwrap(), "a");
+        let b = &state["edge_geometry"][1];
+        pick["witness"] = json!({"endpoints":[b["start"],b["end"]]});
+        assert!(resolve_blend_edge(&pick, &state, members)
+            .unwrap_err()
+            .contains("other endpoints"));
     }
 
     #[test]

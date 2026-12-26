@@ -54,7 +54,7 @@ Fillet and chamfer edge picks can resolve from the names of their adjacent faces
 in the feature's stored input state, including picks with named end faces.
 A unique adjacent-face match is sufficient. When several edges match, end-face
 names narrow the choice; absent end names and a narrowing that removes every
-candidate are ignored. Remaining ambiguity or a contradictory geometric witness
+candidate are ignored. Remaining ambiguity or pick endpoints that lie elsewhere
 keeps the feature from rebuilding and is reported. Stored exact names and
 resolved input-edge identities take precedence.
 
