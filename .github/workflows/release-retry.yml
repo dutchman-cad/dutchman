@@ -9,9 +9,10 @@ permissions:
   checks: read
 # Serialize scans so two checks cannot request the same next attempt.
 concurrency:
-  group: release-machine-recovery
+  group: release-machine-recovery-${{ github.event_name }}
   cancel-in-progress: false
 jobs:
+  # Not paused by RELEASE_WINDOW like other scheduled jobs: it restarts the release itself.
   retry:
     runs-on: ubuntu-latest
     timeout-minutes: 10
