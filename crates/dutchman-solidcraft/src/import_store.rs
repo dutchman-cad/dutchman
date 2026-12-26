@@ -216,7 +216,9 @@ const IMPORT: &str = "BaseFeature";
 /// Whether `answer` names an error of its own or of an import, which is where a refused body
 /// shows. Another step that fails says nothing of the bodies: the build tries many that do. A
 /// body that can't be measured was taken: SolidCraft stores it without its measures and gives the
-/// same error again when it opens the stored one.
+/// same error again when it opens the stored one. A solid that the kernel refused within an import
+/// that went through is only in the list of what the imports noted. One that can't be read stands
+/// there too, but the stored import says the same of it.
 fn shows_failure(answer: &Value) -> bool {
     let failed =
         |value: &Value| set(value, "error") || value.get("ok") == Some(&Value::Bool(false));
@@ -224,7 +226,9 @@ fn shows_failure(answer: &Value) -> bool {
         let kind = row.get("type").and_then(Value::as_str);
         kind.is_some_and(|kind| kind != IMPORT)
     };
+    let refused = |defect: &Value| defect.get("kind").and_then(Value::as_str) == Some("refused");
     failed(answer)
+        || list(answer, "defects").iter().any(refused)
         || list(answer, "timeline")
             .iter()
             .any(|row| failed(row) && !other(row))
@@ -425,6 +429,23 @@ mod tests {
         assert!(conversion.all_taken());
         refused.answered(&[answer(json!("refused"))]);
         assert!(!conversion.all_taken());
+    }
+
+    /// The import of three solids went through without one of them.
+    #[test]
+    fn a_solid_the_kernel_refused_within_an_import_counts_as_a_failure() {
+        let without = |kind: &str| {
+            json!({
+                "timeline": [{"name": "Body", "type": "BaseFeature"}],
+                "bodies": [{"name": "A"}, {"name": "B"}],
+                "defects": [{"component": 1, "kind": kind, "detail": "solid 'C': not imported: why"}],
+            })
+        };
+        assert!(shows_failure(&without("refused")));
+        // The stored import has the same bodies and says the same of these.
+        for kind in ["not_imported", "repaired", "imported_as_surfaces"] {
+            assert!(!shows_failure(&without(kind)), "{kind}");
+        }
     }
 
     #[test]
