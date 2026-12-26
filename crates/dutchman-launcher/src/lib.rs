@@ -1,5 +1,8 @@
 //! Discover and run installed Dutchman CAD commands.
 
+mod spawn;
+pub use spawn::spawn_retrying;
+
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io::{self, BufRead, Read};

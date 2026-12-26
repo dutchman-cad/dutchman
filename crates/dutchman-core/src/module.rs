@@ -1313,7 +1313,11 @@ fn run(program: &Path, args: &[&OsStr], timeout: Duration, purpose: &str) -> std
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = crate::activity::spawn(&mut command, purpose)?;
+    let mut child = crate::activity::Process::from_spawn(
+        dutchman_launcher::spawn_retrying(&mut command),
+        program,
+        purpose,
+    )?;
     let stdout = child.stdout.take().map(|p| drain(p, MAX_STDOUT_BYTES));
     let stderr = child.stderr.take().map(|p| drain(p, MAX_STDERR_BYTES));
     let deadline = Instant::now() + timeout;

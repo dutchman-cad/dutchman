@@ -463,9 +463,12 @@ pub fn convert_with(
         .stdout(file)
         .stderr(Stdio::null());
     dutchman_core::activity::pass_on(&mut command);
-    let mut child =
-        dutchman_core::activity::spawn(&mut command, "convert the design with a build to compare")
-            .map_err(|e| format!("could not start it: {e}"))?;
+    let mut child = dutchman_core::activity::Process::from_spawn(
+        dutchman_launcher::spawn_retrying(&mut command),
+        program,
+        "convert the design with a build to compare",
+    )
+    .map_err(|e| format!("could not start it: {e}"))?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -530,6 +533,72 @@ fn skipped(build: &Build, why: &str) -> Delta {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn comparing_retries_a_briefly_busy_program() {
+        if crate::test_program::isolate() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("downloaded-build");
+        crate::test_program::write_program(&program, "#!/bin/sh\necho '{\"ok\":true}'\n");
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&program)
+            .unwrap();
+        assert_eq!(
+            dutchman_core::background_command(&program)
+                .spawn()
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::ExecutableFileBusy
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(writer);
+        });
+        let result = convert_with(
+            &program,
+            &dir.path().join("synthetic.prt"),
+            &dir.path().join("comparison"),
+            Duration::from_secs(5),
+        );
+        release.join().unwrap();
+        assert_eq!(result.unwrap(), json!({"ok": true}));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn comparing_stops_retrying_a_busy_program() {
+        if crate::test_program::isolate() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("downloaded-build");
+        crate::test_program::write_program(&program, "#!/bin/sh\necho '{}'\n");
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&program)
+            .unwrap();
+        let original = dutchman_core::background_command(&program)
+            .spawn()
+            .unwrap_err();
+        assert_eq!(original.kind(), std::io::ErrorKind::ExecutableFileBusy);
+        let started = Instant::now();
+        let error = convert_with(
+            &program,
+            &dir.path().join("synthetic.prt"),
+            &dir.path().join("comparison"),
+            Duration::from_secs(5),
+        )
+        .unwrap_err();
+        let elapsed = started.elapsed();
+        drop(writer);
+        assert_eq!(error, format!("could not start it: {original}"));
+        assert!(elapsed >= Duration::from_millis(2550), "{elapsed:?}");
+        assert!(elapsed < Duration::from_secs(20), "{elapsed:?}");
+    }
 
     fn report(ok: bool, rebuilt: u64, statuses: &[(&str, &str)]) -> Value {
         let features: Vec<Value> = statuses

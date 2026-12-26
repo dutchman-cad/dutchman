@@ -354,6 +354,70 @@ fn owned_target(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn downloaded_info_retries_a_briefly_busy_program() {
+        if crate::test_program::isolate() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("downloaded-module");
+        crate::test_program::write_program(
+            &program,
+            "#!/bin/sh\necho '{\"name\":\"electronics\",\"version\":\"0.2.0\",\"interface\":1}'\n",
+        );
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&program)
+            .unwrap();
+        assert_eq!(
+            dutchman_core::background_command(&program)
+                .spawn()
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::ExecutableFileBusy
+        );
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            drop(writer);
+        });
+        let result = downloaded_info(&program);
+        release.join().unwrap();
+        let info = result.unwrap();
+        assert_eq!(info.name, "electronics");
+        assert_eq!(info.version, "0.2.0");
+        assert_eq!(info.interface, 1);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn downloaded_info_stops_retrying_a_busy_program() {
+        if crate::test_program::isolate() {
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("downloaded-module");
+        crate::test_program::write_program(&program, "#!/bin/sh\necho '{}'\n");
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&program)
+            .unwrap();
+        let started = std::time::Instant::now();
+        let error = downloaded_info(&program).unwrap_err();
+        let elapsed = started.elapsed();
+        drop(writer);
+        assert_eq!(
+            error,
+            "The downloaded module could not be run. Try installing the update again."
+        );
+        assert!(
+            elapsed >= std::time::Duration::from_millis(2550),
+            "{elapsed:?}"
+        );
+        assert!(elapsed < std::time::Duration::from_secs(20), "{elapsed:?}");
+    }
+
     fn manifest() -> Manifest {
         serde_json::from_value(serde_json::json!({
             "name":"dutchman-electronics","version":"0.2.0","interface":1,

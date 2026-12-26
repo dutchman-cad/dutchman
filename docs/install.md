@@ -18,6 +18,10 @@ modules folder. That folder survives Dutchman updates. Settings shows the select
 and whether it comes from the download or your modules folder.
 See [Modules](modules.md) for the folder paths and search order.
 
+On Linux, we retry briefly if a newly downloaded module is still open for writing when
+we ask it for its version. Build comparisons use the same short retry when starting a
+downloaded Dutchman build. If the program stays busy, the usual error is shown.
+
 Source builds need the separate
 [electronics module](https://github.com/dutchman-cad/dutchman-electronics/releases).
 Put its program beside Dutchman or in your per-user modules folder.

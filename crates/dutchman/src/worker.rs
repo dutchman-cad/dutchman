@@ -10,12 +10,13 @@ use dutchman_core::activity::Process;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitCode, Stdio};
+use std::process::{ExitCode, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use clap::Parser;
 use dutchman_core::Stage;
+pub(crate) use dutchman_launcher::spawn_retrying;
 use serde_json::{json, Value};
 
 use crate::batch::Job;
@@ -1588,39 +1589,6 @@ pub(crate) fn resident_tree_bytes(pid: u32) -> Option<u64> {
     resident_bytes(pid)
 }
 
-/// Starts `command`, trying again a few times when the system says the program file is still
-/// open for writing ("text file busy"). Another thread forking at the wrong moment can hold a
-/// just-written program's write handle for an instant; the file is ready a moment later.
-pub(crate) fn spawn_retrying(command: &mut Command) -> std::io::Result<Child> {
-    // Doubling waits from 10 ms, about 2.5 s in all: on a loaded machine the other thread's child
-    // can take far longer than a few milliseconds to reach exec and drop the handle.
-    const TRIES: u32 = 9;
-    let mut attempt = 1;
-    loop {
-        match command.spawn() {
-            Err(err) if attempt < TRIES && is_text_file_busy(&err) => {
-                std::thread::sleep(Duration::from_millis(10 << (attempt - 1)));
-                attempt += 1;
-            }
-            other => return other,
-        }
-    }
-}
-
-/// ETXTBSY: the program file is open for writing somewhere.
-fn is_text_file_busy(err: &std::io::Error) -> bool {
-    #[cfg(unix)]
-    {
-        // 26 on Linux and macOS alike.
-        err.raw_os_error() == Some(26)
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = err;
-        false
-    }
-}
-
 /// The memory process `pid` holds, in bytes, when it can be measured.
 #[cfg(target_os = "linux")]
 pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
@@ -1955,6 +1923,9 @@ pub(crate) mod spawn_retry_tests {
     /// A program still open for writing cannot start; it starts once the writer lets go.
     #[test]
     fn a_program_busy_for_an_instant_still_starts() {
+        if crate::test_program::isolate() {
+            return;
+        }
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("busy-worker");
