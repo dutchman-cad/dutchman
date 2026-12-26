@@ -48,6 +48,10 @@ pub fn model_to_value(ir: &crate::ModelIr) -> Result<Value, serde_json::Error> {
 /// Returns an error if the document cannot be serialized.
 pub fn with_rows(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::Error> {
     let mut document = serde_json::to_value(ir)?;
+    // The mappers read some operations from the design itself, so it has to state what the rows do.
+    if let Some(design) = document.get_mut("design") {
+        crate::design_history::chained_ends::settle(design);
+    }
     if let (Some(model), Some(Value::Object(rows))) = (
         document.get_mut("model").and_then(Value::as_object_mut),
         rows,

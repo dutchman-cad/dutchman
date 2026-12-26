@@ -39,6 +39,7 @@ mod body;
 mod body_targets;
 mod boolean_scope;
 mod carrier;
+pub(crate) mod chained_ends;
 mod coil;
 pub(crate) mod configuration;
 mod construction;
@@ -360,6 +361,7 @@ pub(crate) fn history_design(ir: &CadIr) -> Result<Value, serde_json::Error> {
     if let Some(fields) = design.as_object_mut() {
         fields.insert("evaluations".to_owned(), Value::Array(evaluations));
     }
+    chained_ends::settle(&mut design);
     Ok(design)
 }
 
