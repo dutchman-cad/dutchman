@@ -69,6 +69,8 @@ const CUT_STOP: &str = "the feature where its history was cut on request";
 /// A replayable history: SolidCraft parameters and features in timeline order.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct History {
+    /// The bodies called by their source names because a split that divides them mapped.
+    pub(crate) split_names: Vec<SplitName>,
     /// Imported names that previously came from STEP rather than CADIR. They
     /// must not reserve slots in the existing explicit-name allocator.
     pub(crate) default_bodies: BTreeMap<String, String>,
@@ -833,6 +835,16 @@ pub(crate) fn imported_restated(
     })
 }
 
+/// The source's name for a body that a split divides. The extrude that made the body has no
+/// output to name it by, since the split changes it, and calls it "Body N".
+#[derive(Clone, Debug)]
+pub(crate) struct SplitName {
+    /// The SolidCraft feature of the split.
+    feature: u64,
+    made: String,
+    given: String,
+}
+
 /// What one source feature becomes.
 enum Mapped {
     /// SolidCraft needs no feature for it (a principal datum plane).
@@ -1106,6 +1118,90 @@ impl History {
             .collect()
     }
 
+    /// Gives every body the name `rename` returns for its own, wherever the history states it.
+    fn replace_body_names(&mut self, rename: impl Fn(&str) -> String) {
+        for feature in &mut self.features {
+            for key in ["body_names", "bodies", "tools", "targets"] {
+                if let Some(names) = feature.get_mut(key).and_then(Value::as_array_mut) {
+                    for name in names {
+                        if let Some(old) = name.as_str() {
+                            *name = Value::String(rename(old));
+                        }
+                    }
+                }
+            }
+            for key in ["target", "body", "path_body"] {
+                if let Some(value) = feature.get_mut(key) {
+                    if let Some(old) = value.as_str() {
+                        *value = Value::String(rename(old));
+                    }
+                }
+            }
+        }
+        self.looks = std::mem::take(&mut self.looks)
+            .into_iter()
+            .map(|(name, look)| (rename(&name), look))
+            .collect();
+        for name in &mut self.hidden_bodies {
+            *name = rename(name);
+        }
+        for name in self.replayed_bodies.iter_mut().flatten() {
+            *name = rename(name);
+        }
+        for face in &mut self.face_looks {
+            if let Some(fields) = face.as_object_mut() {
+                if let Some(old) = fields.get("body").and_then(Value::as_str) {
+                    let new = rename(old);
+                    fields.insert("body".to_owned(), Value::String(new));
+                }
+            }
+        }
+        self.default_bodies = std::mem::take(&mut self.default_bodies)
+            .into_iter()
+            .map(|(name, base)| (rename(&name), base))
+            .collect();
+    }
+
+    /// Gives the bodies the splits in `named` divide the names the source has for them, now that
+    /// those splits mapped. A name another body has by now is left alone.
+    fn name_split_bodies(&mut self, named: Vec<SplitName>) {
+        for split in named {
+            let taken = self
+                .features
+                .iter()
+                .filter_map(|feature| feature.get("body_names").and_then(Value::as_array))
+                .flatten()
+                .any(|name| name.as_str() == Some(split.given.as_str()));
+            if !taken && self.holds(split.feature) {
+                self.replace_body_name(&split.made, &split.given);
+                self.split_names.push(split);
+            }
+        }
+    }
+
+    /// Takes the names of [`Self::name_split_bodies`] back for splits the history no longer
+    /// holds, so a history cut before a split is what it is without one.
+    fn unname_split_bodies(&mut self) {
+        for split in std::mem::take(&mut self.split_names) {
+            if self.holds(split.feature) {
+                self.split_names.push(split);
+            } else {
+                self.replace_body_name(&split.given, &split.made);
+            }
+        }
+    }
+
+    /// Whether the history has the SolidCraft feature `id`.
+    fn holds(&self, id: u64) -> bool {
+        self.features
+            .iter()
+            .any(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
+    }
+
+    fn replace_body_name(&mut self, old: &str, new: &str) {
+        self.replace_body_names(|name| if name == old { new } else { name }.to_owned());
+    }
+
     /// Keeps CADIR's component disambiguation and STEP's numbered default names
     /// in separate allocation sets, updating features and looks together. Returns whether
     /// automatic cleanup names need another replay after renaming.
@@ -1184,46 +1280,7 @@ impl History {
                 .cloned()
                 .unwrap_or_else(|| name.to_owned())
         };
-        for feature in &mut self.features {
-            for key in ["body_names", "bodies", "tools", "targets"] {
-                if let Some(names) = feature.get_mut(key).and_then(Value::as_array_mut) {
-                    for name in names {
-                        if let Some(old) = name.as_str() {
-                            *name = Value::String(rename(old));
-                        }
-                    }
-                }
-            }
-            for key in ["target", "body", "path_body"] {
-                if let Some(value) = feature.get_mut(key) {
-                    if let Some(old) = value.as_str() {
-                        *value = Value::String(rename(old));
-                    }
-                }
-            }
-        }
-        self.looks = std::mem::take(&mut self.looks)
-            .into_iter()
-            .map(|(name, look)| (rename(&name), look))
-            .collect();
-        for name in &mut self.hidden_bodies {
-            *name = rename(name);
-        }
-        for name in self.replayed_bodies.iter_mut().flatten() {
-            *name = rename(name);
-        }
-        for face in &mut self.face_looks {
-            if let Some(fields) = face.as_object_mut() {
-                if let Some(old) = fields.get("body").and_then(Value::as_str) {
-                    let new = rename(old);
-                    fields.insert("body".to_owned(), Value::String(new));
-                }
-            }
-        }
-        self.default_bodies = std::mem::take(&mut self.default_bodies)
-            .into_iter()
-            .map(|(name, base)| (rename(&name), base))
-            .collect();
+        self.replace_body_names(rename);
         self.preserve_import_names();
         replay_cleanup
     }
@@ -1310,6 +1367,8 @@ pub(crate) struct Context<'a> {
     /// named body is not necessarily the only body, so a single-body input state cannot be
     /// taken for it.
     unnamed_bodies: bool,
+    /// The source names of split bodies whose extrude could only number them.
+    split_names: Vec<SplitName>,
     /// Bodies an earlier feature makes that the final model leaves out, under their names:
     /// ((CADIR producing feature id, feature-local body id), name).
     generated_bodies: Vec<((String, String), String)>,
@@ -1408,6 +1467,7 @@ impl<'a> Context<'a> {
             named_bodies: Vec::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
+            split_names: Vec::new(),
             generated_bodies: Vec::new(),
             confirming_consumed_bodies: false,
             default_bodies: BTreeMap::new(),
@@ -2918,6 +2978,7 @@ fn map_into(
     history.topological_replay_required = ctx.topological_replay_required;
     history.native_loft_replay_required = ctx.native_loft_replay_required;
     history.blends = std::mem::take(&mut ctx.blends);
+    history.name_split_bodies(std::mem::take(&mut ctx.split_names));
     Ok(history)
 }
 
@@ -3780,6 +3841,7 @@ pub(crate) fn shorten(mapping: &mut Mapping, source: usize, reason: String) {
                 .and_then(|id| history.sources.get(&id))
                 .is_some_and(|row| *row < source)
     });
+    history.unname_split_bodies();
     // Only the 0.44 writer emits wire_constraints. Keep its independent/repaired spatial
     // sketches as reference rows, just like planar sketches, when body history stops.
     let spatial: BTreeSet<usize> = history
@@ -5934,6 +5996,78 @@ mod tests {
                 "removing a body is written for SolidCraft 0.40 or newer (target 0.30)".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn an_extruded_body_a_later_feature_changes_is_still_numbered() {
+        // The final model holds the body with other faces, so the extrude has no outputs. The
+        // source's name for it is only for a split that maps.
+        let model = json!({"features": [], "bodies": [{"id": "1", "name": "Base"}],
+            "feature_result_topologies": [
+                {"id": "r", "output_of": "f:extrude", "members": [{"kind": "body", "id": "1"}]}]});
+        let mut ctx = Context::testing(&model);
+        let extrude = json!({"id": "f:extrude", "outputs": []});
+        assert_eq!(
+            extrude::body_names(&extrude, &mut ctx, "new_body"),
+            Some(vec!["Body 1".to_owned()])
+        );
+        assert!(ctx.split_names.is_empty());
+    }
+
+    #[test]
+    fn a_split_body_has_its_source_name_only_while_the_split_is_in_the_history() {
+        let features = || {
+            vec![
+                json!({"id": 1, "type": "extrude", "body_names": ["Body 1"]}),
+                json!({"id": 2, "type": "split", "body": "Body 1", "body_names": ["Base (1)"]}),
+                json!({"id": 3, "type": "remove", "bodies": ["Body 1"]}),
+            ]
+        };
+        let name = || SplitName {
+            feature: 2,
+            made: "Body 1".into(),
+            given: "Base".into(),
+        };
+        let named = |features: Vec<Value>| {
+            let mut history = History {
+                features,
+                hidden_bodies: vec!["Body 1".into()],
+                ..History::default()
+            };
+            history.name_split_bodies(vec![name()]);
+            history
+        };
+        let mut history = named(features());
+        assert_eq!(history.features[0]["body_names"], json!(["Base"]));
+        assert_eq!(history.features[1]["body"], "Base");
+        assert_eq!(history.features[2]["bodies"], json!(["Base"]));
+        assert_eq!(history.hidden_bodies, ["Base"]);
+        // A replay that fails after the split keeps the name, and one that fails at the split
+        // leaves what a history without it holds.
+        history.sources = [(1, 0), (2, 1), (3, 2)].into_iter().collect();
+        let shortened = |source: usize| {
+            let mut mapping = Mapping {
+                notes: Report::default(),
+                result: Ok(history.clone()),
+                features: Vec::new(),
+                references: History::default(),
+                keep_sketches: false,
+            };
+            shorten(&mut mapping, source, "it failed".into());
+            mapping.result.unwrap()
+        };
+        let kept = shortened(2);
+        assert_eq!(kept.features, history.features[..2]);
+        assert_eq!(kept.hidden_bodies, ["Base"]);
+        let cut = shortened(1);
+        assert_eq!(cut.features, features()[..1]);
+        assert_eq!(cut.hidden_bodies, ["Body 1"]);
+        // Neither a split that did not map nor a name in use changes anything.
+        let before = features()[..1].to_vec();
+        assert_eq!(named(before.clone()).features, before);
+        let mut used = features();
+        used.push(json!({"id": 4, "type": "extrude", "body_names": ["Base"]}));
+        assert_eq!(named(used.clone()).features, used);
     }
 
     #[test]
