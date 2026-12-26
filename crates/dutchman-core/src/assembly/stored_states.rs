@@ -442,6 +442,7 @@ impl Index {
                 Read::State(evaluation) => {
                     if let Some(state) = stored.resolved_state(evaluation) {
                         observe(state.records());
+                        stored.note_assumed(evaluation, state.records());
                         let gone = state.records().bodies.iter().map(|body| body.id.as_str());
                         let gone = gone.filter(|id| !finals.contains(id)).map(str::to_owned);
                         stated.insert(

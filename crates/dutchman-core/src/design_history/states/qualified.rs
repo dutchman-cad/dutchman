@@ -299,13 +299,16 @@ impl Doubts {
         self.unread
     }
 
-    /// Whether a stored state that holds `body` as `held` says nothing of its shape there.
-    /// `ends` is how the current geometry holds it.
-    pub(super) fn hides<T: PartialEq>(&self, body: &str, held: &T, ends: Option<&T>) -> bool {
-        match ends {
-            Some(ends) => self.inherited.contains(body) && ends == held,
-            None => self.lingering.contains(body),
-        }
+    /// Whether a stored state that holds `body` as the current geometry does says nothing of its
+    /// shape there.
+    pub(super) fn inherits(&self, body: &str) -> bool {
+        self.inherited.contains(body)
+    }
+
+    /// Whether a stored state can hold `body`, which the current geometry does not, after the
+    /// step that removed it.
+    pub(super) fn lingers(&self, body: &str) -> bool {
+        self.lingering.contains(body)
     }
 }
 

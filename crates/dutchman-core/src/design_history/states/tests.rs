@@ -4721,6 +4721,20 @@ fn a_body_a_state_only_assumes_proves_nothing_about_a_step() {
             assumed,
             "{before:?} {after:?}"
         );
+        // Asked again, it reads no state again.
+        let read = index.resolve_calls.get();
+        assert_eq!(index.rests_on_assumed(&feature_id(2)), assumed);
+        assert_eq!(index.resolve_calls.get(), read);
+        // Told of each state while it is at hand, it reads none itself.
+        let mut told = super::StateIndex::new(&ir);
+        told.doubt(super::Doubts::read(report.losses()));
+        for evaluation in &ir.design.evaluations {
+            let state = told.resolved_state(evaluation).unwrap();
+            told.note_assumed(evaluation, state.records());
+        }
+        let read = told.resolve_calls.get();
+        assert_eq!(told.rests_on_assumed(&feature_id(2)), assumed);
+        assert_eq!(told.resolve_calls.get(), read);
         if !assumed {
             let touched = index.touched_bodies(&feature_id(2)).unwrap();
             assert_eq!(touched.changed, [BODY]);
