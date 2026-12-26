@@ -1727,7 +1727,13 @@ pub(super) fn interior_point(ring: &[P2], others: &[&[P2]], minimum: f64) -> Opt
 /// A finer bounded search for narrow regions. Crossings from holes and other selected
 /// regions split every scan interval, so even a thin strip beside a hole has a candidate.
 /// Membership is still proved by the same even-odd test, with room beyond the sampling error.
-pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -> Option<P2> {
+/// `left` is how many edges the searches of one step may still be compared with.
+pub(super) fn narrow_interior_point(
+    ring: &[P2],
+    others: &[&[P2]],
+    error: f64,
+    left: &mut usize,
+) -> Option<P2> {
     const ROWS: usize = 384;
     if !error.is_finite() || error < 0.0 {
         return None;
@@ -1771,14 +1777,25 @@ pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -
                 } else {
                     [scan, middle]
                 };
+                *left = left.checked_sub(edge_count)?;
                 if !inside(point, ring) || others.iter().any(|other| inside(point, other)) {
                     continue;
                 }
-                let room = std::iter::once(ring)
+                // A point with no more room than one found before need not be measured further.
+                let known = best.map_or(error, |(known, _)| known);
+                let mut room = f64::INFINITY;
+                let mut compared = 0usize;
+                for (a, b) in std::iter::once(ring)
                     .chain(others.iter().copied())
                     .flat_map(edges)
-                    .map(|(a, b)| distance_to_edge(point, a, b))
-                    .fold(f64::INFINITY, f64::min);
+                {
+                    compared = compared.saturating_add(1);
+                    room = room.min(distance_to_edge(point, a, b));
+                    if room <= known {
+                        break;
+                    }
+                }
+                *left = left.checked_sub(compared)?;
                 // Half the measured inscribed radius, capped at the existing clearance.
                 // Never let that size-dependent preference undercut the geometric proof.
                 let preferred = (room * 0.5).min(CLEARANCE);
@@ -1888,6 +1905,9 @@ const MAX_POINTS: usize = 2048;
 /// The most points of a region and those beside it that [`narrow_interior_point`] searches. Its
 /// callers sample curves up to eight times as densely as others.
 const MAX_NARROW_POINTS: usize = 8192;
+/// The most edges that the searches of [`narrow_interior_point`] for one step compare points
+/// with: a few seconds of work.
+pub(super) const NARROW_WORK: usize = 1_000_000_000;
 const EPS: f64 = 1e-8;
 /// The largest distance between two curve ends of one ring, in the sketch's unit (mm).
 const RING_JOIN: f64 = 1e-6;
@@ -4542,6 +4562,11 @@ mod tests {
         assert!(hits.first().unwrap()[1] < 0.0);
     }
 
+    fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -> Option<P2> {
+        let mut left = NARROW_WORK;
+        super::narrow_interior_point(ring, others, error, &mut left)
+    }
+
     #[test]
     fn narrow_gap_points_stay_strictly_inside_in_both_scan_directions() {
         for ring in [
@@ -4605,6 +4630,11 @@ mod tests {
         let (ring, hole) = (circle(20.0, 3000), circle(19.8, 3000));
         let point = narrow_interior_point(&ring, &[&hole], 0.001).unwrap();
         assert!(inside(point, &ring) && !inside(point, &hole));
+        // Without work left there is none.
+        let within = |mut left: usize| {
+            super::narrow_interior_point(&ring, &[&hole], 0.001, &mut left).is_some()
+        };
+        assert!(!within(100_000) && within(NARROW_WORK / 10));
     }
 
     #[test]
