@@ -236,13 +236,25 @@ absolute paths, and drive letters before extracting any entries. Names that diff
 in case are preserved when the filesystem supports them. If an entry's output file already
 exists, extraction stops without overwriting it. Refusal messages name the entry.
 
-When an installed electronics module recognizes a ZIP as a Gerber fabrication set,
+When an installed electronics module recognizes a ZIP as an ODB++ job or Gerber fabrication set,
 we send it directly to that module in the desktop app and CLI. We keep the project
 archive route for every other ZIP, including when the module is missing, does not
 support ZIP detection yet, or cannot answer within its query limit.
 
+Board archives also accept `.tar`, `.tgz`, and `.tar.gz`. We pass these archives to the
+electronics module without unpacking them, and convert one board only when its `detect`
+reply is `yes`. An unclaimed archive gets advice to install or update the module, or choose
+a supported fabrication archive. `job.tar.gz`, `job.tgz`, and `job.tar` produce `job.sc`.
+
+An unpacked ODB++ job must have `matrix/matrix` and `steps/` directly inside it before
+we ask the module to detect it. A claimed job converts as one board named after the
+folder. Other folders stay batches; a batch containing a job converts the job as one
+item. The desktop accepts these archives through **Add files** or drop, and job folders
+through **Add folder** or drop. See [Board archives and ODB++ folders](modules.md#board-archives-and-odb-folders)
+for input limits.
+
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
-When `convert` receives a folder, it identifies it as a folder and suggests
+When `convert` receives a batch folder, it identifies it as a folder and suggests
 `convert-all` with the same input and options. Use `--out-dir` in place of
 `-o`, `--output`, or a positional output folder with `convert-all`.
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
@@ -755,7 +767,7 @@ what can be read; **Converts** describes what the output can keep.
 | Onshape bundle | `.onshape-bundle` | Reads geometry | L4 | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assembly instances at their saved positions; mates are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
 | OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
-| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 4 to 10 boards, Eagle `.brd` (also from Fusion Electronics), IPC-2581 revision C `.xml` in millimeters, and ODB++ ZIPs in millimeters; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
+| Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 4 to 10 boards, Eagle `.brd` (also from Fusion Electronics), IPC-2581 revision C `.xml` in millimeters, and ODB++ jobs in millimeters as ZIP, .tar, .tgz, .tar.gz, or unpacked folders; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication archives as ZIP, .tar, .tgz, or .tar.gz) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
 | SolidWorks drawing | `.slddrw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -781,7 +793,8 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 - [Choosing what to keep](presets.md): Fast, Standard, Full, and the memory and time estimate.
 - [Formats](formats.md): what converts from each program. The bundled electronics module reads
   Altium `.PcbDoc` / `.PrjPcb`, KiCad 4 to 10, Eagle XML `.brd` (also from Fusion Electronics),
-  IPC-2581 revision C `.xml` in millimeters, ODB++ ZIPs in millimeters, and Gerber sets as a ZIP.
+  IPC-2581 revision C `.xml` in millimeters, ODB++ jobs in millimeters, and Gerber sets.
+  Board archives accept ZIP, `.tar`, `.tgz`, and `.tar.gz`; ODB++ also accepts unpacked job folders.
 - [Feature history](history.md): what maps onto SolidCraft, and what stops a history.
 - [Troubleshooting](troubleshooting.md): common problems and diagnostic logs.
 

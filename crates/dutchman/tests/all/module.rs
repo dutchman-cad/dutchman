@@ -69,6 +69,10 @@ fn board(dir: &Path) -> PathBuf {
 }
 
 fn convert(path_dir: Option<&Path>, input: &Path, output: &Path) -> Output {
+    convert_to(path_dir, input, Some(output))
+}
+
+fn convert_to(path_dir: Option<&Path>, input: &Path, output: Option<&Path>) -> Output {
     let path = match path_dir {
         Some(dir) => format!("{}:/usr/bin:/bin", dir.display()),
         None => "/usr/bin:/bin".to_owned(),
@@ -78,11 +82,14 @@ fn convert(path_dir: Option<&Path>, input: &Path, output: &Path) -> Output {
     command
         .args(["convert", "--no-verify", "--json"])
         .arg(input)
-        .arg(output)
+        .env("DUTCHMAN_USER_DIR", input.parent().unwrap().join("user"))
         .env("PATH", path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(output) = output {
+        command.arg(output);
+    }
     let mut retries = 0;
     let child = loop {
         match command.spawn() {
@@ -180,6 +187,101 @@ fn a_module_that_cannot_run_info_is_named() {
     // in a build without a commit hash, which is not part of the error.
     let message = text.replace("\"commit\":\"unknown\"", "");
     assert!(!message.contains("unknown"), "{text}");
+}
+
+#[test]
+fn board_container_archives_convert_with_default_names() {
+    let _integration_test = crate::parallel_test();
+    for suffix in ["tar", "tgz", "tar.gz", "TAR.GZ"] {
+        let dir = tempfile::tempdir().unwrap();
+        module(dir.path(), GOOD_READ);
+        let input = dir.path().join(format!("job.rev.{suffix}"));
+        std::fs::write(&input, b"synthetic archive handed to the module").unwrap();
+        let out = convert_to(Some(dir.path()), &input, None);
+        assert!(out.status.success(), "{}", text(&out));
+        assert!(dir.path().join("job.rev.sc").is_file(), "{}", text(&out));
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(report["schema"], "dutchman.convert/1");
+        assert_eq!(report["input"]["format"], "module_board");
+    }
+}
+
+#[test]
+fn board_container_unclaimed_archives_and_missing_modules_give_advice() {
+    let _integration_test = crate::parallel_test();
+    for installed in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        if installed {
+            module(dir.path(), "echo 'read must not run' >&2; exit 1");
+            let program = dir.path().join("dutchman-electronics");
+            let _guard = EXECUTABLE_PUBLICATION.lock().unwrap();
+            let script = std::fs::read_to_string(&program)
+                .unwrap()
+                .replace("\"detection\":\"yes\"", "\"detection\":\"no\"");
+            std::fs::write(&program, script).unwrap();
+        }
+        let input = dir.path().join("job.tgz");
+        std::fs::write(&input, b"synthetic archive").unwrap();
+        let out = convert_to(installed.then_some(dir.path()), &input, None);
+        assert!(!out.status.success(), "{}", text(&out));
+        let message = text(&out);
+        assert!(message.contains(".tgz archive"), "{message}");
+        assert!(
+            message.contains("Install or update dutchman-electronics"),
+            "{message}"
+        );
+        assert!(
+            !message.contains("read must not run") && !message.contains("corrupt"),
+            "{message}"
+        );
+        assert!(!dir.path().join("job.sc").exists());
+    }
+}
+
+#[test]
+fn board_container_job_folders_convert_alone_and_inside_batches() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("reads");
+    module(
+        dir.path(),
+        &format!("echo \"$in\" >> '{}'\n{GOOD_READ}", log.display()),
+    );
+    let batch = dir.path().join("batch");
+    let job = batch.join("job.rev");
+    std::fs::create_dir_all(job.join("matrix")).unwrap();
+    std::fs::create_dir_all(job.join("steps")).unwrap();
+    std::fs::write(job.join("matrix/matrix"), b"synthetic matrix").unwrap();
+    std::fs::write(job.join("steps/ignored.step"), b"not a separate design").unwrap();
+    std::fs::write(batch.join("part.step"), cube_step()).unwrap();
+    let out = convert_to(Some(dir.path()), &job, None);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(batch.join("job.rev.sc").is_file(), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["schema"], "dutchman.convert/1");
+    let out_dir = dir.path().join("out");
+    let out = convert(Some(dir.path()), &batch, &out_dir);
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(out_dir.join("job.rev.sc").is_file());
+    assert!(out_dir.join("part.sc").is_file());
+    assert!(!out_dir.join("job.rev/steps/ignored.sc").exists());
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["schema"], "dutchman.convert-all/1");
+    assert_eq!(report["results"].as_array().unwrap().len(), 2);
+    assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 2);
+    let ordinary = dir.path().join("ordinary");
+    std::fs::create_dir(&ordinary).unwrap();
+    std::fs::write(ordinary.join("part.step"), cube_step()).unwrap();
+    let out = convert(
+        Some(dir.path()),
+        &ordinary,
+        &dir.path().join("ordinary-out"),
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["schema"], "dutchman.convert-all/1");
+    assert_eq!(report["results"].as_array().unwrap().len(), 1);
+    assert_eq!(std::fs::read_to_string(log).unwrap().lines().count(), 2);
 }
 
 /// A read that lists the board and `lib.ts` (beside the project's `package.json`, one folder

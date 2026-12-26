@@ -1352,13 +1352,15 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 Ok(anon) => anon,
                 Err(code) => return code,
             };
-            if input.is_dir() {
+            let board_folder = dutchman_core::module::is_odb_job(&input)
+                && dutchman_core::module::container_is_board(&input);
+            if input.is_dir() && !board_folder {
                 eprintln!(
                     "dutchman: {} is a folder. Converting it as a project. You can also use dutchman convert-all with the same input and options; use --out-dir instead of -o, --output, or a positional output folder.",
                     input.display()
                 );
             }
-            if input.is_dir()
+            if (input.is_dir() && !board_folder)
                 || (batch::extension_of(&input) == "zip"
                     && !dutchman_core::module::zip_is_board(&input))
             {
@@ -1482,13 +1484,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             }
             let library = dutchman::tool_library::is_library(&input);
             let output = explicit.unwrap_or_else(|| {
-                dutchman_core::Format::part_revision(&default_input)
-                    .map_or_else(|| default_input.clone(), |(part, _)| part)
-                    .with_extension(if library {
-                        dutchman_core::camtools::EXTENSION
-                    } else {
-                        options.output_extension()
-                    })
+                dutchman_core::module::container_output_path(
+                    &default_input,
+                    options.output_extension(),
+                )
+                .unwrap_or_else(|| {
+                    dutchman_core::Format::part_revision(&default_input)
+                        .map_or_else(|| default_input.clone(), |(part, _)| part)
+                        .with_extension(if library {
+                            dutchman_core::camtools::EXTENSION
+                        } else {
+                            options.output_extension()
+                        })
+                })
             });
             let folder = output
                 .parent()

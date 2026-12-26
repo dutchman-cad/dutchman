@@ -27,11 +27,7 @@ pub enum Error {
         limit: u64,
     },
     /// The input's extension names no format Dutchman knows.
-    #[error(
-        "{}: Dutchman does not convert this kind of file. It converts {}.",
-        path.display(),
-        Format::supported_names()
-    )]
+    #[error("{}", unknown_format_message(path))]
     UnknownFormat { path: PathBuf },
     /// The format is known but conversion is not supported yet, or not in this build.
     #[error("{}", not_supported(*format))]
@@ -193,4 +189,15 @@ impl CheckFacts {
     pub fn recognizes_code(code: &str) -> bool {
         serde_json::from_value::<cadmpeg_ir::report::check::Check>(serde_json::json!(code)).is_ok()
     }
+}
+
+fn unknown_format_message(path: &std::path::Path) -> String {
+    if crate::module::tar_suffix(path).is_some() {
+        return crate::module::unclaimed_tar_message(path);
+    }
+    format!(
+        "{}: Dutchman does not convert this kind of file. It converts {}.",
+        path.display(),
+        Format::supported_names()
+    )
 }

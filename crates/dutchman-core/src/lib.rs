@@ -825,7 +825,9 @@ fn decode_file(
     }
     if format.needs_module() {
         names::saw_path(input, report);
-        check_input(input)?;
+        if !module::is_odb_job(input) {
+            check_input(input)?;
+        }
         if let Some(progress) = progress {
             progress.stage(Stage::Decode);
         }

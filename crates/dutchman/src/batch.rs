@@ -856,7 +856,7 @@ fn plan_with_limit(
         include,
         max_files,
         roots_only,
-        dutchman_core::module::zip_is_board,
+        dutchman_core::module::container_is_board,
     )
 }
 
@@ -866,7 +866,7 @@ fn plan_with_zip_detection(
     include: fn(&Path) -> bool,
     max_files: usize,
     roots_only: bool,
-    zip_is_board: impl Fn(&Path) -> bool,
+    container_is_board: impl Fn(&Path) -> bool,
 ) -> Plan {
     let mut jobs = Vec::new();
     let mut problems = Vec::new();
@@ -913,7 +913,7 @@ fn plan_with_zip_detection(
             continue;
         }
         let mut found = Vec::new();
-        let project_files = if extension_of(input) == "zip" && !zip_is_board(input) {
+        let project_files = if extension_of(input) == "zip" && !container_is_board(input) {
             match unpack_project(input) {
                 Ok(dir) => Some(std::sync::Arc::new(dir)),
                 Err(message) => {
@@ -930,9 +930,24 @@ fn plan_with_zip_detection(
         };
         let extracted = project_files.as_ref().map(|dir| dir.path().join("files"));
         let root = extracted.as_deref().unwrap_or(input.as_path());
-        if root.is_dir() {
+        let board_folder = dutchman_core::module::is_odb_job(root) && container_is_board(root);
+        if board_folder {
+            found.push((
+                root.to_path_buf(),
+                root.file_name().map(PathBuf::from).unwrap_or_default(),
+            ));
+        } else if root.is_dir() {
             let mut left = dutchman_core::MAX_SEARCHED;
-            search(root, root, 0, &mut found, &mut skipped, include, &mut left);
+            search(
+                root,
+                root,
+                0,
+                &mut found,
+                &mut skipped,
+                include,
+                &mut left,
+                &container_is_board,
+            );
             if left == 0 {
                 problems.push(report::failure(
                     report::CONVERT,
@@ -1004,15 +1019,27 @@ fn plan_with_zip_detection(
             } else {
                 relative.clone()
             };
-            let requested = out_dir
-                .join(
-                    Format::part_revision(&relative_named)
-                        .map_or_else(|| relative_named.clone(), |(part, _)| part),
-                )
-                .with_extension(if crate::tool_library::is_library(&path) {
-                    dutchman_core::camtools::EXTENSION
-                } else {
-                    crate::OutputFormat::Solidcraft.extension()
+            let container_output = dutchman_core::module::container_output_path(
+                &path,
+                crate::OutputFormat::Solidcraft.extension(),
+            );
+            let requested = container_output
+                .and_then(|output| {
+                    output
+                        .file_name()
+                        .map(|name| out_dir.join(relative.with_file_name(name)))
+                })
+                .unwrap_or_else(|| {
+                    out_dir
+                        .join(
+                            Format::part_revision(&relative_named)
+                                .map_or_else(|| relative_named.clone(), |(part, _)| part),
+                        )
+                        .with_extension(if crate::tool_library::is_library(&path) {
+                            dutchman_core::camtools::EXTENSION
+                        } else {
+                            crate::OutputFormat::Solidcraft.extension()
+                        })
                 });
             let changed = portable_name(&requested) != requested;
             let output = unique(requested.clone(), &mut outputs);
@@ -1261,6 +1288,12 @@ pub fn default_output(input: &Path) -> PathBuf {
         Some(board) if is_json && !board.is_empty() => board.to_owned(),
         _ => name.into_owned(),
     };
+    let name = dutchman_core::module::container_output_path(input, "sc")
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .unwrap_or(name);
     let base = input.with_file_name(format!("{name} (SolidCraft)"));
     if !base.exists() {
         return base;
@@ -1390,6 +1423,7 @@ fn search(
     skipped: &mut BTreeMap<String, usize>,
     include: fn(&Path) -> bool,
     left: &mut usize,
+    container_is_board: &impl Fn(&Path) -> bool,
 ) {
     if depth > MAX_DEPTH || *left == 0 {
         return;
@@ -1415,7 +1449,24 @@ fn search(
             continue;
         }
         if meta.is_dir() {
-            search(root, &path, depth + 1, out, skipped, include, left);
+            if dutchman_core::module::is_odb_job(&path) && container_is_board(&path) {
+                let relative = path
+                    .strip_prefix(root)
+                    .map(Path::to_path_buf)
+                    .unwrap_or_default();
+                out.push((path, relative));
+            } else {
+                search(
+                    root,
+                    &path,
+                    depth + 1,
+                    out,
+                    skipped,
+                    include,
+                    left,
+                    container_is_board,
+                );
+            }
         } else if meta.is_file()
             && Format::from_path(&path).is_none()
             && !crate::tool_library::is_library(&path)
@@ -2996,6 +3047,112 @@ mod tests {
                 assert!(job.project_files.is_some());
             }
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn board_container_folders_keep_jobs_whole_and_other_folders_as_batches() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("batch");
+        let job = root.join("job.rev");
+        std::fs::create_dir_all(job.join("matrix")).unwrap();
+        std::fs::create_dir_all(job.join("steps")).unwrap();
+        std::fs::write(job.join("matrix/matrix"), b"synthetic matrix").unwrap();
+        std::fs::write(job.join("steps/member.f3d"), b"not a separate design").unwrap();
+        std::fs::write(root.join("part.f3d"), b"synthetic part").unwrap();
+        let program = dir.path().join("electronics");
+        std::fs::write(&program, "#!/bin/sh\necho '{\"detection\":\"yes\"}'\n").unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let out = dir.path().join("out");
+        for (input, expected) in [
+            (&job, vec![job.clone()]),
+            (&root, vec![job.clone(), root.join("part.f3d")]),
+        ] {
+            let calls = std::cell::RefCell::new(Vec::new());
+            let planned = plan_with_zip_detection(
+                std::slice::from_ref(input),
+                &out,
+                |_| true,
+                MAX_FILES,
+                false,
+                |path| {
+                    calls.borrow_mut().push(path.to_path_buf());
+                    dutchman_core::module::container_is_board_with(
+                        &program,
+                        path,
+                        &Default::default(),
+                    )
+                },
+            );
+            assert!(planned.problems.is_empty(), "{planned:?}");
+            assert_eq!(
+                planned
+                    .jobs
+                    .iter()
+                    .map(|j| j.input.clone())
+                    .collect::<Vec<_>>(),
+                expected
+            );
+            assert_eq!(*calls.borrow(), vec![job.clone()]);
+            let board = planned.jobs.first().unwrap();
+            assert_eq!(board.output, out.join("job.rev.sc"));
+            assert!(board.project_files.is_none());
+        }
+        // Without a claim, directory searches retain their previous behavior.
+        let planned = plan_with_zip_detection(
+            std::slice::from_ref(&root),
+            &out,
+            |_| true,
+            MAX_FILES,
+            false,
+            |_| false,
+        );
+        assert_eq!(planned.jobs.len(), 2);
+        assert_eq!(
+            planned.jobs.first().unwrap().input,
+            job.join("steps/member.f3d")
+        );
+        let ordinary = dir.path().join("ordinary");
+        std::fs::create_dir(&ordinary).unwrap();
+        std::fs::write(ordinary.join("part.f3d"), b"synthetic part").unwrap();
+        let planned = plan_with_zip_detection(
+            std::slice::from_ref(&ordinary),
+            &out,
+            |_| true,
+            MAX_FILES,
+            false,
+            |_| panic!("ordinary folders must not be offered to the module"),
+        );
+        assert_eq!(planned.jobs.len(), 1);
+        assert_eq!(
+            planned.jobs.first().unwrap().input,
+            ordinary.join("part.f3d")
+        );
+    }
+
+    #[test]
+    fn board_container_outputs_remove_archive_suffixes_and_keep_folder_names() {
+        let dir = tempfile::tempdir().unwrap();
+        for suffix in ["tar", "tgz", "tar.gz", "TAR.GZ"] {
+            let archive = dir.path().join(format!("board.rev.{suffix}"));
+            std::fs::write(&archive, b"synthetic archive").unwrap();
+            let planned = plan(std::slice::from_ref(&archive), &dir.path().join("out"));
+            assert_eq!(
+                planned.jobs.first().unwrap().output,
+                dir.path().join("out/board.rev.sc")
+            );
+            assert_eq!(
+                default_output(&archive),
+                dir.path().join("board.rev (SolidCraft)")
+            );
+        }
+        let folder = dir.path().join("board.rev");
+        std::fs::create_dir(&folder).unwrap();
+        assert_eq!(
+            default_output(&folder),
+            dir.path().join("board.rev (SolidCraft)")
+        );
     }
 
     #[test]

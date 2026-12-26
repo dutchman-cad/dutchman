@@ -149,6 +149,12 @@ fn designs_with_module(installed: Option<&module::Info>) -> Vec<String> {
     // A ZIP may be a Gerber set read by the electronics module, or a project archive
     // unpacked by the batch reader.
     add(&mut result, "zip");
+    for suffix in module::TAR_SUFFIXES {
+        add(&mut result, suffix);
+        if let Some((_, last)) = suffix.rsplit_once('.') {
+            add(&mut result, last);
+        }
+    }
     if let Some(info) = installed {
         for extension in info.extensions.iter().chain(&info.advertised_extensions) {
             add(&mut result, extension);
@@ -242,6 +248,14 @@ mod tests {
             board_line(crate::i18n::Locale::De, &fallback),
             "Leiterplatten: Altium, KiCad, tscircuit und Gerber"
         );
+    }
+
+    #[test]
+    fn board_archives_are_selectable_without_info() {
+        let filter = designs_with_module(None);
+        for extension in ["tar", "tgz", "gz", "tar.gz", "TAR", "TGZ", "GZ", "TAR.GZ"] {
+            assert!(filter.iter().any(|found| found == extension), "{extension}");
+        }
     }
 
     #[test]

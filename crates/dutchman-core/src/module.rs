@@ -1,7 +1,7 @@
 //! Optional modules: separate programs that read a file Dutchman does not.
 //!
 //! Modules use the newer bundled or per-user `dutchman-<name>` copy, with bundled winning ties.
-//! PATH is used only when neither installed copy exists. It answers `info --json` (what it reads), `detect <file>
+//! PATH is used only when neither installed copy exists. It answers `info --json` (what it reads), `detect <input>
 //! --json` (does it read this one) and `read <file> --out <dir> --json` (write a placed-parts
 //! package, see [`crate::package`]). Dutchman reads that package like any other input.
 
@@ -545,6 +545,125 @@ fn json_is_board_name(path: &Path, info: &Info) -> bool {
         && info.extensions.iter().any(|e| e.ends_with(".json"))
 }
 
+/// Archive suffixes offered to electronics without unpacking them in Dutchman.
+pub const TAR_SUFFIXES: &[&str] = &["tar.gz", "tgz", "tar"];
+
+/// The tar suffix, matched without regard to case and keeping `.tar.gz` together.
+pub fn tar_suffix(path: &Path) -> Option<&'static str> {
+    name_suffix(path, TAR_SUFFIXES.iter().copied())
+}
+
+/// An unpacked ODB++ job has both of these entries directly in its root. We inspect
+/// paths only; the electronics module reads the matrix and step contents.
+pub fn is_odb_job(path: &Path) -> bool {
+    path.is_dir() && path.join("matrix/matrix").is_file() && path.join("steps").is_dir()
+}
+
+/// Whether this archive or unpacked job is claimed by the installed module.
+pub fn container_is_board(path: &Path) -> bool {
+    if !is_zip_name(path) && tar_suffix(path).is_none() && !is_odb_job(path) {
+        return false;
+    }
+    find().is_some_and(|program| container_is_board_with(&program, path, &Limits::default()))
+}
+
+/// Asks a specific module about an archive or an unpacked ODB++ job. Only `yes`
+/// counts, even if `info` advertises the archive suffix.
+pub fn container_is_board_with(program: &Path, path: &Path, limits: &Limits) -> bool {
+    (is_zip_name(path) || tar_suffix(path).is_some() || is_odb_job(path))
+        && check_board_input(path).is_ok()
+        && detection(program, path, limits) == Some(Detection::Yes)
+}
+
+/// Preserve a folder's full name, and remove a tar archive's whole suffix.
+/// Other inputs keep their existing output naming rules.
+pub fn container_output_path(input: &Path, extension: &str) -> Option<PathBuf> {
+    let base = if input.is_dir() {
+        input.to_path_buf()
+    } else {
+        let suffix = tar_suffix(input)?;
+        let stem = input.with_extension("");
+        if suffix == "tar.gz" {
+            stem.with_extension("")
+        } else {
+            stem
+        }
+    };
+    let mut name = base.into_os_string();
+    name.push(".");
+    name.push(extension);
+    Some(PathBuf::from(name))
+}
+
+/// A tar is not necessarily a board; tell the person which archive was refused and
+/// how to supply a fabrication set, including when electronics is absent.
+pub(crate) fn unclaimed_tar_message(path: &Path) -> String {
+    let suffix = tar_suffix(path).unwrap_or("tar");
+    format!(
+        "{}: this is a .{suffix} archive. Dutchman reads ODB++ jobs and Gerber fabrication sets in these archives only when the electronics module recognizes them. Install or update dutchman-electronics, or choose an ODB++ job or Gerber fabrication archive it supports.",
+        path.display()
+    )
+}
+
+/// Keep the regular input byte cap for archives and the combined files of a job.
+/// Bound the walk too, and refuse links rather than handing over files outside it.
+fn check_board_input(input: &Path) -> Result<(), Error> {
+    if !input.is_dir() {
+        return crate::check_input(input);
+    }
+    if !is_odb_job(input) {
+        return Err(Error::Module(
+            "Choose an ODB++ job folder with matrix/matrix and steps directly inside it".to_owned(),
+        ));
+    }
+    let mut folders = vec![(input.to_path_buf(), 0usize)];
+    let mut entries = 0usize;
+    let mut bytes = 0u64;
+    while let Some((folder, depth)) = folders.pop() {
+        let read_dir = std::fs::read_dir(&folder).map_err(|source| Error::Io {
+            path: folder.clone(),
+            source,
+        })?;
+        for entry in read_dir {
+            let entry = entry.map_err(|source| Error::Io {
+                path: folder.clone(),
+                source,
+            })?;
+            entries = entries.saturating_add(1);
+            if entries > crate::MAX_SEARCHED {
+                return Err(Error::Module("The ODB++ job exceeds the folder search limit; choose a smaller job with at most 200000 entries and 32 folder levels".to_owned()));
+            }
+            let path = entry.path();
+            let meta = std::fs::symlink_metadata(&path).map_err(|source| Error::Io {
+                path: path.clone(),
+                source,
+            })?;
+            if meta.is_dir() {
+                if depth >= 32 {
+                    return Err(Error::Module(
+                        "The ODB++ job exceeds 32 folder levels; choose a shallower job folder"
+                            .to_owned(),
+                    ));
+                }
+                folders.push((path, depth.saturating_add(1)));
+            } else if meta.is_file() {
+                bytes = bytes.checked_add(meta.len()).ok_or_else(|| {
+                    Error::Module(
+                        "The ODB++ job exceeds the input size limit; choose a smaller job"
+                            .to_owned(),
+                    )
+                })?;
+                if bytes > crate::MAX_INPUT_BYTES {
+                    return Err(Error::Module(format!("The ODB++ job exceeds Dutchman's {}-byte input limit; choose a smaller job", crate::MAX_INPUT_BYTES)));
+                }
+            } else {
+                return Err(Error::Module("The ODB++ job contains a link or special file; choose a folder containing only regular files and folders".to_owned()));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Whether a ZIP is a board according to the installed electronics module. Only a
 /// positive content detection claims it; missing, older or failing modules leave it
 /// available to the project archive reader.
@@ -562,16 +681,17 @@ fn is_zip_name(path: &Path) -> bool {
 
 /// Asks a specific module whether a ZIP is a board, bounded by the query limits.
 pub fn zip_is_board_with(program: &Path, path: &Path, limits: &Limits) -> bool {
-    is_zip_name(path) && detection(program, path, limits) == Some(Detection::Yes)
+    is_zip_name(path) && container_is_board_with(program, path, limits)
 }
 
 /// Whether the electronics module reads this file: its name ends with an extension the module
 /// advertises (compound ones such as `circuit.json` included), or it is a plain `.json` file the
-/// module's `detect` says is a board. ZIPs require positive detection too. Without the module,
+/// module's `detect` says is a board. Archives and ODB++ folders require positive detection.
+/// Without the module,
 /// only a tscircuit export is recognized by name, so it gets the "install the module" message.
 pub fn reads_file(path: &Path) -> bool {
-    if is_zip_name(path) {
-        return zip_is_board(path);
+    if is_zip_name(path) || tar_suffix(path).is_some() || path.is_dir() {
+        return container_is_board(path);
     }
     let Some(program) = find() else {
         return name_suffix(path, FALLBACK_COMPOUND_SUFFIXES.iter().copied()).is_some();
@@ -939,13 +1059,21 @@ pub fn read_board_layers_with(
                 .map_err(Error::Module)
         })
         .collect::<Result<Vec<_>, _>>()?;
+    check_board_input(input)?;
     let by_name = name_suffix(input, info.extensions.iter().map(String::as_str)).is_some();
     let detected = detection(program, input, limits);
     // A plain `.json` is read only when the module itself says it is a board.
     let plain_json =
         !by_name && detected == Some(Detection::Yes) && json_is_board_name(input, &info);
-    let detected_zip = is_zip_name(input) && detected == Some(Detection::Yes);
-    if !by_name && !plain_json && !detected_zip {
+    let container = is_zip_name(input) || tar_suffix(input).is_some() || input.is_dir();
+    if container && detected != Some(Detection::Yes) {
+        return Err(Error::Module(if tar_suffix(input).is_some() {
+            unclaimed_tar_message(input)
+        } else {
+            "The electronics module did not recognize this archive or ODB++ job; choose a supported board or update dutchman-electronics".to_owned()
+        }));
+    }
+    if !by_name && !plain_json && !container {
         let extension = input
             .extension()
             .and_then(OsStr::to_str)
@@ -1304,6 +1432,23 @@ fn drain(mut pipe: impl Read + Send + 'static, keep: u64) -> std::thread::JoinHa
     })
 }
 
+// A freshly written or replaced executable may briefly be busy on Unix, including
+// synthetic module scripts in tests. All module queries and reads share this retry.
+fn start_module(
+    command: &mut std::process::Command,
+    purpose: &str,
+) -> std::io::Result<std::process::Child> {
+    for _ in 0..20 {
+        match crate::activity::spawn(command, purpose) {
+            Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+    crate::activity::spawn(command, purpose)
+}
+
 /// Runs `program` to do `purpose`, keeping a bounded part of its output, and stops it at
 /// `timeout`.
 fn run(program: &Path, args: &[&OsStr], timeout: Duration, purpose: &str) -> std::io::Result<Run> {
@@ -1313,7 +1458,7 @@ fn run(program: &Path, args: &[&OsStr], timeout: Duration, purpose: &str) -> std
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut child = crate::activity::spawn(&mut command, purpose)?;
+    let mut child = start_module(&mut command, purpose)?;
     let stdout = child.stdout.take().map(|p| drain(p, MAX_STDOUT_BYTES));
     let stderr = child.stderr.take().map(|p| drain(p, MAX_STDERR_BYTES));
     let deadline = Instant::now() + timeout;
@@ -1531,6 +1676,150 @@ esac
         path
     }
 
+    fn odb_job(dir: &Path) -> PathBuf {
+        let job = dir.join("job.rev");
+        std::fs::create_dir_all(job.join("matrix")).unwrap();
+        std::fs::create_dir_all(job.join("steps")).unwrap();
+        std::fs::write(job.join("matrix/matrix"), b"synthetic matrix").unwrap();
+        job
+    }
+
+    #[test]
+    fn board_containers_require_positive_detection_before_read() {
+        let _scripts = scripts();
+        for suffix in ["tgz", "tar", "tar.gz", "TAR.GZ", "zip", "folder"] {
+            for reply in ["yes", "no", "maybe_by_name", "failed"] {
+                let dir = tempfile::tempdir().unwrap();
+                let input = if suffix == "folder" {
+                    odb_job(dir.path())
+                } else {
+                    let path = dir.path().join(format!("job.{suffix}"));
+                    // The module owns archive decoding; routing never inspects these bytes.
+                    std::fs::write(&path, b"synthetic archive").unwrap();
+                    path
+                };
+                let log = dir.path().join("read.log");
+                let source = dir.path().join("source.step");
+                std::fs::write(&source, crate::package::box_step("Board", [4.0, 3.0, 1.0]))
+                    .unwrap();
+                let body = format!(
+                    "echo \"$in\" >> '{}'\n{}",
+                    log.display(),
+                    ok_read().replace(
+                        "echo step > \"$out/b.step\"",
+                        &format!("cp '{}' \"$out/b.step\"", source.display())
+                    )
+                );
+                let program = fake(dir.path(), 1, &body);
+                let script = std::fs::read_to_string(&program)
+                    .unwrap()
+                    // Advertising a suffix must never replace positive detection.
+                    .replace(
+                        "\"extensions\":[",
+                        "\"extensions\":[\"tgz\",\"tar\",\"tar.gz\",\"zip\",",
+                    )
+                    .replace(
+                        "\"detection\":\"yes\"",
+                        &format!("\"detection\":\"{reply}\""),
+                    );
+                std::fs::write(&program, script).unwrap();
+                let claimed = container_is_board_with(&program, &input, &Limits::default());
+                assert_eq!(claimed, reply == "yes", "{suffix}: {reply}");
+                let result = read_with(
+                    &program,
+                    &input,
+                    CopperLayers::Outer,
+                    BoardBodies::File,
+                    &Limits::default(),
+                    &mut Report::default(),
+                );
+                assert_eq!(result.is_ok(), claimed, "{suffix}: {reply}: {result:?}");
+                assert_eq!(log.exists(), claimed);
+                if claimed {
+                    assert_eq!(
+                        std::fs::read_to_string(log).unwrap().trim(),
+                        input.to_str().unwrap()
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn board_containers_without_a_module_get_archive_advice() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("job.tgz");
+        std::fs::write(&input, b"synthetic archive").unwrap();
+        assert!(!container_is_board_with(
+            &dir.path().join("missing"),
+            &input,
+            &Limits::default()
+        ));
+        let text = Error::UnknownFormat { path: input }.to_string();
+        assert!(text.contains(".tgz archive"), "{text}");
+        assert!(
+            text.contains("Install or update dutchman-electronics"),
+            "{text}"
+        );
+        assert!(!text.contains("corrupt"), "{text}");
+    }
+
+    #[test]
+    fn board_container_candidates_and_input_limits_are_checked_before_detect() {
+        let _scripts = scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let program = fake(dir.path(), 1, "exit 1");
+        let marker = dir.path().join("detected");
+        let script = std::fs::read_to_string(&program).unwrap().replace(
+            "detect) ",
+            &format!("detect) touch '{}'; ", marker.display()),
+        );
+        std::fs::write(&program, script).unwrap();
+        let job = odb_job(dir.path());
+        // A containing folder, partial structure, and an ordinary folder are never offered.
+        assert!(!container_is_board_with(
+            &program,
+            dir.path(),
+            &Limits::default()
+        ));
+        let partial = dir.path().join("partial");
+        std::fs::create_dir_all(partial.join("steps")).unwrap();
+        assert!(!container_is_board_with(
+            &program,
+            &partial,
+            &Limits::default()
+        ));
+        assert!(!marker.exists());
+        let archive = dir.path().join("big.tgz");
+        std::fs::File::create(&archive)
+            .unwrap()
+            .set_len(crate::MAX_INPUT_BYTES + 1)
+            .unwrap();
+        assert!(!container_is_board_with(
+            &program,
+            &archive,
+            &Limits::default()
+        ));
+        assert!(matches!(
+            check_board_input(&archive),
+            Err(Error::TooLarge { .. })
+        ));
+        std::fs::File::create(job.join("first"))
+            .unwrap()
+            .set_len(crate::MAX_INPUT_BYTES / 2)
+            .unwrap();
+        std::fs::File::create(job.join("second"))
+            .unwrap()
+            .set_len(crate::MAX_INPUT_BYTES / 2)
+            .unwrap();
+        assert!(!container_is_board_with(&program, &job, &Limits::default()));
+        assert!(check_board_input(&job)
+            .unwrap_err()
+            .to_string()
+            .contains("input limit"));
+        assert!(!marker.exists());
+    }
+
     #[test]
     fn module_layer_mappings_require_support_and_preserve_arguments() {
         let _lock = scripts();
@@ -1635,6 +1924,7 @@ cat "$out/manifest.json""#
         let _scripts = scripts();
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("fab.ZIP");
+        std::fs::write(&input, b"synthetic archive").unwrap();
         let limits = Limits::default();
         assert!(!zip_is_board_with(
             &dir.path().join("missing"),

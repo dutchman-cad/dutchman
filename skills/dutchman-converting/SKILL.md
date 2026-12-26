@@ -433,8 +433,13 @@ send the file and its STEP export to Dutchy in Discord.
 
 Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
 It reads Altium `.PcbDoc` / `.PrjPcb`, KiCad 4 to 10 `.kicad_pcb`, Eagle and Fusion
-Electronics `.brd`, and IPC-2581 revision C `.xml` and ODB++ ZIPs in
-millimeters; files in inches are refused.
+Electronics `.brd`, and IPC-2581 revision C `.xml` and ODB++ jobs in
+millimeters; files in inches are refused. ODB++ and Gerber fabrication archives accept
+ZIP, `.tar`, `.tgz`, and `.tar.gz` only when the module's `detect` says `yes`.
+We also accept an unpacked ODB++ folder with `matrix/matrix` and `steps/` directly in
+it, again only when claimed by the module. Other folders remain batches; a job inside
+a batch stays one board. Dutchman does not unpack tar archives. Output uses the archive
+name without its full suffix, or the folder name.
 Settings can update the module into the per-user modules folder.
 
 What the installed build converts is what its `formats` says; check it rather than this

@@ -399,6 +399,9 @@ impl Format {
     /// The input suffix, keeping the part suffix on numbered saves.
     pub fn source_extension(path: &Path) -> Option<String> {
         let ext = path.extension()?.to_str()?;
+        if let Some(suffix) = crate::module::tar_suffix(path) {
+            return Some(suffix.to_owned());
+        }
         if let Some(compound) = crate::module::compound_suffix(path) {
             return Some(compound);
         }
@@ -451,6 +454,9 @@ impl Format {
 
     /// Identifies extensions, using cadmpeg content detection for the shared `.prt` suffix.
     pub fn from_path(path: &Path) -> Option<Self> {
+        if path.is_dir() {
+            return crate::module::container_is_board(path).then_some(Self::ModuleBoard);
+        }
         let ext = path.extension()?.to_str()?;
         // A compound suffix such as `.circuit.json` is matched at the end of the file name.
         if crate::module::reads_file(path) && !Self::is_known_extension(ext) {

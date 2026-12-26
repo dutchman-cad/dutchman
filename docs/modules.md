@@ -2,8 +2,9 @@
 
 The included electronics module reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`),
 KiCad 4 to 10 boards (`.kicad_pcb`), Eagle boards (`.brd`, also from Fusion Electronics), and IPC-2581
-revision C files (`.xml`) and ODB++ jobs as a ZIP, both in millimeters. It also reads tscircuit boards (see
-[tscircuit boards](#tscircuit-boards)).
+revision C files (`.xml`) and ODB++ jobs, both in millimeters. ODB++ jobs and Gerber fabrication
+sets can be ZIP, `.tar`, `.tgz`, or `.tar.gz` archives; ODB++ jobs can also be unpacked folders.
+It also reads tscircuit boards (see [tscircuit boards](#tscircuit-boards)).
 
 ## Infrastructure status and scope
 
@@ -73,8 +74,8 @@ Dutchman talks to a module with three commands, each with `--json`:
    number and every extension it reads. Dutchman remembers the answer per module file (path, modification time, and size), so an
    upgraded module is asked again and a failed `info` is retried. It refuses a module whose
    `interface` is not 1, saying which versions to match.
-2. `detect <file> --json` (`dutchman.module-detect/1`) answers `yes`, `maybe_by_name` or `no`
-   for that file. Dutchman runs it for a file whose extension `info` lists, and treats `no` as
+2. `detect <file-or-job-folder> --json` (`dutchman.module-detect/1`) answers `yes`, `maybe_by_name` or `no`
+   for that input. Dutchman runs it for a file whose extension `info` lists, and treats `no` as
    "not a board" with a note. Detection needs the extension as well as the contents, so a board
    renamed to another extension is not read.
 3. `read <file> --out <folder> [--bodies standard|file|none] [--copper all] [--accept-overlay <kind>]... --json` writes a placed-parts package (below) into a temporary
@@ -102,6 +103,29 @@ The conversion then goes on like any other: Results card, report, `--json`.
 - **Limits.** `read` is stopped after 10 minutes (at least 330 seconds for a tscircuit file); the module may leave at most 4 GiB and
   100,000 files in its folder, and Dutchman keeps at most 16 MiB of its output on stdout and
   64 KiB on stderr. The package itself is limited as described below.
+
+## Board archives and ODB++ folders
+
+We offer `.zip`, `.tar`, `.tgz`, and `.tar.gz` archives to the electronics module's
+`detect`. Only `yes` claims an archive, even when `info` lists its suffix.
+The module unpacks board archives; Dutchman never unpacks tar archives itself.
+An unclaimed ZIP keeps the project archive route. An unclaimed tar archive, including
+when no module is installed, gets a message naming its archive type and asking you to
+install or update the module, or choose a supported fabrication archive.
+
+An unpacked ODB++ job has a `matrix/matrix` file and a `steps/` directory directly in
+its root. We check only that structure before asking `detect`; the module reads the
+contents. Only a `yes` reply converts the folder as one board. Every other folder
+remains a batch, including a folder that merely contains a job. A batch scan keeps each
+claimed job together as one item and does not convert files inside it separately.
+
+The archive size, or the combined regular files in an unpacked job, must fit the existing
+1 GiB input limit. A job walk is bounded to 200,000 entries and 32 folder levels; links
+and special files are refused. The module's time and output limits above still apply.
+Output uses the archive name without `.tar.gz`, `.tgz`, or `.tar`, or the folder's full
+name: `job.tar.gz` and a folder named `job` both produce `job.sc` by default.
+The desktop app accepts these archives by drop and through **Add files**, and accepts
+ODB++ jobs by drop and through **Add folder**.
 
 ## tscircuit boards
 
