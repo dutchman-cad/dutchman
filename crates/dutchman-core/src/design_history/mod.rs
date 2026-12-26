@@ -1250,7 +1250,7 @@ impl Plan {
             header.bound = bound;
             if !fixed.is_empty() {
                 report.push(
-                    Severity::Degraded,
+                    Severity::Info,
                     &header.name,
                     format!("thread parameters {} kept as their resolved values; thread parameter bindings are not supported yet", fixed.join(", ")),
                 );
