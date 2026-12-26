@@ -7728,14 +7728,24 @@ mod parameter_expression_recovery_tests {
             json!([{"kind": "face", "value": face}, entry])
         };
         let rows: Vec<Value> = faces.iter().zip(features).map(entry).collect();
-        // The bodies are those that the first step leaves.
-        let bodies: Vec<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
-        let current = json!([{"at": {"kind": "after",
-                "value": {"kind": "feature", "value": feature_id(1)}},
-            "bodies": bodies, "poses": [], "status": "current"}]);
+        // The bodies are the design's own, as its last step leaves them.
+        let bodies: Vec<String> = ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str().to_owned())
+            .collect();
         let mut wire = crate::ir_wire::to_value(ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+            let own = definition["id"] == scope;
+            definition["bodies"] = if own { json!(bodies) } else { json!([]) };
+        }
+        let timeline = wire["design"]["scopes"][0]["roots"][0].clone();
         wire["design"]["names"] = Value::Array(rows);
-        wire["design"]["scopes"][0]["current"] = current;
+        wire["design"]["scopes"][0]["current"] = json!([{"at": {"kind": "after",
+                "value": {"kind": "container", "value": timeline}},
+            "bodies": bodies, "poses": [], "status": "current"}]);
         *ir = crate::ir_wire::from_value(wire).unwrap();
     }
 
@@ -7748,6 +7758,7 @@ mod parameter_expression_recovery_tests {
             with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
             assert_eq!(ir.design.features.len(), 1);
             assert_eq!(report.history_left_out(None), None);
+            assert_eq!(report.losses().len(), 1, "{:?}", report.losses());
             let entries: Vec<_> = ir.design.names.entries().values().collect();
             // The right name stays, and so does the source's own name of the other face.
             assert_eq!(entries.len(), if native { 2 } else { 1 });
@@ -7773,7 +7784,7 @@ mod parameter_expression_recovery_tests {
         let names = ir.design.names.clone();
         let mut report = Report::default();
         with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
-        assert_eq!(ir.design.names, names);
+        assert_eq!(ir.design.names, names, "{:?}", report.losses());
     }
 
     #[test]

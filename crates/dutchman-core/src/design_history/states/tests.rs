@@ -3316,7 +3316,8 @@ fn a_joining_loft_takes_the_regions_its_own_end_faces_show() {
             Some(&[base.clone(), loft]),
         )
         .unwrap();
-        assert_eq!(row["value"]["op"], "join");
+        // The stored states keep the two bodies apart, so the loft makes its own.
+        assert_eq!(row["value"]["op"], "new_body");
         assert_eq!(section_curves(&row), [sides(1, of), sides(2, of)], "{row}");
     }
 }
