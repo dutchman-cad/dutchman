@@ -423,6 +423,58 @@
     "source": "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
     "text": "Einige Teile verwenden eine gespeicherte Position ohne weitere Bestätigung; prüfe diese, wenn ein Teil falsch platziert aussieht."
   },
+  "result.note_27": {
+    "source": "Dutchman worked out the edges or the size of a fillet or chamfer; check both if the shape looks wrong.",
+    "text": "Dutchman hat die Kanten oder die Größe einer Verrundung oder Fase ermittelt; prüfe beides, falls die Form falsch aussieht."
+  },
+  "result.note_28": {
+    "source": "Dutchman worked out the path or a section of a sweep or loft; check them if the shape looks wrong.",
+    "text": "Dutchman hat den Pfad oder einen Querschnitt eines Sweeps oder Lofts ermittelt; prüfe beides, falls die Form falsch aussieht."
+  },
+  "result.note_29": {
+    "source": "Dutchman worked out that a step is a sweep or loft, or that it is solid; check it if the shape looks wrong.",
+    "text": "Dutchman hat ermittelt, dass ein Schritt ein Sweep oder Loft ist oder einen Volumenkörper ergibt; prüfe ihn, falls die Form falsch aussieht."
+  },
+  "result.note_30": {
+    "source": "Dutchman worked out the size, angle, or material side of a flange or flat wall; check it if the part looks wrong.",
+    "text": "Dutchman hat Größe, Winkel oder Materialseite eines Flansches oder einer ebenen Wand ermittelt; prüfe sie, falls das Teil falsch aussieht."
+  },
+  "result.note_31": {
+    "source": "Dutchman worked out which face a shell opens or which way its walls go; check it if the shape looks wrong.",
+    "text": "Dutchman hat ermittelt, welche Fläche eine Schale öffnet oder zu welcher Seite ihre Wände gehen; prüfe es, falls die Form falsch aussieht."
+  },
+  "result.note_32": {
+    "source": "Dutchman worked out how deep a hole goes or which way it is drilled; check it if the hole looks wrong.",
+    "text": "Dutchman hat die Tiefe oder die Richtung einer Bohrung ermittelt; prüfe sie, falls die Bohrung falsch aussieht."
+  },
+  "result.note_33": {
+    "source": "Dutchman worked out the axis and direction of a partial revolve; check them if the shape looks wrong.",
+    "text": "Dutchman hat Achse und Richtung einer Teildrehung ermittelt; prüfe beides, falls die Form falsch aussieht."
+  },
+  "result.note_34": {
+    "source": "Dutchman worked out a step's sketch, its plane, or its construction lines; check the sketch if the shape looks wrong.",
+    "text": "Dutchman hat die Skizze eines Schritts, ihre Ebene oder ihre Hilfslinien ermittelt; prüfe die Skizze, falls die Form falsch aussieht."
+  },
+  "result.note_35": {
+    "source": "Dutchman worked out the order of some steps; check the timeline before you change an early step.",
+    "text": "Dutchman hat die Reihenfolge einiger Schritte ermittelt; prüfe die Zeitleiste, bevor du einen frühen Schritt änderst."
+  },
+  "result.note_36": {
+    "source": "Dutchman worked out which parameter sets a size in a step; check that size before you change the parameter.",
+    "text": "Dutchman hat ermittelt, welcher Parameter ein Maß in einem Schritt steuert; prüfe dieses Maß, bevor du den Parameter änderst."
+  },
+  "result.note_37": {
+    "source": "Dutchman worked out the shape or an edge of a face; check the part for gaps or faces that look wrong.",
+    "text": "Dutchman hat die Form oder eine Kante einer Fläche ermittelt; prüfe das Teil auf Lücken oder falsch aussehende Flächen."
+  },
+  "result.note_38": {
+    "source": "The file's length unit couldn't be read, so Dutchman used millimeters; check one size you know.",
+    "text": "Die Längeneinheit der Datei konnte nicht gelesen werden, daher hat Dutchman Millimeter verwendet; prüfe ein Maß, das du kennst."
+  },
+  "result.note_39": {
+    "source": "A step that was already deleted in the source was left out; there is nothing to do.",
+    "text": "Ein Schritt, der in der Quelle bereits gelöscht war, wurde weggelassen; du musst nichts tun."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"
