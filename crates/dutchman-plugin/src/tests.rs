@@ -1257,6 +1257,7 @@ fn readable_assembly_summary_includes_all_omissions() {
         placed: 4,
         unplaced: [("Spacer".to_owned(), 3)].into(),
         left_out: vec![dutchman_core::LeftOutGroup {
+            part_without_file: None,
             file: Some("Plate".to_owned()),
             reason: "not found".to_owned(),
             stage: dutchman_core::Stage::Input,

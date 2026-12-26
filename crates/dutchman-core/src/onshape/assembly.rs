@@ -200,6 +200,7 @@ impl Adapter<'_> {
             &reason,
         );
         self.assembly.left_out.push(LeftOut {
+            part_without_file: None,
             name,
             file: None,
             reason,

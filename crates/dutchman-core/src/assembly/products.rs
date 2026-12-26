@@ -516,7 +516,8 @@ impl Products<'_> {
             fields.insert(
                 "prototype".to_owned(),
                 if external {
-                    json!({"kind":"external", "document":storage, "object":storage.get("object")})
+                    json!({"kind":"external", "document":storage, "object":storage.get("object"),
+                        "definition":row.get("prototype"), "name":prototype.get("name")})
                 } else {
                     json!({"kind":"local", "definition":row.get("prototype"), "document":storage.get("document")})
                 },
