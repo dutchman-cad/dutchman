@@ -89,21 +89,48 @@ pub(super) fn map(
         None
     };
     let id = ctx.id();
-    let mut out = json!({
-        "id": id, "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Move{id}")),
-        "type": "move", "suppressed": false, "bodies": bodies,
-        "translate": translation.map(|v| format!("{v} mm")), "copy": copy,
-    });
-    if let (Some((output, copy_name)), Some(fields)) = (copy_name, out.as_object_mut()) {
-        // SolidCraft names the copy by the feature's stored name when that name is free.
-        fields.insert("body_names".into(), json!([copy_name]));
-        ctx.named_bodies.push((output, copy_name));
-    }
-    if let (Some((axis, angle)), Some(fields)) = (rotation_fields, out.as_object_mut()) {
-        fields.insert("rotate_axis".into(), json!(axis));
-        fields.insert("angle".into(), json!(format!("{angle} rad")));
-    }
+    let label = name(feature)
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("Move{id}"));
+    let out = step(
+        id,
+        &label,
+        &bodies,
+        translation,
+        copy_name.as_ref().map(|(_, name)| name.as_str()),
+        rotation_fields,
+    );
+    ctx.named_bodies.extend(copy_name);
     Ok(out)
+}
+
+/// The SolidCraft move `id` of `bodies`: a turn about an axis through the world origin (an
+/// axis and radians), then a translation. With `copy`, the bodies stay and the moved copy
+/// takes that name.
+pub(super) fn step(
+    id: u64,
+    label: &str,
+    bodies: &[String],
+    translation: [f64; 3],
+    copy: Option<&str>,
+    rotation: Option<([f64; 3], f64)>,
+) -> Value {
+    let mut out = json!({
+        "id": id, "name": label,
+        "type": "move", "suppressed": false, "bodies": bodies,
+        "translate": translation.map(|v| format!("{v} mm")), "copy": copy.is_some(),
+    });
+    if let Some(fields) = out.as_object_mut() {
+        if let Some(copy) = copy {
+            // SolidCraft names the copy by the feature's stored name when that name is free.
+            fields.insert("body_names".into(), json!([copy]));
+        }
+        if let Some((axis, angle)) = rotation {
+            fields.insert("rotate_axis".into(), json!(axis));
+            fields.insert("angle".into(), json!(format!("{angle} rad")));
+        }
+    }
+    out
 }
 
 /// The copy a move makes of its one selected body: the feature's one output that no earlier

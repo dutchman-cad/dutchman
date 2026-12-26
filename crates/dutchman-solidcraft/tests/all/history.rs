@@ -9790,44 +9790,503 @@ fn boxes_along_the_model_axes_become_solidcraft_boxes() {
     );
 }
 
-#[test]
-fn primitives_solidcraft_cannot_place_flatten_the_history() {
-    let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
-    for (definition, reason) in [
-        (
-            torus([1.0, 0.0, 0.0]),
-            "a torus about an axis other than Z is not mapped yet",
-        ),
-        (
-            // Turned 45 degrees about z: SolidCraft's box is axis-aligned.
-            block(
-                [10.0, 10.0, 10.0],
+/// A box turned 45 degrees about Z, its minimum corner at `origin`: its x runs along
+/// (1, 1, 0) and its y along (-1, 1, 0).
+fn diagonal_box(size: [f64; 3], origin: [f64; 3]) -> Value {
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let [x, y, z] = origin;
+    block(size, [[h, -h, 0.0, x], [h, h, 0.0, y], [0.0, 0.0, 1.0, z]])
+}
+
+/// The same solid with another operation.
+fn applied(mut definition: Value, operation: &str) -> Value {
+    definition["value"]["op"] = json!(operation);
+    definition
+}
+
+fn torus_at(center: [f64; 3], axis: [f64; 3]) -> Value {
+    let mut definition = torus(axis);
+    definition["value"]["center"] = json!({"x": center[0], "y": center[1], "z": center[2]});
+    definition
+}
+
+/// The square bar whose corners in plan are (5, 1), (9, 5), (5, 9) and (1, 5), from z = -5 to
+/// z = 15: 32 mm2 by 20 mm, half of it inside the 10 mm cube at the origin.
+fn diagonal_bar() -> Value {
+    let side = 4.0 * std::f64::consts::SQRT_2;
+    diagonal_box([side, side, 20.0], [5.0, 1.0, -5.0])
+}
+
+/// The 10 mm cube at the origin, as a box the source names.
+fn upright_cube() -> (Value, Value) {
+    let identity = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    (block([10.0; 3], identity), json!(["synthetic:cube:body#0"]))
+}
+
+/// Writes for the oldest SolidCraft with body moves, without a replay.
+fn moving_writer() -> SolidCraftWriter {
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0))
+}
+
+/// The steps of a document that are not sketches.
+fn solid_steps(document: &Value) -> Vec<Value> {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|feature| feature["type"] != "sketch")
+        .cloned()
+        .collect()
+}
+
+fn assert_near(actual: &Value, expected: [f64; 3], tolerance: f64, what: &str) {
+    let actual: Vec<f64> = actual
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_f64().unwrap())
+        .collect();
+    assert!(
+        actual.len() == 3
+            && actual
+                .iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < tolerance),
+        "{what}: {actual:?} is not {expected:?}"
+    );
+}
+
+/// A solid turned off the model axes, the turn and shift that place it, and what it measures,
+/// all worked out by hand.
+struct Turned {
+    solid: Value,
+    axis: [f64; 3],
+    degrees: f64,
+    translate: [&'static str; 3],
+    volume: f64,
+    center: [f64; 3],
+    low: [f64; 3],
+    high: [f64; 3],
+}
+
+fn turned_solids() -> Vec<Turned> {
+    let third = 1.0 / 3.0;
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let diagonal = 1.0 / 3.0f64.sqrt();
+    let fifth = 1.0 / 5.0f64.sqrt();
+    let ring = 2.0 * std::f64::consts::PI.powi(2) * 10.0 * 4.0;
+    vec![
+        // 45 degrees about Z.
+        Turned {
+            solid: diagonal_box([4.0, 2.0, 3.0], [0.0; 3]),
+            axis: [0.0, 0.0, 1.0],
+            degrees: 45.0,
+            translate: ["0 mm", "0 mm", "0 mm"],
+            volume: 24.0,
+            center: [h, 3.0 * h, 1.5],
+            low: [-2.0 * h, 0.0, 0.0],
+            high: [4.0 * h, 6.0 * h, 3.0],
+        },
+        // 60 degrees about (1, 1, 1): the frame's axes are (2, 2, -1), (-1, 2, 2) and
+        // (2, -1, 2) thirds, so the edges are (2, 2, -1), (-2, 4, 4) and (6, -3, 6).
+        Turned {
+            solid: block(
+                [3.0, 6.0, 9.0],
                 [
-                    [
-                        std::f64::consts::FRAC_1_SQRT_2,
-                        -std::f64::consts::FRAC_1_SQRT_2,
-                        0.0,
-                        0.0,
-                    ],
-                    [
-                        std::f64::consts::FRAC_1_SQRT_2,
-                        std::f64::consts::FRAC_1_SQRT_2,
-                        0.0,
-                        0.0,
-                    ],
-                    [0.0, 0.0, 1.0, 0.0],
+                    [2.0 * third, -third, 2.0 * third, 10.0],
+                    [2.0 * third, 2.0 * third, -third, -20.0],
+                    [-third, 2.0 * third, 2.0 * third, 5.0],
                 ],
             ),
-            "a box turned off the model axes is not mapped yet",
-        ),
-    ] {
-        let (_, report) = convert(&primitive_history(definition), &writer);
+            axis: [diagonal; 3],
+            degrees: 60.0,
+            translate: ["10 mm", "-20 mm", "5 mm"],
+            volume: 162.0,
+            center: [13.0, -18.5, 9.5],
+            low: [8.0, -23.0, 4.0],
+            high: [18.0, -14.0, 15.0],
+        },
+        // A half turn about (1, 2, 0): the edges are (-3, 4, 0), (8, 6, 0) and (0, 0, -2).
+        Turned {
+            solid: block(
+                [5.0, 10.0, 2.0],
+                [
+                    [-0.6, 0.8, 0.0, 1.0],
+                    [0.8, 0.6, 0.0, 1.0],
+                    [0.0, 0.0, -1.0, 1.0],
+                ],
+            ),
+            axis: [fifth, 2.0 * fifth, 0.0],
+            degrees: 180.0,
+            translate: ["1 mm", "1 mm", "1 mm"],
+            volume: 100.0,
+            center: [3.5, 6.0, 0.0],
+            low: [-2.0, 1.0, -1.0],
+            high: [9.0, 11.0, 1.0],
+        },
+        // A torus about X, and one whose axis leans from Z by the 3-4-5 angle. Along a model
+        // axis the ring reaches 10 mm times the sine of its axis's angle to it, plus 2 mm.
+        Turned {
+            solid: torus([1.0, 0.0, 0.0]),
+            axis: [0.0, 1.0, 0.0],
+            degrees: 90.0,
+            translate: ["0 mm", "0 mm", "2 mm"],
+            volume: ring,
+            center: [0.0, 0.0, 2.0],
+            low: [-2.0, -12.0, -10.0],
+            high: [2.0, 12.0, 14.0],
+        },
+        Turned {
+            solid: torus_at([1.0, 2.0, 3.0], [0.0, -0.6, 0.8]),
+            axis: [1.0, 0.0, 0.0],
+            degrees: 0.6f64.atan2(0.8).to_degrees(),
+            translate: ["1 mm", "2 mm", "3 mm"],
+            volume: ring,
+            center: [1.0, 2.0, 3.0],
+            low: [-11.0, -8.0, -5.0],
+            high: [13.0, 12.0, 11.0],
+        },
+    ]
+}
+
+#[test]
+fn boxes_and_tori_turned_off_the_model_axes_are_made_upright_and_moved() {
+    let _integration_test = crate::parallel_test();
+    for case in turned_solids() {
+        let (document, report) = convert(&primitive_history(case.solid.clone()), &moving_writer());
         assert!(
-            history_line(&report).contains(reason),
+            history_line(&report).contains("1 of 1 features rebuilt"),
             "{}",
             history_line(&report)
         );
+        let steps = solid_steps(&document);
+        let [made, moved] = steps.as_slice() else {
+            panic!("{steps:?}")
+        };
+        let kind = made["type"].as_str().unwrap();
+        assert_eq!(made["name"], format!("Ball ({kind})"));
+        assert_eq!(made["operation"], "new_body");
+        assert_eq!(made["body_names"], json!(["unit cube"]));
+        if kind == "box" {
+            let mm = |i: usize| {
+                let size = case.solid["value"]["dimensions"][i].as_f64().unwrap();
+                json!(format!("{size} mm"))
+            };
+            assert_eq!(made["corner"], json!([0.0, 0.0, 0.0]));
+            assert_eq!(
+                [&made["length"], &made["width"], &made["height"]],
+                [&mm(0), &mm(1), &mm(2)]
+            );
+        } else {
+            assert_eq!(made["center"], json!([0.0, 0.0, 0.0]));
+            assert_eq!(
+                [&made["major"], &made["minor"]],
+                [&json!("10 mm"), &json!("2 mm")]
+            );
+        }
+        assert_eq!(moved["type"], "move");
+        assert_eq!(moved["name"], "Ball");
+        assert_eq!(moved["bodies"], json!(["unit cube"]));
+        assert_eq!(moved["copy"], false);
+        assert_eq!(moved["translate"], json!(case.translate));
+        assert_near(&moved["rotate_axis"], case.axis, 1e-9, "axis");
+        let angle = moved["angle"].as_str().unwrap();
+        let angle: f64 = angle.strip_suffix(" rad").unwrap().parse().unwrap();
+        assert!(
+            (angle.to_degrees() - case.degrees).abs() < 1e-9,
+            "{angle} rad is not {} degrees",
+            case.degrees
+        );
+        // Both steps belong to the one source feature.
+        assert_eq!(
+            json!(report.outcome().unwrap().features[0].output.ids),
+            json!([made["id"], moved["id"]])
+        );
+    }
+}
+
+#[test]
+fn boxes_along_the_axes_and_upright_tori_need_no_move() {
+    let _integration_test = crate::parallel_test();
+    for target in ["0.18.2", "0.45.0"] {
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(target.parse().unwrap()));
+        for definition in [
+            upright_cube().0,
+            torus([0.0, 0.0, 1.0]),
+            torus([0.0, 0.0, -1.0]),
+        ] {
+            let (document, _) = convert(&primitive_history(definition), &writer);
+            let steps = solid_steps(&document);
+            assert_eq!(steps.len(), 1, "{steps:?}");
+            assert_eq!(steps[0]["name"], "Ball");
+        }
+    }
+}
+
+#[test]
+fn primitives_solidcraft_cannot_place_flatten_the_history() {
+    let _integration_test = crate::parallel_test();
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    let refused = |definition: Value, target: &str, reason: &str| {
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(target.parse().unwrap()));
+        let (document, report) = convert(&primitive_history(definition), &writer);
+        assert!(
+            history_line(&report).contains(reason),
+            "SolidCraft {target}: {}",
+            history_line(&report)
+        );
+        assert!(solid_steps(&document)
+            .iter()
+            .all(|step| step["type"] == "import"));
+    };
+    // SolidCraft before 0.45 has no body move.
+    for target in ["0.18.2", "0.44.1"] {
+        refused(
+            torus([1.0, 0.0, 0.0]),
+            target,
+            "a torus turned off the model axes needs SolidCraft 0.45 or newer",
+        );
+        refused(
+            diagonal_box([10.0; 3], [0.0; 3]),
+            target,
+            "a box turned off the model axes needs SolidCraft 0.45 or newer",
+        );
+    }
+    for frame in [
+        // Mirrored: z runs against x cross y.
+        [[h, -h, 0.0, 0.0], [h, h, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0]],
+        // Stretched along x.
+        [
+            [2.0 * h, -h, 0.0, 0.0],
+            [2.0 * h, h, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+    ] {
+        refused(
+            block([10.0; 3], frame),
+            "0.45.0",
+            "not mapped yet when its frame is mirrored or stretched",
+        );
+    }
+}
+
+#[test]
+fn a_turned_box_that_joins_cuts_or_intersects_is_moved_before_it_is_combined() {
+    let _integration_test = crate::parallel_test();
+    for operation in ["join", "cut", "intersect"] {
+        let model = features_history(&[
+            upright_cube(),
+            (applied(diagonal_bar(), operation), json!([])),
+        ]);
+        let (document, report) = convert(&model, &moving_writer());
+        assert!(
+            history_line(&report).contains("2 of 2 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let steps = solid_steps(&document);
+        let [cube, bar, moved, combined] = steps.as_slice() else {
+            panic!("{steps:?}")
+        };
+        assert_eq!(cube["body_names"], json!(["unit cube"]));
+        assert_eq!(bar["operation"], "new_body");
+        assert_eq!(bar["body_names"], json!(["Step 2 body"]));
+        // Only the tool moves, never the body it changes.
+        assert_eq!(moved["bodies"], bar["body_names"]);
+        assert_eq!(combined["type"], "combine");
+        assert_eq!(combined["name"], "Step 2");
+        assert_eq!(combined["operation"], operation);
+        assert_eq!(combined["target"], "unit cube");
+        assert_eq!(combined["tools"], bar["body_names"]);
+        assert_eq!(combined["keep_tools"], false);
+        assert_eq!(
+            json!(report.outcome().unwrap().features[1].output.ids),
+            json!([bar["id"], moved["id"], combined["id"]])
+        );
+    }
+}
+
+#[test]
+fn a_turned_box_whose_target_is_not_certain_keeps_its_reason() {
+    let _integration_test = crate::parallel_test();
+    for operation in ["join", "cut", "intersect"] {
+        // The source does not name the torus, so nothing says which body the tool changes.
+        let model = beside_a_torus(applied(diagonal_bar(), operation), json!([]));
+        let (document, report) = convert(&model, &moving_writer());
+        let refused = report.outcome().unwrap().features[1].clone();
+        assert_eq!(refused.status, dutchman_core::FeatureStatus::Blocked);
+        assert!(
+            refused
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("unless the history before it makes exactly one body"),
+            "{refused:?}"
+        );
+        assert!(solid_steps(&document)
+            .iter()
+            .all(|step| step["type"] != "box" && step["type"] != "move"));
+    }
+    for operation in ["cut", "intersect"] {
+        let model = primitive_history(applied(diagonal_bar(), operation));
+        let (_, report) = convert(&model, &moving_writer());
+        assert!(
+            history_line(&report).contains("no earlier feature in the history builds one"),
+            "{}",
+            history_line(&report)
+        );
+    }
+    // A join with nothing before it makes the body.
+    let model = primitive_history(applied(diagonal_bar(), "join"));
+    let (document, _) = convert(&model, &moving_writer());
+    let steps = solid_steps(&document);
+    assert_eq!(steps.len(), 2, "{steps:?}");
+    assert_eq!(steps[0]["operation"], "new_body");
+    assert_eq!(steps[1]["type"], "move");
+}
+
+/// The diagonal bar as a new body, then the base sketch and the 10 mm cube extruded from it and
+/// joined to the bar.
+fn extrude_joined_to_a_turned_box() -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    for feature in features.iter_mut() {
+        let ordinal = feature["ordinal"].as_u64().unwrap();
+        feature["ordinal"] = json!(ordinal + 1);
+    }
+    features[1]["definition"]["value"]["value"]["op"] = json!("join");
+    features.insert(
+        0,
+        json!({"id": "f3d:model:feature#9", "ordinal": 0, "name": "Bar", "suppressed": false,
+            "outputs": ["synthetic:cube:body#0"], "dependencies": [], "source_properties": {},
+            "source_content": [],
+            "definition": {"kind": "operation", "value": diagonal_bar()}}),
+    );
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+#[test]
+fn later_features_follow_a_turned_box() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(&extrude_joined_to_a_turned_box(), &moving_writer());
+    assert!(
+        history_line(&report).contains("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let kinds: Vec<String> = types(&document).into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(kinds, ["box", "move", "sketch", "extrude"]);
+
+    // A later step that selects the body finds it, named or not in the source's output.
+    let model = features_history(&[
+        (diagonal_bar(), json!(["synthetic:cube:body#0"])),
+        (body_move([1.0, 0.0, 0.0], None), json!([])),
+    ]);
+    let (document, report) = convert(&model, &moving_writer());
+    let steps = solid_steps(&document);
+    assert_eq!(steps.len(), 3, "{}", history_line(&report));
+    assert_eq!(steps[2]["bodies"], steps[0]["body_names"]);
+
+    let (document, _) = convert(
+        &features_history(&[(diagonal_bar(), json!([]))]),
+        &moving_writer(),
+    );
+    let steps = solid_steps(&document);
+    assert_eq!(steps[0]["body_names"], json!(["Step 1 body"]));
+    assert_eq!(steps[1]["bodies"], json!(["Step 1 body"]));
+
+    // Repeating the move would not repeat the box.
+    let pattern = json!({"kind": "pattern", "value": {
+        "seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}],
+        "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "spacing": 50.0, "count": 2, "omitted_instances": [], "symmetric": false}}});
+    let (_, report) = convert(
+        &features_history(&[
+            (diagonal_bar(), json!(["synthetic:cube:body#0"])),
+            (pattern, json!([])),
+        ]),
+        &moving_writer(),
+    );
+    let refused = report.outcome().unwrap().features[1].clone();
+    assert!(
+        refused
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("patterns of a box or torus turned off the model axes"),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn solidcraft_puts_turned_boxes_and_tori_where_the_source_has_them() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if !dutchman_solidcraft::VersionGate::MoveBody.supported(
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+    ) {
+        eprintln!("skipped: body moves need SolidCraft 0.45 or newer");
+        return;
+    }
+    let mut cases: Vec<(Model, Turned)> = turned_solids()
+        .into_iter()
+        .map(|case| (primitive_history(case.solid.clone()), case))
+        .collect();
+    // The bar has 320 mm3 inside the 10 mm cube and 160 mm3 past each of two of its faces.
+    let bar = |volume: f64, low: [f64; 3], high: [f64; 3]| Turned {
+        solid: diagonal_bar(),
+        axis: [0.0, 0.0, 1.0],
+        degrees: 45.0,
+        translate: ["5 mm", "1 mm", "-5 mm"],
+        volume,
+        center: [5.0; 3],
+        low,
+        high,
+    };
+    let joined = || bar(1320.0, [0.0, 0.0, -5.0], [10.0, 10.0, 15.0]);
+    for (operation, case) in [
+        ("join", joined()),
+        ("cut", bar(680.0, [0.0; 3], [10.0; 3])),
+        ("intersect", bar(320.0, [1.0, 1.0, 0.0], [9.0, 9.0, 10.0])),
+    ] {
+        let tool = (applied(diagonal_bar(), operation), json!([]));
+        cases.push((features_history(&[upright_cube(), tool]), case));
+    }
+    cases.push((extrude_joined_to_a_turned_box(), joined()));
+    for (model, case) in cases {
+        let result = evaluated(&cli, &written(&model).0);
+        let bodies = result["bodies"].as_array().unwrap();
+        assert_eq!(bodies.len(), 1, "{bodies:?}");
+        let body = &bodies[0];
+        // SolidCraft measures curved solids numerically; flat ones are exact.
+        let (relative, near) = if case.solid["kind"] == "torus" {
+            (1e-3, 0.05)
+        } else {
+            (1e-7, 1e-6)
+        };
+        let volume = body["volume_mm3"].as_f64().unwrap();
+        assert!(
+            (volume - case.volume).abs() < relative * case.volume,
+            "{volume} is not {}",
+            case.volume
+        );
+        assert_near(&body["center_of_mass"], case.center, near, "center of mass");
+        assert_near(&body["bbox"]["min"], case.low, near, "lowest corner");
+        assert_near(&body["bbox"]["max"], case.high, near, "highest corner");
     }
 }
 

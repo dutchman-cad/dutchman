@@ -1002,17 +1002,14 @@ fn material_side(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<V3> 
     let along = sketch.normal;
     let (low, high) = match super::operation_kind(body)? {
         "block" => {
-            let (corner, extent) = super::primitive::box_bounds(op).ok()?;
-            // A box's height range along the normal: its corner plus, per axis, the part of
-            // its extent that points along or against the normal.
+            let (corner, edges) = super::primitive::box_sides(op).ok()?;
+            // A box's height range along the normal: its corner plus, per edge, the part of
+            // it that points along or against the normal.
             let base = dot(corner, along);
-            let (rise, fall) = extent
-                .iter()
-                .zip(along)
-                .fold((0.0, 0.0), |(up, down), (e, n)| {
-                    let step = e * n;
-                    (up + step.max(0.0), down + step.min(0.0))
-                });
+            let (rise, fall) = edges.iter().fold((0.0f64, 0.0f64), |(up, down), edge| {
+                let step = dot(*edge, along);
+                (up + step.max(0.0), down + step.min(0.0))
+            });
             let heights = [base + fall, base + rise];
             (
                 heights.iter().copied().fold(f64::INFINITY, f64::min),
@@ -1669,57 +1666,48 @@ fn box_cap(op: &Value, face: &PlanarFace) -> Option<V3> {
     if op.get("op").and_then(Value::as_str) != Some("new_body") {
         return None;
     }
-    let (low, extent) = super::primitive::box_bounds(op).ok()?;
-    let high = [low[0] + extent[0], low[1] + extent[1], low[2] + extent[2]];
+    let (low, [x, y, z]) = super::primitive::box_sides(op).ok()?;
     let near = |a: f64, b: f64| (a - b).abs() < 1e-7;
     if face.corners.len() != 4 {
         return None;
     }
-    (0..3).find_map(|axis| {
-        let at = |corner: &V3| corner.get(axis).copied();
-        let first = at(face.corners.first()?)?;
-        let side = [(low.get(axis)?, -1.0), (high.get(axis)?, 1.0)]
-            .into_iter()
-            .find(|(bound, _)| near(first, **bound))?
-            .1;
-        let bound = if side < 0.0 { low } else { high };
-        let bound = *bound.get(axis)?;
-        if !face
-            .corners
-            .iter()
-            .all(|c| at(c).is_some_and(|v| near(v, bound)))
-        {
-            return None;
-        }
-        // The four corners are the four distinct corners of that side.
-        let (u, v) = match axis {
-            0 => (1, 2),
-            1 => (0, 2),
-            _ => (0, 1),
-        };
-        let mut seen = [false; 4];
-        for corner in &face.corners {
-            let pick = |i: usize, lo: &V3, hi: &V3| {
-                let value = *corner.get(i)?;
-                if near(value, *lo.get(i)?) {
-                    Some(0)
-                } else if near(value, *hi.get(i)?) {
-                    Some(1)
-                } else {
-                    None
-                }
-            };
-            let slot = pick(u, &low, &high)? * 2 + pick(v, &low, &high)?;
-            let cell = seen.get_mut(slot)?;
-            if *cell {
+    // Each edge's direction and length; a point's place along one is measured from the low
+    // corner, so the box may be turned any way.
+    let edge = |edge: V3| Some((unit(edge)?, dot(edge, edge).sqrt()));
+    let (x, y, z) = (edge(x)?, edge(y)?, edge(z)?);
+    let at = |corner: &V3, direction: V3| dot(sub(*corner, low), direction);
+    [(x, y, z), (y, x, z), (z, x, y)]
+        .into_iter()
+        .find_map(|((normal, height), u, v)| {
+            let first = at(face.corners.first()?, normal);
+            let (bound, side) = [(0.0, -1.0), (height, 1.0)]
+                .into_iter()
+                .find(|(bound, _)| near(first, *bound))?;
+            if !face.corners.iter().all(|c| near(at(c, normal), bound)) {
                 return None;
             }
-            *cell = true;
-        }
-        let mut outward = [0.0; 3];
-        *outward.get_mut(axis)? = side;
-        Some(outward)
-    })
+            // The four corners are the four distinct corners of that side.
+            let mut seen = [false; 4];
+            for corner in &face.corners {
+                let pick = |(direction, length): (V3, f64)| {
+                    let value = at(corner, direction);
+                    if near(value, 0.0) {
+                        Some(0usize)
+                    } else if near(value, length) {
+                        Some(1)
+                    } else {
+                        None
+                    }
+                };
+                let cell = seen.get_mut(pick(u)? * 2 + pick(v)?)?;
+                if *cell {
+                    return None;
+                }
+                *cell = true;
+            }
+            // Adding zero keeps a component the normal lacks from reading as -0.
+            Some(normal.map(|c| c * side + 0.0))
+        })
 }
 
 fn sub(a: V3, b: V3) -> V3 {
@@ -2173,6 +2161,52 @@ mod tests {
             out["points"],
             json!({"sketch": 7, "ids": ["p1", "p2"], "flip": true})
         );
+    }
+
+    #[test]
+    fn a_face_of_a_box_turned_off_the_model_axes_is_proven() {
+        // A 10 mm cube turned 45 degrees about z.
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let op = json!({"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+            "placement": [[h, -h, 0.0, 0.0], [h, h, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]});
+        let r = 10.0 * h;
+        let face = |corners: [V3; 4]| PlanarFace {
+            point: corners[0],
+            normal: [0.0; 3],
+            u: [0.0; 3],
+            v: [0.0; 3],
+            corners: corners.to_vec(),
+            entry: None,
+        };
+        let top = [
+            [0.0, 0.0, 10.0],
+            [r, r, 10.0],
+            [0.0, 2.0 * r, 10.0],
+            [-r, r, 10.0],
+        ];
+        assert_eq!(box_cap(&op, &face(top)), Some([0.0, 0.0, 1.0]));
+        let side = [
+            [-r, r, 0.0],
+            [0.0, 2.0 * r, 0.0],
+            [0.0, 2.0 * r, 10.0],
+            [-r, r, 10.0],
+        ];
+        let outward = box_cap(&op, &face(side)).unwrap();
+        assert!(
+            outward
+                .iter()
+                .zip([-h, h, 0.0])
+                .all(|(a, b)| (a - b).abs() < 1e-12),
+            "{outward:?}"
+        );
+        // Half of the top is no face of the box.
+        let half = [
+            [0.0, 0.0, 10.0],
+            [r, r, 10.0],
+            [r / 2.0, 1.5 * r, 10.0],
+            [-r / 2.0, r / 2.0, 10.0],
+        ];
+        assert_eq!(box_cap(&op, &face(half)), None);
     }
 
     #[test]

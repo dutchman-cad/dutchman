@@ -11,7 +11,7 @@
 
 mod emit;
 mod flatten;
-mod geometry;
+pub(crate) mod geometry;
 mod sym;
 
 use std::collections::BTreeSet;

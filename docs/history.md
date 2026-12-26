@@ -529,6 +529,16 @@ a torus's in faces that run to the center of its tube. Angles that make no solid
 history, and so does a torus piece that crosses its own axis. A sphere or torus whose source
 states angles that leave it whole stays a sphere or torus.
 
+SolidCraft's box lies along the model axes and its torus lies about Z. On SolidCraft 0.45 or
+newer, a box turned off the axes, or a torus about any other axis, becomes two steps: the solid
+at the origin, with its own sizes to edit, and a move that turns and shifts it into place. The
+move keeps the feature's name, and the solid takes the name followed by "(box)" or "(torus)". One
+that joins, cuts, or intersects is made as a body of its own, moved, and then combined with the
+body before it. That needs exactly one body there, named by the file; otherwise the history stops
+with that reason. The history also stops at a turned box whose frame is mirrored or stretched, at
+a pattern of a solid placed by a move, and on older targets, where the reason names the version
+needed.
+
 Whole-sketch hole placements exclude construction entities; explicit entity selections
 can still use construction points or circle centers.
 
