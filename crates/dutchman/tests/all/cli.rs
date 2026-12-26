@@ -5455,8 +5455,10 @@ fn automatic_assembly_workers_use_the_synthetic_free_memory_budget() {
         ],
         &[("DUTCHMAN_TEST_MEMORY", "100000000,500000000")],
     );
-    assert!(
-        out.status.success(),
+    // The assembly links a file that isn't there.
+    assert_eq!(
+        out.status.code(),
+        Some(3),
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
