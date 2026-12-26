@@ -11994,8 +11994,8 @@ mod tests {
         }
     }
 
-    /// One timeline of two components: three steps of Block, then two of Other. Block's second
-    /// step ends on a face as it was after Other's first step, and the source stores that state.
+    /// One timeline of two components: Other's steps are the fourth and the last of seven. Block's
+    /// second and sixth step end on a face as it was after the fourth.
     #[test]
     fn a_component_slice_keeps_a_face_pinned_to_a_step_of_another_component() {
         use crate::design_history::tests as design;
@@ -12052,16 +12052,18 @@ mod tests {
                 design::extrude(1, Some(span), design::new_body()),
             )
         };
-        let blind = || design::blind(2.0);
         let mut model = component_histories(
             design::scopes(
-                vec![
-                    step(1, blind()),
-                    step(2, to_face),
-                    step(3, blind()),
-                    step(4, blind()),
-                    step(5, blind()),
-                ],
+                (1..=7)
+                    .map(|n| {
+                        let span = if matches!(n, 2 | 6) {
+                            to_face.clone()
+                        } else {
+                            design::blind(2.0)
+                        };
+                        step(n, span)
+                    })
+                    .collect(),
                 vec![design::square_sketch(1, 1)],
                 &[],
             ),
@@ -12081,14 +12083,14 @@ mod tests {
         for (at, body) in [block, other].into_iter().enumerate() {
             wire["model"]["product_definitions"][at]["bodies"] = json!([body]);
         }
-        for (at, owner) in [0, 0, 0, 1, 1].into_iter().enumerate() {
+        for (at, owner) in [0, 0, 0, 1, 0, 0, 1].into_iter().enumerate() {
             wire["design"]["features"][at]["component"] = definitions[owner]["id"].clone();
         }
         let root = json!("synthetic:fixture:definition#file");
         wire["design"]["scopes"][0]["definition"] = root.clone();
         wire["design"]["scopes"][0]["current"] = json!([
-            {"at": after(5), "bodies": [block, other], "poses": [], "status": "current"}]);
-        // Every step but Block's first and Other's first moved a point of its own body.
+            {"at": after(7), "bodies": [block, other], "poses": [], "status": "current"}]);
+        // Every step but the first of each component moved a point of its own body.
         let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
         let moved = |body: &Value, x: f64| {
             let mut point = body["points"][0].clone();
@@ -12112,8 +12114,8 @@ mod tests {
             })
             .collect();
         let state = |n: u32, records: Value, removed: &[Value]| {
-            let base = if n == 4 {
-                json!({"kind": "current", "value": after(5)})
+            let base = if n == 6 {
+                json!({"kind": "current", "value": after(7)})
             } else {
                 json!({"kind": "evaluation",
                     "value": format!("test:design:evaluation#after-{}", n + 1)})
@@ -12123,28 +12125,39 @@ mod tests {
                 "content": {"base": base, "delta": {"records": records, "removed": removed,
                     "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
         };
-        // Also with a step of Other's that changes Block's body, and without the pinned state.
-        for (theirs_changes_block, stored, pinned_to) in
-            [(false, true, 3), (true, true, 4), (false, false, 4)]
-        {
+        let states = [
+            state(6, points(vec![moved(&theirs, -7.0)]), &[]),
+            state(5, points(vec![moved(&ours, -6.0)]), &[]),
+            state(4, points(vec![moved(&ours, -5.0)]), &[]),
+            state(3, nothing.clone(), &removed),
+            state(2, points(vec![moved(&ours, -3.0)]), &[]),
+            state(1, points(vec![moved(&ours, -2.0)]), &[]),
+        ];
+        // The fourth step's state is the third's for Block, unless the fourth step changes Block's
+        // body, its state is missing or not up to date, or the two are stored apart and differ.
+        for (case, proven) in [
+            ("as stored", true),
+            ("changed", false),
+            ("missing", false),
+            ("stale", false),
+            ("apart", false),
+        ] {
             let mut wire = wire.clone();
-            let mut states = vec![
-                state(4, points(vec![moved(&theirs, -5.0)]), &[]),
-                state(
-                    3,
-                    if theirs_changes_block {
-                        points(vec![moved(&ours, -3.0)])
-                    } else {
-                        nothing.clone()
-                    },
-                    &removed,
-                ),
-                state(2, points(vec![moved(&ours, -4.0)]), &[]),
-                state(1, points(vec![moved(&ours, -6.0)]), &[]),
-            ];
-            if !stored {
-                states.remove(0);
-                states[0]["content"]["base"] = json!({"kind": "current", "value": after(5)});
+            let mut states = states.to_vec();
+            match case {
+                "changed" => {
+                    states[3]["content"]["delta"]["records"] = points(vec![moved(&ours, -4.0)]);
+                }
+                "missing" => {
+                    states[3]["content"]["base"] = states[2]["content"]["base"].clone();
+                    states[3]["content"]["delta"]["records"] = points(vec![moved(&ours, -5.0)]);
+                    states.remove(2);
+                }
+                "stale" => states[2]["status"] = json!("stale"),
+                "apart" => {
+                    states[3]["content"]["base"] = json!({"kind": "current", "value": after(7)});
+                }
+                _ => {}
             }
             wire["design"]["evaluations"] = json!(states);
             *model.ir = crate::test_products::read(&wire);
@@ -12159,26 +12172,30 @@ mod tests {
             .unwrap();
             let part = assembly.parts.iter().find(|part| part.name == "Block");
             let part = &part.unwrap().ir;
-            let case = format!("{theirs_changes_block} {stored}");
             let features = serde_json::to_value(&part.design.features).unwrap();
-            let step = features
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["id"] == json!(design::feature_id(2)))
-                .unwrap();
-            assert_eq!(
-                step.pointer("/definition/operation/value/span/end/value/target/at/value"),
-                Some(&after(pinned_to)),
-                "{case}: {step}"
-            );
             let (rows, _) = crate::design_history::project(part, &mut Report::default()).unwrap();
-            let rows = rows.to_string();
-            assert_eq!(
-                rows.contains("does not come before it"),
-                pinned_to == 4,
-                "{case}: {rows}"
-            );
+            let rows = rows["features"].as_array().unwrap();
+            for n in [2, 6] {
+                let id = json!(design::feature_id(n));
+                let row = |rows: &[Value]| rows.iter().find(|row| row["id"] == id).unwrap().clone();
+                let step = row(features.as_array().unwrap());
+                assert_eq!(
+                    step.pointer("/definition/operation/value/span/end/value/target/at/value"),
+                    Some(&after(if proven { 3 } else { 4 })),
+                    "{case}: {step}"
+                );
+                // The proven plane ends the extrude, whether the state comes before it or after.
+                let row = row(rows);
+                let end =
+                    row.pointer("/definition/value/value/extent/side/termination/plane/origin");
+                assert_eq!(end, proven.then_some(&plane["origin"]), "{case}: {row}");
+                let text = row.to_string();
+                assert_eq!(
+                    text.contains("does not come before it"),
+                    !proven,
+                    "{case}: {text}"
+                );
+            }
         }
     }
 

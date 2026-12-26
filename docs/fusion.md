@@ -1658,20 +1658,21 @@ the pick records and the face in the stored state at that position must be there
 must agree. The extrude starts or ends on that fixed plane, and the report says for that
 feature that it does not follow the later step.
 
-The pinned feature can belong to another component of the same timeline. The part then holds
-the state after its own last feature before that one, and the pin goes to that feature, when
-the design stores the state after the pinned feature and no stored state in between changes
-anything of the part's bodies. Otherwise the pin stays, and the history stops with its reason.
+The pinned feature, earlier or later, can belong to another component of the same timeline.
+The pin then goes to the part's own last feature before that one. The design has to store both
+states, up to date, and nothing stored between them may change the part's bodies. Without that
+proof, or when that last feature is the extrude itself, the history stops with its reason.
 
 An end can also lie at an offset from the pinned face. Its plane has to be proven as above; a
 positive offset then ends farther along the extrude's own direction and a negative one short
 of the plane, whichever way the face looks.
 
 The history still stops, with its reason, when the pin is to the extrude itself, to a
-feature of another component without that proof, or to one of another timeline, when neither plane is there (for a later step, when
-either one is missing), when the two or several picked faces do not lie on one plane, for a
-face that is not planar, on a moved body, or in a component occurrence, for a start at an offset
-from the face, and for a plane that is not parallel to the sketch.
+feature of another component without that proof, or to one of another timeline, when neither
+plane is there (for a later step, when either one is missing), when the two or several
+picked faces do not lie on one plane, for a face that is not planar, on a moved body, or in
+a component occurrence, for a start at an offset from the face, and for a plane that is not
+parallel to the sketch.
 
 Design-history sketch projection preserves unique entity references when an assembly
 member qualifier is omitted. Stored stream paths remain part of the identity, and

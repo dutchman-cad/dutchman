@@ -1077,8 +1077,8 @@ pub(super) struct Timeline<'a> {
 pub(super) struct Retained {
     pub evaluations: Vec<Evaluation>,
     /// The kept feature after which the slice holds the state that the source holds after a
-    /// feature of [`Timeline::pins`], by that feature. Only where the source stores both and no
-    /// state between them changes anything of the slice's bodies.
+    /// feature of [`Timeline::pins`], by that feature. Only where the source stores both, up to
+    /// date, and nothing that leads from one to the other changes the slice's bodies.
     pub same: BTreeMap<String, String>,
 }
 
@@ -1148,9 +1148,15 @@ pub(super) fn retain(
             bodies.extend(index.bodies(id));
         }
     }
-    // The members between a state and the one it is stored against: their work is its difference.
-    let span = |content: &StateContent, position: &Position| {
-        let here = rank(position)?;
+    let mut candidates = Vec::new();
+    for at in 0..rows.len() {
+        let Some((_, content, position)) = state(at) else {
+            continue;
+        };
+        let here = rank(position);
+        if let Some(here) = here {
+            candidates.push((here, at));
+        }
         let base = match &content.base {
             StateBase::Empty => Some(0),
             StateBase::Current(position) => rank(position),
@@ -1158,20 +1164,12 @@ pub(super) fn retain(
                 .get(id.as_str())
                 .and_then(|at| state(*at))
                 .and_then(|(_, _, position)| rank(position)),
-        }?;
-        Some((here.min(base), here.max(base)))
-    };
-    let mut candidates = Vec::new();
-    for at in 0..rows.len() {
-        let Some((_, content, position)) = state(at) else {
+        };
+        // The difference between two states is the work of the members between them.
+        let (Some(here), Some(base)) = (here, base) else {
             continue;
         };
-        if let Some(here) = rank(position) {
-            candidates.push((here, at));
-        }
-        let Some((from, to)) = span(content, position) else {
-            continue;
-        };
+        let (from, to) = (here.min(base), here.max(base));
         if !kept
             .keys()
             .any(|rank| (from..to).contains(&rank.saturating_sub(1)))
@@ -1224,64 +1222,76 @@ pub(super) fn retain(
         }
     }
 
-    // Nothing of the slice's bodies differs between two positions when every difference stored
-    // across a part of that way leaves them alone. One that can't be placed says nothing.
-    let unchanged = |from: usize, to: usize| {
-        touched.iter().all(|at| {
-            state(*at).is_none_or(|(_, content, position)| {
-                span(content, position).is_some_and(|(low, high)| high <= from || low >= to)
-            })
-        })
+    // A state's chain back to the one its source chain starts from.
+    let chain = |at: usize| {
+        let mut chain = vec![at];
+        let mut seen = BTreeSet::from([at]);
+        let mut current = at;
+        loop {
+            match &rows.get(current)?.content.as_ref()?.base {
+                StateBase::Empty => return Some(chain),
+                StateBase::Current(_) => {
+                    return index.extents.contains_key(&current).then_some(chain)
+                }
+                StateBase::Evaluation(id) => {
+                    let base = *by_id.get(id.as_str())?;
+                    if !seen.insert(base) {
+                        return None;
+                    }
+                    chain.push(base);
+                    current = base;
+                }
+            }
+        }
+    };
+    // Two states hold the slice's bodies alike when their chains start from one state and no
+    // difference that only one of them has touches those bodies. A state or a difference that is
+    // not up to date proves nothing.
+    let alike = |one: usize, other: usize| {
+        let (Some(first), Some(second)) = (chain(one), chain(other)) else {
+            return false;
+        };
+        let start = |chain: &[usize]| {
+            let root = rows.get(*chain.last()?)?;
+            Some(&root.content.as_ref()?.base)
+        };
+        let current = |at: usize| {
+            rows.get(at)
+                .is_some_and(|row| row.status == EvaluationStatus::Current)
+        };
+        let differs = |chain: &[usize], from: &[usize]| {
+            chain
+                .iter()
+                .any(|at| !from.contains(at) && (touched.contains(at) || !current(*at)))
+        };
+        current(one)
+            && current(other)
+            && (first.last() == second.last() || start(&first) == start(&second))
+            && !differs(&first, &second)
+            && !differs(&second, &first)
     };
     let mut same = BTreeMap::new();
     for pin in timeline.pins {
         let Some(&there) = ranks.get(pin.as_str()) else {
             continue;
         };
-        if !candidates.iter().any(|(rank, _)| *rank == there) {
+        let Some((_, stored)) = candidates.iter().find(|(rank, _)| *rank == there) else {
             continue;
-        }
+        };
         let Some((feature_rank, feature)) = kept.range(..there).next_back() else {
             continue;
         };
-        let Some((at, _)) = chosen.get(feature_rank) else {
-            continue;
-        };
-        let here = candidates.iter().find(|(_, state)| state == at);
-        if here.is_some_and(|(here, _)| unchanged((*here).min(there), (*here).max(there))) {
-            same.insert(pin.clone(), (*at, (*feature).to_owned()));
+        if let Some((at, _)) = chosen.get(feature_rank) {
+            if alike(*at, *stored) {
+                same.insert(pin.clone(), (*at, (*feature).to_owned()));
+            }
         }
     }
 
-    // Each chosen state's chain back to the state its source chain starts from.
-    let mut chains = Vec::new();
-    for (at, position) in chosen.into_values() {
-        let mut chain = vec![at];
-        let mut seen = BTreeSet::from([at]);
-        let mut current = at;
-        let complete = loop {
-            let Some(content) = rows.get(current).and_then(|row| row.content.as_ref()) else {
-                break false;
-            };
-            match &content.base {
-                StateBase::Empty => break true,
-                StateBase::Current(_) => break index.extents.contains_key(&current),
-                StateBase::Evaluation(id) => {
-                    let Some(&base) = by_id.get(id.as_str()) else {
-                        break false;
-                    };
-                    if !seen.insert(base) {
-                        break false;
-                    }
-                    chain.push(base);
-                    current = base;
-                }
-            }
-        };
-        if complete {
-            chains.push((chain, position));
-        }
-    }
+    let mut chains: Vec<_> = chosen
+        .into_values()
+        .filter_map(|(at, position)| Some((chain(at)?, position)))
+        .collect();
     // A state is written after the one it builds on, so a base is always one already written.
     chains.sort_by_key(|(chain, _)| chain.len());
     let mut written: BTreeSet<usize> = BTreeSet::new();
