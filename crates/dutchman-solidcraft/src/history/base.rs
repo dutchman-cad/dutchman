@@ -720,6 +720,33 @@ pub(crate) fn only_stored(history: &History) -> bool {
         .all(|feature| feature.get("type").and_then(Value::as_str) == Some("import"))
 }
 
+/// Corrects the report when an assembly omits a stopped prefix of imports.
+/// The visible final shape carries the geometry, but none of these source rows
+/// independently survives as a feature. Leave complete histories alone.
+pub(crate) fn report_unwritten_prefix(
+    history: &History,
+    rows: &mut [dutchman_core::FeatureOutcome],
+) -> Option<String> {
+    let stop = history.stop.as_deref()?;
+    if !only_stored(history) {
+        return None;
+    }
+    let reason = format!(
+        "history stopped at {stop}; this imported start is kept only in the imported final shape"
+    );
+    for row in rows {
+        if row.status == dutchman_core::FeatureStatus::Mapped {
+            row.status = dutchman_core::FeatureStatus::Blocked;
+            row.reason = Some(reason.clone());
+            row.output = Default::default();
+            row.body_unchecked = false;
+            row.reapplied = false;
+            row.final_body = false;
+        }
+    }
+    Some(reason)
+}
+
 /// Whether `history` already is `model`'s final geometry: only base features holding every
 /// body of the model, and sketches. The original would repeat those Imports.
 pub(crate) fn whole(history: &History, model: &Model) -> bool {

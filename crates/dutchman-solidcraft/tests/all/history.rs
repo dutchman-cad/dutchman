@@ -10410,6 +10410,195 @@ fn based_cube() -> Model {
     model
 }
 
+/// Only an imported start and a hole whose source profile cannot be resolved.
+/// There are no independent sketches to make the prefix editable in an assembly.
+fn imported_start_with_blocked_hole() -> Model {
+    let mut model = based_cube();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features.retain(|feature| feature["definition"]["value"]["kind"] != "sketch");
+    let hole = features
+        .iter_mut()
+        .find(|feature| feature["name"] == "Hole")
+        .unwrap();
+    hole["definition"]["value"]["value"]["profile"] =
+        json!({"kind": "native", "value": "synthetic:missing-profile"});
+    wire["model"]["sketches"] = json!([]);
+    wire["model"]["sketch_entities"] = json!([]);
+    wire["model"]["sketch_constraints"] = json!([]);
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+fn imported_start_assembly(part: Model) -> Model {
+    use dutchman_core::{Assembly, Placement};
+    Model {
+        name: "Assembly".to_owned(),
+        source_file: Some("assembly.f3d".to_owned()),
+        assembly: Some(Assembly {
+            own_part: None,
+            parts: vec![part.clone()],
+            placements: [0.0, 30.0]
+                .into_iter()
+                .map(|x| Placement {
+                    part: 0,
+                    name: None,
+                    hidden: false,
+                    unproven: false,
+                    transform: [
+                        [1.0, 0.0, 0.0, x],
+                        [0.0, 1.0, 0.0, 0.0],
+                        [0.0, 0.0, 1.0, 0.0],
+                    ],
+                })
+                .collect(),
+            joints: Vec::new(),
+            left_out: Vec::new(),
+            held: Vec::new(),
+            joint_notes: Vec::new(),
+            stored_placements: Vec::new(),
+            identities: Vec::new(),
+            definitions: Vec::new(),
+        }),
+        ..part
+    }
+}
+
+// Every uncompressed archive member matches the original writer at 0.69.0,
+// including document.json and every STEP blob. ZIP metadata is not design content.
+fn assert_imported_start_payloads(bytes: &[u8], assembly: bool) {
+    use sha2::{Digest, Sha256};
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut payloads = std::collections::BTreeMap::new();
+    for index in 0..archive.len() {
+        let mut file = archive.by_index(index).unwrap();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).unwrap();
+        payloads.insert(
+            file.name().unwrap().into_owned(),
+            Sha256::digest(bytes)
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        );
+    }
+    let original = "5b81c13ae241ea31fd3cfd897c20fecec232a7f8948398598f728434dfd408bc";
+    let document = if assembly {
+        "abf9c9ab23e41aaa695ab2ebddd2b2b53bb2e856a1f61c960622a528619dd1ad"
+    } else {
+        "c09068c1456b174e56619897924c15f2f542ba441c0e387304033928bfc6a36e"
+    };
+    let mut expected = std::collections::BTreeMap::from([
+        (format!("blobs/{original}.step"), original.to_owned()),
+        (
+            "container.json".to_owned(),
+            "cdf70ad1c7db9de19204bff638dbced77e3c3ed159d069f6841a8ed3e549cba1".to_owned(),
+        ),
+        ("document.json".to_owned(), document.to_owned()),
+    ]);
+    if !assembly {
+        let prefix = "46cb4768c921e9d19f6ffad3e2563cd319dd85973e8becda0bf703c2155dde50";
+        expected.insert(format!("blobs/{prefix}.step"), prefix.to_owned());
+    }
+    assert_eq!(payloads, expected);
+}
+
+#[test]
+fn imported_start_before_blocked_hole_in_a_part() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .target_version(Some("0.69.0".parse().unwrap()))
+        .verification(Verification::Off);
+    let (bytes, report) = written_with(&imported_start_with_blocked_hole(), &writer);
+    let rows = &report.outcome().unwrap().features;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_eq!(rows[0].status, dutchman_core::FeatureStatus::Mapped);
+    assert_eq!(rows[0].output.method, dutchman_core::OutputMatch::Emitted);
+    assert_eq!(rows[1].status, dutchman_core::FeatureStatus::Blocked);
+    assert_imported_start_payloads(&bytes, false);
+}
+
+#[test]
+fn imported_start_before_blocked_hole_in_an_assembly() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .target_version(Some("0.69.0".parse().unwrap()))
+        .verification(Verification::Off);
+    let model = imported_start_assembly(imported_start_with_blocked_hole());
+    let (bytes, report) = written_with(&model, &writer);
+    let rows = &report.outcome().unwrap().features;
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert_imported_start_payloads(&bytes, true);
+    assert_eq!(rows[0].output.method, dutchman_core::OutputMatch::NoOutput);
+    assert_eq!(rows[1].status, dutchman_core::FeatureStatus::Blocked);
+    let part = &report.parts()[0];
+    assert_eq!((part.mapped, part.rebuilt, part.total), (0, 0, 2));
+    assert_eq!((part.needing, part.reapplied, part.unchecked), (2, 0, 0));
+    assert!(matches!(part.check, Check::Flattened(_)));
+    assert_eq!(rows[0].status, dutchman_core::FeatureStatus::Blocked);
+    assert!(rows[0].output.ids.is_empty());
+    assert!(rows[0]
+        .reason
+        .as_deref()
+        .is_some_and(|reason| reason.contains("Hole")));
+    assert!(!rows[0].final_body && !rows[0].reapplied && !rows[0].body_unchecked);
+    assert_eq!(report.outcome().unwrap().mode, Mode::Import);
+    assert!(report
+        .losses()
+        .iter()
+        .all(|loss| !loss.detail.contains("1 of 2 features rebuilt")));
+}
+
+#[test]
+fn imported_start_with_rebuilt_later_steps_stays_mapped() {
+    let _integration_test = crate::parallel_test();
+    let part = based_cube();
+    for model in [part.clone(), imported_start_assembly(part)] {
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let rows = &report.outcome().unwrap().features;
+        assert!(rows
+            .iter()
+            .all(|row| row.status == dutchman_core::FeatureStatus::Mapped));
+        let start = rows
+            .iter()
+            .find(|row| row.source_id.as_deref() == Some("f3d:model:feature#1"))
+            .unwrap();
+        assert_eq!(start.output.method, dutchman_core::OutputMatch::Emitted);
+        assert_eq!(start.reason, None);
+        assert_output_links(&document, &report);
+    }
+}
+
+#[test]
+fn imported_start_alone_stays_mapped() {
+    let _integration_test = crate::parallel_test();
+    let mut part = imported_start_with_blocked_hole();
+    let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|feature| feature["ordinal"] == 0);
+    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    for model in [part.clone(), imported_start_assembly(part)] {
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let rows = &report.outcome().unwrap().features;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].status, dutchman_core::FeatureStatus::Mapped);
+        assert_eq!(rows[0].output.method, dutchman_core::OutputMatch::Emitted);
+        assert_eq!(rows[0].reason, None);
+        assert_output_links(&document, &report);
+        for part in report.parts() {
+            assert_eq!((part.mapped, part.rebuilt, part.total), (1, 1, 1));
+        }
+    }
+}
+
 /// Synthetic stored geometry uses the same cube body as the base-feature tests.
 fn stored_cube(with_hole: bool) -> Model {
     let mut model = holed_cube(4.0, |_| {});

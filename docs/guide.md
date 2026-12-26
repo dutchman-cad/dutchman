@@ -404,6 +404,12 @@ Many files store only the final shape, so the kept features can't be confirmed. 
 says for how many rebuilt features that holds: they replay, but could be in the wrong place or
 have the wrong shape. The imported final shape is not affected.
 
+In an assembly, if the retained prefix contains only imported start shapes, we keep
+only the finished shape. Those omitted starts do not count as rebuilt features;
+each row explains which later step stopped the history. An imported start that is
+written still counts, including in a part whose prefix is retained or a design
+that consists only of an imported shape.
+
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
 candidate matches, the report gives the closest candidate's failure: the one that passed

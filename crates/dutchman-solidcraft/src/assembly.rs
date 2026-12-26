@@ -1745,7 +1745,7 @@ impl Builder<'_> {
             return Ok(Replay::None);
         }
         let PreparedHistory {
-            mapping,
+            mut mapping,
             report: mut part_report,
             checked,
             partial_check,
@@ -1760,6 +1760,9 @@ impl Builder<'_> {
                 self.progress,
             )?,
         };
+        let unwritten_prefix = mapping.result.as_ref().ok().and_then(|history| {
+            history::base::report_unwritten_prefix(history, &mut mapping.features)
+        });
         let outcome_start = self.outcomes.len();
         self.outcomes
             .extend(mapping.features.iter().cloned().map(|mut feature| {
@@ -1828,6 +1831,21 @@ impl Builder<'_> {
                 return Ok(Replay::None);
             }
         };
+        if let Some(reason) = unwritten_prefix {
+            // Nothing in the prefix could be edited: the visible Import already is
+            // the part. Count only the source rows that actually survive in the file.
+            self.report.append_prefixed(part_report, &file);
+            self.report.push(
+                Severity::Info,
+                HISTORY,
+                format!("{file}: flattened: {reason}"),
+            );
+            let check = Check::Flattened(reason);
+            self.report
+                .push_part(part_history(part, &mapping.features, check.clone()));
+            self.histories.push((part.name.clone(), check));
+            return Ok(Replay::None);
+        }
         let summary = self.writer.history_summary(&history);
         // A history that could not be checked, written for a writer that keeps such a history
         // hidden: the original stays the part's visible model, as for a single part.
@@ -1893,18 +1911,6 @@ impl Builder<'_> {
         };
         let partial = history.stop.is_some();
         self.report.append_prefixed(part_report, &file);
-        if partial && history::base::only_stored(&history) {
-            // Nothing in it could be edited: the visible Import already is the part.
-            self.report.push(
-                Severity::Info,
-                HISTORY,
-                format!("{file}: the kept history is only stored bodies; no hidden copy written"),
-            );
-            self.report
-                .push_part(part_history(part, &mapping.features, check.clone()));
-            self.histories.push((part.name.clone(), check));
-            return Ok(Replay::None);
-        }
         if history.rename_bodies(name, &mut self.bodies) && partial {
             let names = match self.writer.selected_evaluator(&self.writer.verification) {
                 Ok(cli) => {

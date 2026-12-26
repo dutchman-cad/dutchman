@@ -2547,8 +2547,13 @@ emission and adjusted when parts join an assembly; names are never used for matc
 `output_match` is `emitted` when the ids link to retained features, `no_output` when
 no independently produced feature survives (including dropped or merged rows), or
 `not_written` for inspection, which saves no design. Library planning outcomes used
-by preflight follow the same rule. Empty arrays do not change the existing status
-or counts: a feature can map during planning and be removed by fallback.
+by preflight follow the same rule. A start shape omitted from an assembly because
+its retained prefix holds only imports is `blocked`, with a reason naming the step
+that stopped the history. It has no output ids and counts toward neither `mapped`
+nor `rebuilt`; it still counts toward `total` and `needing`. An imported start that
+is written, including one followed by rebuilt steps or making up the whole design,
+keeps its status. Other empty arrays do not change the existing status or counts:
+a feature can map during planning and be removed by fallback.
 Retained reference sketches link to their final ids even after fallback. No link points
 to the replacement geometry merely because it contains the source feature's shape.
 
