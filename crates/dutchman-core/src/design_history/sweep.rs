@@ -12,7 +12,7 @@ pub(super) fn project(
 ) -> Result<(Value, Vec<String>), String> {
     let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
-    native_options(operation)?;
+    let several_allowed = native_options(operation)?;
     let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
         .chain(super::json::rows(&plan.design, "spatial_sketches"))
         .cloned()
@@ -57,6 +57,17 @@ pub(super) fn project(
     if let Some(section) = section {
         if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
             shape.insert("section".into(), section);
+        }
+    }
+    // The option only admits a profile of several faces, so with one face it changes nothing.
+    if several_allowed {
+        let section = row.pointer("/shape/section");
+        let one = section.and_then(kind) == Some("generated")
+            || section
+                .and_then(|section| section.pointer("/value/value"))
+                .is_some_and(|profile| _sketches.one_face(profile));
+        if !one {
+            return Err("its profile is not proved to be a single face, and a sweep of several faces (AllowMultiFace) is not supported yet".into());
         }
     }
     let mut dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
@@ -306,7 +317,10 @@ impl Selections<'_> {
     }
 }
 
-fn native_options(op: &Value) -> Result<(), String> {
+/// Refuses every stated source option that would change the sweep. Returns whether
+/// `AllowMultiFace` is stated, which the caller settles against the profile.
+fn native_options(op: &Value) -> Result<bool, String> {
+    let mut several_allowed = false;
     for arena in ["native_options", "source_settings"] {
         let options = op
             .get(arena)
@@ -332,6 +346,10 @@ fn native_options(op: &Value) -> Result<(), String> {
                     Some("interpolation") => Some("sweeps with native smooth section interpolation are not mapped yet"),
                     _ => return Err("its sweep section interpolation is not supported yet".into()),
                 },
+                "fcstd:AllowMultiFace" if value.is_boolean() => {
+                    several_allowed = true;
+                    None
+                }
                 _ => return Err(format!("its sweep option {key} is not supported yet")),
             };
             if let Some(reason) = refusal {
@@ -339,7 +357,7 @@ fn native_options(op: &Value) -> Result<(), String> {
             }
         }
     }
-    Ok(())
+    Ok(several_allowed)
 }
 
 /// Project explicit, unoriented bodies at the feature input. "All" omits the

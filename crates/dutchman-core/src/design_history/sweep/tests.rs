@@ -119,7 +119,7 @@ fn supported_sweep_defaults_are_admitted_and_unknown_options_still_refuse() {
                     json!({"kind":if value.is_boolean() {"bool"} else {"text"},
                     "value":{"kind":"literal","value":value}}),
                 );
-            native_options(&operation).unwrap();
+            assert!(!native_options(&operation).unwrap());
         }
         let mut operation = json!({"native_options":{},"source_settings":{}});
         operation
@@ -249,4 +249,32 @@ fn explicit_sweep_targets_keep_source_order() {
     selection["picks"]["value"][0]["resolved"] = json!([
         {"kind":"face","value":"synthetic:design:face#0"}]);
     assert!(targets(&selection).is_err());
+}
+
+#[test]
+fn several_faces_option_is_left_to_the_profile() {
+    for allow in [true, false] {
+        let operation = json!({"source_settings":{},"native_options":{
+            "fcstd:AllowMultiFace":{"kind":"bool","value":{"kind":"literal","value":allow}}}});
+        assert!(native_options(&operation).unwrap());
+    }
+}
+
+#[test]
+fn only_one_outline_counts_as_one_face() {
+    let circle = |id: &str, u: f64, radius: f64| {
+        json!({"id":id,"sketch":"s","definition":{"kind":"free","value":{"kind":"circle","value":{
+            "center":{"u":u,"v":0.0},"radius":radius}}}})
+    };
+    #[allow(clippy::let_and_return)]
+    let one = |entities: Vec<Value>| {
+        let design = json!({"sketches":[{"id":"s"}],"sketch_entities":entities});
+        let sketches = Sketches::new(&design);
+        let proved = sketches.one_face(&json!({"kind":"sketch","value":"s"}));
+        proved
+    };
+    assert!(one(vec![circle("a", 0.0, 2.0)]));
+    assert!(one(vec![circle("a", 0.0, 2.0), circle("b", 0.0, 1.0)]));
+    assert!(!one(vec![circle("a", 0.0, 2.0), circle("b", 10.0, 1.0)]));
+    assert!(!one(Vec::new()));
 }
