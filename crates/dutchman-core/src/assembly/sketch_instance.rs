@@ -360,6 +360,42 @@ fn adds_material(feature: &Value) -> bool {
     )
 }
 
+/// Where the stored results of the steps that used a sketch show it.
+pub(super) enum Shown {
+    /// Nowhere, or at more than one of the places it can have.
+    Nothing,
+    /// At one place, as this movement takes it into the part.
+    At(Placement3x4),
+    /// One step at one place and another step at another.
+    Apart,
+}
+
+/// Where `results`, what the part's own steps say of the sketch they used, show that sketch: as
+/// it was drawn, or moved by `now`, for the place the design ends with. A step that fits both or
+/// neither says nothing.
+pub(super) fn shown<'a>(
+    results: impl Iterator<Item = &'a super::profile_frame::Evidence>,
+    now: &Placement3x4,
+) -> Shown {
+    if poses::close(now, &IDENTITY) {
+        return Shown::Nothing;
+    }
+    let (mut drawn, mut moved) = (false, false);
+    for result in results {
+        match (result.fits(&IDENTITY), result.fits(now)) {
+            (true, false) => drawn = true,
+            (false, true) => moved = true,
+            _ => {}
+        }
+    }
+    match (drawn, moved) {
+        (false, false) => Shown::Nothing,
+        (true, false) => Shown::At(IDENTITY),
+        (false, true) => Shown::At(*now),
+        (true, true) => Shown::Apart,
+    }
+}
+
 /// How a sketch of the design's root moves into a component that stands in one place. `now` is
 /// the movement for the place the design ends with. No stored state shows where the part was when
 /// the sketch was used; one that does decides before this. A joint can have moved the component there

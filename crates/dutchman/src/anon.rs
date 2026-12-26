@@ -2386,7 +2386,7 @@ mod tests {
         for (text, want) in [
             (
                 "parameters width, height, and d1 repeat",
-                "parameters <name>, <name> and <name> repeat",
+                "parameters <name>, <name>, and <name> repeat",
             ),
             ("body bracket is open", "body <name> is open"),
             ("width = 5, height = d1", "<name> = [size], <name> = <name>"),

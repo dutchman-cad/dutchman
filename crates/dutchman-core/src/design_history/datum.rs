@@ -155,12 +155,17 @@ fn row(feature: &Value) -> Result<Datum, String> {
     };
     let mut resolved = Vec::new();
     for construction in constructions {
-        if construction
+        // `resolved_in` holds the values of the other configurations, `resolved` the value of
+        // the active one, which is the one converted here. Without it nothing says which applies.
+        let others = construction
             .get("resolved_in")
             .and_then(Value::as_object)
-            .is_none_or(|v| !v.is_empty())
-        {
-            return Err("datum configurations are not supported yet".into());
+            .ok_or("the datum's configurations are not completely readable")?;
+        if !others.is_empty() && construction.get("resolved").is_none_or(Value::is_null) {
+            return Err(
+                "the datum states its position only for other configurations; not supported yet"
+                    .into(),
+            );
         }
         if driven.is_some() && construction.get("resolved").is_none_or(Value::is_null) {
             return Err(
@@ -299,8 +304,7 @@ pub(super) fn stored_member_plane(feature: &Value) -> bool {
         .is_some_and(Vec::is_empty)
         && construction
             .get("resolved_in")
-            .and_then(Value::as_object)
-            .is_some_and(serde_json::Map::is_empty)
+            .is_some_and(Value::is_object)
         && construction.get("resolved").is_some_and(|frame| {
             serde_json::from_value::<cadmpeg_ir::design::construction::PlaneValue>(frame.clone())
                 .is_ok()
@@ -1541,6 +1545,30 @@ mod construction_tests {
             for (actual, expected) in actual.into_iter().zip(normal) {
                 assert!((actual - expected).abs() < 1e-12);
             }
+        }
+    }
+
+    #[test]
+    fn a_plane_uses_its_position_in_the_active_configuration() {
+        let frame = |z: f64| {
+            json!({"origin":super::super::json::xyz([0.0, 0.0, z]),
+                "normal":super::super::json::xyz([0.0, 0.0, 1.0]),
+                "x_axis":super::super::json::xyz([1.0, 0.0, 0.0])})
+        };
+        let mut c = construction([2.0, 3.0, 4.0], json!([]));
+        c["resolved_in"] = json!({"test:design:configuration#1":frame(9.0)});
+        assert_eq!(
+            project(&feature(c.clone())).unwrap_err(),
+            "the datum states its position only for other configurations; not supported yet"
+        );
+        c["resolved"] = frame(5.0);
+        for unstated in [false, true] {
+            let mut wire = feature(c.clone());
+            if unstated {
+                wire["unstated"] = json!("members");
+            }
+            let projected = project(&wire).unwrap();
+            assert_eq!(projected["value"]["frame"]["origin"]["z"], 5.0);
         }
     }
 

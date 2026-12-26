@@ -3501,6 +3501,39 @@ const EXTRUDE_FACE_SELECTIONS: [&str; 3] = [
     "/value/span/end/value/target",
 ];
 
+/// The features whose end states the start and end faces of an extrude are pinned to.
+pub(crate) fn extrude_face_pins(feature: &Value) -> Vec<String> {
+    let operation = feature
+        .pointer("/definition/operation")
+        .filter(|operation| kind(operation) == Some("extrude"));
+    EXTRUDE_FACE_SELECTIONS
+        .iter()
+        .filter_map(|pointer| extent::pinned_after(operation?.pointer(pointer)?))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Pins the start and end faces of an extrude to the features `to` gives for those they are
+/// pinned to. A pin it gives none for stays.
+pub(crate) fn repin_extrude_faces(feature: &mut Value, to: &BTreeMap<String, String>) {
+    let Some(operation) = feature
+        .pointer_mut("/definition/operation")
+        .filter(|operation| kind(operation) == Some("extrude"))
+    else {
+        return;
+    };
+    for pointer in EXTRUDE_FACE_SELECTIONS {
+        let Some(selection) = operation.pointer_mut(pointer) else {
+            continue;
+        };
+        let after = extent::pinned_after(selection).and_then(|after| to.get(after));
+        if let (Some(after), Some(member)) = (after, selection.pointer_mut("/at/value/value/value"))
+        {
+            *member = json!(after);
+        }
+    }
+}
+
 /// The `at` of each pinned pick selection within `value`, to a bounded depth and count.
 fn pinned_selections<'v>(
     value: &'v Value,
