@@ -1,7 +1,8 @@
 //! Elliptical and spline input edges. SolidCraft reports a rebuilt edge's ends, the point
 //! halfway along it and its length, so such an edge is picked only when one rebuilt edge has
 //! the input's ends, a midpoint on the input's own curve and a fitting length, and no other
-//! rebuilt edge comes to the pick.
+//! rebuilt edge comes to the pick. SolidCraft measures an ellipse that is almost round as a
+//! circle, so an edge it gives a circle is taken only where the whole ellipse lies on it.
 
 use serde_json::Value;
 
@@ -12,7 +13,7 @@ use super::{
     INPUT_MANY, NEAR, TOLERANCE, V3,
 };
 use crate::history::spatial;
-use crate::verify::{ReplayedBodies, ReplayedEdge};
+use crate::verify::{ReplayedBodies, ReplayedCircle, ReplayedEdge};
 
 /// How many points a curve is evaluated at to find the point halfway along it.
 const SAMPLES: usize = 16384;
@@ -23,6 +24,8 @@ const KEPT: usize = 16;
 const END: f64 = 1e-3;
 /// The least share of its curve's length a rebuilt edge's polyline may measure.
 const LEAST: f64 = 0.99;
+/// How many steps an elliptical arc is followed in to compare it with a circle.
+const STEPS: u32 = 1024;
 
 const NONE: &str = "its input edge midpoint cannot be proven to select exactly one rebuilt edge yet: no rebuilt edge with its midpoint lies on its elliptical or spline curve";
 
@@ -35,6 +38,8 @@ pub(super) struct Curve {
     length: f64,
     /// Points along it from one end to the other.
     path: Vec<V3>,
+    /// The elliptical arc it is; `None` for a spline.
+    oval: Option<Oval>,
 }
 
 /// The curve of an input edge `sample` that neither the line proof nor the arc proof takes,
@@ -65,7 +70,12 @@ pub(super) fn read(sample: &Value, point: V3, ends: Segment) -> Option<Curve> {
     if path.last() != Some(&last) {
         path.push(last);
     }
-    Some(Curve { half, length, path })
+    Some(Curve {
+        half,
+        length,
+        path,
+        oval: points.oval,
+    })
 }
 
 /// Whether an ellipse's radii are the same, which makes it a circle.
@@ -93,10 +103,83 @@ impl Curve {
     }
 }
 
+/// An elliptical arc: `center + major cos t + minor sin t` over its `range`. The two half axes
+/// are square to each other.
+#[derive(Clone, Debug)]
+struct Oval {
+    center: V3,
+    major: V3,
+    minor: V3,
+    range: (f64, f64),
+}
+
+impl Oval {
+    fn at(&self, t: f64) -> V3 {
+        add(
+            self.center,
+            add(scale(self.major, t.cos()), scale(self.minor, t.sin())),
+        )
+    }
+
+    /// Whether the whole arc lies on `circle` within [`END`], in its plane and at its radius, and
+    /// the circle's measured length is that of the same way round, not of the rest of the circle.
+    fn lies_on(&self, circle: &ReplayedCircle) -> bool {
+        // A whole rim measured for one piece of it says nothing about which way the piece runs.
+        if circle.whole {
+            return false;
+        }
+        let Some(axis) = unit(circle.axis) else {
+            return false;
+        };
+        let size = |v: V3| dot(v, v).sqrt();
+        let offset = sub(self.center, circle.center);
+        // The furthest the full ellipse comes from the circle's plane.
+        let lift = dot(offset, axis).abs() + dot(self.major, axis).hypot(dot(self.minor, axis));
+        let (long, short, gap) = (size(self.major), size(self.minor), size(offset));
+        let longest = long.max(short);
+        // With the half axes square to each other, only their difference and the distance
+        // between the centers change the distance from the circle's center along the ellipse.
+        let (oval, shift) = ((long * long - short * short).abs(), gap * longest);
+        let (from, to) = self.range;
+        let step = (to - from) / f64::from(STEPS);
+        let half = step.abs() / 2.0;
+        // How much further off than the point at `t` any point within half a step of it can be:
+        // by the slope there, and by the most that the slope can change on the way.
+        let between = |t: f64, radial: V3| {
+            let along = add(scale(self.major, -t.sin()), scale(self.minor, t.cos()));
+            let nearest = size(radial) - longest * half;
+            let slope = (oval / 2.0 + shift) / nearest;
+            let bend = (oval + shift + slope * slope) / nearest;
+            let off = dot(radial, along).abs() / size(radial) * half + bend * half * half / 2.0;
+            (nearest > 0.0 && off.is_finite()).then_some(off)
+        };
+        if !lift.is_finite() || lift > END {
+            return false;
+        }
+        let mut turn = 0.0;
+        let mut last: Option<V3> = None;
+        for i in 0..=STEPS {
+            let t = from + step * f64::from(i);
+            let radial = sub(self.at(t), circle.center);
+            let off = (size(radial) - circle.radius).abs();
+            if !between(t, radial).is_some_and(|more| off + more <= END) {
+                return false;
+            }
+            if let Some(last) = last {
+                turn += dot(cross(last, radial), axis).atan2(dot(last, radial));
+            }
+            last = Some(radial);
+        }
+        // Each end of the arc may lie END off the rebuilt edge's along every axis.
+        (circle.radius * turn.abs() - circle.length).abs() <= 4.0 * END
+    }
+}
+
 struct Evaluated {
     path: Vec<V3>,
     /// The point at the middle parameter.
     middle: V3,
+    oval: Option<Oval>,
 }
 
 fn evaluate(sample: &Value, curve: &Value, spline: bool) -> Option<Evaluated> {
@@ -111,7 +194,11 @@ fn evaluate(sample: &Value, curve: &Value, spline: bool) -> Option<Evaluated> {
     let mid = a * 0.5 + b * 0.5;
     if spline {
         let (path, middle) = spatial::nurbs_between(curve, a, b, mid, SAMPLES)?;
-        return Some(Evaluated { path, middle });
+        return Some(Evaluated {
+            path,
+            middle,
+            oval: None,
+        });
     }
     if b - a > std::f64::consts::TAU {
         return None;
@@ -133,6 +220,12 @@ fn evaluate(sample: &Value, curve: &Value, spline: bool) -> Option<Evaluated> {
             .map(|i| at(a + (b - a) * i as f64 / SAMPLES as f64))
             .collect(),
         middle: at(mid),
+        oval: Some(Oval {
+            center,
+            major: scale(major, long),
+            minor: scale(minor, short),
+            range: (a, b),
+        }),
     })
 }
 
@@ -189,7 +282,12 @@ pub(super) fn select(
     if found.next().is_some() {
         return Err(INPUT_MANY.to_owned());
     }
-    if edge.circle.is_some() {
+    let on_circle = |circle| curve.oval.as_ref().is_some_and(|oval| oval.lies_on(circle));
+    if edge
+        .circle
+        .as_ref()
+        .is_some_and(|circle| !on_circle(circle))
+    {
         return Err(INPUT_KIND.to_owned());
     }
     if !rebuilt_length(edge, input, input.slack) || edge.length < LEAST * input.length {
@@ -224,7 +322,7 @@ mod tests {
 
     use super::{Input, V3};
     use crate::history::Context;
-    use crate::verify::{ReplayedBodies, ReplayedEdge};
+    use crate::verify::{ReplayedBodies, ReplayedCircle, ReplayedEdge};
 
     fn xyz([x, y, z]: V3) -> Value {
         json!({"x": x, "y": y, "z": z})
@@ -349,6 +447,184 @@ mod tests {
             ];
             assert_eq!(select(&input, &crossed), Err(super::INPUT_MANY.to_owned()));
         }
+    }
+
+    /// A quarter of the ellipse a plane cuts from a cylinder of radius 4 when it leans `lean`
+    /// degrees from square to it.
+    fn leaning(lean: f64) -> Input {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let long = 4.0 / lean.to_radians().cos();
+        input(
+            ([long, 0.0, 0.0], [0.0, 4.0, 0.0]),
+            [long * h, 4.0 * h, 0.0],
+            [-long * h, 4.0 * h, 0.0],
+            json!({"kind": "ellipse", "center": xyz([0.0; 3]), "axis": xyz([0.0, 0.0, 1.0]),
+                "major_direction": xyz([1.0, 0.0, 0.0]), "major_radius": long,
+                "minor_radius": 4.0}),
+            [0.0, std::f64::consts::FRAC_PI_2],
+        )
+        .unwrap()
+    }
+
+    /// The circle SolidCraft measures for an edge that is almost round: through its ends and
+    /// its middle.
+    fn measured(input: &Input) -> ReplayedCircle {
+        let (center, axis) = super::circle_through(input.point, input.ends).unwrap();
+        let radius = super::distance(input.point, center);
+        let half = |end: V3| 2.0 * (super::distance(end, input.point) / (2.0 * radius)).asin();
+        ReplayedCircle {
+            center,
+            axis,
+            radius,
+            length: radius * (half(input.ends.0) + half(input.ends.1)),
+            whole: false,
+        }
+    }
+
+    fn round(input: &Input, circle: ReplayedCircle) -> ReplayedEdge {
+        ReplayedEdge {
+            circle: Some(circle),
+            ..rebuilt(input, input.point)
+        }
+    }
+
+    fn part(edges: Vec<ReplayedEdge>) -> ReplayedBodies {
+        vec![("Part".to_owned(), edges)]
+    }
+
+    #[test]
+    fn an_almost_round_ellipse_is_picked_on_the_circle_measured_for_it() {
+        let input = leaning(2.0);
+        assert!(input.curve.is_some());
+        let circle = measured(&input);
+        let edge = round(&input, circle.clone());
+        assert_eq!(select(&input, &part(vec![edge.clone()])), Ok((0, 0)));
+        // The edge and its circle's axis may each run the other way.
+        let back = ReplayedEdge {
+            start: edge.end,
+            end: edge.start,
+            circle: Some(ReplayedCircle {
+                axis: circle.axis.map(|part| -part),
+                ..circle
+            }),
+            ..edge
+        };
+        assert_eq!(select(&input, &part(vec![back])), Ok((0, 0)));
+    }
+
+    /// A short arc around the end of an ellipse that is far from round is still almost an arc of
+    /// a circle, though of one with another center.
+    #[test]
+    fn a_short_arc_of_an_oval_is_picked_on_the_circle_measured_for_it() {
+        // Away from the end of an axis, where the proof for circles takes the arc already.
+        let (middle, reach) = (0.2, 0.05);
+        for (long, short) in [(106.418, 100.0), (28.28, 20.0)] {
+            let at = |t: f64| [long * f64::cos(t), short * f64::sin(t), 0.0];
+            let input = input(
+                (at(middle - reach), at(middle + reach)),
+                at(middle),
+                [-long * f64::sin(middle), short * f64::cos(middle), 0.0],
+                json!({"kind": "ellipse", "center": xyz([0.0; 3]), "axis": xyz([0.0, 0.0, 1.0]),
+                    "major_direction": xyz([1.0, 0.0, 0.0]), "major_radius": long,
+                    "minor_radius": short}),
+                [middle - reach, middle + reach],
+            )
+            .unwrap();
+            let edge = round(&input, measured(&input));
+            assert_eq!(select(&input, &part(vec![edge])), Ok((0, 0)), "{long}");
+        }
+    }
+
+    #[test]
+    fn a_circle_the_whole_curve_does_not_lie_on_is_another_kind_of_curve() {
+        let kind = || Err(super::INPUT_KIND.to_owned());
+        // Each passes through the curve's ends and middle; the curve leaves it in between.
+        for input in [leaning(6.0), ellipse(), spline()] {
+            let edge = round(&input, measured(&input));
+            assert_eq!(select(&input, &part(vec![edge])), kind());
+        }
+        let input = leaning(2.0);
+        let circle = measured(&input);
+        let [x, y, z] = circle.center;
+        let rest = std::f64::consts::TAU * circle.radius - circle.length;
+        for wrong in [
+            ReplayedCircle {
+                radius: circle.radius + 2e-3,
+                ..circle.clone()
+            },
+            ReplayedCircle {
+                center: [x, y, z + 2e-3],
+                ..circle.clone()
+            },
+            ReplayedCircle {
+                axis: [1e-3, 0.0, 1.0],
+                ..circle.clone()
+            },
+            // The rest of the circle, between the same ends.
+            ReplayedCircle {
+                length: rest,
+                ..circle.clone()
+            },
+            ReplayedCircle {
+                whole: true,
+                ..circle.clone()
+            },
+        ] {
+            let edge = round(&input, wrong);
+            assert_eq!(select(&input, &part(vec![edge])), kind());
+        }
+    }
+
+    #[test]
+    fn an_almost_round_edge_keeps_the_other_checks() {
+        let input = leaning(2.0);
+        let edge = round(&input, measured(&input));
+        let mut ends = edge.clone();
+        ends.end[1] += 0.01;
+        assert_eq!(
+            select(&input, &part(vec![ends])),
+            Err(super::INPUT_ENDS.to_owned())
+        );
+        let mut middle = edge.clone();
+        middle.mid[0] += 0.01;
+        assert_eq!(
+            select(&input, &part(vec![middle])),
+            Err(super::NONE.to_owned())
+        );
+        let mut length = edge.clone();
+        length.length *= 1.01;
+        assert_eq!(
+            select(&input, &part(vec![length])),
+            Err(super::INPUT_LENGTH.to_owned())
+        );
+        // The same edge twice, and another one whose middle lies beside the curve.
+        let mut beside = edge.clone();
+        beside.mid[2] += 5e-3;
+        for other in [edge.clone(), beside] {
+            assert_eq!(
+                select(&input, &part(vec![edge.clone(), other])),
+                Err(super::INPUT_MANY.to_owned())
+            );
+        }
+    }
+
+    #[test]
+    fn a_chamfer_that_needs_square_faces_stays_refused_on_an_almost_round_edge() {
+        let input = leaning(2.0);
+        let bodies = part(vec![round(&input, measured(&input))]);
+        let mut pending = super::super::tests::proof(vec![input]);
+        assert!(super::super::prove(&pending, &bodies, &[]).is_ok());
+        pending.angle_chamfer = true;
+        assert_eq!(
+            super::super::prove(&pending, &bodies, &[]).unwrap_err(),
+            super::super::SQUARE
+        );
+        pending.angle_chamfer = false;
+        pending.offset_chamfer = true;
+        assert_eq!(
+            super::super::prove(&pending, &bodies, &[]).unwrap_err(),
+            super::super::OFFSET_SQUARE
+        );
     }
 
     /// A quarter of the unit circle as a rational spline with `weight` on its middle pole.
