@@ -4323,6 +4323,8 @@ fn rows_go_to_the_parts_that_need_them_in_document_order_until_the_limit() {
     let needy = large_state_before("f3d", true, moves);
     let content = large_state_before("f3d", true, |_| extrude(2, Some(blind(2.0)), cut()));
     let needy = |name: String| (part(needy.clone()), name);
+    // Its hole ends at a face that only the large state has, but it can be written without it.
+    let possible = part(large_state_before("f3d", true, hole_to));
     // Two parts that need no row take no room, nor does a repeated part before the others.
     let mut inner = vec![(part(content.clone()), "content 1".to_owned())];
     inner.extend((0..5).map(|n| needy(format!("part {n}"))));
@@ -4332,6 +4334,7 @@ fn rows_go_to_the_parts_that_need_them_in_document_order_until_the_limit() {
         (holder, "holder".to_owned()),
         (part(content), "content 2".to_owned()),
         needy("part 0".to_owned()),
+        (possible, "possible".to_owned()),
     ];
     parts.extend((5..18).map(|n| needy(format!("part {n}"))));
     let mut assembly = assembly_of(parts);
@@ -4343,7 +4346,7 @@ fn rows_go_to_the_parts_that_need_them_in_document_order_until_the_limit() {
         .iter()
         .chain(assembly.parts.iter().skip(1))
         .collect();
-    // Content, parts 0 to 4, content, part 0 again, parts 5 to 17.
+    // Content, parts 0 to 4, content, part 0 again, the possible one, parts 5 to 17.
     let mut found: Vec<(usize, bool)> = all
         .iter()
         .enumerate()
@@ -4351,7 +4354,7 @@ fn rows_go_to_the_parts_that_need_them_in_document_order_until_the_limit() {
         .map(|(at, part)| {
             let history = part.ir.history();
             let (step, has_input) = second_step(history.rows().unwrap());
-            let mut report = Report::default();
+            let mut report = crate::Report::default();
             history.tell(&mut report);
             let named = report
                 .losses()
@@ -4368,25 +4371,27 @@ fn rows_go_to_the_parts_that_need_them_in_document_order_until_the_limit() {
         .filter(|(_, has_input)| *has_input)
         .map(|(at, _)| *at)
         .collect();
-    // Sixteen different parts: 0 to 4 and 5 to 15.
-    let expected: Vec<usize> = (1..=5).chain(8..=18).collect();
+    // Sixteen different parts: 0 to 4 and 5 to 15. The possible one waits for all of them.
+    let expected: Vec<usize> = (1..=5).chain(9..=19).collect();
     assert_eq!(with_row, expected);
+}
+
+/// A hole that ends at `face`.
+fn hole_to(face: &str) -> Value {
+    json!({"kind":"hole","value":{
+        "positions":{"kind":"placed","value":[construction(xyz([5.0, 5.0, 0.0]))]},
+        "direction":construction(xyz([0.0, 0.0, 1.0])),
+        "shape":{"kind":"bore","diameter":{"kind":"literal","value":2.0}},
+        "extent":{"kind":"to_geometry","value":{
+            "target":moves(face)["value"]["faces"].clone()}},
+        "targets":{"kind":"all"},"series":[],"native_options":{},"source_settings":{}}})
 }
 
 /// A hole or an extrude can end at a face that a later step takes away. Only the state before the
 /// step has it then.
 #[test]
 fn a_face_that_a_later_step_removes_is_found_in_the_large_state() {
-    let to = |face: &str| {
-        json!({"kind":"hole","value":{
-            "positions":{"kind":"placed","value":[construction(xyz([5.0, 5.0, 0.0]))]},
-            "direction":construction(xyz([0.0, 0.0, 1.0])),
-            "shape":{"kind":"bore","diameter":{"kind":"literal","value":2.0}},
-            "extent":{"kind":"to_geometry","value":{
-                "target":moves(face)["value"]["faces"].clone()}},
-            "targets":{"kind":"all"},"series":[],"native_options":{},"source_settings":{}}})
-    };
-    let (step, has_input) = second_step(&after_a_large_state("f3d", true, to));
+    let (step, has_input) = second_step(&after_a_large_state("f3d", true, hole_to));
     assert!(has_input, "{step}");
     assert_eq!(step["kind"], "hole", "{step}");
     let end = &step["value"]["extent"]["face"];
@@ -4470,7 +4475,7 @@ fn a_step_without_known_picks_is_read_for_the_bodies_it_changes() {
 /// to sample, or with none when it is not `stored`. `program` starts the ids of both steps.
 fn after_a_large_state(program: &str, stored: bool, second: impl FnOnce(&str) -> Value) -> Value {
     let ir = large_state_before(program, stored, second);
-    crate::design_history::project(&ir, &mut Report::default())
+    crate::design_history::project(&ir, &mut crate::Report::default())
         .unwrap()
         .0
 }

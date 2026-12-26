@@ -7,8 +7,8 @@
 use std::collections::BTreeSet;
 
 use super::{Assembly, MAX_DEPTH};
-use crate::design_history::needs_a_large_row;
 use crate::design_history::states::{shares, stored_records};
+use crate::design_history::{needs_a_large_row, Need};
 use crate::Model;
 
 /// Gives every part of `assembly`, at any level, that needs such a row its share.
@@ -18,8 +18,9 @@ pub(crate) fn share(assembly: &mut Assembly) {
     if claims.is_empty() {
         return;
     }
-    // A writer can write equal parts once, from the first of them. The others come last.
-    claims.sort_by_key(|claim| (claim.repeats, claim.at));
+    // A writer can write equal parts once, from the first of them. The others come last, after the
+    // parts that may do without a row.
+    claims.sort_by_key(|claim| (claim.repeats, claim.need, claim.at));
     let stored: Vec<usize> = claims.iter().map(|claim| claim.stored).collect();
     let mut shares: Vec<_> = claims
         .iter()
@@ -41,6 +42,7 @@ struct Claim {
     at: usize,
     /// Whether an earlier claim is of an equal part.
     repeats: bool,
+    need: Need,
     /// How many records it stores.
     stored: usize,
 }
@@ -61,11 +63,12 @@ fn claim(
             claim(inner, depth + 1, at, seen, claims);
             continue;
         }
-        if let Some(stored) = needs(part) {
+        if let Some((need, stored)) = needs(part) {
             let identity = assembly.identities.get(index).cloned().flatten();
             claims.push(Claim {
                 at: *at,
                 repeats: identity.is_some_and(|identity| !seen.insert(identity)),
+                need,
                 stored,
             });
         }
@@ -93,15 +96,18 @@ fn each_part(
     }
 }
 
-/// The records `part` stores when it needs a row, by its own steps or with those of other
-/// components that change its bodies.
-fn needs(part: &Model) -> Option<usize> {
+/// How much `part` needs a row, by its own steps or with those of other components that change its
+/// bodies, and the records it stores.
+fn needs(part: &Model) -> Option<(Need, usize)> {
     let visited = part.configuration_geometry.get(crate::WITH_VISITING_STEPS);
     let doubts = part.ir.doubts();
-    let needed = needs_a_large_row(&part.ir, doubts)
-        || visited.is_some_and(|ir| needs_a_large_row(ir, doubts));
-    needed.then(|| {
-        let visited = visited.map_or(0, |ir| stored_records(ir));
-        stored_records(&part.ir).max(visited)
-    })
+    let own = needs_a_large_row(&part.ir, doubts);
+    let need = if own == Some(Need::Sure) {
+        own
+    } else {
+        let with_visits = visited.and_then(|ir| needs_a_large_row(ir, doubts));
+        own.into_iter().chain(with_visits).min()
+    }?;
+    let visited = visited.map_or(0, |ir| stored_records(ir));
+    Some((need, stored_records(&part.ir).max(visited)))
 }

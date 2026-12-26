@@ -490,25 +490,32 @@ pub(crate) fn project_doubting(
     planned.map(|(rows, projected, _)| (rows, projected))
 }
 
+/// How much a document needs a row of a state that is too large to sample whole, the most first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Need {
+    /// A step stops without it, or keeps an operand open.
+    Sure,
+    /// A step has a pick that such a row may settle. Only reading it shows whether it does.
+    Possible,
+}
+
 /// Whether a step of `ir` needs a row of a state that is too large to sample whole, and there is
-/// one to read. Only the rows that the file's other data can't replace count.
-pub(crate) fn needs_a_large_row(ir: &CadIr, doubts: &states::Doubts) -> bool {
+/// one to read.
+pub(crate) fn needs_a_large_row(ir: &CadIr, doubts: &states::Doubts) -> Option<Need> {
     let fusion = |id: &str| id.starts_with("f3d:");
     if !ir.design.features.iter().any(|f| fusion(f.id.as_str()))
         || !states::may_store_a_large_state(ir)
     {
-        return false;
+        return None;
     }
-    let Some(design) = projected_design(ir) else {
-        return false;
-    };
+    let design = history_design(ir).ok()?;
     let rewritten = Rewritten {
         doubts: doubts.allowing(states::Allowance::Trial),
         ..Rewritten::default()
     };
     let mut unsaid = Report::default();
-    let planned = project_planned(ir, &design, &rewritten, &mut unsaid);
-    planned.is_some_and(|(_, _, plan)| plan.is_some_and(|plan| plan.short_of_rows))
+    let (_, _, plan) = project_planned(ir, &design, &rewritten, &mut unsaid)?;
+    plan?.short_of_rows
 }
 
 /// Whether `subject`, as a source diagnostic states it, is the identity of the step `id`:
@@ -958,8 +965,9 @@ struct Plan<'a> {
     large_inputs: BTreeSet<String>,
     /// Why such a step has no input row, for the ones that need it.
     unread_inputs: BTreeMap<String, states::Unread>,
-    /// Whether a limit kept a row of [`Plan::large_inputs`] from being read.
-    short_of_rows: bool,
+    /// How much the first row of [`Plan::large_inputs`] that a limit kept from being read is
+    /// needed.
+    short_of_rows: Option<Need>,
     /// Features with an earlier possible body producer in their component.
     after_possible_body: BTreeSet<String>,
     /// Positions in `input_topologies` by the feature that reads the state, built at the first
@@ -1416,7 +1424,7 @@ impl<'a> Plan<'a> {
             stored_inputs: BTreeSet::new(),
             large_inputs: BTreeSet::new(),
             unread_inputs: BTreeMap::new(),
-            short_of_rows: false,
+            short_of_rows: None,
             after_possible_body,
             input_index: OnceCell::new(),
             input_topology_limit_exceeded: false,
@@ -2091,8 +2099,9 @@ impl<'a> Plan<'a> {
         let built = match self.unread_inputs.get(id) {
             Some(why) => {
                 let built = large_inputs::explained(built, why.reason());
-                // The writer has its own words for an operand that is still open.
-                if built.is_ok() {
+                // The writer has its own words for an operand that is still open, and a step can
+                // stop for another reason that the row would have settled.
+                if !matches!(&built, Err(reason) if reason == why.reason()) {
                     report.push_coded(
                         Severity::Info,
                         &header.name,

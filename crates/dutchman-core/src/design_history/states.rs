@@ -3075,25 +3075,34 @@ pub(crate) fn stored_records(ir: &CadIr) -> usize {
         .fold(record_count(&ir.geometry), usize::saturating_add)
 }
 
-/// Whether a state of `ir` can be too large to sample whole: all it stores counted together.
+/// Whether a state of `ir` can be too large to sample whole. No state holds more than all the
+/// different faces, edges, bodies or names there are.
 pub(crate) fn may_store_a_large_state(ir: &CadIr) -> bool {
-    let mut faces = ir.geometry.faces.len();
-    let mut edges = ir.geometry.edges.len();
-    let mut bodies = ir.geometry.bodies.len();
-    let mut names = ir.design.names.entries().len();
-    for evaluation in &ir.design.evaluations {
-        let Some(content) = &evaluation.content else {
-            continue;
-        };
-        let records = &content.delta.records;
-        faces = faces.saturating_add(records.faces.len());
-        edges = edges.saturating_add(records.edges.len());
-        bodies = bodies.saturating_add(records.bodies.len());
-        names = names.saturating_add(content.delta.names.len());
+    fn many<T: Ord>(ids: impl Iterator<Item = T>) -> bool {
+        let mut seen = BTreeSet::new();
+        for id in ids {
+            seen.insert(id);
+            if seen.len() > SAMPLED_EDGES {
+                return true;
+            }
+        }
+        false
     }
-    [faces, edges, bodies, names]
-        .into_iter()
-        .any(|count| count > SAMPLED_EDGES)
+    let deltas = || {
+        let evaluations = ir.design.evaluations.iter();
+        evaluations.filter_map(|state| state.content.as_ref().map(|content| &content.delta))
+    };
+    let shapes = || std::iter::once(&ir.geometry).chain(deltas().map(|delta| &delta.records));
+    many(shapes().flat_map(|shape| shape.faces.iter().map(|face| face.id.as_str())))
+        || many(shapes().flat_map(|shape| shape.edges.iter().map(|edge| edge.id.as_str())))
+        || many(shapes().flat_map(|shape| shape.bodies.iter().map(|body| body.id.as_str())))
+        || many(
+            ir.design
+                .names
+                .entries()
+                .keys()
+                .chain(deltas().flat_map(|delta| delta.names.keys())),
+        )
 }
 
 /// The records `kept` and `state` hold together. States that share one count once.

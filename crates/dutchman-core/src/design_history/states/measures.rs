@@ -921,7 +921,7 @@ fn touched<'t>(delta: &StateDelta, holders: &[&Holders<'t>]) -> Option<BTreeSet<
     Some(bodies)
 }
 
-fn record_id(record: &RecordRef) -> &str {
+pub(super) fn record_id(record: &RecordRef) -> &str {
     match record {
         RecordRef::Body(id) => id.as_str(),
         RecordRef::Region(id) => id.as_str(),

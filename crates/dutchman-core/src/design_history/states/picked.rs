@@ -25,7 +25,8 @@ pub(super) const ROWS: usize = 10_000;
 const WALKED_RECORDS: usize = 20_000_000;
 
 /// The most JSON values that the rows read in part from one source hold together. What several
-/// rows share counts once, and a row has to fit whole before it is shared. A flat face takes about 20 of them and a straight edge 35.
+/// rows share counts once, and a row has to fit whole before it is shared. A flat face takes about
+/// 20 of them and a straight edge 35.
 const ROW_VALUES: usize = 4_000_000;
 
 /// The least a part of an assembly gets, when it gets anything: one row with 2,000 faces and
@@ -153,6 +154,8 @@ pub(in crate::design_history) enum Unread {
     Unknown,
     /// The bodies the step works on are too large themselves.
     Large,
+    /// The state has too many bodies or names, which every row lists.
+    Crowded,
     /// The limits of the conversion are used up.
     Spent,
 }
@@ -162,6 +165,7 @@ impl Unread {
         match self {
             Self::Unknown => "the model before it is too large to read whole, and which of its bodies the step works on is not known; this is not supported yet",
             Self::Large => "the bodies it works on are too large to read as they were before it; this is not supported yet",
+            Self::Crowded => "the model before it has more than 10,000 bodies or named faces and edges, too many to read; this is not supported yet",
             Self::Spent => "the model before it is too large to read whole, and the limit on what one conversion reads of such models (4 million values, given to the parts of a design in order) is reached; this is not supported yet",
         }
     }
@@ -366,7 +370,7 @@ impl StateIndex<'_> {
         let state = self.resolve(evaluation).ok_or(Unread::Unknown)?;
         let records = state.state.records();
         if records.bodies.len() > ROWS || state.state.names().len() > ROWS {
-            return Err(Unread::Large);
+            return Err(Unread::Crowded);
         }
         if !take(&self.partial.records, record_count(records)) {
             return Err(self.partial.spend());
@@ -379,7 +383,7 @@ impl StateIndex<'_> {
         if let Some(delta) = after.and_then(|after| difference(evaluation, after)) {
             ids.extend(delta.records.bodies.iter().map(|body| body.id.as_str()));
             ids.extend(delta.records.faces.iter().map(|face| face.id.as_str()));
-            ids.extend(delta.removed.iter().map(|removed| removed.id()));
+            ids.extend(delta.removed.iter().map(super::measures::record_id));
         }
         let part = Part::of(records, bodies_of(records, &ids))
             .filter(|part| part.faces > 0)
@@ -388,7 +392,7 @@ impl StateIndex<'_> {
             return Err(Unread::Large);
         }
         if self.partial.trial {
-            // One row to read is enough to know.
+            // The first row that can be read is enough to know.
             return Err(self.partial.spend());
         }
         let mut row = sample_rows(&state, Some(&part)).ok_or(Unread::Unknown)?;

@@ -50,8 +50,15 @@ pub(super) fn read(
             Some((id.clone(), open?))
         })
         .collect();
-    // The states build on each other: in this order none is composed twice.
-    needed.sort_by_key(|(id, _)| (index.input_visit(id), plan.positions.get(id).copied()));
+    // The steps that stop without a row come first, so that no row another step may not keep takes
+    // their room. The states build on each other: in this order few are composed twice.
+    needed.sort_by_key(|(id, open)| {
+        (
+            *open != Open::Missing,
+            index.input_visit(id),
+            plan.positions.get(id).copied(),
+        )
+    });
     for (id, open) in needed {
         let Some(operation) = operation(&id, plan) else {
             continue;
@@ -59,7 +66,13 @@ pub(super) fn read(
         let row = match index.picked_input(&id, operation) {
             Ok(row) => row,
             Err(why) => {
-                plan.short_of_rows |= why == Unread::Spent;
+                if why == Unread::Spent && plan.short_of_rows.is_none() {
+                    plan.short_of_rows = Some(if open == Open::Missing {
+                        super::Need::Sure
+                    } else {
+                        super::Need::Possible
+                    });
+                }
                 if open > Open::Native {
                     plan.unread_inputs.insert(id, why);
                 }
@@ -142,9 +155,8 @@ fn left_open(
 ) -> Option<Open> {
     let (normalized, _) = ops::without_no_effect_options(operation(id, plan)?);
     let built = ops::project(&normalized, id, plan, sketches, binder);
-    // What this trial bound and noted is not the step's.
+    // What this trial bound is not the step's.
     let _ = binder.take();
-    let _ = binder.take_notes();
     match built {
         Ok((row, _)) => open_in(&row, known),
         Err(_) => Some(Open::Missing),
