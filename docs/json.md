@@ -634,8 +634,9 @@ choices of profiles make that same solid. Otherwise the history stops before it,
 is the whole of a sketch with several profiles. Onshape's whole sketch takes every
 region, so a sketch whose outlines all lie apart needs no confirmation there.
 
-A helical sweep whose profile sketch is on a plane across the coil's axis is rewritten on a plane
-through the axis, because SolidCraft 0.51 needs that. The loss `history/coil-profile-moved` has level
+A helical sweep whose profile sketch is square to the helix at its start keeps that sketch for
+SolidCraft 0.52 and newer. Any other profile sketch on a plane across the coil's axis, and a square
+one for an older SolidCraft, is rewritten on a plane through the axis. The loss `history/coil-profile-moved` has level
 `Info`, names the helical sweep in `subject`, and says the sketch's dimensions were not kept. A profile
 already on a plane through the axis keeps its sketch and gets no such loss.
 

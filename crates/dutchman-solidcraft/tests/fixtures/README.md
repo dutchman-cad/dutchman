@@ -49,7 +49,8 @@ recipes, generated with FreeCAD 1.1.4 (build 4fd3bf320d9566a27e60069fc8387448aaa
 It is a four-turn right-handed AdditiveHelix with a 5 mm pitch, a 10 mm centre radius,
 and a 2 mm circular section. The profile plane is normal to the initial helix tangent.
 The recipe's manifest measures one solid, 792.06459406 mm³. The document includes
-spreadsheet parameters. It was copied unchanged from `generated/freecad-1.1.4/F13a.FCStd`.
+spreadsheet parameters. It was copied unchanged from `generated/freecad-1.1.4/F13a.FCStd`. `F13b-freecad-1.1.4.FCStd` is
+its left-handed variant b, copied unchanged from `generated/freecad-1.1.4/F13b.FCStd`.
 This synthetic fixture is dedicated to the public domain under CC0-1.0.
 
 ## CC0 FreeCAD composite-mirror fixtures

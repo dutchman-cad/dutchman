@@ -743,6 +743,9 @@ pub enum VersionGate {
     EntryRecessTip,
     /// Editable sketch-profile coils.
     SketchProfileCoil,
+    /// A coil's profile sketch square to its path, kept as the source drew it. SolidCraft 0.51
+    /// takes only a sketch on a plane through the coil's axis.
+    PathSquareCoil,
     /// Editable ordered mirror-pattern chains.
     MirrorChain,
     /// Cone and frustum primitives.
@@ -893,6 +896,7 @@ impl VersionGate {
             Self::HistoricalProfileRecovery => SolidCraftVersion::V0_52_0,
             Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
             Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
+            Self::PathSquareCoil => SolidCraftVersion::V0_52_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,

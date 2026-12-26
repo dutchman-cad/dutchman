@@ -4782,54 +4782,364 @@ fn helical_handedness_and_reversal_replay_on_the_correct_side_of_the_axis() {
     }
 }
 
-#[test]
-fn freecad_f13a_maps_its_helix_and_keeps_the_original_for_its_tilted_ends() {
-    let _integration_test = crate::parallel_test();
-    let input =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/F13a-freecad-1.1.4.FCStd");
-    let model = dutchman_core::read(
-        dutchman_core::Format::FreeCadDocument,
-        &input,
-        &mut Report::default(),
-    )
-    .unwrap();
-    let (document, report) = convert(
-        &model,
-        &SolidCraftWriter::new()
-            .verification(Verification::Off)
-            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1)),
+/// The feature of `document` with the id `id`.
+fn step_of<'a>(document: &'a Value, id: &Value) -> &'a Value {
+    let features = document["features"].as_array().unwrap();
+    features.iter().find(|f| f["id"] == *id).unwrap()
+}
+
+/// SolidCraft's answers to `script` on a design.
+fn answers(cli: &Path, design: &[u8], script: &Value) -> Value {
+    let dir = tempfile::tempdir().unwrap();
+    let (input, steps, output) = (
+        dir.path().join("design.solidcraft"),
+        dir.path().join("script.json"),
+        dir.path().join("answers.json"),
     );
-    assert!(
-        history_line(&report).starts_with("2 of 2 features rebuilt"),
-        "{}",
-        history_line(&report)
-    );
-    let coil = document["features"]
+    std::fs::write(&input, design).unwrap();
+    std::fs::write(&steps, script.to_string()).unwrap();
+    assert!(std::process::Command::new(cli)
+        .arg("run")
+        .arg(&steps)
+        .arg("--in")
+        .arg(&input)
+        .arg("--results")
+        .arg("--json-out")
+        .arg(&output)
+        .status()
+        .unwrap()
+        .success());
+    serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap()
+}
+
+/// Whether a design SolidCraft built has a flat round face of 1 mm radius with its center at
+/// `center`, square to `along`.
+fn has_wire_end(cli: &Path, design: &[u8], center: [f64; 3], along: [f64; 3]) -> bool {
+    evaluated(cli, design);
+    let inspect = json!([{"command": "document.inspect", "params": {"measure": true}}]);
+    let bodies = answers(cli, design, &inspect)[0]["bodies"].clone();
+    let script: Vec<Value> = bodies
         .as_array()
         .unwrap()
         .iter()
-        .find(|f| f["type"] == "coil")
-        .unwrap();
-    assert_eq!(coil["axis"], json!([0.0, 0.0, 1.0]));
+        .map(|body| json!({"command": "model.faces", "params": {"body": body["name"]}}))
+        .collect();
+    let listed = answers(cli, design, &json!(script));
+    let vector =
+        |v: &Value| -> Option<[f64; 3]> { serde_json::from_value::<[f64; 3]>(v.clone()).ok() };
+    let faces = listed.as_array().unwrap().iter();
+    let mut faces = faces.flat_map(|body| body["faces"].as_array().unwrap());
+    faces.any(|face| {
+        let (Some(normal), Some(at)) = (vector(&face["plane_normal"]), vector(&face["centroid"]))
+        else {
+            return false;
+        };
+        let square: f64 = normal.iter().zip(along).map(|(a, b)| a * b).sum();
+        (face["area"].as_f64().unwrap() - std::f64::consts::PI).abs() < 1e-6
+            && square.abs() > 1.0 - 1e-9
+            && at.iter().zip(center).all(|(a, b)| (a - b).abs() < 1e-6)
+    })
+}
+
+/// A 1 mm wire on a 10 mm helix of 5 mm pitch about Z, whose sketch is square to the path where
+/// it starts, in the middle of a 10 mm block unless the coil is a new body.
+struct SquareSpring {
+    op: &'static str,
+    law: &'static str,
+    reversed: bool,
+    left: bool,
+    /// An extrude before the coil takes the same sketch.
+    shared: bool,
+}
+
+const WIRE: &str = "f3d:model:sketch#2";
+
+impl SquareSpring {
+    fn turns(&self) -> f64 {
+        if self.op == "new_body" {
+            2.25
+        } else {
+            0.25
+        }
+    }
+
+    /// The wire's center and direction after `turns`.
+    fn at(&self, turns: f64) -> ([f64; 3], [f64; 3]) {
+        let up = if self.reversed { -1.0 } else { 1.0 };
+        let turning = if self.left { -up } else { up };
+        let around = std::f64::consts::TAU * 10.0;
+        let (sin, cos) = (std::f64::consts::TAU * turns).sin_cos();
+        let length = around.hypot(5.0);
+        (
+            [
+                -5.0 + 10.0 * cos,
+                5.0 + 10.0 * turning * sin,
+                5.0 + up * 5.0 * turns,
+            ],
+            [
+                -sin * around / length,
+                turning * cos * around / length,
+                up * 5.0 / length,
+            ],
+        )
+    }
+
+    fn model(&self) -> Model {
+        let mut wire = cube_wire_with_history(10.0, first_profile(), None);
+        let m = &mut wire["model"];
+        let point = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+        let axis_origin = point([-5.0, 5.0, 5.0]);
+        let mut sketch = m["sketches"][0].clone();
+        sketch["id"] = json!(WIRE);
+        sketch["name"] = json!("Wire");
+        sketch["profiles"] = json!([[{"entity": "f3d:model:sketch-entity#11", "reversed": false}]]);
+        sketch["placement"]["frame"] = json!({"origin": axis_origin,
+            "normal": point(self.at(0.0).1), "u_axis": point([1.0, 0.0, 0.0])});
+        m["sketches"].as_array_mut().unwrap().push(sketch);
+        let mut circle = entity(
+            11,
+            json!({"kind": "circle", "center": {"u": 10.0, "v": 0.0}, "radius": 1.0}),
+        );
+        circle["sketch"] = json!(WIRE);
+        m["sketch_entities"].as_array_mut().unwrap().push(circle);
+        m["sketch_constraints"].as_array_mut().unwrap().push(json!({
+            "id": "f3d:model:sketch-constraint#11", "sketch": WIRE,
+            "definition": {"kind": "diameter", "entity": "f3d:model:sketch-entity#11",
+                "parameter": "f3d:model:parameter#11"}}));
+        let height = 5.0 * self.turns();
+        for (key, owner, name, kind, value) in [
+            (11, 3, "Wire", "length", 2.0),
+            (12, 5, "Pitch", "length", 5.0),
+            (13, 5, "Height", "length", height),
+            (14, 5, "Turns", "real", self.turns()),
+        ] {
+            let unit = if kind == "length" { " mm" } else { "" };
+            m["parameters"].as_array_mut().unwrap().push(json!({
+                "id": format!("f3d:model:parameter#{key}"),
+                "owner": format!("f3d:model:feature#{owner}"), "name": name,
+                "expression": format!("{value}{unit}"),
+                "value": {"kind": kind, "value": value}, "ordinal": key, "dependencies": [],
+                "properties": {}}));
+        }
+        let mut drawn = m["features"][0].clone();
+        drawn["id"] = json!("f3d:model:feature#3");
+        drawn["ordinal"] = json!(2);
+        drawn["name"] = json!("Wire sketch");
+        drawn["definition"]["value"]["value"]["sketch"]["sketch"] = json!(WIRE);
+        let mut rod = m["features"][1].clone();
+        rod["id"] = json!("f3d:model:feature#4");
+        rod["ordinal"] = json!(3);
+        rod["name"] = json!("Rod");
+        rod["outputs"] = json!([]);
+        rod["dependencies"] = json!(["f3d:model:feature#3"]);
+        rod["definition"]["value"]["value"]["profile"]["value"]["value"]["sketch"] = json!(WIRE);
+        let mut spring = m["features"][1].clone();
+        spring["id"] = json!("f3d:model:feature#5");
+        spring["ordinal"] = json!(4);
+        spring["name"] = json!("Spring");
+        spring["outputs"] = json!([]);
+        spring["dependencies"] = json!(["f3d:model:feature#3"]);
+        spring["definition"]["value"] = json!({"kind": "helical_sweep", "value": {"op": self.op,
+            "construction": {"profile": {"kind": "sketch", "value": WIRE},
+                "axis_origin": axis_origin, "axis_direction": point([0.0, 0.0, 1.0]),
+                "law": self.law, "pitch": 5.0, "travel": {"kind": "axial", "height": height},
+                "turns": self.turns(), "cone_angle": 0.0, "left_handed": self.left,
+                "reversed": self.reversed, "tolerance": 0.0001,
+                "allow_multi_profile_faces": false}}});
+        let features = m["features"].as_array_mut().unwrap();
+        if self.op == "new_body" {
+            features.clear();
+        }
+        features.push(drawn);
+        if self.shared {
+            features.push(rod);
+        }
+        features.push(spring);
+        cube_model(&wire)
+    }
+
+    /// The ends of the wire that show in what the step leaves.
+    fn ends(&self) -> Vec<f64> {
+        match self.op {
+            "new_body" => vec![0.0, self.turns()],
+            // The start is inside the block, so a join shows only the other end.
+            "join" => vec![self.turns()],
+            _ => vec![0.0],
+        }
+    }
+}
+
+const HELIX_LAWS: [&str; 4] = [
+    "pitch_height_angle",
+    "pitch_turns_angle",
+    "height_turns_angle",
+    "height_turns_growth",
+];
+
+#[test]
+fn a_coil_sketch_square_to_its_path_is_written_as_drawn() {
+    let _integration_test = crate::parallel_test();
+    for op in ["new_body", "join", "cut", "intersect"] {
+        for law in HELIX_LAWS {
+            for (reversed, left, shared) in [
+                (false, false, false),
+                (false, true, false),
+                (true, false, true),
+                (true, true, true),
+            ] {
+                let spring = SquareSpring {
+                    op,
+                    law,
+                    reversed,
+                    left,
+                    shared,
+                };
+                let model = spring.model();
+                for (target, kept) in [("0.51.2", false), ("0.52.0", true), ("0.73.0", true)] {
+                    let writer = SolidCraftWriter::new()
+                        .verification(Verification::Off)
+                        .target_version(Some(target.parse().unwrap()));
+                    let (document, report) = convert(&model, &writer);
+                    let features = document["features"].as_array().unwrap();
+                    let coil = features.iter().find(|f| f["type"] == "coil").unwrap();
+                    let sketch = step_of(&document, &coil["sketch"]);
+                    let case = format!("{op} {law} {reversed} {left} {target}: {sketch}");
+                    assert_eq!(coil["operation"], op, "{case}");
+                    assert_eq!(coil["clockwise"], left, "{case}");
+                    assert_eq!(coil_profile_notes(&report), usize::from(!kept), "{case}");
+                    let curve = &sketch["sketch"]["curves"][0]["type"];
+                    if !kept {
+                        assert_eq!(curve, "ellipse", "{case}");
+                        continue;
+                    }
+                    assert_eq!(curve, "circle", "{case}");
+                    let sized = &sketch["sketch"]["constraints"][0];
+                    assert_eq!(sized["type"], "diameter", "{case}");
+                    assert_eq!(sized["param"], "Wire", "{case}");
+                    let axis = |key: &str| -> [f64; 3] {
+                        serde_json::from_value(sketch["plane"]["plane"][key].clone()).unwrap()
+                    };
+                    let along = spring.at(0.0).1;
+                    for direction in [axis("x_dir"), axis("y_dir")] {
+                        let lean: f64 = direction.iter().zip(along).map(|(a, b)| a * b).sum();
+                        assert!(lean.abs() < 1e-12, "{case}");
+                    }
+                    if shared {
+                        let rod = features.iter().find(|f| f["name"] == "Rod").unwrap();
+                        assert_eq!(rod["sketch"], coil["sketch"], "{case}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn solidcraft_builds_the_ends_of_a_square_coil_sketch_where_the_source_has_them() {
+    let _integration_test = crate::parallel_test();
     let Some(cli) = helix_cli() else { return };
-    let (bytes, report) = written_with(
-        &model,
-        &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
-    );
-    // FreeCAD cuts the ends square to the wire, which climbs at 4.55 degrees; a SolidCraft coil
-    // cuts them in a plane through its axis. That is up to 0.08 mm at the edge of a wire of 1 mm
-    // radius. At each end one half gains what the other loses, so only the area tells.
-    assert_eq!(report.outcome().unwrap().mode, Mode::Import, "{report:?}");
-    assert!(
-        history_line(&report).contains("a body's area is "),
-        "{}",
-        history_line(&report)
-    );
-    let volume = volumes(&cli, &bytes);
-    assert_eq!(volume.len(), 1);
-    // The existing replay bound is area times mesh chord (5e-5 of the body's size).
-    let allowed = 1590.4 * 5e-5 * 22.0;
-    assert!((volume[0] - 792.06459406).abs() <= allowed, "{volume:?}");
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_52_0 {
+        return;
+    }
+    for op in ["new_body", "join", "cut", "intersect"] {
+        for (law, (reversed, left)) in
+            HELIX_LAWS
+                .into_iter()
+                .zip([(false, false), (false, true), (true, false), (true, true)])
+        {
+            let spring = SquareSpring {
+                op,
+                law,
+                reversed,
+                left,
+                shared: op == "new_body",
+            };
+            let design = written(&spring.model()).0;
+            for turns in spring.ends() {
+                let (center, along) = spring.at(turns);
+                assert!(
+                    has_wire_end(&cli, &design, center, along),
+                    "{op} {law} {reversed} {left}: no end square to the wire after {turns} turns"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn freecad_springs_keep_their_tilted_sketch_and_rebuild_their_ends() {
+    let _integration_test = crate::parallel_test();
+    for (name, left) in [
+        ("F13a-freecad-1.1.4.FCStd", false),
+        ("F13b-freecad-1.1.4.FCStd", true),
+    ] {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures")
+            .join(name);
+        let model = dutchman_core::read(
+            dutchman_core::Format::FreeCadDocument,
+            &input,
+            &mut Report::default(),
+        )
+        .unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0)),
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+        let features = document["features"].as_array().unwrap();
+        let coil = features.iter().find(|f| f["type"] == "coil").unwrap();
+        assert_eq!(coil["axis"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(coil["clockwise"], left);
+        let sketch = step_of(&document, &coil["sketch"]);
+        let kinds = |key: &str| -> Vec<String> {
+            let rows = sketch["sketch"][key].as_array().unwrap().iter();
+            rows.map(|row| row["type"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        assert!(kinds("curves").contains(&"circle".to_owned()), "{sketch}");
+        assert!(
+            kinds("constraints").contains(&"diameter".to_owned()),
+            "{sketch}"
+        );
+        let Some(cli) = helix_cli() else { return };
+        let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
+        let (bytes, report) = written_with(&model, &writer);
+        assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
+        assert_eq!(
+            report.outcome().unwrap().check,
+            Check::Verified,
+            "{report:?}"
+        );
+        let around = std::f64::consts::TAU * 10.0 * if left { -1.0 } else { 1.0 };
+        let length = around.hypot(5.0);
+        let along = [0.0, around / length, 5.0 / length];
+        for z in [0.0, 20.0] {
+            assert!(has_wire_end(&cli, &bytes, [10.0, 0.0, z], along), "{name}");
+        }
+
+        // The sketch stood upright, as SolidCraft 0.51 needs it, builds ends up to 0.08 mm off.
+        // At each end one half gains what the other loses, so the volume stays and only the area
+        // tells. The final check must not confirm it.
+        let (_, report) = written_with(
+            &model,
+            &writer.target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_51_2)),
+        );
+        assert_eq!(report.outcome().unwrap().mode, Mode::Import, "{report:?}");
+        assert!(
+            history_line(&report).contains("a body's area is "),
+            "{}",
+            history_line(&report)
+        );
+    }
 }
 
 fn written_with(model: &Model, writer: &SolidCraftWriter) -> (Vec<u8>, Report) {

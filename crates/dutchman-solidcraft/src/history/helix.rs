@@ -96,7 +96,8 @@ pub(crate) fn map(
                 + v * mapped.y_dir.get(i).copied().unwrap_or(0.0)
         });
         // A section can be axial or perpendicular to the path tangent. The latter
-        // is carried by axial_sketch into the equivalent axial ellipse before coil emission.
+        // is kept as it is, or carried by axial_sketch into the equivalent axial ellipse for
+        // SolidCraft 0.51 and older.
         let rel: V3 = std::array::from_fn(|i| {
             center.get(i).copied().unwrap_or(0.0) - base.get(i).copied().unwrap_or(0.0)
         });
@@ -201,15 +202,17 @@ pub(crate) fn map(
             Severity::Info,
             name(feature).unwrap_or("Helix"),
             "history/coil-profile-moved",
-            "coil profile moved into the axis plane for SolidCraft 0.51; its sketch dimensions were not kept",
+            "coil profile moved into the axis plane; its sketch dimensions were not kept",
         );
     }
     Ok(out)
 }
 
-/// The sketch the coil takes its profile from. SolidCraft needs the profile on a plane through
-/// the coil's axis, while a source can sketch it on a plane across the axis: a section normal
-/// to the helix, say, which is tilted by the helix's lead angle. The profile is then carried
+/// The sketch the coil takes its profile from. A sketch on a plane through the coil's axis is
+/// kept. So is one square to the helix at its start, tilted by the lead angle, from SolidCraft
+/// 0.52 on: the coil's ends lie in the sketch's plane, so only that sketch gives the source's
+/// ends. Any other sketch on a plane across the axis, and a square one for an older SolidCraft,
+/// is moved to a plane through the axis, and the coil's ends with it. The profile is carried
 /// into the axial plane through its points along the helix's tangent there. A helical sweep
 /// of the carried profile fills the same tube as the sweep of the original, whose section
 /// along the tangent is the same curve stretched by the lead angle. A sketch only this coil
@@ -271,6 +274,11 @@ fn axial_sketch(
     let turning = if left { -around } else { around };
     let tangent = unit(lin(normal.map(|v| v * turning), axis, pitch))
         .ok_or("its helix tangent is malformed")?;
+    if crate::VersionGate::PathSquareCoil.supported(ctx.target_version)
+        && dot(mapped.normal, tangent).abs() >= 1.0 - 1e-9
+    {
+        return Ok((mapped.feature, false));
+    }
     let carry = |v: V3| lin(v, tangent, -dot(v, normal) / dot(tangent, normal));
     let (ix, iy) = (carry(mapped.x_dir), carry(mapped.y_dir));
     let x = unit(ix)
@@ -931,9 +939,20 @@ mod path_tests {
             ctx.sketches.insert("section".into(), tilted);
             definition["construction"]["left_handed"] = json!(left);
             let mut preceding = [json!({"id":1,"name":"Section"})];
-            let written =
-                map(&feature, &definition, &mut ctx, &mut report, &mut preceding).unwrap();
-            assert_eq!(written["type"], "coil");
+            // SolidCraft 0.52 and newer take the sketch as it is; an older one needs it upright.
+            for (target, kept) in [
+                (crate::SolidCraftVersion::V0_54_1, true),
+                (crate::SolidCraftVersion::V0_51_2, false),
+            ] {
+                ctx.target_version = target;
+                let written =
+                    map(&feature, &definition, &mut ctx, &mut report, &mut preceding).unwrap();
+                assert_eq!(written["type"], "coil");
+                assert_eq!(written["sketch"], 1);
+                assert_eq!(preceding[0].get("sketch").is_none(), kept);
+                assert_eq!(ctx.sketches["section"].normal == normal, kept);
+            }
+            ctx.target_version = crate::SolidCraftVersion::V0_54_1;
             assert_eq!(preceding[0]["sketch"]["curves"][0]["type"], "ellipse");
             assert!(dot(ctx.sketches["section"].normal, [0.0, 0.0, 1.0]).abs() < 1e-9);
             // The same axial component alone is insufficient: this normal points

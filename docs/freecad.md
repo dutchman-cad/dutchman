@@ -226,9 +226,11 @@ supported yet: SolidCraft's sketch-profile coil has no cone angle or radial grow
 spirals map to sweeps on SolidCraft 0.69 or newer; see [history.md](history.md). Replay verification still applies, including fallback when a profile or
 Boolean operation cannot rebuild.
 
-FreeCAD cuts the ends of the wire square to its path, and SolidCraft's coil cuts them along the
-axis. Where such an end shows, as on a spring, the final check finds that difference and the
-design keeps its original geometry.
+FreeCAD cuts the ends of the wire in the plane of its sketch, and so does SolidCraft's coil. A
+sketch square to the path, as for a spring, is kept with its dimensions for SolidCraft 0.52 and
+newer, so the ends match. For an older target, and for a sketch tilted in another way, the
+profile moves to a plane through the axis. Where such an end shows, the final check finds the
+difference and the design keeps its original geometry.
 
 ## Periodic sketch B-splines
 
