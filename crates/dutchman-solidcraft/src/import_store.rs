@@ -205,13 +205,24 @@ fn list<'a>(answer: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// Whether `answer` names an error of its own or of a step, which is where a refused import
-/// shows. A body that can't be measured was taken: SolidCraft stores it without its measures and
-/// gives the same error again when it opens the stored one.
+/// The type SolidCraft gives a step that imports bodies.
+const IMPORT: &str = "BaseFeature";
+
+/// Whether `answer` names an error of its own or of an import, which is where a refused body
+/// shows. Another step that fails says nothing of the bodies: the build tries many that do. A
+/// body that can't be measured was taken: SolidCraft stores it without its measures and gives the
+/// same error again when it opens the stored one.
 fn shows_failure(answer: &Value) -> bool {
     let failed =
         |value: &Value| set(value, "error") || value.get("ok") == Some(&Value::Bool(false));
-    failed(answer) || list(answer, "timeline").iter().any(failed)
+    let other = |row: &Value| {
+        let kind = row.get("type").and_then(Value::as_str);
+        kind.is_some_and(|kind| kind != IMPORT)
+    };
+    failed(answer)
+        || list(answer, "timeline")
+            .iter()
+            .any(|row| failed(row) && !other(row))
 }
 
 /// How many imports the answer to a whole design with a body shows. A suppressed one isn't
@@ -224,7 +235,7 @@ fn imports_shown(answers: &[Value]) -> Option<usize> {
         whole.then(|| {
             rows.iter()
                 .filter(|row| {
-                    row.get("type").and_then(Value::as_str) == Some("BaseFeature")
+                    row.get("type").and_then(Value::as_str) == Some(IMPORT)
                         && !set(row, "suppressed")
                 })
                 .count()
@@ -500,6 +511,23 @@ mod tests {
         for taken in [unmeasured.clone(), answer(Value::Null)] {
             assert!(!shows_failure(&taken), "{taken}");
         }
+
+        // A step that fails after an import isn't the import's refusal, but doesn't hide one.
+        let mut step = with("Fillet", "visible");
+        step["timeline"][1]["error"] = json!("no such edge");
+        let conversion = Conversion::new();
+        let run = conversion.run();
+        import(&run, "a");
+        run.answered(&[step.clone()]);
+        assert!(conversion.all_taken() && !saw_refusal(&conversion.store()));
+        let run = conversion.run();
+        import(&run, "b");
+        step["timeline"][0]["error"] = json!("refused");
+        run.answered(&[step]);
+        assert!(!conversion.all_taken() && saw_refusal(&conversion.store()));
+        assert!(shows_failure(
+            &json!({"timeline": [{"error": "of a step without a type"}]})
+        ));
 
         // A body that can't be measured beside a refused one doesn't hide the refusal.
         let conversion = Conversion::new();
