@@ -30,6 +30,7 @@ use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
 pub(crate) mod carried;
+pub(super) mod flat_moves;
 pub(super) mod settled;
 mod stated;
 
@@ -2482,8 +2483,12 @@ pub(super) fn whole_cylinder(
 /// The refusal for a selected face whose input topology states no boundary edges for it.
 pub(super) const NO_EDGE_GEOMETRY: &str = "its input topology carries no edge geometry for the selected face, so the face's boundary is not known";
 
-/// Reads the boundary of every selected face from the feature's input topology.
-fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+/// The input topology that `value` picks faces of, which has to be `feature`'s own.
+fn input_state<'a>(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context<'a>,
+) -> Result<std::borrow::Cow<'a, Value>, String> {
     let state_id = value
         .get("state")
         .and_then(Value::as_str)
@@ -2499,7 +2504,12 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
-    let state = ctx.whole(state);
+    Ok(ctx.whole(state))
+}
+
+/// Reads the boundary of every selected face from the feature's input topology.
+fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+    let state = input_state(feature, value, ctx)?;
     let state: &Value = &state;
     let ids = value
         .get("faces")

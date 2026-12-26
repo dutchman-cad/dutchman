@@ -7,7 +7,8 @@
 //! For current targets, the unique earlier named body in this part scopes the pick so an
 //! overlapping local face in another part cannot capture it. Ambiguous ownership is refused.
 //! SolidCraft 0.52 adds translation and rotation of one proven planar or whole cylindrical face.
-//! Several whole cylinders that move apart from each other are translated one step each.
+//! Several whole cylinders that move apart from each other are translated one step each, and so
+//! are several flat faces of one body ([`super::face_profile::flat_moves`]).
 
 use std::collections::BTreeSet;
 
@@ -160,7 +161,7 @@ fn map_motion(
         }
     }
     if affine {
-        let points = if !points.is_empty() {
+        let mut points = if !points.is_empty() {
             points
         } else if carried {
             vec![[0.0; 3]]
@@ -194,7 +195,13 @@ fn map_motion(
             }
             if several {
                 let value = selection.get("value").unwrap_or(&Value::Null);
-                face_profile::moves_apart(feature, value, ctx, translate)?;
+                if let Err(why) = face_profile::moves_apart(feature, value, ctx, translate) {
+                    points = crate::VersionGate::FlatFaceMoves
+                        .supported(ctx.target_version)
+                        .then(|| face_profile::flat_moves::steps(feature, value, ctx, translate))
+                        .flatten()
+                        .ok_or(why)?;
+                }
             }
             fields.insert(
                 "translate".into(),
@@ -227,9 +234,10 @@ fn map_motion(
                 {
                     let one = json!({"state": value.get("state"), "faces": [face]});
                     face_profile::transform_proof(feature, &one, ctx, what)?;
-                    // Every face is proven on the body before the first of the steps.
+                    // Every face, also one that needs no step, is proven on the body before the
+                    // first of the steps.
                     if let Some(pending) = ctx.blends.last_mut() {
-                        pending.extra = Some(0);
+                        pending.extra = (points.len() > 1).then_some(0);
                     }
                 }
             } else {
