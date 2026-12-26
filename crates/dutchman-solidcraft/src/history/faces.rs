@@ -995,15 +995,44 @@ fn prove_unnamed_bodies_unwritable(ctx: &mut Context) {
     }
 }
 
+/// Gives out names that no other body has: `base`, or the first free "base (2)", "base (3)".
+struct FreeNames {
+    taken: std::collections::BTreeSet<String>,
+    /// The number to try next for each base. A name once taken stays taken, so none before it
+    /// is free.
+    next: std::collections::HashMap<String, usize>,
+}
+
+impl FreeNames {
+    fn new(ctx: &Context) -> Self {
+        let taken = ctx.named_bodies.iter().map(|(_, name)| name.clone());
+        Self {
+            taken: taken.collect(),
+            next: std::collections::HashMap::new(),
+        }
+    }
+
+    fn take(&mut self, base: &str) -> String {
+        if self.taken.insert(base.to_owned()) {
+            return base.to_owned();
+        }
+        let next = self.next.entry(base.to_owned()).or_insert(2);
+        loop {
+            let name = format!("{base} ({next})");
+            *next = next.saturating_add(1);
+            if self.taken.insert(name.clone()) {
+                return name;
+            }
+        }
+    }
+}
+
 /// STEP emits one surface/solid shape per region, in arena order. Only name that
 /// sequence when its shape count agrees, so an omitted region cannot shift a look.
 pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) -> Vec<String> {
+    let ids: std::collections::HashSet<&str> = ids.iter().copied().collect();
     let mut named = Vec::new();
-    let mut taken: std::collections::BTreeSet<_> = ctx
-        .named_bodies
-        .iter()
-        .map(|(_, name)| name.clone())
-        .collect();
+    let mut free = FreeNames::new(ctx);
     let mut regions = std::collections::BTreeMap::new();
     let mut defaults = false;
     for region in ctx.arena("regions") {
@@ -1037,12 +1066,7 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
             _ => return Vec::new(),
         }
         let base = body.get("name").and_then(Value::as_str).unwrap_or("Body");
-        let mut name = base.to_owned();
-        let mut n = 2;
-        while !taken.insert(name.clone()) {
-            name = format!("{base} ({n})");
-            n += 1;
-        }
+        let name = free.take(base);
         if let Some(region_id) = region.get("id").and_then(Value::as_str) {
             regions.insert(name.clone(), region_id.to_owned());
         }
@@ -1132,18 +1156,9 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
             return Vec::new();
         };
         let mut old_regions = std::mem::take(&mut regions);
-        let mut taken: std::collections::BTreeSet<_> = ctx
-            .named_bodies
-            .iter()
-            .map(|(_, name)| name.clone())
-            .collect();
+        let mut free = FreeNames::new(ctx);
         for (_, name) in &mut named {
-            let mut new = base.clone();
-            let mut n = 2;
-            while !taken.insert(new.clone()) {
-                new = format!("{base} ({n})");
-                n += 1;
-            }
+            let new = free.take(&base);
             if let Some(region) = old_regions.remove(name) {
                 regions.insert(new.clone(), region);
             }
@@ -1738,6 +1753,39 @@ mod flat_face_tests {
 
 #[cfg(test)]
 mod import_tests {
+    #[test]
+    fn bodies_with_one_name_take_the_first_free_number() {
+        let names = [
+            "Lid", "Lid (3)", "Lid", "Lid", "Lid (2)", "Box", "Lid", "Box",
+        ];
+        let ids: Vec<String> = (0..names.len()).map(|at| format!("b{at}")).collect();
+        let bodies = ids.iter().zip(names);
+        let geometry = json!({
+            "bodies": bodies.map(|(id, name)| json!({"id": id, "name": name, "kind": "solid"}))
+                .collect::<Vec<_>>(),
+            "regions": ids.iter()
+                .map(|id| json!({"id": format!("r{id}"), "body": id, "shells": ["s"]}))
+                .collect::<Vec<_>>()
+        });
+        let mut ctx = Context::testing(&geometry);
+        // A name given before counts too.
+        ctx.named_bodies.push(("other".into(), "Box (2)".into()));
+        let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+        assert_eq!(
+            import_names(&mut ctx, &ids, None),
+            [
+                "Lid",
+                "Lid (3)",
+                "Lid (2)",
+                "Lid (4)",
+                "Lid (2) (2)",
+                "Box",
+                "Lid (5)",
+                "Box (3)"
+            ]
+        );
+    }
+
     use super::*;
 
     #[test]

@@ -1041,8 +1041,15 @@ fn local_components_with_threads(
     positions: crate::PartPositions,
     report: &mut Report,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
-    let packed = crate::ir_wire::to_string(&model.ir).map_err(|err| err.to_string())?;
-    let source = slicing::Packed::read(&packed)?;
+    let split = crate::plain_model::Split::of(&model.ir);
+    let outline = split
+        .as_ref()
+        .and_then(|_| crate::plain_model::outline(&model.ir));
+    let packed = crate::ir_wire::to_string(outline.as_ref().unwrap_or(&model.ir))
+        .map_err(|err| err.to_string())?;
+    drop(outline);
+    let mut source = slicing::Packed::read(&packed)?;
+    source.plain = split.as_ref();
     let mut document = source.document()?;
     restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);
     if let Some(model) = document.get_mut("model") {
@@ -1334,7 +1341,7 @@ fn local_components_in_document(
         .iter()
         .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
         .collect();
-    let owned: Vec<&str> = definitions
+    let owned: BTreeSet<&str> = definitions
         .values()
         // The root definition owns the document's loose bodies, rather than a
         // separately placed child. Keep those on the root as before.
@@ -1622,14 +1629,14 @@ fn local_components_in_document(
             ),
         );
     }
-    fn bindings(assembly: &Assembly, kept: &mut BTreeSet<String>) {
+    fn bindings<'a>(assembly: &'a Assembly, kept: &mut BTreeSet<&'a str>) {
         for part in &assembly.parts {
             kept.extend(
                 part.ir
                     .model
                     .appearance_bindings
                     .iter()
-                    .map(|b| b.id.to_string()),
+                    .map(|b| b.id.as_str()),
             );
             if let Some(sub) = &part.assembly {
                 bindings(sub, kept);
@@ -4120,9 +4127,21 @@ impl<'a> Tree<'a> {
         occurrences: &[&'a Value],
         shared: Option<usize>,
     ) -> Result<Vec<Placement>, String> {
-        let definition = |row: &Value| definition_key(row).map(str::to_owned);
+        let look = |row: &'a Value| {
+            let layout = row
+                .get("id")
+                .and_then(Value::as_str)
+                .and_then(|id| self.layouts.of.get(id))
+                .copied();
+            (definition_key(row), layout)
+        };
+        let looks: Vec<_> = occurrences.iter().map(|&row| look(row)).collect();
+        let mut copies = BTreeMap::<_, usize>::new();
+        for look in &looks {
+            *copies.entry(*look).or_default() += 1;
+        }
         let mut placements = Vec::with_capacity(occurrences.len());
-        for occurrence in occurrences {
+        for (occurrence, look) in occurrences.iter().zip(&looks) {
             let id = occurrence.get("id").and_then(Value::as_str).unwrap_or("");
             if let Some(Err(left)) = self.external.get(id) {
                 self.left_out.push(left.clone());
@@ -4130,19 +4149,7 @@ impl<'a> Tree<'a> {
                 continue;
             }
             let index = placements.len();
-            let layout = |row: &Value| {
-                row.get("id")
-                    .and_then(Value::as_str)
-                    .and_then(|id| self.layouts.of.get(id))
-                    .copied()
-            };
-            let copies = occurrences
-                .iter()
-                .filter(|other| {
-                    definition(other) == definition(occurrence)
-                        && layout(other) == layout(occurrence)
-                })
-                .count();
+            let copied = copies.get(look).is_some_and(|&count| count > 1);
             self.path.push(index);
             if let Some(id) = occurrence.get("id").and_then(Value::as_str) {
                 let located = Located {
@@ -4154,7 +4161,7 @@ impl<'a> Tree<'a> {
             }
             // A placement is its own occurrence however many copies sit beside it; what it
             // holds is shared between those copies.
-            let inner = if copies > 1 {
+            let inner = if copied {
                 shared.or(Some(self.path.len()))
             } else {
                 shared
@@ -4550,6 +4557,9 @@ fn slice(
     name: String,
     history: bool,
 ) -> Result<Model, String> {
+    if let Some(split) = slices.plain {
+        return Ok(plain_only(model, split, bodies, name));
+    }
     let document = slices.document;
     let wire = document
         .get("model")
@@ -4909,7 +4919,11 @@ fn slice(
         &carried_features,
         definition,
     )?;
-    Ok(Model {
+    Ok(sliced(model, ir, name))
+}
+
+fn sliced(model: &Model, ir: cadmpeg_ir::CadIr, name: String) -> Model {
+    Model {
         ir,
         fidelity: None,
         name,
@@ -4919,7 +4933,27 @@ fn slice(
         configuration_geometry: Default::default(),
         merge_bodies: false,
         openscad: None,
-    })
+    }
+}
+
+pub(crate) fn plain_only(
+    model: &Model,
+    split: &crate::plain_model::Split,
+    bodies: &[&str],
+    name: String,
+) -> Model {
+    let mut ir = empty_part(&model.ir);
+    (ir.geometry, ir.model) = split.part(&model.ir, bodies);
+    sliced(model, ir, name)
+}
+
+fn empty_part(source: &cadmpeg_ir::CadIr) -> cadmpeg_ir::CadIr {
+    let mut ir = cadmpeg_ir::CadIr::empty();
+    ir.fragment = true;
+    ir.source.clone_from(&source.source);
+    ir.tolerances = source.tolerances;
+    ir.set_scope(source.scope());
+    ir
 }
 
 /// The component's document: `keep`'s rows of `model`, in their order, with the history edits a
@@ -4934,11 +4968,7 @@ fn typed_part(
 ) -> Result<cadmpeg_ir::CadIr, String> {
     let kept = |id: &str| keep.contains_key(id);
     let source = &model.ir;
-    let mut ir = cadmpeg_ir::CadIr::empty();
-    // A component slice is a fragment: its document root can lie outside it.
-    ir.fragment = true;
-    ir.source.clone_from(&source.source);
-    ir.tolerances = source.tolerances;
+    let mut ir = empty_part(source);
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);

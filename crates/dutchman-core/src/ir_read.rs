@@ -89,6 +89,8 @@ impl ReadView {
     }
 
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
+        let outline = crate::plain_model::outline(ir);
+        let ir = outline.as_ref().unwrap_or(ir);
         Ok(Self {
             // Scope readers use the typed model and design arenas only. Projecting
             // model history here serialized geometry and resolved every feature again.

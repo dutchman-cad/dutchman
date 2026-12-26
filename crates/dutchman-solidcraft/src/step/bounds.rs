@@ -1,64 +1,100 @@
 //! Read-only diagnostics for decoded face bounds; never reorder export topology.
-use serde_json::Value;
-use std::collections::BTreeMap;
+use cadmpeg_ir::document::Topology;
+use std::collections::HashMap;
 
 /// Count multi-coedge loops whose edges do not state end vertices.
-pub(super) fn endpoints_unstated(wire: &Value) -> Option<usize> {
-    let geometry = wire.get("geometry")?;
-    let rows = |key: &str| -> Option<BTreeMap<&str, &Value>> {
-        Some(
-            geometry
-                .get(key)?
-                .as_array()?
-                .iter()
-                .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
-                .collect(),
-        )
-    };
-    let edges = rows("edges")?;
-    let coedges = rows("coedges")?;
-    Some(
-        geometry
-            .get("loops")?
-            .as_array()?
-            .iter()
-            .filter(|lp| {
-                let Some(ids) = lp.pointer("/boundary/coedges").and_then(Value::as_array) else {
-                    return false;
-                };
-                (2..=4096).contains(&ids.len())
-                    && ids.iter().any(|id| {
-                        id.as_str()
-                            .and_then(|id| coedges.get(id))
-                            .and_then(|coedge| edges.get(coedge.get("edge")?.as_str()?))
-                            .is_some_and(|edge| edge.pointer("/ends/start").is_none())
-                    })
-            })
-            .count(),
-    )
+pub(super) fn endpoints_unstated(shapes: &Topology) -> usize {
+    let edges: HashMap<_, _> = shapes
+        .edges
+        .iter()
+        .map(|row| (row.id.as_str(), row))
+        .collect();
+    let coedges: HashMap<_, _> = shapes
+        .coedges
+        .iter()
+        .map(|row| (row.id.as_str(), row))
+        .collect();
+    shapes
+        .loops
+        .iter()
+        .filter(|row| {
+            let ids = row.coedges();
+            (2..=4096).contains(&ids.len())
+                && ids.iter().any(|id| {
+                    coedges
+                        .get(id.as_str())
+                        .and_then(|row| edges.get(row.edge.as_str()))
+                        .is_some_and(|edge| edge.ends.is_none())
+                })
+        })
+        .count()
 }
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::unwrap_used)]
     use super::*;
-    use serde_json::json;
 
+    use cadmpeg_ir::ids::{CoedgeId, EdgeId, FaceId, LoopId, VertexId};
+    use cadmpeg_ir::topology::{
+        Coedge, Edge, EdgeCarrier, EdgeEnds, Loop, LoopBoundary, LoopRing, Sense,
+    };
+
+    fn edge(key: &str, ends: Option<[&str; 2]>) -> Edge {
+        let vertex = |key: &str| VertexId::mint(format!("test:model:vertex#{key}")).unwrap();
+        Edge {
+            id: EdgeId::mint(format!("test:model:edge#{key}")).unwrap(),
+            carrier: EdgeCarrier::Free,
+            ends: ends.map(|[start, end]| EdgeEnds::new(vertex(start), vertex(end))),
+            tolerance: None,
+        }
+    }
+
+    fn coedge_id(key: &str) -> CoedgeId {
+        CoedgeId::mint(format!("test:model:coedge#{key}")).unwrap()
+    }
+
+    /// The coedge of the edge with the same key.
+    fn coedge(key: &str) -> Coedge {
+        Coedge {
+            id: coedge_id(key),
+            owner_loop: LoopId::mint("test:model:loop#0").unwrap(),
+            edge: EdgeId::mint(format!("test:model:edge#{key}")).unwrap(),
+            radial_next: coedge_id(key),
+            sense: Sense::Forward,
+            pcurves: Vec::new(),
+            use_curve: None,
+        }
+    }
+
+    fn ring(key: usize, coedges: &[&str]) -> Loop {
+        let coedges = coedges.iter().map(|key| coedge_id(key)).collect();
+        Loop {
+            id: LoopId::mint(format!("test:model:loop#{key}")).unwrap(),
+            face: FaceId::mint("test:model:face#0").unwrap(),
+            boundary: LoopBoundary::Ring(LoopRing::new(coedges, Vec::new()).unwrap()),
+        }
+    }
     #[test]
-    fn a_loop_with_an_edge_that_states_no_vertices_is_counted_and_left_alone() {
-        let wire = json!({"geometry": {
-            "edges": [
-                {"id":"a","ends":{"start":"0","end":"1"}},
-                {"id":"b"},
-                {"id":"c","ends":{"start":"2","end":"0"}}],
-            "coedges": [
-                {"id":"a","edge":"a","sense":"forward"},
-                {"id":"b","edge":"b","sense":"forward"},
-                {"id":"c","edge":"c","sense":"forward"}],
-            "loops":[{"boundary":{"coedges":["a","c","b"]}},
-                     {"boundary":{"coedges":["b"]}}]}});
-        let before = wire.clone();
-        let done = endpoints_unstated(&wire).unwrap();
-        assert_eq!(done, 1);
-        assert_eq!(wire, before);
+    fn a_loop_with_an_edge_that_states_no_vertices_is_counted() {
+        let mut shapes = Topology {
+            edges: vec![
+                edge("a", Some(["0", "1"])),
+                edge("b", None),
+                edge("c", Some(["2", "0"])),
+            ],
+            coedges: ["a", "b", "c"].map(coedge).to_vec(),
+            // A closed edge alone is a whole bound, and one that names no known coedge says nothing.
+            loops: vec![
+                ring(0, &["a", "c", "b"]),
+                ring(1, &["b"]),
+                ring(2, &["a", "c"]),
+                ring(3, &["a", "none"]),
+            ],
+            ..Topology::default()
+        };
+        assert_eq!(endpoints_unstated(&shapes), 1);
+        shapes.edges.retain(|edge| edge.ends.is_some());
+        assert_eq!(endpoints_unstated(&shapes), 0);
     }
 }

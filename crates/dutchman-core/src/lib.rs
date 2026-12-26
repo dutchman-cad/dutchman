@@ -54,6 +54,7 @@ pub mod parallel;
 mod part_positions;
 pub mod parts;
 pub mod placement;
+mod plain_model;
 mod plain_notes;
 pub mod preflight;
 mod progress;
@@ -774,8 +775,30 @@ fn missing_linked_component_names(
 /// The part of `model` holding only `bodies` (CADIR body ids) and what they are made of, named
 /// `name`; why it cannot stand alone, else.
 pub fn with_bodies(model: &Model, bodies: &[&str], name: String) -> Result<Model, String> {
+    if let Some(split) = plain_model::Split::of(&model.ir) {
+        return Ok(assembly::plain_only(model, &split, bodies, name));
+    }
     let document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_only(model, &document, bodies, name)
+}
+
+/// Visits each body as an independent model, stopping when the visitor fails.
+///
+/// # Errors
+/// Returns the visitor's error.
+pub fn each_body<E>(
+    model: &Model,
+    mut each: impl FnMut(Result<Model, String>) -> Result<(), E>,
+) -> Result<(), E> {
+    let split = plain_model::Split::of(&model.ir);
+    for body in &model.ir.geometry.bodies {
+        let ids = [body.id.as_str()];
+        each(match &split {
+            Some(split) => Ok(assembly::plain_only(model, split, &ids, model.name.clone())),
+            None => with_bodies(model, &ids, model.name.clone()),
+        })?;
+    }
+    Ok(())
 }
 
 /// Reads a design from its contents alone, without the file system: for a sandboxed

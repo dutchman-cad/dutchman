@@ -12,6 +12,8 @@ const HISTORY_BODIES: &str = "history_bodies";
 
 #[derive(Deserialize)]
 pub(super) struct Packed<'a> {
+    #[serde(skip)]
+    pub plain: Option<&'a crate::plain_model::Split>,
     #[serde(borrow)]
     geometry: BTreeMap<&'a str, Vec<&'a RawValue>>,
     #[serde(borrow)]
@@ -133,6 +135,7 @@ pub(super) struct Entry<'a> {
 
 pub(super) struct Index<'a> {
     pub document: &'a Value,
+    pub plain: Option<&'a crate::plain_model::Split>,
     pub rows: BTreeMap<String, Entry<'a>>,
     /// Unordered children whose v11 wire stores only the parent pointer.
     pub children: BTreeMap<String, Vec<String>>,
@@ -174,6 +177,7 @@ impl<'a> Index<'a> {
         }
         Self {
             document,
+            plain: None,
             rows: BTreeMap::new(),
             children: BTreeMap::new(),
             bindings,
@@ -207,6 +211,7 @@ impl<'a> Index<'a> {
             output_of: Option<String>,
         }
         let mut index = Self::new(document);
+        index.plain = source.plain;
         for (&arena, rows) in source.geometry.iter().chain(&source.model) {
             for row in rows.iter() {
                 let identity: Identity =

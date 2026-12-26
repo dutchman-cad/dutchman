@@ -479,10 +479,7 @@ fn restate_with_limit(
     split: bool,
 ) -> Result<String, Error> {
     let plan = plan(model)?;
-    let endpoints_unstated = dutchman_core::ir_wire::to_value(&model.ir)
-        .ok()
-        .and_then(|wire| bounds::endpoints_unstated(&wire))
-        .unwrap_or(0);
+    let endpoints_unstated = bounds::endpoints_unstated(&model.ir.geometry);
     if endpoints_unstated > 0 {
         report.push_at(
             Stage::Write,
@@ -675,16 +672,15 @@ pub(crate) fn imports(model: &Model, text: &str, limit: usize) -> Result<Vec<Str
         return Ok(vec![text.to_owned()]);
     }
     let mut parts = Vec::new();
-    for body in &model.ir.geometry.bodies {
-        let id = body.id.to_string();
-        let part = dutchman_core::with_bodies(model, &[id.as_str()], model.name.clone())
-            .map_err(Error::Restate)?;
+    dutchman_core::each_body(model, |part| {
+        let part = part.map_err(Error::Restate)?;
         match guarded(&part, &mut Report::default(), limit, false) {
             Ok(text) => parts.push(text),
             Err(Error::NoGeometry(_)) => {}
             Err(err) => return Err(err),
         }
-    }
+        Ok(())
+    })?;
     if parts.is_empty() {
         return Err(no_geometry());
     }

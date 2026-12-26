@@ -34,6 +34,18 @@ pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
     Ok(document)
 }
 
+/// A view for body and face names and colors. Plain models retain face bounds only
+/// where individual face colors need positions; other models keep the complete view.
+///
+/// # Errors
+/// Returns an error when serialization fails.
+pub fn colors_to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    match crate::plain_model::colors(ir) {
+        Some(colors) => to_value(&colors),
+        None => to_value(ir),
+    }
+}
+
 /// Parameter rows use the same complete scope read as the parameter list and binder.
 /// Angles in the model-history view are radians; the public list uses degrees.
 fn parameter_history(ir: &CadIr, document: &mut Value) {

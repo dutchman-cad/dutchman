@@ -23,6 +23,9 @@
 mod accuracy_tests;
 mod cones;
 mod contents;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::print_stdout)]
+mod cost;
 mod history;
 mod round;
 mod scenes;
@@ -81,6 +84,7 @@ const MOST_REPAINTED_FACES: usize = 1_000_000;
 
 /// RGBA as the crate states it.
 type Paint = [u8; 4];
+type Paints = BTreeMap<Paint, AppearanceId>;
 
 macro_rules! id {
     ($type:ident, $kind:literal, $key:expr) => {
@@ -123,7 +127,7 @@ pub(crate) fn read(
     if let Some(version) = &document.version {
         report.record_source_version(version.clone());
     }
-    let (ir, plain) = build_with(&document, with_history, report)?;
+    let (ir, plain) = build_owned(document, with_history, report)?;
     if ir.geometry.bodies.is_empty() && ir.design.sketches.is_empty() {
         return Err(Error::SketchUp(sketchup_notes::NO_SKETCH.to_owned()));
     }
@@ -211,10 +215,28 @@ fn build(document: &dutchman_skp::Document, report: &mut Report) -> Result<CadIr
     build_with(document, false, report).map(|(ir, _)| ir)
 }
 
-/// The model, and its design as it is without a history when it has one.
+#[cfg(test)]
 fn build_with(
     document: &dutchman_skp::Document,
     with_history: bool,
+    report: &mut Report,
+) -> Result<(CadIr, Option<Design>), Error> {
+    build_owned(document.clone(), with_history, report)
+}
+
+/// The model, and its design as it is without a history when it has one.
+fn build_owned(
+    document: dutchman_skp::Document,
+    with_history: bool,
+    report: &mut Report,
+) -> Result<(CadIr, Option<Design>), Error> {
+    build_retaining(document, with_history, false, report)
+}
+
+fn build_retaining(
+    mut document: dutchman_skp::Document,
+    with_history: bool,
+    retain: bool,
     report: &mut Report,
 ) -> Result<(CadIr, Option<Design>), Error> {
     let mut ir = CadIr::empty();
@@ -222,12 +244,17 @@ fn build_with(
         unit: document.unit.map(unit_symbol),
         ..Definitions::default()
     };
-    let needs_paint = needs_paint(document);
-    let holds = holds_shapes(document);
+    let needs_paint = needs_paint(&document);
+    let holds = holds_shapes(&document);
+    let file_contents = contents(&document, &holds);
+    let mut open = Report::default();
+    report_open(&document, &mut open);
+    let sizes: Vec<Size> = document.parts.iter().map(Size::of).collect();
     let root_at = match document.root {
-        Some(part) => written.add(&mut ir, document, part, None, root())?,
+        Some(part) => written.add(&document, part, None, root())?,
         None => {
             written.list.push(root());
+            written.looks.push(None);
             written.list.len() - 1
         }
     };
@@ -260,7 +287,8 @@ fn build_with(
             continue;
         };
         let paint = paint.filter(|_| needs_paint.get(instance.part) == Some(&true));
-        let definition = written.placed(&mut ir, document, instance.part, paint)?;
+        let faces = sizes.get(instance.part).ok_or_else(missing_part)?.faces;
+        let definition = written.placed(&document, instance.part, paint, faces)?;
         placed_as.push(definition);
         first_copy.entry(definition).or_insert(index);
         let occurrence = id!(OccurrenceId, "occurrence", index as u64);
@@ -283,6 +311,7 @@ fn build_with(
             owner.occurrences.push(occurrence);
         }
     }
+    written.write_bodies(&mut ir, &mut document.parts, &sizes, with_history || retain)?;
     for (body, tag) in &written.tagged {
         tags.entry(tag)
             .or_default()
@@ -305,22 +334,22 @@ fn build_with(
         });
     }
     let plain = if with_history {
-        history::file(&mut ir, document, &written, report)
+        history::file(&mut ir, &document, &written, report)
     } else {
         let none = history::Steps::new();
         written.drawings.file(&mut ir, &written.list, &none);
         None
     };
     ir.model.product_definitions = std::mem::take(&mut written.list);
-    written.report(&ir, document, report);
+    written.report(&ir, &document, report);
     written.drawings.report(report);
-    report.record_sketchup(contents(document, &holds));
+    report.record_sketchup(file_contents);
     report_empty(&holds, report);
-    report_shown(document, report);
-    report_open(document, report);
-    report_faults(document, report);
+    report_shown(&document, report);
+    report.append(open);
+    report_faults(&document, report);
     scenes::report(&document.scenes, report);
-    contents::report(document, report);
+    contents::report(&document, report);
     report_left_out(&document.left_out, report);
     ir.finalize();
     Ok((ir, plain))
@@ -603,16 +632,92 @@ fn needs_paint(document: &dutchman_skp::Document) -> Vec<bool> {
     needs
 }
 
+/// What the bodies of one part take to write once.
+#[derive(Clone, Copy, Default)]
+struct Size {
+    shells: usize,
+    faces: usize,
+    /// The faces with a color of their own.
+    painted: usize,
+    loops: usize,
+    corners: usize,
+}
+
+impl Size {
+    fn of(part: &dutchman_skp::Part) -> Size {
+        let mut size = Size::default();
+        for body in &part.bodies {
+            size.shells = size
+                .shells
+                .saturating_add(body.cavities.len().saturating_add(1));
+            for face in body.all_faces() {
+                size.faces = size.faces.saturating_add(1);
+                size.painted = size
+                    .painted
+                    .saturating_add(usize::from(face.color.is_some()));
+                size.loops = size
+                    .loops
+                    .saturating_add(face.holes.len().saturating_add(1));
+                size.corners = face.holes.iter().fold(
+                    size.corners.saturating_add(face.outer.len()),
+                    |sum, hole| sum.saturating_add(hole.len()),
+                );
+            }
+        }
+        size
+    }
+
+    /// Adds what one more definition with these bodies takes.
+    fn add(&mut self, other: &Size, painted: bool) {
+        let bound = if painted { other.faces } else { other.painted };
+        self.shells = self.shells.saturating_add(other.shells);
+        self.faces = self.faces.saturating_add(other.faces);
+        self.painted = self.painted.saturating_add(bound);
+        self.loops = self.loops.saturating_add(other.loops);
+        self.corners = self.corners.saturating_add(other.corners);
+    }
+
+    /// About how many edges there are: two faces share each one of a closed body. A little more,
+    /// for bodies that are not closed.
+    fn edges(&self) -> usize {
+        (self.corners / 2).saturating_add(self.corners / 16)
+    }
+
+    /// About how many vertices there are, from the count of the rest in a closed body.
+    fn vertices(&self) -> usize {
+        self.edges()
+            .saturating_add(self.loops)
+            .saturating_add(self.shells.saturating_mul(2))
+            .saturating_sub(self.faces.saturating_mul(2))
+    }
+}
+
+impl Size {
+    fn reserve(&self, ir: &mut CadIr) {
+        let geometry = &mut ir.geometry;
+        let _ = geometry.faces.try_reserve_exact(self.faces);
+        let _ = geometry.surfaces.try_reserve_exact(self.faces);
+        let _ = geometry.loops.try_reserve_exact(self.loops);
+        let _ = geometry.coedges.try_reserve_exact(self.corners);
+        let _ = geometry.edges.try_reserve_exact(self.edges());
+        let _ = geometry.curves.try_reserve_exact(self.edges());
+        let _ = geometry.vertices.try_reserve_exact(self.vertices());
+        let _ = geometry.points.try_reserve_exact(self.vertices());
+        let _ = ir.model.appearance_bindings.try_reserve_exact(self.painted);
+    }
+}
+
 /// The definitions written so far, and what to say about them.
 #[derive(Default)]
 struct Definitions {
+    looks: Vec<Option<(usize, Option<Paint>)>>,
     list: Vec<ProductDefinition>,
     /// The definition for each part in each color it is placed with.
     by_look: HashMap<(usize, Option<Paint>), usize>,
     /// The first definition of each part.
     first: HashMap<usize, usize>,
     /// The appearances stated so far.
-    paints: BTreeSet<Paint>,
+    paints: Paints,
     tagged: Vec<(BodyId, String)>,
     degenerate: usize,
     /// Faces left out as they lie on another one.
@@ -633,18 +738,17 @@ impl Definitions {
     /// The definition that places `part` with `paint`, made the first time it is asked for.
     fn placed(
         &mut self,
-        ir: &mut CadIr,
         document: &dutchman_skp::Document,
         part: usize,
         paint: Option<Paint>,
+        faces: usize,
     ) -> Result<usize, Error> {
         if let Some(&at) = self.by_look.get(&(part, paint)) {
             return Ok(at);
         }
         let source = document.parts.get(part).ok_or_else(missing_part)?;
         if let Some(&first) = self.first.get(&part) {
-            let faces = source.bodies.iter().flat_map(|body| body.all_faces());
-            let faces = self.repainted_faces.saturating_add(faces.count());
+            let faces = self.repainted_faces.saturating_add(faces);
             if faces > MOST_REPAINTED_FACES {
                 self.unpainted_copies += 1;
                 return Ok(first);
@@ -661,7 +765,7 @@ impl Definitions {
             mass: None,
             time: None,
         });
-        let at = self.add(ir, document, part, paint, definition)?;
+        let at = self.add(document, part, paint, definition)?;
         self.by_look.insert((part, paint), at);
         self.first.entry(part).or_insert(at);
         Ok(at)
@@ -670,38 +774,89 @@ impl Definitions {
     /// Adds `definition` with the bodies of `part`.
     fn add(
         &mut self,
-        ir: &mut CadIr,
         document: &dutchman_skp::Document,
         part: usize,
         paint: Option<Paint>,
-        mut definition: ProductDefinition,
+        definition: ProductDefinition,
     ) -> Result<usize, Error> {
         let source = document.parts.get(part).ok_or_else(missing_part)?;
         let number = self.list.len();
-        let mut bodies = Vec::with_capacity(source.bodies.len());
-        for (at, body) in source.bodies.iter().enumerate() {
-            let key = IdentityKey::from(number as u64).colon(at as u64);
-            let (lost, round, cylinders) = add_body(ir, &key, body, paint, &mut self.paints)?;
-            let dropped = lost.degenerate;
-            self.degenerate += dropped;
-            self.doubled += lost.doubled;
-            self.round.add(round);
-            bodies.push((body.closed && dropped == 0).then_some(cylinders));
-            let body_id = id!(BodyId, "body", key);
-            let hollows = body.cavities.iter().map(|cavity| &cavity.layer);
-            for tag in std::iter::once(&body.layer).chain(hollows).flatten() {
-                self.tagged.push((body_id.clone(), tag.clone()));
-            }
-            definition.bodies.push(body_id);
-        }
-        self.drawings.add(ir, number, &source.wires)?;
-        self.origins.push(history::Origin {
-            definition: number,
-            part,
-            bodies,
-        });
+        self.looks.push(Some((part, paint)));
+        // Validate the part before adding it to the plan.
+        let _ = source;
         self.list.push(definition);
         Ok(number)
+    }
+
+    /// Writes in definition order and gives up each source body at its last use.
+    fn write_bodies(
+        &mut self,
+        ir: &mut CadIr,
+        parts: &mut [dutchman_skp::Part],
+        sizes: &[Size],
+        history: bool,
+    ) -> Result<(), Error> {
+        let mut all = Size::default();
+        let mut last = vec![None; parts.len()];
+        for (number, look) in self.looks.iter().enumerate() {
+            let Some((part, paint)) = *look else { continue };
+            let size = sizes.get(part).ok_or_else(missing_part)?;
+            all.add(size, paint.is_some());
+            *last.get_mut(part).ok_or_else(missing_part)? = Some(number);
+        }
+        all.reserve(ir);
+        for number in 0..self.looks.len() {
+            let Some((part, paint)) = *self.looks.get(number).ok_or_else(missing_part)? else {
+                continue;
+            };
+            let source = parts.get_mut(part).ok_or_else(missing_part)?;
+            let release = !history && last.get(part) == Some(&Some(number));
+            let mut cylinders_by_body = Vec::with_capacity(source.bodies.len());
+            // A consuming iterator drops one body at a time on the last use.
+            let owned = if release {
+                std::mem::take(&mut source.bodies)
+            } else {
+                Vec::new()
+            };
+            let mut add = |at: usize, body: &dutchman_skp::Body| -> Result<(), Error> {
+                let key = IdentityKey::from(number as u64).colon(at as u64);
+                let (lost, round, cylinders) = add_body(ir, &key, body, paint, &mut self.paints)?;
+                self.degenerate += lost.degenerate;
+                self.doubled += lost.doubled;
+                self.round.add(round);
+                cylinders_by_body.push((body.closed && lost.degenerate == 0).then_some(cylinders));
+                let body_id = id!(BodyId, "body", key);
+                let hollows = body.cavities.iter().map(|cavity| &cavity.layer);
+                for tag in std::iter::once(&body.layer).chain(hollows).flatten() {
+                    self.tagged.push((body_id.clone(), tag.clone()));
+                }
+                self.list
+                    .get_mut(number)
+                    .ok_or_else(missing_part)?
+                    .bodies
+                    .push(body_id);
+                Ok(())
+            };
+            if release {
+                for (at, body) in owned.into_iter().enumerate() {
+                    add(at, &body)?;
+                }
+            } else {
+                for (at, body) in source.bodies.iter().enumerate() {
+                    add(at, body)?;
+                }
+            }
+            self.drawings.add(ir, number, &source.wires)?;
+            if release {
+                source.wires.clear();
+            }
+            self.origins.push(history::Origin {
+                definition: number,
+                part,
+                bodies: cylinders_by_body,
+            });
+        }
+        Ok(())
     }
 
     fn report(&self, ir: &CadIr, document: &dutchman_skp::Document, report: &mut Report) {
@@ -840,6 +995,7 @@ fn transform(m: &[f64; 16]) -> Result<Transform, Error> {
 /// The corners and edges of one body, each stated once and shared by the faces that meet there.
 #[derive(Default)]
 struct Shared {
+    first: First,
     vertices: HashMap<[u64; 3], usize>,
     /// Number of each straight edge, by its two corners, the lower-numbered one first.
     edges: HashMap<(usize, usize), usize>,
@@ -847,8 +1003,40 @@ struct Shared {
     rounds: Rounds,
     /// Edge number by arc number.
     arcs: HashMap<usize, usize>,
-    /// The faces around each edge.
-    around: Vec<Vec<Side>>,
+    edge_count: usize,
+    uses: Vec<(usize, Side)>,
+}
+
+/// Arena offsets let references share the text of an existing identity.
+#[derive(Clone, Copy, Default)]
+struct First {
+    vertices: usize,
+    edges: usize,
+}
+
+impl First {
+    fn of(ir: &CadIr) -> Self {
+        Self {
+            vertices: ir.geometry.vertices.len(),
+            edges: ir.geometry.edges.len(),
+        }
+    }
+
+    fn vertex(self, ir: &CadIr, number: usize) -> Result<VertexId, Error> {
+        self.vertices
+            .checked_add(number)
+            .and_then(|at| ir.geometry.vertices.get(at))
+            .map(|row| row.id.clone())
+            .ok_or_else(|| geometry("a corner is missing"))
+    }
+
+    fn edge(self, ir: &CadIr, number: usize) -> Result<EdgeId, Error> {
+        self.edges
+            .checked_add(number)
+            .and_then(|at| ir.geometry.edges.get(at))
+            .map(|row| row.id.clone())
+            .ok_or_else(|| geometry("an edge is missing"))
+    }
 }
 
 /// One face at an edge.
@@ -876,7 +1064,7 @@ fn add_body(
     key: &IdentityKey,
     body: &dutchman_skp::Body,
     paint: Option<Paint>,
-    paints: &mut BTreeSet<Paint>,
+    paints: &mut Paints,
 ) -> Result<(Lost, Counts, BTreeSet<usize>), Error> {
     let region = id!(RegionId, "region", key.clone());
     let body_id = id!(BodyId, "body", key.clone());
@@ -1012,14 +1200,22 @@ fn add_shell(
     shell: &ShellId,
     faces: &[dutchman_skp::Face],
     doubled: &HashSet<usize>,
-    (paint, paints): (Option<Paint>, &mut BTreeSet<Paint>),
+    (paint, paints): (Option<Paint>, &mut Paints),
     rounds: Rounds,
 ) -> Result<Lost, Error> {
     let mut shared = Shared {
+        first: First::of(ir),
         rounds,
         ..Shared::default()
     };
     let first = (ir.geometry.edges.len(), ir.geometry.curves.len());
+    let corners = faces
+        .iter()
+        .flat_map(|face| std::iter::once(&face.outer).chain(&face.holes))
+        .fold(0_usize, |sum, ring| sum.saturating_add(ring.len()));
+    let _ = shared.uses.try_reserve_exact(corners);
+    let _ = shared.edges.try_reserve(corners / 2);
+    let _ = shared.vertices.try_reserve(corners / 4);
     let mut lost = Lost::default();
     for (index, face) in faces.iter().enumerate() {
         let face_key = key.clone().colon(index as u64);
@@ -1027,84 +1223,110 @@ fn add_shell(
             let Some(round) = shared.rounds.take_face(index) else {
                 continue;
             };
-            add_round_face(ir, key, face_key.clone(), shell, &round, &mut shared)?;
+            let added = add_round_face(ir, key, face_key.clone(), shell, &round, &mut shared)?;
             if let Some(color) = face.color.or(paint) {
-                paint_face(ir, face_key, color, paints);
+                paint_face(ir, face_key, color, paints, added);
             }
         } else if doubled.contains(&index) {
             lost.doubled += 1;
         } else if !add_face(ir, key, face_key.clone(), shell, face, &mut shared)? {
             lost.degenerate += 1;
         } else if let Some(color) = face.color.or(paint) {
-            paint_face(ir, face_key, color, paints);
+            paint_face(ir, face_key, color, paints, true);
         }
     }
-    part_overlaps(ir, key, first, &mut shared.around);
-    for around in &shared.around {
-        let next = around.iter().cycle().skip(1);
-        let ring: Vec<_> = around
-            .iter()
-            .zip(next)
-            .filter_map(|(side, next)| {
-                let next = ir.geometry.coedges.get(next.coedge)?.id.clone();
-                Some((side.coedge, next))
-            })
-            .collect();
-        for (at, next) in ring {
-            if let Some(coedge) = ir.geometry.coedges.get_mut(at) {
-                coedge.radial_next = next;
-            }
-        }
-    }
+    let edge_count = shared.edge_count;
+    let uses = std::mem::take(&mut shared.uses);
+    drop(shared);
+    join_faces(ir, key, first, edge_count, uses);
     Ok(lost)
 }
 
 /// Two faces that leave an edge closer together than this, in radians, count as one on the other.
 const ONE_ANGLE: f64 = 1e-3;
 
-/// Gives faces that lie on another one at an edge an edge of their own there, in the same place.
-///
-/// Where three or more faces share an edge, their order around it has to be known, and faces drawn
-/// on top of each other have none: SolidCraft then leaves out the whole body. Only open bodies have
-/// such edges. `first` is where the edges and the curves of the shell start in the model.
-fn part_overlaps(
+/// Joins compact edge uses in the same order as the original edge lists. The first
+/// shell edge whose sides cannot alternate gets a free side only if none is free already.
+fn join_faces(
     ir: &mut CadIr,
     body: &IdentityKey,
     first: (usize, usize),
-    around: &mut Vec<Vec<Side>>,
+    mut edge_count: usize,
+    mut uses: Vec<(usize, Side)>,
 ) {
-    for number in 0..around.len() {
-        let apart = match around.get_mut(number) {
-            Some(sides) if sides.len() > 2 => take_overlaps(sides),
-            _ => continue,
+    uses.sort_unstable_by_key(|(edge, side)| (*edge, side.coedge));
+    let mut sides = Vec::new();
+    let mut has_free = false;
+    let mut first_bad = None;
+    for around in uses.chunk_by(|a, b| a.0 == b.0) {
+        let Some(&(edge, _)) = around.first() else {
+            continue;
         };
-        for side in apart {
-            give_own_edge(ir, body, first, number, side, around);
+        sides.clear();
+        sides.extend(around.iter().map(|(_, side)| *side));
+        if sides.len() > 2 {
+            for side in take_overlaps(&mut sides) {
+                if own_edge(ir, body, first, edge, edge_count, side) {
+                    edge_count = edge_count.saturating_add(1);
+                    has_free = true;
+                }
+            }
+        }
+        has_free |= sides.len() == 1;
+        if first_bad.is_none() && sides.len() > 2 && !take_turns(ir, &sides) {
+            first_bad = Some((edge, sides.clone()));
+        }
+        link_sides(ir, &sides);
+    }
+    if let Some((edge, mut sides)) = first_bad.filter(|_| !has_free) {
+        if let Some(side) = sides.pop() {
+            own_edge(ir, body, first, edge, edge_count, side);
+            link_sides(ir, &sides);
         }
     }
-    free_an_edge(ir, body, first, around);
+}
+
+fn link_sides(ir: &mut CadIr, sides: &[Side]) {
+    for (side, next) in sides.iter().zip(sides.iter().cycle().skip(1)) {
+        let next = ir
+            .geometry
+            .coedges
+            .get(next.coedge)
+            .map(|row| row.id.clone());
+        if let (Some(coedge), Some(next)) = (ir.geometry.coedges.get_mut(side.coedge), next) {
+            coedge.radial_next = next;
+        }
+    }
 }
 
 /// Gives one face an edge of its own in the place of edge `number`, which it must be taken out of.
-fn give_own_edge(
+fn own_edge(
     ir: &mut CadIr,
     body: &IdentityKey,
     first: (usize, usize),
     number: usize,
+    new_number: usize,
     side: Side,
-    around: &mut Vec<Vec<Side>>,
-) {
-    let edge = ir.geometry.edges.get(first.0 + number).cloned();
-    let curve = ir.geometry.curves.get(first.1 + number).cloned();
+) -> bool {
+    let edge = ir
+        .geometry
+        .edges
+        .get(first.0.saturating_add(number))
+        .cloned();
+    let curve = ir
+        .geometry
+        .curves
+        .get(first.1.saturating_add(number))
+        .cloned();
     let Some((mut edge, mut curve)) = edge.zip(curve) else {
-        return;
+        return false;
     };
-    let key = body.clone().colon(around.len() as u64);
+    let key = body.clone().colon(new_number as u64);
     let Ok(carrier) = EdgeCarrier::new(
         Some(id!(CurveId, "curve", key.clone())),
         edge.carrier.param_range().map(|range| range.get()),
     ) else {
-        return;
+        return false;
     };
     curve.id = id!(CurveId, "curve", key.clone());
     edge.id = id!(EdgeId, "edge", key);
@@ -1114,33 +1336,10 @@ fn give_own_edge(
     }
     ir.geometry.curves.push(curve);
     ir.geometry.edges.push(edge);
-    around.push(vec![side]);
-}
-
-/// Leaves a free edge in a shell that has none, where the faces around an edge can't be the outside
-/// of a solid.
-///
-/// SolidCraft takes a shell without a free edge for a solid. When the faces around one of its edges
-/// don't have material and space between them in turn, it leaves out the whole body. With one free
-/// edge it is a surface, and all of its faces come in.
-fn free_an_edge(
-    ir: &mut CadIr,
-    body: &IdentityKey,
-    first: (usize, usize),
-    around: &mut Vec<Vec<Side>>,
-) {
-    if around.iter().any(|sides| sides.len() == 1) {
-        return;
+    if let Some(coedge) = ir.geometry.coedges.get_mut(side.coedge) {
+        coedge.radial_next = coedge.id.clone();
     }
-    let number = around
-        .iter()
-        .position(|sides| sides.len() > 2 && !take_turns(ir, sides));
-    let Some(number) = number else {
-        return;
-    };
-    if let Some(side) = around.get_mut(number).and_then(Vec::pop) {
-        give_own_edge(ir, body, first, number, side, around);
-    }
+    true
 }
 
 /// Whether the faces around an edge surely have material and space between them in turn, so that each
@@ -1213,30 +1412,42 @@ fn take_overlaps(sides: &mut Vec<Side>) -> Vec<Side> {
 
 /// Binds the appearance of `paint` to a face. A binding, not the face's own color, is what every
 /// writer reads.
-fn paint_face(ir: &mut CadIr, key: IdentityKey, paint: Paint, paints: &mut BTreeSet<Paint>) {
-    let appearance = id!(
-        AppearanceId,
-        "appearance",
-        u64::from(u32::from_be_bytes(paint))
-    );
-    if paints.insert(paint) {
-        ir.model.appearances.push(Appearance {
-            id: appearance.clone(),
-            name: None,
-            asset_guid: None,
-            library_id: None,
-            visual_guid: None,
-            physical_token: None,
-            schema: None,
-            category: None,
-            base_color: color(paint),
-            properties: BTreeMap::new(),
-            textures: Vec::new(),
-        });
-    }
+fn paint_face(ir: &mut CadIr, key: IdentityKey, paint: Paint, paints: &mut Paints, added: bool) {
+    let appearances = &mut ir.model.appearances;
+    let appearance = paints
+        .entry(paint)
+        .or_insert_with(|| {
+            let id = id!(
+                AppearanceId,
+                "appearance",
+                u64::from(u32::from_be_bytes(paint))
+            );
+
+            appearances.push(Appearance {
+                id: id.clone(),
+                name: None,
+                asset_guid: None,
+                library_id: None,
+                visual_guid: None,
+                physical_token: None,
+                schema: None,
+                category: None,
+                base_color: color(paint),
+                properties: BTreeMap::new(),
+                textures: Vec::new(),
+            });
+            id
+        })
+        .clone();
+    // Share the identity when a face was added. Preserve the existing binding target
+    // for an area-less round face too, rather than coloring its preceding face.
+    let face = added
+        .then(|| ir.geometry.faces.last().map(|face| face.id.clone()))
+        .flatten()
+        .unwrap_or_else(|| id!(FaceId, "face", key.clone()));
     ir.model.appearance_bindings.push(AppearanceBinding {
         id: id!(AppearanceBindingId, "appearance-binding", key.clone()),
-        target: InstanceTarget::new(AppearanceTarget::Face(id!(FaceId, "face", key))),
+        target: InstanceTarget::new(AppearanceTarget::Face(face)),
         appearance,
         precedence: None,
         source_entity_id: None,
@@ -1285,7 +1496,7 @@ fn add_round_face(
     shell: &ShellId,
     round: &RoundFace,
     shared: &mut Shared,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let named_after = body.clone().colon(round.named_after as u64);
     let surface = id!(SurfaceId, "surface", named_after.clone());
     if named_after == key {
@@ -1303,8 +1514,7 @@ fn add_round_face(
     };
     let outer = std::iter::once(&round.outer);
     let on = (shell, surface, sense, None);
-    add_bounded(ir, body, key, on, outer, shared)?;
-    Ok(())
+    add_bounded(ir, body, key, on, outer, shared)
 }
 
 /// Adds a face with its loops, the outer one first, or returns false when that has no area.
@@ -1384,18 +1594,22 @@ fn add_loop(
             }
         };
         let coedge = id!(CoedgeId, "coedge", key.clone().colon(index as u64));
-        if let Some(around) = shared.around.get_mut(edge) {
+        {
             // Holes run the other way around, so this looks into the face there too.
             let along = minus(span.end, span.start);
-            around.push(Side {
-                coedge: ir.geometry.coedges.len(),
-                inward: flat.and_then(|normal| normal.cross(along).unit()),
-            });
+            shared.uses.push((
+                edge,
+                Side {
+                    coedge: ir.geometry.coedges.len(),
+                    inward: flat.and_then(|normal| normal.cross(along).unit()),
+                },
+            ));
         }
+        let edge = shared.first.edge(ir, edge)?;
         ir.geometry.coedges.push(Coedge {
             id: coedge.clone(),
             owner_loop: loop_id.clone(),
-            edge: id!(EdgeId, "edge", body.clone().colon(edge as u64)),
+            edge,
             radial_next: coedge.clone(),
             sense: if forward {
                 Sense::Forward
@@ -1452,16 +1666,23 @@ fn edge(
     } else {
         (end, start)
     };
-    let count = shared.around.len();
+    let count = shared.edge_count;
     let index = *shared.edges.entry((from.0, to.0)).or_insert(count);
     if index == count {
-        shared.around.push(Vec::new());
+        shared.edge_count = shared.edge_count.saturating_add(1);
         let along = minus(to.1, from.1);
         let length = along.norm();
         let unit = Vector3::new(along.x / length, along.y / length, along.z / length);
         let line = LineCurve::try_new(point(from.1), unit).map_err(geometry)?;
         let line = SolvedCurveGeometry::Line(line);
-        add_edge(ir, body, index, (line, [0.0, length]), [from.0, to.0])?;
+        add_edge(
+            ir,
+            body,
+            index,
+            (line, [0.0, length]),
+            [from.0, to.0],
+            shared.first,
+        )?;
     }
     Ok(index)
 }
@@ -1483,11 +1704,11 @@ fn arc_edge(
         vertex(ir, body, from, shared)?,
         vertex(ir, body, to, shared)?,
     ];
-    let index = shared.around.len();
+    let index = shared.edge_count;
     shared.arcs.insert(number, index);
-    shared.around.push(Vec::new());
+    shared.edge_count = shared.edge_count.saturating_add(1);
     let circle = SolvedCurveGeometry::Circle(arc.circle);
-    add_edge(ir, body, index, (circle, arc.range), ends)?;
+    add_edge(ir, body, index, (circle, arc.range), ends, shared.first)?;
     Ok(index)
 }
 
@@ -1498,6 +1719,7 @@ fn add_edge(
     index: usize,
     (geometry_of, range): (SolvedCurveGeometry, [f64; 2]),
     [from, to]: [usize; 2],
+    first: First,
 ) -> Result<(), Error> {
     let key = body.clone().colon(index as u64);
     let curve = id!(CurveId, "curve", key.clone());
@@ -1507,11 +1729,11 @@ fn add_edge(
         parameter_range: None,
         source_object: None,
     });
-    let corner = |at: usize| id!(VertexId, "vertex", body.clone().colon(at as u64));
+    let ends = EdgeEnds::new(first.vertex(ir, from)?, first.vertex(ir, to)?);
     ir.geometry.edges.push(Edge {
         id: id!(EdgeId, "edge", key),
         carrier: EdgeCarrier::new(Some(curve), Some(range)).map_err(geometry)?,
-        ends: Some(EdgeEnds::new(corner(from), corner(to))),
+        ends: Some(ends),
         tolerance: None,
     });
     Ok(())
@@ -1556,7 +1778,358 @@ fn geometry(why: impl std::fmt::Display) -> Error {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
+pub(crate) mod tests {
+    fn old_part_overlaps(
+        ir: &mut CadIr,
+        body: &IdentityKey,
+        first: (usize, usize),
+        around: &mut Vec<Vec<Side>>,
+    ) {
+        for number in 0..around.len() {
+            let apart = match around.get_mut(number) {
+                Some(sides) if sides.len() > 2 => take_overlaps(sides),
+                _ => continue,
+            };
+            for side in apart {
+                old_give_own_edge(ir, body, first, number, side, around);
+            }
+        }
+        old_free_an_edge(ir, body, first, around);
+    }
+
+    /// Gives one face an edge of its own in the place of edge `number`, which it must be taken out of.
+    fn old_give_own_edge(
+        ir: &mut CadIr,
+        body: &IdentityKey,
+        first: (usize, usize),
+        number: usize,
+        side: Side,
+        around: &mut Vec<Vec<Side>>,
+    ) {
+        let edge = ir.geometry.edges.get(first.0 + number).cloned();
+        let curve = ir.geometry.curves.get(first.1 + number).cloned();
+        let Some((mut edge, mut curve)) = edge.zip(curve) else {
+            return;
+        };
+        let key = body.clone().colon(around.len() as u64);
+        let Ok(carrier) = EdgeCarrier::new(
+            Some(id!(CurveId, "curve", key.clone())),
+            edge.carrier.param_range().map(|range| range.get()),
+        ) else {
+            return;
+        };
+        curve.id = id!(CurveId, "curve", key.clone());
+        edge.id = id!(EdgeId, "edge", key);
+        edge.carrier = carrier;
+        if let Some(coedge) = ir.geometry.coedges.get_mut(side.coedge) {
+            coedge.edge = edge.id.clone();
+        }
+        ir.geometry.curves.push(curve);
+        ir.geometry.edges.push(edge);
+        around.push(vec![side]);
+    }
+
+    /// Leaves a free edge in a shell that has none, where the faces around an edge can't be the outside
+    /// of a solid.
+    ///
+    /// SolidCraft takes a shell without a free edge for a solid. When the faces around one of its edges
+    /// don't have material and space between them in turn, it leaves out the whole body. With one free
+    /// edge it is a surface, and all of its faces come in.
+    fn old_free_an_edge(
+        ir: &mut CadIr,
+        body: &IdentityKey,
+        first: (usize, usize),
+        around: &mut Vec<Vec<Side>>,
+    ) {
+        if around.iter().any(|sides| sides.len() == 1) {
+            return;
+        }
+        let number = around
+            .iter()
+            .position(|sides| sides.len() > 2 && !take_turns(ir, sides));
+        let Some(number) = number else {
+            return;
+        };
+        if let Some(side) = around.get_mut(number).and_then(Vec::pop) {
+            old_give_own_edge(ir, body, first, number, side, around);
+        }
+    }
+
+    #[test]
+    fn compact_edge_uses_match_the_original_shell_join() {
+        for overlap in [false, true] {
+            for free in [false, true] {
+                let mut ir = groups();
+                let mut around = vec![Vec::new(); ir.geometry.edges.len()];
+                // Three sides at one edge, either apart or with two lying on each other.
+                for (coedge, inward) in [
+                    Vector3::new(1.0, 0.0, 0.0),
+                    Vector3::new(0.0, 1.0, 0.0),
+                    if overlap {
+                        Vector3::new(1.0, 0.0, 0.0)
+                    } else {
+                        Vector3::new(-1.0, 0.0, 0.0)
+                    },
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    around[0].push(Side {
+                        coedge,
+                        inward: Some(inward),
+                    });
+                    ir.geometry.coedges[coedge].edge = ir.geometry.edges[0].id.clone();
+                }
+                if free {
+                    around[1].push(Side {
+                        coedge: 3,
+                        inward: None,
+                    });
+                    ir.geometry.coedges[3].edge = ir.geometry.edges[1].id.clone();
+                }
+                let mut original = ir.clone();
+                let mut expected = around.clone();
+                old_part_overlaps(
+                    &mut original,
+                    &IdentityKey::from(0_u64),
+                    (0, 0),
+                    &mut expected,
+                );
+                for sides in expected {
+                    link_sides(&mut original, &sides);
+                }
+                let count = around.len();
+                let uses = around
+                    .into_iter()
+                    .enumerate()
+                    .flat_map(|(edge, sides)| sides.into_iter().map(move |side| (edge, side)))
+                    .collect();
+                join_faces(&mut ir, &IdentityKey::from(0_u64), (0, 0), count, uses);
+                assert_eq!(
+                    crate::ir_wire::to_string(&ir).unwrap(),
+                    crate::ir_wire::to_string(&original).unwrap()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_part_is_written_once_for_each_size_and_color() {
+        let sized = |size: f64, color| {
+            let mut instance = placed(0, None, color);
+            for at in [0, 5, 10] {
+                instance.transform[at] = size;
+            }
+            instance
+        };
+        let in_color = |color| [1.0, 2.0, 1.0, 2.0].map(|size| sized(size, color));
+        let colors = [None, Some(RED), Some(BLUE)];
+        for (painted, wanted) in [(false, 2 * 3), (true, 2)] {
+            let mut faces = cube(0.0, 1.0);
+            for face in faces.iter_mut().filter(|_| painted) {
+                face.color = Some(RED);
+            }
+            let document = dutchman_skp::Document {
+                parts: vec![part(faces)],
+                instances: colors.into_iter().flat_map(in_color).collect(),
+                ..Default::default()
+            };
+            let limits = dutchman_skp::Limits::default();
+            let document = with_rigid_placements(&document, &limits).unwrap();
+            assert_eq!(document.parts.len(), 2);
+            let ir = build(&document, &mut Report::default()).unwrap();
+            assert_eq!(ir.model.occurrences.len(), 12);
+            assert_eq!(ir.geometry.bodies.len(), wanted);
+            // The root has a definition too.
+            assert_eq!(ir.model.product_definitions.len(), wanted + 1);
+        }
+    }
+
+    #[test]
+    fn an_unwritten_round_face_does_not_paint_the_previous_face() {
+        let mut ir = groups();
+        let previous = ir.geometry.faces.last().unwrap().id.clone();
+        let key = IdentityKey::from(999_u64);
+        paint_face(&mut ir, key.clone(), RED, &mut Paints::new(), false);
+        let binding = ir.model.appearance_bindings.last().unwrap();
+        let AppearanceTarget::Face(face) = &binding.target.entity else {
+            panic!("face binding expected")
+        };
+        assert_eq!(*face, id!(FaceId, "face", key));
+        assert_ne!(*face, previous);
+        let missing = First {
+            vertices: usize::MAX,
+            edges: usize::MAX,
+        };
+        assert!(missing.vertex(&ir, 1).is_err());
+        assert!(missing.edge(&ir, 1).is_err());
+    }
+
+    #[test]
+    fn a_record_names_another_by_the_same_text() {
+        let mut faces = cube(0.0, 10.0);
+        faces[0].color = Some(RED);
+        faces[4].color = Some(RED);
+        let mut hollow = part(faces);
+        hollow.bodies[0].cavities = vec![cavity(2.0, 8.0)];
+        let document = dutchman_skp::Document {
+            parts: vec![part(cube(20.0, 30.0)), hollow],
+            instances: vec![placed(0, None, None), placed(1, None, Some(BLUE))],
+            ..Default::default()
+        };
+        let ir = build(&document, &mut Report::default()).unwrap();
+        let geometry = &ir.geometry;
+        assert_eq!([geometry.edges.len(), geometry.vertices.len()], [36, 24]);
+        // One curve for each edge, and one point for each vertex.
+        assert_eq!([geometry.curves.len(), geometry.points.len()], [36, 24]);
+        let edges = geometry.edges.iter().map(|row| (row.id.as_str(), row));
+        let edges: BTreeMap<_, _> = edges.collect();
+        let points = geometry.points.iter().map(|row| (row.id.as_str(), row));
+        let points: BTreeMap<_, _> = points.collect();
+        let vertices = geometry.vertices.iter();
+        let vertices: BTreeMap<_, _> = vertices.map(|row| (row.id.as_str(), row)).collect();
+        let faces = geometry.faces.iter().map(|row| (row.id.as_str(), row));
+        let faces: BTreeMap<_, _> = faces.collect();
+        for coedge in &geometry.coedges {
+            let edge = edges[coedge.edge.as_str()];
+            assert!(std::ptr::eq(edge.id.as_str(), coedge.edge.as_str()));
+        }
+        for edge in &geometry.edges {
+            let ends = edge.ends.as_ref().unwrap();
+            let [from, to] = [&ends.start, &ends.end].map(|end| {
+                let vertex = vertices[end.as_str()];
+                assert!(std::ptr::eq(vertex.id.as_str(), end.as_str()));
+                points[vertex.point.as_str()].position().get()
+            });
+            // The edge is as long as its range says, so these are its own corners.
+            let range = edge.carrier.param_range().unwrap().get();
+            let away = Vector3::new(to.x - from.x, to.y - from.y, to.z - from.z);
+            assert!((away.norm() - range[1]).abs() < 1e-9);
+        }
+        assert_eq!(ir.model.appearance_bindings.len(), 12);
+        for binding in &ir.model.appearance_bindings {
+            let AppearanceTarget::Face(face) = &binding.target.entity else {
+                panic!("a face expected");
+            };
+            assert!(std::ptr::eq(
+                faces[face.as_str()].id.as_str(),
+                face.as_str()
+            ));
+            // The binding is numbered as its face is.
+            let number = |id: &str| id.split_once('#').unwrap().1.to_owned();
+            assert_eq!(number(binding.id.as_str()), number(face.as_str()));
+        }
+    }
+
+    /// A model with loose geometry, a group with a block in it, and that block twice more, once in
+    /// another color. The block has a hollow body and an open one with walls on each other, and
+    /// both have painted faces.
+    pub(crate) fn groups() -> CadIr {
+        let mut block = part(cube(0.0, 10.0));
+        block.bodies[0].cavities = vec![cavity(2.0, 8.0)];
+        block.bodies[0].faces[1].color = Some(RED);
+        block.bodies[0].layer = Some("Walls".to_owned());
+        let walls = [FLOOR, wall(5.0, 0.0, false), wall(8.0, 0.0, true)];
+        let mut open = part(cube(20.0, 30.0)).bodies.remove(0);
+        open.closed = false;
+        open.faces.extend(walls.map(|outline| dutchman_skp::Face {
+            outer: outline.to_vec(),
+            holes: Vec::new(),
+            color: Some(RED),
+            ..Default::default()
+        }));
+        block.bodies.push(open);
+        let mut group = part(cube(40.0, 50.0));
+        group.name = "Group".to_owned();
+        let mut named = placed(1, Some(0), None);
+        named.name = Some("Left".to_owned());
+        named.hidden = true;
+        named.transform[0] = -1.0;
+        block.bodies[0].hidden = true;
+        let document = dutchman_skp::Document {
+            parts: vec![group, block, part(cube(60.0, 70.0))],
+            instances: vec![
+                placed(0, None, None),
+                named,
+                placed(1, None, None),
+                placed(1, None, Some(BLUE)),
+            ],
+            root: Some(2),
+            ..Default::default()
+        };
+        build(&document, &mut Report::default()).unwrap()
+    }
+
+    pub(crate) fn drawn_model() -> CadIr {
+        let mut block = part(cube(0.0, 10.0));
+        block.wires.push(dutchman_skp::Wire {
+            points: vec![[0.0; 3], [10.0, 0.0, 0.0]],
+            ..Default::default()
+        });
+        let document = dutchman_skp::Document {
+            parts: vec![block],
+            instances: vec![placed(0, None, None)],
+            ..Default::default()
+        };
+        build(&document, &mut Report::default()).unwrap()
+    }
+
+    #[test]
+    fn releasing_source_parts_preserves_bytes_and_every_note() {
+        let mut block = part(cube(0.0, 10.0));
+        block.bodies.push(part(cube(20.0, 30.0)).bodies.remove(0));
+        block.wires.push(dutchman_skp::Wire {
+            points: vec![[0.0; 3], [10.0, 0.0, 0.0]],
+            ..Default::default()
+        });
+        block.notes.push(dutchman_skp::Note::default());
+        let mut mirror = placed(0, None, Some(RED));
+        mirror.transform[0] = -1.0;
+        mirror.hidden = true;
+        let document = dutchman_skp::Document {
+            parts: vec![block, open_part("Lid", dutchman_skp::OpenReason::OneFace)],
+            instances: vec![placed(0, None, None), placed(1, None, None), mirror],
+            untagged_faces: 3,
+            ..Default::default()
+        };
+        for with_history in [false, true] {
+            let read = |retain| {
+                let mut report = Report::default();
+                let (ir, plain) =
+                    build_retaining(document.clone(), with_history, retain, &mut report).unwrap();
+                (
+                    crate::ir_wire::to_string(&ir).unwrap(),
+                    serde_json::to_vec(&plain).unwrap(),
+                    format!("{report:?}"),
+                )
+            };
+            assert_eq!(read(false), read(true));
+        }
+        let sizes: Vec<Size> = document.parts.iter().map(Size::of).collect();
+        let mut parts = document.parts;
+        let mut written = Definitions {
+            looks: vec![Some((0, None)), Some((1, None)), Some((0, Some(RED)))],
+            list: (0..3)
+                .map(|at| ProductDefinition::new(definition_id(at), Storage::Embedded))
+                .collect(),
+            ..Definitions::default()
+        };
+        written
+            .write_bodies(&mut CadIr::empty(), &mut parts, &sizes, false)
+            .unwrap();
+        assert!(parts
+            .iter()
+            .all(|part| part.bodies.is_empty() && part.wires.is_empty()));
+        assert_eq!(
+            written
+                .list
+                .iter()
+                .map(|row| row.bodies.len())
+                .collect::<Vec<_>>(),
+            [2, 1, 2]
+        );
+    }
+
     use std::path::Path;
 
     use super::*;

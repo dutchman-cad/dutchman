@@ -55,7 +55,10 @@ pub(crate) fn saw_model(model: &Model, report: &mut Report) {
     if let Some(file) = &model.source_file {
         saw_stored(file, report);
     }
-    saw_serialized(&model.ir, report);
+    match crate::plain_model::outline(&model.ir) {
+        Some(outline) => saw_serialized(&outline, report),
+        None => saw_serialized(&model.ir, report),
+    }
 }
 
 fn saw_serialized(value: &impl serde::Serialize, report: &mut Report) {
