@@ -716,7 +716,23 @@ pub(super) fn transform_points(
     if let Ok(points) = planar_points(feature, value, ctx) {
         return Ok(points);
     }
-    let faces = boundaries(feature, value, ctx)?;
+    let faces = boundaries(feature, value, ctx).map_err(|why| {
+        // When each face can be read alone, the faces are connected and no edge is there twice.
+        let alone = |face: &Value| {
+            let one = json!({"state": value.get("state"), "faces": [face]});
+            boundaries(feature, &one, ctx).is_ok()
+        };
+        let mut picked = value
+            .get("faces")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        if why == SHARED && picked.all(alone) {
+            flat_moves::NOT_FLAT.to_owned()
+        } else {
+            why
+        }
+    })?;
     let several = faces.len() > 1;
     faces
         .iter()
@@ -2483,6 +2499,9 @@ pub(super) fn whole_cylinder(
 /// The refusal for a selected face whose input topology states no boundary edges for it.
 pub(super) const NO_EDGE_GEOMETRY: &str = "its input topology carries no edge geometry for the selected face, so the face's boundary is not known";
 
+/// The refusal of a selection with an edge that two of its faces have, or one has twice.
+const SHARED: &str = "its selected faces share an edge, or an edge is sampled twice";
+
 /// The input topology that `value` picks faces of, which has to be `feature`'s own.
 fn input_state<'a>(
     feature: &Value,
@@ -2542,9 +2561,7 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
         }) {
             let name = row.get("edge").and_then(Value::as_str).ok_or(BAD)?;
             if used.contains(&name) {
-                return Err(
-                    "its selected faces share an edge, or an edge is sampled twice".to_owned(),
-                );
+                return Err(SHARED.to_owned());
             }
             used.push(name);
             edges.push(edge(row)?);

@@ -196,11 +196,7 @@ fn map_motion(
             if several {
                 let value = selection.get("value").unwrap_or(&Value::Null);
                 if let Err(why) = face_profile::moves_apart(feature, value, ctx, translate) {
-                    points = crate::VersionGate::FlatFaceMoves
-                        .supported(ctx.target_version)
-                        .then(|| face_profile::flat_moves::steps(feature, value, ctx, translate))
-                        .flatten()
-                        .ok_or(why)?;
+                    points = face_profile::flat_moves::steps(feature, value, ctx, translate, why)?;
                 }
             }
             fields.insert(

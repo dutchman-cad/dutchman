@@ -189,30 +189,27 @@ fn a_later_step_picks_its_face_where_the_earlier_ones_left_it() {
 #[test]
 fn moves_that_no_order_makes_safe_stay_refused() {
     let body = pocketed(20.0, 4.0, 16.0);
-    for (distance, faces) in [
+    for (distance, faces, reason) in [
         // Through the outside of the block, which stays.
-        (6.0, ["in right", "in front"]),
+        (6.0, ["in right", "in front"], ORDER),
         // The block turns inside out.
-        (-25.0, ["right", "front"]),
+        (-25.0, ["right", "front"], ORDER),
         // Into the pocket.
-        (-5.0, ["right", "front"]),
+        (-5.0, ["right", "front"], ORDER),
         // Onto the pocket's wall exactly.
-        (-4.0, ["right", "front"]),
-        // No face changes its plane.
-        (6.0, ["back", "front"]),
+        (-4.0, ["right", "front"], ORDER),
+        // No face changes its plane, or hardly.
+        (6.0, ["back", "front"], SLIDES),
+        (0.0005, ["right", "front"], SMALL),
     ] {
         let refused = mapped(&body, &translate(ALONG_X, distance, &faces), |_| {}).unwrap_err();
-        assert!(
-            refused.contains("share an edge") || refused == SEVERAL,
-            "{distance} {faces:?}: {refused}"
-        );
+        assert_eq!(refused, reason, "{distance} {faces:?}");
     }
 }
 
 #[test]
-fn everything_else_keeps_its_refusal() {
+fn every_other_move_is_refused_for_its_own_reason() {
     let body = pocketed(20.0, 4.0, 16.0);
-    let shared = "its selected faces share an edge, or an edge is sampled twice";
     let pair = translate(ALONG_X, 6.0, &["right", "front"]);
     assert!(mapped(&body, &pair, |_| {}).is_ok());
 
@@ -225,7 +222,10 @@ fn everything_else_keeps_its_refusal() {
     );
 
     let older = |ctx: &mut Context| ctx.target_version = crate::SolidCraftVersion::V0_68_0;
-    assert_eq!(mapped(&body, &pair, older).unwrap_err(), shared);
+    assert_eq!(mapped(&body, &pair, older).unwrap_err(), NEWER);
+    // A newer target would not help this one.
+    let through = translate(ALONG_X, 6.0, &["in right", "in front"]);
+    assert_eq!(mapped(&body, &through, older).unwrap_err(), ORDER);
 
     assert!(mapped(&body, &pair, |ctx| ctx.named_bodies.clear())
         .unwrap_err()
@@ -240,10 +240,12 @@ fn everything_else_keeps_its_refusal() {
         .contains("belong to several bodies"));
 
     // A picked face, or one beside it, that isn't flat, and one with an unknown reach anywhere.
-    for (face, kind) in [
-        ("front", "cylinder"),
-        ("top", "cylinder"),
-        ("floor", "sphere"),
+    for (face, kind, reason) in [
+        ("front", "cylinder", NOT_FLAT),
+        ("top", "cylinder", CORNERS),
+        ("floor", "sphere", REACH),
+        ("floor", "torus", REACH),
+        ("floor", "nurbs", REACH),
     ] {
         let mut round = body.clone();
         for row in round["face_geometry"].as_array_mut().unwrap() {
@@ -251,11 +253,11 @@ fn everything_else_keeps_its_refusal() {
                 row["surface"]["kind"] = json!(kind);
             }
         }
-        assert_eq!(mapped(&round, &pair, |_| {}).unwrap_err(), shared, "{face}");
+        assert_eq!(mapped(&round, &pair, |_| {}).unwrap_err(), reason, "{face}");
     }
     let mut unknown = body;
     unknown["face_geometry"].as_array_mut().unwrap().pop();
-    assert_eq!(mapped(&unknown, &pair, |_| {}).unwrap_err(), shared);
+    assert_eq!(mapped(&unknown, &pair, |_| {}).unwrap_err(), UNREAD);
 }
 
 #[test]
@@ -280,10 +282,11 @@ fn only_the_body_that_moves_is_in_the_way() {
             &value,
             &Context::testing(&model),
             [6.0, 0.0, 0.0],
+            SHARED.to_owned(),
         )
     };
     // Without owners, all of it may be one body.
-    assert!(found(&both).is_none());
+    assert_eq!(found(&both).unwrap_err(), ORDER);
     let owners: Vec<Value> = both["faces"]
         .as_array()
         .unwrap()
@@ -295,6 +298,24 @@ fn only_the_body_that_moves_is_in_the_way() {
         .collect();
     both["face_owners"] = json!(owners);
     assert_eq!(found(&both).unwrap().len(), 1);
+
+    // A face with edges that could not be read may be in the way, unless it is on another body.
+    let hidden = |body: Option<&str>| {
+        let mut state = both.clone();
+        state["unsampled_faces"] = json!([{"face": "hidden", "surface": {"kind": "nurbs"}}]);
+        if let Some(body) = body {
+            let owners = state["face_owners"].as_array_mut().unwrap();
+            owners.push(json!({"face": "hidden", "body": body}));
+        }
+        state
+    };
+    assert_eq!(found(&hidden(Some("two"))).unwrap().len(), 1);
+    assert_eq!(found(&hidden(Some("one"))).unwrap_err(), UNREAD);
+    assert_eq!(found(&hidden(None)).unwrap_err(), UNREAD);
+    // A face of the body that no list has.
+    let mut missing = hidden(Some("one"));
+    missing["unsampled_faces"] = json!([]);
+    assert_eq!(found(&missing).unwrap_err(), UNREAD);
 }
 
 #[test]
@@ -317,8 +338,220 @@ fn the_moved_edges_have_to_be_in_the_shape_stored_after_the_step() {
     let (solid, picked) = Solid::read(&pocketed(20.0, 4.0, 16.0), &AROUND).unwrap();
     let (points, end) = solid.moved(&picked, [6.0, 0.0, 0.0]).unwrap();
     assert_eq!(points.len(), 3);
-    assert!(end.is_in(&picked, &pocketed(26.0, 10.0, 22.0)));
-    assert!(!end.is_in(&picked, &pocketed(26.0, 10.0, 21.0)));
-    assert!(!end.is_in(&picked, &pocketed(20.0, 4.0, 16.0)));
-    assert!(!end.is_in(&picked, &json!({})));
+    let after = pocketed(26.0, 10.0, 22.0);
+    assert!(end.is_in(&picked, &after, None));
+    assert!(!end.is_in(&picked, &pocketed(26.0, 10.0, 21.0), None));
+    assert!(!end.is_in(&picked, &pocketed(20.0, 4.0, 16.0), None));
+    assert!(!end.is_in(&picked, &json!({}), None));
+
+    // The stored face has a hole that ours has not.
+    let mut more = after.clone();
+    let mut hole = more["edge_geometry"][0].clone();
+    hole["edge"] = json!("hole");
+    hole["faces"] = json!(["right"]);
+    more["edge_geometry"].as_array_mut().unwrap().push(hole);
+    assert!(!end.is_in(&picked, &more, None));
+
+    // Only the body that moved counts, when its owner is known there.
+    let mut owned = after.clone();
+    let on = |body: &str| -> Value {
+        let faces = after["faces"].as_array().unwrap().iter();
+        faces
+            .map(|face| json!({"face": face, "body": body}))
+            .collect()
+    };
+    owned["face_owners"] = on("one");
+    assert!(end.is_in(&picked, &owned, Some("one")));
+    let mut other = on("two");
+    other[0]["body"] = json!("one");
+    owned["face_owners"] = other;
+    assert!(!end.is_in(&picked, &owned, Some("one")));
+}
+
+/// A solid with flat faces, each given by its corners in order around it.
+fn faceted(corners: &[V3], faces: &[(&str, &[usize])]) -> Value {
+    let mut beside: BTreeMap<(usize, usize), Vec<&str>> = BTreeMap::new();
+    for (name, ring) in faces {
+        for (k, &from) in ring.iter().enumerate() {
+            let to = ring[(k + 1) % ring.len()];
+            let key = (from.min(to), from.max(to));
+            beside.entry(key).or_default().push(*name);
+        }
+    }
+    let edges = beside
+        .iter()
+        .map(|((from, to), faces)| {
+            let (a, b) = (corners[*from], corners[*to]);
+            json!({"edge": format!("{from}-{to}"), "faces": faces, "start": point(a),
+                "end": point(b), "interior": point(scale(add(a, b), 0.5))})
+        })
+        .collect();
+    let geometry = faces
+        .iter()
+        .map(|(name, _)| json!({"face": name, "surface": {"kind": "plane"}}))
+        .collect();
+    state(vec![(edges, geometry)])
+}
+
+/// A prism 10 mm deep along y. Wall `w<k>` runs from corner k of `outline` (x, z) to the next.
+fn prism(outline: &[(f64, f64)]) -> Value {
+    let n = outline.len();
+    let corners: Vec<V3> = [0.0, 10.0]
+        .into_iter()
+        .flat_map(|y| outline.iter().map(move |(x, z)| [*x, y, *z]))
+        .collect();
+    let names: Vec<String> = (0..n).map(|k| format!("w{k}")).collect();
+    let walls: Vec<[usize; 4]> = (0..n)
+        .map(|k| [k, (k + 1) % n, (k + 1) % n + n, k + n])
+        .collect();
+    let (front, back): (Vec<usize>, Vec<usize>) = ((0..n).collect(), (n..2 * n).collect());
+    let mut faces: Vec<(&str, &[usize])> =
+        vec![("front", front.as_slice()), ("back", back.as_slice())];
+    for (name, wall) in names.iter().zip(&walls) {
+        faces.push((name.as_str(), wall.as_slice()));
+    }
+    faceted(&corners, &faces)
+}
+
+fn followed(before: &Value, faces: &[&str], by: V3) -> Result<(usize, Solid, Vec<usize>), String> {
+    let (solid, picked) = Solid::read(before, faces)?;
+    let (points, end) = solid.moved(&picked, by)?;
+    Ok((points.len(), end, picked))
+}
+
+#[test]
+fn a_slanted_wall_moves_along_its_neighbors() {
+    let before = prism(&[(0.0, 0.0), (24.0, 0.0), (20.0, 10.0), (0.0, 10.0)]);
+    let (count, end, picked) = followed(&before, &["w1", "front"], [3.0, 0.0, 0.0]).unwrap();
+    assert_eq!(count, 1);
+    let after = prism(&[(0.0, 0.0), (27.0, 0.0), (23.0, 10.0), (0.0, 10.0)]);
+    assert!(end.is_in(&picked, &after, None));
+    // Straight up, the wall's plane shifts as if it had moved 4 mm along x.
+    let (_, end, picked) = followed(&before, &["w1", "front"], [0.0, 0.0, 10.0]).unwrap();
+    let after = prism(&[(0.0, 0.0), (28.0, 0.0), (24.0, 10.0), (0.0, 10.0)]);
+    assert!(end.is_in(&picked, &after, None));
+    // The top edge would shrink away.
+    assert_eq!(
+        followed(&before, &["w1", "front"], [-21.0, 0.0, 0.0]).unwrap_err(),
+        ORDER
+    );
+}
+
+#[test]
+fn a_wall_beside_a_reflex_corner_stops_before_the_next_one() {
+    let stepped = |x: f64| {
+        prism(&[
+            (0.0, 0.0),
+            (20.0, 0.0),
+            (20.0, 5.0),
+            (x, 5.0),
+            (x, 10.0),
+            (0.0, 10.0),
+        ])
+    };
+    let before = stepped(10.0);
+    for x in [16.0, 4.0] {
+        let (count, end, picked) = followed(&before, &["w2", "w3"], [x - 10.0, 0.0, 0.0]).unwrap();
+        assert_eq!(count, 1);
+        assert!(end.is_in(&picked, &stepped(x), None));
+    }
+    for by in [12.0, -12.0] {
+        assert_eq!(
+            followed(&before, &["w2", "w3"], [by, 0.0, 0.0]).unwrap_err(),
+            ORDER
+        );
+    }
+}
+
+#[test]
+fn a_corner_of_four_faces_is_not_followed() {
+    let pyramid = faceted(
+        &[
+            [0.0; 3],
+            [10.0, 0.0, 0.0],
+            [10.0, 10.0, 0.0],
+            [0.0, 10.0, 0.0],
+            [5.0, 5.0, 5.0],
+        ],
+        &[
+            ("base", &[0, 1, 2, 3]),
+            ("a", &[0, 1, 4]),
+            ("b", &[1, 2, 4]),
+            ("c", &[2, 3, 4]),
+            ("d", &[3, 0, 4]),
+        ],
+    );
+    assert_eq!(
+        followed(&pyramid, &["b", "base"], [1.0, 0.0, 0.0]).unwrap_err(),
+        CORNERS
+    );
+}
+
+/// Half a rim around the x axis through y = z = 5, on the side of `sign`.
+fn half_rim(name: &str, faces: &[&str], x: f64, radius: f64, sign: f64) -> Value {
+    json!({"edge": name, "faces": faces, "start": point([x, 5.0 - radius, 5.0]),
+        "end": point([x, 5.0 + radius, 5.0]), "interior": point([x, 5.0, 5.0 + sign * radius]),
+        "tangent": point([0.0, 1.0, 0.0])})
+}
+
+#[test]
+fn a_cone_shows_how_far_it_reaches_or_is_refused() {
+    // Beside a block that ends at x = 20: a cone with a split rim at x = 40, whose tip nobody
+    // states, and the same one cut off by a second rim.
+    let with = |rims: &[(f64, f64)]| {
+        let mut body = state(vec![sheets(
+            [0.0; 3],
+            [20.0, 10.0, 10.0],
+            [["left", "right"], ["front", "back"], ["bottom", "top"]],
+        )]);
+        let mut add = |key: &str, row: Value| body[key].as_array_mut().unwrap().push(row);
+        add("faces", json!("cone"));
+        add(
+            "face_geometry",
+            json!({"face": "cone", "surface": {"kind": "cone"}}),
+        );
+        for (k, (x, radius)) in rims.iter().enumerate() {
+            let cap = format!("cap{k}");
+            add("faces", json!(cap));
+            add(
+                "face_geometry",
+                json!({"face": cap, "surface": {"kind": "plane"}}),
+            );
+            for sign in [1.0, -1.0] {
+                let name = format!("rim{k}{sign}");
+                add(
+                    "edge_geometry",
+                    half_rim(&name, &["cone", &cap], *x, *radius, sign),
+                );
+            }
+        }
+        body
+    };
+    let moved = |body: &Value| followed(body, &["right", "front"], [6.0, 0.0, 0.0]).map(|f| f.0);
+    assert_eq!(moved(&with(&[(40.0, 4.0)])).unwrap_err(), REACH);
+    assert_eq!(moved(&with(&[(40.0, 4.0), (30.0, 2.0)])), Ok(1));
+
+    // Half of each rim: the cone may go on to its tip, at x = 24.
+    let mut half = with(&[(40.0, 4.0), (32.0, 2.0)]);
+    half["edge_geometry"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|row| !row["edge"].as_str().unwrap().ends_with("-1"));
+    assert_eq!(moved(&half).unwrap_err(), ORDER);
+}
+
+#[test]
+fn connected_faces_that_are_not_all_flat_say_so() {
+    let mut round = pocketed(20.0, 4.0, 16.0);
+    for row in round["edge_geometry"].as_array_mut().unwrap() {
+        // The top of the right face bulges, so that face isn't flat.
+        if row["edge"] == "top/right" || row["edge"] == "right/top" {
+            let mut middle = v3(row.get("interior")).unwrap();
+            middle[0] += 1.0;
+            row["interior"] = point(middle);
+            row["tangent"] = point([0.0, 1.0, 0.0]);
+        }
+    }
+    let pair = translate(ALONG_X, 6.0, &["right", "front"]);
+    assert_eq!(mapped(&round, &pair, |_| {}).unwrap_err(), NOT_FLAT);
 }

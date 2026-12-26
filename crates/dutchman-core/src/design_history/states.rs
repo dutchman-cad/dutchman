@@ -1592,6 +1592,11 @@ impl<'a> StateIndex<'a> {
     /// Whether a comparison of the stored shapes on both sides of `feature` rests on a body the
     /// reader only assumed there. A body that both sides state in a shape of its own counts.
     pub fn rests_on_assumed(&self, feature: &str) -> bool {
+        self.assumes(feature, None)
+    }
+
+    /// [`Self::rests_on_assumed`] for the one body `only`, or for all of them.
+    fn assumes(&self, feature: &str, only: Option<&str>) -> bool {
         if self.doubts.is_empty() {
             return false;
         }
@@ -1612,6 +1617,7 @@ impl<'a> StateIndex<'a> {
             };
             body_records(state.records()).is_none_or(|held| {
                 held.iter()
+                    .filter(|(body, _)| only.is_none_or(|only| body.as_str() == only))
                     .any(|(body, records)| self.doubts.hides(body, records, ends.get(body)))
             })
         })
@@ -2475,6 +2481,29 @@ impl<'a> StateIndex<'a> {
             .filter(whole)
             .ok_or("the file does not store the whole shape right after the step")?;
         Ok((before, after))
+    }
+
+    /// The shape right after `feature`, for a comparison of the body `body` alone: other bodies
+    /// may have faces that could not be sampled, or be left out. `None` when no shape is stored
+    /// there, when that body is only assumed to be the one there, or when a body is left out and
+    /// may be this one.
+    pub fn shape_after(&self, feature: &str, body: Option<&str>) -> Option<Value> {
+        if self.assumes(feature, body) {
+            return None;
+        }
+        let shape = self.result_topology_of(feature, self.result_evaluation(feature)?)?;
+        let list = |key: &str| {
+            shape
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+        };
+        let omits = list("bodies").any(|held| held.as_str() == Some(OMITTED_BODIES));
+        let held = body.is_some_and(|body| {
+            list("face_owners").any(|row| row.get("body").and_then(Value::as_str) == Some(body))
+        });
+        (held || !omits).then_some(shape)
     }
 
     /// The current state that holds the model as it is immediately after `feature`.
