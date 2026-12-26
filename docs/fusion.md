@@ -149,6 +149,11 @@ the previous mapping. Native participant expressions are not interpreted. A join
 with several output bodies still uses the previous mapping because its surviving
 body identities are not established by those outputs.
 
+A join can also touch no body at all, and Fusion then keeps what it adds as separate bodies.
+SolidCraft would put them into the body the join names. When the states stored before and after an
+extrude, revolve, sweep, or loft show that every body stayed as it was and the join only added
+solids, Dutchman writes the step as a new body, so later steps can pick each one.
+
 An extrude whose typed record says its join, cut or intersection applies to only some
 bodies, each picked as a body an earlier feature made, combines with only those bodies on
 SolidCraft 0.69 and newer; those stored targets take the place of the scope inferred from

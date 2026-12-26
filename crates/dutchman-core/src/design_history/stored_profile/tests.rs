@@ -306,3 +306,57 @@ fn a_body_the_reader_only_assumed_picks_no_region() {
     let said = regions_with(&ir, report).unwrap_err();
     assert!(said.contains(TODAY), "{said}");
 }
+
+#[test]
+fn a_join_that_touches_no_body_makes_new_ones() {
+    let part = block("part", [0.; 3], [10., 10., 5.]);
+    let taller = block("part", [0.; 3], [10., 10., 8.]);
+    let pegs = [
+        block("one", [20., 0., 0.], [22., 2., 5.]),
+        block("two", [30., 0., 0.], [32., 2., 5.]),
+    ];
+    let named = json!({"kind": "apply", "op": {"kind": "join"}, "targets": {"kind": "selected",
+        "at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "native", "value": {}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [1]}},
+            "resolved": [{"kind": "body", "value": "synthetic:part:body#0"}]}]}}});
+    let every = json!({"kind": "apply", "op": {"kind": "join"}});
+    let joined = |boolean: &Value, after: &[&Value]| -> Value {
+        let ir = design_only(
+            vec![
+                feature(1, "Base", extrude(2, Some(blind(5.)), new_body())),
+                feature(2, "Join", extrude(1, Some(blind(5.)), boolean.clone())),
+            ],
+            vec![
+                square_sketch(2, 1),
+                rectangles(2, &[[20., 0., 22., 2.], [30., 0., 32., 2.]]),
+            ],
+            None,
+        );
+        let before = [part.clone()];
+        let after: Vec<Value> = after.iter().map(|body| (*body).clone()).collect();
+        let ir = stored(&ir, [state(1, 1, &before), state(2, 2, &after)].into_iter());
+        let (model, _) = project(&ir, &mut Report::default()).unwrap();
+        let rows = model["features"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["id"] == json!(feature_id(2)));
+        row.unwrap()["definition"]["value"]["value"].clone()
+    };
+    for boolean in [&named, &every] {
+        let row = joined(boolean, &[&part, &pegs[0], &pegs[1]]);
+        assert_eq!(row["op"], "new_body", "{row}");
+        assert_eq!(row.get("targets"), None);
+        assert_eq!(row.get("every_input_body"), None);
+        // The body changes as well, nothing is added, or the body is gone: still a join.
+        for after in [
+            &[&taller, &pegs[0], &pegs[1]][..],
+            &[&taller],
+            &[&part],
+            &[&pegs[0], &pegs[1]],
+        ] {
+            let row = joined(boolean, after);
+            assert_eq!(row["op"], "join", "{row}");
+        }
+    }
+    let row = joined(&cut(), &[&part, &pegs[0], &pegs[1]]);
+    assert_eq!(row["op"], "cut");
+}

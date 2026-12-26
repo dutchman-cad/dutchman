@@ -199,6 +199,7 @@ pub(super) fn read(
     let mut steps = BTreeMap::new();
     let mut stored_inputs = BTreeSet::new();
     let mut proven_joins = BTreeMap::new();
+    let mut apart_joins = BTreeSet::new();
     let mut removed_bodies = BTreeMap::new();
     let mut touched_bodies = BTreeMap::new();
     let mut hole_targets = BTreeMap::new();
@@ -367,6 +368,9 @@ pub(super) fn read(
                         proven_joins.insert(id.clone(), body);
                     }
                 }
+                if plan.joins_a_solid(id) && index.joins_apart(id) {
+                    apart_joins.insert(id.clone());
+                }
                 if operation(plan, id).is_some_and(super::body::removes_an_unread_body) {
                     if let Some(bodies) = index.removed_bodies(id) {
                         removed_bodies.insert(id.clone(), bodies);
@@ -469,6 +473,7 @@ pub(super) fn read(
     }
     plan.stored_inputs = stored_inputs;
     plan.proven_joins = proven_joins;
+    plan.apart_joins = apart_joins;
     plan.removed_bodies = removed_bodies;
     plan.touched_bodies = touched_bodies;
     plan.hole_targets = hole_targets;
