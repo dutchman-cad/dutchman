@@ -4141,3 +4141,126 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+/// The design an Alibre part states for a loft between two whole sketches that makes the
+/// part's first solid.
+#[test]
+fn a_loft_between_two_whole_sketches_is_projected() {
+    let (base, base_entities) = square_sketch(1, 1);
+    let (mut top, top_entities) = square_sketch(2, 2);
+    top["plane"] = frame([0.0, 0.0, 20.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+    let section = |n| {
+        let mut form = whole_sketch(n);
+        form["kind"] = json!("profile");
+        json!({"form": form})
+    };
+    let mut ir = design_only(
+        vec![
+            feature(1, "Base", json!({"kind": "sketch", "value": sketch_id(1)})),
+            feature(2, "Top", json!({"kind": "sketch", "value": sketch_id(2)})),
+            feature(
+                3,
+                "Transition",
+                json!({"kind": "loft", "value": {
+                    "sections": [section(1), section(2)], "cross": [], "guides": [],
+                    "shape": {}, "output": output(new_body()),
+                    "native_options": {}, "source_settings": {}}}),
+            ),
+        ],
+        vec![(base, base_entities), (top, top_entities)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{report:?}");
+    let rows = rows(&ir);
+    let loft = operation(rows.last().unwrap());
+    assert_eq!(loft["kind"], "loft");
+    assert_eq!(loft["value"]["op"], "new_body");
+    assert_eq!(loft["value"]["solid"], true);
+    assert_eq!(loft["value"]["sections"].as_array().unwrap().len(), 2);
+}
+
+/// A sweep of a whole sketch along the two lines of a 3D sketch, as an Alibre part states
+/// it, with `output` as the sweep's output.
+fn sweep_along_a_3d_sketch(output: Value) -> CadIr {
+    let (profile, entities) = square_sketch(1, 1);
+    let spatial = "test:design:spatial-sketch#1";
+    let line = |n: u32| format!("test:design:spatial-sketch-entity#{n}");
+    let ir = design_only(
+        vec![
+            feature(
+                1,
+                "Section",
+                json!({"kind": "sketch", "value": sketch_id(1)}),
+            ),
+            feature(
+                2,
+                "Path",
+                json!({"kind": "spatial_sketch", "value": spatial}),
+            ),
+            feature(3, "Sweep", native("test:placeholder")),
+        ],
+        vec![(profile, entities)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let mut section = whole_sketch(1);
+    section["kind"] = json!("profile");
+    wire["design"]["features"][2]["definition"]["operation"] = json!({"kind": "sweep", "value": {
+        "section": section,
+        "path": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+            {"target": {"kind": "spatial_sketch_entity", "value": line(1)}},
+            {"target": {"kind": "spatial_sketch_entity", "value": line(2)}}]}},
+        "controls": {}, "guides": [], "limits": {}, "output": output,
+        "native_options": {}, "source_settings": {}}});
+    wire["design"]["spatial_sketches"] = json!([{"id": spatial, "owner": feature_id(2),
+        "solve": {"status": "current"}, "native_options": {}, "source_settings": {}}]);
+    let entity = |n, origin: [f64; 3], direction: [f64; 3]| {
+        let xyz = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
+        json!({"id": line(n), "sketch": spatial, "roles": [],
+            "native_options": {}, "source_settings": {},
+            "definition": {"kind": "free", "value": {"kind": "bounded", "value": {
+                "carrier": {"kind": "line", "origin": xyz(origin), "direction": xyz(direction)},
+                "range": [0.0, 10.0]}}}})
+    };
+    wire["design"]["spatial_sketch_entities"] = json!([
+        entity(1, [0.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        entity(2, [0.0, 0.0, 10.0], [1.0, 0.0, 0.0]),
+    ]);
+    crate::ir_wire::from_value(wire).unwrap()
+}
+
+#[test]
+fn a_sweep_along_the_lines_of_a_3d_sketch_is_projected() {
+    let mut ir = sweep_along_a_3d_sketch(output(new_body()));
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{report:?}");
+    let rows = rows(&ir);
+    let sweep = operation(rows.last().unwrap());
+    assert_eq!(sweep["kind"], "sweep");
+    assert_eq!(sweep["value"]["shape"]["op"], "new_body");
+    assert_eq!(sweep["value"]["path"]["kind"], "spatial_sketch_curves");
+    assert_eq!(
+        sweep["value"]["path"]["value"]["curves"]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
+#[test]
+fn a_sweep_along_a_3d_sketch_without_a_stated_combination_is_refused() {
+    let mut ir = sweep_along_a_3d_sketch(json!({"body": {"kind": "solid"}}));
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 1, "{report:?}");
+    assert!(
+        report.losses().iter().any(|loss| loss
+            .detail
+            .contains("its sweep combination is not resolved")),
+        "{report:?}"
+    );
+}
