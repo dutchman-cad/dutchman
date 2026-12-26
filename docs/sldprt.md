@@ -270,13 +270,17 @@ direction. Other unmet conditions report their own reason starting with `variabl
 (closed, branched, separate, or partial chains, stations outside the chain, or an older
 target). The editable prefix and original final geometry are retained on a refusal.
 
-In the public CC0 2023/2024 P04d and P04e parts, the variable fillet has one
-opaque generated-edge identity. P04d supplies radius stations `(0, 3 mm)` and
-`(1, 1 mm)`; P04e supplies `(0, 1 mm)` and `(1, 3 mm)`. The decoded model has
-no historical input topology, feature result topology, or design chain start
-selection connecting those stations to spatial endpoints. Feature parameter order
-and final-body edge order cannot establish that missing connection. These parts
-therefore retain the direction refusal; no editable variable fillet is claimed.
+A SolidWorks variable fillet states its chain start by the three faces that meet at the
+vertex of its first radius. cadmpeg resolves that vertex in the stored state before the
+fillet, and Dutchman uses the resolved vertex alone. A start that does not resolve there, or
+that names more than one vertex, is refused with `variable fillets whose stated chain start
+does not resolve to one vertex of their input edges are not supported yet`.
+
+The field that states a straight or a smooth transition is not known. cadmpeg states a
+straight one only where the saved blend proves it: one straight edge between two planes,
+a radius at each end, and both borders of the blend straight along the whole edge. Any
+other variable fillet keeps the refusal `variable fillets that state no radius interpolation
+are not supported yet`.
 
 Profiles from sketch features require SolidCraft 0.45 or newer. Older targets retain
 the original geometry and report "profiles from sketch features require SolidCraft 0.45

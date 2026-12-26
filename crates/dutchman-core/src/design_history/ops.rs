@@ -2911,6 +2911,54 @@ mod blend_tests {
         }
     }
 
+    /// A SolidWorks chain start names the three faces that meet at its vertex. The vertex is
+    /// the one that pick resolves to; its faces and its native lists alone name none.
+    #[test]
+    fn a_chain_start_named_by_its_faces_is_the_vertex_it_resolves_to() {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
+        let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
+        let face = |index: u32| json!({"kind":"native","value":{"codec":"sldprt","value":{"kind":"integers","value":[74, index]}}});
+        let first = json!([{"kind":"vertex","value":"first"}]);
+        for (resolved, expected) in [
+            (Some(first), json!({"vertex":"first"})),
+            (None, json!({})),
+            (Some(json!([])), json!({})),
+            (
+                Some(json!([{"kind":"vertex","value":"first"},{"kind":"vertex","value":"last"}])),
+                json!({}),
+            ),
+        ] {
+            let mut pick = json!({
+                "target":{"kind":"entity","value":{"kind":"meeting","value":{"faces":[face(3),face(2),face(4)]}}},
+                "native":{"codec":"sldprt","value":{"kind":"integers","value":[74, 3, 74, 2, 74, 4]}}
+            });
+            if let Some(resolved) = resolved {
+                pick["resolved"] = resolved;
+            }
+            let operation = json!({"sets":[{"kind":"edges","edges":selection,"section":{"size":{"kind":"variable","value":{
+                "points":[
+                    {"at":{"kind":"parameter","value":{"along":{"kind":"chain"},"fraction":{"kind":"literal","value":0.0}}},"value":{"kind":"literal","value":3.0}},
+                    {"at":{"kind":"parameter","value":{"along":{"kind":"chain"},"fraction":{"kind":"literal","value":1.0}}},"value":{"kind":"literal","value":1.0}}
+                ],
+                "law":{"kind":"linear"},
+                "chain_start":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}}
+            }}}}],"native_options":{},"source_settings":{}});
+            let (mapped, _) = blend(
+                "fillet",
+                &operation,
+                "blend",
+                std::slice::from_ref(&state),
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
+            assert_eq!(
+                mapped["value"]["groups"][0]["radius"]["stations"]["chain_start"],
+                expected
+            );
+        }
+    }
+
     #[test]
     fn typed_fillet_sets_keep_their_input_edges_and_radius() {
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
