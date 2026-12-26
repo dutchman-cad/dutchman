@@ -11994,6 +11994,194 @@ mod tests {
         }
     }
 
+    /// One timeline of two components: three steps of Block, then two of Other. Block's second
+    /// step ends on a face as it was after Other's first step, and the source stores that state.
+    #[test]
+    fn a_component_slice_keeps_a_face_pinned_to_a_step_of_another_component() {
+        use crate::design_history::tests as design;
+        let ours =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        let rows = |topology: &Value| -> Vec<(String, String)> {
+            topology
+                .as_object()
+                .unwrap()
+                .iter()
+                .flat_map(|(arena, rows)| {
+                    rows.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(move |row| (arena.clone(), row["id"].as_str().unwrap().to_owned()))
+                })
+                .collect()
+        };
+        let mut text = ours.to_string();
+        for (_, id) in rows(&ours) {
+            text = text.replace(&format!("\"{id}\""), &format!("\"{id}-other\""));
+        }
+        let theirs: Value = serde_json::from_str(&text).unwrap();
+        let (block, other) = (&ours["bodies"][0]["id"], &theirs["bodies"][0]["id"]);
+        let (face, plane) = ours["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|face| {
+                let surface = ours["surfaces"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|surface| surface["id"] == face["surface"])?;
+                let plane = surface.pointer("/geometry/value")?;
+                let (origin, normal) = (&plane["origin"], &plane["normal"]);
+                (origin["z"].as_f64()? > 1.0 && normal["z"].as_f64()?.abs() > 0.5)
+                    .then_some((&face["id"], plane))
+            })
+            .unwrap();
+        let after =
+            |n| json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(n)}});
+        let to_face = json!({"kind": "between", "start": {"kind": "at_origin"},
+            "end": {"kind": "to_geometry", "value": {"target": {
+                "at": {"kind": "pinned", "value": after(4)},
+                "picks": {"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {}},
+                    "witness": {"curves": [], "surface": plane},
+                    "resolved": [{"kind": "face", "value": face}]}]}}}}});
+        let step = |n, span| {
+            design::feature(
+                n,
+                "Step",
+                design::extrude(1, Some(span), design::new_body()),
+            )
+        };
+        let blind = || design::blind(2.0);
+        let mut model = component_histories(
+            design::scopes(
+                vec![
+                    step(1, blind()),
+                    step(2, to_face),
+                    step(3, blind()),
+                    step(4, blind()),
+                    step(5, blind()),
+                ],
+                vec![design::square_sketch(1, 1)],
+                &[],
+            ),
+            "other",
+            true,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut both = ours.clone();
+        for (arena, rows) in both.as_object_mut().unwrap() {
+            rows.as_array_mut()
+                .unwrap()
+                .extend(theirs[arena].as_array().unwrap().iter().cloned());
+        }
+        wire["geometry"] = both;
+        let definitions = wire["model"]["product_definitions"].clone();
+        for (at, body) in [block, other].into_iter().enumerate() {
+            wire["model"]["product_definitions"][at]["bodies"] = json!([body]);
+        }
+        for (at, owner) in [0, 0, 0, 1, 1].into_iter().enumerate() {
+            wire["design"]["features"][at]["component"] = definitions[owner]["id"].clone();
+        }
+        let root = json!("synthetic:fixture:definition#file");
+        wire["design"]["scopes"][0]["definition"] = root.clone();
+        wire["design"]["scopes"][0]["current"] = json!([
+            {"at": after(5), "bodies": [block, other], "poses": [], "status": "current"}]);
+        // Every step but Block's first and Other's first moved a point of its own body.
+        let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        let moved = |body: &Value, x: f64| {
+            let mut point = body["points"][0].clone();
+            point["position"]["x"] = json!(x);
+            point
+        };
+        let points = |points: Vec<Value>| {
+            let mut records = nothing.clone();
+            records["points"] = json!(points);
+            records
+        };
+        let removed: Vec<Value> = rows(&theirs)
+            .into_iter()
+            .map(|(arena, id)| {
+                let kind = match arena.as_str() {
+                    "bodies" => "body",
+                    "vertices" => "vertex",
+                    name => name.strip_suffix('s').unwrap(),
+                };
+                json!({"kind": kind, "value": id})
+            })
+            .collect();
+        let state = |n: u32, records: Value, removed: &[Value]| {
+            let base = if n == 4 {
+                json!({"kind": "current", "value": after(5)})
+            } else {
+                json!({"kind": "evaluation",
+                    "value": format!("test:design:evaluation#after-{}", n + 1)})
+            };
+            json!({"id": format!("test:design:evaluation#after-{n}"), "scope": root,
+                "status": "current", "of": {"kind": "state", "value": after(n)},
+                "content": {"base": base, "delta": {"records": records, "removed": removed,
+                    "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+        };
+        // Also with a step of Other's that changes Block's body, and without the pinned state.
+        for (theirs_changes_block, stored, pinned_to) in
+            [(false, true, 3), (true, true, 4), (false, false, 4)]
+        {
+            let mut wire = wire.clone();
+            let mut states = vec![
+                state(4, points(vec![moved(&theirs, -5.0)]), &[]),
+                state(
+                    3,
+                    if theirs_changes_block {
+                        points(vec![moved(&ours, -3.0)])
+                    } else {
+                        nothing.clone()
+                    },
+                    &removed,
+                ),
+                state(2, points(vec![moved(&ours, -4.0)]), &[]),
+                state(1, points(vec![moved(&ours, -6.0)]), &[]),
+            ];
+            if !stored {
+                states.remove(0);
+                states[0]["content"]["base"] = json!({"kind": "current", "value": after(5)});
+            }
+            wire["design"]["evaluations"] = json!(states);
+            *model.ir = crate::test_products::read(&wire);
+            let (assembly, _) = local_components_with_threads(
+                &model,
+                &BTreeMap::new(),
+                1,
+                crate::PartPositions::LastShown,
+                &mut Report::default(),
+            )
+            .unwrap()
+            .unwrap();
+            let part = assembly.parts.iter().find(|part| part.name == "Block");
+            let part = &part.unwrap().ir;
+            let case = format!("{theirs_changes_block} {stored}");
+            let features = serde_json::to_value(&part.design.features).unwrap();
+            let step = features
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == json!(design::feature_id(2)))
+                .unwrap();
+            assert_eq!(
+                step.pointer("/definition/operation/value/span/end/value/target/at/value"),
+                Some(&after(pinned_to)),
+                "{case}: {step}"
+            );
+            let (rows, _) = crate::design_history::project(part, &mut Report::default()).unwrap();
+            let rows = rows.to_string();
+            assert_eq!(
+                rows.contains("does not come before it"),
+                pinned_to == 4,
+                "{case}: {rows}"
+            );
+        }
+    }
+
     /// One timeline of two components: Block's step, Other's step, then a second step of Block.
     /// The states run back from the current bodies of both, as a Fusion design stores them.
     #[test]

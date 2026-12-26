@@ -1068,6 +1068,18 @@ pub(super) struct Timeline<'a> {
     pub members: &'a [String],
     /// The container the slice's kept features stand in.
     pub container: &'a ContainerId,
+    /// The features that picks of the slice are pinned to and the slice leaves out.
+    pub pins: &'a BTreeSet<String>,
+}
+
+/// What a slice keeps of the stored states.
+#[derive(Default)]
+pub(super) struct Retained {
+    pub evaluations: Vec<Evaluation>,
+    /// The kept feature after which the slice holds the state that the source holds after a
+    /// feature of [`Timeline::pins`], by that feature. Only where the source stores both and no
+    /// state between them changes anything of the slice's bodies.
+    pub same: BTreeMap<String, String>,
 }
 
 /// The stored states of `timeline` over the bodies of `slice`, for the features `slice` keeps.
@@ -1077,7 +1089,7 @@ pub(super) fn retain(
     source: &CadIr,
     index: &Index,
     timeline: &Timeline<'_>,
-) -> Result<Vec<Evaluation>, String> {
+) -> Result<Retained, String> {
     let rows = &source.design.evaluations;
     // The number of members of the source history that stand before a position.
     let ranks: HashMap<&str, usize> = timeline
@@ -1118,7 +1130,7 @@ pub(super) fn retain(
         .filter_map(|feature| Some((*ranks.get(feature.id.as_str())?, feature.id.as_str())))
         .collect();
     if kept.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Retained::default());
     }
 
     // The bodies of the slice: those it ends with, those its features name, and those its
@@ -1136,15 +1148,9 @@ pub(super) fn retain(
             bodies.extend(index.bodies(id));
         }
     }
-    let mut candidates = Vec::new();
-    for at in 0..rows.len() {
-        let Some((_, content, position)) = state(at) else {
-            continue;
-        };
-        let here = rank(position);
-        if let Some(here) = here {
-            candidates.push((here, at));
-        }
+    // The members between a state and the one it is stored against: their work is its difference.
+    let span = |content: &StateContent, position: &Position| {
+        let here = rank(position)?;
         let base = match &content.base {
             StateBase::Empty => Some(0),
             StateBase::Current(position) => rank(position),
@@ -1152,12 +1158,20 @@ pub(super) fn retain(
                 .get(id.as_str())
                 .and_then(|at| state(*at))
                 .and_then(|(_, _, position)| rank(position)),
-        };
-        // The difference between two states is the work of the members between them.
-        let (Some(here), Some(base)) = (here, base) else {
+        }?;
+        Some((here.min(base), here.max(base)))
+    };
+    let mut candidates = Vec::new();
+    for at in 0..rows.len() {
+        let Some((_, content, position)) = state(at) else {
             continue;
         };
-        let (from, to) = (here.min(base), here.max(base));
+        if let Some(here) = rank(position) {
+            candidates.push((here, at));
+        }
+        let Some((from, to)) = span(content, position) else {
+            continue;
+        };
         if !kept
             .keys()
             .any(|rank| (from..to).contains(&rank.saturating_sub(1)))
@@ -1207,6 +1221,35 @@ pub(super) fn retain(
                     entry.insert((at, Position::After(Member::Feature(member))));
                 }
             }
+        }
+    }
+
+    // Nothing of the slice's bodies differs between two positions when every difference stored
+    // across a part of that way leaves them alone. One that can't be placed says nothing.
+    let unchanged = |from: usize, to: usize| {
+        touched.iter().all(|at| {
+            state(*at).is_none_or(|(_, content, position)| {
+                span(content, position).is_some_and(|(low, high)| high <= from || low >= to)
+            })
+        })
+    };
+    let mut same = BTreeMap::new();
+    for pin in timeline.pins {
+        let Some(&there) = ranks.get(pin.as_str()) else {
+            continue;
+        };
+        if !candidates.iter().any(|(rank, _)| *rank == there) {
+            continue;
+        }
+        let Some((feature_rank, feature)) = kept.range(..there).next_back() else {
+            continue;
+        };
+        let Some((at, _)) = chosen.get(feature_rank) else {
+            continue;
+        };
+        let here = candidates.iter().find(|(_, state)| state == at);
+        if here.is_some_and(|(here, _)| unchanged((*here).min(there), (*here).max(there))) {
+            same.insert(pin.clone(), (*at, (*feature).to_owned()));
         }
     }
 
@@ -1293,7 +1336,14 @@ pub(super) fn retain(
         });
         written.insert(at);
     }
-    Ok(out)
+    Ok(Retained {
+        evaluations: out,
+        same: same
+            .into_iter()
+            .filter(|(_, (at, _))| written.contains(at))
+            .map(|(pin, (_, feature))| (pin, feature))
+            .collect(),
+    })
 }
 
 #[cfg(test)]

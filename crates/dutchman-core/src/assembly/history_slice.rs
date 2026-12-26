@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::design::parameter::{DesignParameter, ParameterOwner};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Design;
@@ -339,7 +340,26 @@ pub(super) fn retain(
     }) {
         scope.active_configuration = None;
     }
-    slice.evaluations = super::stored_states::retain(
+    // An extrude's start or end face can be pinned to the state after a step of another component.
+    // The slice holds that state after its own last step before it, when nothing of its bodies
+    // changed in between, so the pin goes there with it.
+    let mut pinned = Vec::new();
+    for (at, feature) in slice.features.iter().enumerate() {
+        if matches!(feature.definition.operation, FeatureOperation::Extrude(_)) {
+            let row = serde_json::to_value(feature).map_err(|err| err.to_string())?;
+            let pins = crate::design_history::extrude_face_pins(&row);
+            if pins.iter().any(|pin| !kept.contains(pin.as_str())) {
+                pinned.push((at, row, pins));
+            }
+        }
+    }
+    let pins: BTreeSet<String> = pinned
+        .iter()
+        .flat_map(|(_, _, pins)| pins)
+        .filter(|pin| !kept.contains(pin.as_str()))
+        .cloned()
+        .collect();
+    let retained = super::stored_states::retain(
         slice,
         bodies,
         source,
@@ -349,8 +369,16 @@ pub(super) fn retain(
             configuration: configuration.as_ref(),
             members: &primary.members,
             container: scope.roots.first().ok_or("the slice has no timeline")?,
+            pins: &pins,
         },
     )?;
+    slice.evaluations = retained.evaluations;
+    for (at, mut row, _) in pinned {
+        crate::design_history::repin_extrude_faces(&mut row, &retained.same);
+        if let Some(feature) = slice.features.get_mut(at) {
+            *feature = serde_json::from_value(row).map_err(|err| err.to_string())?;
+        }
+    }
     slice.scopes = vec![scope];
     slice.containers = vec![container];
     let owner = match definition {
