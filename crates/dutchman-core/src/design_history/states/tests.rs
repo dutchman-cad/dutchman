@@ -1212,6 +1212,68 @@ fn displaced_start_checkpoint_crosses_only_bodyless_steps() {
 }
 
 #[test]
+fn only_an_edge_of_a_wire_body_without_faces_is_marked_as_saved() {
+    let id = |of: &str| format!("synthetic:earlier:{of}#saved");
+    // The edges marked after the cut, where a body of `kind` holds `edge` and `change` is made.
+    let marked = |kind: &str, own_edge: bool, change: &dyn Fn(&mut Value)| -> Vec<String> {
+        let ir = history(|earlier, _| {
+            let mut after = earlier.clone();
+            let mut edge = after["edges"][0].clone();
+            if own_edge {
+                edge["id"] = json!(id("edge"));
+                after["edges"].as_array_mut().unwrap().push(edge.clone());
+            }
+            for (arena, record) in [
+                ("bodies", json!({"id": id("body"), "kind": kind})),
+                (
+                    "regions",
+                    json!({"id": id("region"), "body": id("body"), "shells": [id("shell")]}),
+                ),
+                (
+                    "shells",
+                    json!({"id": id("shell"), "region": id("region"),
+                        "members": [{"kind": "wire_edge", "id": edge["id"]}]}),
+                ),
+            ] {
+                after[arena].as_array_mut().unwrap().push(record);
+            }
+            change(&mut after);
+            vec![state(1, 1, earlier), state(2, 2, &after)]
+        });
+        let topology = super::StateIndex::new(&ir)
+            .result_topology(&feature_id(2))
+            .unwrap();
+        let edges = topology["edge_geometry"].as_array().unwrap();
+        // It stays an edge that a pick can name.
+        assert_eq!(edges.len(), 12 + usize::from(own_edge));
+        edges
+            .iter()
+            .filter(|edge| edge.get("saved_edge").is_some())
+            .map(|edge| edge["edge"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let none: [String; 0] = [];
+    assert_eq!(marked("wire", true, &|_| {}), [id("edge")]);
+    // The same edge bounds two faces of the cube.
+    assert_eq!(marked("wire", false, &|_| {}), none);
+    // A sheet body is no wire, also where its faces were not read.
+    assert_eq!(marked("sheet", true, &|_| {}), none);
+    // A body with a face is a sheet, whatever its kind says.
+    let faced = |after: &mut Value| after["faces"][0]["shell"] = json!(id("shell"));
+    assert_eq!(marked("wire", true, &faced), none);
+    // The cube holds the edge as well.
+    let shared = |after: &mut Value| {
+        let member = json!({"kind": "wire_edge", "id": id("edge")});
+        let shell = &mut after["shells"][0];
+        if shell["members"].is_null() {
+            shell["members"] = json!([]);
+        }
+        shell["members"].as_array_mut().unwrap().push(member);
+    };
+    assert_eq!(marked("wire", true, &shared), none);
+}
+
+#[test]
 fn pattern_result_inventory_uses_its_exact_state_even_for_existing_bodies() {
     let ir = history(|earlier, _| vec![state(1, 1, earlier), state(2, 2, earlier)]);
     let index = super::StateIndex::new(&ir);

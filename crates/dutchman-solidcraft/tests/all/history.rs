@@ -18011,6 +18011,63 @@ fn a_draft_in_the_source_terms_is_refused_when_the_rebuilt_result_differs() {
     );
 }
 
+/// A cut back from a face of the cube, whose stored result also holds the edge `extra` at half its
+/// height, where the rebuilt body has none. Whether the cut is kept, and what the report says.
+fn reverse_face_start_beside(extra: Value) -> (bool, String) {
+    let mut model = face_ended_extrude(true, 0.0, true);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    definition["direction"] = json!({"kind":"reversed_profile_normal"});
+    definition["op"] = json!("cut");
+    let witnesses = start_section_witnesses(&mut wire, 10.0, -1.0, 0.0, false);
+    let point = |x: f64| json!({"x":x,"y":2.0,"z":5.0});
+    let mut row = json!({"edge":"test:extra:edge#0", "start":point(2.0), "interior":point(5.0),
+        "end":point(8.0), "faces":[], "supports":[], "tangent":{"x":1.0,"y":0.0,"z":0.0}});
+    for (key, value) in extra.as_object().unwrap() {
+        row[key] = value.clone();
+    }
+    let states = wire["model"]["feature_input_topologies"]
+        .as_array_mut()
+        .unwrap();
+    let state = states.last_mut().unwrap();
+    state["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(row["edge"].clone());
+    state["edge_geometry"].as_array_mut().unwrap().push(row);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let writer = trim_extent_writer()
+        .replay(Verification::Auto)
+        .evaluator(std::sync::Arc::new(StartSectionEvaluator(witnesses)));
+    let (document, report) = convert(&model, &writer);
+    let features = document["features"].as_array().unwrap();
+    (
+        features.iter().any(|f| f["name"] == "Face extent"),
+        history_line(&report),
+    )
+}
+
+#[test]
+fn an_edge_the_source_saves_on_its_own_is_not_missed_on_the_rebuilt_body() {
+    let (kept, line) = reverse_face_start_beside(json!({"saved_edge": true}));
+    assert!(kept, "{line}");
+}
+
+#[test]
+fn an_edge_of_a_body_the_replay_lacks_still_stops_the_history() {
+    for extra in [
+        // An edge of a sheet body, also if it were called a saved one.
+        json!({"faces": ["test:sheet:face#0"]}),
+        json!({"faces": ["test:sheet:face#0"], "saved_edge": true}),
+        // An edge without a face, of which nothing says that it was saved on its own.
+        json!({}),
+    ] {
+        let (kept, line) = reverse_face_start_beside(extra);
+        assert!(!kept, "{line}");
+        assert!(line.contains("stored result edge samples"), "{line}");
+    }
+}
+
 #[test]
 fn reverse_face_start_uses_the_start_plane_and_rejects_a_wrong_far_cap() {
     let mut model = face_ended_extrude(true, 0.0, true);

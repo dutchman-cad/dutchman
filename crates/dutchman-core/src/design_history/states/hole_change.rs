@@ -45,6 +45,51 @@ pub(super) fn wires(records: &Topology) -> BTreeSet<String> {
         .collect()
 }
 
+/// The edges that the source saves on their own: those a wire body without any face holds, and no
+/// other body. An edge can still border a face, when the records say so.
+pub(super) fn saved_edges(records: &Topology) -> BTreeSet<&str> {
+    let wires: BTreeSet<&str> = records
+        .bodies
+        .iter()
+        .filter(|body| body.kind == BodyKind::Wire)
+        .map(|body| body.id.as_str())
+        .collect();
+    if wires.is_empty() {
+        return BTreeSet::new();
+    }
+    let owners: BTreeMap<&str, &str> = records
+        .regions
+        .iter()
+        .map(|region| (region.id.as_str(), region.body.as_str()))
+        .collect();
+    let with_faces: BTreeSet<&str> = records
+        .faces
+        .iter()
+        .map(|face| face.shell.as_str())
+        .collect();
+    let owner = |region: &str| owners.get(region).copied();
+    let faced: BTreeSet<&str> = records
+        .shells
+        .iter()
+        // A shell can also say that a part of it is not stated, which may be a face.
+        .filter(|shell| shell.unstated.is_some() || with_faces.contains(shell.id.as_str()))
+        .filter_map(|shell| owner(shell.region.as_str()))
+        .collect();
+    let (mut saved, mut others) = (BTreeSet::new(), BTreeSet::new());
+    for shell in &records.shells {
+        let alone = owner(shell.region.as_str())
+            .is_some_and(|body| wires.contains(body) && !faced.contains(body));
+        let edges = shell.wire_edges().map(|edge| edge.as_str());
+        if alone {
+            saved.extend(edges);
+        } else {
+            others.extend(edges);
+        }
+    }
+    saved.retain(|edge| !others.contains(edge));
+    saved
+}
+
 /// Whether the surfaces of `body` are stated where the model has them.
 fn unmoved(body: &Body) -> bool {
     body.transform

@@ -3702,6 +3702,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         return None;
     }
     let lookup = crate::input_edges::Records::new(records);
+    let saved = hole_change::saved_edges(records);
     let mut sampled = Vec::new();
     let mut unsampled: BTreeSet<&str> = BTreeSet::new();
     for (edge, beside) in &edge_faces {
@@ -3724,6 +3725,10 @@ fn sample_input(state: &StoredState) -> Option<Value> {
             Some(mut sample) => {
                 if let Some(fields) = sample.as_object_mut() {
                     fields.insert("faces".to_owned(), json!(beside));
+                    // No step makes such an edge as part of a solid or a surface.
+                    if beside.is_empty() && saved.contains(edge.as_str()) {
+                        fields.insert("saved_edge".to_owned(), json!(true));
+                    }
                     // Which vertex each sampled end is, for selections that name a vertex.
                     if let Some(ends) = stored_edges.get(edge.as_str()).and_then(Option::as_ref) {
                         fields.insert("ends_vertices".to_owned(), ends.clone());

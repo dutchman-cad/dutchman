@@ -2326,6 +2326,16 @@ fn extent(
     Ok(out)
 }
 
+/// Whether the source saved the stored `edge` on its own, as Fusion saves the outline of a face
+/// that a later step changes. It is part of no solid or surface body, so no rebuilt body has it.
+fn saved_edge(edge: &Value) -> bool {
+    edge.get("saved_edge").and_then(Value::as_bool) == Some(true)
+        && edge
+            .get("faces")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+}
+
 /// Validate the one prescribed construction against this source checkpoint,
 /// never against a later state and never by trying other draft conventions.
 fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, String> {
@@ -2380,7 +2390,7 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
         .filter(|edges| !edges.is_empty() && edges.len() <= 10_000)
         .ok_or("a displaced extrusion start needs 1 to 10000 stored source result edges")?;
     let mut samples = Vec::new();
-    for edge in edges {
+    for edge in edges.iter().filter(|edge| !saved_edge(edge)) {
         for key in ["start", "interior", "end"] {
             let sample = edge
                 .get(key)
@@ -2388,6 +2398,9 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
                 .ok_or("the extrusion's stored result edge samples are incomplete")?;
             samples.push(sample.clone());
         }
+    }
+    if samples.is_empty() {
+        return Err("the extrusion's stored result holds only edges saved on their own".to_owned());
     }
     Ok(samples)
 }
@@ -3193,6 +3206,41 @@ mod tests {
             let model = json!({"feature_result_topologies":results});
             assert!(start_result_samples(&feature, &Context::testing(&model)).is_err());
         }
+    }
+
+    #[test]
+    fn an_edge_saved_on_its_own_is_no_sample_of_the_result() {
+        let feature = json!({"id":"test:extrude", "ordinal":1});
+        let edge = |z: f64, saved: Option<bool>, faces: &[&str]| {
+            let point = json!({"x":0.0,"y":0.0,"z":z});
+            let mut edge = json!({"start":point,"interior":point,"end":point,"faces":faces});
+            if let Some(saved) = saved {
+                edge["saved_edge"] = json!(saved);
+            }
+            edge
+        };
+        let heights = |edges: Vec<Value>| -> Result<Vec<f64>, String> {
+            let model = json!({"feature_result_topologies":[
+                {"output_of":"test:extrude","edge_geometry":edges}]});
+            let samples = start_result_samples(&feature, &Context::testing(&model))?;
+            let mut heights: Vec<f64> = samples
+                .iter()
+                .map(|point| point["z"].as_f64().unwrap())
+                .collect();
+            heights.dedup();
+            Ok(heights)
+        };
+        let kept = heights(vec![
+            edge(1.0, None, &["solid"]),
+            edge(2.0, Some(true), &[]),
+            // Nothing says that these are saved edges, or a face says that they are not.
+            edge(3.0, None, &[]),
+            edge(4.0, Some(false), &[]),
+            edge(5.0, Some(true), &["sheet"]),
+        ]);
+        assert_eq!(kept.unwrap(), [1.0, 3.0, 4.0, 5.0]);
+        // Without any other edge nothing is proven.
+        assert!(heights(vec![edge(2.0, Some(true), &[])]).is_err());
     }
 
     #[test]
