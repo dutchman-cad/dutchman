@@ -1803,6 +1803,12 @@ topology their stored states share. Neither a name, nor timeline order, nor a si
 A step after a sketch is compared with the last stored state before that sketch, so it isn't
 credited with bodies that were already there.
 
+The timeline's design can also hold bodies of its own beside its components, and state no
+component for any step. A component then takes the steps that built its bodies when an extrude or
+a revolve drew them, every step that changed them changed no other body, and the stored results
+show where their sketches lay. It takes all of these steps or none. A step that can't be rebuilt
+then ends the history of this component only.
+
 A grounding, a motion link, a geometric relationship, and a cut or copy of a component change
 no body's shape. Dutchman reports such a step as not needed, and it doesn't count it between two
 stored states, so the difference can still belong to the one step that builds something there.
