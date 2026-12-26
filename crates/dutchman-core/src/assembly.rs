@@ -3383,7 +3383,11 @@ fn joints(
                 joints.push(joint.clone());
                 copied.push(*copy);
             }
-            Err(reason) => note(reason.clone()),
+            // A joint made from several mates names them: each was a row of its own in the file.
+            Err(reason) => match mate_names(row) {
+                Some(names) => note(format!("made from {names}: {reason}")),
+                None => note(reason.clone()),
+            },
         }
     }
     (joints, facing_assumed, notes)
@@ -3526,6 +3530,17 @@ fn family(row: &Value) -> Option<String> {
             .and_then(Value::as_str)
             .map(str::to_owned),
     }
+}
+
+/// The mates a joint row was made from, as the report names them.
+fn mate_names(row: &Value) -> Option<String> {
+    let names: Vec<String> = listed(row.get("mates"))
+        .iter()
+        .filter_map(Value::as_str)
+        .map(|name| format!("\"{name}\""))
+        .collect();
+    let word = if names.len() == 1 { "mate" } else { "mates" };
+    (!names.is_empty()).then(|| format!("{word} {}", names.join(", ")))
 }
 
 /// What a joint holds when it joins a part inside one copy of a component placed more than

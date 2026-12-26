@@ -227,11 +227,43 @@ feature states and parameter values are not supported yet by the history writer.
 When membership is unresolved, Dutchman places
 the available active configuration and reports a Degraded loss for each occurrence.
 The note names the requested configuration and, when its identity is known, the saved
-configuration used instead. Multiple active records cannot confirm a configuration. Mates are not
-converted yet ([#487](https://github.com/dutchman-cad/dutchman/issues/487)).
+configuration used instead. Multiple active records cannot confirm a configuration.
 Suppressed components and mirrored placements follow cadmpeg's projection and loss notes:
 Dutchman does not reconstruct components that the reader leaves out. Reader resource limits
 still apply, so an assembly can be refused before any parts are resolved.
+
+### Mates
+
+A mate is rarely a joint by itself, so Dutchman combines the active mates between the same two
+parts (or a part and the assembly's own planes and axes) and writes one joint when they leave
+exactly the freedom that joint has:
+
+| Mates between two parts, for example | Joint |
+| --- | --- |
+| Concentric, and a coincident or distance mate on planes across the axis | Revolute |
+| Two coincident or distance mates on planes at an angle to each other | Slider |
+| Concentric, and a plane along the axis, a second parallel axis, or an angle across it | Slider |
+| Three planes facing different ways, or any other set that leaves nothing free | Rigid |
+
+It reads coincident, concentric, distance, angle, parallel, and perpendicular mates between two
+planes, concentric, parallel, and perpendicular mates between two axes, and coincident mates
+between two straight edges, when cadmpeg resolves their geometry. The joint's frames are taken where the file places the parts,
+so no part moves.
+
+Every other mate is named in the report with its reason ([#487](https://github.com/dutchman-cad/dutchman/issues/487)):
+
+- The mates leave some other freedom. One plane mate leaves a part sliding and turning on that
+  plane, and one concentric mate leaves it sliding along and turning about the axis. Dutchman
+  doesn't write those as joints yet.
+- cadmpeg gives only the stored names of what a mate picks, or the mate is of a kind not listed
+  above, such as tangent, width, or limit mates.
+- It is a coincident mate between round edges or faces, which can also stop the slide along
+  their axis.
+- The mate locks a concentric mate's rotation, flips its dimension, picks a part inside a
+  sub-assembly, does not hold where the file places the parts, or is suppressed.
+
+A mate that can't be read may still hold its parts, so the other mates of those parts become a
+joint only when they already leave nothing free.
 
 Folder and ZIP projects read assembly references to select top-level `.sldasm` files.
 Local sub-assembly holders are matched to saved `.sldasm` files by their source document
