@@ -24803,8 +24803,11 @@ fn assert_synchronous_report(model: &Model, expected: bool) {
     let wire = serde_json::to_string(&baseline.ir).unwrap();
     let wire = wire.replace(SYNCHRONOUS_FUNCTION, BODY_FUNCTION);
     baseline.ir = dutchman_core::ir_wire::from_str(&wire).unwrap();
-    let (baseline_document, baseline_report) = projected(baseline);
-    let (document, report) = projected(model.clone());
+    let baseline_ir = baseline.ir.clone();
+    let (baseline_document, mut baseline_report) = projected(baseline);
+    let (document, mut report) = projected(model.clone());
+    dutchman_core::design_history::report_synchronous_bodies(&baseline_ir, &mut baseline_report);
+    dutchman_core::design_history::report_synchronous_bodies(&model.ir, &mut report);
     assert_eq!(serde_json::to_value(&model.ir.geometry).unwrap(), before);
     assert_eq!(types(&document), types(&baseline_document));
     assert_eq!(report.outcome(), baseline_report.outcome());
@@ -24882,7 +24885,7 @@ fn synchronous_report_does_not_treat_an_empty_section_as_synchronous_modeling() 
         "solidedge/feature.synchronous-empty-assumed",
         "The synchronous section is empty; this part has ordered history",
     );
-    dutchman_core::design_history::project(&model.ir, &mut report);
+    dutchman_core::design_history::report_synchronous_bodies(&model.ir, &mut report);
     assert!(report.losses().iter().all(|loss| {
         loss.code.as_deref() != Some(dutchman_core::design_history::CODE_SYNCHRONOUS)
             && !loss.detail.contains(SYNCHRONOUS_MESSAGE)

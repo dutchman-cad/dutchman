@@ -34,7 +34,8 @@ fn synchronous_report_survives_an_unreadable_timeline_and_is_not_duplicated() {
     let ir = crate::ir_wire::from_value(wire).unwrap();
     let mut report = Report::default();
     assert!(super::project(&ir, &mut report).is_none());
-    assert!(super::project(&ir, &mut report).is_none());
+    super::report_synchronous_bodies(&ir, &mut report);
+    super::report_synchronous_bodies(&ir, &mut report);
     let notes: Vec<_> = report
         .losses()
         .iter()

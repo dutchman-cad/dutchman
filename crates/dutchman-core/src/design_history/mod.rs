@@ -65,6 +65,7 @@ pub(crate) mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::feature::FeatureOperation;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -325,7 +326,6 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
-    report_synchronous_bodies(design, report);
     if without_design_history(ir) {
         return project_without_history(design, report);
     }
@@ -745,21 +745,25 @@ fn is_synchronous_body(feature: &Value) -> bool {
     function == Some(SYNCHRONOUS_FUNCTION)
 }
 
-/// The function name identifies synchronous modeling, independently of whether the timeline
-/// can be projected. A generic stored body or an empty synchronous section does not establish
-/// this. Only add information: projection and replay keep their existing gates.
-fn report_synchronous_bodies(design: &Value, report: &mut Report) {
-    let mut reported: BTreeSet<_> = report
-        .losses()
-        .iter()
-        .filter(|loss| loss.code.as_deref() == Some(CODE_SYNCHRONOUS))
-        .map(|loss| loss.subject.clone())
-        .collect();
-    for feature in json::rows(design, "features") {
-        let Some(id) = text(feature, "id").filter(|id| id.starts_with("solidedge:")) else {
+/// Say which Solid Edge base bodies were modeled synchronously. The function name establishes
+/// it; a generic stored body or an empty synchronous section does not. This only adds notes:
+/// projection and replay do not depend on them.
+pub fn report_synchronous_bodies(ir: &CadIr, report: &mut Report) {
+    for feature in &ir.design.features {
+        let id = feature.id.to_string();
+        if !id.starts_with("solidedge:")
+            || !matches!(
+                feature.definition.operation,
+                FeatureOperation::Native { .. } | FeatureOperation::Stored { .. }
+            )
+            || report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some(CODE_SYNCHRONOUS) && loss.subject == id)
+        {
             continue;
-        };
-        if is_synchronous_body(feature) && reported.insert(id.to_owned()) {
+        }
+        if serde_json::to_value(feature).is_ok_and(|feature| is_synchronous_body(&feature)) {
             report.push_coded(Severity::Info, id, CODE_SYNCHRONOUS, SYNCHRONOUS_BASE_BODY);
         }
     }

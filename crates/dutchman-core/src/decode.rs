@@ -1181,6 +1181,7 @@ fn decode_native(
     report_left_out_configurations(&ir, report);
     // The history the mappers read comes from the design layer; say what it holds.
     crate::design_history::project(&ir, report);
+    crate::design_history::report_synchronous_bodies(&ir, report);
 
     let source_step = (format == Format::Step)
         .then(|| String::from_utf8(bytes.to_vec()).ok())
