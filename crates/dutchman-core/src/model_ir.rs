@@ -14,6 +14,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use crate::assembly::consumed::StepBodies;
+use crate::design_history::states::Doubts;
 use crate::design_history::StatedFeature;
 use crate::Report;
 
@@ -35,9 +36,9 @@ pub struct History {
 }
 
 impl History {
-    fn of(ir: &CadIr) -> Self {
+    fn of(ir: &CadIr, doubts: &Doubts) -> Self {
         let mut notes = Report::default();
-        let (rows, stated) = match crate::design_history::project(ir, &mut notes) {
+        let (rows, stated) = match crate::design_history::project_doubting(ir, doubts, &mut notes) {
             Some((rows, projected)) => (Some(rows), projected.stated),
             None => (None, BTreeMap::new()),
         };
@@ -120,6 +121,9 @@ pub struct ModelIr {
     kept: Mutex<Kept>,
     unstated_faces: u64,
     construction: BTreeSet<String>,
+    /// What the reader reported as assumed in the stored states. A change of the document keeps
+    /// it: it names bodies, not rows.
+    doubts: Arc<Doubts>,
 }
 
 impl ModelIr {
@@ -164,7 +168,7 @@ impl ModelIr {
         if let Rows::Whole(history) = &kept.rows {
             return Arc::clone(history);
         }
-        let history = Arc::new(History::of(&self.document));
+        let history = Arc::new(History::of(&self.document, &self.doubts));
         kept.empty = Some(history.rows().is_none());
         history
     }
@@ -197,6 +201,17 @@ impl ModelIr {
             self.release_history();
         }
         Arc::try_unwrap(history).unwrap_or_else(|shared| (*shared).clone())
+    }
+
+    /// Takes what the reader of the document reported as assumed in its stored states.
+    pub(crate) fn doubt(&mut self, doubts: Arc<Doubts>) {
+        self.kept = Mutex::default();
+        self.doubts = doubts;
+    }
+
+    /// What [`ModelIr::doubt`] took.
+    pub(crate) fn doubts(&self) -> &Arc<Doubts> {
+        &self.doubts
     }
 
     /// Keeps what the stored states show of the bodies each step changes. Finding it composes
@@ -320,6 +335,7 @@ impl From<CadIr> for ModelIr {
             kept: Mutex::default(),
             unstated_faces: 0,
             construction: BTreeSet::new(),
+            doubts: Arc::default(),
         }
     }
 }
@@ -347,6 +363,7 @@ impl Clone for ModelIr {
             kept: Mutex::new(self.kept().clone()),
             unstated_faces: self.unstated_faces,
             construction: self.construction.clone(),
+            doubts: Arc::clone(&self.doubts),
         }
     }
 }

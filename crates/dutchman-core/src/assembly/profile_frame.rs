@@ -441,7 +441,7 @@ pub(super) fn turned(direction: Vector, by: &Placement3x4) -> Vector {
 }
 
 /// Every sketch curve a region names.
-fn named(value: &Value, out: &mut BTreeSet<String>) {
+pub(super) fn named(value: &Value, out: &mut BTreeSet<String>) {
     match value {
         Value::Object(fields) => {
             out.extend(

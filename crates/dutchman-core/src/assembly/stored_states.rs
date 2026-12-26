@@ -22,6 +22,7 @@ use serde_json::Value;
 
 use super::strings;
 use crate::design_history::states::measures::only_occurrences;
+use crate::design_history::states::Doubts;
 use crate::ir_retain;
 
 /// The records of a whole document by the bodies they belong to, in every state that holds them.
@@ -45,6 +46,8 @@ pub(super) struct Index {
     pub turned: BTreeMap<String, super::pattern_frame::Turned>,
     /// The body a step made, where the states around it leave out the bodies of another history.
     pub born: BTreeMap<String, String>,
+    /// The faces of the part right after a step that takes a solved plane of another component.
+    pub faces: BTreeMap<String, super::solved_plane::Faces>,
     /// The features with two stored states that only they stand between, so that the difference
     /// shows everything they change.
     pub isolated: BTreeSet<String>,
@@ -244,7 +247,13 @@ impl Index {
         }
     }
 
+    #[cfg(test)]
     pub fn new(ir: &CadIr) -> Result<Self, String> {
+        Self::doubting(ir, &Doubts::default())
+    }
+
+    /// [`Index::new`], with what the reader reported as assumed in the states.
+    pub fn doubting(ir: &CadIr, doubts: &Doubts) -> Result<Self, String> {
         let mut index = Self {
             ids: HashMap::new(),
             feature_bodies: BTreeMap::new(),
@@ -253,6 +262,7 @@ impl Index {
             borrowed: BTreeMap::new(),
             turned: BTreeMap::new(),
             born: BTreeMap::new(),
+            faces: BTreeMap::new(),
             isolated: BTreeSet::new(),
             descendants: BTreeMap::new(),
             settled: BTreeSet::new(),
@@ -318,7 +328,7 @@ impl Index {
         }
         index.reaches(&held)?;
         index.current_extents(ir);
-        index.attribute_features(ir);
+        index.attribute_features(ir, doubts);
         Ok(index)
     }
 
@@ -361,7 +371,7 @@ impl Index {
     /// A stored difference proves ownership only when exactly one shape step lies between
     /// its endpoints. Shared record identities follow historical bodies to final bodies;
     /// carrier geometry shared by adjacent bodies never establishes that relationship.
-    fn attribute_features(&mut self, ir: &CadIr) {
+    fn attribute_features(&mut self, ir: &CadIr, doubts: &Doubts) {
         let Some(histories) = crate::design_history::histories(&ir.design) else {
             return;
         };
@@ -391,7 +401,8 @@ impl Index {
             })
             .map(|f| f.id.as_str())
             .collect();
-        let stored = crate::design_history::states::StateIndex::new(ir);
+        let mut stored = crate::design_history::states::StateIndex::new(ir);
+        stored.doubt(doubts.clone());
         // The bodies by their number, for the questions only a design with left-out bodies asks.
         let named: Option<HashMap<usize, String>> =
             (!crate::design_history::omitted::OmittedBodies::of(ir).is_empty()).then(|| {
@@ -435,6 +446,7 @@ impl Index {
                 Read::State(evaluation) => {
                     if let Some(state) = stored.resolved_state(evaluation) {
                         observe(state.records());
+                        stored.note_assumed(evaluation, state.records());
                         let gone = state.records().bodies.iter().map(|body| body.id.as_str());
                         let gone = gone.filter(|id| !finals.contains(id)).map(str::to_owned);
                         stated.insert(
@@ -646,7 +658,7 @@ impl Index {
                             .map_or_else(|| stored.complete(base), |state| state.complete)
                     }),
                 };
-                if state.complete && from_complete {
+                if state.complete && from_complete && !stored.rests_on_assumed(feature) {
                     self.settled.insert(feature.to_owned());
                 }
                 let mut changed = BTreeSet::new();
@@ -785,6 +797,64 @@ impl Index {
                     .map(|id| (id.as_str(), history.definition.as_str()))
             })
             .collect();
+        let holders: BTreeMap<&str, &str> = ir
+            .design
+            .features
+            .iter()
+            .filter_map(|feature| {
+                let id = feature.id.as_str();
+                let stated = feature.component.as_ref().map(|id| id.as_str());
+                Some((id, stated.or_else(|| timelines.get(id).copied())?))
+            })
+            .collect();
+        for feature in &features {
+            let id = feature.id.as_str();
+            let Some(changed) = self.feature_bodies.get(id) else {
+                continue;
+            };
+            let away = serde_json::to_value(&feature.definition).is_ok_and(|definition| {
+                super::solved_plane::uses(&definition, &ir.design)
+                    .iter()
+                    .any(|used| holders.get(used.datum.as_str()) != holders.get(id))
+            });
+            // Bodies the reader only assumed around the step don't show which faces it made.
+            if !away || stored.rests_on_assumed(id) {
+                continue;
+            }
+            let mut parts = changed.iter().map(|body| homes.get(body.as_str()));
+            let Some(Some(part)) = parts.next() else {
+                continue;
+            };
+            if part.len() != 1 || !parts.all(|other| other == Some(part)) {
+                continue;
+            }
+            let Some(before) = stored.faces_before(id) else {
+                continue;
+            };
+            let after = stored.records_after(id);
+            let current = current_bodies(&ir.design, id);
+            let Some(records) = after.as_deref().or(current.as_ref().map(|_| &ir.geometry)) else {
+                continue;
+            };
+            let bodies: BTreeSet<&str> = records
+                .bodies
+                .iter()
+                .map(|body| body.id.as_str())
+                .filter(|body| {
+                    self.ids
+                        .get(*body)
+                        .and_then(|number| descendants.get(number))
+                        .is_some_and(|targets| {
+                            targets
+                                .iter()
+                                .all(|body| homes.get(body.as_str()) == Some(part))
+                        })
+                })
+                .collect();
+            if let Some(found) = super::solved_plane::Faces::of(&bodies, records, &before) {
+                self.faces.insert(id.to_owned(), found);
+            }
+        }
         let owner_of = |feature: &cadmpeg_ir::design::feature::Feature| {
             let own = feature.component.as_ref().map(|id| id.as_str().to_owned());
             own.or_else(|| {

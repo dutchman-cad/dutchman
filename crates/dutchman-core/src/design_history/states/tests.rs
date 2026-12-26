@@ -4681,3 +4681,63 @@ fn results_read_ahead_match_direct_reads_and_resolve_no_state_again() {
     assert_eq!(read[0].0.made.len(), 1);
     assert_eq!(read[1].1, ["synthetic:tool:body#0"]);
 }
+
+#[test]
+fn a_body_a_state_only_assumes_proves_nothing_about_a_step() {
+    const BODY: &str = "synthetic:cube:body#0";
+    let mut report = crate::Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "f3d/history.state-body-inherited",
+        format!(
+            "scope {SCOPE}: the states after its timeline items hold the current bodies {BODY} \
+             as the current geometry does"
+        ),
+    );
+    // `None` is the body as the current geometry holds it, `Some` a shape of the state's own.
+    for (before, after, assumed) in [
+        (Some(1.0), None, true),
+        (None, None, true),
+        (Some(1.0), Some(2.0), false),
+    ] {
+        let ir = history(|earlier, _| {
+            let shape = |at: Option<f64>| match at {
+                Some(x) => placed_copy(earlier, "cube", x),
+                None => serde_json::from_str(
+                    &earlier
+                        .to_string()
+                        .replace("synthetic:earlier:", "synthetic:cube:"),
+                )
+                .unwrap(),
+            };
+            vec![state(1, 1, &shape(before)), state(2, 2, &shape(after))]
+        });
+        let mut index = super::StateIndex::new(&ir);
+        assert!(!index.rests_on_assumed(&feature_id(2)));
+        index.doubt(super::Doubts::read(report.losses()));
+        assert_eq!(
+            index.rests_on_assumed(&feature_id(2)),
+            assumed,
+            "{before:?} {after:?}"
+        );
+        // Asked again, it reads no state again.
+        let read = index.resolve_calls.get();
+        assert_eq!(index.rests_on_assumed(&feature_id(2)), assumed);
+        assert_eq!(index.resolve_calls.get(), read);
+        // Told of each state while it is at hand, it reads none itself.
+        let mut told = super::StateIndex::new(&ir);
+        told.doubt(super::Doubts::read(report.losses()));
+        for evaluation in &ir.design.evaluations {
+            let state = told.resolved_state(evaluation).unwrap();
+            told.note_assumed(evaluation, state.records());
+        }
+        let read = told.resolve_calls.get();
+        assert_eq!(told.rests_on_assumed(&feature_id(2)), assumed);
+        assert_eq!(told.resolve_calls.get(), read);
+        if !assumed {
+            let touched = index.touched_bodies(&feature_id(2)).unwrap();
+            assert_eq!(touched.changed, [BODY]);
+        }
+    }
+}

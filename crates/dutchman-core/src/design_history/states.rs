@@ -34,6 +34,7 @@ use serde_json::{json, Value};
 
 use super::omitted::OmittedBodies;
 
+mod body_rows;
 mod chains;
 mod hole_change;
 pub mod measures;
@@ -131,6 +132,7 @@ const KEPT_RECORDS: usize = 600_000;
 const FEWEST_KEPT_STATES: usize = 4;
 
 pub(super) use hole_change::{HoleChange, NoChange};
+pub(crate) use qualified::Doubts;
 
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -673,6 +675,12 @@ pub struct StateIndex<'a> {
     omitted: OmittedBodies,
     /// What the states of the whole design prove of this part of it, by step.
     born: BTreeMap<String, String>,
+    /// What the reader only assumed of the bodies in the stored states.
+    doubts: Doubts,
+    /// The records of the current geometry, read when a doubt asks.
+    ends: OnceCell<body_rows::Rows<'a>>,
+    /// Whether the state of an evaluation holds a body only assumed there, by the evaluation.
+    assumed: RefCell<BTreeMap<&'a str, bool>>,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
     /// The resolved states read last, at most [`KEPT_STATES`] of them and, past
@@ -794,6 +802,9 @@ impl<'a> StateIndex<'a> {
             ir,
             omitted: OmittedBodies::of(ir),
             born: super::omitted::born(ir),
+            doubts: Doubts::default(),
+            ends: OnceCell::new(),
+            assumed: RefCell::default(),
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
@@ -1365,6 +1376,48 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// The faces the model holds right before `feature`, or `None` when no stored state says.
+    pub fn faces_before(&self, feature: &str) -> Option<BTreeSet<String>> {
+        let place = self.outputs.places.get(feature)?;
+        let Some(position) = self.input_position(place)? else {
+            return Some(BTreeSet::new());
+        };
+        let (_, _, state) = bodies(self, place.scope, &position)?;
+        let faces = &state.state.records().faces;
+        Some(
+            faces
+                .iter()
+                .map(|face| face.id.as_str().to_owned())
+                .collect(),
+        )
+    }
+
+    /// Where the state right before the step at `place` stands: `Some(None)` when the model holds
+    /// nothing there, and `None` when no stored state says.
+    fn input_position(&self, place: &Place<'_>) -> Option<Option<Position>> {
+        if self.omits_around(place) {
+            return None;
+        }
+        if self.evaluations.at(place.scope, &place.before).is_some() {
+            return Some(Some(place.before.clone()));
+        }
+        if let Some(earlier) = &place.input_after {
+            let earlier = Position::After(Member::Feature(earlier.clone()));
+            return (!self.omits_at(place.scope, &earlier)).then_some(Some(earlier));
+        }
+        if !self.opens_history(place) {
+            return None;
+        }
+        // Before the first step of a scope that can build a body, the model holds what the
+        // state at the timeline's start states, and nothing where none is stored there.
+        match timeline_start(place)
+            .filter(|start| self.evaluations.at(place.scope, start).is_some())
+        {
+            Some(start) if self.omits_at(place.scope, &start) => None,
+            start => Some(start),
+        }
+    }
+
     /// Whether no step of the scope that can build a body comes before `place`.
     fn opens_history(&self, place: &Place<'_>) -> bool {
         let Some(rank) = self.outputs.positions.get(&place.after) else {
@@ -1843,6 +1896,70 @@ impl<'a> StateIndex<'a> {
         same() == Some(true)
     }
 
+    /// Takes what the reader reported as assumed, for [`Self::rests_on_assumed`].
+    pub(crate) fn doubt(&mut self, doubts: Doubts) {
+        self.doubts = doubts;
+        self.assumed.take();
+    }
+
+    /// Whether a comparison of the stored shapes on both sides of `feature` rests on a body the
+    /// reader only assumed there. A body that both sides state in a shape of its own counts.
+    pub(crate) fn rests_on_assumed(&self, feature: &str) -> bool {
+        if self.doubts.is_empty() {
+            return false;
+        }
+        if self.doubts.unread() {
+            return true;
+        }
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        [false, true].into_iter().any(|after| {
+            // The current geometry itself is no assumption, and a side that is not stored gives
+            // no comparison.
+            let Ok(Side::Stored(evaluation)) = self.step_side(place, after) else {
+                return false;
+            };
+            let known = self.assumed.borrow().get(evaluation.id.as_str()).copied();
+            known.unwrap_or_else(|| {
+                self.resolve(evaluation)
+                    .is_some_and(|stored| self.note_assumed(evaluation, stored.state.records()))
+            })
+        })
+    }
+
+    /// Whether `records`, the state of `evaluation`, holds a body the reader only assumed there.
+    /// The answer is kept for [`Self::rests_on_assumed`]: states are stored as changes of each
+    /// other, so one is asked about while it is at hand.
+    pub(crate) fn note_assumed(&self, evaluation: &'a Evaluation, records: &Topology) -> bool {
+        if self.doubts.is_empty() || self.doubts.unread() {
+            return self.doubts.unread();
+        }
+        if let Some(known) = self.assumed.borrow().get(evaluation.id.as_str()) {
+            return *known;
+        }
+        let ends = self
+            .ends
+            .get_or_init(|| body_rows::Rows::new(&self.ir.geometry));
+        let held = OnceCell::new();
+        let assumed = records.bodies.iter().any(|body| {
+            let id = body.id.as_str();
+            if !ends.holds(id) {
+                return self.doubts.lingers(id);
+            }
+            // References that do not read are no proof that the state has a shape of its own.
+            self.doubts.inherits(id)
+                && held
+                    .get_or_init(|| body_rows::Rows::new(records))
+                    .same_body(ends, id)
+                    .unwrap_or(true)
+        });
+        self.assumed
+            .borrow_mut()
+            .insert(evaluation.id.as_str(), assumed);
+        assumed
+    }
+
     /// What a step did to the bodies of its input, read from the stored states on each side.
     pub(super) fn touched_bodies(&self, feature: &str) -> Result<Touched, String> {
         let missing = "its input or output state is missing";
@@ -1899,6 +2016,17 @@ impl<'a> StateIndex<'a> {
     /// The state just before a step, or just after it. Only steps that never change a body
     /// may lie between the step and the state read.
     fn step_state(&self, place: &Place<'a>, after: bool) -> Result<Rc<ResolvedState>, String> {
+        match self.step_side(place, after)? {
+            Side::Stored(evaluation) => self
+                .resolve(evaluation)
+                .map(|stored| stored.state.clone())
+                .ok_or_else(|| "its input or output state is missing".to_owned()),
+            Side::Current(state) => Ok(state),
+        }
+    }
+
+    /// Where [`Self::step_state`] reads the state.
+    fn step_side(&self, place: &Place<'a>, after: bool) -> Result<Side<'a>, String> {
         let missing = || "its input or output state is missing".to_owned();
         let side = if after { "output" } else { "input" };
         let scope = place.scope;
@@ -1909,8 +2037,8 @@ impl<'a> StateIndex<'a> {
             }
             if self.evaluations.at(scope, at).is_some() {
                 return self
-                    .sole_current_state(scope, at, side)
-                    .map(|stored| stored.state.clone());
+                    .sole_current_evaluation(scope, at, side)
+                    .map(Side::Stored);
             }
             if let [current] = scope.current.as_slice() {
                 if after && current.at == *at && current.status == EvaluationStatus::Current {
@@ -1924,7 +2052,7 @@ impl<'a> StateIndex<'a> {
                     {
                         return Err(format!("its {side} state leaves bodies out"));
                     }
-                    return Ok(Rc::new(state));
+                    return Ok(Side::Current(Rc::new(state)));
                 }
             }
             let (_, neighbour) = self
@@ -1957,6 +2085,18 @@ impl<'a> StateIndex<'a> {
         position: &Position,
         side: &str,
     ) -> Result<Rc<StoredState>, String> {
+        let evaluation = self.sole_current_evaluation(scope, position, side)?;
+        self.resolve(evaluation)
+            .ok_or_else(|| "its input or output state is missing".to_owned())
+    }
+
+    /// The evaluation [`Self::sole_current_state`] reads.
+    fn sole_current_evaluation(
+        &self,
+        scope: &DesignScope,
+        position: &Position,
+        side: &str,
+    ) -> Result<&'a Evaluation, String> {
         let missing = || "its input or output state is missing".to_owned();
         let mut stored = self
             .evaluations
@@ -1971,7 +2111,7 @@ impl<'a> StateIndex<'a> {
         if evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current {
             return Err(format!("its {side} state is not current"));
         }
-        self.resolve(evaluation).ok_or_else(missing)
+        Ok(evaluation)
     }
 
     /// Exact equality of two uniquely stored, current states, including topology,
@@ -3123,6 +3263,12 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
         })
         .clone();
     Some((evaluation.id.as_str().to_owned(), named, state))
+}
+
+/// Where the state on one side of a step comes from.
+enum Side<'a> {
+    Stored(&'a Evaluation),
+    Current(Rc<ResolvedState>),
 }
 
 /// Compare complete reachable topology, including edits that retain face identities.

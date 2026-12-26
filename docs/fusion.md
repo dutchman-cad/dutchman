@@ -868,10 +868,43 @@ from its component's coordinates into the part's by where both components are pl
 - **A sketch** keeps its dimensions when they use nothing but its own curves. Otherwise its curves
   come in fixed, and the report says so.
 
-When the position isn't certain, the history stops at the step and the report says why. For a
-plane, axis, or point that is when either component is placed more than once, isn't placed, or is
-scaled or mirrored, or when a later joint or captured position can have moved the components
-since. For a sketch, see [the rules for each component's history](#components).
+The axis of a revolve moves with the sketch it is a line of. An origin axis, edge, or face of the
+part stays where it is. Where the profile and the axis move differently, the profile's side of the
+axis still gives the direction of a part turn. The history stops at a revolve when:
+
+- the design doesn't state whose coordinates its axis is in, or the axis is a line of a sketch that
+  couldn't be brought in;
+- the stored result shows the revolve in place, but a sketch it uses is somewhere else by now;
+- it is a part turn that goes further to one side than to the other, its profile and axis move
+  differently, and the profile doesn't lie on one side of the axis.
+
+A step that states the solved position of such a plane itself, as a mirror and the start or end of
+an extrude do, gets that position moved the same way. Only planes picked as construction planes are
+moved: for a face or an origin plane of another component, the file doesn't say whose it is, and
+the plane stays where the step states it.
+
+A plane whose component the design doesn't state also stays, without a note in the report.
+
+When the design doesn't tell what such a plane was picked from, the plane stays too. The report names
+the step when the design's root or any component is at another place than the part.
+
+A later joint or captured position can have moved the components since. Joints count only when they
+connect to one of the two components, directly or through other joints and rigid groups, or when a
+side of one of them can't be read. Motion links (`f3d:MotionLink`) aren't read as connections, so a
+component that only a motion link moves gets no note. When the position isn't certain:
+
+- **For a plane, axis, or point that is brought in,** the history stops at the step and the report
+  says why. That is when either component is placed more than once, isn't placed, is scaled or
+  mirrored, or can have moved since.
+- **For a plane whose solved position the step states,** the faces of the stored result decide,
+  where they show it: a cap the step made on its end plane, or a mirror image of every flat and
+  round face the mirror made. Otherwise the step keeps the stated position, and the report says
+  that it isn't certain (`history/foreign-plane-unsure`). When the step also uses a sketch of the
+  same component, the plane goes with that sketch instead, with the same note. The history stops
+  only when the part or the other component is placed more than once and none of the places fits.
+- **When the two components are at one place now but can have been apart,** the position is used,
+  and the report says that it isn't certain.
+- **For a sketch,** see [the rules for each component's history](#components).
 
 ## Sketch text
 
