@@ -9,6 +9,7 @@
 mod export;
 mod freecad;
 mod history_slice;
+mod joint_instances;
 mod poses;
 mod position_bounds;
 mod position_skeleton;
@@ -1410,7 +1411,13 @@ fn local_components_in_document(
         threads,
         report,
     );
-    let mut layouts = Layouts::default();
+    let mut source_joints = arena("assembly_joints").to_vec();
+    freecad_ground_rows(model, &mut source_joints);
+    let member_joints = per_instance_member_joints(&source_joints, &occurrences);
+    let mut layouts = Layouts {
+        joints: joint_instances::layouts(&document, &member_joints)?,
+        ..Layouts::default()
+    };
     for occurrence in &occurrences {
         layouts.classify(occurrence, &children, external, 0);
     }
@@ -1493,9 +1500,6 @@ fn local_components_in_document(
     let inserted = inserted_designs(&occurrences);
     let aliases = native_joint_aliases(&document);
     let (frame_paths, frame_worlds) = with_joint_aliases(&aliases, &tree.paths, &worlds);
-    let mut source_joints = arena("assembly_joints").to_vec();
-    freecad_ground_rows(model, &mut source_joints);
-    let member_joints = per_instance_member_joints(&source_joints, &occurrences);
     let all: Vec<&Value> = all.iter().collect();
     // A placement that doesn't read was refused with its part.
     let stated = Stated::read(&all, world_placements(&all).unwrap_or_default());
@@ -1852,6 +1856,7 @@ fn joint_container_frames(
         let mut unresolved = false;
         let mut unplaced = false;
         let mut around = false;
+        let mut path_error = None;
         if let Some(connectors) = joint
             .pointer_mut("/operands/value/connectors")
             .and_then(Value::as_array_mut)
@@ -1875,6 +1880,9 @@ fn joint_container_frames(
                 let frame = connector.get("frame").and_then(matrix);
                 let side = side_path(operand, paths, worlds, inserted);
                 unplaced |= side.as_ref().is_err_and(|reason| reason == NOT_PLACED);
+                if let Err(reason) = &side {
+                    path_error = Some(reason.clone());
+                }
                 let Some((frame, (located, container, leaf))) = frame.zip(side.ok()) else {
                     unresolved = true;
                     continue;
@@ -1925,6 +1933,8 @@ fn joint_container_frames(
         }
         let reason = if unplaced {
             NOT_PLACED
+        } else if let Some(reason) = path_error.as_deref() {
+            reason
         } else if unresolved {
             "a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements"
         } else {
@@ -3335,8 +3345,17 @@ fn joints(
     for (index, (row, result)) in rows.iter().zip(&resolved).enumerate() {
         let family = family(row);
         let mut note = |text: String| {
+            let name = row
+                .get("name")
+                .and_then(Value::as_str)
+                .filter(|name| {
+                    !name.trim().is_empty()
+                        && !name.starts_with("f3d:")
+                        && !name.starts_with("synthetic:")
+                })
+                .map_or(String::new(), |name| format!(" ({name:?})"));
             notes.push(JointNote {
-                text: format!("joint {}: {text}", index + 1),
+                text: format!("joint {}{name}: {text}", index + 1),
                 family: family.clone(),
             });
         };
@@ -3364,6 +3383,10 @@ fn joints(
                         && other.a == joint.a
                         && other.b == joint.b
                         && stands_in(other, joint)
+                        && joint_instances::same(
+                            std::slice::from_ref(other),
+                            std::slice::from_ref(joint),
+                        )
                 });
                 if again {
                     continue;
@@ -3394,6 +3417,13 @@ fn joints(
 /// so each of those gets its own copy of the joint, rebased onto its insertion: the same joint
 /// ids, in the same place in the order, and the original first.
 fn per_instance_member_joints(joints: &[Value], occurrences: &[&Value]) -> Vec<Value> {
+    if !joints.iter().any(|row| {
+        row.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.contains("@model:joint#"))
+    }) {
+        return joints.to_vec();
+    }
     let mut prototype_of: BTreeMap<&str, &str> = BTreeMap::new();
     let mut inserts: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     for row in occurrences {
@@ -3404,6 +3434,16 @@ fn per_instance_member_joints(joints: &[Value], occurrences: &[&Value]) -> Vec<V
             prototype_of.insert(id, definition);
             inserts.entry(definition).or_default().push(id);
         }
+    }
+    let mut children: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+    for row in occurrences {
+        if let Some(parent) = row.pointer("/parent/occurrence").and_then(Value::as_str) {
+            children.entry(parent).or_default().push(row);
+        }
+    }
+    let mut layouts = Layouts::default();
+    for row in occurrences {
+        layouts.classify(row, &children, &ExternalParts::new(), 0);
     }
     let mut out = joints.to_vec();
     for joint in joints {
@@ -3451,6 +3491,22 @@ fn per_instance_member_joints(joints: &[Value], occurrences: &[&Value]) -> Vec<V
                     if container.get("occurrence").and_then(Value::as_str) == Some(*base) {
                         container["occurrence"] = Value::String((*sibling).to_owned());
                     }
+                }
+            }
+            // A root assembly can state a separate joint (and value) for each use.
+            // Never replace that value with the member definition's value.
+            if joints.iter().any(|stated| {
+                family(stated) == family(&copy)
+                    && pointers
+                        .iter()
+                        .all(|pointer| stated.pointer(pointer) == copy.pointer(pointer))
+            }) {
+                continue;
+            }
+            if layouts.of.get(base) != layouts.of.get(sibling) {
+                if let Some(fields) = copy.as_object_mut() {
+                    fields.insert("frame_projection_error".into(), Value::from(
+                        "this placement has a different layout, but the file does not state its own joint value; kept the source placements"));
                 }
             }
             out.push(copy);
@@ -3788,12 +3844,21 @@ fn side_path(
                 .get("occurrence")
                 .and_then(Value::as_str)
                 .ok_or("it is malformed")?;
+            for path in [container.get("occurrence_path"), operand.get("subelements")]
+                .into_iter()
+                .flatten()
+                .filter(|value| !value.is_null())
+            {
+                if path.as_array().is_none_or(|steps| {
+                    steps.len() > MAX_DEPTH || steps.iter().any(|step| step.as_str().is_none())
+                }) {
+                    return Err("its component path cannot be read completely".into());
+                }
+            }
             // Occurrences nested inside the named one are listed by their keys, outermost
             // first (as `occurrence_path`, or as the object's subelements): the deepest one
             // placed wins. Their ids are built the same way as its, or, inside a design
             // inserted into it, end in their key.
-            let object = operand.get("object").and_then(Value::as_str).unwrap_or("");
-            let prefix = id.strip_suffix(object).filter(|_| !object.is_empty());
             let mut named = id;
             for key in listed(container.get("occurrence_path"))
                 .iter()
@@ -3806,38 +3871,21 @@ fn side_path(
                         located.own.len() > below.len() && located.own.starts_with(below)
                     })
                 };
-                let prefixed = prefix.and_then(|prefix| {
-                    let nested = format!("{prefix}{key}");
-                    paths
-                        .get_key_value(nested.as_str())
-                        .filter(|(_, located)| within(located))
-                        .map(|(id, _)| *id)
-                });
-                let mut found = paths.iter().filter(|(nested, located)| {
-                    nested.rsplit(['#', ':']).next() == Some(key) && within(located)
-                });
                 let exact = paths
                     .get_key_value(key)
                     .filter(|(_, located)| within(located))
                     .map(|(id, _)| *id);
-                // A component placed again holds its parts under ids made up from their own.
-                let used = || {
-                    let uses = products::Uses::of(key);
-                    let mut found = paths
-                        .iter()
-                        .filter(|(id, located)| within(located) && uses.include(id));
-                    match (found.next(), found.next()) {
-                        (Some((id, _)), None) => Some(*id),
-                        _ => None,
-                    }
+                let nested = match exact {
+                    Some(id) => Some(id),
+                    None => joint_instances::unique(
+                        paths
+                            .iter()
+                            .filter(|(id, located)| {
+                                within(located) && joint_instances::matches(id, key)
+                            })
+                            .map(|(id, located)| (*id, located)),
+                    )?,
                 };
-                let nested = exact
-                    .or_else(used)
-                    .or_else(|| match (found.next(), found.next()) {
-                        (Some((nested, _)), None) => Some(*nested),
-                        (None, None) => prefixed,
-                        _ => None,
-                    });
                 if let Some(nested) = nested {
                     named = nested;
                 }
@@ -3847,29 +3895,13 @@ fn side_path(
             Ok((located.clone(), world(id), world(named)))
         }
         Some("external") => {
-            // A component inside a design inserted into this one, whose contents the file
-            // carries: the operand names the occurrences inside it by their keys, outermost
-            // first. Its frame is in the deepest of them, and the joint holds the occurrence
-            // that inserts the design: the inserted design's own joints are not carried, so
-            // its parts move as one.
-            let named = listed(operand.get("subelements"))
-                .iter()
-                .rev()
-                .filter_map(Value::as_str)
-                .find_map(|key| {
-                    let mut found = inserted
-                        .keys()
-                        .filter(|id| id.rsplit_once('#').map(|(_, own)| own) == Some(key));
-                    match (found.next(), found.next()) {
-                        (Some(id), None) => Some(*id),
-                        _ => None,
-                    }
-                })
-                .ok_or("it joins a component of another design")?;
-            let holder = inserted.get(named).copied().unwrap_or(named);
-            let located = paths.get(holder).ok_or(NOT_PLACED)?;
-            let world = |id: &str| worlds.get(id).copied().unwrap_or(IDENTITY);
-            Ok((located.clone(), world(named), world(holder)))
+            let named = joint_instances::external_path(operand, paths, inserted)?;
+            let located = paths.get(named).ok_or(NOT_PLACED)?;
+            let world = worlds
+                .get(named)
+                .copied()
+                .ok_or("its component placement is not stated")?;
+            Ok((located.clone(), world, world))
         }
         _ => Err("it is malformed".to_owned()),
     }
@@ -3893,7 +3925,9 @@ type Held = Vec<(usize, [[f64; 4]; 3], bool)>;
 #[derive(Default)]
 struct Layouts<'a> {
     /// Each layout: its component and what it holds, as the layout and placement of each child.
-    table: Vec<(String, Held)>,
+    table: Vec<(String, Held, Vec<Joint>)>,
+    /// Internal joint settings, relative to the occurrence that holds both sides.
+    joints: BTreeMap<&'a str, Vec<Joint>>,
     /// The layouts of each component, by component.
     of_component: BTreeMap<String, Vec<usize>>,
     /// The layout of each occurrence, by its id.
@@ -3953,15 +3987,19 @@ impl<'a> Layouts<'a> {
                 })
                 .collect()
         };
+        let joints = id
+            .and_then(|id| self.joints.get(id))
+            .cloned()
+            .unwrap_or_default();
         let known = self.of_component.get(&component).and_then(|layouts| {
             layouts.iter().copied().find(|layout| {
-                self.table
-                    .get(*layout)
-                    .is_some_and(|(_, other)| Self::same(other, &held))
+                self.table.get(*layout).is_some_and(|(_, other, settings)| {
+                    Self::same(other, &held) && joint_instances::same(settings, &joints)
+                })
             })
         });
         let layout = known.unwrap_or_else(|| {
-            self.table.push((component.clone(), held));
+            self.table.push((component.clone(), held, joints));
             let layout = self.table.len() - 1;
             self.of_component.entry(component).or_default().push(layout);
             layout
@@ -10175,6 +10213,166 @@ mod tests {
         assert_eq!(holder.0.own, vec![0]);
     }
 
+    /// Generated CADIR only: two insertions of one component, each with its own arm.
+    /// The same local child key is resolved within each insertion, including a tilted one.
+    fn repeated_hinges(angles: [f64; 2], stored: [f64; 2]) -> (Assembly, Vec<String>) {
+        let mut first = placed(0, "frame", root(), 0.0);
+        first["transform"] = json!([[1., 0., 0., 27.], [0., 0., -1., 6.], [0., 1., 0., 4.]]);
+        let mut second = placed(1, "frame", root(), 63.0);
+        second["transform"] = json!(at([63., 8., 3.], 0.7));
+        let mut arm_a = placed(2, "block", inside(0), 0.0);
+        // Equal initial layouts deliberately miss the hinge axis. Solving must use
+        // each placement's value, rather than accepting an already closing pose.
+        let x = if stored == [0., 0.] { 9. } else { 0. };
+        arm_a["transform"] = json!(at([x, 0., 0.], stored[0]));
+        let base = nested(false, Some(json!([first, second, arm_a])));
+        let mut wire = serde_json::to_value(&base.ir).unwrap();
+        let second = wire["model"]["occurrences"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == "f3d:model:occurrence#1")
+            .unwrap();
+        // One definition-owned arm is used in both insertions. The override stores
+        // the second arm's own local pose, not a second occurrence definition.
+        second["overrides"] = json!([{"path":[{"occurrence":{
+            "kind":"occurrence", "value":"f3d:model:occurrence#2"}}],
+            "transform":at([x, 0., 0.], stored[1])}]);
+        let base = Model {
+            ir: crate::test_products::read(&wire),
+            ..base
+        };
+        let mut rows = Vec::new();
+        for (holder, angle) in [(0, angles[0]), (1, angles[1])] {
+            let mut child = connector_at(holder, &[], IDENTITY);
+            child["operand"]["container"]["occurrence_path"] = json!(["f3d:model:occurrence#2"]);
+            let mut row = joint(
+                holder + 1,
+                json!({"kind":"revolute", "angle":angle}),
+                child,
+                connector_at(holder, &[], IDENTITY),
+            );
+            row["operands"]["value"]["frame_sense"] = json!("aligned");
+            rows.push(row);
+        }
+        let model = with_joints(base, json!(rows));
+        local_components(&model).unwrap().unwrap()
+    }
+
+    #[test]
+    fn repeated_components_keep_each_placements_joint_value() {
+        for stored in [[0., 0.], [0.35, 0.]] {
+            let (assembly, notes) = repeated_hinges([0.35, 0.], stored);
+            assert!(notes.is_empty(), "{notes:?}");
+            assert_eq!(assembly.joints.len(), 2);
+            assert_ne!(assembly.placements[0].part, assembly.placements[1].part);
+            for (holder, angle) in [(0, 0.35), (1, 0.)] {
+                let parent = world_at(&assembly, &[holder]).unwrap();
+                let arm = world_at(&assembly, &[holder, 0]).unwrap();
+                assert!(near(&arm, &compose(&parent, &turn(angle))), "{arm:?}");
+                assert!(!assembly.joints[holder].suppressed);
+                let j = &assembly.joints[holder];
+                assert!(near(
+                    &compose(&compose(&arm, &j.frame_a), &j.meeting()),
+                    &compose(&parent, &j.frame_b)
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn repeated_components_with_the_same_joint_layout_still_share_it() {
+        let (assembly, notes) = repeated_hinges([0.35, 0.35], [0., 0.]);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(assembly.placements[0].part, assembly.placements[1].part);
+        assert_eq!(assembly.joints.len(), 1);
+        for holder in [0, 1] {
+            let parent = world_at(&assembly, &[holder]).unwrap();
+            let arm = world_at(&assembly, &[holder, 0]).unwrap();
+            assert!(near(&arm, &compose(&parent, &turn(0.35))), "{arm:?}");
+        }
+    }
+
+    #[test]
+    fn inserted_joint_paths_distinguish_missing_and_repeated_keys() {
+        let located = |own: Vec<usize>| Located {
+            path: own.clone(),
+            own,
+            shared: None,
+        };
+        let paths = BTreeMap::from([
+            ("insert#left", located(vec![0])),
+            ("insert#right", located(vec![1])),
+            ("member-a#arm", located(vec![0, 0])),
+            ("member-b#arm", located(vec![1, 0])),
+            ("member-a#alias", located(vec![0, 0])),
+            ("member-a#case", located(vec![0, 0])),
+            ("member-b#case", located(vec![1, 0])),
+            ("member-a#unique", located(vec![0, 0, 0])),
+        ]);
+        let inserted = BTreeMap::from([
+            ("member-a#arm", "insert#left"),
+            ("member-b#arm", "insert#right"),
+            ("member-a#unique", "insert#left"),
+        ]);
+        let worlds = paths.keys().map(|id| (*id, IDENTITY)).collect();
+        let operand = |keys| json!({"container":{"kind":"external"}, "subelements":keys});
+        for (keys, reason) in [
+            (json!(["arm"]), "several placements"),
+            (json!(["missing"]), "no placed component"),
+            (json!(["left", "missing"]), "no placed component"),
+            (json!(["missing", "arm"]), "no placed component"),
+            (json!([null, "arm"]), "cannot be read completely"),
+        ] {
+            let mut row = joint(1, json!({"kind":"fixed"}), connector(None), connector(None));
+            row["name"] = json!("Arm hinge");
+            row["operands"]["value"]["connectors"][0]["operand"] = operand(keys);
+            let (kept, _, notes) = joints(&[&row], &paths, &worlds, &inserted);
+            assert!(kept.is_empty());
+            assert_eq!(notes.len(), 1);
+            assert!(notes[0].text.contains(reason), "{:?}", notes[0]);
+            assert!(notes[0].text.contains("Arm hinge"));
+        }
+        for (holder, expected) in [("left", vec![0, 0]), ("right", vec![1, 0])] {
+            let (located, _, _) =
+                side_path(&operand(json!([holder, "arm"])), &paths, &worlds, &inserted).unwrap();
+            assert_eq!(located.own, expected);
+            let mut row = joint(1, json!({"kind":"fixed"}), connector(None), connector(None));
+            row["operands"]["value"]["connectors"][0]["operand"] = operand(json!([holder, "arm"]));
+            let (kept, _, notes) = joints(&[&row], &paths, &worlds, &inserted);
+            assert!(notes.is_empty());
+            assert_eq!(kept.len(), 1);
+            assert_eq!(kept[0].a, expected);
+        }
+        // The full path can distinguish an earlier key with several matches.
+        let (selected, _, _) = side_path(
+            &operand(json!(["case", "unique"])),
+            &paths,
+            &worlds,
+            &inserted,
+        )
+        .unwrap();
+        assert_eq!(selected.own, [0, 0, 0]);
+        let mut ambiguous = paths.clone();
+        ambiguous.insert("another-member#arm", located(vec![0, 1]));
+        let scoped = json!({"container":{"kind":"occurrence", "occurrence":"insert#left",
+            "occurrence_path":["arm"]}});
+        assert!(side_path(&scoped, &ambiguous, &worlds, &inserted)
+            .unwrap_err()
+            .contains("several placements"));
+        // Several aliases for the same placed occurrence are one match.
+        assert_eq!(
+            joint_instances::unique(
+                paths
+                    .iter()
+                    .filter(|(_, p)| p.own == [0, 0])
+                    .map(|(id, p)| (*id, p))
+            )
+            .unwrap(),
+            Some("member-a#alias")
+        );
+    }
+
     #[test]
     fn a_member_documents_joint_is_applied_once_per_insertion_of_the_document() {
         let occurrence = |id: &str, definition: &str| json!({"id": id, "prototype": {"kind": "local", "definition": definition}});
@@ -10231,6 +10429,44 @@ mod tests {
             applied[3].pointer("/operands/value/connectors/1/operand/container/occurrence_path"),
             Some(&json!(["part"]))
         );
+    }
+
+    #[test]
+    fn a_member_joint_never_overwrites_a_placements_explicit_value() {
+        let rows = [
+            placed(0, "frame", root(), 0.),
+            placed(1, "frame", root(), 40.),
+            placed(2, "block", inside(0), 0.),
+            placed(3, "block", inside(1), 0.),
+        ];
+        let rows: Vec<_> = rows.iter().collect();
+        let make = |holder, angle| {
+            let mut row = joint(
+                1,
+                json!({"kind":"revolute", "angle":angle}),
+                connector(Some((holder, &[]))),
+                connector(None),
+            );
+            row["id"] = json!("f3d:synthetic@model:joint#hinge");
+            row
+        };
+        let source = vec![make(0, 0.2), make(1, 0.8)];
+        let expanded = per_instance_member_joints(&source, &rows);
+        assert_eq!(expanded, source);
+        // Without a placement-specific value, a different layout must not inherit
+        // the first placement's value. The refusal row survives to the report.
+        let mut different = rows.iter().copied().cloned().collect::<Vec<_>>();
+        different[3]["transform"] = json!(turn(0.8));
+        let different = different.iter().collect::<Vec<_>>();
+        let expanded = per_instance_member_joints(&source[..1], &different);
+        assert_eq!(expanded.len(), 2);
+        assert!(expanded[1]["frame_projection_error"]
+            .as_str()
+            .unwrap()
+            .contains("does not state its own joint value"));
+        let repeated = per_instance_member_joints(&source[..1], &rows);
+        assert_eq!(repeated.len(), 2);
+        assert!(repeated[1].get("frame_projection_error").is_none());
     }
 
     #[test]
@@ -10789,7 +11025,7 @@ mod tests {
         )]));
         let (assembly, notes) = local_components(&model).unwrap().unwrap();
         assert!(assembly.joints.is_empty());
-        assert_eq!(notes, ["joint 1: it joins a component of another design"]);
+        assert_eq!(notes, ["joint 1: the file does not resolve its component reference to a placement path; matching a native key alone is not supported yet"]);
     }
 
     #[test]
@@ -10929,7 +11165,7 @@ mod tests {
                 "joint 1: ball joints are not converted yet",
                 "joint 2: it joins a component to itself",
                 "joint 3: it joins a component the design does not place",
-                "joint 4: it joins a component of another design",
+                "joint 4: the file does not resolve its component reference to a placement path; matching a native key alone is not supported yet",
             ]
         );
     }

@@ -4,6 +4,12 @@ Every file here is a synthetic test input from cadmpeg (<https://github.com/cadm
 Apache-2.0; its donated FreeCAD corpus is CC0-1.0), or a CC0 CAD Fixture Recipes model.
 None is a real design.
 
+The issue #1966 regressions in `src/assembly.rs` generate CADIR assemblies in memory from
+the existing synthetic cube recipe. Two tilted component placements hold arms with independent
+hinge values, matching layouts, or different layouts. Small generated occurrence maps also
+cover missing keys, repeated keys, explicit insertion paths, and native aliases. These test
+neutral assembly mapping, not Fusion API frame conventions or decoding a private archive.
+
 The CLI test `oversized_input_reports_size_cap_and_next_step` creates a sparse,
 zero-filled file one byte over `MAX_INPUT_BYTES` at runtime using `File::set_len`.
 It contains no CAD design or third-party data.

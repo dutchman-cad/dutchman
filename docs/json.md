@@ -486,6 +486,12 @@ Explicit output paths keep their given extension. The container format stays `so
 | `names` | Every name the conversion met, sorted: the paths and folders it read from, and the names the design gives its parts, components, bodies, features, sketches, parameters, and properties. For tools that take names out of a report before it is shared (the anonymous report does); absent when there were none. |
 | `losses` | What did not survive intact. `level` is `Info` (no effect on geometry), `Degraded` (carried in a weaker form) or `Dropped` (left out). `code` is a stable cadmpeg or Dutchman loss code when available, else `null`; `subject` says what was affected; `message` is for people. `stage` and `upstream` say where it arose (below). `summary` is one plain sentence for the person who opens the design: what is missing or different and, when there is something to do, what to do; for a note without a plain sentence it is the `message`. `shown_by_default` is `false` for notes that change nothing the person sees (records STEP has no place for, a placement statistic or any other count of nothing); the app, plugin, and command line leave those out of their default view, and the app's Details, and keep them in the saved full log or behind `--verbose`. Every note stays in `losses`, and `code`, `subject`, and `message` are unchanged. |
 
+Fusion joint omissions use the existing `losses` entries for `joints`. Their details distinguish
+a component path with no matching placement, one with several matching placements, and a
+native reference with no decoded placement path. The joint's name, when available, accompanies
+its report number. Repeated components with different internal joint settings retain separate
+definitions and joints; matching layouts and settings still share them. No schema fields change.
+
 An empty leaf retains its component and joints and adds a `Degraded` loss whose
 `subject` is `part N`, using the anonymous catalog number from `diagnose` and `--part`.
 Assembly holders are not empty leaves. A STEP finding with code

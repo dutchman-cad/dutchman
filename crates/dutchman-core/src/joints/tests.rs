@@ -297,6 +297,21 @@ fn a_joint_named_by_way_of_its_assembly_is_not_blamed_on_another_design() {
 }
 
 #[test]
+fn export_reports_an_unresolved_native_placement_without_guessing_a_copy() {
+    let mut value = joint(json!({"kind":"rigid"}));
+    *second_pick(&mut value) = json!({"kind":"native","value":"unresolved-arm"});
+    let view = ReadView::from_test_document(document(vec![feature("Arm hinge", value)]));
+    let result = read_for_export(&view, "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0]["name"], "Arm hinge");
+    assert!(result.rows[0]["frame_projection_error"]
+        .as_str()
+        .unwrap()
+        .contains("does not resolve its component reference to a placement path"));
+}
+
+#[test]
 fn an_empty_occurrence_path_names_the_design_root() {
     let mut value = frame("a");
     value["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"]["value"] = json!([]);

@@ -907,6 +907,11 @@ fn connector_impl(
         }
         let occurrence = field(step, "occurrence")?;
         if text(occurrence, "kind")? != "occurrence" {
+            if export {
+                return Err(format!(
+                    "{LEFT_OUT}the file does not resolve its component reference to a placement path; matching a native key alone is not supported yet"
+                ));
+            }
             return Err(format!("{LEFT_OUT}it joins a component of another design"));
         }
         let id = text(occurrence, "value")?;

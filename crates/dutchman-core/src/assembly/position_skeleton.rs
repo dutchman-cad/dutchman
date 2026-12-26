@@ -18,6 +18,18 @@ impl<'a> Skeleton<'a> {
         document: &'a Value,
         positions: &BTreeMap<String, Placement3x4>,
     ) -> Result<Self, String> {
+        Self::with_joints(
+            document,
+            positions,
+            listed(document.pointer("/model/assembly_joints")),
+        )
+    }
+
+    pub(super) fn with_joints(
+        document: &'a Value,
+        positions: &BTreeMap<String, Placement3x4>,
+        source_joints: &[Value],
+    ) -> Result<Self, String> {
         let rows = document
             .pointer("/model/occurrences")
             .and_then(Value::as_array)
@@ -78,7 +90,7 @@ impl<'a> Skeleton<'a> {
         let aliases = native_joint_aliases(document);
         let (frame_paths, frame_worlds) = with_joint_aliases(&aliases, &paths, &worlds);
         let framed = joint_container_frames(
-            arena("assembly_joints"),
+            source_joints,
             &aliases,
             &frame_paths,
             &frame_worlds,

@@ -951,7 +951,7 @@ transform, and each component as a product definition.
   it. Earlier internal joints are checked again after outer joints place their holders,
   so an active joint cannot move those parts again on open. A joint to the design's root component holds its occurrence to the design. Fusion joint motion converts from Dutchman 0.1.5 on (before it, every Fusion joint was
   fixed). A revolute limit on one side only is left out, and the report says so. A component
-  placed more than once is held once in the SolidCraft design, so a joint between two parts
+  placed more than once with the same layout and internal joint settings is held once in the SolidCraft design, so a joint between two parts
   inside one copy of it is that component's own: it is written once, through the first copy, as
   SolidCraft solves joints between repeated parts in the first placement's frame, and every copy
   follows; so is a joint between a copy and a part inside that copy. A joint from a part inside
@@ -959,7 +959,15 @@ transform, and each component as a product definition.
   where the part is, and the report says so; when another joint already holds that copy itself
   to the same occurrence, as a rigid group holding both does, the part's joint is left out
   instead. A part inside a design inserted into a component, which Fusion names by its key
-  alone, is found inside that component. A component empty in its source becomes an empty
+  alone, is found inside that component when it identifies exactly one placement. Decoded
+  occurrence paths select each insertion independently, including children of inserted designs.
+  Copies with different internal joint values get separate SolidCraft definitions, even when
+  their initial stored placements agree; each arm follows its own joint. Copies with the same
+  layout and joint settings still share one definition and one internal joint.
+  A member design's joint is repeated only for matching layouts with no separately stated
+  joint for that placement. A different layout with no stated value is left at its stored
+  placement, with a reason; a value from another copy is never substituted.
+  A component empty in its source becomes an empty
   SolidCraft component, so the joints to it are kept. A joint to a part inside a component that
   isn't written, such as a linked design whose file is missing, holds the whole component where the
   part is, and the report says so. This needs the design to say where the part is; otherwise the
@@ -979,10 +987,12 @@ transform, and each component as a product definition.
 2. **Joint motion.** cadmpeg reads revolute and slider joints, and revolute limits; other
    motion types, slider limits, and one-sided limits stay fixed with its
    `assembly.joint-motion-undecoded` loss, which the report carries.
-3. **Joints between referenced designs.** In an `.f3z`, a joint names each part by its design's
-   Fusion document id and occurrence id, which cadmpeg does not yet tie to the occurrences it
-   merges, and the merged occurrences do not say which bodies they hold; such a design converts
-   as stored.
+3. **Joints between referenced designs.** A decoded occurrence path can identify a part in
+   one particular insertion. A key-only lookup that matches no placed component or several
+   placements leaves the joint out, with distinct reasons. The entire stated path must match;
+   an enclosing component is not a substitute for an unread external leaf. Native references
+   that cadmpeg has not resolved to occurrence paths remain unsupported and are reported as
+   such. Dutchman does not infer identity from a nearby origin, axes, or a joint's value.
 
 `.f3z` multi-document archives (a design with the designs it references) convert like `.f3d`:
 cadmpeg merges the referenced designs into the root design with their placements, as
