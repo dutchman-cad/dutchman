@@ -90,11 +90,16 @@ features do not count as consumers. A used datum point or coordinate system need
 separate feature when the dependent sketch carries its resolved plane or a pattern carries
 resolved axes. Resolved datum constructions can carry earlier helpers in the same way.
 Other uses keep the history flattened with a specific placement reason.
-A simple binder over a resolved construction plane can likewise be carried in its attached
-sketches. A binder used by a later feature remains a blocker when its source geometry
-reference is not resolved; the report says `a binder used by a later feature is not mapped yet`.
-A linked copy in another modeling root keeps the earlier primary history as a partial
-history; the other root retains its original geometry.
+A binder over a datum plane can likewise be carried in its attached sketches: a
+`ShapeBinder` with Trace Support off, or a `SubShapeBinder` that is synchronized (or does not
+say) with Relative on, Fuse off, no offset, copy on change disabled, and no placement of its
+own. Other binders used by a later feature remain blockers, including a binder of a solid's
+face and a binder used as a profile; the report says
+`a binder used by a later feature is not mapped yet`.
+
+A second Body keeps its editable history when it is not moved and holds only sketches, such
+binders, and one Pad or other extrusion that starts it. Any other second Body keeps its original
+geometry, and the history of the first Body is kept as a partial history.
 
 MultiTransforms containing resolved mirrors require a target of SolidCraft 0.25 patch 1 or newer
 when a stage patterns or mirrors an earlier stage. Older targets report
