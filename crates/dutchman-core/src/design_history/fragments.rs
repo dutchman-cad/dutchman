@@ -242,35 +242,40 @@ impl<'a> Curve<'a> {
     // Whether two lines on one line, or two arcs on one circle, run together
     // over some length. Meeting end to end is not sharing.
     fn shares_stretch(self, other: Self) -> bool {
+        self.shared_length(other) > EPS
+    }
+    // How far (mm) two lines on one line, or two arcs on one circle, run together.
+    // A whole circle runs along every arc of it, without a limit.
+    fn shared_length(self, other: Self) -> f64 {
         match (self, other) {
             (Self::Line(p, q), Self::Line(r, s)) => {
                 let d = sub(q, p);
                 let length = dot(d, d);
                 if length <= EPS * EPS || cross(d, sub(s, r)).abs() >= EPS {
-                    return false;
+                    return 0.;
                 }
                 let off = EPS * length.sqrt().min(1.);
                 if [r, s].iter().any(|x| cross(sub(*x, p), d).abs() >= off) {
-                    return false;
+                    return 0.;
                 }
                 let along = |x| dot(sub(x, p), d) / length;
                 let (from, to) = (along(r), along(s));
-                (from.max(to).min(1.) - from.min(to).max(0.)) * length.sqrt() > EPS
+                (from.max(to).min(1.) - from.min(to).max(0.)) * length.sqrt()
             }
             (Self::Round(c, r, a, b, closed), Self::Round(d, s, x, y, other_closed)) => {
                 if !one_circle(c, r, d, s) {
-                    return false;
+                    return 0.;
                 }
                 if closed || other_closed {
-                    return true;
+                    return f64::INFINITY;
                 }
                 // The other arc may run past a full turn and meet this one again.
                 let (width, offset) = (b - a, (x - a).rem_euclid(TAU));
                 let end = offset + (y - x);
                 let shared = (end.min(width) - offset).max(0.) + (end - TAU).min(width).max(0.);
-                shared * r > EPS
+                shared * r
             }
-            _ => false,
+            _ => 0.,
         }
     }
     // Curves on one carrier have no crossing: the ends of the other one cut this
@@ -1335,6 +1340,8 @@ fn uses_named<'a>(
     let mut spans: Vec<(Curve<'a>, Curve<'a>)> = Vec::new();
     let mut duplicates = 0;
     let mut overlap = None;
+    // The longest stretch two picks on different carriers share.
+    let mut shared = 0f64;
     for edge in edges {
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
         if let Some(reason) = unread.get(id) {
@@ -1474,11 +1481,14 @@ fn uses_named<'a>(
         // Picks on different carriers that run together over part of a stretch are
         // divided below, once every pick is read.
         let span = c.span(a, b);
-        if spans
+        let longest = spans
             .iter()
-            .any(|(carrier, used)| !c.same_carrier(*carrier) && span.shares_stretch(*used))
-        {
+            .filter(|(carrier, _)| !c.same_carrier(*carrier))
+            .map(|(_, used)| span.shared_length(*used))
+            .fold(0., f64::max);
+        if longest > EPS {
             overlap = Some(c.coincident_refusal());
+            shared = shared.max(longest);
         }
         spans.push((c, span));
         let mut row = json!({"entity":id,"interval":[a,b]});
@@ -1493,7 +1503,10 @@ fn uses_named<'a>(
         };
         uses.push((row, start, end));
     }
-    if let Some(refusal) = overlap {
+    // Pieces that run past each other by no more than their ends may miss each other have no
+    // side in common, and dividing them would leave a sliver. `region_loops` joins such ends.
+    let slight = shared <= JOINED && matches!(beside, Beside::Divide(_));
+    if let Some(refusal) = overlap.filter(|_| !slight) {
         let open = || {
             format!(
                 "{refusal}: two picked pieces run along one stretch, and using each stretch once \
@@ -2010,6 +2023,52 @@ mod tests {
                 matches!(&read, Ok(Loops::Holed { holes, .. }) if holes.len() == 1),
                 "{gap}: {read:?}"
             );
+        }
+    }
+
+    #[test]
+    fn an_arc_that_runs_just_past_a_piece_of_its_circle_closes_the_outline() {
+        use std::f64::consts::FRAC_PI_2;
+        // A drawn quarter arc lies on a circle that other curves divide into quarters.
+        let radius = 2.45;
+        let at = |angle: f64| (radius * angle.cos(), radius * angle.sin());
+        let curves = |past: f64| {
+            sketch(&[
+                (
+                    "arc",
+                    json!({"kind":"arc","center":{"u":0.,"v":0.},"radius":radius,
+                        "start_angle":-past / radius,"end_angle":FRAC_PI_2}),
+                ),
+                (
+                    "round",
+                    json!({"kind":"circle","center":{"u":0.,"v":0.},"radius":radius}),
+                ),
+            ])
+        };
+        let quarter = |k: u64| {
+            let from = k as f64 * FRAC_PI_2;
+            let mut piece = part("round", k, 4, at(from), at(from + FRAC_PI_2));
+            piece["reversed"] = json!(false);
+            piece
+        };
+        let arc = json!({"entity":"arc","reversed":false});
+        let boundary = json!([arc, quarter(1), quarter(2), quarter(3)]);
+        // The arc starts before the piece ends, or after it.
+        for past in [1.92e-7, -1.92e-7, 8e-6, -8e-6] {
+            let ring = one(region(&boundary, &curves(past)));
+            let names: Vec<_> = ring
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["entity"].as_str().unwrap())
+                .collect();
+            assert_eq!(names, ["arc", "round", "round", "round"], "{past}");
+        }
+        // Past the limit, or with a piece missing, the refusal stands.
+        assert!(region(&boundary, &curves(-1.5e-5)).is_err());
+        for past in [1.92e-7, 8e-6] {
+            let open = json!([arc, quarter(1), quarter(3)]);
+            assert!(region(&open, &curves(past)).is_err(), "{past}");
         }
     }
 
