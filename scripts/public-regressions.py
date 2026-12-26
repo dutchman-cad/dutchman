@@ -14,7 +14,8 @@ Both sets are results.json files as corpus_report.py writes them. A design regre
   - lost rebuilt steps, with --fail-on-lost-steps. They are listed either way.
 
 Fewer solids or parts than before, and peak memory that is no longer measured, are listed and
-never fail the run.
+never fail the run. So is a design that ran out of memory now and already needed nearly all of the
+runner's before: whether it fits differs from run to run.
 
 Prints one line per design that changed: source, file, what changed, and the error it gives now.
 The last line counts every planned design once: gave a file, failed, timed out, needs memory, or
@@ -38,6 +39,8 @@ import sys
 
 MEMORY_TIMES, MEMORY_FLOOR_KB = 1.5, 2 * 1024 * 1024
 TIME_TIMES, TIME_FLOOR_S = 2, 60
+# A runner has 16 GB, and a conversion is stopped before the last of it is used.
+NEAR_LIMIT_KB = 12.5 * 1024 * 1024
 MAX_ERROR = 300
 # GitHub refuses an issue text over 65,536 characters.
 MAX_LISTED = 80
@@ -181,6 +184,11 @@ def changes(old, new):
     if not_tried(old):
         return [], [], [], [f"was not tried before; now {outcome(new)}"]
     if not gave_file(new):
+        peak = number(old, "peak_rss_kb")
+        if (gave_file(old) and new["status"] == "needs_memory"
+                and peak is not None and peak >= NEAR_LIMIT_KB):
+            return [], [], [], [f"needs all of the runner's memory: gave a file with {gb(peak)}, "
+                                f"now {outcome(new)}"]
         return ([f"gave a file, now {outcome(new)}"] if gave_file(old) else []), [], [], []
     if not gave_file(old):
         return [], [], [], [f"gave no file, now {outcome(new)}"]
