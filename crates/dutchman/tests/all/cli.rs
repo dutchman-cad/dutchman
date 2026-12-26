@@ -7105,3 +7105,35 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
         }
     }
 }
+
+#[test]
+fn fusion_exporter_hint_is_text_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("unreadable.f3d");
+    std::fs::write(&input, b"synthetic unreadable archive").unwrap();
+    for flags in [
+        vec![],
+        vec!["--json"],
+        vec!["--quiet"],
+        vec!["--json", "--quiet"],
+    ] {
+        let mut args = vec!["convert", input.to_str().unwrap(), "--no-verify"];
+        args.extend(flags.iter().copied());
+        let out = dutchman(&args);
+        assert!(!out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr.matches(dutchman::fusion_advice::HINT).count(),
+            usize::from(flags.is_empty()),
+            "{stderr}"
+        );
+        if flags.contains(&"--json") {
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(report["ok"], false);
+            assert_eq!(
+                report["fusion_exporter"]["install_command"],
+                "dutchman addin install fusion"
+            );
+        }
+    }
+}
