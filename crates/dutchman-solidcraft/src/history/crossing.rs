@@ -1727,12 +1727,12 @@ pub(super) fn interior_point(ring: &[P2], others: &[&[P2]], minimum: f64) -> Opt
 /// A finer bounded search for narrow regions. Crossings from holes and other selected
 /// regions split every scan interval, so even a thin strip beside a hole has a candidate.
 /// Membership is still proved by the same even-odd test, with room beyond the sampling error.
-/// `left` is how many edges the searches of one step may still be compared with.
+/// `budget` is how many edges the searches of one step may still be compared with.
 pub(super) fn narrow_interior_point(
     ring: &[P2],
     others: &[&[P2]],
     error: f64,
-    left: &mut usize,
+    budget: &mut usize,
 ) -> Option<P2> {
     const ROWS: usize = 384;
     if !error.is_finite() || error < 0.0 {
@@ -1777,7 +1777,7 @@ pub(super) fn narrow_interior_point(
                 } else {
                     [scan, middle]
                 };
-                *left = left.checked_sub(edge_count)?;
+                *budget = budget.checked_sub(edge_count)?;
                 if !inside(point, ring) || others.iter().any(|other| inside(point, other)) {
                     continue;
                 }
@@ -1795,7 +1795,7 @@ pub(super) fn narrow_interior_point(
                         break;
                     }
                 }
-                *left = left.checked_sub(compared)?;
+                *budget = budget.checked_sub(compared)?;
                 // Half the measured inscribed radius, capped at the existing clearance.
                 // Never let that size-dependent preference undercut the geometric proof.
                 let preferred = (room * 0.5).min(CLEARANCE);
