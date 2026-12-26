@@ -984,6 +984,19 @@ pub(super) fn reads_join_proof(output: &Value) -> bool {
         "picks":{"kind":"unread"}}}})
 }
 
+/// Whether `output` states a solid that is joined to earlier bodies, whichever it names.
+pub(super) fn joins_a_solid(output: &Value) -> bool {
+    output.get("body").and_then(kind) == Some("solid")
+        && output.get("boolean").is_some_and(|boolean| {
+            kind(boolean) == Some("apply") && boolean.get("op").and_then(kind) == Some("join")
+        })
+}
+
+/// Whether the states around a stated join show that it merged nothing: its bodies are new.
+fn stays_apart(output: &Value, feature: &str, plan: &Plan) -> bool {
+    plan.separate_joins.contains(feature) && joins_a_solid(output)
+}
+
 fn named_boolean_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
     let boolean = output.get("boolean").unwrap_or(&Value::Null);
     if kind(boolean) == Some("apply")
@@ -1697,14 +1710,22 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
 }
 
 /// `output` as a revolve, loft or sweep reads it: a join with unread targets and no body before
-/// it makes the first body, by the same proof as for an extrude. Every other output is returned
+/// it makes the first body, by the same proof as for an extrude, and a join that merged nothing
+/// makes new ones. Every other output is returned
 /// as stated, so it keeps its reader's refusal.
 pub(super) fn first_body_output(output: &Value, feature: &str, plan: &Plan) -> Value {
-    if reads_join_proof(output) && extrude_op(output, feature, plan) == Ok("new_body") {
-        json!({"body":{"kind":"solid"},"boolean":{"kind":"new_body"}})
+    if stays_apart(output, feature, plan)
+        || reads_join_proof(output) && extrude_op(output, feature, plan) == Ok("new_body")
+    {
+        new_solid()
     } else {
         output.clone()
     }
+}
+
+/// The output of a step that makes a solid of its own.
+fn new_solid() -> Value {
+    json!({"body":{"kind":"solid"},"boolean":{"kind":"new_body"}})
 }
 
 /// Whether the output is a solid. A form the design leaves unstated is left unstated.
@@ -2916,7 +2937,8 @@ fn extrude_of(
         }
     }
     let by_writer = without_writer_targets(output, feature, plan);
-    let output = by_writer.as_ref().unwrap_or(output);
+    let apart = stays_apart(output, feature, plan).then(new_solid);
+    let output = apart.as_ref().or(by_writer.as_ref()).unwrap_or(output);
     row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
     match boolean_subset(output, feature, plan)? {
         Some(targets) => {
@@ -6970,6 +6992,40 @@ mod boolean_target_tests {
         ] {
             assert_eq!(first_body_output(&kept, "consumer", &plan("datum")), kept);
         }
+    }
+
+    #[test]
+    fn a_join_that_merged_nothing_makes_a_new_body() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.input_topologies
+            .push(json!({"input_of":"consumer","bodies":["body-a"]}));
+        plan.input_index.take();
+        let output = |op: &str, targets: Value| {
+            json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+                "op":{"kind":op},"targets":targets}})
+        };
+        let unread = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+        let joins = [
+            output("join", json!({"kind":"all"})),
+            output("join", unread),
+        ];
+        for join in &joins {
+            assert!(!stays_apart(join, "consumer", &plan));
+            assert_eq!(extrude_op(join, "consumer", &plan), Ok("join"));
+        }
+        plan.separate_joins.insert("consumer".to_owned());
+        for join in &joins {
+            assert!(stays_apart(join, "consumer", &plan));
+            assert_eq!(first_body_output(join, "consumer", &plan), new_solid());
+        }
+        // The states say nothing about a cut.
+        assert!(!stays_apart(
+            &output("cut", json!({"kind":"all"})),
+            "consumer",
+            &plan
+        ));
     }
 
     #[test]

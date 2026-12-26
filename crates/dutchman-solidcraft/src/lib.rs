@@ -6491,7 +6491,6 @@ impl SolidCraftWriter {
                 }
                 (Err(reason), None) => {
                     report.append(history_report);
-                    report.push(Severity::Info, HISTORY, format!("flattened: {reason}"));
                     let outcome = if mapping.features.is_empty() {
                         Outcome {
                             mode: Mode::Import,
@@ -6501,6 +6500,13 @@ impl SolidCraftWriter {
                     } else {
                         flat(reason.clone())
                     };
+                    // A history the decoder left out is not one the design lacks.
+                    let why = match &outcome.check {
+                        Check::NotApplicable(_) => report.history_left_out(None),
+                        _ => None,
+                    };
+                    let why = why.unwrap_or(reason).to_owned();
+                    report.push(Severity::Info, HISTORY, format!("flattened: {why}"));
                     (
                         self.import_design(model, &step, Some(&mapping.references), report)?,
                         outcome,

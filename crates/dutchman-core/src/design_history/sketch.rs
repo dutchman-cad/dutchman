@@ -761,7 +761,9 @@ impl<'a> Sketches<'a> {
 
     /// Whether whole lines and circles that are not one ring still enclose exactly what the
     /// whole sketch shows: separate rings, each proved alone and clear of the others, where a
-    /// ring may also be a convex outline divided by lines between its own corners. Any other
+    /// ring may also be a convex outline divided by lines between its own corners, with circles
+    /// that lie clear of its lines as holes. A hole counts only where the source's whole sketch
+    /// leaves it open, which Onshape's doesn't state. Any other
     /// arrangement (crossed, doubled, touching, nested) keeps the `reason` of its refusal.
     fn require_rings_or_dividers(
         &self,
@@ -786,6 +788,7 @@ impl<'a> Sketches<'a> {
         let mut corners = fragments::Corners::default();
         let mut lines: Vec<(&Value, usize, usize)> = Vec::new();
         let mut boxes: Vec<[f64; 4]> = Vec::new();
+        let mut circles: Vec<([f64; 2], f64)> = Vec::new();
         for edge in edges {
             let row = text(edge, "entity")
                 .and_then(|id| self.entity(id))
@@ -799,7 +802,7 @@ impl<'a> Sketches<'a> {
                     let (Some([u, v]), Some(radius)) = (center, radius.filter(|r| *r > 0.0)) else {
                         return Err(reason);
                     };
-                    boxes.push([u - radius, v - radius, u + radius, v + radius]);
+                    circles.push(([u, v], radius));
                 }
                 Some("line") => {
                     let mut ends = [0; 2];
@@ -822,9 +825,16 @@ impl<'a> Sketches<'a> {
             return Err(reason);
         }
         let points = corners.points();
+        let mut holes = std::collections::BTreeSet::new();
         for part in connected_parts(points.len(), &lines) {
             let ring: Vec<&Value> = part.iter().map(|(edge, ..)| *edge).collect();
-            if !divided_convex_outline(points, &part)
+            let divided = divided_convex_outline(points, &part);
+            if divided && !sketch.starts_with("onshape:") {
+                holes.extend(circles.iter().enumerate().filter_map(|(index, circle)| {
+                    circle_inside(points, &part, *circle).then_some(index)
+                }));
+            }
+            if !divided
                 && !matches!(
                     self.prove_curve_boundary(sketch, &json!(ring)),
                     Ok(Loops::One(_))
@@ -858,11 +868,22 @@ impl<'a> Sketches<'a> {
                 || b[1] - a[3] > RING_GAP
                 || a[1] - b[3] > RING_GAP
         };
-        let apart = boxes.iter().enumerate().all(|(index, a)| {
-            a.iter().all(|value| value.is_finite())
-                && boxes.iter().skip(index + 1).all(|b| clear(a, b))
-        });
-        if apart {
+        let around =
+            |([u, v], radius): &([f64; 2], f64)| [u - radius, v - radius, u + radius, v + radius];
+        // A hole has to be clear of the other circles only: `circle_inside` compared the lines.
+        let (inner, outer): (Vec<_>, Vec<_>) = circles
+            .iter()
+            .enumerate()
+            .partition(|(index, _)| holes.contains(index));
+        boxes.extend(outer.iter().map(|(_, circle)| around(circle)));
+        let inner: Vec<[f64; 4]> = inner.iter().map(|(_, circle)| around(circle)).collect();
+        let apart = |boxes: &[[f64; 4]]| {
+            boxes.iter().enumerate().all(|(index, a)| {
+                a.iter().all(|value| value.is_finite())
+                    && boxes.iter().skip(index + 1).all(|b| clear(a, b))
+            })
+        };
+        if apart(&boxes) && apart(&inner) {
             Ok(())
         } else {
             Err(reason)
@@ -1241,9 +1262,10 @@ fn connected_parts<'e>(
     grouped
 }
 
-/// Whether the lines of one part are a strictly convex outline, every side of it one whole
-/// line, plus lines between its corners. Those run inside it, so the areas they divide it into
-/// make up the outline. Two crossed sides leave the outline without two of its sides.
+/// Whether the lines of one part are a convex outline, every side of it whole lines, plus lines
+/// between its corners. Those run inside it, so the areas they divide it into make up the
+/// outline. A dividing line may end within a side, where the source splits that side in two.
+/// Two crossed sides leave the outline without two of its sides.
 fn divided_convex_outline(points: &[[f64; 2]], part: &[(&Value, usize, usize)]) -> bool {
     let corners: std::collections::BTreeSet<usize> = part
         .iter()
@@ -1262,17 +1284,79 @@ fn divided_convex_outline(points: &[[f64; 2]], part: &[(&Value, usize, usize)]) 
     });
     let angle = |point: &[f64; 2]| (point[1] - center[1]).atan2(point[0] - center[0]);
     around.sort_by(|a, b| angle(&a.1).total_cmp(&angle(&b.1)));
-    let stated: std::collections::BTreeSet<(usize, usize)> =
-        part.iter().map(|(_, low, high)| (*low, *high)).collect();
+    let mut sides = std::collections::BTreeSet::new();
+    let next = around.iter().cycle().skip(1);
+    for (a, b) in around.iter().zip(next) {
+        // Seen from the center, every side runs the same way around.
+        if turn(&center, &a.1, &b.1) <= STRAIGHT {
+            return false;
+        }
+        sides.insert((a.0.min(b.0), a.0.max(b.0)));
+    }
     let next = around.iter().cycle().skip(1);
     let after = around.iter().cycle().skip(2);
-    around.iter().zip(next).zip(after).all(|((a, b), c)| {
-        let first = [b.1[0] - a.1[0], b.1[1] - a.1[1]];
-        let second = [c.1[0] - b.1[0], c.1[1] - b.1[1]];
-        let turn = first[0] * second[1] - first[1] * second[0];
-        let scale = first[0].hypot(first[1]) * second[0].hypot(second[1]);
-        turn > scale * 1e-9 && stated.contains(&(a.0.min(b.0), a.0.max(b.0)))
-    })
+    let convex = around
+        .iter()
+        .zip(next)
+        .zip(after)
+        .all(|((a, b), c)| turn(&a.1, &b.1, &c.1) >= -STRAIGHT);
+    let stated: std::collections::BTreeSet<(usize, usize)> =
+        part.iter().map(|(_, low, high)| (*low, *high)).collect();
+    // A line between two corners of one straight side runs along that side.
+    let across = |(low, high): &(usize, usize)| {
+        let (Some(a), Some(b)) = (points.get(*low), points.get(*high)) else {
+            return false;
+        };
+        let side = |wanted: f64| {
+            around
+                .iter()
+                .any(|(_, point)| turn(a, b, point) * wanted > STRAIGHT)
+        };
+        side(1.0) && side(-1.0)
+    };
+    convex && sides.is_subset(&stated) && stated.difference(&sides).all(across)
+}
+
+/// The sine of a turn below this counts as none.
+const STRAIGHT: f64 = 1e-9;
+
+/// The sine of the turn from the direction `a` to `b` to that from `b` to `c`, positive to the
+/// left. Points that coincide turn nowhere.
+fn turn(a: &[f64; 2], b: &[f64; 2], c: &[f64; 2]) -> f64 {
+    let first = [b[0] - a[0], b[1] - a[1]];
+    let second = [c[0] - b[0], c[1] - b[1]];
+    let scale = first[0].hypot(first[1]) * second[0].hypot(second[1]);
+    if scale > 0.0 {
+        (first[0] * second[1] - first[1] * second[0]) / scale
+    } else {
+        0.0
+    }
+}
+
+/// Whether a circle lies inside the convex outline of `part`, clear of every line of it.
+fn circle_inside(
+    points: &[[f64; 2]],
+    part: &[(&Value, usize, usize)],
+    (center, radius): ([f64; 2], f64),
+) -> bool {
+    let mut bounds = [f64::INFINITY, f64::NEG_INFINITY];
+    let clear = part.iter().all(|(_, low, high)| {
+        let (Some(a), Some(b)) = (points.get(*low), points.get(*high)) else {
+            return false;
+        };
+        let along = [b[0] - a[0], b[1] - a[1]];
+        let to = [center[0] - a[0], center[1] - a[1]];
+        let length = along[0].powi(2) + along[1].powi(2);
+        let at = ((to[0] * along[0] + to[1] * along[1]) / length).clamp(0.0, 1.0);
+        let gap = (to[0] - at * along[0]).hypot(to[1] - at * along[1]);
+        // Where the outline crosses the line through the center, left and right of it.
+        if (a[1] > center[1]) != (b[1] > center[1]) {
+            let u = a[0] + (center[1] - a[1]) / along[1] * along[0];
+            bounds = [bounds[0].min(u), bounds[1].max(u)];
+        }
+        gap > radius + RING_GAP
+    });
+    clear && bounds[0] < center[0] && center[0] < bounds[1]
 }
 
 /// The resolved frame of a placed sketch. A plane the design does not resolve stays
@@ -4551,6 +4635,65 @@ mod native_helper_tests {
                 line
             })
             .collect()
+    }
+
+    /// A circle at (`u`, `v`).
+    fn circle(name: &str, u: f64, v: f64, radius: f64) -> Value {
+        let (_, square) = super::super::tests::square_sketch(1, 1);
+        let mut circle = square[0].clone();
+        circle["id"] = json!(name);
+        circle["construction"] = json!(false);
+        circle["definition"] = json!({"kind":"free","value":{"kind":"circle","value":{
+            "center":{"u":u,"v":v},"radius":radius}}});
+        circle
+    }
+
+    #[test]
+    fn a_line_that_ends_within_a_side_divides_the_outline() {
+        let original = super::super::tests::whole_sketch(1)["picks"].clone();
+        // Two rectangles side by side share the line at u = 12.
+        let ends = [
+            (0., 0.),
+            (12., 0.),
+            (17., 0.),
+            (17., 8.),
+            (12., 8.),
+            (0., 8.),
+        ];
+        let mut divided = outline("a", &ends, 0.);
+        divided.push(outline("b", &[(12., 0.), (12., 8.)], 0.)[0].clone());
+        let whole = |extra: &[Value]| {
+            selected(
+                with_end_point([divided.clone(), extra.to_vec()].concat()),
+                "creo:point",
+            )
+        };
+        assert_eq!(whole(&[]).unwrap()["picks"], original);
+        // Holes in either rectangle, and one beside them.
+        let first = circle("c1", 4., 4., 2.);
+        let second = circle("c2", 14.5, 4., 1.);
+        let holes = [first.clone(), second, circle("c3", 30., 4., 2.)];
+        assert_eq!(whole(&holes).unwrap()["picks"], original);
+        // On the dividing line, over an outer side, around the outline, or in another circle.
+        for (u, v, radius) in [(12., 4., 1.), (0., 4., 1.), (8., 4., 40.), (4., 4., 1.)] {
+            let circles = [first.clone(), circle("c2", u, v, radius)];
+            assert!(whole(&circles).is_err(), "{u} {v} {radius}");
+        }
+        // A line along a side that other lines already make up runs over them.
+        let along = outline("d", &[(0., 0.), (17., 0.)], 0.)[0].clone();
+        assert!(whole(&[along]).is_err());
+        // An outline with an inward corner isn't proved.
+        let ends = [
+            (0., 0.),
+            (12., 3.),
+            (17., 0.),
+            (17., 8.),
+            (12., 8.),
+            (0., 8.),
+        ];
+        let mut bent = outline("a", &ends, 0.);
+        bent.push(outline("b", &[(12., 3.), (12., 8.)], 0.)[0].clone());
+        assert!(selected(with_end_point(bent), "creo:point").is_err());
     }
 
     /// The sketch with a point at a line end, as a constraint on that end states one.

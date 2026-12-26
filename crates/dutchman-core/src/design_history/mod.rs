@@ -933,6 +933,9 @@ struct Plan<'a> {
     /// to a feature that is neither earlier in its scope nor later in its timeline.
     pinned_faces: BTreeMap<(String, String), states::PinnedState>,
     proven_joins: BTreeMap<String, String>,
+    /// The steps stated as joins that merged nothing, as the states around them show: their
+    /// bodies stay apart from the earlier ones.
+    separate_joins: BTreeSet<String>,
     /// The bodies each step that removes bodies took out of the model, as the states around it
     /// show, for the steps that pick a body the source does not resolve.
     removed_bodies: BTreeMap<String, Vec<String>>,
@@ -1373,6 +1376,7 @@ impl<'a> Plan<'a> {
             input_topologies_by_feature: BTreeMap::new(),
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
+            separate_joins: BTreeSet::new(),
             removed_bodies: BTreeMap::new(),
             touched_bodies: BTreeMap::new(),
             hole_targets: BTreeMap::new(),

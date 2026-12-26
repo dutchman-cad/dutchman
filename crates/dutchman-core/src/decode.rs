@@ -2979,6 +2979,73 @@ fn omit_inconsistent_history_states(
     });
 }
 
+/// Takes away each derived name that mentions a feature its state does not contain, which
+/// cadmpeg's checks refuse the whole design over, and returns how many. The source's own name
+/// stays. A name only helps to find a face again, so nothing else of the design changes.
+fn drop_misplaced_names(
+    ir: &mut cadmpeg_ir::CadIr,
+    findings: &[cadmpeg_ir::report::check::Finding],
+) -> usize {
+    use cadmpeg_ir::design::names::NameEntry;
+    use std::collections::{BTreeMap, BTreeSet};
+    const RULE: &str = "name mentions feature ";
+    const REST: &str = ", which the named state does not depend on";
+
+    // The entity or the state that holds the name, with the features it must not mention.
+    let mut misplaced: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for finding in findings {
+        let feature = finding
+            .message
+            .strip_prefix(RULE)
+            .and_then(|rest| rest.strip_suffix(REST));
+        if let (Some(holder), Some(feature), true) = (
+            finding.entity.as_deref(),
+            feature,
+            finding.severity >= CadmpegSeverity::Error,
+        ) {
+            misplaced.entry(holder).or_default().insert(feature);
+        }
+    }
+    if misplaced.is_empty() {
+        return 0;
+    }
+    let mut dropped = 0_usize;
+    let mut drop_from = |holder: &str, entry: &mut NameEntry| {
+        let wrong = misplaced.get(holder).is_some_and(|features| {
+            entry
+                .name
+                .iter()
+                .flat_map(|name| name.features())
+                .any(|feature| features.contains(feature.as_str()))
+        });
+        if wrong {
+            entry.name = None;
+            dropped += 1;
+        }
+    };
+    let mut names = std::mem::take(&mut ir.design.names).into_entries();
+    names.retain(|entity, entry| {
+        drop_from(entity.id(), entry);
+        entry.name.is_some() || entry.native.is_some()
+    });
+    ir.design.names = names.into();
+    for evaluation in &mut ir.design.evaluations {
+        let holder = evaluation.id.as_str().to_owned();
+        let Some(content) = &mut evaluation.content else {
+            continue;
+        };
+        for entry in content.delta.names.values_mut() {
+            if let Some(named) = entry {
+                drop_from(&holder, named);
+                if named.name.is_none() && named.native.is_none() {
+                    *entry = None;
+                }
+            }
+        }
+    }
+    dropped
+}
+
 /// The checks a decoded design goes through, for the writers' tests.
 #[doc(hidden)]
 pub fn check_design(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) -> Result<(), Error> {
@@ -3061,6 +3128,25 @@ fn validate_decoded_inner(
 
     let mut validation = neutral_checks(ir, policy, input_bytes)?;
     omit_inconsistent_history_states(ir, &mut validation.findings, report);
+    // A face name that cannot be right costs that face its name, not the design its history.
+    if recover && !validation.is_ok() && depth == DecodeDepth::Design {
+        let unnamed = drop_misplaced_names(ir, &validation.findings);
+        if unnamed > 0 {
+            let checked = validate_decoded_inner(ir, depth, policy, input_bytes, report, recover);
+            if checked.is_ok() {
+                report.push_coded_at(
+                    Stage::Project,
+                    Severity::Info,
+                    "history",
+                    "history/names-left-out",
+                    format!(
+                        "{unnamed} name(s) of faces, edges, or corners left out: each names a step that the state it belongs to does not contain; a step that picks one of them by that name is not converted"
+                    ),
+                );
+            }
+            return checked;
+        }
+    }
     // One expression that does not type-check costs that parameter its expression, not the
     // design its history: the parameter keeps its value and the checks run again.
     if recover && !validation.is_ok() && depth == DecodeDepth::Design {
@@ -7610,6 +7696,75 @@ mod parameter_expression_recovery_tests {
         assert_eq!(kept_as_value(&report), ["parameter bad"]);
         assert_eq!(definition_kind(&ir, "bad"), "source");
         assert_eq!(ir.design.features.len(), 1);
+    }
+
+    /// `ir` with a derived name for each of its first faces: the face of `features` in turn,
+    /// beside the name the source gives it when `native`.
+    fn with_face_names(ir: &mut cadmpeg_ir::CadIr, features: &[u32], native: bool) {
+        use crate::design_history::tests::feature_id;
+        let faces: Vec<String> = ir
+            .geometry
+            .faces
+            .iter()
+            .take(features.len())
+            .map(|face| face.id.as_str().to_owned())
+            .collect();
+        let entry = |(face, feature): (&String, &u32)| {
+            let mut entry = json!({"name": {"kind": "generated", "value": {"kind": "face",
+                "feature": feature_id(*feature), "role": {"kind": "end"}, "index": 0}}});
+            if native {
+                entry["native"] = json!({"codec": "test",
+                    "value": {"kind": "integers", "value": [7]}});
+            }
+            json!([{"kind": "face", "value": face}, entry])
+        };
+        let rows: Vec<Value> = faces.iter().zip(features).map(entry).collect();
+        // The bodies are those that the first step leaves.
+        let bodies: Vec<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
+        let current = json!([{"at": {"kind": "after",
+                "value": {"kind": "feature", "value": feature_id(1)}},
+            "bodies": bodies, "poses": [], "status": "current"}]);
+        let mut wire = crate::ir_wire::to_value(ir).unwrap();
+        wire["design"]["names"] = Value::Array(rows);
+        wire["design"]["scopes"][0]["current"] = current;
+        *ir = crate::ir_wire::from_value(wire).unwrap();
+    }
+
+    #[test]
+    fn a_name_of_a_step_outside_its_state_costs_only_that_name() {
+        for native in [true, false] {
+            let mut ir = checked_design(vec![source("base", 3)]);
+            with_face_names(&mut ir, &[1, 9], native);
+            let mut report = Report::default();
+            with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
+            assert_eq!(ir.design.features.len(), 1);
+            assert_eq!(report.history_left_out(None), None);
+            let entries: Vec<_> = ir.design.names.entries().values().collect();
+            // The right name stays, and so does the source's own name of the other face.
+            assert_eq!(entries.len(), if native { 2 } else { 1 });
+            assert_eq!(
+                entries.iter().filter(|entry| entry.name.is_some()).count(),
+                1
+            );
+            let said: Vec<&str> = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some("history/names-left-out"))
+                .map(|loss| loss.detail.as_str())
+                .collect();
+            assert_eq!(said.len(), 1);
+            assert!(said[0].starts_with("1 name"), "{}", said[0]);
+        }
+    }
+
+    #[test]
+    fn a_design_with_names_of_its_own_steps_keeps_them_all() {
+        let mut ir = checked_design(vec![source("base", 3)]);
+        with_face_names(&mut ir, &[1, 1], true);
+        let names = ir.design.names.clone();
+        let mut report = Report::default();
+        with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
+        assert_eq!(ir.design.names, names);
     }
 
     #[test]

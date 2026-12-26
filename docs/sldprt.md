@@ -209,6 +209,13 @@ never selects a nearby sketch, infers contours from final faces, or picks edges 
 guesswork. Geometry fidelity of the imported shape is tracked in
 [#867](https://github.com/dutchman-cad/dutchman/issues/867).
 
+SolidWorks merges a new body only with bodies it touches. A step stated as a join becomes a new
+body where the stored states before and after it show that every earlier body kept its faces and
+that the step added a body of its own.
+
+A stored face name that mentions a step its state doesn't contain is left out, and the report
+counts such names. The history stays; a step that picks a face by such a name stops it.
+
 Resolved planar sketches are kept for reference even without matching timeline rows or
 feature history. The original geometry remains visible; unavailable sketch geometry or
 placement is reported.

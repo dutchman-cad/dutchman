@@ -1753,6 +1753,49 @@ impl<'a> StateIndex<'a> {
         target
     }
 
+    /// Whether adjacent stored states show that a join merged nothing: every earlier body keeps
+    /// exactly its faces, and the step adds at least one body, made of new faces only. A program
+    /// that merges only bodies that touch leaves the others apart like this.
+    pub(super) fn joins_nothing(&self, feature: &str) -> bool {
+        self.separate_bodies(feature).unwrap_or(false)
+    }
+
+    fn separate_bodies(&self, feature: &str) -> Option<bool> {
+        if self.outputs.bodyless.contains(feature) {
+            return None;
+        }
+        let place = self.outputs.places.get(feature)?;
+        if self.omits_around(place) {
+            return None;
+        }
+        let (_, before, input) = bodies(self, place.scope, &place.before)?;
+        let (_, after, output) = bodies(self, place.scope, &place.after)?;
+        // The names are at hand; the faces are only read where a body was added.
+        if before.is_empty()
+            || after.len() <= before.len()
+            || !before.keys().all(|id| after.contains_key(id))
+        {
+            return Some(false);
+        }
+        let mut earlier = BTreeSet::new();
+        for id in before.keys() {
+            let faces = input.faces(id);
+            if faces.is_empty() || faces != output.faces(id) {
+                return Some(false);
+            }
+            earlier.extend(faces);
+        }
+        Some(
+            after
+                .keys()
+                .filter(|id| !before.contains_key(*id))
+                .all(|id| {
+                    let faces = output.faces(id);
+                    !faces.is_empty() && faces.is_disjoint(&earlier)
+                }),
+        )
+    }
+
     /// The modified bodies, using the feature's timeline endpoints rather than the storage
     /// base (which may point forward in the timeline). Where several bodies changed, each of
     /// them has to gain a wall of the hole.
