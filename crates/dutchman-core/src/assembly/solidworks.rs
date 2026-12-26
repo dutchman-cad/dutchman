@@ -1191,7 +1191,7 @@ mod tests {
         wire["model"]["product_definitions"] =
             json!([{"id":"sldprt:assembly:unresolved#1", "unstated":"members"}]);
         let source = Model {
-            ir: crate::test_products::read(&wire).into(),
+            ir: crate::test_products::read(&wire),
             ..cube.clone()
         };
         let dir = tempfile::tempdir().unwrap();
