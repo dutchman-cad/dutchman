@@ -14,7 +14,7 @@ use serde_json::Value;
 use super::{extrude, infer::Fit, next_end, shorten, History, Mapping, ResultCheck};
 
 /// The most comparisons first made for the steps read on an assumption. With more such steps
-/// than this, neighbours share the comparison of the last of them, and are told apart only
+/// than this, neighbors share the comparison of the last of them, and are told apart only
 /// when it fails.
 const READINGS: usize = 8;
 
