@@ -280,7 +280,7 @@ fn read_as_openscad(text: &str, includes: &mut Includes) -> solidcraft_scad::Res
     }
     let mut error = match result {
         Ok(mut document) => {
-            words::unmarked(&mut document);
+            words::unmarked(&mut document, includes.spreads);
             return Ok(document);
         }
         Err(error) => error,
@@ -644,6 +644,20 @@ mod words {
         all
     }
 
+    /// Whether the parts of one group can stand among those of another in the reader's tree.
+    /// A module, an `if`, and a loop are groups in OpenSCAD, and the reader lists their parts
+    /// one by one.
+    fn spreads(text: &str) -> Words<bool> {
+        let several = |body: &Statement| parts(body).len() > 1;
+        Ok(everywhere(&tree(text)?).iter().any(|s| match &s.kind {
+            S::Definition { body, .. } => several(body),
+            S::If(_, yes, no) => several(yes) || no.as_ref().is_some_and(|no| several(no)),
+            S::Loop(kind, _, _) => kind != "intersection_for",
+            S::Call(name, _, _) => name == "children",
+            _ => false,
+        }))
+    }
+
     /// Every list of statements that is a scope of its own.
     fn scopes(list: &[Statement]) -> Vec<&[Statement]> {
         let mut all = vec![list];
@@ -687,6 +701,7 @@ mod words {
         files.facet_settings |= facets::sets_settings(text)?;
         let text = in_place(text, used, files, &mut Vec::new())?;
         files.facet_settings |= facets::sets_settings(&text)?;
+        files.spreads |= spreads(&text)?;
         let text = settled(&text)?;
         let text = defined(&text)?;
         let text = checks::named(&text)?;
@@ -1453,7 +1468,7 @@ mod words {
     }
 
     /// Takes the marks for what can be no part out of the tree again.
-    pub(super) fn unmarked(document: &mut Document) {
+    pub(super) fn unmarked(document: &mut Document, spreads: bool) {
         document.params.retain(|p| p.name != facets::EXPLICIT);
         document
             .losses
@@ -1518,7 +1533,7 @@ mod words {
             }));
         }
         found.tell(&mut document.losses);
-        if mixed(&document.tree, false, false) {
+        if mixed(&document.tree, false, false, spreads) {
             document.losses.push(Loss {
                 kind: "flat and solid".to_owned(),
                 reason: "the script puts flat shapes and solids into one group, and OpenSCAD keeps only the kind that comes first".to_owned(),
@@ -1586,29 +1601,35 @@ mod words {
 
     /// Whether a group holds flat shapes and solids in a way that leaves something else in
     /// OpenSCAD: it keeps the kind of the first one. A flat shape between solids is left out
-    /// on both sides, while intersections and mixed profiles still need a warning.
-    fn mixed(nodes: &[Node], profile: bool, all_count: bool) -> bool {
+    /// on both sides, unless it can be the first one of a group whose parts stand in this list
+    /// (`spreads`). Intersections and mixed profiles always need a warning.
+    fn mixed(nodes: &[Node], profile: bool, all_count: bool, spreads: bool) -> bool {
         let kinds: Vec<bool> = nodes.iter().filter_map(flat).collect();
-        if kinds.contains(&true)
-            && kinds.contains(&false)
-            && (profile || all_count || kinds.first() == Some(&true))
-        {
-            return true;
+        let first_flat = kinds.iter().position(|flat| *flat);
+        let last_solid = kinds.iter().rposition(|flat| !*flat);
+        if let (Some(flat), Some(solid)) = (first_flat, last_solid) {
+            if profile || all_count || flat == 0 || (spreads && flat < solid) {
+                return true;
+            }
         }
         nodes.iter().any(|node| match node {
             Node::Primitive2 { .. } | Node::Primitive3 { .. } => false,
             Node::Transform { child, .. }
             | Node::Color { child, .. }
-            | Node::Pattern { child, .. } => mixed(std::slice::from_ref(child), profile, false),
-            Node::Projection { child, .. } => mixed(std::slice::from_ref(child), false, false),
+            | Node::Pattern { child, .. } => {
+                mixed(std::slice::from_ref(child), profile, false, spreads)
+            }
+            Node::Projection { child, .. } => {
+                mixed(std::slice::from_ref(child), false, false, spreads)
+            }
             Node::LinearExtrude { child2d: child, .. }
             | Node::RotateExtrude { child2d: child, .. } => {
-                mixed(std::slice::from_ref(child), true, false)
+                mixed(std::slice::from_ref(child), true, false, spreads)
             }
             Node::Boolean { op, children, .. } => {
-                mixed(children, profile, *op == BooleanOp::Intersection)
+                mixed(children, profile, *op == BooleanOp::Intersection, spreads)
             }
-            Node::Unsupported { children, .. } => mixed(children, profile, false),
+            Node::Unsupported { children, .. } => mixed(children, profile, false, spreads),
         })
     }
 
@@ -1916,6 +1937,8 @@ struct Includes {
     asked: bool,
     /// Whether a source sets `$fa` or `$fs`, so defaults and explicit settings are marked apart.
     facet_settings: bool,
+    /// Whether the parts of one group can stand among those of another in the reader's tree.
+    spreads: bool,
     total: u64,
     /// Includes that were not read, each with its code and a plain sentence.
     skipped: Vec<(String, &'static str, String)>,
@@ -1942,6 +1965,7 @@ impl Includes {
             way: words::Way::default(),
             asked: false,
             facet_settings: false,
+            spreads: false,
             total: 0,
             skipped: Vec::new(),
             used: false,
@@ -2943,6 +2967,19 @@ mod tests {
             ("cube(3);\nsquare(5);", None),
             ("cube(3); square(5); cube(2);", None),
             ("union() { cube(3); square(5); cube(2); }", None),
+            ("module m() { cube(2); }\ncube(3); square(5); m();", None),
+            (
+                "cube(3);\nif (true) { square(5); cube(2); }",
+                Some("flat and solid"),
+            ),
+            (
+                "cube(3);\nfor (i = [0, 1]) if (i == 0) square(5); else cube(2);",
+                Some("flat and solid"),
+            ),
+            (
+                "module m() children();\ncube(3);\nm() { square(5); cube(2); }",
+                Some("flat and solid"),
+            ),
             ("difference() { cube(3); square(5); }", None),
             ("include <none.scad>\ncube(3);", Some("include left out")),
             ("include <../none.scad>\ncube(3);", Some("include left out")),
