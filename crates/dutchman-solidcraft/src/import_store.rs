@@ -491,7 +491,7 @@ mod tests {
             run.answered(&[answer(Value::Null)]);
             let run = conversion.run();
             import(&run, "b");
-            run.answered(&[silent.clone()]);
+            run.answered(std::slice::from_ref(&silent));
             // It does not make the other bodies unknown, and the next run computes it.
             assert!(conversion.all_taken(), "{silent}");
             let run = conversion.run();
