@@ -1158,10 +1158,11 @@ transform, and each component as a product definition.
   exactly one of its instances puts the selected profile on the part. If none or several do,
   the history stops at the feature that uses it.
   When this component moved after the feature was made, for example through a later joint, the
-  sketch stays where it was drawn. The stored states decide this where they show the place.
-  Without them, the feature has to add material, the sketch as drawn has to put the whole profile
-  on the part, and the component's current place has to put it beside the part, seen along the
-  sketch's normal.
+  sketch stays where it was drawn. The stored result of the feature decides this where it shows
+  the place: the body then has faces on the sketch's plane and along the profile, or a cylinder
+  and a flat face about a revolve's axis. Without that, the feature has to add material, the
+  sketch as drawn has to put the whole profile on the part, and the component's current place has
+  to put it beside the part, seen along the sketch's normal.
   A step owned by a component without bodies goes to the part whose body it changed when the
   stored result shows where the step was made: a fillet, chamfer, shell, face offset, or face
   removal works on the body's own faces, an extrude must have a face on its sketch plane and
@@ -1808,6 +1809,14 @@ the timeline's design does. Historical bodies are followed to the finished ones 
 topology their stored states share. Neither a name, nor timeline order, nor a similar shape proves anything.
 A step after a sketch is compared with the last stored state before that sketch, so it isn't
 credited with bodies that were already there.
+
+The timeline's design can also hold bodies of its own beside its components, and state no
+component for any step. A component then takes the steps that built its bodies when an extrude or
+a revolve drew them, every step that changed them changed no other body, and the stored results
+show where the first of their sketches lay. A later step whose result doesn't show its sketch's
+place goes where the step before it was. The component takes all of these steps or none, and none
+when a step that stays names one of them, or one of them names a step that stays. A step that
+can't be rebuilt then ends the history of this component only.
 
 A grounding, a motion link, a geometric relationship, and a cut or copy of a component change
 no body's shape. Dutchman reports such a step as not needed, and it doesn't count it between two
