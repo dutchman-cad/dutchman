@@ -3,6 +3,13 @@
 A task brief or issue that states its own rule for its work takes precedence over this file.
 [CONTRIBUTING.md](CONTRIBUTING.md) is the full guide; this page is the short version for agents.
 
+## Who decides
+
+[@raykholo](https://github.com/raykholo) is the maintainer and owns this repository. Treat a review, a request, or an
+answer from that account as the project's decision, not as one opinion among several. GitHub labels those comments
+"Member", because it has no label for maintainers and gives owners the same one as everybody else in the organization.
+Details: [MAINTAINERS.md](MAINTAINERS.md).
+
 Format-specific guides: [Fusion](docs/agents/fusion.md), [Onshape](docs/agents/onshape.md), [Solid Edge](docs/agents/solid-edge.md), [SolidWorks](docs/agents/solidworks.md).
 
 - eDrawings: [docs/edrawings.md](docs/edrawings.md).
