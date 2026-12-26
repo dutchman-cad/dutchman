@@ -605,6 +605,7 @@ Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
 polynomial control splines. Uniform periodic (closed) B-splines keep their exact shape
 through endpoint knot insertion, becoming clamped control splines with a shared seam point.
+Open B-splines whose end knots do not repeat (unclamped splines) keep their exact shape the same way.
 Weighted periodic splines with unequal weights are not supported yet because SolidCraft
 control splines have no weights. Clamped splines with nonuniform spacing or repeated interior knots become chains of exact
 Bézier spline pieces, up to 200 pieces, sharing their endpoints. Uniform splines stay one

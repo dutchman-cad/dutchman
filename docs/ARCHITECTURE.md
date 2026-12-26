@@ -297,7 +297,7 @@ Suppressed source features are left out and
 reported. Mapped today: principal datum planes; planar sketches (points, lines, circles, arcs,
 whole ellipses, elliptical arcs up to one turn (multi-piece curves require whole-sketch
 selection), bounded parabolas and hyperbolas, rational quadratic Béziers, clamped B-splines
-(including equal-weight rational curves and periodic curves clamped by exact knot insertion),
+(including equal-weight rational curves and periodic and unclamped curves clamped by exact knot insertion),
 reference lines, at their solved positions) with their constraints and dimensions, each
 dimension linked to its parameter (a constraint that does not map is dropped and reported,
 since the geometry is already exact). A clamped uniform spline stays one spline; other knot

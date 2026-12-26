@@ -755,16 +755,42 @@ fn retraced_loop(boundary: &Value) -> Option<Value> {
     })
 }
 
+/// Whether a projected spline starts and ends at its end poles, up to rounding of its end knots.
+fn clamped_ends(geometry: &Value) -> bool {
+    let knots: Option<Vec<f64>> = geometry
+        .pointer("/curve/knots")
+        .and_then(Value::as_array)
+        .and_then(|knots| knots.iter().map(Value::as_f64).collect());
+    let order = geometry
+        .pointer("/curve/degree")
+        .and_then(Value::as_u64)
+        .and_then(|degree| usize::try_from(degree).ok()?.checked_add(1));
+    let (Some(knots), Some(order)) = (knots, order) else {
+        return false;
+    };
+    let (Some(first), Some(last)) = (knots.first(), knots.last()) else {
+        return false;
+    };
+    let near = 1e-9 * (last - first);
+    knots.iter().take(order).all(|k| (k - first).abs() <= near)
+        && knots
+            .iter()
+            .rev()
+            .take(order)
+            .all(|k| (k - last).abs() <= near)
+}
+
 /// Whether one projected curve closes on itself.
 fn closed_carrier(geometry: &Value) -> bool {
     match kind(geometry) {
         Some("circle") => true,
         Some("nurbs") => {
             geometry.pointer("/curve/periodic").and_then(Value::as_bool) == Some(true)
-                || geometry
-                    .pointer("/curve/poles/points")
-                    .and_then(Value::as_array)
-                    .is_some_and(|poles| poles.len() > 2 && poles.first() == poles.last())
+                || (clamped_ends(geometry)
+                    && geometry
+                        .pointer("/curve/poles/points")
+                        .and_then(Value::as_array)
+                        .is_some_and(|poles| poles.len() > 2 && poles.first() == poles.last()))
         }
         _ => false,
     }
@@ -2012,6 +2038,27 @@ mod curve_tests {
             sketches.whole_boundary("s", &boundary, false),
             Some(json!([{"entity":"a","reversed":false},{"entity":"b","reversed":false}]))
         );
+    }
+
+    #[test]
+    fn a_spline_closes_at_its_end_poles_only_when_it_reaches_them() {
+        let spline = |knots: Value, periodic: bool| {
+            json!({"kind":"nurbs","curve":{"degree":2,"knots":knots,"periodic":periodic,
+            "poles":{"kind":"polynomial","points":[
+                {"u":0.,"v":0.},{"u":4.,"v":0.},{"u":4.,"v":4.},{"u":0.,"v":0.}]}}})
+        };
+        assert!(closed_carrier(&spline(
+            json!([0., 0., 0., 1., 2., 2., 2.]),
+            false
+        )));
+        assert!(closed_carrier(&spline(
+            json!([0., 0., 1e-13, 1., 2., 2., 2.]),
+            false
+        )));
+        // An unclamped spline stops short of its end poles, so equal ones close nothing.
+        let uniform = json!([0., 1., 2., 3., 4., 5., 6.]);
+        assert!(!closed_carrier(&spline(uniform.clone(), false)));
+        assert!(closed_carrier(&spline(uniform, true)));
     }
 
     #[test]
