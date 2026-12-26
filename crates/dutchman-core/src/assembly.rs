@@ -5824,12 +5824,11 @@ fn slice(
                 continue;
             };
             let there = there.as_deref();
-            let proven = match shown.get(sketch) {
+            let apart =
+                "the steps that use it were made with this part's component at different places";
+            let mut proven = match shown.get(sketch) {
                 Some(None) => {
-                    taken.left_out.insert(
-                        sketch.to_owned(),
-                        why("the steps that use it were made with this part's component at different places"),
-                    );
+                    taken.left_out.insert(sketch.to_owned(), why(apart));
                     continue;
                 }
                 Some(Some(by)) => Some(*by),
@@ -5872,6 +5871,23 @@ fn slice(
                     .map(|entry| entry.row)
                     .collect::<Vec<_>>()
             };
+            // The stored results of the part's own steps say where the sketch was when they used it.
+            if let (None, Some(here), Some(there), Some(index)) = (proven, here, there, state_index)
+            {
+                let results = keep
+                    .keys()
+                    .filter(|id| rows.get(**id).is_some_and(|entry| owned(entry.row)))
+                    .filter_map(|id| index.borrowed.get(*id))
+                    .filter(|result| result.sketch == sketch);
+                match sketch_instance::shown(results, &compose(&inverse(&here), &there)) {
+                    sketch_instance::Shown::At(by) => proven = Some(by),
+                    sketch_instance::Shown::Apart => {
+                        taken.left_out.insert(sketch.to_owned(), why(apart));
+                        continue;
+                    }
+                    sketch_instance::Shown::Nothing => {}
+                }
+            }
             let movement = match (here, there) {
                 _ if proven.is_some() => proven,
                 (_, None) => Some(within.map_or(IDENTITY, |within| inverse(&within))),
@@ -11055,6 +11071,70 @@ mod tests {
         // same height lies inside the cube at the origin does not show that Block was moved.
         near(shift_along(2, -5.0, 8.0), 5.0);
         near(shift_along(2, 40.0, 8.0), -40.0);
+    }
+
+    #[test]
+    fn a_cut_shows_by_its_stored_result_where_another_components_sketch_was() {
+        use crate::design_history::tests as design;
+        // The cut takes the whole square of the 10 mm cube, so its result has faces along the four
+        // sides and on the sketch's plane. Block stands at `block` along x now, and the sketch is
+        // `drawn` along x from the cube's own corner. Returns how far the part moves the sketch.
+        let shift = |block: f64, drawn: f64, stored: bool| {
+            let (model, builder) = with_layout_sketch(0);
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            for row in wire["model"]["occurrences"].as_array_mut().unwrap() {
+                let at = if row["prototype"] == "f3d:model:component#block" {
+                    block
+                } else {
+                    0.0
+                };
+                row["transform"][0][3] = json!(at);
+            }
+            let origin = &mut wire["design"]["sketches"][0]["plane"]["resolved"]["origin"]["x"];
+            *origin = json!(origin.as_f64().unwrap() + drawn);
+            let step = wire["design"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == json!(design::feature_id(1)))
+                .unwrap();
+            step["definition"]["operation"] =
+                design::extrude(2, Some(design::blind(5.0)), design::cut());
+            if stored {
+                let mut records = wire["geometry"].clone();
+                let bodies = records["bodies"].as_array_mut().unwrap();
+                bodies.retain(|row| row["id"] != "synthetic:copy:body#copy");
+                wire["design"]["evaluations"] = json!([{
+                    "id":"test:design:evaluation#cut","scope":"f3d:model:component#block",
+                    "status":"current",
+                    "of":{"kind":"state","value":{"kind":"after",
+                        "value":{"kind":"feature","value":design::feature_id(1)}}},
+                    "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],
+                        "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]);
+            }
+            let model = Model {
+                ir: crate::ir_wire::from_value(wire).unwrap().into(),
+                ..model
+            };
+            let assembly = local_assembly(&model).unwrap().unwrap();
+            let part = assembly
+                .parts
+                .iter()
+                .find(|part| part.name == "Block")
+                .unwrap();
+            assert!(feature_ids(part).contains(&builder));
+            let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+            let frame = &wire["model"]["sketches"][0]["placement"]["frame"];
+            frame["origin"]["x"].as_f64().unwrap() - drawn
+        };
+        let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} {b}");
+        // Block was moved after the cut: its result has the cut where the sketch was drawn.
+        near(shift(40.0, 0.0, true), 0.0);
+        // Cut where Block stands now: the sketch goes along into Block's coordinates.
+        near(shift(40.0, 40.0, true), -40.0);
+        // The result shows the sketch at neither place, or there is none: the current one stays.
+        near(shift(40.0, 500.0, true), -40.0);
+        near(shift(40.0, 0.0, false), -40.0);
     }
 
     #[test]

@@ -37,6 +37,9 @@ pub(super) struct Index {
     /// What the body an extrude or revolve changed says of where its sketch lies, for a step of
     /// another component than the one that holds the body.
     pub evidence: BTreeMap<String, super::profile_frame::Evidence>,
+    /// The same for a step of the component that holds the body, whose sketch another component
+    /// builds: that component can have been elsewhere when the step was made.
+    pub borrowed: BTreeMap<String, super::profile_frame::Evidence>,
     /// The circular patterns of steps that `evidence` is about, with what their body says of where
     /// they turn.
     pub turned: BTreeMap<String, super::pattern_frame::Turned>,
@@ -247,6 +250,7 @@ impl Index {
             feature_bodies: BTreeMap::new(),
             framed: BTreeSet::new(),
             evidence: BTreeMap::new(),
+            borrowed: BTreeMap::new(),
             turned: BTreeMap::new(),
             born: BTreeMap::new(),
             isolated: BTreeSet::new(),
@@ -761,6 +765,26 @@ impl Index {
                     .map(|id| (id.as_str(), history.definition.as_str()))
             })
             .collect();
+        let owner_of = |feature: &cadmpeg_ir::design::feature::Feature| {
+            let own = feature.component.as_ref().map(|id| id.as_str().to_owned());
+            own.or_else(|| {
+                timelines
+                    .get(feature.id.as_str())
+                    .map(|id| (*id).to_owned())
+            })
+        };
+        // The components whose steps build each sketch.
+        let mut builders: BTreeMap<&str, BTreeSet<Option<String>>> = BTreeMap::new();
+        for feature in &ir.design.features {
+            if let cadmpeg_ir::design::feature::FeatureOperation::Sketch(sketch) =
+                &feature.definition.operation
+            {
+                builders
+                    .entry(sketch.as_str())
+                    .or_default()
+                    .insert(owner_of(feature));
+            }
+        }
         let mut evidence = BTreeMap::new();
         for feature in features {
             let id = feature.id.as_str();
@@ -779,18 +803,27 @@ impl Index {
             else {
                 continue;
             };
-            let owner = feature
-                .component
-                .as_ref()
-                .map(|id| id.as_str())
-                .or_else(|| timelines.get(id).copied());
+            let owner = owner_of(feature);
             let home = |body: &String| {
-                homes
-                    .get(body.as_str())
-                    .is_some_and(|parts| owner.is_some_and(|owner| parts.contains(owner)))
+                homes.get(body.as_str()).is_some_and(|parts| {
+                    owner.as_deref().is_some_and(|owner| parts.contains(owner))
+                })
             };
-            if changed.iter().any(home) {
-                continue;
+            let at_home = changed.iter().any(home);
+            if at_home {
+                let Ok(row) = serde_json::to_value(&feature.definition) else {
+                    continue;
+                };
+                let mut named = Vec::new();
+                strings(&row, &mut named);
+                let borrows = named.iter().any(|id| {
+                    builders
+                        .get(*id)
+                        .is_some_and(|owners| !owners.contains(&owner))
+                });
+                if !borrows {
+                    continue;
+                }
             }
             let bound = later_state.get(id).copied();
             let after = stored
@@ -822,7 +855,13 @@ impl Index {
             if let Some(found) =
                 super::profile_frame::Evidence::of(feature, &ir.design, body.id.as_str(), records)
             {
-                evidence.insert(id.to_owned(), found);
+                if at_home {
+                    self.borrowed.insert(id.to_owned(), found);
+                } else {
+                    evidence.insert(id.to_owned(), found);
+                }
+            } else if at_home {
+                // Only the place of a sketch is asked for a step of the part's own component.
             } else if let Some(found) =
                 super::pattern_frame::Turned::of(feature, &ir.design, body.id.as_str(), records)
             {
