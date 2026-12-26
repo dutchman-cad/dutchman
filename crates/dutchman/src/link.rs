@@ -161,6 +161,19 @@ pub fn record(
 ) -> Result<Value, String> {
     let output_digest = watch::hash(output)
         .map_err(|err| format!("cannot read {} to record it: {err}", output.display()))?;
+    record_with_output_digest(input, output, options, report, source, output_digest)
+}
+
+/// Record the bytes approved for publication, without rereading a destination the user may
+/// already have saved again. The output path still supplies the published name and folder.
+pub(crate) fn record_with_output_digest(
+    input: &Path,
+    output: &Path,
+    options: &ConvertOptions,
+    report: &Value,
+    source: &Source,
+    output_digest: String,
+) -> Result<Value, String> {
     let folder = std::path::absolute(output)
         .map_err(|err| err.to_string())?
         .parent()
@@ -495,5 +508,44 @@ mod layer_tests {
         let restored =
             super::options_from_record(&serde_json::json!({"options": value}), folder).unwrap();
         assert_eq!(restored.layers, options.layers);
+    }
+}
+
+#[cfg(test)]
+mod sync_record_tests {
+    use super::*;
+
+    #[test]
+    fn sync_records_the_published_bytes_not_a_later_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("part.f3d");
+        let output = dir.path().join("part.sc");
+        std::fs::write(&input, b"synthetic source").unwrap();
+        std::fs::write(&output, b"converted bytes").unwrap();
+        let approved = watch::hash(&output).unwrap();
+        std::fs::write(&output, b"edited after publication").unwrap();
+        let options = ConvertOptions {
+            solidcraft_version: Some("0.44.1".parse().unwrap()),
+            ..Default::default()
+        };
+        let record = record_with_output_digest(
+            &input,
+            &output,
+            &options,
+            &json!({"ok": true}),
+            &Source::read(&input),
+            approved.clone(),
+        )
+        .unwrap();
+        assert_eq!(
+            record.pointer("/output/sha256").and_then(Value::as_str),
+            Some(approved.as_str())
+        );
+        assert_ne!(watch::hash(&output).unwrap(), approved);
+        assert_eq!(std::fs::read(&output).unwrap(), b"edited after publication");
+        assert_eq!(
+            record.pointer("/output/file").and_then(Value::as_str),
+            Some("part.sc")
+        );
     }
 }
