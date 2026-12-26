@@ -23,8 +23,11 @@ ANNOTATION = {'message': 'The job was not acquired by Runner of type hosted even
 
 
 def run(run_id=10, tag='v1.2.3-rc.1', **changes):
-    return dict(id=run_id, event='push', status='completed', conclusion='failure',
-                run_attempt=1, head_branch=tag, head_sha='a' * 40, **changes)
+    record = dict(id=run_id, event='push', status='completed', conclusion='failure',
+                  run_attempt=1, head_branch=tag, head_sha='a' * 40,
+                  created_at=(NOW - timedelta(hours=2)).isoformat())
+    record.update(changes)
+    return record
 
 
 def job(name, conclusion='success', **changes):
@@ -56,10 +59,12 @@ class FakeAPI:
         self.reads = []
         self.posts = []
         self.ci = []
+        self.replies['releases?per_page=100'] = [[]]
         since = (NOW - timedelta(days=7)).strftime('%Y-%m-%dT%H:%M:%SZ')
         self.scan = f'created=%3E%3D{since}'
         for workflow in retry.WORKFLOWS:
             self.replies[f'actions/workflows/{workflow}/runs?per_page=100&{self.scan}'] = [dict(workflow_runs=[])]
+            self.replies[f'actions/workflows/{workflow}/runs?per_page=100'] = [dict(workflow_runs=[])]
 
     def add(self, workflow, record, jobs, history=None):
         record = deepcopy(record)
@@ -69,7 +74,9 @@ class FakeAPI:
             query = f"head_sha={record['head_sha']}&event=push"
             self.replies[f'actions/workflows/ci.yml/runs?per_page=100&{query}'] = [dict(workflow_runs=self.ci)]
         else:
-            self.replies[f'actions/workflows/{workflow}/runs?per_page=100&{self.scan}'][0]['workflow_runs'].append(record)
+            self.replies[f'actions/workflows/{workflow}/runs?per_page=100'][0]['workflow_runs'].append(record)
+            if retry.timestamp(record['created_at']) >= NOW - timedelta(days=7):
+                self.replies[f'actions/workflows/{workflow}/runs?per_page=100&{self.scan}'][0]['workflow_runs'].append(record)
         path = f"actions/runs/{record['id']}"
         self.replies[path] = [record]
         attempts = history or {number: jobs for number in range(1, record['run_attempt'] + 1)}
@@ -279,19 +286,145 @@ class RetryRelease(unittest.TestCase):
         self.assertFalse(retry.publisher_started(job('draft-release', None, status='queued',
                                                      steps=[], runner_name='', runner_id=0)))
 
-    def test_dispatch_publishing_unknown_tag_blocks_conservatively(self):
+    def test_dispatch_for_another_tag_does_not_block(self):
         self.add_release()
-        promotion = run(30, tag='main')
-        promotion['event'] = 'workflow_dispatch'
+        self.green_ci()
+        promotion = run(30, tag='main', event='workflow_dispatch',
+                        display_title='Release v2.0.0', created_at=FINISHED)
         self.api.add('release.yml', promotion, [job('draft-release')])
-        self.assert_no_retry('publishing job draft-release')
+        self.api.recover()
+        self.assertEqual(self.api.posts, [BASE + 'actions/runs/10/rerun-failed-jobs'])
+        self.assertNotIn('actions/runs/30/jobs?filter=all&per_page=100', self.api.reads)
+
+    def test_dispatch_for_this_tag_that_published_blocks(self):
+        self.add_release(head_branch='v1.2.3')
+        promotion = run(30, tag='main', event='workflow_dispatch',
+                        display_title='Release v1.2.3', conclusion='success')
+        self.api.add('release.yml', promotion, [job('draft-release')])
+        self.assert_no_retry('publishing job draft-release in run 30 already started')
+
+    def test_legacy_dispatch_only_blocks_when_started_later(self):
+        for offset, blocks in ((-1, False), (0, False), (1, True)):
+            for title in (None, 'Release'):
+                with self.subTest(offset=offset, title=title):
+                    self.setUp()
+                    self.add_release()
+                    self.green_ci()
+                    started = retry.timestamp(self.release['created_at']) + timedelta(seconds=offset)
+                    promotion = run(30, tag='main', event='workflow_dispatch',
+                                    display_title=title, created_at=started.isoformat())
+                    self.api.add('release.yml', promotion, [job('draft-release')])
+                    if blocks:
+                        self.assert_no_retry('publishing job draft-release')
+                    else:
+                        self.api.recover()
+                        self.assertEqual(self.api.posts, [BASE + 'actions/runs/10/rerun-failed-jobs'])
+
+    def test_overtaken_candidates_produce_one_line_and_no_job_reads(self):
+        for number in (1, 2, 3):
+            self.api.add('release-build.yml', run(number, f'v0.6.5-rc.{number}',
+                                                conclusion='cancelled'), [lost()])
+        self.api.add('release-build.yml', run(4, 'v0.6.5-rc.4', conclusion='success'), [job('required')])
+        self.api.replies['releases?per_page=100'] = [[dict(tag_name='v0.6.5')]]
+        lines = self.assert_no_retry('Left 3 release runs alone')
+        self.assertEqual(len(lines), 1)
+        self.assertFalse(any(path.startswith('actions/runs/') for path in self.api.reads))
+
+    def test_candidate_numbers_are_compared_as_numbers(self):
+        for candidate, other, skip in ((9, 10, True), (10, 9, False)):
+            with self.subTest(candidate=candidate, other=other):
+                self.setUp()
+                tag = f'v1.2.3-rc.{candidate}'
+                self.add_release(head_branch=tag)
+                self.api.add('release-build.yml', run(30, f'v1.2.3-rc.{other}',
+                                                    conclusion='success'), [job('required')])
+                self.green_ci(tag)
+                if skip:
+                    self.assertEqual(len(self.assert_no_retry('Left 1 release runs alone')), 1)
+                else:
+                    self.api.recover()
+                    self.assertEqual(self.api.posts, [BASE + 'actions/runs/10/rerun-failed-jobs'])
+
+    def test_final_or_higher_patch_run_or_release_overtakes_candidate(self):
+        for tag in ('v1.2.3', 'v1.2.10-rc.1', 'v1.2.10'):
+            for source in ('run', 'release'):
+                with self.subTest(tag=tag, source=source):
+                    self.setUp()
+                    self.add_release()
+                    if source == 'run':
+                        # A dispatch's ref is main; its title supplies the version.
+                        self.api.add('release.yml', run(30, 'main', event='workflow_dispatch',
+                                                        display_title='Release ' + tag), [])
+                    else:
+                        self.api.replies['releases?per_page=100'] = [[], [dict(tag_name=tag)]]
+                    self.assertEqual(len(self.assert_no_retry('Left 1 release runs alone')), 1)
+                    self.assertFalse(any(path.startswith('actions/runs/') for path in self.api.reads))
+
+    def test_higher_patch_is_compared_as_a_number(self):
+        self.add_release(head_branch='v1.2.9-rc.1')
+        self.api.add('release-build.yml', run(30, 'v1.2.10-rc.1', conclusion='success'), [])
+        self.assert_no_retry('Left 1 release runs alone')
+
+    def test_newer_run_outside_retry_window_still_overtakes_candidate(self):
+        self.add_release()
+        older = run(30, 'v1.2.3-rc.2', conclusion='success',
+                    created_at=(NOW - timedelta(days=8)).isoformat())
+        self.api.add('release-build.yml', older, [])
+        self.assert_no_retry('Left 1 release runs alone')
+
+    def test_other_lines_lower_patches_and_unrelated_tags_do_not_overtake(self):
+        for tag in ('v1.3.0', 'v2.2.4', 'v1.2.2-rc.100', 'v1.2.2', 'v1.2.3-rc.10', 'nightly'):
+            with self.subTest(tag=tag):
+                self.setUp()
+                self.add_release()
+                self.green_ci()
+                self.api.replies['releases?per_page=100'] = [[dict(tag_name=tag)]]
+                self.api.recover()
+                self.assertEqual(self.api.posts, [BASE + 'actions/runs/10/rerun-failed-jobs'])
+
+    def test_lost_job_25_hours_ago_is_left_alone_before_publication_checks(self):
+        self.add_release([dict(lost(), completed_at=(NOW - timedelta(hours=25)).isoformat())])
+        # Missing publisher data would block a detailed decision, but age is checked first.
+        self.api.add('release.yml', run(30, conclusion='success'), [])
+        lines = self.assert_no_retry('Left 1 release runs alone')
+        self.assertEqual(len(lines), 1)
+        self.assertNotIn('actions/runs/30/jobs?filter=all&per_page=100', self.api.reads)
+        self.assertFalse(any('annotations' in path or 'ci.yml' in path for path in self.api.reads))
+
+    def test_overtaken_and_old_runs_share_one_count_beside_current_detail(self):
+        self.add_release()
+        self.green_ci()
+        self.api.add('release-build.yml', run(30, 'v1.3.0-rc.1'), [lost()])
+        self.api.add('release-build.yml', run(31, 'v1.3.0-rc.2', conclusion='success'), [])
+        old = dict(lost(), completed_at=(NOW - timedelta(hours=25)).isoformat())
+        self.api.add('release-build.yml', run(40, 'v2.0.0'), [old])
+        lines = self.api.recover()
+        self.assertEqual(self.api.posts, [BASE + 'actions/runs/10/rerun-failed-jobs'])
+        self.assertEqual(len(lines), 2)
+        self.assertIn('v1.2.3-rc.1 run 10', lines[0])
+        self.assertIn('Left 2 release runs alone', lines[1])
+        self.assertNotIn('v1.3.0-rc.1', '\n'.join(lines))
+        self.assertNotIn('v2.0.0', '\n'.join(lines))
+
+    def test_age_uses_last_job_of_newest_attempt_and_allows_exact_deadline(self):
+        old = dict(lost(), completed_at=(NOW - timedelta(hours=25)).isoformat())
+        for hours in (1, 24):
+            with self.subTest(hours=hours):
+                self.setUp()
+                newest = dict(lost(), completed_at=(NOW - timedelta(hours=hours)).isoformat())
+                self.release['run_attempt'] = 2
+                self.api.add('release-build.yml', self.release, [old, newest],
+                             history={1: [old], 2: [old, newest]})
+                self.green_ci()
+                self.api.recover()
+                self.assertEqual(self.api.posts, [BASE + 'actions/runs/10/rerun-failed-jobs'])
 
     def test_two_tags_are_independent_even_on_same_commit(self):
         self.add_release()
         self.green_ci()
-        other = run(11, tag='v1.2.4')
+        other = run(11, tag='v1.3.0')
         self.api.add('release.yml', other, [lost('find')])
-        self.green_ci('v1.2.4')
+        self.green_ci('v1.3.0')
         lines = self.api.recover()
         self.assertEqual(self.api.posts, [BASE + 'actions/runs/10/rerun-failed-jobs',
                                          BASE + 'actions/runs/11/rerun-failed-jobs'])
@@ -366,7 +499,7 @@ class RetryRelease(unittest.TestCase):
     def test_api_error_does_nothing_even_with_two_tags(self):
         self.add_release()
         self.green_ci()
-        self.api.add('release-build.yml', run(11, tag='v1.2.4'), [lost()])
+        self.api.add('release-build.yml', run(11, tag='v1.3.0'), [lost()])
         self.api.replies['actions/runs/11'] = subprocess.CalledProcessError(1, 'gh api')
         with self.assertRaises(subprocess.CalledProcessError):
             self.api.recover()
@@ -401,7 +534,7 @@ class RetryRelease(unittest.TestCase):
 
     def test_workflow_uses_only_default_branch_code_and_minimal_permissions(self):
         workflow = (ROOT / '.github/workflows/release-retry.yml').read_text()
-        self.assertIn("cron: '*/5 * * * *'", workflow)
+        self.assertIn("cron: '7,22,37,52 * * * *'", workflow)
         self.assertIn('ref: ${{ github.event.repository.default_branch }}', workflow)
         self.assertIn('persist-credentials: false', workflow)
         self.assertIn('group: release-machine-recovery', workflow)
@@ -411,6 +544,10 @@ class RetryRelease(unittest.TestCase):
         self.assertIn('  contents: read', workflow)
         self.assertIn('  checks: read', workflow)
         self.assertNotIn('contents: write', workflow)
+
+    def test_manual_release_title_records_the_input_tag(self):
+        workflow = (ROOT / '.github/workflows/release.yml').read_text()
+        self.assertIn('run-name: Release ${{ inputs.tag || github.ref_name }}', workflow)
 
 
 if __name__ == '__main__':

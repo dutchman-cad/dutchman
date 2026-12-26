@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-TAG = re.compile(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-rc\.[0-9]+)?')
+TAG = re.compile(r'v(?P<major>[0-9]+)\.(?P<minor>[0-9]+)\.(?P<patch>[0-9]+)(?:-rc\.(?P<rc>[0-9]+))?')
 WORKFLOWS = ('release-build.yml', 'release.yml')
 PUBLISHERS = {'draft-release', 'arch-package'}
 PAUSES = {1: 10, 2: 20, 3: 40}
@@ -59,8 +59,13 @@ class GitHub:
         return self.cache[path]
 
     def runs(self, workflow, query):
-        return [run for page in self.get(f'actions/workflows/{workflow}/runs?per_page=100&{query}')
+        suffix = '&' + query if query else ''
+        return [run for page in self.get(f'actions/workflows/{workflow}/runs?per_page=100{suffix}')
                 for run in page['workflow_runs']]
+
+    def release_tags(self):
+        return [release['tag_name'] for page in self.get('releases?per_page=100')
+                for release in page]
 
     def run(self, run_id):
         pages = self.get(f'actions/runs/{int(run_id)}')
@@ -126,6 +131,54 @@ def retry_at(run, jobs):
     return finished + timedelta(minutes=minutes)
 
 
+def run_tag(run):
+    if run.get('event') == 'workflow_dispatch':
+        title = run.get('display_title') or ''
+        tag = title.removeprefix('Release ') if title.startswith('Release ') else ''
+    else:
+        tag = run.get('head_branch') if run.get('event') == 'push' else ''
+    return tag if TAG.fullmatch(tag or '') else None
+
+
+def overtaken(tag, run_tags, release_tags):
+    version = TAG.fullmatch(tag or '')
+    if not version or version.group('rc') is None:
+        return False
+    major, minor, patch, candidate = (int(version.group(part))
+                                      for part in ('major', 'minor', 'patch', 'rc'))
+    for known in run_tags | release_tags:
+        newer = TAG.fullmatch(known or '')
+        if not newer:
+            continue
+        other_major, other_minor, other_patch = (int(newer.group(part))
+                                                for part in ('major', 'minor', 'patch'))
+        if (major, minor) != (other_major, other_minor):
+            continue
+        if other_patch > patch or (other_patch == patch and
+                (newer.group('rc') is None or
+                 (known in run_tags and int(newer.group('rc')) > candidate))):
+            return True
+    return False
+
+
+def too_old(api, run, now):
+    if run['status'] != 'completed':
+        return False
+    jobs = api.jobs(run, run['run_attempt'])
+    if not jobs or any(job.get('status') != 'completed' for job in jobs):
+        return False
+    return max(timestamp(job.get('completed_at')) for job in jobs) < now - timedelta(hours=24)
+
+
+def promotion_applies(promotion, run):
+    tag = run_tag(promotion)
+    if tag:
+        return tag == run['head_branch']
+    # Older dispatches did not record their input tag. Only a later one can block this run.
+    return (promotion.get('event') == 'workflow_dispatch'
+            and timestamp(promotion['created_at']) > timestamp(run['created_at']))
+
+
 def decide(api, run, promotions, now):
     """Read everything before requesting a rerun; return one summary line and an optional target."""
     attempt = run['run_attempt']
@@ -143,9 +196,7 @@ def decide(api, run, promotions, now):
 
     # Inspect every attempt, including earlier successful publishers omitted by a failed-job rerun.
     for promotion in promotions:
-        # A dispatch can name a tag other than head_branch; its inputs are not in the runs API.
-        # Fail closed rather than guess which tag it might publish.
-        if promotion['head_branch'] == run['head_branch'] or promotion['event'] == 'workflow_dispatch':
+        if promotion_applies(promotion, run):
             publishing_jobs = api.jobs(promotion)
             if not publishing_jobs:
                 return answer('no retry, publishing job data is missing; review the release')
@@ -224,16 +275,28 @@ def recover(api, now, report):
     since = (now - timedelta(days=7)).strftime('%Y-%m-%dT%H:%M:%SZ')
     query = f'created=%3E%3D{since}'
     listed = {workflow: api.runs(workflow, query) for workflow in WORKFLOWS}
+    candidates = [candidate for runs in listed.values() for candidate in runs
+                  if candidate.get('event') == 'push' and run_tag(candidate)
+                  and candidate.get('conclusion') not in ('success', 'skipped')]
+    run_tags, release_tags = set(), set()
+    if any('-rc.' in candidate['head_branch'] for candidate in candidates):
+        # A newer tag can have a run or release older than the seven-day retry window.
+        release_tags.update(api.release_tags())
+        for workflow in WORKFLOWS:
+            run_tags.update(run_tag(run) for run in api.runs(workflow, ''))
     plans = []
-    for runs in listed.values():
-        for candidate in runs:
-            if (candidate.get('event') != 'push' or not TAG.fullmatch(candidate.get('head_branch') or '')
-                    or candidate.get('conclusion') in ('success', 'skipped')):
-                continue
-            run = api.run(candidate['id'])
-            if run['head_sha'] != candidate['head_sha'] or run['conclusion'] == 'success':
-                continue
-            plans.append(decide(api, run, listed['release.yml'], now))
+    skipped = 0
+    for candidate in candidates:
+        if overtaken(candidate['head_branch'], run_tags, release_tags):
+            skipped += 1
+            continue
+        run = api.run(candidate['id'])
+        if run['head_sha'] != candidate['head_sha'] or run['conclusion'] == 'success':
+            continue
+        if too_old(api, run, now):
+            skipped += 1
+            continue
+        plans.append(decide(api, run, listed['release.yml'], now))
     # Finish all reads first. An API read error must not cause partial recovery of two tags.
     targets = set()
     for line, target in plans:
@@ -241,7 +304,10 @@ def recover(api, now, report):
             api.rerun(target)
             targets.add(target['id'])
         report(line)
-    if not plans:
+    if skipped:
+        report(f'Left {skipped} release runs alone: overtaken or finished more than 24 hours ago; '
+               'review them manually if needed.')
+    if not plans and not skipped:
         report('No recent failed release tag runs; nothing to retry.')
 
 
