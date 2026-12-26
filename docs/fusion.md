@@ -895,9 +895,11 @@ also divides it when the source counts the piece. The curves are not moved: Soli
 curves this close itself. An outline that closes exactly is read as before, and one with a
 wider gap, a second end nearby, or a spline is still refused with "fragment boundary is not
 uniquely closed". When the pieces have no stated ends and the count still doesn't fit, the
-refusal says "the source divides this curve at". Picks that run along each other for more than
-0.000009 mm keep their "coincident" refusal; a shorter overlap counts as two ends that meet. The same reading applies to outlines of curve pieces from every format;
-the distances were measured on Fusion designs only.
+refusal says "the source divides this curve at". Picks that run along each other are
+divided where they do, and keep their "coincident" refusal when that doesn't close the outline.
+Only when they run past each other by no more than 0.000009 mm at their ends are those ends
+joined like the two sides of a gap. The same reading applies to outlines of curve pieces from
+every format; the distances were measured on Fusion designs only.
 
 A hole that touches the region's outline in a point, such as a circle tangent to a side of its
 plate or a rectangle that meets a notch corner to corner, is stated by Fusion as part of the outer

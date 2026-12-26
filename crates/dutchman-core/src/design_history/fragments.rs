@@ -278,6 +278,14 @@ impl<'a> Curve<'a> {
             _ => 0.,
         }
     }
+    // Whether two pieces only run past each other at their ends, by no more than ends may miss
+    // each other. A piece that short, or one inside the other, is not such a case.
+    fn runs_just_past(self, other: Self) -> bool {
+        self.shared_length(other) <= JOINED
+            && [self, other]
+                .iter()
+                .all(|piece| piece.shared_length(*piece) > ALONE)
+    }
     // Curves on one carrier have no crossing: the ends of the other one cut this
     // one, and a full circle has none. `None` leaves the pair to `intersections`.
     fn cut_ends(self, other: Self) -> Option<Vec<P>> {
@@ -1340,8 +1348,8 @@ fn uses_named<'a>(
     let mut spans: Vec<(Curve<'a>, Curve<'a>)> = Vec::new();
     let mut duplicates = 0;
     let mut overlap = None;
-    // The longest stretch two picks on different carriers share.
-    let mut shared = 0f64;
+    // Whether the picks that share a stretch only run past each other at their ends.
+    let mut slight = true;
     for edge in edges {
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
         if let Some(reason) = unread.get(id) {
@@ -1481,14 +1489,12 @@ fn uses_named<'a>(
         // Picks on different carriers that run together over part of a stretch are
         // divided below, once every pick is read.
         let span = c.span(a, b);
-        let longest = spans
+        for (_, used) in spans
             .iter()
-            .filter(|(carrier, _)| !c.same_carrier(*carrier))
-            .map(|(_, used)| span.shared_length(*used))
-            .fold(0., f64::max);
-        if longest > EPS {
+            .filter(|(carrier, used)| !c.same_carrier(*carrier) && span.shares_stretch(*used))
+        {
             overlap = Some(c.coincident_refusal());
-            shared = shared.max(longest);
+            slight &= span.runs_just_past(*used);
         }
         spans.push((c, span));
         let mut row = json!({"entity":id,"interval":[a,b]});
@@ -1503,18 +1509,25 @@ fn uses_named<'a>(
         };
         uses.push((row, start, end));
     }
-    // Pieces that run past each other by no more than their ends may miss each other have no
-    // side in common, and dividing them would leave a sliver. `region_loops` joins such ends.
-    let slight = shared <= JOINED && matches!(beside, Beside::Divide(_));
-    if let Some(refusal) = overlap.filter(|_| !slight) {
+    if let Some(refusal) = overlap {
         let open = || {
             format!(
                 "{refusal}: two picked pieces run along one stretch, and using each stretch once \
                  does not make one closed outline"
             )
         };
-        duplicates += split_overlaps(&mut uses, &mut spans)?;
-        chain(uses.clone(), duplicates).map_err(|_| open())?;
+        let stated = (uses.clone(), spans.clone());
+        let divided = split_overlaps(&mut uses, &mut spans).and_then(|dropped| {
+            chain(uses.clone(), duplicates + dropped).map_err(|_| open())?;
+            Ok(dropped)
+        });
+        match divided {
+            Ok(dropped) => duplicates += dropped,
+            // The ends can lie too close together to divide the pieces there, and too far apart
+            // to be one corner. `region_loops` joins such ends.
+            Err(_) if slight && matches!(beside, Beside::Divide(_)) => (uses, spans) = stated,
+            Err(reason) => return Err(reason),
+        }
     }
     split_at_seams(&mut uses, &mut spans);
     Ok(Uses {
@@ -2053,23 +2066,52 @@ mod tests {
         };
         let arc = json!({"entity":"arc","reversed":false});
         let boundary = json!([arc, quarter(1), quarter(2), quarter(3)]);
-        // The arc starts before the piece ends, or after it.
-        for past in [1.92e-7, -1.92e-7, 8e-6, -8e-6] {
+        let names = |ring: Value| -> Vec<String> {
+            let rows = ring.as_array().unwrap().iter();
+            rows.map(|row| row["entity"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        // The arc starts just before the piece ends, too close to divide either there.
+        let ring = one(region(&boundary, &curves(1.92e-7)));
+        assert_eq!(names(ring), ["arc", "round", "round", "round"]);
+        // A longer overlap is divided, and its stretch is used once.
+        for past in [8e-6, 1.5e-5] {
             let ring = one(region(&boundary, &curves(past)));
-            let names: Vec<_> = ring
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|row| row["entity"].as_str().unwrap())
-                .collect();
-            assert_eq!(names, ["arc", "round", "round", "round"], "{past}");
+            assert_eq!(names(ring).len(), 5, "{past}");
         }
-        // Past the limit, or with a piece missing, the refusal stands.
-        assert!(region(&boundary, &curves(-1.5e-5)).is_err());
-        for past in [1.92e-7, 8e-6] {
-            let open = json!([arc, quarter(1), quarter(3)]);
-            assert!(region(&open, &curves(past)).is_err(), "{past}");
-        }
+        // Whole-curve readers join no ends, and a missing piece leaves the outline open.
+        assert!(super::ring(&boundary, &curves(1.92e-7)).is_err());
+        let open = json!([arc, quarter(1), quarter(3)]);
+        assert!(region(&open, &curves(1.92e-7)).is_err());
+    }
+
+    #[test]
+    fn a_line_that_runs_just_past_the_next_one_closes_the_outline_only_at_its_end() {
+        // The bottom side is two lines; `from` is where the second one starts.
+        let curves = |from: f64, right: f64| {
+            sketch(&[
+                ("bottom", line((0., 0.), (5., 0.))),
+                ("more", line((from, 0.), (10., 0.))),
+                ("right", line((right, 0.), (10., 10.))),
+                ("top", line((10., 10.), (0., 10.))),
+                ("left", line((0., 10.), (0., 0.))),
+            ])
+        };
+        let names = ["bottom", "more", "right", "top", "left"];
+        let boundary = json!(names.map(|id| json!({"entity": id})));
+        let count = |loops| one(loops).as_array().unwrap().len();
+        assert_eq!(count(region(&boundary, &curves(5. - 3e-7, 10.))), 5);
+        // One that divides the lines is read as before, and one stretch is kept once.
+        assert_eq!(count(region(&boundary, &curves(5. - 5e-6, 10.))), 6);
+        // A short line on the end of a long one is a repeat of it.
+        let short = |from: f64, right: f64| {
+            let mut curves = curves(from, right);
+            curves.insert("bottom".into(), line((0., 0.), (10., 0.)));
+            region(&boundary, &curves)
+        };
+        assert!(short(10. - 5e-6, 10.).is_ok());
+        // An outline that would run back over it is none.
+        assert!(short(10. - 5e-6, 10. - 5e-6).is_err());
     }
 
     #[test]
