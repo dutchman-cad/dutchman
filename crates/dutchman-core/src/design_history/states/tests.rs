@@ -2883,7 +2883,8 @@ fn a_joining_loft_takes_the_regions_its_own_end_faces_show() {
             Some(&[base.clone(), loft]),
         )
         .unwrap();
-        assert_eq!(row["value"]["op"], "join");
+        // It touches no body, so what it adds is a body of its own.
+        assert_eq!(row["value"]["op"], "new_body");
         assert_eq!(section_curves(&row), [sides(1, of), sides(2, of)], "{row}");
     }
 }
