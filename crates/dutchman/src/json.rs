@@ -2718,6 +2718,7 @@ mod tests {
                 placed: 3,
                 left_out: vec![dutchman_core::LeftOutGroup {
                     file: None,
+                    part_without_file: None,
                     reason: dutchman_core::Completeness::EXCLUDED_COPY.to_owned(),
                     stage: dutchman_core::Stage::Project,
                     count: 1,
