@@ -3366,8 +3366,8 @@ fn with_sole_region(
             .collect()
     };
     let Some((sketch, parts)) = super::stored_profile::unnamed_parts(selection)? else {
-        // A whole sketch is only read from the bodies where its curves leave it open. Where the
-        // bodies don't settle it either, it is refused for its curves as before.
+        // A whole sketch is only read from the bodies where its curves leave it open or the bodies
+        // show a part of it. Where they settle nothing, its curves decide as before.
         if let (Some(sketch), Some(Ok(regions))) =
             (super::stored_profile::picks_whole(selection), stored)
         {

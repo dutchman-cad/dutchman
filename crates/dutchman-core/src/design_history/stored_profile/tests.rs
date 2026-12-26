@@ -339,3 +339,30 @@ fn a_whole_sketch_that_no_stored_body_settles_is_refused_for_its_curves() {
     let other = block("part", [0.; 3], [2., 10., 5.]);
     assert_eq!(regions(&shared_line(Some(&[other]))).unwrap_err(), missing);
 }
+
+#[test]
+fn a_whole_sketch_of_separate_outlines_takes_the_ones_the_stored_body_shows() {
+    let whole = |bodies: &[Value]| {
+        let (sketch, entities) = rectangles(1, &APART);
+        let ir = design_only(
+            vec![feature(1, "Part", extrude(1, Some(blind(5.)), new_body()))],
+            vec![(sketch, entities)],
+            None,
+        );
+        stored(&ir, std::iter::once(state(1, 1, bodies)))
+    };
+    let proves = |ir: &CadIr| {
+        let mut report = Report::default();
+        assert!(project(ir, &mut report).is_some());
+        let mut codes = report.losses().iter().map(|loss| loss.code.as_deref());
+        codes.any(|code| code == Some(CODE_STORED_REGION))
+    };
+    let first = block("part", [0.; 3], [10., 10., 5.]);
+    let one = whole(std::slice::from_ref(&first));
+    assert_eq!(regions(&one).unwrap(), [FIRST]);
+    assert!(proves(&one));
+    // Both outlines, and a body that neither makes, leave the whole sketch as it is.
+    let other = block("other", [20., 0., 0.], [26., 8., 5.]);
+    assert!(!proves(&whole(&[first, other])));
+    assert!(!proves(&whole(&[block("part", [0.; 3], [5., 10., 5.])])));
+}

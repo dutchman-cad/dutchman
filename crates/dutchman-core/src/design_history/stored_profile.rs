@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::json::{kind, literal, payload, rows, vector};
 use super::parameters::Binder;
-use super::sketch::cells::Cells;
+use super::sketch::cells::{Cell, Cells};
 use super::sketch::Sketches;
 use super::states::StateIndex;
 use super::stored_solid::{along, cross, dot, norm, sub, Edge, Solid, V};
@@ -39,6 +39,9 @@ enum Change {
 struct Step<'a> {
     sketch: &'a str,
     picks: Vec<&'a Value>,
+    /// The profile is a whole sketch whose curves say which regions that takes. Only bodies that
+    /// show fewer of its separate regions speak against it.
+    settled: bool,
     change: Change,
     new_body: bool,
     /// Where the profile lies along the sketch normal, and which way the extrude runs from it.
@@ -82,10 +85,11 @@ pub(super) fn unnamed_parts(selection: &Value) -> Result<Option<(&str, Vec<&Valu
     }
 }
 
-/// The sketch a profile picks whole and says nothing more about, when its curves alone don't say
-/// which regions that takes. A program that fills one side of a line drawn between two sides of
-/// an outline stores the same pick as one that fills both.
-fn open_whole<'a>(selection: &'a Value, sketches: &Sketches<'_>) -> Option<&'a str> {
+/// The sketch of several regions that a profile picks whole and says nothing more about, and
+/// whether its curves alone say which regions that takes. A program that fills one side of a line
+/// drawn between two sides of an outline, or one of two separate outlines, can store the same pick
+/// as one that fills both.
+fn bare_whole<'a>(selection: &'a Value, sketches: &Sketches<'_>) -> Option<(&'a str, bool)> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
         || selection.get("native").is_some()
         || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
@@ -98,8 +102,8 @@ fn open_whole<'a>(selection: &'a Value, sketches: &Sketches<'_>) -> Option<&'a s
         .is_some_and(|pick| pick.len() == 1);
     let sketch = picks_whole(selection).filter(|_| bare)?;
     let id = sketches.resolve(sketch)?;
-    (!sketches.has_one_region(id) && sketches.profile_selection(selection, id).is_err())
-        .then_some(sketch)
+    (!sketches.has_one_region(id))
+        .then(|| (sketch, sketches.profile_selection(selection, id).is_ok()))
 }
 
 /// Whether a profile picks one whole sketch by name.
@@ -121,9 +125,9 @@ pub(super) fn settled(sketch: &str, picks: &[&Value], sketches: &Sketches<'_>) -
             .all(|pick| sketches.native_region(id, pick.get("witness")).is_ok())
 }
 
-/// The regions of every extrude that picks unnamed parts of a sketch, or a whole one whose curves
-/// don't settle what that takes, and whose stored bodies
-/// say something about them, or why they fit no single choice.
+/// The regions of every extrude that picks unnamed parts of a sketch, or a whole one of several
+/// regions, and whose stored bodies say something about them, or why they fit no single choice.
+/// Left out is a whole sketch whose curves settle it, unless the bodies show a part of it.
 pub(super) fn collect(
     plan: &Plan<'_>,
     sketches: &Sketches<'_>,
@@ -146,8 +150,12 @@ pub(super) fn collect(
     // In the order the states build on each other, so that each is composed once.
     found.sort_by_cached_key(|(id, _)| states.step_visit(id));
     for (id, step) in found {
-        if let Some(regions) = prove(id, &step, sketches, states).transpose() {
-            out.insert(id.clone(), regions);
+        match prove(id, &step, sketches, states).transpose() {
+            Some(Err(_)) if step.settled => {}
+            Some(regions) => {
+                out.insert(id.clone(), regions);
+            }
+            None => {}
         }
     }
     // These reads are not the dimensions of the step that is projected next.
@@ -161,10 +169,13 @@ fn read<'a>(
     binder: &Binder<'_>,
 ) -> Option<Step<'a>> {
     let profile = operation.get("profile")?;
-    let (sketch, picks) = match unnamed_parts(profile).ok()? {
-        Some((sketch, picks)) if !settled(sketch, &picks, sketches) => (sketch, picks),
+    let (sketch, picks, settled) = match unnamed_parts(profile).ok()? {
+        Some((sketch, picks)) if !settled(sketch, &picks, sketches) => (sketch, picks, false),
         Some(_) => return None,
-        None => (open_whole(profile, sketches)?, Vec::new()),
+        None => {
+            let (sketch, settled) = bare_whole(profile, sketches)?;
+            (sketch, Vec::new(), settled)
+        }
     };
     let sketch = sketches.resolve(sketch)?;
     let known = |value: &Value, keys: &[&str]| {
@@ -255,6 +266,7 @@ fn read<'a>(
     Some(Step {
         sketch,
         picks,
+        settled,
         change,
         new_body,
         offset,
@@ -285,6 +297,10 @@ fn prove(
     let Some(ground) = Ground::read(feature, step, sketches, states) else {
         return Ok(None);
     };
+    // One outline inside another is a hole of it, which the curves already say.
+    if step.settled && ground.cells.cells.iter().any(Cell::has_holes) {
+        return Ok(None);
+    }
     let Some(fits) = ground.edges_fit() else {
         return Ok(None);
     };
@@ -342,6 +358,9 @@ fn prove(
         return Err(format!(
             "it picks a part of a sketch without saying which region, and {choices} choices of the sketch's closed regions fit the body stored right after this step; this is not supported yet"
         ));
+    }
+    if step.settled && picked.len() == ground.cells.cells.len() {
+        return Ok(None);
     }
     for pick in &step.picks {
         let Some(witness) = pick.get("witness").filter(|w| !w.is_null()) else {

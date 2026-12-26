@@ -429,6 +429,11 @@ impl Cell {
             .collect()
     }
 
+    /// Whether another outline lies inside this region.
+    pub(in crate::design_history) fn has_holes(&self) -> bool {
+        !self.holes.is_empty()
+    }
+
     /// The region as a profile states it: directed pieces of its boundary curves.
     pub(in crate::design_history) fn region(&self) -> Value {
         let ring = |ring: &[Piece<'static>]| -> Vec<Value> {
