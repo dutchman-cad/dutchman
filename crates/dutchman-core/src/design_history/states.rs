@@ -1429,8 +1429,9 @@ impl<'a> StateIndex<'a> {
     }
 
     /// Whether the join `feature` touched no body: every body before it stands unchanged after it,
-    /// and the step only added solids. `false` when no two states say.
-    pub(super) fn joins_apart(&self, feature: &str) -> bool {
+    /// and the step added `pieces` solids and nothing else. With fewer, a piece can have gone into
+    /// a body without changing it. `false` when no two states say.
+    pub(super) fn joins_apart(&self, feature: &str, pieces: usize) -> bool {
         let Some(place) = self.outputs.places.get(feature) else {
             return false;
         };
@@ -1454,7 +1455,8 @@ impl<'a> StateIndex<'a> {
         // Comparing whole bodies takes long, and few joins add one.
         let mut made = after.iter().filter(|(id, _)| !before.contains_key(*id));
         !before.is_empty()
-            && before.len() < after.len()
+            && before.len().checked_add(pieces) == Some(after.len())
+            && pieces > 0
             && before.keys().all(|id| after.contains_key(id))
             && made.all(|(_, kind)| *kind == cadmpeg_ir::topology::BodyKind::Solid)
             && !self.rests_on_assumed(feature)

@@ -34,6 +34,7 @@
 //! the parameter in source property `bound_parameter`; a parameter with no resolved value
 //! declines the feature, naming the parameter.
 
+mod apart;
 mod base_copy;
 mod body;
 mod body_targets;
@@ -1038,17 +1039,6 @@ impl<'a> Plan<'a> {
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation/value/output"))
             .is_some_and(ops::unread_join_output)
-    }
-
-    /// Whether the feature joins a solid to bodies before it.
-    fn joins_a_solid(&self, id: &str) -> bool {
-        self.features
-            .get(id)
-            .and_then(|feature| feature.pointer("/definition/operation/value/output"))
-            .is_some_and(|output| {
-                output.get("body").and_then(json::kind) == Some("solid")
-                    && output.pointer("/boolean/op").and_then(json::kind) == Some("join")
-            })
     }
 
     /// Whether the feature's join is proven by the states around it.
