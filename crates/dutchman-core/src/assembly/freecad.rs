@@ -1,6 +1,8 @@
 //! Resolve CADIR external FreeCAD links through the shared project file finder.
 use super::*;
 
+mod body_steps;
+
 pub(super) fn resolve(
     source: &Model,
     input: &Path,
@@ -266,7 +268,11 @@ pub(super) fn resolve(
 /// cadmpeg states every Body as an occurrence, also one no container, link, or joint places,
 /// and moves the Body's own position from its geometry to that occurrence. Such a file holds
 /// no assembly, so each position goes back on its geometry and the occurrences are dropped.
-pub(super) fn keep_loose_bodies_as_a_part(model: &mut Model) -> Result<(), Error> {
+/// The Body's steps, which cadmpeg states in the Body's own frame, move with it.
+pub(super) fn keep_loose_bodies_as_a_part(
+    model: &mut Model,
+    report: &mut Report,
+) -> Result<(), Error> {
     if model.ir.model.occurrences.is_empty() {
         return Ok(());
     }
@@ -307,6 +313,7 @@ pub(super) fn keep_loose_bodies_as_a_part(model: &mut Model) -> Result<(), Error
                 (*position != cadmpeg_ir::transform::Transform::default()).then_some(*position);
         }
     }
+    body_steps::place(&mut model.ir, &body_positions, report);
     model.ir.model.occurrences.clear();
     for definition in &mut model.ir.model.product_definitions {
         definition.occurrences.clear();
@@ -1463,7 +1470,7 @@ mod loose_bodies {
         ]});
         model.ir = crate::test_products::read(&wire);
         assert_eq!(model.ir.model.occurrences.len(), 1);
-        keep_loose_bodies_as_a_part(&mut model).unwrap();
+        keep_loose_bodies_as_a_part(&mut model, &mut Report::default()).unwrap();
         assert!(model.ir.model.occurrences.is_empty());
         let moved = serde_json::to_value(model.ir.geometry.bodies[0].transform).unwrap();
         assert_eq!(moved[0][3].as_f64(), Some(5.0), "{moved}");

@@ -613,7 +613,7 @@ fn read_cached(
             )));
         }
         if format == Format::FreeCadDocument {
-            freecad::keep_loose_bodies_as_a_part(&mut model)?;
+            freecad::keep_loose_bodies_as_a_part(&mut model, report)?;
         }
         open.push(key);
         let resolved = if format == Format::FreeCadDocument {

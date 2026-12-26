@@ -1263,6 +1263,12 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         let Some(surface) = text(row, "surface")
             .and_then(|id| surfaces.get(id.as_str()).copied())
             .and_then(|surface| surface.pointer("/geometry/value"))
+            .and_then(|surface| {
+                where_it_stands(
+                    surface,
+                    owner(face).and_then(|body| bodies.get(body).copied()),
+                )
+            })
         else {
             continue;
         };
@@ -1281,6 +1287,26 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         "face_geometry": face_geometry, "face_owners": owners,
         "body_writers": [], "vertices": [],
     }))
+}
+
+/// The surface of a face where its body stands, as the edges beside it are sampled. Only a
+/// FreeCAD Body with a Placement of its own moves its stored shapes this way.
+fn where_it_stands(surface: &Value, body: Option<&Value>) -> Option<Value> {
+    let placement = body
+        .filter(|body| {
+            body.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("fcstd:"))
+        })
+        .and_then(|body| body.get("transform"))
+        .filter(|transform| !transform.is_null());
+    let Some(placement) = placement else {
+        return Some(surface.clone());
+    };
+    let placement = serde_json::from_value(placement.clone()).ok()?;
+    let surface = serde_json::from_value(surface.clone()).ok()?;
+    let placed = cadmpeg_ir::geometry::placement::placed_surface(placement, &surface)?;
+    serde_json::to_value(placed).ok()
 }
 
 #[cfg(test)]

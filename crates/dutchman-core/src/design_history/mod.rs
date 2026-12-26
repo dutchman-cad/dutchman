@@ -1444,6 +1444,19 @@ fn unsupported_envelope(feature: &Value) -> Option<String> {
         return Some("a mesh is not stated by the reader; replay of an incomplete mesh import is not supported yet".into());
     }
 
+    // The reader resolves every placement of a result it states. One without a value marks a
+    // step that could not take the Placement of its FreeCAD Body.
+    if feature
+        .get("placement")
+        .is_some_and(|placement| placement.get("resolved").is_none())
+        && text(feature, "id").is_some_and(|id| id.starts_with("fcstd:"))
+    {
+        return Some(
+            "it can't be moved with the Placement of its Body, which is not supported yet"
+                .to_owned(),
+        );
+    }
+
     for (key, what) in [
         ("placement", "a placement of its result"),
         ("driven_by", "a driving feature"),
