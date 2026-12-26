@@ -404,7 +404,12 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
     if report.get("ok") == Some(&Value::Bool(true)) {
         return Value::Null;
     }
-    let error = &report["error"];
+    // A design that was written but is incomplete has no error: its reason says why.
+    let error = if written_incomplete(report) {
+        &report["reason"]
+    } else {
+        &report["error"]
+    };
     let stage = error["stage"]
         .as_str()
         .and_then(|s| Stage::ALL.into_iter().find(|stage| stage.id() == s));
@@ -426,9 +431,36 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
                     | "assembly"
                     | "no_geometry"
                     | "restate"
+                    | "module"
+                    | "incomplete"
+                    | "worker_exit"
+                    | "stuck_design"
+                    | "timed_out"
+                    | "canceled"
+                    | "out_of_memory"
             )
         })
         .unwrap_or("other");
+    let code = error["code"].as_str().filter(|code| {
+        matches!(
+            *code,
+            "missing_linked_components"
+                | "unplaced_parts"
+                | "excluded_pattern_copies"
+                | "parts_without_files"
+                | "missing_geometry"
+                | "wrong_bodies"
+                | "differs_from_script"
+                | "steps_do_not_rebuild"
+                | "design_limit"
+                | "file_timeout"
+                | "canceled"
+                | "shutdown"
+                | "memory_limit"
+                | "low_memory"
+                | "lost"
+        )
+    });
     let counts = |field: &str, accept: &dyn Fn(&str) -> bool| -> BTreeMap<String, u64> {
         error[field]
             .as_object()
@@ -447,7 +479,29 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
             "procedural" | "nurbs" | "analytic" | "other" | "unavailable"
         )
     });
-    json!({"stage": stage.map(|s| s.id()), "kind": kind, "findings": findings, "curve_kinds": curve_kinds})
+    let mut failure = json!({"stage": stage.map(|s| s.id()), "kind": kind, "findings": findings, "curve_kinds": curve_kinds});
+    if let (Some(code), Some(fields)) = (code, failure.as_object_mut()) {
+        fields.insert("code".into(), json!(code));
+    }
+    failure
+}
+
+/// Whether a report is of a design that was written, but not whole.
+fn written_incomplete(report: &Value) -> bool {
+    report.get("ok") != Some(&Value::Bool(true))
+        && report.get("error").is_none_or(Value::is_null)
+        && report["reason"]["kind"] == "incomplete"
+}
+
+/// The result a finished run's log is named by.
+pub fn log_result(report: &Value) -> &'static str {
+    if report.get("ok") == Some(&Value::Bool(true)) {
+        "converted"
+    } else if written_incomplete(report) {
+        "incomplete"
+    } else {
+        "failed"
+    }
 }
 
 /// The worker's stderr is private input, never a source of arbitrary log labels.
@@ -581,14 +635,7 @@ pub(crate) fn run(
     drop(log); // Windows cannot rename an open log; observers have returned with work.
     if owns_log {
         if let Some(path) = &options.diagnostics {
-            finish_default_log(
-                path,
-                if report.get("ok") == Some(&Value::Bool(true)) {
-                    "converted"
-                } else {
-                    "failed"
-                },
-            );
+            finish_default_log(path, log_result(&report));
         }
     }
     report
@@ -879,6 +926,27 @@ mod tests {
             )["kind"],
             "other"
         );
+    }
+
+    #[test]
+    fn an_incomplete_design_is_not_logged_as_an_unnamed_failure() {
+        let incomplete = json!({"ok": false, "reason": {"stage": "write", "kind": "incomplete",
+            "code": "missing_geometry", "message": "2 faces are missing from \"PrivateName\""}});
+        assert_eq!(
+            anonymous_failure(&incomplete),
+            json!({"stage": "write", "kind": "incomplete", "code": "missing_geometry",
+                "findings": {}, "curve_kinds": {}})
+        );
+        assert_eq!(log_result(&incomplete), "incomplete");
+        assert_eq!(log_result(&json!({"ok": true})), "converted");
+        // An error decides, also beside a reason, and a private code never enters the log.
+        let failed = json!({"ok": false, "error": {"stage": "write", "kind": "timed_out",
+            "code": "PrivateCode"}, "reason": {"kind": "incomplete"}});
+        assert_eq!(log_result(&failed), "failed");
+        let logged = anonymous_failure(&failed);
+        assert_eq!(logged["kind"], "timed_out");
+        assert!(logged.get("code").is_none());
+        assert_eq!(log_result(&json!({"ok": false})), "failed");
     }
 
     #[test]
