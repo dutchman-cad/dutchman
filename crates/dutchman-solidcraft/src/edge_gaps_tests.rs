@@ -332,7 +332,7 @@ fn a_shared_note_needs_no_second_read_unless_a_body_may_be_gone() {
     let design = design
         .finish(&json!({"features": [{"id": 1, "type": "import", "step_blob": blob}]}))
         .unwrap();
-    let named = |step: &str, off: &str, notes: [&str; 3], lost: bool| {
+    let named = |step: &str, off: &str, notes: [&str; 3], lost: &str| {
         let mut result = evaluation(&["A", "B", "C"], &format!("{a} (+3 more)"));
         result["timeline"][0]["type"] = json!("BaseFeature");
         let row = json!({"id": 2, "type": step, off: true});
@@ -341,8 +341,8 @@ fn a_shared_note_needs_no_second_read_unless_a_body_may_be_gone() {
             .iter()
             .map(|note| json!({"body": "Body", "kind": "repaired", "detail": note}))
             .collect();
-        if lost {
-            let part = json!({"component": 1, "kind": "not_imported", "detail": "solid 'D': lost"});
+        if !lost.is_empty() {
+            let part = json!({"component": 1, "kind": lost, "detail": "solid 'D': lost"});
             result["defects"].as_array_mut().unwrap().push(part);
         }
         let mut report = Report::default();
@@ -358,13 +358,15 @@ fn a_shared_note_needs_no_second_read_unless_a_body_may_be_gone() {
         gaps.map(|gap| gap.name.clone()).collect::<Vec<_>>()
     };
     let all = [a.as_str(), &b, &b];
-    assert_eq!(named("Sketch", "visible", all, false), ["B", "A"]);
-    assert_eq!(named("Extrude", "suppressed", all, false), ["B", "A"]);
-    assert_eq!(named("Extrude", "rolled_back", all, false), ["B", "A"]);
-    // A step may have used a body up, a part wasn't imported, or a note that is shown is missing.
-    assert_eq!(named("Extrude", "visible", all, false), ["C", "A"]);
-    assert_eq!(named("Sketch", "visible", all, true), ["C", "A"]);
-    assert_eq!(named("Sketch", "visible", [&b, &b, &b], false), ["C", "A"]);
+    assert_eq!(named("Sketch", "visible", all, ""), ["B", "A"]);
+    assert_eq!(named("Extrude", "suppressed", all, ""), ["B", "A"]);
+    assert_eq!(named("Extrude", "rolled_back", all, ""), ["B", "A"]);
+    // A part that wasn't imported never had such a note.
+    assert_eq!(named("Sketch", "visible", all, "not_imported"), ["B", "A"]);
+    // A step may have used a body up, a part was refused, or a note that is shown is missing.
+    assert_eq!(named("Extrude", "visible", all, ""), ["C", "A"]);
+    assert_eq!(named("Sketch", "visible", all, "refused"), ["C", "A"]);
+    assert_eq!(named("Sketch", "visible", [&b, &b, &b], ""), ["C", "A"]);
 }
 
 #[test]

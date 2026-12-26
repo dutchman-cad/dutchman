@@ -127,8 +127,9 @@ fn left_out(warning: &str) -> Option<usize> {
 /// faces: an older SolidCraft and the full evaluation give no such list.
 ///
 /// Such a note is about a body, and the list has it as long as that body is there: in a design
-/// of imports and sketches alone, where each part was imported. After other steps it has every
-/// note if it holds as many as the warnings leave out. They count a note twice that two bodies
+/// of imports and sketches alone. A part that wasn't imported never got one, but one that was
+/// refused afterwards may have. After other steps the list has every note if it holds as many
+/// as the warnings leave out. They count a note twice that two bodies
 /// share, so a lower number says nothing.
 fn noted_elsewhere<'a>(result: &'a Value, live: &[&'a Value]) -> Option<BTreeSet<&'a str>> {
     let defects = result.get("defects")?.as_array()?;
@@ -149,9 +150,10 @@ fn noted_elsewhere<'a>(result: &'a Value, live: &[&'a Value]) -> Option<BTreeSet
         let kind = row.get("type").and_then(Value::as_str);
         matches!(kind, Some("BaseFeature" | "Sketch"))
     });
-    let imported = defects
-        .iter()
-        .all(|defect| defect.get("body").is_some_and(Value::is_string));
+    let imported = defects.iter().all(|defect| {
+        let kind = defect.get("kind").and_then(Value::as_str);
+        defect.get("body").is_some_and(Value::is_string) || kind == Some("not_imported")
+    });
     let listed: Vec<Found> = details().flat_map(parse).collect();
     let shown_too = warnings
         .iter()
