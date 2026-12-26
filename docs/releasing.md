@@ -609,6 +609,10 @@ becomes the new reference, memory or time that grows by less than the limit each
 A scheduled run does nothing while the `RELEASE_WINDOW` variable is `1`, including the jobs not yet
 started when it is set. A run started by hand ignores the window on purpose.
 
+A design that needs nearly all of the runner's 16 GB fits on one day and not on the next. When it
+gave a file with at least 12.5 GB and is stopped for memory now, the run lists it as a note and
+doesn't fail.
+
 To accept a change on purpose, add a line to `corpus/accepted-regressions.txt`: the design (source
 and path), the reason, and the date. After the next green run the check reports the line as unused.
 Remove it then, because it would accept the design's next regression too.
