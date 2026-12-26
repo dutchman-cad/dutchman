@@ -238,10 +238,15 @@ pub(super) fn project(
                 .ok_or("its native record class is missing")?;
             Err(format!("InventorClass:{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"))
         }
-        // Report the typed kind, never the editable feature name.
-        Some("native") => Err(super::json::kind_reason(
-            "the source states only its own kind",
-            text(payload(operation), "kind"),
+        // Native has no complete output declaration. Empty name/evaluation tables
+        // cannot distinguish a property bag from a feature whose shape was not read.
+        // Keep the typed kind (never the display name) and explain the missing proof.
+        Some("native") => Err(format!(
+            "{}; a native kind alone does not establish that it builds no geometry. The reader must distinguish no shape from an unread shape before this step can become a non-geometric row",
+            super::json::kind_reason(
+                "the source states only its own kind",
+                text(payload(operation), "kind"),
+            )
         )),
         // Placing an occurrence moves no body: its pose lives in the assembly, so the step
         // stands as the same component marker the source's own component record gives.

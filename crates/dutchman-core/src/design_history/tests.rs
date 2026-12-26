@@ -1646,6 +1646,201 @@ fn structural_native_nodes_project_without_a_refusal() {
 }
 
 #[test]
+fn native_bags_need_more_than_missing_outputs_to_be_non_geometric() {
+    // The pin has no native effect that means "no geometry". Only the already
+    // established tree_node statement can stand as a non-geometric row here.
+    // Keep the same display name across kinds so it cannot decide admission.
+    for (kind, projected_kind, refused) in [
+        ("fcstd:App::FeaturePython", "native", 3),
+        ("test:PropertyBag", "native", 3),
+        ("sldprt:PropertyBag", "native", 3),
+        ("test:tree_node", "tree_node", 0),
+    ] {
+        let mut size = length_parameter(1, "Size", Some(5.0));
+        size["owner"] = json!({"kind":"feature","value":feature_id(3)});
+        let mut depth = length_parameter(2, "Depth", Some(10.0));
+        depth["owner"] = json!({"kind":"feature","value":feature_id(4)});
+        depth["definition"] = json!({"kind":"expression","value":{"kind":"source","value":{
+            "dialect":{"kind":"free_cad"},"tokens":[
+                {"kind":"reference","value":{"target":{"kind":"parameter","value":"test:design:parameter#1"}}},
+                {"kind":"text","value":" * 2"}],"unplaced":[]}}});
+        let ir = design_with_parameters(
+            vec![
+                feature(1, "Attributes before", native(kind)),
+                feature(2, "First block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(3, "Attributes between", native(kind)),
+                feature(
+                    4,
+                    "Second block",
+                    extrude(2, Some(blind_to(bound(2))), new_body()),
+                ),
+                feature(5, "Attributes after", native(kind)),
+            ],
+            vec![square_sketch(1, 2), square_sketch(2, 4)],
+            None,
+            vec![size, depth],
+        );
+        let before = serde_json::to_value(&ir.design).unwrap();
+        let mut report = Report::default();
+        let (model, counts) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(
+            (counts.features, counts.sketches, counts.unprojected),
+            (7, 2, refused)
+        );
+        let actual: Vec<_> = model["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap(),
+                    operation(row)["kind"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("Attributes before", projected_kind),
+                ("Sketch 1", "sketch"),
+                ("First block", "extrude"),
+                ("Attributes between", projected_kind),
+                ("Sketch 2", "sketch"),
+                ("Second block", "extrude"),
+                ("Attributes after", projected_kind),
+            ],
+            "{kind}"
+        );
+        let second = &model["features"][5];
+        assert_eq!(
+            operation(second)["value"]["extent"]["side"]["termination"]["length"],
+            10.0
+        );
+        assert_eq!(second["source_properties"]["bound_parameter"], "Depth");
+        let parameters = super::parameters(&ir);
+        assert_eq!(parameters.len(), 2);
+        assert_eq!(parameters[0].owner.as_deref(), Some(feature_id(3).as_str()));
+        assert_eq!(parameters[1].dependencies, ["test:design:parameter#1"]);
+        assert!(parameters[1].entry.expression.contains("Size"));
+        assert_eq!(before, serde_json::to_value(&ir.design).unwrap());
+        for name in ["Attributes before", "Attributes between", "Attributes after"] {
+            assert_eq!(
+                report.losses().iter().any(|loss| {
+                    loss.code.as_deref() == Some(CODE_FEATURE)
+                        && loss.subject == name
+                        && loss.detail.contains("unread shape")
+                }),
+                refused != 0,
+                "{kind}: {name}"
+            );
+        }
+    }
+}
+
+#[test]
+fn native_bags_with_read_or_named_unread_shapes_keep_the_named_refusal() {
+    use cadmpeg_ir::design::names::{NameEntry, NameKind, TopoName};
+    use cadmpeg_ir::design::refs::EntityRef;
+
+    for shape in ["body", "face", "edge", "unread"] {
+        let mut ir = design_only(
+            vec![
+                feature(1, "Attributes", native("fcstd:App::FeaturePython")),
+                feature(2, "Later block", extrude(1, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 2)],
+            None,
+        );
+        let mut entries = ir.design.names.entries().clone();
+        let (entity, kind) = match shape {
+            "body" => (
+                EntityRef::Body(ir.geometry.bodies[0].id.clone()),
+                NameKind::Body,
+            ),
+            "face" => (
+                EntityRef::Face(ir.geometry.faces[0].id.clone()),
+                NameKind::Face,
+            ),
+            "edge" => (
+                EntityRef::Edge(ir.geometry.edges[0].id.clone()),
+                NameKind::Edge,
+            ),
+            _ => (
+                serde_json::from_value(json!({"kind":"body","value":"test:body#unread"}))
+                    .unwrap(),
+                NameKind::Body,
+            ),
+        };
+        entries.insert(
+            entity,
+            NameEntry {
+                name: Some(TopoName::Generated {
+                    kind,
+                    feature: ir.design.features[0].id.clone(),
+                    role: None,
+                    generator: None,
+                    index: None,
+                }),
+                native: None,
+            },
+        );
+        ir.design.names = entries.into();
+        let mut report = Report::default();
+        let (model, counts) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(counts.unprojected, 1);
+        assert_eq!(model["features"][0]["name"], "Attributes");
+        assert_eq!(operation(&model["features"][0])["kind"], "native");
+        assert_eq!(model["features"][2]["name"], "Later block");
+        assert!(report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some(CODE_FEATURE) && loss.subject == "Attributes"
+        }));
+    }
+}
+
+#[test]
+fn a_native_bag_keeps_its_part_and_rollback_position() {
+    for kind in ["fcstd:App::FeaturePython", "test:tree_node"] {
+        let ir = two_scopes(
+            vec![
+                feature(1, "First block", extrude(1, Some(blind(5.0)), new_body())),
+                feature(2, "Attributes", native(kind)),
+                feature(3, "Second block", extrude(2, Some(blind(6.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 3)],
+            &[2, 3],
+        );
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["containers"][1]["value"]["rollback"] =
+            json!({"kind":"before","value":{"kind":"feature","value":feature_id(2)}});
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let (model, counts) = super::project(&ir, &mut Report::default()).unwrap();
+        assert_eq!(counts.features, 5);
+        let actual: Vec<_> = model["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| {
+                (
+                    row["name"].as_str().unwrap(),
+                    owner(row).unwrap(),
+                    row["source_properties"]["rolled_back"].as_str() == Some("true"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            actual,
+            [
+                ("Sketch 1", SCOPE, false),
+                ("First block", SCOPE, false),
+                ("Attributes", OTHER_SCOPE, true),
+                ("Sketch 2", OTHER_SCOPE, true),
+                ("Second block", OTHER_SCOPE, true),
+            ]
+        );
+    }
+}
+
+#[test]
 fn refused_sheet_rule_keeps_its_reason_on_the_native_row() {
     let mut ir = design_only(
         vec![feature(
@@ -3888,7 +4083,7 @@ fn refused_operations_name_only_the_typed_kind_or_family() {
     for (operation, expected) in [
         (
             native("sldprt:synthetic_kind"),
-            "the source states only its own kind (\"sldprt:synthetic_kind\")",
+            "the source states only its own kind (\"sldprt:synthetic_kind\"); a native kind alone does not establish that it builds no geometry. The reader must distinguish no shape from an unread shape before this step can become a non-geometric row",
         ),
         (
             json!({"kind":"unresolved","value":{"family":"extrude","native_options":{},"source_settings":{}}}),

@@ -93,6 +93,10 @@ Other uses keep the history flattened with a specific placement reason.
 A simple binder over a resolved construction plane can likewise be carried in its attached
 sketches. A binder used by a later feature remains a blocker when its source geometry
 reference is not resolved; the report says `a binder used by a later feature is not mapped yet`.
+A native `App::FeaturePython` property bag still stops history when the design
+reader does not distinguish no shape from an unread shape. Its name and parameters
+are kept, and the refusal explains this missing evidence; neither its display name
+nor the absence of named outputs proves that it is non-geometric.
 A linked copy in another modeling root keeps the earlier primary history as a partial
 history; the other root retains its original geometry.
 

@@ -6266,6 +6266,75 @@ mod tests {
     }
 
     #[test]
+    fn bags_without_a_geometry_effect_are_blocked_and_never_counted_as_rebuilt() {
+        for (kind, bag_status) in [
+            ("test:tree_node", FeatureStatus::NotNeeded),
+            ("fcstd:App::FeaturePython", FeatureStatus::Blocked),
+        ] {
+            let block = |n, sketch| {
+                design::feature(
+                    n,
+                    "Block",
+                    design::extrude(
+                        sketch,
+                        Some(json!({"kind":"between","start":{"kind":"at_origin"},
+                            "end":{"kind":"amount","value":{"kind":"literal","value":1.0}}})),
+                        json!({"kind":"new_body"}),
+                    ),
+                )
+            };
+            let model = design::with_design(
+                cube(),
+                vec![
+                    design::native(1, "Attributes before", kind),
+                    block(2, 1),
+                    design::native(3, "Attributes between", kind),
+                    block(4, 2),
+                    design::native(5, "Attributes after", kind),
+                ],
+                vec![
+                    design::square_sketch(1, 2, 1.0),
+                    design::square_sketch(2, 4, 1.0),
+                ],
+                Vec::new(),
+            );
+            let mapping = map(
+                &model,
+                &mut Report::default(),
+                crate::SolidCraftVersion::default(),
+            );
+            let block_status = if bag_status == FeatureStatus::NotNeeded {
+                FeatureStatus::Mapped
+            } else {
+                FeatureStatus::Blocked
+            };
+            let statuses: Vec<_> = mapping.features.iter().map(|row| row.status).collect();
+            assert_eq!(
+                statuses,
+                [
+                    bag_status,
+                    FeatureStatus::Mapped,
+                    block_status,
+                    bag_status,
+                    FeatureStatus::Mapped,
+                    block_status,
+                    bag_status,
+                ]
+            );
+            if bag_status == FeatureStatus::NotNeeded {
+                let history = mapping.result.unwrap();
+                assert_eq!((history.total, history.mapped, history.not_needed), (7, 7, 3));
+                assert_eq!((history.rebuilt(), history.needing()), (4, 4));
+                assert_eq!(history.growth.last(), Some(&Growth::Inert));
+            } else {
+                let reason = mapping.result.unwrap_err();
+                assert!(reason.contains("Attributes before"), "{reason}");
+                assert!(reason.contains("unread shape"), "{reason}");
+            }
+        }
+    }
+
+    #[test]
     fn components_inserted_and_joints_made_in_the_timeline_stop_the_history() {
         // The design layer does not project a component insertion, a copy or a move, or a joint,
         // so each is a native row and the history stops at the first of them. Before the switch

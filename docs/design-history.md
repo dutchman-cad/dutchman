@@ -5,6 +5,13 @@ body transforms, splits, lofts, and helical sweeps through the current projectio
 modules. Evaluated input states supply topology rather than final-body guesses.
 Unsupported operands retain their existing refusal and final-geometry fallback.
 
+A native operation with no named outputs or stored result is not proof of a
+non-geometric object. The current reader model has no complete geometry-effect
+declaration for native property bags that distinguishes an absent shape from an
+unread shape. These steps keep their named refusal and their parameters; the
+reason explains the missing declaration. This applies to every source format.
+Established spreadsheet and structural `tree_node` rows remain non-geometric.
+
 The core's `design_history::hidden::snapshot` and
 `design_history::retention::snapshot` helpers read visibility and dependency
 closure for one scope from an already decoded document. These helpers are not
