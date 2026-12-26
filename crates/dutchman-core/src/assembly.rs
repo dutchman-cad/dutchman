@@ -95,11 +95,15 @@ pub struct LeftOut {
     pub name: Option<String>,
     /// The file it places, by name, when it names one.
     pub file: Option<String>,
+    /// The part's name when its placement states no separate file to supply.
+    pub part_without_file: Option<String>,
     /// Why it is left out.
     pub reason: String,
     /// The stage it was lost at.
     pub stage: Stage,
 }
+
+type LeftOutKey = (Option<String>, Option<String>, String, Stage);
 
 impl Assembly {
     fn remember_placements(&mut self) {
@@ -128,18 +132,21 @@ impl Assembly {
     /// How much of the assembly is placed: its own placements and, for each placed
     /// sub-assembly, the sub-assembly's, as often as it is placed.
     pub fn completeness(&self) -> Completeness {
-        let mut groups: BTreeMap<(Option<String>, String, Stage), u64> = BTreeMap::new();
+        let mut groups = BTreeMap::new();
         let mut placed_empty = 0;
         let mut unplaced = BTreeMap::new();
         let placed = self.count(1, &mut groups, &mut placed_empty, &mut unplaced, false, 0);
         let mut left_out: Vec<LeftOutGroup> = groups
             .into_iter()
-            .map(|((file, reason, stage), count)| LeftOutGroup {
-                file,
-                reason,
-                stage,
-                count,
-            })
+            .map(
+                |((file, part_without_file, reason, stage), count)| LeftOutGroup {
+                    file,
+                    part_without_file,
+                    reason,
+                    stage,
+                    count,
+                },
+            )
             .collect();
         left_out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.file.cmp(&b.file)));
         Completeness {
@@ -155,7 +162,7 @@ impl Assembly {
     fn count(
         &self,
         times: u64,
-        groups: &mut BTreeMap<(Option<String>, String, Stage), u64>,
+        groups: &mut BTreeMap<LeftOutKey, u64>,
         placed_empty: &mut u64,
         unplaced: &mut BTreeMap<String, u64>,
         parent_unproven: bool,
@@ -163,7 +170,12 @@ impl Assembly {
     ) -> u64 {
         for left in &self.left_out {
             let count = groups
-                .entry((left.file.clone(), left.reason.clone(), left.stage))
+                .entry((
+                    left.file.clone(),
+                    left.part_without_file.clone(),
+                    left.reason.clone(),
+                    left.stage,
+                ))
                 .or_default();
             *count = count.saturating_add(times);
         }
@@ -176,7 +188,9 @@ impl Assembly {
                     .get(placement.part)
                     .and_then(|p| p.source_file.clone());
                 let reason = format!("Occurrence index {index} is left out: {kind}");
-                let count = groups.entry((file, reason, Stage::Write)).or_default();
+                let count = groups
+                    .entry((file, None, reason, Stage::Write))
+                    .or_default();
                 *count = count.saturating_add(times);
                 continue;
             }
@@ -186,7 +200,9 @@ impl Assembly {
                 let reason = format!(
                     "Occurrence index {index} ({name}) is left out: its component could not be written"
                 );
-                let count = groups.entry((None, reason, Stage::Write)).or_default();
+                let count = groups
+                    .entry((None, None, reason, Stage::Write))
+                    .or_default();
                 *count = count.saturating_add(times);
                 continue;
             }
@@ -359,14 +375,20 @@ fn all_hidden(part: &Model) -> bool {
 /// suppressed instance with its placement; placing it hidden would put its part's volume and
 /// faces in the written design (SolidCraft counts hidden bodies), which the file does not have.
 /// Inventor and Solid Edge hold a suppressed component in the product, so those are placed hidden.
-fn leave_out_solidworks_suppressed(occurrences: &mut Vec<&Value>, report: &mut Report) {
+fn leave_out_solidworks_suppressed(
+    occurrences: &mut Vec<&Value>,
+    report: &mut Report,
+    solidworks_file: bool,
+) {
     let solidworks = |row: &Value| {
-        row.pointer("/prototype/document/path")
-            .and_then(Value::as_str)
-            .and_then(|path| Format::from_path(Path::new(path)))
-            .is_some_and(|format| {
-                matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly)
-            })
+        solidworks_file
+            || row
+                .pointer("/prototype/document/path")
+                .and_then(Value::as_str)
+                .and_then(|path| Format::from_path(Path::new(path)))
+                .is_some_and(|format| {
+                    matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly)
+                })
     };
     let mut dropped: BTreeSet<String> = occurrences
         .iter()
@@ -832,6 +854,7 @@ pub(crate) fn resolve(
                     format!("{file} could not be read"),
                 );
                 left_out.push(LeftOut {
+                    part_without_file: None,
                     name: name.clone(),
                     file: Some(file.to_owned()),
                     reason: format!("{file} could not be read: {why}"),
@@ -935,6 +958,7 @@ fn leave_out(
 ) {
     report.push_at(stage, Severity::Dropped, subject, reason.clone());
     left_out.push(LeftOut {
+        part_without_file: None,
         name: name.clone(),
         file: file.map(str::to_owned),
         reason,
@@ -1316,7 +1340,13 @@ fn local_components_in_document(
             }
         })
         .collect();
-    leave_out_solidworks_suppressed(&mut occurrences, report);
+    let solidworks_file = model.source_file.as_deref().is_some_and(|file| {
+        matches!(
+            Format::from_path(Path::new(file)),
+            Some(Format::SolidWorksPart | Format::SolidWorksAssembly)
+        )
+    });
+    leave_out_solidworks_suppressed(&mut occurrences, report, solidworks_file);
     if occurrences.is_empty() {
         if let Some(first) = unstated.first() {
             return Err(first.reason.clone());
@@ -1608,6 +1638,7 @@ fn local_components_in_document(
     if missing != 0 {
         let reason = "A decoded body belongs to a component with no written occurrence";
         assembly.left_out.extend((0..missing).map(|_| LeftOut {
+            part_without_file: None,
             name: None,
             file: None,
             reason: reason.to_owned(),

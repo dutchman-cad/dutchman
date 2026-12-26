@@ -731,6 +731,7 @@ pub fn ensure_reason(report: &mut Value) {
     let unplaced = unplaced_message(report);
     let missing = missing_links_message(report);
     let geometry = missing_geometry_message(report);
+    let without_files = parts_without_files_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -743,7 +744,7 @@ pub fn ensure_reason(report: &mut Value) {
         if let Some(why) = missing {
             // Linked components absent from the file are the cause; its sentence already
             // carries the count and what to do.
-            let message = [Some(why), unplaced, geometry]
+            let message = [Some(why), without_files, unplaced, geometry]
                 .into_iter()
                 .flatten()
                 .collect::<Vec<_>>()
@@ -765,12 +766,28 @@ pub fn ensure_reason(report: &mut Value) {
             if let (Some(placed), Some(placements)) = (count("placed"), count("placements")) {
                 message = format!("{placed} of {placements} parts placed: {message}");
             }
+            if let Some(without_files) = without_files {
+                message = format!("{message} {without_files}");
+            }
             if let Some(geometry) = geometry {
                 message = format!("{message} {geometry}");
             }
             fields.insert(
                 "reason".into(),
                 json!({"stage": "project", "kind": "incomplete", "code": "unplaced_parts",
+                       "message": message}),
+            );
+            return;
+        }
+        if let Some(why) = without_files {
+            let message = [Some(why), geometry]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" ");
+            fields.insert(
+                "reason".into(),
+                json!({"stage": "input", "kind": "incomplete", "code": "parts_without_files",
                        "message": message}),
             );
             return;
@@ -934,6 +951,17 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     }
     if let Some(completeness) = report.completeness() {
         out.insert("completeness".to_owned(), completeness_json(completeness));
+        if let Some(message) = completeness.parts_without_files_message() {
+            let parts: Vec<Value> = completeness
+                .parts_without_files()
+                .into_iter()
+                .map(|(name, placements)| json!({"name": name, "placements": placements}))
+                .collect();
+            out.insert(
+                "parts_without_files".to_owned(),
+                json!({"message": message, "parts": parts}),
+            );
+        }
     }
     if let Some((count, message)) = report.missing_links() {
         out.insert(
@@ -995,12 +1023,16 @@ pub fn completeness_json(completeness: &Completeness) -> Value {
         .left_out
         .iter()
         .map(|group| {
-            json!({
-                "file": group.file,
-                "reason": group.reason,
-                "stage": group.stage.id(),
-                "count": group.count,
-            })
+            let mut fields = Map::from_iter([
+                ("file".to_owned(), json!(group.file)),
+                ("reason".to_owned(), json!(group.reason)),
+                ("stage".to_owned(), json!(group.stage.id())),
+                ("count".to_owned(), json!(group.count)),
+            ]);
+            if let Some(name) = &group.part_without_file {
+                fields.insert("part_without_file".to_owned(), json!(name));
+            }
+            Value::Object(fields)
         })
         .collect();
     json!({
@@ -1062,12 +1094,24 @@ pub fn missing_geometry_message(report: &Value) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Why a written design is incomplete: parts without a place, or missing geometry.
+/// Parts saved without a separate file that Dutchman could read.
+pub fn parts_without_files_message(report: &Value) -> Option<String> {
+    report
+        .pointer("/parts_without_files/message")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+}
+
+/// Why a written design is incomplete: unreadable parts, positions, or geometry.
 pub fn incomplete_message(report: &Value) -> Option<String> {
-    let said: Vec<String> = [unplaced_message(report), missing_geometry_message(report)]
-        .into_iter()
-        .flatten()
-        .collect();
+    let said: Vec<String> = [
+        parts_without_files_message(report),
+        unplaced_message(report),
+        missing_geometry_message(report),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
     (!said.is_empty()).then(|| said.join(" "))
 }
 
@@ -1187,7 +1231,9 @@ pub fn completeness_lines(report: &Value) -> Vec<String> {
     for cause in causes.iter().take(CAUSES_SHOWN) {
         let field = |key: &str| cause.get(key).and_then(Value::as_str);
         let times = cause.get("count").and_then(Value::as_u64).unwrap_or(1);
-        let file = field("file").unwrap_or("(no file)");
+        let file = field("file")
+            .or_else(|| field("part_without_file"))
+            .unwrap_or("(no file)");
         let reason = field("reason").unwrap_or("");
         // The reason usually starts with the file's name; say it once.
         let reason = reason
@@ -2190,7 +2236,8 @@ mod tests {
             placed_empty: 0,
             unplaced: BTreeMap::new(),
             left_out: vec![LeftOutGroup {
-                file: Some("linked.ipt".into()),
+                part_without_file: Some("Saved inside".into()),
+                file: None,
                 reason: "Not included".into(),
                 stage: Stage::Project,
                 count: 1,
@@ -2963,6 +3010,7 @@ mod tests {
             placed_empty: 0,
             unplaced: Default::default(),
             left_out: vec![dutchman_core::LeftOutGroup {
+                part_without_file: None,
                 file: Some("pin.ipt".to_owned()),
                 reason: "pin.ipt: not found at its stored path".to_owned(),
                 stage: Stage::Input,
@@ -3025,6 +3073,7 @@ mod tests {
             placed_empty: 13,
             unplaced: Default::default(),
             left_out: vec![dutchman_core::LeftOutGroup {
+                part_without_file: None,
                 file: Some("pin.ipt".into()),
                 reason: "not found".into(),
                 stage: Stage::Input,

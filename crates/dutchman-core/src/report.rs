@@ -342,6 +342,8 @@ pub struct Completeness {
 pub struct LeftOutGroup {
     /// The file they place, by name, when they name one.
     pub file: Option<String>,
+    /// The part's name when no separate file can be supplied for these placements.
+    pub part_without_file: Option<String>,
     /// Why they are left out.
     pub reason: String,
     /// The stage they were lost at.
@@ -351,6 +353,66 @@ pub struct LeftOutGroup {
 }
 
 impl Completeness {
+    /// Parts whose placements name no separate file, grouped across repeated placements.
+    pub fn parts_without_files(&self) -> std::collections::BTreeMap<String, u64> {
+        let mut parts = std::collections::BTreeMap::<String, u64>::new();
+        for group in &self.left_out {
+            if let Some(name) = &group.part_without_file {
+                let count = parts.entry(name.clone()).or_default();
+                *count = count.saturating_add(group.count);
+            }
+        }
+        parts
+    }
+
+    /// Shared explanation for placements that cannot be recovered by supplying a file.
+    pub fn parts_without_files_message(&self) -> Option<String> {
+        const NAMED: usize = 3;
+        let parts = self.parts_without_files();
+        if parts.is_empty() {
+            return None;
+        }
+        let mut shown: Vec<String> = parts
+            .iter()
+            .take(NAMED)
+            .map(|(name, count)| {
+                format!(
+                    "{name} ({count} placement{})",
+                    if *count == 1 { "" } else { "s" }
+                )
+            })
+            .collect();
+        if parts.len() > shown.len() {
+            shown.push(format!("{} more", parts.len().saturating_sub(shown.len())));
+        }
+        let mut message = format!(
+            "The assembly is missing {} part{} without a separate file: {}. Reading parts saved inside an assembly is not supported yet.",
+            parts.len(),
+            if parts.len() == 1 { "" } else { "s" },
+            crate::join_list(&shown, crate::Conjunction::And),
+        );
+        let files: std::collections::BTreeSet<&str> = self
+            .left_out
+            .iter()
+            .filter(|group| group.stage == Stage::Input && group.part_without_file.is_none())
+            .filter_map(|group| group.file.as_deref())
+            .collect();
+        if !files.is_empty() {
+            let mut shown: Vec<String> =
+                files.iter().take(NAMED).map(|s| (*s).to_owned()).collect();
+            if files.len() > shown.len() {
+                shown.push(format!("{} more", files.len().saturating_sub(shown.len())));
+            }
+            message.push_str(&format!(
+                " The assembly also needs {} part file{}: {}. Supply the referenced files beside the assembly or in the project folder.",
+                files.len(),
+                if files.len() == 1 { "" } else { "s" },
+                crate::join_list(&shown, crate::Conjunction::And),
+            ));
+        }
+        Some(message)
+    }
+
     /// Shared text headline using the report's disjoint placement counts.
     pub fn summary_headline(placed: u64, placements: u64, empty: u64) -> String {
         if placed == placements && empty == 0 {
@@ -1402,12 +1464,19 @@ impl Report {
             .as_ref()
             .and_then(Completeness::unplaced_message);
         let geometry = self.missing_geometry_message();
-        if unplaced.is_none() && geometry.is_none() {
+        let without_files = self
+            .completeness
+            .as_ref()
+            .and_then(Completeness::parts_without_files_message);
+        if unplaced.is_none() && geometry.is_none() && without_files.is_none() {
             return None;
         }
         // The missing designs are the larger cause: say so first.
         let links = self.missing_links.as_ref().map(|(_, why)| why.clone());
-        let said: Vec<String> = [links, unplaced, geometry].into_iter().flatten().collect();
+        let said: Vec<String> = [links, without_files, unplaced, geometry]
+            .into_iter()
+            .flatten()
+            .collect();
         Some(said.join(" "))
     }
 
@@ -1612,6 +1681,7 @@ impl Report {
                 .any(|group| &group.reason == why)
             {
                 completeness.left_out.push(LeftOutGroup {
+                    part_without_file: None,
                     file: None,
                     reason: why.clone(),
                     stage: Stage::Decode,

@@ -390,6 +390,7 @@ fn resolve_in(
                 let subject = format!("occurrence \"{}\"", name.as_deref().unwrap_or("unnamed"));
                 report.push_at(stage, Severity::Dropped, subject, format!("{file}: {why}"));
                 LeftOut {
+                    part_without_file: None,
                     name,
                     file: Some(file.clone()),
                     reason: format!("{file} could not be read: {why}"),

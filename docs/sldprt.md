@@ -193,6 +193,16 @@ along with the project search locations. Copy the parts beside the assembly with
 referenced names, or zip the project with its parts and convert the ZIP. Available parts
 still convert when other references are missing.
 
+When output is produced and only referenced part files are missing, the exit code stays 0:
+you can supply those files and convert again. A placement with no file path is different.
+Parts saved inside the assembly itself (virtual components) are not supported yet, and
+there is no separate file to supply for them. The conversion writes the available parts,
+returns exit code 3, and reports `verification.status: "partial"`. Its message names up to
+three affected parts and counts the rest; JSON lists all of them under
+`parts_without_files`, with their placement counts. Repeated placements of the same part
+count as one part with several placements. If referenced files are also missing, the
+message says both. Suppressed components and their children do not count.
+
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
 The file's root component stays around its placed parts, including when CADIR stores
