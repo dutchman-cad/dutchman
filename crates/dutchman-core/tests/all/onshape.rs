@@ -975,6 +975,41 @@ fn holes_use_locations_and_retain_entry_forms() {
 }
 
 #[test]
+fn a_versioned_hole_is_read_from_its_current_rows() {
+    for (version, expected) in [(true, 1.5), (false, 1.0)] {
+        let bytes = changed(&fixture("hole"), |path, value| {
+            if path.ends_with("features.json") {
+                let params = value["features"][3]["parameters"].as_array_mut().unwrap();
+                params.retain(|p| {
+                    !matches!(
+                        p["parameterId"].as_str(),
+                        Some("holeDiameter" | "isV2" | "holeDiameterV2" | "holeVersion")
+                    )
+                });
+                params.extend([
+                    json!({"parameterId":"isV2","value":version}),
+                    json!({"parameterId":"holeDiameter","expression":"2 mm"}),
+                    json!({"parameterId":"holeDiameterV2","expression":"3 mm"}),
+                ]);
+            }
+        });
+        let (model, report) = read(&bytes).unwrap();
+        let wire = timeline(&model);
+        assert_eq!(
+            kinds(&model).last().unwrap(),
+            "hole",
+            "{:?}",
+            report.losses()
+        );
+        let diameter = wire["model"]["features"][3]["definition"]["value"]["value"]["shape"]
+            ["diameter"]
+            .as_f64()
+            .unwrap();
+        assert!((diameter - 2.0 * expected).abs() < 1e-9, "{diameter}");
+    }
+}
+
+#[test]
 fn counterbored_countersunk_and_tapped_holes_keep_their_forms_threads_and_drill_points() {
     let (model, report) = read(&fixture("hole-forms")).unwrap();
     assert_eq!(
@@ -2301,4 +2336,164 @@ fn incomplete_bundles_name_missing_data_and_keep_present_parts() {
             "{diagnostics}"
         );
     }
+}
+
+// Synthetic REST mutations only; the plate fixture is generated in-tree.
+#[test]
+fn blind_start_offsets_follow_the_sketch_normal_in_all_four_directions() {
+    // Sketch at z=0, depth=5 mm, offset=2 mm. CADIR origin follows
+    // travel (cadmpeg Onshape codec); model origin follows the sketch normal
+    // (092ee08de). Hand computed occupied z intervals:
+    for (reverse, offset_reverse, z_min, z_max) in [
+        (false, false, 2.0_f64, 7.0_f64),
+        (false, true, -2.0, 3.0),
+        (true, false, -7.0, -2.0),
+        (true, true, -3.0, 2.0),
+    ] {
+        for tail in ["alone", "fillet", "unknown", "rollback"] {
+            let bytes = changed(&fixture("plate-fillet"), |path, response| {
+                if !path.ends_with("features.json") {
+                    return;
+                }
+                let features = response["features"].as_array_mut().unwrap();
+                let params = features[1]["parameters"].as_array_mut().unwrap();
+                params.retain(|p| {
+                    !matches!(
+                        p["parameterId"].as_str(),
+                        Some("depth" | "oppositeDirection")
+                    )
+                });
+                params.extend([
+                    json!({"parameterId":"depth","value":5.0,"units":"millimeter"}),
+                    json!({"parameterId":"oppositeDirection","value":reverse}),
+                    json!({"parameterId":"startOffset","value":true}),
+                    json!({"parameterId":"startOffsetBound","value":"BLIND"}),
+                    json!({"parameterId":"startOffsetDistance","value":2.0,"units":"millimeter"}),
+                    json!({"parameterId":"startOffsetOppositeDirection","value":offset_reverse}),
+                ]);
+                if tail == "alone" {
+                    features.truncate(2);
+                }
+                if tail == "unknown" {
+                    features[2]["featureType"] = json!("syntheticUnknown");
+                }
+                response["rollbackIndex"] = json!(if matches!(tail, "rollback" | "alone") {
+                    2
+                } else {
+                    3
+                });
+            });
+            let (model, report) = read(&bytes).unwrap();
+            if tail == "unknown" {
+                let mut public_report = Report::default();
+                let public_model = read_bytes(
+                    Format::OnshapeBundle,
+                    Path::new("synthetic.onshape-bundle"),
+                    &bytes,
+                    &mut public_report,
+                )
+                .unwrap();
+                // The codec accepts the bundle and reports the step it can't read, so
+                // this route is the incomplete-history one, not a refusal.
+                assert!(
+                    public_report
+                        .losses()
+                        .iter()
+                        .any(|loss| loss.detail.contains("Dutchman's own Onshape reader")),
+                    "{:?}",
+                    public_report.losses()
+                );
+                assert_eq!(
+                    timeline(&public_model)["model"]["features"][1]["definition"],
+                    timeline(&model)["model"]["features"][1]["definition"]
+                );
+            }
+            let wire = timeline(&model);
+            let operation = &wire["model"]["features"][1]["definition"]["value"]["value"];
+            let start = operation["start"]["offset"]
+                .as_f64()
+                .unwrap_or_else(|| panic!("{tail}: {:?}", report.losses()));
+            assert_eq!(operation["start"]["kind"], "offset_profile_plane");
+            let end = start + if reverse { -5.0 } else { 5.0 };
+            assert_eq!((start.min(end), start.max(end)), (z_min, z_max));
+            if tail == "fillet" {
+                assert_eq!(kinds(&model), ["sketch", "extrude", "fillet"]);
+            }
+        }
+    }
+}
+
+#[test]
+fn fallback_refuses_unknown_enabled_options_and_nonblind_starts_by_name() {
+    for (key, value) in [
+        ("futureShapeOption", json!(true)),
+        ("startOffsetBound", json!("ENTITY")),
+        ("symmetric", json!(true)),
+        ("startOffsetOppositeDirection", json!("true")),
+    ] {
+        let bytes = changed(&fixture("plate-fillet"), |path, response| {
+            if path.ends_with("features.json") {
+                let params = response["features"][1]["parameters"]
+                    .as_array_mut()
+                    .unwrap();
+                params.retain(|p| p["parameterId"] != key);
+                params.push(json!({"parameterId":"startOffset","value":true}));
+                if key != "startOffsetBound" {
+                    params.push(json!({"parameterId":"startOffsetBound","value":"BLIND"}));
+                }
+                params.extend([
+                    json!({"parameterId":"startOffsetDistance","value":2.0,"units":"millimeter"}),
+                    json!({"parameterId":key,"value":value}),
+                ]);
+            }
+        });
+        let (model, report) = read(&bytes).unwrap();
+        assert!(!kinds(&model).contains(&"extrude".into()));
+        assert!(
+            report.losses().iter().any(|loss| loss.detail.contains(key)),
+            "{:?}",
+            report.losses()
+        );
+    }
+}
+
+#[test]
+fn variable_start_offset_keeps_its_value_and_reports_the_cut_link() {
+    let bytes = changed(&fixture("plate-fillet"), |path, response| {
+        if !path.ends_with("features.json") {
+            return;
+        }
+        let features = response["features"].as_array_mut().unwrap();
+        features.truncate(2);
+        features[1]["parameters"].as_array_mut().unwrap().extend([
+            json!({"parameterId":"startOffset","value":true}),
+            json!({"parameterId":"startOffsetBound","value":"BLIND"}),
+            json!({"parameterId":"startOffsetDistance","expression":"#lift"}),
+        ]);
+        features.insert(
+            0,
+            json!({"featureId":"lift","featureType":"assignVariable","parameters":[
+            {"parameterId":"name","value":"lift"}, {"parameterId":"variableType","value":"LENGTH"},
+            {"parameterId":"lengthValue","expression":"2 mm"}]}),
+        );
+        response["rollbackIndex"] = json!(3);
+    });
+    let (model, report) = read(&bytes).unwrap();
+    assert_eq!(
+        kinds(&model),
+        ["tree_node", "sketch", "extrude"],
+        "{:?}",
+        report.losses()
+    );
+    let start = &timeline(&model)["model"]["features"][2]["definition"]["value"]["value"]["start"];
+    assert_eq!(start["kind"], "offset_profile_plane");
+    assert_eq!(start["offset"], 2.0);
+    assert!(
+        report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some("onshape/history.variable-evaluated")
+                && loss.detail.contains("startOffsetDistance")
+        }),
+        "{:?}",
+        report.losses()
+    );
 }

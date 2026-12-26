@@ -354,16 +354,29 @@ pub(crate) fn map(
                 .to_owned(),
         );
     }
-    if let Some(offset) = start_offset(definition.get("start"))? {
+    // A parameter that is zero now still moves the start when it is edited.
+    let bound_at_zero = base == 0.0
+        && definition.pointer("/start/kind").and_then(Value::as_str)
+            == Some("offset_profile_plane")
+        && start_parameter(ctx, definition, 0.0, false).is_some();
+    if let Some(offset) =
+        start_offset(definition.get("start"))?.or_else(|| bound_at_zero.then_some(0.0))
+    {
         let offset = offset + base;
         start_height = offset;
         // Both offsets are measured along the profile normal, regardless of travel.
         extent.insert("start_offset".to_owned(), json!(mm(offset)));
-        // A typed start amount bound to a parameter keeps the parameter.
-        if let Some(expression) = thin
+        // A start amount bound to a parameter keeps the parameter. With `base` added, the
+        // height is no longer the parameter's value.
+        let expression = thin
             .as_ref()
-            .and_then(|thin| thin.start_expression.as_ref())
-        {
+            .and_then(|thin| thin.start_expression.clone())
+            .or_else(|| {
+                (base == 0.0)
+                    .then(|| start_parameter(ctx, definition, offset, false))
+                    .flatten()
+            });
+        if let Some(expression) = expression {
             extent.insert("start_offset".to_owned(), json!(expression));
         }
     }
@@ -422,7 +435,9 @@ pub(crate) fn map(
         if let Some(offset) = number(start.get("offset")) {
             let offset = if forward { offset } else { -offset };
             start_height += offset;
-            extent.insert("start_offset".to_owned(), json!(mm(offset)));
+            let written =
+                start_parameter(ctx, definition, offset, !forward).unwrap_or_else(|| mm(offset));
+            extent.insert("start_offset".to_owned(), json!(written));
         }
     }
     if let Some(plane) = extent.remove(PLANE_END) {
@@ -1182,6 +1197,14 @@ fn put(out: &mut Map<String, Value>, side: Side, key: &str) {
             );
         }
     }
+}
+
+/// The expression of the parameter the start offset is bound to, for the written `offset`,
+/// which is the opposite of the stated one when `turned`.
+fn start_parameter(ctx: &Context, definition: &Value, offset: f64, turned: bool) -> Option<String> {
+    let name = definition.pointer("/start/parameter")?.as_str()?;
+    let negated = definition.pointer("/start/parameter_negated")?.as_bool()?;
+    ctx.signed_parameter(name, offset, negated != turned)
 }
 
 /// The start offset from the sketch plane, if any.

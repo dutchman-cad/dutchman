@@ -1351,15 +1351,23 @@ fn extrude(
             let origin = payload(origin);
             refuse_stated(origin, &["faces", "offset"], &[])?;
             let face = extent::faces(origin.get("faces"), feature, plan)?;
-            let offset = origin
-                .get("offset")
+            let dimension = origin.get("offset");
+            let offset = dimension
                 .map(|v| binder.number(v))
                 .transpose()?
                 .unwrap_or(0.0);
-            row.insert(
-                "start".to_owned(),
-                json!({"kind":"from_face","face":face,"offset":offset}),
-            );
+            let mut start = json!({"kind":"from_face","face":face,"offset":offset});
+            if let (Some(name), Some(start)) = (
+                dimension.and_then(|v| binder.parameter(v)),
+                start.as_object_mut(),
+            ) {
+                start.insert("parameter".to_owned(), json!(name));
+                start.insert(
+                    "parameter_negated".to_owned(),
+                    json!(dimension.and_then(kind) == Some("negated")),
+                );
+            }
+            row.insert("start".to_owned(), start);
         }
         Some(origin) if kind(origin) == Some("plane") => {
             row.insert(
@@ -1378,10 +1386,19 @@ fn extrude(
                 // Preserve the existing unresolved-direction refusal in the mapper.
                 None => offset,
             };
-            row.insert(
-                "start".to_owned(),
-                json!({"kind": "offset_profile_plane", "offset": offset}),
-            );
+            let mut start = json!({"kind": "offset_profile_plane", "offset": offset});
+            if let (Some(name), Some(start)) =
+                (binder.parameter(payload(origin)), start.as_object_mut())
+            {
+                // The writer binds the start offset to this parameter and no other.
+                start.insert("parameter".to_owned(), json!(name));
+                let negated = kind(payload(origin)) == Some("negated");
+                start.insert(
+                    "parameter_negated".to_owned(),
+                    json!(negated != (reversed == Some(true))),
+                );
+            }
+            row.insert("start".to_owned(), start);
         }
         Some(_) => {
             return Err(
@@ -1402,6 +1419,21 @@ fn extrude(
                 );
             };
             reversed = Some(!state);
+            // A from-face offset is read along travel. Reversing travel for the span
+            // does not move the start.
+            if let Some(start) = row
+                .get_mut("start")
+                .filter(|start| kind(start) == Some("from_face"))
+            {
+                if let Some(offset) = start.get("offset").and_then(Value::as_f64) {
+                    if offset != 0.0 {
+                        start["offset"] = json!(-offset);
+                    }
+                }
+                if let Some(negated) = start.get("parameter_negated").and_then(Value::as_bool) {
+                    start["parameter_negated"] = json!(!negated);
+                }
+            }
         }
     }
     if let Some(draft) = operation.get("draft") {
@@ -3334,6 +3366,38 @@ mod face_extent_tests {
         assert_eq!(row["value"]["extent"]["side"]["termination"]["offset"], 3.0);
         assert_eq!(row["value"]["start"]["face"]["value"]["state"], "input");
         assert_eq!(dependencies, vec![feature_id(1)]);
+        // A span against the direction reverses travel but leaves the start where it is.
+        let mut against = operation.clone();
+        against["span"] = json!({"kind":"between","start":operation["span"]["end"],
+            "end":{"kind":"at_origin"}});
+        let (row, _) = run(&against, &plan).unwrap();
+        assert_eq!(row["value"]["direction"]["kind"], "reversed_profile_normal");
+        assert_eq!(row["value"]["start"]["offset"], -2.0);
+        // A parameter keeps its sign relation to the start, also where its value is zero.
+        for value in [2.0, 0.0] {
+            let mut bound = d.clone();
+            bound["parameters"] = json!([{"id":"lift","name":"lift",
+                "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+                "unit":[{"symbol":"mm","power":1}],"definition":{"kind":"driven"},
+                "value":{"kind":"number","value":value}}]);
+            for (binding, stated) in [("parameter", false), ("negated", true)] {
+                for (operation, turned) in [(&operation, false), (&against, true)] {
+                    let mut operation = operation.clone();
+                    operation["origin"]["value"]["offset"] = json!({"kind":binding,"value":"lift"});
+                    let (row, _) = extrude(
+                        &operation,
+                        &feature_id(2),
+                        &plan,
+                        &Sketches::new(&bound),
+                        &Binder::new(&bound),
+                    )
+                    .unwrap();
+                    let start = &row["value"]["start"];
+                    assert_eq!(start["parameter"], "lift");
+                    assert_eq!(start["parameter_negated"], stated != turned);
+                }
+            }
+        }
         // Native from-face origins use the same historical witness proof as limits.
         let surface =
             json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});
