@@ -748,6 +748,8 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
                 .iter()
                 .filter_map(|face| face.get("id").and_then(Value::as_str)),
         );
+        let already_styled =
+            super::import_face_looks::already_styled(ctx, name, &painted, body_look.as_ref());
         let uniform = painted.first().and_then(Option::as_ref).filter(|first| {
             !bound.contains_key(body_id.as_str())
                 && painted.iter().all(|look| look.as_ref() == Some(*first))
@@ -763,14 +765,7 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
         }
         for (face, look) in faces.iter().zip(painted) {
             let Some(look) = look else { continue };
-            let written = if Some(&look) == body_look.as_ref()
-                || super::import_face_looks::already_styled(
-                    ctx,
-                    name,
-                    face,
-                    &look,
-                    body_look.as_ref(),
-                ) {
+            let written = if Some(&look) == body_look.as_ref() || already_styled {
                 true
             } else if let Some(point) = appearance_point(ctx, face).and_then(|p| placed(body, p)) {
                 // Imported face names are uncertain; a wrong name can color a different face.

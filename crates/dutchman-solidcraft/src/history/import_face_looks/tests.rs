@@ -4,6 +4,7 @@ use super::*;
 use crate::{SolidCraftWriter, Verification};
 use dutchman_core::{Model, Report, Writer};
 use serde_json::json;
+use std::collections::BTreeMap;
 use std::io::{Cursor, Read};
 
 /// Disjoint square patches built from cadmpeg's synthetic cube topology, in one sheet.
@@ -132,59 +133,17 @@ fn counts(model: &Model, step: &str) -> (usize, Vec<Value>) {
     (before, after)
 }
 
-fn style_diagnostic() -> String {
-    let model = patches(3);
-    let text = step(&model);
-    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let ctx = Context::new(&wire["model"]).with_geometry(&wire["geometry"]);
-    let keys = wire["geometry"]["faces"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|face| source_key(&ctx, face, &mut 1000).is_some())
-        .collect::<Vec<_>>();
-    let styles = text
-        .lines()
-        .filter(|line| {
-            ["STYLED_ITEM", "STYLE", "COLOUR"]
-                .iter()
-                .any(|word| line.contains(word))
-        })
-        .take(35)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let geometry = text
-        .lines()
-        .filter(|line| {
-            [
-                "PLANE(",
-                "LINE(",
-                "VECTOR(",
-                "DIRECTION(",
-                "CARTESIAN_POINT(",
-                "AXIS2_PLACEMENT_3D(",
-            ]
-            .iter()
-            .any(|word| line.contains(word))
-        })
-        .take(35)
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!("source keys {keys:?}; written styles {:?}; face {}; surface {}; curve {}; body {};\n{styles}\n{geometry}",
-        crate::step::face_styles(&text).map(|items| items.iter().map(BTreeMap::len).collect::<Vec<_>>()),
-        wire["geometry"]["faces"][0], wire["geometry"]["surfaces"][0], wire["geometry"]["curves"][0], wire["geometry"]["bodies"][0])
-}
-
 #[test]
 fn a_thousand_colored_faces_need_no_repeated_looks_in_the_design() {
+    let start = std::time::Instant::now();
     let model = patches(1000);
     let (before, after) = counts(&model, &step(&model));
     assert_eq!(before, 1000);
-    assert!(
-        after.is_empty(),
-        "{} entries remain; {}",
+    assert!(after.is_empty());
+    println!(
+        "FACE_LOOK_COUNTS synthetic thousand faces: {before} -> {} in {:?}",
         after.len(),
-        style_diagnostic()
+        start.elapsed()
     );
     let mut bytes = Vec::new();
     SolidCraftWriter::new()
@@ -193,7 +152,9 @@ fn a_thousand_colored_faces_need_no_repeated_looks_in_the_design() {
         .unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let doc: Value = serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
-    assert!(doc["appearances"]["faces"].as_array().unwrap().is_empty());
+    assert!(doc
+        .pointer("/appearances/faces")
+        .is_none_or(|faces| faces.as_array().is_some_and(Vec::is_empty)));
     let mut text = String::new();
     let blob = doc["features"]
         .as_array()
@@ -207,17 +168,25 @@ fn a_thousand_colored_faces_need_no_repeated_looks_in_the_design() {
         .read_to_string(&mut text)
         .unwrap();
     let styles = crate::step::face_styles(&text).unwrap();
-    assert_eq!(styles.iter().map(BTreeMap::len).sum::<usize>(), 1000);
+    assert_eq!(
+        styles
+            .iter()
+            .flatten()
+            .map(|s| s.colors.len())
+            .sum::<usize>(),
+        1000
+    );
     let colors: std::collections::BTreeSet<_> = styles
         .iter()
-        .flat_map(|body| body.values())
+        .flatten()
+        .flat_map(|body| &body.colors)
         .map(|color| super::super::extrude::look(color).unwrap()["color"].to_string())
         .collect();
     assert_eq!(colors.len(), 1000);
 }
 
 #[test]
-fn different_opacity_keeps_its_face_entry() {
+fn different_opacity_keeps_all_body_entries() {
     let mut model = patches(3);
     let text = step(&model);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -225,7 +194,7 @@ fn different_opacity_keeps_its_face_entry() {
     model.ir = patched_ir(&mut wire);
     let (before, after) = counts(&model, &text);
     assert_eq!(before, 3);
-    assert_eq!(after.len(), 1);
+    assert_eq!(after.len(), 3);
     assert_eq!(after[0]["look"]["opacity"], json!(0.4));
     assert!(after[0].get("name").is_none());
     let matching_step = step(&model);
@@ -268,7 +237,7 @@ fn rebuilt_or_unknown_history_keeps_face_looks() {
 }
 
 #[test]
-fn a_later_face_color_keeps_only_the_changed_face_entry() {
+fn a_later_face_color_keeps_all_body_entries() {
     let model = patches(3);
     let original_step = step(&model);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -280,13 +249,15 @@ fn a_later_face_color_keeps_only_the_changed_face_entry() {
     };
     let (before, after) = counts(&changed, &original_step);
     assert_eq!(before, 3);
-    assert_eq!(after.len(), 1);
-    assert_eq!(after[0]["look"]["color"], json!([255, 0, 0]));
+    assert_eq!(after.len(), 3);
+    assert!(after
+        .iter()
+        .any(|entry| entry["look"]["color"] == json!([255, 0, 0])));
     assert!(after[0].get("name").is_none());
 }
 
 #[test]
-fn missing_styles_and_ambiguous_faces_keep_entries() {
+fn missing_styles_and_missing_faces_keep_all_body_entries() {
     let model = patches(3);
     let original = step(&model);
     for text in [
@@ -306,69 +277,7 @@ fn missing_styles_and_ambiguous_faces_keep_entries() {
         ..model
     };
     let (_, after) = counts(&duplicate, &original);
-    assert_eq!(after.len(), 2, "coincident faces have no unique match");
-}
-
-#[test]
-fn repository_colored_fixture_face_look_counts() {
-    fn visit(path: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(path).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                visit(&path, files);
-            } else {
-                files.push(path);
-            }
-        }
-    }
-    fn measure(model: &Model, label: &str) {
-        if let Some(assembly) = &model.assembly {
-            for (index, part) in assembly.parts.iter().enumerate() {
-                measure(part, &format!("{label} part {index}"));
-            }
-        }
-        let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let colored = !model.ir.model.appearance_bindings.is_empty()
-            || ["faces", "bodies"].iter().any(|key| {
-                wire["geometry"][key]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .any(|row| row.get("color").is_some_and(|v| !v.is_null()))
-            });
-        if !colored {
-            return;
-        }
-        match crate::step::restate(model, &mut Report::default()) {
-            Ok(text) => {
-                let (before, after) = counts(model, &text);
-                println!("FACE_LOOK_COUNTS {label}: {before} -> {}", after.len());
-                assert!(after.len() <= before);
-            }
-            Err(error) => println!("FACE_LOOK_COUNTS {label}: no writable STEP ({error})"),
-        }
-    }
-    let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
-    for folder in [
-        "../dutchman-core/tests/fixtures",
-        "tests/fixtures",
-        "../dutchman/tests/fixtures",
-    ] {
-        let root = manifest.join(folder);
-        let mut files = Vec::new();
-        visit(&root, &mut files);
-        files.sort();
-        for file in files {
-            let Some(format) = dutchman_core::Format::from_path(&file) else {
-                continue;
-            };
-            let label = format!("{folder}/{}", file.strip_prefix(&root).unwrap().display());
-            match dutchman_core::read(format, &file, &mut Report::default()) {
-                Ok(model) => measure(&model, &label),
-                Err(error) => println!("FIXTURE_NOT_READ {label}: {error}"),
-            }
-        }
-    }
+    assert_eq!(after.len(), 4, "the complete face counts must agree");
 }
 
 #[test]
@@ -384,11 +293,11 @@ fn rgb_rounding_matches_but_opacity_is_not_rounded_away() {
     assert!(counts(&changed, &text).1.is_empty());
     wire["geometry"]["faces"][0]["color"]["a"] = json!(0.999999);
     changed.ir = patched_ir(&mut wire);
-    assert_eq!(counts(&changed, &text).1.len(), 1);
+    assert_eq!(counts(&changed, &text).1.len(), 3);
 }
 
 #[test]
-fn unknown_step_styles_keep_the_affected_face() {
+fn unknown_step_styles_keep_all_body_entries() {
     let model = patches(3);
     let text = step(&model);
     let definition = text
@@ -406,7 +315,7 @@ fn unknown_step_styles_keep_the_affected_face() {
     );
     let (_, target) = definition.rsplit_once(',').unwrap();
     let unknown = format!("{head}\n#999999 = STYLED_ITEM('',(#999998),{target}\nENDSEC;{end}");
-    assert_eq!(counts(&model, &unknown).1.len(), 1);
+    assert_eq!(counts(&model, &unknown).1.len(), 3);
 }
 
 #[test]
@@ -421,25 +330,199 @@ fn the_step_writer_body_color_and_opacity_report() {
     wire["geometry"]["bodies"][0]["color"] = json!({"r":0.6,"g":0.2,"b":0.1,"a":0.4});
     model.ir = patched_ir(&mut wire);
     let text = step(&model);
-    let styled_faces: usize = crate::step::face_styles(&text)
-        .unwrap()
-        .iter()
-        .map(BTreeMap::len)
-        .sum();
-    println!(
-        "STEP_BODY_COLOR: {styled_faces} face fills, {} styled items, alpha transparency: {}",
-        text.matches("STYLED_ITEM(").count(),
-        text.contains("SURFACE_STYLE_TRANSPARENT")
+    let styles = crate::step::face_styles(&text).unwrap();
+    assert_eq!(
+        styles
+            .iter()
+            .flatten()
+            .map(|s| s.colors.len())
+            .sum::<usize>(),
+        3
     );
-    for line in text
-        .lines()
-        .filter(|line| line.contains("STYLED_ITEM(") || line.contains("SHELL_BASED_SURFACE_MODEL("))
-    {
-        println!("STEP_BODY_STYLE {line}");
-    }
+    assert!(styles
+        .iter()
+        .flatten()
+        .flat_map(|s| &s.colors)
+        .all(|color| (color["a"].as_f64().unwrap() - 0.4).abs() < 1e-15));
+    assert!(text.contains("SURFACE_STYLE_TRANSPARENT"));
+    println!("STEP_BODY_COLOR: 3 face fills, alpha 0.4");
     assert_eq!(
         counts(&model, &text).0,
         0,
         "a body color alone needs no face override"
+    );
+}
+
+fn two_bodies() -> Model {
+    let mut model = patches(6);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut body = wire["geometry"]["bodies"][0].clone();
+    body["id"] = json!("test:geometry:body#other");
+    body["name"] = json!("Other");
+    wire["geometry"]["bodies"]
+        .as_array_mut()
+        .unwrap()
+        .push(body.clone());
+    let mut shell = wire["geometry"]["shells"][0].clone();
+    shell["id"] = json!("test:geometry:shell#other");
+    wire["geometry"]["shells"]
+        .as_array_mut()
+        .unwrap()
+        .push(shell.clone());
+    let mut region = wire["geometry"]["regions"][0].clone();
+    region["id"] = json!("test:geometry:region#other");
+    region["body"] = body["id"].clone();
+    region["shells"] = json!([shell["id"]]);
+    wire["geometry"]["regions"]
+        .as_array_mut()
+        .unwrap()
+        .push(region);
+    for face in wire["geometry"]["faces"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .skip(3)
+    {
+        face["shell"] = shell["id"].clone();
+    }
+    model.ir = patched_ir(&mut wire);
+    model
+}
+
+#[test]
+fn a_changed_body_keeps_all_its_entries_beside_an_untouched_body() {
+    let mut model = two_bodies();
+    let text = step(&model);
+    assert!(counts(&model, &text).1.is_empty());
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["geometry"]["faces"][0]["color"]["r"] = json!(1.0);
+    model.ir = patched_ir(&mut wire);
+    let (before, after) = counts(&model, &text);
+    assert_eq!(before, 6);
+    assert_eq!(after.len(), 3);
+    assert!(after.iter().all(|entry| entry["body"] != "Other"));
+}
+
+#[test]
+fn a_later_move_protects_only_the_bodies_it_can_touch() {
+    let model = two_bodies();
+    let text = step(&model);
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for later in [
+        json!({"type":"move","bodies":["Other"]}),
+        json!({"type":"move"}),
+        json!({"type":"extrude","body":"Other"}),
+    ] {
+        let mut ctx = Context::new(&wire["model"]).with_geometry(&wire["geometry"]);
+        ctx.set_source(&model);
+        let ids = model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|b| b.id.as_str())
+            .collect::<Vec<_>>();
+        let names = super::super::faces::import_names(&mut ctx, &ids, Some(&text));
+        let features = json!([{"type":"import","_step":text,"body_names":names},later]);
+        record_history(&mut ctx, features.as_array().unwrap());
+        let after = super::super::faces::looks(&mut ctx, &mut Report::default());
+        if later["bodies"].is_array() {
+            assert_eq!(after.len(), 3);
+            assert!(after.iter().all(|entry| entry["body"] == "Other"));
+        } else {
+            assert_eq!(
+                after.len(),
+                6,
+                "implicit or unknown scope keeps both bodies"
+            );
+        }
+    }
+}
+
+#[test]
+fn extra_look_properties_keep_the_whole_body() {
+    let mut model = patches(3);
+    let text = step(&model);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["appearances"][0]["properties"] =
+        json!({"metallic":0.5,"roughness":0.2,"dielectric_ior":1.5});
+    model.ir = patched_ir(&mut wire);
+    let (before, after) = counts(&model, &text);
+    assert_eq!(before, 3);
+    assert_eq!(after.len(), 3);
+    assert!(after.iter().any(|entry| entry["look"].get("pbr").is_some()));
+}
+
+#[test]
+fn cylinders_round_holes_and_fillets_need_no_geometry_matching() {
+    let root =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dutchman-core/tests/fixtures");
+    for file in [
+        "onshape-hole.onshape-bundle",
+        "onshape-plate-fillet.onshape-bundle",
+    ] {
+        let path = root.join(file);
+        let mut model = dutchman_core::read(
+            dutchman_core::Format::from_path(&path).unwrap(),
+            &path,
+            &mut Report::default(),
+        )
+        .unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let surfaces = wire["geometry"]["surfaces"].to_string();
+        assert!(
+            surfaces.contains("cylinder"),
+            "{file} must include curved faces"
+        );
+        if file.contains("hole.") {
+            assert!(surfaces.contains("plane"));
+            assert!(wire["geometry"]["curves"].to_string().contains("circle"));
+        }
+        // Give every face a different color, with no inherited body look.
+        for body in wire["geometry"]["bodies"].as_array_mut().unwrap() {
+            body.as_object_mut().unwrap().remove("color");
+        }
+        wire["model"]["appearance_bindings"] = json!([]);
+        wire["model"]["appearances"] = json!([]);
+        for (i, face) in wire["geometry"]["faces"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .enumerate()
+        {
+            face["color"] = json!({"r":(i % 255) as f64 / 255.0,"g":0.5,"b":0.25,"a":1.0});
+        }
+        model.ir = patched_ir(&mut wire);
+        let text = step(&model);
+        let styles = crate::step::face_styles(&text).unwrap();
+        let face_count: usize = styles.iter().flatten().map(|s| s.faces).sum();
+        assert_eq!(face_count, model.ir.geometry.faces.len());
+        assert_eq!(
+            styles
+                .iter()
+                .flatten()
+                .map(|s| s.colors.len())
+                .sum::<usize>(),
+            face_count
+        );
+        let (before, after) = counts(&model, &text);
+        assert_eq!(
+            before, face_count,
+            "{file}: every face needs an entry without STEP evidence"
+        );
+        assert!(after.is_empty(), "{file}: {} entries remain", after.len());
+        println!("FACE_LOOK_COUNTS {file}: {before} -> {}", after.len());
+    }
+}
+
+#[test]
+fn source_step_text_never_uses_restatement_evidence() {
+    let mut model = patches(3);
+    let text = step(&model);
+    model.source_step = Some(text.clone());
+    let history = super::super::imported(&model, &text, &mut Report::default(), true).unwrap();
+    assert!(
+        history.features.is_empty(),
+        "the source's STEP styles remain authoritative"
     );
 }

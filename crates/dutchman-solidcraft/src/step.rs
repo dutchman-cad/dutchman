@@ -4,7 +4,7 @@ mod bounds;
 mod split;
 mod surfaces;
 pub(crate) use split::split_sheet_edges;
-pub(crate) use surfaces::face_styles::{coordinate, face_styles, FaceKey};
+pub(crate) use surfaces::face_styles::{face_styles, FaceStyles};
 pub(crate) use surfaces::Item;
 pub(crate) use surfaces::{bare_items, holds_geometry, items, restate_items, MARK};
 

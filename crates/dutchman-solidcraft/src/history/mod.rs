@@ -1320,8 +1320,8 @@ pub(crate) struct Context<'a> {
     default_bodies: BTreeMap<String, String>,
     /// Region of each explicitly named imported shape.
     imported_regions: BTreeMap<String, String>,
-    /// Proven face looks carried by the exact STEP payload, by imported body name and face id.
-    imported_face_looks: BTreeMap<(String, String), Value>,
+    /// Face and color counts carried by our STEP restatement, by imported body name.
+    imported_face_looks: BTreeMap<String, crate::step::FaceStyles>,
     /// Bodies proven to produce no solid/surface shape in the STEP restatement.
     unwritten_bodies: BTreeSet<String>,
     /// Resolved frames of earlier nonbuilding datum planes.

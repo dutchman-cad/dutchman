@@ -581,12 +581,13 @@ We cannot create a physical material from an appearance without a stated density
 The STEP loss describes the embedded geometry payload; resolved looks stored beside
 that payload can preserve more than STEP's base color.
 
-We leave out repeated face looks on unchanged STEP imports only when the embedded
-STEP proves the same face has the same rounded color and opacity. Body looks,
-rebuilt history, uncertain face matches, and changes to opacity keep their face looks.
-We currently prove matches for planar faces with straight boundaries. Curved faces and
-placed bodies retain their looks when we cannot establish the match. We keep point selections
-for remaining face looks because imported face names are uncertain.
+We leave out a body's repeated face looks when its unchanged STEP restatement has
+all its faces and the same counted colors and opacity, using SolidCraft's color rounding.
+This applies to every surface type, including curved faces and planes with round holes.
+Body looks, extra material responses, changed colors, and uncertain cases keep the body's
+entries. A later move protects the bodies it names; other later operations keep earlier
+imports' face looks because their full scope is not yet proven. We keep the styles in
+original STEP inputs and point selections for remaining face looks.
 
 We retry unresolved face appearance points with a finer bounded surface-parameter grid,
 including thin rims around holes. We keep points on the exact surface and check them

@@ -1,46 +1,33 @@
-//! Read face colors from the actual embedded STEP, never from source color guesses.
+//! Count face colors in STEP written from this model, independent of surface geometry.
 use super::{parse, Step};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
-/// Exact straight boundary segments, grouped by loop. Ambiguous matches are refused.
-#[derive(Eq, PartialEq, Ord, PartialOrd)]
-pub(crate) struct FaceKey {
-    pub plane: ([u64; 3], [u64; 3]),
-    pub loops: Vec<Vec<Segment>>,
+#[derive(Clone)]
+pub(crate) struct FaceStyles {
+    pub faces: usize,
+    pub colors: Vec<Value>,
 }
 
-/// End vertices and the exact line carrier; endpoints alone do not prove a boundary.
-pub(crate) type Segment = ([u64; 3], [u64; 3], [u64; 3], [u64; 3]);
-
-pub(crate) fn coordinate(value: f64) -> Option<u64> {
-    value
-        .is_finite()
-        .then_some(if value == 0.0 { 0 } else { value.to_bits() })
-}
-
-/// Face styles per imported shape, in the same item order as the STEP reader.
-/// Only uniquely bounded planar faces with a known RGB and transparency style qualify.
-/// Other surfaces, additional style components, and ambiguous topology keep their looks.
-pub(crate) fn face_styles(text: &str) -> Option<Vec<BTreeMap<FaceKey, Value>>> {
+/// Items follow the same order as the import names. Unknown styles refuse that item.
+/// This is evidence only for our own restatement, never arbitrary source STEP text.
+pub(crate) fn face_styles(text: &str) -> Option<Vec<Option<FaceStyles>>> {
     let step = parse(text)?;
     if step
         .records
         .values()
-        .any(|record| record.kind().ends_with("STYLED_ITEM") && record.kind() != "STYLED_ITEM")
+        .any(|r| r.kind().ends_with("STYLED_ITEM") && r.kind() != "STYLED_ITEM")
     {
         return None;
     }
-    let mut budget = 1_000_000usize;
     let mut styles: BTreeMap<u64, Option<Value>> = BTreeMap::new();
     for record in step.records.values().filter(|r| r.kind() == "STYLED_ITEM") {
         let refs = record.refs();
-        let Some(target) = refs.last() else { continue };
+        let target = refs.last()?;
         let color = match refs.as_slice() {
             [style, _] => fill_color(&step, *style),
             _ => None,
         };
-        // Multiple fills must agree; an unknown or conflicting style prevents omission.
         styles
             .entry(*target)
             .and_modify(|value| {
@@ -55,21 +42,17 @@ pub(crate) fn face_styles(text: &str) -> Option<Vec<BTreeMap<FaceKey, Value>>> {
             .iter()
             .filter(|(_, r)| r.is_item())
             .map(|(id, _)| {
-                let mut found = BTreeMap::new();
-                for face in step.faces(*id) {
-                    let Some(key) = face_key(&step, face, &mut budget) else {
-                        continue;
-                    };
-                    let color = styles.get(&face).cloned().flatten();
-                    found
-                        .entry(key)
-                        .and_modify(|value| *value = None)
-                        .or_insert(color);
+                let faces = step.faces(*id);
+                let mut colors = Vec::new();
+                for face in &faces {
+                    if let Some(color) = styles.get(face) {
+                        colors.push(color.clone()?);
+                    }
                 }
-                found
-                    .into_iter()
-                    .filter_map(|(key, color)| Some((key, color?)))
-                    .collect()
+                Some(FaceStyles {
+                    faces: faces.len(),
+                    colors,
+                })
             })
             .collect(),
     )
@@ -127,7 +110,7 @@ fn fill_color(step: &Step<'_>, mut id: u64) -> Option<Value> {
                     .text
                     .split_once('(')?
                     .1
-                    .starts_with(".NORMAL_SHADING.,")
+                    .starts_with(".CONSTANT_SHADING.,")
             {
                 return None;
             }
@@ -176,134 +159,13 @@ fn channel(text: &str) -> Option<f64> {
 fn rgb(step: &Step<'_>, id: u64) -> Option<Value> {
     let record = step.records.get(&id)?;
     let args = record.text.strip_prefix("COLOUR_RGB(")?.strip_suffix(')')?;
-    let fields = args.split(',').map(str::trim).collect::<Vec<_>>();
-    let [name, r, g, b] = fields.as_slice() else {
+    let fields = args.rsplitn(4, ',').map(str::trim).collect::<Vec<_>>();
+    let [b, g, r, name] = fields.as_slice() else {
         return None;
     };
-    if *name != "''" {
+    if !name.starts_with('\'') || !name.ends_with('\'') {
         return None;
     }
     // Fill alone is opaque; rendering may supply explicit STEP transparency.
     Some(json!({"r":channel(r)?, "g":channel(g)?, "b":channel(b)?, "a":1.0}))
-}
-
-fn face_key(step: &Step<'_>, id: u64, budget: &mut usize) -> Option<FaceKey> {
-    let face = step.records.get(&id)?;
-    let mut refs = face.refs();
-    let surface = refs.pop()?;
-    if step.records.get(&surface)?.kind() != "PLANE" || refs.is_empty() || refs.len() > 256 {
-        return None;
-    }
-    let plane = step.records.get(&surface)?.refs();
-    let [frame] = plane.as_slice() else {
-        return None;
-    };
-    let frame = step.records.get(frame)?;
-    if frame.kind() != "AXIS2_PLACEMENT_3D" {
-        return None;
-    }
-    let axes = frame.refs();
-    let [origin, normal, _] = axes.as_slice() else {
-        return None;
-    };
-    let plane = (
-        triple(step, *origin, "CARTESIAN_POINT")?,
-        triple(step, *normal, "DIRECTION")?,
-    );
-    let mut loops = Vec::new();
-    for bound in refs {
-        let bound = step.records.get(&bound)?;
-        if !["FACE_BOUND", "FACE_OUTER_BOUND"].contains(&bound.kind()) {
-            return None;
-        }
-        let refs = bound.refs();
-        let [lp] = refs.as_slice() else { return None };
-        let lp = step.records.get(lp)?;
-        if lp.kind() != "EDGE_LOOP" {
-            return None;
-        }
-        let edges = lp.refs();
-        if !(3..=4096).contains(&edges.len()) {
-            return None;
-        }
-        *budget = budget.checked_sub(edges.len())?;
-        let mut segments = Vec::new();
-        for edge in edges {
-            let edge = step.records.get(&edge)?;
-            if edge.kind() != "ORIENTED_EDGE" {
-                return None;
-            }
-            let refs = edge.refs();
-            let [edge] = refs.as_slice() else { return None };
-            let edge = step.records.get(edge)?;
-            if edge.kind() != "EDGE_CURVE" {
-                return None;
-            }
-            let refs = edge.refs();
-            let [a, b, curve] = refs.as_slice() else {
-                return None;
-            };
-            let line = step.records.get(curve)?;
-            if line.kind() != "LINE" {
-                return None;
-            }
-            let refs = line.refs();
-            let [origin, vector] = refs.as_slice() else {
-                return None;
-            };
-            let origin = triple(step, *origin, "CARTESIAN_POINT")?;
-            let vector = step.records.get(vector)?;
-            // The writer's unit line vector carries its direction without rescaling.
-            let args = vector.text.strip_prefix("VECTOR('',")?.strip_suffix(')')?;
-            if args.rsplit_once(',')?.1.trim().parse::<f64>().ok()? != 1.0 {
-                return None;
-            }
-            let refs = vector.refs();
-            let [direction] = refs.as_slice() else {
-                return None;
-            };
-            let direction = triple(step, *direction, "DIRECTION")?;
-            let a = vertex(step, *a)?;
-            let b = vertex(step, *b)?;
-            segments.push(if a <= b {
-                (a, b, origin, direction)
-            } else {
-                (b, a, origin, direction)
-            });
-        }
-        segments.sort_unstable();
-        loops.push(segments);
-    }
-    loops.sort_unstable();
-    Some(FaceKey { plane, loops })
-}
-
-fn vertex(step: &Step<'_>, id: u64) -> Option<[u64; 3]> {
-    let row = step.records.get(&id)?;
-    if row.kind() != "VERTEX_POINT" {
-        return None;
-    }
-    let refs = row.refs();
-    let [point] = refs.as_slice() else {
-        return None;
-    };
-    triple(step, *point, "CARTESIAN_POINT")
-}
-
-fn triple(step: &Step<'_>, id: u64, kind: &str) -> Option<[u64; 3]> {
-    let row = step.records.get(&id)?;
-    if row.kind() != kind {
-        return None;
-    }
-    let args = row
-        .text
-        .split_once('(')?
-        .1
-        .strip_prefix("'',(")?
-        .strip_suffix("))")?;
-    let values = args
-        .split(',')
-        .map(|v| coordinate(v.trim().parse().ok()?))
-        .collect::<Option<Vec<_>>>()?;
-    values.try_into().ok()
 }
