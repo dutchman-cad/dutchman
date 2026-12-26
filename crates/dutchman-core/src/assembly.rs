@@ -11994,6 +11994,219 @@ mod tests {
         }
     }
 
+    /// One timeline of two components: Other's steps are the fourth and the last of seven. Block's
+    /// second and sixth step end on a face as it was after the fourth.
+    #[test]
+    fn a_component_slice_keeps_a_face_pinned_to_a_step_of_another_component() {
+        use crate::design_history::tests as design;
+        let ours =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        let rows = |topology: &Value| -> Vec<(String, String)> {
+            topology
+                .as_object()
+                .unwrap()
+                .iter()
+                .flat_map(|(arena, rows)| {
+                    rows.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(move |row| (arena.clone(), row["id"].as_str().unwrap().to_owned()))
+                })
+                .collect()
+        };
+        let mut text = ours.to_string();
+        for (_, id) in rows(&ours) {
+            text = text.replace(&format!("\"{id}\""), &format!("\"{id}-other\""));
+        }
+        let theirs: Value = serde_json::from_str(&text).unwrap();
+        let (block, other) = (&ours["bodies"][0]["id"], &theirs["bodies"][0]["id"]);
+        let (face, plane) = ours["faces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find_map(|face| {
+                let surface = ours["surfaces"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|surface| surface["id"] == face["surface"])?;
+                let plane = surface.pointer("/geometry/value")?;
+                let (origin, normal) = (&plane["origin"], &plane["normal"]);
+                (origin["z"].as_f64()? > 1.0 && normal["z"].as_f64()?.abs() > 0.5)
+                    .then_some((&face["id"], plane))
+            })
+            .unwrap();
+        let after =
+            |n| json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(n)}});
+        let to_face = json!({"kind": "between", "start": {"kind": "at_origin"},
+            "end": {"kind": "to_geometry", "value": {"target": {
+                "at": {"kind": "pinned", "value": after(4)},
+                "picks": {"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {}},
+                    "witness": {"curves": [], "surface": plane},
+                    "resolved": [{"kind": "face", "value": face}]}]}}}}});
+        let step = |n, span| {
+            design::feature(
+                n,
+                "Step",
+                design::extrude(1, Some(span), design::new_body()),
+            )
+        };
+        let mut model = component_histories(
+            design::scopes(
+                (1..=7)
+                    .map(|n| {
+                        let span = if matches!(n, 2 | 6) {
+                            to_face.clone()
+                        } else {
+                            design::blind(2.0)
+                        };
+                        step(n, span)
+                    })
+                    .collect(),
+                vec![design::square_sketch(1, 1)],
+                &[],
+            ),
+            "other",
+            true,
+            0,
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut both = ours.clone();
+        for (arena, rows) in both.as_object_mut().unwrap() {
+            rows.as_array_mut()
+                .unwrap()
+                .extend(theirs[arena].as_array().unwrap().iter().cloned());
+        }
+        wire["geometry"] = both;
+        let definitions = wire["model"]["product_definitions"].clone();
+        for (at, body) in [block, other].into_iter().enumerate() {
+            wire["model"]["product_definitions"][at]["bodies"] = json!([body]);
+        }
+        for (at, owner) in [0, 0, 0, 1, 0, 0, 1].into_iter().enumerate() {
+            wire["design"]["features"][at]["component"] = definitions[owner]["id"].clone();
+        }
+        let root = json!("synthetic:fixture:definition#file");
+        wire["design"]["scopes"][0]["definition"] = root.clone();
+        wire["design"]["scopes"][0]["current"] = json!([
+            {"at": after(7), "bodies": [block, other], "poses": [], "status": "current"}]);
+        // Every step but the first of each component moved a point of its own body.
+        let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        let moved = |body: &Value, x: f64| {
+            let mut point = body["points"][0].clone();
+            point["position"]["x"] = json!(x);
+            point
+        };
+        let points = |points: Vec<Value>| {
+            let mut records = nothing.clone();
+            records["points"] = json!(points);
+            records
+        };
+        let removed: Vec<Value> = rows(&theirs)
+            .into_iter()
+            .map(|(arena, id)| {
+                let kind = match arena.as_str() {
+                    "bodies" => "body",
+                    "vertices" => "vertex",
+                    name => name.strip_suffix('s').unwrap(),
+                };
+                json!({"kind": kind, "value": id})
+            })
+            .collect();
+        let state = |n: u32, records: Value, removed: &[Value]| {
+            let base = if n == 6 {
+                json!({"kind": "current", "value": after(7)})
+            } else {
+                json!({"kind": "evaluation",
+                    "value": format!("test:design:evaluation#after-{}", n + 1)})
+            };
+            json!({"id": format!("test:design:evaluation#after-{n}"), "scope": root,
+                "status": "current", "of": {"kind": "state", "value": after(n)},
+                "content": {"base": base, "delta": {"records": records, "removed": removed,
+                    "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+        };
+        let states = [
+            state(6, points(vec![moved(&theirs, -7.0)]), &[]),
+            state(5, points(vec![moved(&ours, -6.0)]), &[]),
+            state(4, points(vec![moved(&ours, -5.0)]), &[]),
+            state(3, nothing.clone(), &removed),
+            state(2, points(vec![moved(&ours, -3.0)]), &[]),
+            state(1, points(vec![moved(&ours, -2.0)]), &[]),
+        ];
+        // The fourth step's state is the third's for Block, unless the fourth step changes Block's
+        // body, its state is missing, stored twice, or not up to date, or the two are stored apart
+        // and differ.
+        for (case, proven) in [
+            ("as stored", true),
+            ("changed", false),
+            ("missing", false),
+            ("stale", false),
+            ("apart", false),
+            ("twice", false),
+        ] {
+            let mut wire = wire.clone();
+            let mut states = states.to_vec();
+            match case {
+                "changed" => {
+                    states[3]["content"]["delta"]["records"] = points(vec![moved(&ours, -4.0)]);
+                }
+                "missing" => {
+                    states[3]["content"]["base"] = states[2]["content"]["base"].clone();
+                    states[3]["content"]["delta"]["records"] = points(vec![moved(&ours, -5.0)]);
+                    states.remove(2);
+                }
+                "stale" => states[2]["status"] = json!("stale"),
+                "twice" => {
+                    let mut second = states[2].clone();
+                    second["id"] = json!("test:design:evaluation#after-4-again");
+                    second["content"]["delta"]["records"] = points(vec![moved(&ours, -4.0)]);
+                    states.push(second);
+                }
+                "apart" => {
+                    states[3]["content"]["base"] = json!({"kind": "current", "value": after(7)});
+                }
+                _ => {}
+            }
+            wire["design"]["evaluations"] = json!(states);
+            *model.ir = crate::test_products::read(&wire);
+            let (assembly, _) = local_components_with_threads(
+                &model,
+                &BTreeMap::new(),
+                1,
+                crate::PartPositions::LastShown,
+                &mut Report::default(),
+            )
+            .unwrap()
+            .unwrap();
+            let part = assembly.parts.iter().find(|part| part.name == "Block");
+            let part = &part.unwrap().ir;
+            let features = serde_json::to_value(&part.design.features).unwrap();
+            let (rows, _) = crate::design_history::project(part, &mut Report::default()).unwrap();
+            let rows = rows["features"].as_array().unwrap();
+            for n in [2, 6] {
+                let id = json!(design::feature_id(n));
+                let row = |rows: &[Value]| rows.iter().find(|row| row["id"] == id).unwrap().clone();
+                let step = row(features.as_array().unwrap());
+                assert_eq!(
+                    step.pointer("/definition/operation/value/span/end/value/target/at/value"),
+                    Some(&after(if proven { 3 } else { 4 })),
+                    "{case}: {step}"
+                );
+                // The proven plane ends the extrude, whether the state comes before it or after.
+                let row = row(rows);
+                let end =
+                    row.pointer("/definition/value/value/extent/side/termination/plane/origin");
+                assert_eq!(end, proven.then_some(&plane["origin"]), "{case}: {row}");
+                let text = row.to_string();
+                assert_eq!(
+                    text.contains("does not come before it"),
+                    !proven,
+                    "{case}: {text}"
+                );
+            }
+        }
+    }
+
     /// One timeline of two components: Block's step, Other's step, then a second step of Block.
     /// The states run back from the current bodies of both, as a Fusion design stores them.
     #[test]

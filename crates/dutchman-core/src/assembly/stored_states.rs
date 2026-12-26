@@ -1068,6 +1068,18 @@ pub(super) struct Timeline<'a> {
     pub members: &'a [String],
     /// The container the slice's kept features stand in.
     pub container: &'a ContainerId,
+    /// The features that picks of the slice are pinned to and the slice leaves out.
+    pub pins: &'a BTreeSet<String>,
+}
+
+/// What a slice keeps of the stored states.
+#[derive(Default)]
+pub(super) struct Retained {
+    pub evaluations: Vec<Evaluation>,
+    /// The kept feature after which the slice holds the state that the source holds after a
+    /// feature of [`Timeline::pins`], by that feature. Only where the source stores both, up to
+    /// date, and nothing that leads from one to the other changes the slice's bodies.
+    pub same: BTreeMap<String, String>,
 }
 
 /// The stored states of `timeline` over the bodies of `slice`, for the features `slice` keeps.
@@ -1077,7 +1089,7 @@ pub(super) fn retain(
     source: &CadIr,
     index: &Index,
     timeline: &Timeline<'_>,
-) -> Result<Vec<Evaluation>, String> {
+) -> Result<Retained, String> {
     let rows = &source.design.evaluations;
     // The number of members of the source history that stand before a position.
     let ranks: HashMap<&str, usize> = timeline
@@ -1118,7 +1130,7 @@ pub(super) fn retain(
         .filter_map(|feature| Some((*ranks.get(feature.id.as_str())?, feature.id.as_str())))
         .collect();
     if kept.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Retained::default());
     }
 
     // The bodies of the slice: those it ends with, those its features name, and those its
@@ -1210,35 +1222,84 @@ pub(super) fn retain(
         }
     }
 
-    // Each chosen state's chain back to the state its source chain starts from.
-    let mut chains = Vec::new();
-    for (at, position) in chosen.into_values() {
+    // A state's chain back to the one its source chain starts from.
+    let chain = |at: usize| {
         let mut chain = vec![at];
         let mut seen = BTreeSet::from([at]);
         let mut current = at;
-        let complete = loop {
-            let Some(content) = rows.get(current).and_then(|row| row.content.as_ref()) else {
-                break false;
-            };
-            match &content.base {
-                StateBase::Empty => break true,
-                StateBase::Current(_) => break index.extents.contains_key(&current),
+        loop {
+            match &rows.get(current)?.content.as_ref()?.base {
+                StateBase::Empty => return Some(chain),
+                StateBase::Current(_) => {
+                    return index.extents.contains_key(&current).then_some(chain)
+                }
                 StateBase::Evaluation(id) => {
-                    let Some(&base) = by_id.get(id.as_str()) else {
-                        break false;
-                    };
+                    let base = *by_id.get(id.as_str())?;
                     if !seen.insert(base) {
-                        break false;
+                        return None;
                     }
                     chain.push(base);
                     current = base;
                 }
             }
+        }
+    };
+    // Two states hold the slice's bodies alike when their chains start from one state and no
+    // difference that only one of them has touches those bodies. A state or a difference that is
+    // not up to date proves nothing.
+    let alike = |one: usize, other: usize| {
+        let (Some(first), Some(second)) = (chain(one), chain(other)) else {
+            return false;
         };
-        if complete {
-            chains.push((chain, position));
+        let start = |chain: &[usize]| {
+            let root = rows.get(*chain.last()?)?;
+            Some((&root.scope, &root.content.as_ref()?.base))
+        };
+        let current = |at: usize| {
+            rows.get(at)
+                .is_some_and(|row| row.status == EvaluationStatus::Current)
+        };
+        let differs = |chain: &[usize], from: &[usize]| {
+            chain
+                .iter()
+                .any(|at| !from.contains(at) && (touched.contains(at) || !current(*at)))
+        };
+        current(one)
+            && current(other)
+            && (first.last() == second.last() || start(&first) == start(&second))
+            && !differs(&first, &second)
+            && !differs(&second, &first)
+    };
+    // The state stored at a position. Two there say nothing, as for every other reader.
+    let only = |rank: usize| {
+        let mut there = candidates.iter().filter(|(at, _)| *at == rank);
+        let (_, state) = there.next()?;
+        there.next().is_none().then_some(*state)
+    };
+    let mut same = BTreeMap::new();
+    for pin in timeline.pins {
+        let Some(&there) = ranks.get(pin.as_str()) else {
+            continue;
+        };
+        let Some((feature_rank, feature)) = kept.range(..there).next_back() else {
+            continue;
+        };
+        let Some((at, _)) = chosen.get(feature_rank) else {
+            continue;
+        };
+        let here = candidates.iter().find(|(_, state)| state == at);
+        let here = here.and_then(|(rank, _)| only(*rank));
+        if let (Some(here), Some(stored)) = (here, only(there)) {
+            if alike(here, stored) {
+                same.insert(pin.clone(), (here, (*feature).to_owned()));
+            }
         }
     }
+
+    let mut chains: Vec<_> = chosen
+        .into_values()
+        .filter_map(|(at, position)| Some((chain(at)?, position)))
+        .collect();
     // A state is written after the one it builds on, so a base is always one already written.
     chains.sort_by_key(|(chain, _)| chain.len());
     let mut written: BTreeSet<usize> = BTreeSet::new();
@@ -1293,7 +1354,14 @@ pub(super) fn retain(
         });
         written.insert(at);
     }
-    Ok(out)
+    Ok(Retained {
+        evaluations: out,
+        same: same
+            .into_iter()
+            .filter(|(_, (at, _))| written.contains(at))
+            .map(|(pin, (_, feature))| (pin, feature))
+            .collect(),
+    })
 }
 
 #[cfg(test)]
