@@ -294,6 +294,97 @@ mod tests {
             .all(|why| why.contains("another face")));
     }
 
+    #[test]
+    fn a_move_of_several_faces_ends_on_the_shape_stored_after_it() {
+        // The second step moves both faces across x, and so the whole cube. `broken` adds a body
+        // after it whose edges can't be sampled.
+        let found = |distance: f64, broken: bool| {
+            let mut model = design();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let first = wire["design"]["evaluations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == "test:design:evaluation#2")
+                .unwrap()["content"]["delta"]["records"]
+                .clone();
+            let at = |by: f64| {
+                let mut records = first.clone();
+                for (arena, key) in [
+                    ("points", "position"),
+                    ("surfaces", "origin"),
+                    ("curves", "origin"),
+                ] {
+                    shift(&mut records[arena], key, by);
+                }
+                records
+            };
+            let mut second = at(distance);
+            if broken {
+                let other: Value = serde_json::from_str(
+                    &at(50.0)
+                        .to_string()
+                        .replace("synthetic:cube:", "synthetic:other:"),
+                )
+                .unwrap();
+                for (arena, rows) in other.as_object().unwrap() {
+                    let rows = rows.as_array().unwrap().clone();
+                    second[arena].as_array_mut().unwrap().extend(rows);
+                }
+                for body in second["bodies"].as_array_mut().unwrap() {
+                    if body["id"] != CUBE {
+                        body["transform"] = json!([
+                            [2.0, 0.0, 0.0, 0.0],
+                            [0.0, 2.0, 0.0, 0.0],
+                            [0.0, 0.0, 2.0, 0.0]
+                        ]);
+                    }
+                }
+            }
+            let state = |n: usize, records: &Value| {
+                json!({"id": format!("test:design:evaluation#{n}"), "scope": SCOPE,
+                    "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": feature_id(n)}}},
+                    "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                        "removed": [], "names": [], "owners": {}, "members": {},
+                        "instance_bodies": [], "poses": []}}})
+            };
+            wire["design"]["evaluations"] = json!([state(1, &first), state(2, &second)]);
+            *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+
+            // The input row is the one the first shape gives.
+            let arenas = json!({});
+            let mut ctx = super::super::Context::testing(&arenas);
+            ctx.set_source(&model);
+            let states = ctx.states().unwrap();
+            let id = feature_id(2);
+            assert_eq!(states.shapes_around(&id).is_err(), broken);
+            assert!(states.shape_after(&id, Some(CUBE)).is_some());
+            let before = states.input_topology(&id).unwrap();
+            let faces: Vec<Value> = ["left", "right", "front"]
+                .iter()
+                .map(|name| json!(format!("synthetic:cube:face#{name}")))
+                .collect();
+            let value = json!({"state": before["id"], "faces": faces});
+            let arenas = json!({"feature_input_topologies": [before]});
+            let mut ctx = super::super::Context::testing(&arenas);
+            ctx.set_source(&model);
+            super::super::face_profile::flat_moves::steps(
+                &json!({"id": id}),
+                &value,
+                &ctx,
+                [5.0, 0.0, 0.0],
+                "refused".to_owned(),
+            )
+        };
+        for broken in [false, true] {
+            assert_eq!(found(5.0, broken).unwrap().len(), 2);
+            assert!(found(4.0, broken)
+                .unwrap_err()
+                .contains("the shape stored after it"));
+        }
+    }
+
     /// The stored states taken for a history of [`design`]: an extrude, a fillet and a chamfer.
     /// `imported`: the first step is written as the body the design ends with.
     fn measured_design(imported: bool, losses: &[(&str, &str)]) -> BTreeMap<usize, StoredStep> {

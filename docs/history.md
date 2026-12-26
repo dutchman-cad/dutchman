@@ -146,8 +146,20 @@ expected to have a volume.
     replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
     refusal. Several whole cylinders with parallel axes are translated one Transform Face each,
     when none comes near the ground another passes over, so that the order makes no difference;
-    each boundary is proven on the body before the first of them. Other curved faces, partial
-    cylinders, other selections of several faces, and native
+    each boundary is proven on the body before the first of them. Several flat faces of one body
+    are translated the same way for SolidCraft 0.69 or newer, also when they share edges. A face
+    that only slides in its own plane gets no step, because its neighbors give it its new
+    outline. The steps go in an order in which no edge shrinks away and no moved face runs into
+    another part of the body. Every edge of the picked faces must be straight, between two flat
+    faces, and exactly three flat faces must meet at every corner of a moved one. A sphere, torus,
+    or freeform face, or an edge that is not a line, arc, or circle, anywhere on that body refuses
+    the step, because its extent isn't known, and so do a face of the body that the stored shape
+    before the step doesn't show completely and a cone whose edges don't show where it ends. When
+    the design stores this body's shape after the step, each picked face must have exactly the
+    edges it has there. When it stores no shape there, leaves out bodies that may include this one,
+    or cadmpeg only assumed this body's shape, that comparison is skipped, and the step rests on the
+    proof of the picked faces before it and on the comparisons of the replay, as other moves do. Other
+    curved faces, partial cylinders, other selections of several faces, and native
     selections stop the history there, each with its own reason on 0.52 or newer;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a

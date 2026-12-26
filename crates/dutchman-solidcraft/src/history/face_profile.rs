@@ -30,6 +30,7 @@ use super::Context;
 use crate::verify::{Replay, ReplayedEdge, ReplayedFace};
 
 pub(crate) mod carried;
+pub(super) mod flat_moves;
 pub(super) mod settled;
 mod stated;
 
@@ -715,7 +716,23 @@ pub(super) fn transform_points(
     if let Ok(points) = planar_points(feature, value, ctx) {
         return Ok(points);
     }
-    let faces = boundaries(feature, value, ctx)?;
+    let faces = boundaries(feature, value, ctx).map_err(|why| {
+        // When each face can be read alone, the faces are connected and no edge is there twice.
+        let alone = |face: &Value| {
+            let one = json!({"state": value.get("state"), "faces": [face]});
+            boundaries(feature, &one, ctx).is_ok()
+        };
+        let mut picked = value
+            .get("faces")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten();
+        if why == SHARED && picked.all(alone) {
+            flat_moves::named(flat_moves::NOT_FLAT, ctx)
+        } else {
+            why
+        }
+    })?;
     let several = faces.len() > 1;
     faces
         .iter()
@@ -2482,8 +2499,15 @@ pub(super) fn whole_cylinder(
 /// The refusal for a selected face whose input topology states no boundary edges for it.
 pub(super) const NO_EDGE_GEOMETRY: &str = "its input topology carries no edge geometry for the selected face, so the face's boundary is not known";
 
-/// Reads the boundary of every selected face from the feature's input topology.
-fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+/// The refusal of a selection with an edge that two of its faces have, or one has twice.
+const SHARED: &str = "its selected faces share an edge, or an edge is sampled twice";
+
+/// The input topology that `value` picks faces of, which has to be `feature`'s own.
+fn input_state<'a>(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context<'a>,
+) -> Result<std::borrow::Cow<'a, Value>, String> {
     let state_id = value
         .get("state")
         .and_then(Value::as_str)
@@ -2499,7 +2523,12 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
     if states.next().is_some() || state.get("input_of") != feature.get("id") {
         return Err("its input topology does not uniquely belong to this feature".to_owned());
     }
-    let state = ctx.whole(state);
+    Ok(ctx.whole(state))
+}
+
+/// Reads the boundary of every selected face from the feature's input topology.
+fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Boundary>, String> {
+    let state = input_state(feature, value, ctx)?;
     let state: &Value = &state;
     let ids = value
         .get("faces")
@@ -2532,9 +2561,7 @@ fn boundaries(feature: &Value, value: &Value, ctx: &Context) -> Result<Vec<Bound
         }) {
             let name = row.get("edge").and_then(Value::as_str).ok_or(BAD)?;
             if used.contains(&name) {
-                return Err(
-                    "its selected faces share an edge, or an edge is sampled twice".to_owned(),
-                );
+                return Err(SHARED.to_owned());
             }
             used.push(name);
             edges.push(edge(row)?);

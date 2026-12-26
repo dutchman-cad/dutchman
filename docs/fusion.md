@@ -617,8 +617,17 @@ intersections cannot preserve the union of the two sweeps.
 Planar historical face selections also search intervals between trim-loop crossings when
 corner-triangle picks all land in holes. Each new point must lie in the material region,
 clear of every loop and the error from sampling circular boundaries. This retains offsets
-on perforated frames without selecting a hole. SolidCraft 0.43 supports normal offsets,
-but has no face-translation or face-rotation feature; affine MoveFace motions stay refused.
+on perforated frames without selecting a hole. Moves along the normal are offsets, which
+SolidCraft 0.43 already supports. Other translations, and rotations, need its Transform Face
+feature, so they convert for SolidCraft 0.52 or newer and stay refused for older targets.
+
+One Move Face step that translates several connected flat faces, such as the walls of a boss with
+a pocket in it, converts to one Transform Face for each face whose plane changes, on SolidCraft 0.69
+or newer. Faces that only slide in their own plane follow their neighbors. The faces move in an
+order in which none runs into another part of the body. The step stays refused without such an
+order, with a curved face among them, or on a body no earlier step names. It also stays refused
+when that body has a sphere, torus, or freeform face, or an elliptical or freeform edge, anywhere,
+since Dutchman can't tell how far those reach (see docs/history.md).
 
 An extrude whose profile is a face of the model as it was earlier in the timeline
 (`historical_faces`, "extrude this face") is rebuilt from that face's boundary. CADIR carries
