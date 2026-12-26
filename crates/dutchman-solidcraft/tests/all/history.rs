@@ -34056,3 +34056,261 @@ fn a_piece_that_makes_no_solid_stops_the_history_with_its_reason() {
         "{report:?}"
     );
 }
+
+/// A design-layer box between two corners.
+fn design_box(n: u32, name: &str, low: [f64; 3], high: [f64; 3]) -> Value {
+    let size = |k: usize| json!({"kind": "literal", "value": high[k] - low[k]});
+    design_feature(
+        n,
+        name,
+        design_primitive(
+            json!({"kind": "box", "value": {"size": [size(0), size(1), size(2)]}}),
+            Some(design_frame(low, false)),
+            json!({"kind": "new_body"}),
+        ),
+    )
+}
+
+/// A frame at `origin`, turned half a turn about z or not at all.
+fn design_frame(origin: [f64; 3], turned: bool) -> Value {
+    let xyz = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+    let side = if turned { -1.0 } else { 1.0 };
+    json!({"origin": xyz(origin), "x_axis": xyz([side, 0.0, 0.0]),
+        "y_axis": xyz([0.0, side, 0.0]), "z_axis": xyz([0.0, 0.0, 1.0])})
+}
+
+/// A Boolean that names its operands only by the steps that made them, as FreeCAD's Part
+/// workbench does.
+fn design_part_boolean(n: u32, name: &str, op: &str, target: &[u32], tools: &[u32]) -> Value {
+    let by_step = |steps: &[u32]| {
+        let picks: Vec<Value> = steps
+            .iter()
+            .map(|n| {
+                json!({"target": {"kind": "feature_result",
+                    "value": format!("se:design:feature#{n}")}})
+            })
+            .collect();
+        json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}})
+    };
+    design_feature(
+        n,
+        name,
+        json!({"kind": "combine", "value": {"target": by_step(target), "tools": by_step(tools),
+            "op": {"kind": op}, "tools_after": "consumed",
+            "native_options": {}, "source_settings": {}}}),
+    )
+}
+
+/// Each case: its features, the SolidCraft features they become, and the volume and center of
+/// mass of each body, worked out by hand.
+type PartBooleanCase = (Vec<Value>, Vec<&'static str>, Vec<(f64, [f64; 3])>);
+
+/// Writes a Part Boolean history and, where SolidCraft is present, measures what it rebuilds.
+fn check_part_booleans((features, types_wanted, bodies_wanted): PartBooleanCase) {
+    let model = design_cube(features, &[], None);
+    let (document, report) = projected(model.clone());
+    let count = types_wanted.len();
+    assert!(
+        history_line(&report).starts_with(&format!("{count} of {count} features rebuilt")),
+        "{}",
+        history_line(&report)
+    );
+    let found: Vec<String> = types(&document).into_iter().map(|(kind, _)| kind).collect();
+    assert_eq!(found, types_wanted);
+    let Some(cli) = solidcraft() else { return };
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
+    if types_wanted.contains(&"move")
+        && !dutchman_solidcraft::VersionGate::MoveBody.supported(version)
+    {
+        eprintln!("skipped: body moves need SolidCraft 0.45 or newer");
+        return;
+    }
+    let result = evaluated(&cli, &written_projection(&model));
+    let mut bodies: Vec<(f64, Vec<f64>)> = result["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| {
+            let center = (0..3)
+                .map(|axis| body["center_of_mass"][axis].as_f64().unwrap())
+                .collect();
+            (body["volume_mm3"].as_f64().unwrap(), center)
+        })
+        .collect();
+    bodies.sort_by(|a, b| a.1[0].total_cmp(&b.1[0]));
+    assert_eq!(bodies.len(), bodies_wanted.len(), "{bodies:?}");
+    for ((volume, center), (volume_wanted, center_wanted)) in bodies.iter().zip(bodies_wanted) {
+        assert!(
+            (volume - volume_wanted).abs() / volume_wanted < 1e-4,
+            "{volume} vs {volume_wanted}"
+        );
+        for (got, wanted) in center.iter().zip(center_wanted) {
+            assert!(
+                (got - wanted).abs() < 1e-3,
+                "{center:?} vs {center_wanted:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn part_booleans_over_two_cylinders_are_cut_from_a_plate() {
+    let _integration_test = crate::parallel_test();
+    let pi = std::f64::consts::PI;
+    let bore = |n: u32, name: &str, x: f64| {
+        let lit = |v: f64| json!({"kind": "literal", "value": v});
+        design_feature(
+            n,
+            name,
+            design_primitive(
+                json!({"kind": "cylinder", "value": {
+                    "radius": {"kind": "radius", "value": lit(3.0)},
+                    "height": lit(20.0), "angle": lit(2.0 * pi)}}),
+                Some(design_frame([x, 15.0, -5.0], false)),
+                json!({"kind": "new_body"}),
+            ),
+        )
+    };
+    // Two bores of 9 pi mm² through 10 mm, out of 60 x 40 x 10.
+    let volume = 24_000.0 - 180.0 * pi;
+    check_part_booleans((
+        vec![
+            design_box(1, "Plate", [0.0; 3], [60.0, 40.0, 10.0]),
+            bore(2, "BoreA", 15.0),
+            bore(3, "BoreB", 45.0),
+            design_part_boolean(4, "Bores", "join", &[2], &[3]),
+            design_part_boolean(5, "Cut", "cut", &[1], &[4]),
+        ],
+        vec!["box", "cylinder", "cylinder", "combine", "combine"],
+        vec![(
+            volume,
+            [30.0, (24_000.0 * 20.0 - 180.0 * pi * 15.0) / volume, 5.0],
+        )],
+    ));
+}
+
+#[test]
+fn part_booleans_take_every_operand_and_follow_other_booleans() {
+    let _integration_test = crate::parallel_test();
+    let cube = |n: u32, name: &str, x: f64, y: f64| {
+        design_box(n, name, [x, y, 0.0], [x + 10.0, y + 10.0, 10.0])
+    };
+    for case in [
+        // A fuse of three, each half over the one before.
+        (
+            vec![
+                cube(1, "A", 0.0, 0.0),
+                cube(2, "B", 5.0, 0.0),
+                cube(3, "C", 10.0, 0.0),
+                design_part_boolean(4, "Fusion", "join", &[1], &[2, 3]),
+            ],
+            vec!["box", "box", "box", "combine"],
+            vec![(2000.0, [10.0, 5.0, 5.0])],
+        ),
+        // What three cubes share: 5 x 5 x 10.
+        (
+            vec![
+                cube(1, "A", 0.0, 0.0),
+                cube(2, "B", 5.0, 0.0),
+                cube(3, "C", 0.0, 5.0),
+                design_part_boolean(4, "Common", "intersect", &[1], &[2, 3]),
+            ],
+            vec!["box", "box", "box", "combine"],
+            vec![(250.0, [7.5, 7.5, 5.0])],
+        ),
+        // A cut of a cut: 5 mm off each end of a 20 mm bar.
+        (
+            vec![
+                design_box(1, "Bar", [0.0; 3], [20.0, 10.0, 10.0]),
+                design_box(2, "Right", [15.0, -5.0, -5.0], [35.0, 15.0, 15.0]),
+                design_box(3, "Left", [-15.0, -5.0, -5.0], [5.0, 15.0, 15.0]),
+                design_part_boolean(4, "Cut", "cut", &[1], &[2]),
+                design_part_boolean(5, "Cut001", "cut", &[4], &[3]),
+            ],
+            vec!["box", "box", "box", "combine", "combine"],
+            vec![(1000.0, [10.0, 5.0, 5.0])],
+        ),
+        // A cut whose tool is a cut: a 3 x 10 x 5 mm slot in the bottom of a cube.
+        (
+            vec![
+                cube(1, "Block", 0.0, 0.0),
+                design_box(2, "Slot", [5.0, -5.0, -5.0], [25.0, 15.0, 5.0]),
+                design_box(3, "Stop", [8.0, -10.0, -10.0], [30.0, 20.0, 10.0]),
+                design_part_boolean(4, "Tool", "cut", &[2], &[3]),
+                design_part_boolean(5, "Cut", "cut", &[1], &[4]),
+            ],
+            vec!["box", "box", "box", "combine", "combine"],
+            vec![(850.0, [4025.0 / 850.0, 5.0, 4625.0 / 850.0])],
+        ),
+        // One tool that halves two cubes.
+        (
+            vec![
+                cube(1, "Near", 0.0, 0.0),
+                cube(2, "Far", 30.0, 0.0),
+                design_box(3, "Tool", [-5.0, -5.0, -5.0], [45.0, 15.0, 5.0]),
+                design_part_boolean(4, "Cut", "cut", &[1], &[3]),
+                design_part_boolean(5, "Cut001", "cut", &[2], &[3]),
+            ],
+            vec!["box", "box", "box", "combine", "combine"],
+            vec![(500.0, [5.0, 5.0, 7.5]), (500.0, [35.0, 5.0, 7.5])],
+        ),
+    ] {
+        check_part_booleans(case);
+    }
+}
+
+#[test]
+fn a_part_boolean_base_that_another_boolean_uses_is_copied() {
+    let _integration_test = crate::parallel_test();
+    // The two halves of one cube.
+    check_part_booleans((
+        vec![
+            design_box(1, "Block", [0.0; 3], [10.0; 3]),
+            design_box(2, "Right", [5.0, -5.0, -5.0], [15.0; 3]),
+            design_box(3, "Left", [-5.0, -5.0, -5.0], [5.0, 15.0, 15.0]),
+            design_part_boolean(4, "Cut", "cut", &[1], &[2]),
+            design_part_boolean(5, "Cut001", "cut", &[1], &[3]),
+        ],
+        vec!["box", "box", "box", "move", "combine", "combine"],
+        vec![(500.0, [2.5, 5.0, 5.0]), (500.0, [7.5, 5.0, 5.0])],
+    ));
+}
+
+#[test]
+fn a_moved_part_boolean_moves_its_result_once() {
+    let _integration_test = crate::parallel_test();
+    // The upper half of a cube, turned half a turn about z and moved 20 mm along x.
+    let mut cut = design_part_boolean(3, "Cut", "cut", &[1], &[2]);
+    cut["placement"] = json!({"kind": "placed", "inputs": [], "after": [], "resolved_in": {},
+        "resolved": design_frame([20.0, 0.0, 0.0], true)});
+    check_part_booleans((
+        vec![
+            design_box(1, "Block", [0.0; 3], [10.0; 3]),
+            design_box(2, "Tool", [-5.0; 3], [15.0, 15.0, 5.0]),
+            cut,
+        ],
+        vec!["box", "box", "combine", "move"],
+        vec![(500.0, [15.0, -5.0, 7.5])],
+    ));
+}
+
+#[test]
+fn a_part_boolean_operand_that_is_not_an_earlier_step_is_named() {
+    let _integration_test = crate::parallel_test();
+    let (_, report) = projected(design_cube(
+        vec![
+            design_box(1, "Block", [0.0; 3], [10.0; 3]),
+            design_part_boolean(2, "Cut", "cut", &[1], &[3]),
+            design_box(3, "Late", [5.0, 0.0, 0.0], [15.0, 10.0, 10.0]),
+        ],
+        &[],
+        None,
+    ));
+    assert!(
+        report.losses().iter().any(|loss| loss
+            .detail
+            .contains("its operand “Late” does not come earlier in the timeline")),
+        "{report:?}"
+    );
+}

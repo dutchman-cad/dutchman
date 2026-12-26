@@ -5,6 +5,8 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 type Projection = Result<(Value, Vec<String>), String>;
 
+pub(super) mod steps;
+
 pub(super) fn project(
     operation: &Value,
     feature: &str,

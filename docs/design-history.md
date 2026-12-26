@@ -312,6 +312,15 @@ identity when exactly one earlier stored feature result holds that identity.
 Missing, ambiguous, and forward identities remain refused; native expressions
 are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
 
+A combine whose pick is a bare `feature_result`, with no resolved body, follows the step
+instead (`design_history/body/steps.rs`). The operand must be one earlier, active step of
+the same owner that makes one solid, or a combine followed the same way; anything else is
+refused by the object's name. One combine is written as these rows, each only when needed:
+a copy of a base that must stay (`<id>/copy`), a combine that uses up the tools nothing else
+needs (`<id>/tools`), the combine itself, and a move for its own placement
+(`<id>/placement`). A join the source keeps as separate solids has no combine, and
+`design-history/join-of-separate-solids` (Info) says so. A `native` pick is not followed.
+
 FreeCAD construction binders retain their helper role when the typed operation
 uses its `fcstd:` qualified source kind. Only the two known ShapeBinder and
 SubShapeBinder classes receive that role. A used binder still needs proved

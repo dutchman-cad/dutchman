@@ -336,6 +336,8 @@ one, that is not projected yet, and the history stops there; `design-history/not
 a root that is not one timeline), so conversion keeps the final geometry.
 `design-history/parts-unbound` (Degraded) says how many final bodies have no
 producer binding; timeline rows remain, but part identities and colors are unbound.
+`design-history/join-of-separate-solids` (Info, subject the Boolean's name) says a fusion's
+solids do not meet and stay separate bodies, so it has no SolidCraft feature.
 `design-history/rolled-back` (Degraded) says the source rolled its history back and the
 rolled-back features are written as active features.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did

@@ -532,6 +532,10 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     }
     let sketches = sketch::Sketches::new(&design);
     let binder = parameters::Binder::new(&design);
+    let shown = shown_bodies(ir, &body::steps::named(&plan), &outputs_index);
+    let steps = body::steps::collect(&plan, &sketches, &shown);
+    plan.result_topologies.extend(steps.results);
+    plan.steps = steps.combines;
     // Both lists are read once, so the check below stays linear in the feature count.
     let referenced = referenced_by_others(&plan.features);
     let sketch_owners: BTreeSet<&str> = json::rows(&plan.design, "sketches")
@@ -720,6 +724,35 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     out.finish(report, &plan)
 }
 
+/// The bodies of the final model that each of `steps` made and the source shows.
+fn shown_bodies(
+    ir: &CadIr,
+    steps: &BTreeSet<String>,
+    index: &states::StateIndex<'_>,
+) -> BTreeMap<String, Vec<String>> {
+    if steps.is_empty() {
+        return BTreeMap::new();
+    }
+    let visible: BTreeSet<&str> = ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| body.visible != Some(false))
+        .map(|body| body.id.as_str())
+        .collect();
+    steps
+        .iter()
+        .filter_map(|id| {
+            let mut bodies = index.final_outputs(id);
+            if bodies.is_empty() {
+                bodies = index.named_outputs(id);
+            }
+            bodies.retain(|body| visible.contains(body.as_str()));
+            (!bodies.is_empty()).then(|| (id.clone(), bodies))
+        })
+        .collect()
+}
+
 /// The history the design states, ahead of any row.
 struct Plan {
     design: Value,
@@ -741,6 +774,8 @@ struct Plan {
     /// The source saves a sheet body.
     saves_sheet: bool,
     result_topologies: Vec<Value>,
+    /// The Booleans that name an operand only by the step that made it, by feature id.
+    steps: BTreeMap<String, Result<body::steps::Combine, String>>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, Value>,
@@ -899,6 +934,7 @@ impl Plan {
             saves_sheet: false,
             references: BTreeMap::new(),
             result_topologies: Vec::new(),
+            steps: BTreeMap::new(),
             positions,
             order,
             features,
@@ -1024,7 +1060,14 @@ impl Plan {
         let operation = feature
             .pointer("/definition/operation")
             .unwrap_or(&Value::Null);
-        let (suppressed, refusal) = match (&state, unsupported_envelope(feature)) {
+        // A Boolean followed by its steps already carries its refusal, and writes its own
+        // placement as a move of its result.
+        let steps = self.steps.get(id);
+        let envelope = match steps {
+            Some(_) => None,
+            None => unsupported_envelope(feature),
+        };
+        let (suppressed, refusal) = match (&state, envelope) {
             (Err(reason), _) => (None, Some(reason.clone())),
             (Ok(state), refusal) => (*state, self.order.refusals.get(id).cloned().or(refusal)),
         };
@@ -1179,6 +1222,15 @@ impl Plan {
         } else {
             Vec::new()
         };
+        if let (None, Some(steps)) = (&refusal, steps) {
+            match steps {
+                Ok(combine) => body::steps::write(combine, header, operation, out, report),
+                Err(reason) => {
+                    out.operation_feature(header, operation, Err(reason.clone()), report);
+                }
+            }
+            return;
+        }
         let (normalized, ignored) = ops::without_no_effect_options(operation);
         // A piece of a sphere or torus is a revolve, so its section is a sketch of its own.
         let piece = if refusal.is_none() && kind(operation) == Some("primitive") {
