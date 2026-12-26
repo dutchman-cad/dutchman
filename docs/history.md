@@ -1049,6 +1049,12 @@ They open again in 0.71.0.
 SolidCraft 0.71 and 0.72 still open our format 23 designs. We keep the 0.18.2 floor and
 every writer gate. No command we write changed.
 
+For SolidCraft 0.73 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. The release adds optional feature-based targets for holes and
+primitives, and solid tools for Split Body; we keep our existing body selections and
+plane splits. It fixes deep inward extrude tapers and patterns or mirrors of cuts on
+moved bodies. These fixes need no change to the commands we write.
+
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed
 SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. One
