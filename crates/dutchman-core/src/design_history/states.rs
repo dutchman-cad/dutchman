@@ -50,8 +50,8 @@ struct Place<'a> {
     after: Position,
     /// The nearest feature before this one in its own container whose end state is this
     /// feature's input state: the members between that feature and this one (sketches,
-    /// datums, spreadsheets) leave the bodies as they are. `None` when the walk back reaches the
-    /// start of the container or a nested container.
+    /// datums, spreadsheets, marked native steps) leave the bodies as they are. `None` when the
+    /// walk back reaches the start of the container or a nested container.
     input_after: Option<FeatureId>,
 }
 
@@ -126,8 +126,8 @@ impl<'a> OutputIndex<'a> {
             .iter()
             .map(|container| (container.id().as_str(), container))
             .collect();
-        // Features that only state a sketch, a datum or a spreadsheet: the model after one is the
-        // model before it.
+        // Features that only state a sketch, a datum or a spreadsheet, and native ones whose marker
+        // says they change no body: the model after one is the model before it.
         let bodyless: BTreeSet<&str> = ir
             .design
             .features
@@ -145,6 +145,10 @@ impl<'a> OutputIndex<'a> {
                             | FeatureOperation::SpatialSketch(_)
                             | FeatureOperation::Spreadsheet(_)
                             | FeatureOperation::Datum(_)
+                            | FeatureOperation::Native {
+                                marker: Some(_),
+                                ..
+                            }
                     )
             })
             .map(|feature| feature.id.as_str())
