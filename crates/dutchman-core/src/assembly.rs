@@ -12134,13 +12134,15 @@ mod tests {
             state(1, points(vec![moved(&ours, -2.0)]), &[]),
         ];
         // The fourth step's state is the third's for Block, unless the fourth step changes Block's
-        // body, its state is missing or not up to date, or the two are stored apart and differ.
+        // body, its state is missing, stored twice, or not up to date, or the two are stored apart
+        // and differ.
         for (case, proven) in [
             ("as stored", true),
             ("changed", false),
             ("missing", false),
             ("stale", false),
             ("apart", false),
+            ("twice", false),
         ] {
             let mut wire = wire.clone();
             let mut states = states.to_vec();
@@ -12154,6 +12156,12 @@ mod tests {
                     states.remove(2);
                 }
                 "stale" => states[2]["status"] = json!("stale"),
+                "twice" => {
+                    let mut second = states[2].clone();
+                    second["id"] = json!("test:design:evaluation#after-4-again");
+                    second["content"]["delta"]["records"] = points(vec![moved(&ours, -4.0)]);
+                    states.push(second);
+                }
                 "apart" => {
                     states[3]["content"]["base"] = json!({"kind": "current", "value": after(7)});
                 }

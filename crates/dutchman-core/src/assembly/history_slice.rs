@@ -375,8 +375,11 @@ pub(super) fn retain(
     )?;
     slice.evaluations = retained.evaluations;
     for (at, mut row, _) in pinned {
-        crate::design_history::repin_extrude_faces(&mut row, &retained.same);
         if let Some(feature) = slice.features.get_mut(at) {
+            // An extrude can't end on a face as it was after itself, so such a pin stays.
+            let mut same = retained.same.clone();
+            same.retain(|_, step| step.as_str() != feature.id.as_str());
+            crate::design_history::repin_extrude_faces(&mut row, &same);
             *feature = serde_json::from_value(row).map_err(|err| err.to_string())?;
         }
     }

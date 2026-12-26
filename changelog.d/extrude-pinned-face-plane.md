@@ -6,5 +6,6 @@
 - The same now works for a face pinned to a later step of the same timeline, when the design
   records the face's plane and the stored state agrees. The report says that the extrude does
   not follow the later step.
-- Both also work when the earlier or later feature belongs to another part of the same design,
-  as long as the stored states show that nothing in between changed the extrude's own part.
+- Both also work when the earlier or later feature belongs to another part on the same
+  timeline, as long as the stored states show that nothing in between changed the
+  extrude's own part.

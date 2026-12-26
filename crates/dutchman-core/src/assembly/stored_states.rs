@@ -1253,7 +1253,7 @@ pub(super) fn retain(
         };
         let start = |chain: &[usize]| {
             let root = rows.get(*chain.last()?)?;
-            Some(&root.content.as_ref()?.base)
+            Some((&root.scope, &root.content.as_ref()?.base))
         };
         let current = |at: usize| {
             rows.get(at)
@@ -1270,20 +1270,28 @@ pub(super) fn retain(
             && !differs(&first, &second)
             && !differs(&second, &first)
     };
+    // The state stored at a position. Two there say nothing, as for every other reader.
+    let only = |rank: usize| {
+        let mut there = candidates.iter().filter(|(at, _)| *at == rank);
+        let (_, state) = there.next()?;
+        there.next().is_none().then_some(*state)
+    };
     let mut same = BTreeMap::new();
     for pin in timeline.pins {
         let Some(&there) = ranks.get(pin.as_str()) else {
             continue;
         };
-        let Some((_, stored)) = candidates.iter().find(|(rank, _)| *rank == there) else {
-            continue;
-        };
         let Some((feature_rank, feature)) = kept.range(..there).next_back() else {
             continue;
         };
-        if let Some((at, _)) = chosen.get(feature_rank) {
-            if alike(*at, *stored) {
-                same.insert(pin.clone(), (*at, (*feature).to_owned()));
+        let Some((at, _)) = chosen.get(feature_rank) else {
+            continue;
+        };
+        let here = candidates.iter().find(|(_, state)| state == at);
+        let here = here.and_then(|(rank, _)| only(*rank));
+        if let (Some(here), Some(stored)) = (here, only(there)) {
+            if alike(here, stored) {
+                same.insert(pin.clone(), (here, (*feature).to_owned()));
             }
         }
     }
