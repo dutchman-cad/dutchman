@@ -2280,6 +2280,12 @@ fn convert(
             println!("{pitch}");
         }
     }
+    // The report names the missing files of the whole assembly. One part converted alone lacks
+    // none of them; a sub-assembly converted with the parts inside it can.
+    let alone = options.part.is_some_and(|part| !part.children);
+    if alone && report.get("ok") == Some(&Value::Bool(true)) {
+        return ExitCode::from(crate::exit_codes::SUCCESS);
+    }
     exit(&report)
 }
 

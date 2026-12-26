@@ -5105,10 +5105,12 @@ fn a_conversion_the_machine_cannot_finish_stops_early_naming_the_largest_parts()
     assert!(stderr.contains("dutchman diagnose"), "{stderr}");
     assert!(stderr.contains("--part N"), "{stderr}");
     assert!(!output.exists());
-    // The override converts anyway; so does converting one part.
+    // The override converts anyway; so does converting one part. The whole design lacks a
+    // linked file, the part alone does not.
     let mut forced = args.to_vec();
     forced.push("--no-memory-check");
-    assert!(dutchman_with(&forced, &env).status.success());
+    assert_eq!(dutchman_with(&forced, &env).status.code(), Some(3));
+    assert!(output.is_file());
     let mut one = args.to_vec();
     one.extend(["--part", leaf.as_str()]);
     assert!(dutchman_with(&one, &env).status.success());
