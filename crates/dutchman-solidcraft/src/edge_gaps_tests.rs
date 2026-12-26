@@ -369,6 +369,105 @@ fn a_shared_note_needs_no_second_read_unless_a_body_may_be_gone() {
     assert_eq!(named("Sketch", "visible", [&b, &b, &b], ""), ["C", "A"]);
 }
 
+/// A host that rolls the design back: its answer after each import, and what a second read of
+/// an import tells.
+#[derive(Debug)]
+struct Rolling(BTreeMap<u64, Value>, Vec<String>);
+
+impl SolidCraftEvaluator for Rolling {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Err("not used".to_owned())
+    }
+    fn import_warnings(&self, _: &[u8], _: Duration, _: &str) -> Option<Vec<String>> {
+        Some(self.1.clone())
+    }
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        _: Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        let mut at = None;
+        let answers = commands.iter().map(|command| {
+            if command["command"] == "timeline.roll_to" {
+                at = command["params"]["feature"].as_u64();
+                return json!({});
+            }
+            assert_eq!(command["command"], "document.inspect");
+            self.0[&at.unwrap()].clone()
+        });
+        Ok(answers.collect())
+    }
+}
+
+/// After a step that may use bodies up, each import's notes come from the design rolled back to
+/// it. Only an import whose list may lack a gap there is read again.
+#[test]
+fn a_design_with_other_steps_lists_the_notes_after_each_import() {
+    let (a, b, c) = (
+        line("A", 2, "0.02"),
+        line("B", 3, "0.5"),
+        line("C", 3, "0.6"),
+    );
+    let container = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+    let blob = container.step_blob().to_owned();
+    let design = container
+        .finish(&json!({"features": [
+            {"id": 1, "type": "import", "step_blob": blob},
+            {"id": 2, "type": "extrude"},
+            {"id": 3, "type": "import", "step_blob": blob}
+        ]}))
+        .unwrap();
+    let rows = |rolled: bool| {
+        json!([
+            {"id": 1, "type": "BaseFeature", "warning": format!("{a} (+2 more)")},
+            {"id": 2, "type": "Extrude", "rolled_back": rolled},
+            {"id": 3, "type": "BaseFeature", "warning": format!("{a} (+2 more)"), "rolled_back": rolled}
+        ])
+    };
+    let mut result = evaluation(&["A", "B", "C", "D"], "");
+    result["timeline"] = rows(false);
+    result["defects"] = json!([]);
+    let answer = |rolled: bool, notes: &[&String]| {
+        let defects: Vec<Value> = notes
+            .iter()
+            .map(|note| json!({"body": "Body", "kind": "repaired", "detail": note}))
+            .collect();
+        json!({"timeline": rows(rolled), "defects": defects})
+    };
+    let named = |first: Value, last: Value| {
+        let host = Rolling([(1, first), (3, last)].into(), vec![line("D", 3, "0.7")]);
+        let mut report = Report::default();
+        record(&result, &design, &host, Duration::from_secs(1), &mut report);
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("geometry/edge-gaps-not-listed")));
+        let mut names: Vec<_> = report.edge_gaps().iter().map(|g| g.name.clone()).collect();
+        names.sort();
+        names
+    };
+    let (first, last) = (answer(true, &[&a, &b]), answer(false, &[&a, &c]));
+    assert_eq!(named(first.clone(), last.clone()), ["A", "B", "C"]);
+    // The list lacks the gap that is shown, the design wasn't rolled back, or there is no list.
+    let lacking = answer(true, &[&b]);
+    for bad in [
+        lacking,
+        answer(false, &[&a, &b]),
+        json!({"error": "refused"}),
+    ] {
+        assert_eq!(named(bad, last.clone()), ["A", "C", "D"]);
+    }
+    let mut refused = first;
+    let part = json!({"component": 1, "kind": "refused", "detail": "solid 'E': refused"});
+    refused["defects"].as_array_mut().unwrap().push(part);
+    assert_eq!(named(refused, last), ["A", "C", "D"]);
+}
+
 #[test]
 fn a_suppressed_import_says_nothing() {
     let mut result = evaluation(&["Cover"], &line("Cover", 51, "0.36"));
