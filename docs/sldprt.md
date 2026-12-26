@@ -428,11 +428,12 @@ for a measured input body. A region that is too small is rebuilt from the measur
 input boxes with the existing margin and size limits, then checked again. This can
 retain consecutive outside cuts; all other result and replay checks still apply.
 
-When model checks fail after the existing retries, we convert the remaining bodies
-only when each error is attributed to a body and the retained model passes the
+When model checks fail, we give up only what the errors name: a body loses its
+shape, a history step loses its editability, and the retained model must pass the
 checks again. We name each omitted body in a dropped `body.check-failed` loss
-and mark the result partial. Unattributed failures and failures affecting every
-body still stop conversion.
+and mark the result partial. If an error names nothing we can leave out, we drop
+the history and check the geometry alone. Errors that remain there with no owner,
+and failures affecting every body, still stop conversion.
 
 When a void in one solid of a SolidWorks part can't be written as a closed shell, we
 leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names

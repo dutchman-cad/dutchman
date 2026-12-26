@@ -3098,7 +3098,11 @@ and `owner_ordinals` (zero-based source timeline positions). No source identitie
 or finding text occur in this diagnostic message. An owner may be inferred from a
 missing selection anchor even when `names_feature_or_pick` is false.
 `history/validation-recovery` distinguishes unavailable ownership, a failed
-candidate recheck, and accepted feature-local recovery.
+candidate recheck, and accepted feature-local recovery. Each step given up is also named in a
+`degraded` loss with this code and the subject `step <name>`; its shape is not affected. A sketch,
+constraint, parameter, or stored state left out has the subject `design record <name>`.
+A `dropped` `model.check-failed` loss counts the records that failed a check and belong to no
+single body, such as an unused curve or surface.
 Recovery also distinguishes unavailable recipe definitions and failures to
 serialize or encode refusal recipes from missing ownership. These failures no
 longer report that feature ownership is unavailable. Diagnostic ownership and
