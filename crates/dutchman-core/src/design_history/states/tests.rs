@@ -1135,6 +1135,32 @@ fn stays_apart_after(between: &[Value], second: impl Fn(&Value, &Value) -> Value
     )
 }
 
+#[test]
+fn a_last_join_is_read_against_the_finished_model() {
+    // Nothing is stored after the last step: the model as it is now is that state.
+    let read = |status: &str, joined: bool| {
+        let ir = history(|_, _| Vec::new());
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        let first = serde_json::to_value(&ir.geometry).unwrap();
+        let mut finished = with_second(&first, "synthetic:cube:");
+        if joined {
+            finished["faces"].as_array_mut().unwrap().remove(0);
+        }
+        wire["geometry"] = finished;
+        wire["design"]["evaluations"] = json!([state(1, 1, &first)]);
+        wire["design"]["scopes"][0]["current"] = json!([{
+            "at":{"kind":"after","value":{"kind":"feature","value":feature_id(2)}},
+            "bodies":["synthetic:cube:body#0","synthetic:second:body#0"],
+            "poses":[],"status":status}]);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        super::StateIndex::new(&ir).joins_nothing(&feature_id(2))
+    };
+    assert!(read("current", false));
+    assert!(!read("stale", false));
+    // The first body lost a face, so the step changed it.
+    assert!(!read("current", true));
+}
+
 /// Both sets of records in one state.
 fn beside(a: &Value, b: &Value) -> Value {
     let mut both = a.clone();

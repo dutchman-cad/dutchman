@@ -316,6 +316,22 @@ fn the_stored_body_tells_which_side_of_a_shared_line_a_whole_sketch_fills() {
 }
 
 #[test]
+fn the_finished_body_tells_which_side_of_a_shared_line_the_last_step_fills() {
+    let sides = |low, high| {
+        let mut wire = crate::ir_wire::to_value(&shared_line(None)).unwrap();
+        wire["geometry"] = block("part", low, high);
+        let bodies = json!([wire["geometry"]["bodies"][0]["id"]]);
+        wire["design"]["scopes"][0]["current"] = json!([{
+            "at":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}},
+            "bodies":bodies,"poses":[],"status":"current"}]);
+        regions(&crate::ir_wire::from_str(&wire.to_string()).unwrap()).unwrap()
+    };
+    assert_eq!(sides([0.; 3], [4., 10., 5.]), [FIRST]);
+    let second = sides([4., 0., 0.], [10., 10., 5.]);
+    assert_eq!(second, [vec![101, 110, 111, 112]]);
+}
+
+#[test]
 fn a_whole_sketch_that_no_stored_body_settles_is_refused_for_its_curves() {
     let missing = regions(&shared_line(None)).unwrap_err();
     assert!(missing.contains("not uniquely closed"), "{missing}");
