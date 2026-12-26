@@ -123,6 +123,8 @@ pub(crate) struct Proof {
     input_faces: Vec<Proof>,
     pub(crate) inferred_target: bool,
     pub(crate) inferred_body: bool,
+    /// The entry of a stepped hole that starts on a datum: only confirmed, never written.
+    pub(crate) datum_entry: bool,
 }
 
 /// Maps the faces `value` selects (a `historical_faces` profile) of `feature` to a sketch of
@@ -189,6 +191,7 @@ pub(super) fn map(
         input_faces: Vec::new(),
         inferred_target: false,
         inferred_body: false,
+        datum_entry: false,
     };
     let (sketch, mapped) = proof.sketch(false)?;
     let key = format!(
@@ -418,6 +421,7 @@ pub(super) fn transform_proof(
                 input_faces: Vec::new(),
                 inferred_target: false,
                 inferred_body: false,
+                datum_entry: false,
             },
         }
         .existing(),
@@ -913,6 +917,7 @@ fn entry_face(
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            datum_entry: false,
         },
     }))
 }
@@ -1350,6 +1355,7 @@ pub(super) fn cylinder_end(
         input_faces: Vec::new(),
         inferred_target: false,
         inferred_body: false,
+        datum_entry: false,
     });
     Ok(point)
 }
@@ -2394,6 +2400,7 @@ mod tests {
                     input_faces: Vec::new(),
                     inferred_target: false,
                     inferred_body: false,
+                    datum_entry: false,
                 },
             }
         };
@@ -2747,6 +2754,7 @@ mod tests {
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            datum_entry: false,
         };
         let rebuilt = edges
             .iter()
@@ -3020,6 +3028,7 @@ mod tests {
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            datum_entry: false,
         }
     }
 
@@ -3176,6 +3185,7 @@ mod tests {
             input_faces: Vec::new(),
             inferred_target: false,
             inferred_body: false,
+            datum_entry: false,
         };
         let mut row = dutchman_core::FeatureOutcome {
             source_id: Some("feature-a".to_owned()),
@@ -3455,6 +3465,7 @@ pub(super) fn inferred_hole_target(placements: &[Value]) -> Result<super::blend:
         input_faces: Vec::new(),
         inferred_target: true,
         inferred_body: false,
+        datum_entry: false,
     };
     Ok(EntryFace {
         point: proof.origin,
@@ -3726,6 +3737,18 @@ mod inferred_hole_tests {
     }
 
     #[test]
+    fn a_stepped_hole_needs_its_datum_on_the_entry_face() {
+        let on = proof(&[[2.0, 2.0, 0.0]]);
+        assert_eq!(
+            prove_datum_entry(&on, &replay()).unwrap(),
+            on.entry.unwrap().0
+        );
+        assert!(prove_datum_entry(&proof(&[[2.0, 2.0, 1.0]]), &replay())
+            .unwrap_err()
+            .contains("not proven to lie on the face it enters"));
+    }
+
+    #[test]
     fn unstated_hole_target_requires_one_face_for_every_position() {
         let p = proof(&[[2.0, 2.0, 0.0], [7.0, 7.0, 0.0]]);
         let mut r = replay();
@@ -3749,6 +3772,23 @@ mod inferred_hole_tests {
             .unwrap_err()
             .contains("no rebuilt face"));
     }
+}
+
+/// Defer the entry of a stepped hole that starts on a datum: SolidCraft cuts the recess from
+/// the face the hole enters, so that face has to lie on the datum.
+pub(super) fn datum_hole_entry(placements: &[Value]) -> Result<super::blend::Pending, String> {
+    let mut pending = inferred_hole_target(placements)?;
+    if let Some(proof) = &mut pending.face {
+        proof.datum_entry = true;
+    }
+    Ok(pending)
+}
+
+/// The unchanged drilling direction, once one rebuilt face holds every position.
+pub(super) fn prove_datum_entry(proof: &Proof, replay: &Replay) -> Result<V3, String> {
+    const GAP: &str = "its counterbore or countersink starts on a datum that is not proven to lie on the face it enters; SolidCraft would cut it from that face";
+    infer_hole_target(proof, replay).map_err(|_| GAP)?;
+    Ok(proof.entry.ok_or(GAP)?.0)
 }
 
 pub(super) fn inferred_hole_body(

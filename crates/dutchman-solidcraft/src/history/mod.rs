@@ -3356,6 +3356,9 @@ pub(crate) fn prove_blends(
                                 Ok(Proven::Bodies { added, flipped })
                             },
                         ),
+                        Some(face) if face.datum_entry => {
+                            face_profile::prove_datum_entry(face, before).map(Proven::Hole)
+                        }
                         Some(face) if face.inferred_target => {
                             face_profile::infer_hole_target(face, before).map(Proven::InferredHole)
                         }
