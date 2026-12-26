@@ -136,23 +136,33 @@ impl Oval {
         // The furthest the full ellipse comes from the circle's plane.
         let lift = dot(offset, axis).abs() + dot(self.major, axis).hypot(dot(self.minor, axis));
         let (long, short, gap) = (size(self.major), size(self.minor), size(offset));
-        // The distance from the circle's center changes along the ellipse by at most this much
-        // for each unit of its parameter: the half axes are square to each other, so only their
-        // difference and the distance between the centers change it.
-        let nearest = long.min(short) - gap;
-        let rate = ((long * long - short * short).abs() / 2.0 + gap * long.max(short)) / nearest;
+        let longest = long.max(short);
+        // With the half axes square to each other, only their difference and the distance
+        // between the centers change the distance from the circle's center along the ellipse.
+        let (oval, shift) = ((long * long - short * short).abs(), gap * longest);
         let (from, to) = self.range;
         let step = (to - from) / f64::from(STEPS);
-        // So no point between two steps is further off than the nearer one by more than this.
-        let between = rate * step / 2.0;
-        if nearest <= 0.0 || !between.is_finite() || !lift.is_finite() || lift > END {
+        let half = step.abs() / 2.0;
+        // How much further off than the point at `t` any point within half a step of it can be:
+        // by the slope there, and by the most that the slope can change on the way.
+        let between = |t: f64, radial: V3| {
+            let along = add(scale(self.major, -t.sin()), scale(self.minor, t.cos()));
+            let nearest = size(radial) - longest * half;
+            let slope = (oval / 2.0 + shift) / nearest;
+            let bend = (oval + shift + slope * slope) / nearest;
+            let off = dot(radial, along).abs() / size(radial) * half + bend * half * half / 2.0;
+            (nearest > 0.0 && off.is_finite()).then_some(off)
+        };
+        if !lift.is_finite() || lift > END {
             return false;
         }
         let mut turn = 0.0;
         let mut last: Option<V3> = None;
         for i in 0..=STEPS {
-            let radial = sub(self.at(from + step * f64::from(i)), circle.center);
-            if (size(radial) - circle.radius).abs() + between > END {
+            let t = from + step * f64::from(i);
+            let radial = sub(self.at(t), circle.center);
+            let off = (size(radial) - circle.radius).abs();
+            if !between(t, radial).is_some_and(|more| off + more <= END) {
                 return false;
             }
             if let Some(last) = last {
@@ -500,6 +510,27 @@ mod tests {
             ..edge
         };
         assert_eq!(select(&input, &part(vec![back])), Ok((0, 0)));
+    }
+
+    /// A short arc around the end of an ellipse that is far from round is still almost an arc of
+    /// a circle, though of one with another center.
+    #[test]
+    fn a_short_arc_of_an_oval_is_picked_on_the_circle_measured_for_it() {
+        for (long, short, reach) in [(106.418, 100.0, 0.05), (28.28, 20.0, 0.05)] {
+            let end = |t: f64| [long * f64::cos(t), short * f64::sin(t), 0.0];
+            let input = input(
+                (end(-reach), end(reach)),
+                [long, 0.0, 0.0],
+                [0.0, short, 0.0],
+                json!({"kind": "ellipse", "center": xyz([0.0; 3]), "axis": xyz([0.0, 0.0, 1.0]),
+                    "major_direction": xyz([1.0, 0.0, 0.0]), "major_radius": long,
+                    "minor_radius": short}),
+                [-reach, reach],
+            )
+            .unwrap();
+            let edge = round(&input, measured(&input));
+            assert_eq!(select(&input, &part(vec![edge])), Ok((0, 0)), "{long}");
+        }
     }
 
     #[test]

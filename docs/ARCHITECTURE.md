@@ -469,7 +469,7 @@ evaluated over the edge's parameter range and passes through the edge's ends and
 Exactly one rebuilt edge must have those ends and a midpoint at the curve's middle parameter or
 halfway along it, with a length above the chord, at least 99% of the curve's and no more than
 it; no other rebuilt edge may reach the pick or have its midpoint within 0.01 mm of the curve.
-SolidCraft measures an ellipse that is almost round as a circle; such an edge maps when the whole
+SolidCraft measures an ellipse that is almost round as a circle; such an open edge maps when the whole
 elliptical arc lies within 0.001 mm of that circle and runs the same way round.
 The pick is the curve's point at its middle parameter. An edge SolidCraft splits, a variable
 radius, a 45-degree or offset-face chamfer and a sweep path are refused on these curves, and
