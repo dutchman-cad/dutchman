@@ -189,14 +189,15 @@ fn sync_preserves_board_options_in_the_module_arguments() {
         .filter(|call| !call.is_empty())
         .collect();
     assert_eq!(calls.len(), 2, "{calls:?}");
-    // Module scratch paths differ. Compare every other argument, preserving spaces in values.
+    // Module scratch paths differ, and Sync reaches the board through the record's folder.
+    // Compare the files, and every other argument exactly, with spaces in values.
     let stable_args = |call: &str| {
         let mut args = call.lines();
         let mut stable = Vec::new();
         while let Some(arg) = args.next() {
             if arg == "--out" {
                 assert!(args.next().is_some());
-            } else if arg == "--models" {
+            } else if matches!(arg, "read" | "--models") {
                 stable.push(arg.to_owned());
                 stable.push(
                     std::fs::canonicalize(args.next().unwrap())
