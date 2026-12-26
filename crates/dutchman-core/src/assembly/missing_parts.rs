@@ -131,6 +131,7 @@ mod tests {
             left_out: missing
                 .iter()
                 .map(|file| LeftOut {
+                    part_without_file: None,
                     name: None,
                     file: Some((*file).to_owned()),
                     reason: format!("{file}: not found"),

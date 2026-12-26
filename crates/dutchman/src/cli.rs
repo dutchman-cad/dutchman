@@ -2998,7 +2998,7 @@ mod output_tests {
             for version in [
                 "0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0", "0.56.0", "0.57.0",
                 "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
-                "0.66.0", "0.67.0", "0.68.0", "0.69.0", "0.70.0", "0.71.0", "0.72.0",
+                "0.66.0", "0.67.0", "0.68.0", "0.69.0", "0.70.0", "0.71.0", "0.72.0", "0.73.0",
             ] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
@@ -3415,6 +3415,75 @@ mod target_alias_tests {
 
 #[cfg(test)]
 mod integration_exit_contract {
+    #[test]
+    fn pathless_parts_return_three_while_missing_files_alone_return_zero() {
+        use dutchman_core::{Completeness, LeftOutGroup, Report, Stage};
+        use serde_json::{json, Value};
+
+        for (without_file, missing_file, copies) in [
+            (false, true, 1),
+            (true, false, 1),
+            (true, true, 1),
+            (true, false, 3),
+        ] {
+            let mut counts = Completeness {
+                placed: 1,
+                ..Default::default()
+            };
+            if without_file {
+                counts.left_out.push(LeftOutGroup {
+                    file: None,
+                    part_without_file: Some("Inside".into()),
+                    // Classification comes from the field, not these words.
+                    reason: "Synthetic omission".into(),
+                    stage: Stage::Input,
+                    count: copies,
+                });
+            }
+            if missing_file {
+                counts.left_out.push(LeftOutGroup {
+                    file: Some("Missing.sldprt".into()),
+                    part_without_file: None,
+                    reason: "Synthetic omission".into(),
+                    stage: Stage::Input,
+                    count: 1,
+                });
+            }
+            let mut report = Report::default();
+            report.set_completeness(counts);
+            let mut value = Value::Object(crate::json::success(
+                crate::json::CONVERT,
+                json!({}),
+                &report,
+            ));
+            crate::json::ensure_reason(&mut value);
+            assert_eq!(value["ok"], !without_file);
+            assert_eq!(
+                super::exit(&value),
+                std::process::ExitCode::from(if without_file { 3 } else { 0 })
+            );
+            if without_file {
+                assert_eq!(value["verification"]["status"], "partial");
+                assert_eq!(value["reason"]["code"], "parts_without_files");
+                assert_eq!(
+                    value["parts_without_files"]["parts"],
+                    json!([{"name":"Inside", "placements":copies}])
+                );
+                let message = crate::json::incomplete_message(&value).unwrap();
+                assert_eq!(Some(message.clone()), report.incomplete_message());
+                assert!(message.contains("Inside"));
+                assert_eq!(message.contains("Missing.sldprt"), missing_file);
+                assert!(crate::present::incomplete(&value));
+            } else {
+                assert!(value.get("parts_without_files").is_none());
+                assert_eq!(
+                    crate::json::missing_parts_message(&value).as_deref(),
+                    Some("The assembly is missing 1 part: Missing.sldprt.")
+                );
+            }
+        }
+    }
+
     #[test]
     fn partial_output_has_a_distinct_exit() {
         assert_eq!(

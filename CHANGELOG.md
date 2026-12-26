@@ -24,6 +24,7 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 - In some Fusion assemblies, the report says that a linked component isn't in the file although it is, and a part can be left at the origin. The report counts it as not placed. 0.6.4 does the same.
 - When Dutchman doesn't find the files of some parts, an assembly can end with exit code 0, although the report says that it's incomplete. 0.6.4 does the same.
 - Fusion: a component that was taken out with **Remove** can still appear in the converted assembly, and the report doesn't mention it. 0.6.4 does the same. Compare the parts with the original.
+- In an assembly, a part that is only placed mirrored can leave its unmirrored original as an extra body, and the report doesn't mention it. You can delete the extra body.
 - Fusion: a body that is hidden in the original can come out visible, and the report doesn't mention it. 0.6.4 does the same.
 - Fusion: with the final check turned off (`--no-verify`), a body that is hidden in the original can be missing, and the report doesn't mention it. 0.6.4 does the same.
 - In SolidWorks parts that start with an imported body, later steps can already be contained in that body. The shape is right, but changing those steps then changes nothing. 0.6.4 does the same.
@@ -32,6 +33,7 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 - Some large Fusion designs need more memory than many computers have. The conversion then stops at the memory limit and writes nothing. 0.6.4 does the same.
 - Onshape: if a Part Studio is rolled back to an earlier step, the later steps can be carried over too. With the check in SolidCraft, the part comes over as finished shape instead. With the check turned off, the shape can be wrong. 0.6.4 does the same.
 - FreeCAD: with the final check turned off, a body that ends before its last step can come over with its later steps, in a design with several bodies. The report calls it unverified. 0.6.4 does the same.
+- FreeCAD: a link to another link, and some Draft arrays, can be missing from the result without a warning. Compare the number of parts with your original.
 - In rare cases, a design opens without some bodies on a computer that has never opened it, without a warning. 0.6.4 does the same. Close SolidCraft without saving and open the design again. That brought the bodies back in every case we know of.
 - In SolidWorks parts with imported bodies, bodies can be missing without a warning. 0.6.4 does the same. Compare the number of bodies with the original.
 - Some SolidWorks parts come out with an extra flat surface beside the solid, and the report doesn't mention it. The solid itself is right, and you can delete the surface. 0.6.4 does the same.

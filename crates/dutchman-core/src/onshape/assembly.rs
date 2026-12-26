@@ -233,6 +233,7 @@ pub(crate) fn placed_parts(
                 &reason,
             );
             LeftOut {
+                part_without_file: None,
                 name: occurrence.name.clone(),
                 file: None,
                 reason,
@@ -420,6 +421,7 @@ impl Adapter<'_> {
             &reason,
         );
         self.assembly.left_out.push(LeftOut {
+            part_without_file: None,
             name,
             file: None,
             reason,

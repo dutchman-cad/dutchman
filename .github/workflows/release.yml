@@ -1,4 +1,5 @@
 name: Release
+run-name: Release ${{ inputs.tag || github.ref_name }}
 
 # Promote a successful candidate build from the exact release commit, without compiling.
 # Dry-run tags exercise download and verification without publishing.

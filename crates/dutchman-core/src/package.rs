@@ -1233,6 +1233,7 @@ fn left_out(
     );
     report.push_at(Stage::Input, Severity::Dropped, subject, reason.clone());
     assembly.left_out.push(LeftOut {
+        part_without_file: None,
         name: name.map(|name| clip(name, 64)),
         file: file.map(|file| clip(file, 128)),
         reason,

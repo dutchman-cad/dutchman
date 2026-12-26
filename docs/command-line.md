@@ -367,8 +367,8 @@ out and the archive converted again without it, so the other designs still conve
 names the design that was left out (at most three per archive). A stuck single-design file
 fails with a message naming it. Mapping and writing have no independent wall-clock limit.
 `convert-all --timeout` is a separate whole-file limit (1800 s by default): it stops that
-file's worker and reports failure. The desktop has no practical whole-file timeout, but the
-per-design limit above applies there too. **Stop** starts no further files and promptly terminates the isolated converter and its children. Closing the app ends its workers through their parent-exit
+file's worker and reports failure. The desktop has no practical whole-file timeout, also for
+**Update from source** in the Send to App window, but the per-design limit above applies there too. **Stop** starts no further files and promptly terminates the isolated converter and its children. Closing the app ends its workers through their parent-exit
 guard. The shared CLI supervisor separately allows a 30 s grace period when a shutdown
 flag is supplied; the desktop does not supply that flag. CLI version queries stop after 3 s; a CLI that gives no version can still be used for
 checks. Memory guards remain independent of these time limits.
@@ -664,7 +664,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.69). The current window is 0.62–0.72.
+default minor (currently 0.69). The current window is 0.63–0.73.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
