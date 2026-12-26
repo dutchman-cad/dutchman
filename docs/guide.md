@@ -2354,8 +2354,11 @@ to compare with, but SolidCraft didn't open the result or couldn't verify the hi
 already reported as smaller than its display mesh gets that one message. `--no-verify` skips the
 comparison.
 
-A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
-code. The result line then starts with "incomplete" and names the part.
+A part file that an assembly refers to, but that wasn't supplied, also returns exit code 3
+when output is written. The result line starts with "incomplete" and names the part.
+This includes missing linked or inserted Fusion designs. The JSON fields stay unchanged:
+missing linked parts alone keep `ok: true` and the existing verification status. Read
+`missing_linked_components` and `completeness.left_out` for the omissions.
 
 ### SolidCraft discovery on Linux
 
