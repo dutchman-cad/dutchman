@@ -154,20 +154,16 @@ fn noted_elsewhere<'a>(result: &'a Value, live: &[&'a Value]) -> Option<BTreeSet
 }
 
 /// The gaps that the list `defects` names while every imported body is still there. `None` when
-/// it may lack one: a gap that `shown` names is missing, or a part was refused. That can happen
-/// after its note was made; a part that wasn't imported never had one.
+/// one that `shown` names is missing. SolidCraft notes a gap as it makes the part a body, so a
+/// part that it doesn't import has none.
 fn listed(defects: &[Value], shown: &[&str]) -> Option<Vec<Found>> {
-    let made = defects.iter().all(|defect| {
-        let kind = defect.get("kind").and_then(Value::as_str);
-        defect.get("body").is_some_and(Value::is_string) || kind == Some("not_imported")
-    });
     let gaps: Vec<Found> = defects
         .iter()
         .filter_map(|defect| defect.get("detail")?.as_str())
         .flat_map(parse)
         .collect();
     let mut shown = shown.iter().flat_map(|warning| parse(warning));
-    (made && shown.all(|gap| gaps.contains(&gap))).then_some(gaps)
+    shown.all(|gap| gaps.contains(&gap)).then_some(gaps)
 }
 
 /// The gaps of the imports `cut`, each from the list SolidCraft gives when the design is rolled

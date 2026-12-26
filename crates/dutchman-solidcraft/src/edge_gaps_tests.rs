@@ -361,11 +361,12 @@ fn a_shared_note_needs_no_second_read_unless_a_body_may_be_gone() {
     assert_eq!(named("Sketch", "visible", all, ""), ["B", "A"]);
     assert_eq!(named("Extrude", "suppressed", all, ""), ["B", "A"]);
     assert_eq!(named("Extrude", "rolled_back", all, ""), ["B", "A"]);
-    // A part that wasn't imported never had such a note.
-    assert_eq!(named("Sketch", "visible", all, "not_imported"), ["B", "A"]);
-    // A step may have used a body up, a part was refused, or a note that is shown is missing.
+    // A part that isn't in the design never had such a note.
+    for lost in ["not_imported", "refused"] {
+        assert_eq!(named("Sketch", "visible", all, lost), ["B", "A"]);
+    }
+    // A step may have used a body up, or a note that is shown is missing.
     assert_eq!(named("Extrude", "visible", all, ""), ["C", "A"]);
-    assert_eq!(named("Sketch", "visible", all, "refused"), ["C", "A"]);
     assert_eq!(named("Sketch", "visible", [&b, &b, &b], ""), ["C", "A"]);
 }
 
@@ -452,7 +453,7 @@ fn a_design_with_other_steps_lists_the_notes_after_each_import() {
         names
     };
     let (first, last) = (answer(true, &[&a, &b]), answer(false, &[&a, &c]));
-    assert_eq!(named(first.clone(), last.clone()), ["A", "B", "C"]);
+    assert_eq!(named(first, last.clone()), ["A", "B", "C"]);
     // The list lacks the gap that is shown, the design wasn't rolled back, or there is no list.
     let lacking = answer(true, &[&b]);
     for bad in [
@@ -462,10 +463,6 @@ fn a_design_with_other_steps_lists_the_notes_after_each_import() {
     ] {
         assert_eq!(named(bad, last.clone()), ["A", "C", "D"]);
     }
-    let mut refused = first;
-    let part = json!({"component": 1, "kind": "refused", "detail": "solid 'E': refused"});
-    refused["defects"].as_array_mut().unwrap().push(part);
-    assert_eq!(named(refused, last), ["A", "C", "D"]);
 }
 
 #[test]
