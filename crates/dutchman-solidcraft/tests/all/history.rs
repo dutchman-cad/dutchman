@@ -18011,31 +18011,117 @@ fn a_draft_in_the_source_terms_is_refused_when_the_rebuilt_result_differs() {
     );
 }
 
-/// A cut back from a face of the cube, whose stored result also holds the edge `extra` at half its
-/// height, where the rebuilt body has none. Whether the cut is kept, and what the report says.
-fn reverse_face_start_beside(extra: Value) -> (bool, String) {
+/// Where the stored result of a step holds an edge that the rebuilt body lacks.
+#[derive(Clone, Copy, Debug)]
+enum Extra {
+    /// In a wire body of its own, as cadmpeg writes an edge the source saved on its own.
+    Saved,
+    /// Beside the faces of the solid.
+    InSolid,
+    /// Around the face of a body of its own, of this kind.
+    WithFace(&'static str),
+}
+
+/// Moves the edge "test:extra:edge#0", which the legacy rows can only put into the solid, to where
+/// `extra` says in the stored shapes of `model` that hold it.
+fn place_extra_edge(model: &mut Model, extra: Extra) {
+    let (kind, with_face) = match extra {
+        Extra::InSolid => return,
+        Extra::Saved => ("wire", false),
+        Extra::WithFace(kind) => (kind, true),
+    };
+    let id = |of: &str| format!("test:extra:{of}#0");
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut moved = false;
+    for state in wire["design"]["evaluations"].as_array_mut().unwrap() {
+        let records = &mut state["content"]["delta"]["records"];
+        let mut held = false;
+        for shell in records["shells"].as_array_mut().into_iter().flatten() {
+            let members = shell["members"].as_array_mut().unwrap();
+            let before = members.len();
+            members.retain(|member| member["id"] != id("edge"));
+            held |= members.len() < before;
+        }
+        if !held {
+            continue;
+        }
+        moved = true;
+        let mut add = |arena: &str, row: Value| {
+            let rows = records[arena].as_array_mut().unwrap();
+            rows.push(row);
+            rows.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        };
+        let edge = json!({"kind": "wire_edge", "id": id("edge")});
+        let members = if with_face { json!([]) } else { json!([edge]) };
+        add("bodies", json!({"id": id("body"), "kind": kind}));
+        add(
+            "regions",
+            json!({"id": id("region"), "body": id("body"), "shells": [id("shell")]}),
+        );
+        add(
+            "shells",
+            json!({"id": id("shell"), "region": id("region"), "members": members}),
+        );
+        if with_face {
+            let plane = json!({"kind": "plane", "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0}, "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}});
+            add(
+                "surfaces",
+                json!({"id": id("surface"), "geometry": {"kind": "solved", "value": plane}}),
+            );
+            add(
+                "faces",
+                json!({"id": id("face"), "shell": id("shell"), "surface": id("surface"),
+                    "sense": "forward", "loops": {"kind": "unspecified", "loops": [id("loop")]}}),
+            );
+            add(
+                "loops",
+                json!({"id": id("loop"), "face": id("face"), "boundary": {"kind": "ring",
+                    "coedges": [id("coedge")], "vertex_uses": []}}),
+            );
+            add(
+                "coedges",
+                json!({"id": id("coedge"), "owner_loop": id("loop"), "edge": id("edge"),
+                    "radial_next": id("coedge"), "sense": "forward", "pcurves": []}),
+            );
+        }
+    }
+    assert!(moved, "no stored shape holds the edge");
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+}
+
+/// A cut back from a face of the cube, whose stored result also holds an edge at half its height,
+/// where the rebuilt body has none. Whether the cut is kept, and what the report says.
+fn reverse_face_start_beside(extra: Extra) -> (bool, String) {
     let mut model = face_ended_extrude(true, 0.0, true);
     let mut wire = unshared_value(&model.ir).unwrap();
     let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
     definition["direction"] = json!({"kind":"reversed_profile_normal"});
     definition["op"] = json!("cut");
     let witnesses = start_section_witnesses(&mut wire, 10.0, -1.0, 0.0, false);
-    let point = |x: f64| json!({"x":x,"y":2.0,"z":5.0});
-    let mut row = json!({"edge":"test:extra:edge#0", "start":point(2.0), "interior":point(5.0),
-        "end":point(8.0), "faces":[], "supports":[], "tangent":{"x":1.0,"y":0.0,"z":0.0}});
-    for (key, value) in extra.as_object().unwrap() {
-        row[key] = value.clone();
-    }
-    let states = wire["model"]["feature_input_topologies"]
-        .as_array_mut()
-        .unwrap();
-    let state = states.last_mut().unwrap();
-    state["edges"]
+    let point = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+    let state = wire["model"]["feature_input_topologies"]
         .as_array_mut()
         .unwrap()
-        .push(row["edge"].clone());
-    state["edge_geometry"].as_array_mut().unwrap().push(row);
+        .last_mut()
+        .unwrap();
+    // The edges at the far end surround the face the cut leaves on the solid.
+    let cap = "test:section:face#cap";
+    for row in state["edge_geometry"].as_array_mut().unwrap() {
+        row["faces"] = json!([cap]);
+    }
+    state["faces"] = json!([cap]);
+    state["face_geometry"] = json!([{"face": cap, "reversed": false, "surface": {"kind": "plane",
+        "origin": point(0.0, 0.0, 8.0), "normal": point(0.0, 0.0, 1.0),
+        "u_axis": point(1.0, 0.0, 0.0)}}]);
+    let edge = "test:extra:edge#0";
+    state["edges"].as_array_mut().unwrap().push(json!(edge));
+    state["edge_geometry"].as_array_mut().unwrap().push(json!({
+        "edge": edge, "start": point(2.0, 2.0, 5.0), "interior": point(5.0, 2.0, 5.0),
+        "end": point(8.0, 2.0, 5.0), "faces": [], "supports": [],
+        "tangent": point(1.0, 0.0, 0.0)}));
     *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    place_extra_edge(&mut model, extra);
     let writer = trim_extent_writer()
         .replay(Verification::Auto)
         .evaluator(std::sync::Arc::new(StartSectionEvaluator(witnesses)));
@@ -18049,22 +18135,25 @@ fn reverse_face_start_beside(extra: Value) -> (bool, String) {
 
 #[test]
 fn an_edge_the_source_saves_on_its_own_is_not_missed_on_the_rebuilt_body() {
-    let (kept, line) = reverse_face_start_beside(json!({"saved_edge": true}));
+    let (kept, line) = reverse_face_start_beside(Extra::Saved);
     assert!(kept, "{line}");
 }
 
 #[test]
 fn an_edge_of_a_body_the_replay_lacks_still_stops_the_history() {
     for extra in [
-        // An edge of a sheet body, also if it were called a saved one.
-        json!({"faces": ["test:sheet:face#0"]}),
-        json!({"faces": ["test:sheet:face#0"], "saved_edge": true}),
-        // An edge without a face, of which nothing says that it was saved on its own.
-        json!({}),
+        Extra::WithFace("sheet"),
+        // A body with a face is a sheet, also if it were called a wire.
+        Extra::WithFace("wire"),
+        // Nothing says that this edge was saved on its own.
+        Extra::InSolid,
     ] {
         let (kept, line) = reverse_face_start_beside(extra);
-        assert!(!kept, "{line}");
-        assert!(line.contains("stored result edge samples"), "{line}");
+        assert!(!kept, "{extra:?}: {line}");
+        assert!(
+            line.contains("stored result edge samples"),
+            "{extra:?}: {line}"
+        );
     }
 }
 
