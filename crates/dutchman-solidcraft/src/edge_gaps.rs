@@ -113,12 +113,32 @@ fn parse(warning: &str) -> Vec<Found> {
         .collect()
 }
 
-/// Whether SolidCraft left lines out of `warning`: it ends "(+N more)".
-fn truncated(warning: &str) -> bool {
-    warning
-        .strip_suffix(" more)")
-        .and_then(|rest| rest.rsplit_once(" (+"))
-        .is_some_and(|(_, count)| !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()))
+/// How many notes SolidCraft left out of `warning`: it ends "(+N more)".
+fn left_out(warning: &str) -> Option<usize> {
+    let (_, count) = warning.strip_suffix(" more)")?.rsplit_once(" (+")?;
+    if !count.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    count.parse().ok()
+}
+
+/// The notes that the `warnings` of a design's imports leave out, from the list SolidCraft gives
+/// of what its imports noted about the bodies. `None` unless that is every one of them: it holds
+/// none about a file as a whole, or about a body that a later step used up, and an older
+/// SolidCraft or the full evaluation gives no such list.
+fn noted_elsewhere<'a>(result: &'a Value, warnings: &[&str]) -> Option<BTreeSet<&'a str>> {
+    let hidden = warnings
+        .iter()
+        .filter_map(|warning| left_out(warning))
+        .try_fold(0_usize, usize::checked_add)?;
+    let notes: BTreeSet<&str> = result
+        .get("defects")?
+        .as_array()?
+        .iter()
+        .filter_map(|defect| defect.get("detail")?.as_str())
+        .filter(|note| !warnings.iter().any(|warning| warning.contains(note)))
+        .collect();
+    (notes.len() == hidden).then_some(notes)
 }
 
 /// Each body's box diagonal in millimeters, the largest where several share a name.
@@ -219,8 +239,9 @@ fn step_blobs(design: &[u8], features: &BTreeSet<u64>) -> Option<(Vec<Vec<u8>>, 
 }
 
 /// Records what `result`, SolidCraft's evaluation of the finished `design`, says of edges off
-/// their faces. Where a feature kept only its first warnings, its STEP import is read again
-/// for the full list, within `budget`.
+/// their faces. Where a feature kept only its first warnings and `result` doesn't hold the others
+/// elsewhere, its STEP import is read again for the full list, within `budget`. That takes as
+/// long as the first import: SolidCraft doesn't find a file by itself among its stored imports.
 pub(crate) fn record(
     result: &Value,
     design: &[u8],
@@ -230,6 +251,7 @@ pub(crate) fn record(
 ) {
     let mut found = Vec::new();
     let mut cut = BTreeSet::new();
+    let mut warnings = Vec::new();
     for row in result
         .get("timeline")
         .and_then(Value::as_array)
@@ -244,11 +266,17 @@ pub(crate) fn record(
             continue;
         }
         found.extend(parse(warning));
-        if truncated(warning) {
+        warnings.push(warning);
+        if left_out(warning).is_some() {
             cut.extend(row.get("id").and_then(Value::as_u64));
         }
     }
-    if !cut.is_empty() {
+    let elsewhere = (!cut.is_empty())
+        .then(|| noted_elsewhere(result, &warnings))
+        .flatten();
+    if let Some(notes) = elsewhere {
+        found.extend(notes.into_iter().flat_map(parse));
+    } else if !cut.is_empty() {
         let started = Instant::now();
         let mut stopped = false;
         let (steps, all) = step_blobs(design, &cut).unwrap_or_default();

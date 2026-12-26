@@ -91,8 +91,8 @@ fn both_number_forms_and_several_solids_are_read() {
             found("Bob's lid; left", 2, 0.36)
         ]
     );
-    assert!(truncated(&warning));
-    assert!(!truncated(&line("Cover", 1, "0.36")));
+    assert!(left_out(&warning).is_some());
+    assert_eq!(left_out(&line("Cover", 1, "0.36")), None);
 }
 
 #[test]
@@ -275,6 +275,51 @@ fn a_cut_list_is_read_again_from_the_step_import() {
     let names: Vec<_> = report.edge_gaps().iter().map(|g| g.name.as_str()).collect();
     assert_eq!(names, ["B", "A"]);
     assert!(report.incomplete_message().unwrap().contains("\"B\""));
+}
+
+/// The gaps that are named when an import's warning shows the note of "A" and leaves out
+/// `hidden` more, SolidCraft lists `defects`, and only a second read tells of "C".
+fn named_with(hidden: usize, defects: &[String]) -> Vec<String> {
+    let design = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+    let blob = design.step_blob().to_owned();
+    let design = design
+        .finish(&json!({"features": [{"id": 1, "type": "import", "step_blob": blob}]}))
+        .unwrap();
+    let shown = line("A", 2, "0.02");
+    let mut result = evaluation(&["A", "B", "C"], &format!("{shown} (+{hidden} more)"));
+    result["defects"] = defects
+        .iter()
+        .map(|note| json!({"body": "Body", "kind": "Repaired", "detail": note}))
+        .collect();
+    let mut report = Report::default();
+    let again = Host(Some(vec![line("C", 3, "0.5")]));
+    record(
+        &result,
+        &design,
+        &again,
+        Duration::from_secs(1),
+        &mut report,
+    );
+    let gaps = report.edge_gaps().iter();
+    gaps.map(|gap| gap.name.clone()).collect()
+}
+
+#[test]
+fn a_cut_list_that_the_design_holds_in_full_is_not_read_again() {
+    let (a, b) = (line("A", 2, "0.02"), line("B", 3, "0.5"));
+    let seam = "solid 'B': 1 seam edges added to faces that wind around their surface".to_owned();
+    assert_eq!(
+        named_with(1, &[a.clone(), b.clone(), b.clone()]),
+        ["B", "A"]
+    );
+    assert_eq!(
+        named_with(2, &[seam.clone(), a.clone(), b.clone()]),
+        ["B", "A"]
+    );
+    // One note is in neither list: it can be the one that counts.
+    assert_eq!(named_with(3, &[a.clone(), b, seam]), ["C", "A"]);
+    assert_eq!(named_with(1, &[a]), ["C", "A"]);
+    assert_eq!(named_with(1, &[]), ["C", "A"]);
 }
 
 #[test]
