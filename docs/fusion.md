@@ -38,7 +38,10 @@ it confirm the assumed faces:
 
 - For an extrude, the shape after it has a new flat face with the picked face's outline, at the
   distance the extrude states. After a join or a cut the picked face itself is gone.
-- For Delete Face and Move Face, exactly the picked faces have left their surfaces.
+- For Delete Face and Move Face, exactly the picked faces have left their surfaces. Where a
+  model is too large to read whole, or has a face that can't be read, only the bodies the step
+  changed are compared: every other body is stored the same way before and after, so none of its
+  faces moved.
 
 Every other face of the shape before is tried as well, and the pick stands only when none of them
 fits. The refusal says whether the shapes point to another face, fit several, or don't show the
