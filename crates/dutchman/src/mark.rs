@@ -72,6 +72,16 @@ pub fn path_digest(path: &Path) -> String {
 impl Made {
     /// What the conversion of `input` with `options` records; `None` when `input` cannot be read.
     pub fn of(input: &Path, options: Value, target: String) -> Option<Made> {
+        if input.is_dir() {
+            let source = crate::odb_source::Snapshot::read(input).ok()?;
+            return Some(Made {
+                source_name: input.file_name()?.to_string_lossy().into_owned(),
+                source_sha256: source.digest,
+                source_path_sha256: path_digest(input),
+                options,
+                target,
+            });
+        }
         let mut file = std::fs::File::open(input).ok()?;
         let mut digest = Sha256::new();
         let mut buffer = vec![0_u8; 1 << 20];

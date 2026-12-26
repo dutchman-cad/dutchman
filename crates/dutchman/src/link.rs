@@ -27,6 +27,8 @@ pub fn path_for(output: &Path) -> PathBuf {
 #[derive(Clone, Debug)]
 pub struct Source {
     sha256: Option<String>,
+    folder: Option<Box<crate::odb_source::Snapshot>>,
+    error: Option<String>,
     size: Option<u64>,
     modified: Option<SystemTime>,
     /// When the file was read: a save in the same second as `modified` can leave size and time
@@ -35,8 +37,17 @@ pub struct Source {
 }
 
 impl Source {
-    /// Reads `path`. What cannot be read (or is not one file) is left out of the record.
+    /// Reads `path`. Unreadable file fields are left out; job folder failures are reported.
     pub fn read(path: &Path) -> Self {
+        if path.is_dir() {
+            return match crate::odb_source::Snapshot::read(path) {
+                Ok(folder) => Self::from_folder(folder),
+                Err(error) => Self {
+                    error: Some(error),
+                    ..Self::with_digest(path, None)
+                },
+            };
+        }
         // A file over the input limit is refused by the conversion; hashing it first would only
         // make a refusal wait on reading gigabytes.
         let hashable = std::fs::metadata(path)
@@ -48,6 +59,8 @@ impl Source {
     pub fn with_digest(path: &Path, sha256: impl Into<Option<String>>) -> Self {
         let meta = std::fs::metadata(path).ok().filter(|meta| meta.is_file());
         Self {
+            folder: None,
+            error: None,
             sha256: sha256.into().filter(|_| meta.is_some()),
             size: meta.as_ref().map(std::fs::Metadata::len),
             modified: meta.and_then(|meta| meta.modified().ok()),
@@ -58,11 +71,34 @@ impl Source {
     /// A source whose size and time `meta` gave, taken before `sha256` was.
     pub fn with_metadata(sha256: String, meta: &std::fs::Metadata) -> Self {
         Self {
+            folder: None,
+            error: None,
             sha256: Some(sha256),
             size: Some(meta.len()),
             modified: meta.modified().ok(),
             read_at: SystemTime::now(),
         }
+    }
+
+    pub(crate) fn from_folder(folder: crate::odb_source::Snapshot) -> Self {
+        Self {
+            sha256: Some(folder.digest.clone()),
+            size: Some(folder.tree.size),
+            modified: Some(folder.tree.modified),
+            read_at: SystemTime::now(),
+            folder: Some(Box::new(folder)),
+            error: None,
+        }
+    }
+
+    pub(crate) fn verify_folder(&self, path: &Path) -> Result<(), String> {
+        if let Some(error) = &self.error {
+            return Err(error.clone());
+        }
+        if let Some(folder) = &self.folder {
+            folder.verify(path)?;
+        }
+        Ok(())
     }
 }
 
@@ -92,8 +128,12 @@ pub fn stamp_unchanged(record: &Value, meta: &std::fs::Metadata) -> bool {
 }
 
 /// The source as it is before converting, unless no record will be written.
-pub(crate) fn snapshot(input: &Path, options: &ConvertOptions) -> Option<Source> {
-    (!options.no_link_record).then(|| Source::read(input))
+pub(crate) fn snapshot(input: &Path, options: &ConvertOptions) -> Result<Option<Source>, String> {
+    let source = (!options.no_link_record).then(|| Source::read(input));
+    if let Some(error) = source.as_ref().and_then(|source| source.error.as_ref()) {
+        return Err(error.clone());
+    }
+    Ok(source)
 }
 
 /// Writes the record of a successful conversion beside its output and names it in `report`
@@ -159,6 +199,9 @@ pub fn record(
     report: &Value,
     source: &Source,
 ) -> Result<Value, String> {
+    if let Some(error) = &source.error {
+        return Err(error.clone());
+    }
     let output_digest = watch::hash(output)
         .map_err(|err| format!("cannot read {} to record it: {err}", output.display()))?;
     let folder = std::path::absolute(output)
@@ -187,6 +230,9 @@ pub fn record(
             "modified": source.modified.map(rfc3339),
             "read_at": rfc3339(source.read_at),
     });
+    if let (Some(folder), Some(fields)) = (&source.folder, source_fields.as_object_mut()) {
+        fields.insert("odb_job".to_owned(), json!({"stamp": folder.tree.stamp}));
+    }
     // The other files a tscircuit board was built from, when the module listed them.
     if let (Some(inputs), Some(fields)) = (
         crate::inputs::recorded(input, report),

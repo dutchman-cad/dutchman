@@ -543,6 +543,9 @@ in place.
 - `source.path` is relative to the output's folder (with `/` separators) when the two share
   a folder above the root, otherwise absolute. `sha256` and `size` describe the source as it was
   when the conversion began, so a file saved during the conversion shows as changed afterwards.
+- An unpacked ODB++ job folder is recorded as a whole: `source.sha256` fingerprints its sorted
+  file paths, sizes, and content digests, and `source.odb_job.stamp` supports the quick metadata
+  check. See [keeping job folders up to date](keep-up-to-date.md#odb-job-folders).
 - `options` holds what changes the result, and the `project` and `search` folders an
   assembly's part files are looked for in (named like the source), so a later run converts the
   same way. `dutchman.commit` is present in builds that know the commit they were made from.

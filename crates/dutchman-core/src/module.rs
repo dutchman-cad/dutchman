@@ -616,6 +616,32 @@ fn check_board_input(input: &Path) -> Result<(), Error> {
             "Choose an ODB++ job folder with matrix/matrix and steps directly inside it".to_owned(),
         ));
     }
+    odb_job_entries(input).map(|_| ())
+}
+
+/// Lists an ODB++ job's entries, including its root, without following links. Uses the
+/// conversion input limits for entry count, depth, and combined file size. Callers can
+/// fingerprint this list without decoding the native files.
+pub fn odb_job_entries(input: &Path) -> Result<Vec<(PathBuf, std::fs::Metadata)>, Error> {
+    walk_odb_job(input, crate::MAX_SEARCHED, 32)
+}
+
+fn walk_odb_job(
+    input: &Path,
+    max_entries: usize,
+    max_depth: usize,
+) -> Result<Vec<(PathBuf, std::fs::Metadata)>, Error> {
+    if !is_odb_job(input) {
+        return Err(Error::Module("This folder is no longer an ODB++ job: matrix/matrix and steps must be directly inside it. Restore the job folder and try sync again".to_owned()));
+    }
+    let root = std::fs::symlink_metadata(input).map_err(|source| Error::Io {
+        path: input.to_path_buf(),
+        source,
+    })?;
+    if !root.is_dir() {
+        return Err(Error::Module("The ODB++ job is a link or is no longer a folder; choose a job folder containing only regular files and folders".to_owned()));
+    }
+    let mut found = vec![(input.to_path_buf(), root)];
     let mut folders = vec![(input.to_path_buf(), 0usize)];
     let mut entries = 0usize;
     let mut bytes = 0u64;
@@ -630,7 +656,7 @@ fn check_board_input(input: &Path) -> Result<(), Error> {
                 source,
             })?;
             entries = entries.saturating_add(1);
-            if entries > crate::MAX_SEARCHED {
+            if entries > max_entries {
                 return Err(Error::Module("The ODB++ job exceeds the folder search limit; choose a smaller job with at most 200000 entries and 32 folder levels".to_owned()));
             }
             let path = entry.path();
@@ -638,8 +664,9 @@ fn check_board_input(input: &Path) -> Result<(), Error> {
                 path: path.clone(),
                 source,
             })?;
+            found.push((path.clone(), meta.clone()));
             if meta.is_dir() {
-                if depth >= 32 {
+                if depth >= max_depth {
                     return Err(Error::Module(
                         "The ODB++ job exceeds 32 folder levels; choose a shallower job folder"
                             .to_owned(),
@@ -661,7 +688,7 @@ fn check_board_input(input: &Path) -> Result<(), Error> {
             }
         }
     }
-    Ok(())
+    Ok(found)
 }
 
 /// Whether a ZIP is a board according to the installed electronics module. Only a
@@ -1743,6 +1770,22 @@ esac
                 }
             }
         }
+    }
+
+    #[test]
+    fn odb_job_entry_and_depth_limits_are_shared_with_input_checks() {
+        let dir = tempfile::tempdir().unwrap();
+        let job = odb_job(dir.path());
+        let count = odb_job_entries(&job).unwrap().len() - 1;
+        assert!(walk_odb_job(&job, count, 32).is_ok());
+        let why = walk_odb_job(&job, count - 1, 32).unwrap_err().to_string();
+        assert!(why.contains("folder search limit"), "{why}");
+        std::fs::create_dir_all(job.join("steps/a/b")).unwrap();
+        let why = walk_odb_job(&job, crate::MAX_SEARCHED, 2)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("folder levels"), "{why}");
+        assert!(check_board_input(&job).is_ok());
     }
 
     #[test]

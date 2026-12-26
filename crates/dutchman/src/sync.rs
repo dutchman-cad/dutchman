@@ -293,7 +293,7 @@ fn load(record_path: &Path) -> Result<Design, String> {
     } else {
         candidates
             .iter()
-            .find(|p| p.is_file())
+            .find(|p| p.is_file() || dutchman_core::module::is_odb_job(p))
             .cloned()
             .unwrap_or(source)
     };
@@ -323,7 +323,9 @@ fn inspect(design: &Design) -> Standing {
         return Standing::Onshape;
     }
     let meta = match std::fs::metadata(&design.source) {
-        Ok(meta) if meta.is_file() => meta,
+        Ok(meta) if meta.is_dir() => return inspect_folder(design),
+        Ok(meta) if meta.is_file() && design.record.pointer("/source/odb_job").is_none() => meta,
+        Ok(_) if design.record.pointer("/source/odb_job").is_some() => return Standing::Unreadable("The source is no longer an ODB++ job folder. Restore the job folder and try sync again.".to_owned()),
         Ok(_) => return Standing::Missing,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Standing::Missing,
         Err(e) => {
@@ -364,6 +366,33 @@ fn inspect(design: &Design) -> Standing {
         return Standing::Current;
     }
     Standing::Changed(link::Source::with_metadata(digest, &meta), input)
+}
+
+/// Job recording and comparison use the same bounded fingerprint.
+fn inspect_folder(design: &Design) -> Standing {
+    if !dutchman_core::module::is_odb_job(&design.source)
+        && design.record.pointer("/source/odb_job").is_none()
+    {
+        return Standing::Missing;
+    }
+    let read = || {
+        let tree = crate::odb_source::Tree::read(&design.source)?;
+        if design.output.is_file() && tree.unchanged(&design.record) {
+            return Ok(Standing::Current);
+        }
+        let folder = tree.fingerprint(&design.source)?;
+        if design.output.is_file()
+            && design
+                .record
+                .pointer("/source/sha256")
+                .and_then(Value::as_str)
+                == Some(folder.digest.as_str())
+        {
+            return Ok(Standing::Current);
+        }
+        Ok(Standing::Changed(link::Source::from_folder(folder), None))
+    };
+    read().unwrap_or_else(Standing::Unreadable)
 }
 
 /// Looks at one design and converts it again when its source changed.
@@ -494,6 +523,17 @@ pub fn update(
     if is_onshape(&design.source) {
         return Err((ONSHAPE_STATUS.to_owned(), None));
     }
+    if design.source.is_dir() || design.record.pointer("/source/odb_job").is_some() {
+        let folder =
+            crate::odb_source::Snapshot::read(&design.source).map_err(|why| (why, None))?;
+        return reconvert(
+            &design,
+            &link::Source::from_folder(folder),
+            context,
+            stop,
+            on_progress,
+        );
+    }
     let meta = std::fs::metadata(&design.source)
         .ok()
         .filter(std::fs::Metadata::is_file)
@@ -610,6 +650,7 @@ fn reconvert(
     if !staged.is_file() {
         return Err(("the conversion wrote no design".to_owned(), Some(report)));
     }
+    source.verify_folder(&design.source).map_err(fail)?;
     std::fs::read(&staged)
         .and_then(|bytes| dutchman_core::safe_output::write_own(&design.output, &bytes))
         .map_err(|e| {
@@ -761,6 +802,8 @@ struct Seen {
     missing: bool,
     /// Whether the source changed and was left alone because auto-update was off.
     held: bool,
+    /// Last folder read failure, to suppress repeated notifications while retrying.
+    folder_error: Option<String>,
 }
 
 /// How often the watch scans and how long a source must rest before it counts as saved.
@@ -850,7 +893,40 @@ fn watch_folder(
                 continue;
             }
             state.broken = None;
-            let Some(mut current) = stamp(&design.source) else {
+            let current = if dutchman_core::module::is_odb_job(&design.source)
+                || design.record.pointer("/source/odb_job").is_some()
+            {
+                match crate::odb_source::Tree::read(&design.source) {
+                    Ok(tree) => Some(Stamp {
+                        size: tree.size,
+                        modified: tree.modified,
+                        digest: Some(tree.stamp),
+                        inputs: Vec::new(),
+                    }),
+                    Err(why) if !matches!(design.source.try_exists(), Ok(false)) => {
+                        // Retry failed folder reads: restoring an entry can repair a job
+                        // without changing the root folder's size or modified time.
+                        if state.folder_error.as_ref() != Some(&why) {
+                            sink.event(
+                                &record,
+                                Instant::now(),
+                                &Outcome::new(Event::Failed, &why),
+                            )?;
+                            state.folder_error = Some(why);
+                        }
+                        state.handled = None;
+                        state.source = None;
+                        state.missing = false;
+                        ok = false;
+                        continue;
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                stamp(&design.source)
+            };
+            state.folder_error = None;
+            let Some(mut current) = current else {
                 state.source = None;
                 state.handled = None;
                 if !state.missing {
@@ -1289,3 +1365,7 @@ mod windows_acceptance_tests {
         );
     }
 }
+
+#[cfg(test)]
+#[path = "sync_odb_tests.rs"]
+mod odb_tests;

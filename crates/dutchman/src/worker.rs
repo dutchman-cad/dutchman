@@ -585,7 +585,12 @@ fn convert_isolated_inner(
         ..limits.clone()
     };
     let limits = &set_limits;
-    let source = crate::link::snapshot(&job.input, options);
+    let source = match crate::link::snapshot(&job.input, options) {
+        Ok(source) => source,
+        Err(why) => {
+            return crate::json::failure(crate::json::CONVERT, crate::json::input(&job.input), &why)
+        }
+    };
     #[cfg(debug_assertions)]
     let test_limits;
     #[cfg(debug_assertions)]

@@ -2816,6 +2816,20 @@ as a full release; newly written records retain the full target release.
 Link records may include `source.original_path`, the absolute source location at conversion.
 When a record is copied, Sync tries its relative source first, this original location next,
 then matching records in registered output folders.
+Link records (`dutchman.link/1`) for unpacked ODB++ job folders add `source.odb_job`, an
+object with `stamp` (an opaque SHA-256 of entry paths, types, sizes, and full-precision file
+system metadata). It lets Sync compare sizes and times before reading contents, with the
+same timestamp safety margin as file sources. It includes directory metadata so a nested
+save restarts the watch's settle period. File sources do not gain this object.
+
+For these folders, `source.sha256` is SHA-256 over the regular files sorted by their relative
+UTF-8 paths with `/` separators. Each file contributes the path's UTF-8 byte length as a
+little-endian unsigned 64-bit integer, the path bytes, the file size in the same integer
+encoding, and the raw 32-byte SHA-256 of its contents. `source.size` is the sum of file sizes;
+`source.modified` is the newest entry modification time, including directories. The entry,
+depth, byte, and link limits are the same as for board conversion. The record stays compact
+regardless of the number of entries. File-source fields and their meanings are unchanged.
+
 ### SolidWorks orientation behavior change
 
 SolidWorks parts and assemblies with no recorded up axis now use the format's Y-up

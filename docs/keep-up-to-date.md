@@ -86,6 +86,20 @@ different output path. To use the source instead, back up the destination, then 
 source again to that destination path with `--replace`. Sync keeps its existing refusal to
 replace an edited design automatically.
 
+## ODB++ job folders
+
+An unpacked ODB++ job folder is watched as a whole. Editing, adding, renaming, or removing a
+file anywhere inside it counts as **Source changed** in the app, Dutchman Sync, and
+`dutchman sync`. An unchanged job is up to date. A job folder that is gone is **Source missing**;
+a folder that no longer has `matrix/matrix` and `steps` directly inside it reports a failure
+with instructions to restore the job.
+
+The same limits apply as when converting: at most 200,000 entries, 32 folder levels, and the
+combined input byte limit. Links and special files are refused. A job that exceeds a limit or
+changes while Sync reads or converts it reports a failure and keeps the previous design and
+record. Wait for the save to finish, or choose a smaller job, and try again. Other folders
+cannot be linked as a single source.
+
 ## Boards built from more than one file
 
 A tscircuit `.tsx` board is built from more than the file you chose: the module reports the
@@ -101,7 +115,7 @@ input, has other bytes. An input that is gone counts as changed too, never as un
 and Sync name the file: **Input file changed** or **Input file missing**, with the path on hover;
 `dutchman sync --watch` and Sync convert again the same way, after the usual settle period (an
 edit to an input starts it too). Converting again records the new list. Records without inputs,
-which is every other format, are checked by the chosen file alone.
+are checked by the chosen file alone, except for ODB++ job folders, which are checked as a whole.
 
 The check is bounded. At most 2,000 input files and 256 MiB of them are recorded and read; a
 project over either limit records the first files that fit and the record says `incomplete`, so

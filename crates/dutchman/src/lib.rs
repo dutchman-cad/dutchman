@@ -30,6 +30,7 @@ pub mod link;
 pub mod mark;
 pub mod mcp;
 pub mod numeric_options;
+mod odb_source;
 pub mod onshape;
 pub mod preflight;
 pub mod present;
@@ -963,7 +964,10 @@ fn convert_prepared(
     progress: &dutchman_core::Progress<'_>,
     writer: PreparedWriter,
 ) -> Value {
-    let source = link::snapshot(input, options);
+    let source = match link::snapshot(input, options) {
+        Ok(source) => source,
+        Err(why) => return json::failure(json::CONVERT, json::input(input), &why),
+    };
     dutchman_core::safe_output::set_retire(retire_to_trash);
     let converted = match options.part {
         Some(part) => dutchman_core::convert_part_with_progress(

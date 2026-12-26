@@ -419,3 +419,120 @@ fn a_design_with_no_recorded_inputs_is_checked_by_its_chosen_file_alone() {
         dutchman::sync::ScanStatus::Changed
     );
 }
+
+fn odb_job_converted(read_body: &str) -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    module(dir.path(), read_body);
+    let job = dir.path().join("job");
+    std::fs::create_dir_all(job.join("matrix")).unwrap();
+    std::fs::create_dir_all(job.join("steps")).unwrap();
+    std::fs::write(job.join("matrix/matrix"), b"synthetic matrix").unwrap();
+    std::fs::write(job.join("steps/revision"), b"First board").unwrap();
+    std::fs::create_dir(dir.path().join("out")).unwrap();
+    let output = dir.path().join("out/job.sc");
+    let result = convert(Some(dir.path()), &job, &output);
+    assert!(result.status.success(), "{}", text(&result));
+    (dir, job, output)
+}
+
+fn sync_job(dir: &Path) -> Output {
+    let _guard = EXECUTABLE_PUBLICATION.lock().unwrap();
+    Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .args(["sync", "--json", "--no-verify"])
+        .arg(dir.join("out"))
+        .env("DUTCHMAN_USER_DIR", dir.join("user"))
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn odb_job_convert_edit_sync_writes_a_new_design_and_then_is_current() {
+    let _integration_test = crate::parallel_test();
+    let read = r#"cp "$cube" "$out/board.step"
+name=$(cat "$in/steps/revision")
+printf '%s' '{"schema":"dutchman.parts/1","name":"'"$name"'","models":[{"id":"b","file":"board.step","name":"'"$name"'"}],"parts":[{"name":"'"$name"'","model":"b"}]}' > "$out/manifest.json"
+cat "$out/manifest.json""#;
+    let (dir, job, output) = odb_job_converted(read);
+    let before_design = std::fs::read(&output).unwrap();
+    let record_path = output.with_extension("link.json");
+    let before_record = std::fs::read(&record_path).unwrap();
+    let record: serde_json::Value = serde_json::from_slice(&before_record).unwrap();
+    assert_eq!(record["source"]["sha256"].as_str().unwrap().len(), 64);
+    assert!(record["source"]["odb_job"]["stamp"].is_string());
+    assert_eq!(
+        scan_one(dir.path()).status,
+        dutchman::sync::ScanStatus::Current
+    );
+    let result = sync_job(dir.path());
+    assert!(result.status.success(), "{}", text(&result));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["event"],
+        "unchanged"
+    );
+    assert_eq!(std::fs::read(&record_path).unwrap(), before_record);
+    std::fs::write(job.join("steps/revision"), b"Next board").unwrap();
+    assert_eq!(
+        scan_one(dir.path()).status,
+        dutchman::sync::ScanStatus::Changed
+    );
+    let result = sync_job(dir.path());
+    assert!(result.status.success(), "{}", text(&result));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["event"],
+        "updated"
+    );
+    assert_ne!(std::fs::read(&output).unwrap(), before_design);
+    let after: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    assert_ne!(after["source"]["sha256"], record["source"]["sha256"]);
+    assert_eq!(after["options"], record["options"]);
+    assert!(dutchman::mark::made_from(&output, &job));
+    assert_eq!(
+        scan_one(dir.path()).status,
+        dutchman::sync::ScanStatus::Current
+    );
+    let result = sync_job(dir.path());
+    assert!(result.status.success(), "{}", text(&result));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["event"],
+        "unchanged"
+    );
+}
+
+#[test]
+fn odb_job_saved_during_sync_keeps_the_previous_design_and_record() {
+    let _integration_test = crate::parallel_test();
+    let changes = [
+        (
+            "printf '%s' 'another save' >> \"$in/steps/revision\"".to_owned(),
+            "changed while it was being read",
+        ),
+        (
+            format!(
+                "dd if=/dev/zero of=\"$in/huge\" bs=1 count=0 seek={}",
+                dutchman_core::MAX_INPUT_BYTES
+            ),
+            "input limit",
+        ),
+    ];
+    for (save, message) in changes {
+        let (dir, job, output) = odb_job_converted(GOOD_READ);
+        let before_design = std::fs::read(&output).unwrap();
+        let record_path = output.with_extension("link.json");
+        let before_record = std::fs::read(&record_path).unwrap();
+        std::fs::write(job.join("steps/revision"), b"Next board").unwrap();
+        module(dir.path(), &format!("{GOOD_READ}\n{save}"));
+        let result = sync_job(dir.path());
+        assert!(!result.status.success(), "{}", text(&result));
+        let event: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(event["event"], "failed", "{event}");
+        assert!(
+            event["message"].as_str().unwrap().contains(message),
+            "{event}"
+        );
+        assert_eq!(std::fs::read(&output).unwrap(), before_design);
+        assert_eq!(std::fs::read(&record_path).unwrap(), before_record);
+    }
+}
