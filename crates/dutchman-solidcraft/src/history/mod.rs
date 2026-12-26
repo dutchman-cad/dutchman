@@ -12,6 +12,7 @@ pub(crate) mod base;
 mod blend;
 mod blocks;
 mod body_groups;
+mod body_names;
 mod cap;
 #[cfg(test)]
 mod captured_profile_tests;
@@ -1336,8 +1337,9 @@ pub(crate) fn imported_restated(
     {
         return Ok(History::default());
     }
-    let wire = dutchman_core::ir_wire::model_to_value(&model.ir)
+    let mut wire = dutchman_core::ir_wire::model_to_value(&model.ir)
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
+    body_names::settle(&mut wire);
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
     ctx.set_source(model);
@@ -1426,7 +1428,8 @@ impl History {
 
     /// Keep a multi-root original distinct from the editable prefix's body names.
     pub(crate) fn namespace_import_bodies(&mut self, document: &str) {
-        let rename = |name: &str| format!("{document} ({name})");
+        // An Import trims the names it is given, so no name may start with white space.
+        let rename = |name: &str| format!("{document} ({name})").trim_start().to_owned();
         for feature in &mut self.features {
             if let Some(names) = feature.get_mut("body_names").and_then(Value::as_array_mut) {
                 for name in names {
@@ -1886,6 +1889,9 @@ impl BodyNames {
     /// SolidCraft numbers a repeat. A history written later must not state the same name:
     /// SolidCraft would rename its body, and its steps would act on the imported one.
     pub(crate) fn reserve(&mut self, base: &str) {
+        let base = Some(base.trim())
+            .filter(|base| !base.is_empty())
+            .unwrap_or("Body");
         let mut name = base.to_owned();
         let mut n = 2;
         while self.explicit.contains(&name) {
@@ -3572,6 +3578,7 @@ fn map_into(
         dutchman_core::FeatureOrder::from_rows(rows.map_or(&[], Vec::as_slice))
     });
     restore_sketch_feature_profiles(&mut document, &model.ir);
+    body_names::settle(&mut document);
     let source_ir = &model.ir;
     if let Some(model) = document.get_mut("model") {
         blocks::expand(model);

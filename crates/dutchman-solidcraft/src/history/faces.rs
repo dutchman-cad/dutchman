@@ -1236,6 +1236,8 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
         let Some(base) = step.and_then(crate::step::import_name) else {
             return Vec::new();
         };
+        // SolidCraft drops the white space around the product's name.
+        let base = base.trim().to_owned();
         let mut old_regions = std::mem::take(&mut regions);
         let mut taken: std::collections::BTreeSet<_> = ctx
             .named_bodies

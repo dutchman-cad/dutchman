@@ -20,6 +20,9 @@ use serde_json::{json, Value};
 use zip::ZipArchive;
 
 // Under this module so that the SolidCraft replay job runs it too.
+#[path = "strict_names.rs"]
+mod strict_names;
+
 #[path = "thin_ring.rs"]
 mod thin_ring;
 
