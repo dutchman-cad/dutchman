@@ -4398,6 +4398,49 @@ fn a_face_that_a_later_step_removes_is_found_in_the_large_state() {
     assert_eq!(end["kind"], "resolved", "{step}");
 }
 
+/// A hole that can be written without the row comes before a step that stops without it, and there
+/// is room for one row.
+#[test]
+fn a_step_that_stops_without_its_row_gets_it_before_an_earlier_one_that_may_do_without() {
+    let earlier = elsewhere(&history(|_, _| Vec::new()));
+    let face = first(&earlier, "faces");
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Hole", hole_to(&face)),
+            feature(3, "Second", moves(&face)),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let large = crowded(&earlier);
+    wire["design"]["evaluations"] = json!([state(1, 1, &large), state(2, 2, &large)]);
+    let wire = wire
+        .to_string()
+        .replace("test:design:feature#", "f3d:design:feature#");
+    let ir = crate::ir_wire::from_str(&wire).unwrap();
+
+    let step = feature_id(3).replace("test:", "f3d:");
+    let index = super::StateIndex::new(&ir);
+    let full = index.partial.values.get();
+    index.picked_input(&step, &moves(&face)).unwrap();
+    let one = super::Allowance::Share {
+        records: 1_000_000,
+        values: full - index.partial.values.get(),
+    };
+    let with_rows = |allowance| {
+        let doubts = super::Doubts::default().allowing(allowance);
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project_doubting(&ir, &doubts, &mut report).unwrap();
+        let inputs = rows["feature_input_topologies"].as_array().unwrap();
+        let steps = inputs.iter().map(|row| row["input_of"].clone());
+        steps.collect::<Vec<Value>>()
+    };
+    assert_eq!(with_rows(super::Allowance::Whole).len(), 2);
+    assert_eq!(with_rows(one), [json!(step)]);
+}
+
 #[test]
 fn a_body_that_shares_an_edge_with_an_unread_one_is_not_read_alone() {
     let mut face = String::new();
