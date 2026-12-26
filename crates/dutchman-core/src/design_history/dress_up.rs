@@ -647,6 +647,12 @@ fn witnessed_face<'a>(pick: &Value, topology: &'a Value) -> Result<&'a str, Stri
             ))
         })
         .ok_or("its face pick states no resolved input face or surface witness")?;
+    if !crate::state_parts::holds_every_face(topology) {
+        return Err(
+            "its face is known only by its surface, and the model before this step is too large to read whole; this is not supported yet"
+                .into(),
+        );
+    }
     let members = topology
         .get("faces")
         .and_then(Value::as_array)

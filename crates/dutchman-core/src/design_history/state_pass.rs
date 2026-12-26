@@ -198,6 +198,7 @@ pub(super) fn read(
     let mut result_bodies: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut steps = BTreeMap::new();
     let mut stored_inputs = BTreeSet::new();
+    let mut large_inputs = BTreeSet::new();
     let mut proven_joins = BTreeMap::new();
     let mut removed_bodies = BTreeMap::new();
     let mut touched_bodies = BTreeMap::new();
@@ -222,6 +223,8 @@ pub(super) fn read(
                         parts.share(&mut input);
                     }
                     inputs.insert(at, input);
+                } else if takes_a_part(plan, id) && index.large_input(id) {
+                    large_inputs.insert(id.clone());
                 }
             }
             Read::Axis(at) => {
@@ -468,6 +471,7 @@ pub(super) fn read(
         }
     }
     plan.stored_inputs = stored_inputs;
+    plan.large_inputs = large_inputs;
     plan.proven_joins = proven_joins;
     plan.removed_bodies = removed_bodies;
     plan.touched_bodies = touched_bodies;
@@ -537,6 +541,18 @@ fn moved_bodies(index: &StateIndex<'_>, id: &str, step: &Value) -> Result<Touche
 
 fn links_a_datum(plan: &Plan<'_>, id: &str) -> bool {
     operation(plan, id).is_some_and(|operation| operation.pointer("/value/link").is_some())
+}
+
+/// Whether the feature can be read from only the bodies it picks or changes, where its input state
+/// is too large to sample whole. Every reader of these steps' rows heeds what such a row leaves
+/// out. A hole that states no target body would compare the two whole states instead.
+fn takes_a_part(plan: &Plan<'_>, id: &str) -> bool {
+    id.starts_with("f3d:")
+        && !plan.has_unread_hole_targets(id)
+        && matches!(
+            operation(plan, id).and_then(kind),
+            Some("extrude" | "hole" | "fillet" | "chamfer" | "move_faces" | "delete_faces")
+        )
 }
 
 /// Whether the feature picks bodies of its input state, and no faces or edges.

@@ -12,6 +12,17 @@ use std::hash::Hasher;
 
 use serde_json::{Map, Value};
 
+/// The key of a row whose state is too large to sample whole. It lists the bodies whose faces and
+/// edges the row leaves out; `bodies` still names every body of the state.
+pub const UNREAD_BODIES: &str = "unread_bodies";
+
+/// Whether an input or result topology row is sampled from its whole state. Where it isn't, it
+/// has every face and edge of some bodies and none of the others. What is not in the row is then
+/// unknown: a face can't be the only one with some surface or name, or the first one ahead.
+pub fn holds_every_face(row: &Value) -> bool {
+    row.get(UNREAD_BODIES).is_none()
+}
+
 /// The model arena that holds the entries the rows share.
 pub const ARENA: &str = "input_topology_parts";
 
@@ -151,8 +162,12 @@ impl Parts {
         unpacked(&self.entries, row)
     }
 
+    /// The entries added after the first `held`.
+    pub(crate) fn since(&self, held: usize) -> &[Value] {
+        self.entries.get(held..).unwrap_or_default()
+    }
+
     /// The number of entries held.
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }

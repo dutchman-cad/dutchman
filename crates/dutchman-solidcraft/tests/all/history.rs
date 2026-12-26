@@ -18843,7 +18843,15 @@ impl dutchman_solidcraft::SolidCraftEvaluator for NoEngine {
 #[test]
 fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
     let _integration_test = crate::parallel_test();
-    for case in ["too many states", "absent member", "too many faces"] {
+    // The small state is read whole: a face of no body beside the picked one does not matter there.
+    // A large one is read for the picked body only, and such a face could be one of its faces.
+    for case in [
+        "too many states",
+        "absent member",
+        "too many faces of one body",
+        "many faces of no body",
+        "few faces of no body",
+    ] {
         let mut model = historical_curved_end("new_body", torus_ring());
         let mut wire = unshared_value(&model.ir).unwrap();
         let mut extra_features = Vec::new();
@@ -18881,12 +18889,24 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
                 "not a unique member of the input topology"
             }
             _ => {
-                let mut members: Vec<_> = (0..10_001)
+                let count = if case == "few faces of no body" {
+                    11
+                } else {
+                    10_001
+                };
+                let mut members: Vec<_> = (0..count)
                     .map(|i| json!(format!("test:ring:historical-face#other-{i}")))
                     .collect();
                 members[0] = face;
                 states[0]["faces"] = json!(members);
-                "not planar"
+                // Only the picked face has an owner here. Without any, all are the one body's.
+                assert_eq!(states[0]["face_owners"].as_array().unwrap().len(), 1);
+                if case == "too many faces of one body" {
+                    states[0]["face_owners"] = json!([]);
+                    "the bodies it works on are too large to read"
+                } else {
+                    "which of its bodies the step works on is not known"
+                }
             }
         };
         wire["model"]["features"]
@@ -18926,15 +18946,25 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
         let writer = trim_extent_writer().evaluator(std::sync::Arc::new(NoEngine));
         let (_, report) = convert(&model, &writer);
         eprintln!("historical state limits: {case}: checking report");
+        let status = report.outcome().unwrap().features[2].status;
+        if case == "few faces of no body" {
+            assert!(curved_end_import(&report).is_some(), "{case}: {report:?}");
+            assert_eq!(status, dutchman_core::FeatureStatus::Mapped, "{case}");
+            continue;
+        }
         assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
         assert_eq!(
-            report.outcome().unwrap().features[2].status,
+            status,
             dutchman_core::FeatureStatus::Blocked,
             "{case}: {report:?}"
         );
-        if case != "too many faces" {
-            assert!(history_line(&report).contains(reason), "{case}: {report:?}");
-        }
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains(reason)),
+            "{case}: {report:?}"
+        );
     }
 }
 

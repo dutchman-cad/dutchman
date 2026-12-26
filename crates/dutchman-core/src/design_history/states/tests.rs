@@ -4054,3 +4054,618 @@ fn a_round_face_of_an_input_state_states_the_way_it_runs_its_edges() {
     }
     assert!(rows.iter().any(|row| row["surface"]["kind"] == "cylinder"));
 }
+
+/// `records` with a second body beside it that has `more` faces than its own six.
+fn crowded_by(records: &Value, more: usize) -> Value {
+    let mut crowd: Value = serde_json::from_str(
+        &records
+            .to_string()
+            .replace("synthetic:earlier:", "synthetic:crowd:"),
+    )
+    .unwrap();
+    let faces = crowd["faces"].as_array_mut().unwrap();
+    let face = faces[0].clone();
+    for n in 0..more {
+        let mut more = face.clone();
+        more["id"] = json!(format!("synthetic:crowd:more#{n}"));
+        faces.push(more);
+    }
+    let mut both = records.clone();
+    for (arena, rows) in crowd.as_object().unwrap() {
+        both[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(rows.as_array().unwrap().iter().cloned());
+    }
+    both
+}
+
+/// `records` with a second body beside it that is too large to be sampled with it.
+fn crowded(records: &Value) -> Value {
+    crowded_by(records, super::SAMPLED_EDGES + 1)
+}
+
+/// A step that moves the face `face`.
+fn moves(face: &str) -> Value {
+    json!({"kind":"move_faces","value":{"faces":{"at":{"kind":"input"},"picks":{"kind":"named",
+        "value":[{"target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[7]}},
+            "resolved":[{"kind":"face","value":face}]}]}},
+        "transformation":{"steps":[{"kind":"translate","value":{
+            "direction":{"inputs":[],"after":[],"resolved":{"x":0.0,"y":0.0,"z":1.0},
+                "resolved_in":{}},
+            "distance":{"kind":"literal","value":2.0}}}],
+            "resolved":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,2.0]]},
+        "native_options":{},"source_settings":{}}})
+}
+
+/// The first id of `arena`.
+fn first(records: &Value, arena: &str) -> String {
+    records[arena][0]["id"].as_str().unwrap().to_owned()
+}
+
+#[test]
+fn a_state_too_large_to_sample_is_read_for_the_bodies_a_step_picks() {
+    let mut face = String::new();
+    let mut bodies = Vec::new();
+    let ir = history(|earlier, _| {
+        let both = crowded(earlier);
+        face = first(earlier, "faces");
+        bodies = vec![
+            both["bodies"][1]["id"].clone(),
+            first(earlier, "bodies").into(),
+        ];
+        vec![state(1, 1, &both)]
+    });
+    let index = super::StateIndex::new(&ir);
+    let step = feature_id(2);
+    assert!(index.input_topology(&step).is_none());
+    assert!(index.large_input(&step));
+    let row = index.picked_input(&step, &moves(&face)).unwrap();
+    // Every face and edge of the picked body is there, as a small state has them.
+    let alone = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let small = input_topology(&alone, &step).unwrap();
+    for key in [
+        "faces",
+        "edges",
+        "edge_geometry",
+        "face_geometry",
+        "face_owners",
+        "unsampled_faces",
+    ] {
+        assert_eq!(row[key], small[key], "{key}");
+    }
+    assert_eq!(row["input_of"], small["input_of"]);
+    // The other body is listed, and named as not read.
+    assert_eq!(row["bodies"], json!(bodies));
+    assert_eq!(row[crate::state_parts::UNREAD_BODIES], json!([bodies[0]]));
+    assert!(!crate::state_parts::holds_every_face(&row));
+    assert!(crate::state_parts::holds_every_face(&small));
+    assert_eq!(row["shell_complete"], false);
+    assert!(!super::StateIndex::new(&alone).large_input(&step));
+}
+
+#[test]
+fn a_picked_body_can_be_a_whole_model_larger_than_any_that_is_sampled() {
+    let step = feature_id(2);
+    let one = |more: usize| {
+        let mut face = String::new();
+        let ir = history(|earlier, _| {
+            let mut alone = earlier.clone();
+            face = first(earlier, "faces");
+            let faces = alone["faces"].as_array_mut().unwrap();
+            for n in 0..more {
+                let mut copy = faces[0].clone();
+                copy["id"] = json!(format!("synthetic:earlier:more#{n}"));
+                faces.push(copy);
+            }
+            vec![state(1, 1, &alone)]
+        });
+        super::StateIndex::new(&ir).picked_input(&step, &moves(&face))
+    };
+    let row = one(super::SAMPLED_EDGES + 1).unwrap();
+    assert_eq!(row["bodies"].as_array().unwrap().len(), 1);
+    // Nothing is left out, so its readers may take it for whole.
+    assert!(crate::state_parts::holds_every_face(&row));
+    assert_eq!(
+        row["face_owners"].as_array().unwrap().len(),
+        super::SAMPLED_EDGES + 7
+    );
+    assert_eq!(one(super::picked::ROWS).unwrap_err(), super::Unread::Large);
+}
+
+#[test]
+fn what_is_read_in_part_stays_within_the_limits_of_the_conversion() {
+    let step = feature_id(2);
+    let mut face = String::new();
+    let ir = history(|earlier, _| {
+        face = first(earlier, "faces");
+        vec![state(1, 1, &crowded(earlier))]
+    });
+    let mut index = super::StateIndex::new(&ir);
+    assert_eq!(
+        index
+            .picked_input(&step, &moves("synthetic:absent:face#0"))
+            .unwrap_err(),
+        super::Unread::Unknown
+    );
+    // A row costs what it holds, and one that failed costs nothing.
+    let full = index.partial.values.get();
+    let row = index.picked_input(&step, &moves(&face)).unwrap();
+    let cost = full - index.partial.values.get();
+    assert!(cost > row["edges"].as_array().unwrap().len() * 10, "{cost}");
+    index.partial.values.set(cost);
+    assert!(index.picked_input(&step, &moves(&face)).is_ok());
+    assert_eq!(
+        index.picked_input(&step, &moves(&face)).unwrap_err(),
+        super::Unread::Spent
+    );
+    // It stays spent: no further state is composed to find that out.
+    assert_eq!(index.partial.values.get(), 0);
+    let composed = super::STATE_WORK.with_borrow(|work| work.composed.values().sum::<usize>());
+    let later = super::StateIndex::new(&ir);
+    later.partial.values.set(0);
+    assert_eq!(
+        later.picked_input(&step, &moves(&face)).unwrap_err(),
+        super::Unread::Spent
+    );
+    assert_eq!(
+        super::STATE_WORK.with_borrow(|work| work.composed.values().sum::<usize>()),
+        composed
+    );
+    // A part of an assembly has only what it was given.
+    let share = super::Allowance::Share {
+        records: 1_000_000,
+        values: cost,
+    };
+    index.doubt(super::Doubts::default().allowing(share));
+    assert_eq!(index.partial.values.get(), cost);
+}
+
+/// Rows of one body before several steps differ in little, and only that little is kept twice.
+#[test]
+fn a_kept_row_counts_only_what_it_adds_to_the_shared_entries() {
+    let ir = large_state_before("f3d", true, moves);
+    let step = feature_id(2).replace("test:", "f3d:");
+    let index = super::StateIndex::new(&ir);
+    let face = first(&elsewhere(&history(|_, _| Vec::new())), "faces");
+    let mut parts = crate::state_parts::Parts::default();
+    let mut costs = Vec::new();
+    for _ in 0..2 {
+        let full = index.partial.values.get();
+        let mut row = index.picked_input(&step, &moves(&face)).unwrap();
+        let whole = full - index.partial.values.get();
+        index.give_back(&row);
+        let held = parts.len();
+        parts.share(&mut row);
+        index.charge(&row, parts.since(held));
+        costs.push((whole, full - index.partial.values.get()));
+    }
+    let [(whole, first), (_, again)] = costs[..] else {
+        panic!("{costs:?}")
+    };
+    // The first time, the numbers that name the entries come on top.
+    assert!(first < whole + whole / 4, "{costs:?}");
+    assert!(again * 2 < whole, "{costs:?}");
+}
+
+#[test]
+fn the_shares_of_the_parts_never_add_up_to_more_than_the_limits() {
+    let given = |stored: &[usize]| -> Vec<(usize, usize)> {
+        let read = |share: &super::Allowance| match share {
+            super::Allowance::Share { records, values } => (*records, *values),
+            _ => (usize::MAX, usize::MAX),
+        };
+        super::shares(stored).iter().map(read).collect()
+    };
+    let (records, values) = given(&[7])[0];
+    let whole = super::picked::Room::of(super::Allowance::Whole);
+    assert_eq!(values, whole.values.get());
+    let many: Vec<usize> = (0..40).map(|n| n * n * 1_000).collect();
+    for stored in [
+        &[0, 8][..],
+        &[1, 1_000_000][..],
+        &[0, 0, 0][..],
+        &many[..16],
+        &many[..],
+    ] {
+        let given = given(stored);
+        assert!(given.iter().map(|share| share.0).sum::<usize>() <= records);
+        assert!(given.iter().map(|share| share.1).sum::<usize>() <= values);
+        // The first parts can each read an ordinary row, however little they store.
+        for (at, share) in given.iter().enumerate() {
+            assert_eq!(share.1 >= 215_000, at < 16, "{at}");
+            assert_eq!(share.1 == 0 && share.0 == 0, at >= 16, "{at}");
+        }
+    }
+    let two = given(&[1, 3]);
+    assert!(two[1].1 > two[0].1);
+}
+
+/// `ir` as a part of an assembly.
+fn part(ir: CadIr) -> crate::Model {
+    crate::Model {
+        ir: ir.into(),
+        fidelity: None,
+        name: "Part".to_owned(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    }
+}
+
+/// An assembly of `parts`, each with its identity.
+fn assembly_of(parts: Vec<(crate::Model, String)>) -> crate::Assembly {
+    let (parts, identities): (Vec<_>, Vec<_>) = parts.into_iter().unzip();
+    crate::Assembly {
+        own_part: None,
+        parts: parts.into(),
+        definitions: Vec::new(),
+        identities: identities.into_iter().map(Some).collect(),
+        placements: Vec::new(),
+        joints: Vec::new(),
+        left_out: Vec::new(),
+        held: Vec::new(),
+        joint_notes: Vec::new(),
+        stored_placements: Vec::new(),
+    }
+}
+
+/// More parts need a row than the limit has room for. The first ones in the document get it,
+/// whichever is projected first, and the others say what they ran into.
+#[test]
+fn rows_go_to_the_parts_that_need_them_in_document_order_until_the_limit() {
+    let needy = large_state_before("f3d", true, moves);
+    let content = large_state_before("f3d", true, |_| extrude(2, Some(blind(2.0)), cut()));
+    let needy = |name: String| (part(needy.clone()), name);
+    // Its hole ends at a face that only the large state has, but it can be written without it.
+    let possible = part(large_state_before("f3d", true, hole_to));
+    // Two parts that need no row take no room, nor does a repeated part before the others.
+    let mut inner = vec![(part(content.clone()), "content 1".to_owned())];
+    inner.extend((0..5).map(|n| needy(format!("part {n}"))));
+    let mut holder = part(content.clone());
+    holder.assembly = Some(assembly_of(inner));
+    let mut parts = vec![
+        (holder, "holder".to_owned()),
+        (part(content), "content 2".to_owned()),
+        needy("part 0".to_owned()),
+        (possible, "possible".to_owned()),
+    ];
+    parts.extend((5..18).map(|n| needy(format!("part {n}"))));
+    let mut assembly = assembly_of(parts);
+    crate::assembly::large_rows::share(&mut assembly);
+
+    let inside = assembly.parts.first().unwrap().assembly.as_ref().unwrap();
+    let all: Vec<&crate::Model> = inside
+        .parts
+        .iter()
+        .chain(assembly.parts.iter().skip(1))
+        .collect();
+    // Content, parts 0 to 4, content, part 0 again, the possible one, parts 5 to 17.
+    let mut found: Vec<(usize, bool)> = all
+        .iter()
+        .enumerate()
+        .rev()
+        .map(|(at, part)| {
+            let history = part.ir.history();
+            let (step, has_input) = second_step(history.rows().unwrap());
+            let mut report = crate::Report::default();
+            history.tell(&mut report);
+            let named = report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("4 million values"));
+            let needs = ![0, 6].contains(&at);
+            assert_eq!(named, needs && !has_input, "{at}: {step}");
+            (at, has_input)
+        })
+        .collect();
+    found.reverse();
+    let with_row: Vec<usize> = found
+        .iter()
+        .filter(|(_, has_input)| *has_input)
+        .map(|(at, _)| *at)
+        .collect();
+    // Sixteen different parts: 0 to 4 and 5 to 15. The possible one waits for all of them.
+    let expected: Vec<usize> = (1..=5).chain(9..=19).collect();
+    assert_eq!(with_row, expected);
+}
+
+/// A hole that ends at `face`.
+fn hole_to(face: &str) -> Value {
+    json!({"kind":"hole","value":{
+        "positions":{"kind":"placed","value":[construction(xyz([5.0, 5.0, 0.0]))]},
+        "direction":construction(xyz([0.0, 0.0, 1.0])),
+        "shape":{"kind":"bore","diameter":{"kind":"literal","value":2.0}},
+        "extent":{"kind":"to_geometry","value":{
+            "target":moves(face)["value"]["faces"].clone()}},
+        "targets":{"kind":"all"},"series":[],"native_options":{},"source_settings":{}}})
+}
+
+/// A hole or an extrude can end at a face that a later step takes away. Only the state before the
+/// step has it then.
+#[test]
+fn a_face_that_a_later_step_removes_is_found_in_the_large_state() {
+    let (step, has_input) = second_step(&after_a_large_state("f3d", true, hole_to));
+    assert!(has_input, "{step}");
+    assert_eq!(step["kind"], "hole", "{step}");
+    let end = &step["value"]["extent"]["face"];
+    assert_eq!(end["kind"], "resolved", "{step}");
+}
+
+/// A hole that can be written without the row comes before a step that stops without it, and there
+/// is room for one row.
+#[test]
+fn a_step_that_stops_without_its_row_gets_it_before_an_earlier_one_that_may_do_without() {
+    let earlier = elsewhere(&history(|_, _| Vec::new()));
+    let face = first(&earlier, "faces");
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Hole", hole_to(&face)),
+            feature(3, "Second", moves(&face)),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let large = crowded(&earlier);
+    wire["design"]["evaluations"] = json!([state(1, 1, &large), state(2, 2, &large)]);
+    let wire = wire
+        .to_string()
+        .replace("test:design:feature#", "f3d:design:feature#");
+    let ir = crate::ir_wire::from_str(&wire).unwrap();
+
+    let step = feature_id(3).replace("test:", "f3d:");
+    let index = super::StateIndex::new(&ir);
+    let full = index.partial.values.get();
+    index.picked_input(&step, &moves(&face)).unwrap();
+    let one = super::Allowance::Share {
+        records: 1_000_000,
+        values: full - index.partial.values.get(),
+    };
+    let with_rows = |allowance| {
+        let doubts = super::Doubts::default().allowing(allowance);
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project_doubting(&ir, &doubts, &mut report).unwrap();
+        let inputs = rows["feature_input_topologies"].as_array().unwrap();
+        let steps = inputs.iter().map(|row| row["input_of"].clone());
+        steps.collect::<Vec<Value>>()
+    };
+    assert_eq!(with_rows(super::Allowance::Whole).len(), 2);
+    assert_eq!(with_rows(one), [json!(step)]);
+}
+
+#[test]
+fn a_body_that_shares_an_edge_with_an_unread_one_is_not_read_alone() {
+    let mut face = String::new();
+    let ir = history(|earlier, _| {
+        let mut both = crowded(earlier);
+        face = first(earlier, "faces");
+        let edge = first(earlier, "edges");
+        let coedge = both["coedges"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"].as_str().unwrap().contains(":crowd:"))
+            .unwrap();
+        coedge["edge"] = json!(edge);
+        vec![state(1, 1, &both)]
+    });
+    assert_eq!(
+        super::StateIndex::new(&ir)
+            .picked_input(&feature_id(2), &moves(&face))
+            .unwrap_err(),
+        super::Unread::Unknown
+    );
+}
+
+/// A face without a body could be one of the picked body, which then is not read with all its
+/// faces. A small state is read whole, and only that face has no owner there.
+#[test]
+fn a_large_state_with_a_face_of_no_body_is_not_read_in_part() {
+    let step = feature_id(2);
+    let mut face = String::new();
+    let mut with = |more: usize| {
+        history(|earlier, _| {
+            let mut both = crowded_by(earlier, more);
+            face = first(earlier, "faces");
+            let faces = both["faces"].as_array_mut().unwrap();
+            faces.last_mut().unwrap()["shell"] = json!("synthetic:crowd:shell#none");
+            vec![state(1, 1, &both)]
+        })
+    };
+    let (small, large) = (with(3), with(super::SAMPLED_EDGES + 1));
+    let row = input_topology(&small, &step).unwrap();
+    let owners = row["face_owners"].as_array().unwrap();
+    let owned = |id: &str| owners.iter().any(|owner| owner["face"] == json!(id));
+    assert!(owned("synthetic:crowd:more#1") && !owned("synthetic:crowd:more#2"));
+    let index = super::StateIndex::new(&large);
+    assert!(index.large_input(&step));
+    assert_eq!(
+        index.picked_input(&step, &moves(&face)).unwrap_err(),
+        super::Unread::Unknown
+    );
+}
+
+#[test]
+fn a_step_without_known_picks_is_read_for_the_bodies_it_changes() {
+    let mut body = String::new();
+    let ir = history(|earlier, nothing| {
+        body = first(earlier, "bodies");
+        let mut change = nothing.clone();
+        let mut face = earlier["faces"][0].clone();
+        face["name"] = json!("changed");
+        change["faces"] = json!([face]);
+        let mut after = state(2, 2, &change);
+        after["content"]["base"] =
+            json!({"kind": "evaluation", "value": "test:design:evaluation#1"});
+        vec![state(1, 1, &crowded(earlier)), after]
+    });
+    let row = super::StateIndex::new(&ir)
+        .picked_input(&feature_id(2), &json!({"kind":"delete_faces","value":{}}))
+        .unwrap();
+    let owners = row["face_owners"].as_array().unwrap();
+    assert!(!owners.is_empty() && owners.iter().all(|row| row["body"] == json!(body)));
+}
+
+/// The rows of a cube and `second`, a step after it, with a state between them that is too large
+/// to sample, or with none when it is not `stored`. `program` starts the ids of both steps.
+fn after_a_large_state(program: &str, stored: bool, second: impl FnOnce(&str) -> Value) -> Value {
+    let ir = large_state_before(program, stored, second);
+    crate::design_history::project(&ir, &mut crate::Report::default())
+        .unwrap()
+        .0
+}
+
+/// The document of [`after_a_large_state`].
+fn large_state_before(program: &str, stored: bool, second: impl FnOnce(&str) -> Value) -> CadIr {
+    let base = history(|_, _| Vec::new());
+    let earlier = elsewhere(&base);
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Second", second(&first(&earlier, "faces"))),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    if stored {
+        wire["design"]["evaluations"] = json!([state(1, 1, &crowded(&earlier))]);
+    }
+    let wire = wire.to_string().replace(
+        "test:design:feature#",
+        &format!("{program}:design:feature#"),
+    );
+    crate::ir_wire::from_str(&wire).unwrap()
+}
+
+/// The operation of the step with the name `Second`, and whether it has an input row.
+fn second_step(rows: &Value) -> (Value, bool) {
+    let row = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["name"] == "Second")
+        .unwrap();
+    let has_input = rows["feature_input_topologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|state| state["input_of"] == row["id"]);
+    (row["definition"]["value"].clone(), has_input)
+}
+
+#[test]
+fn a_fusion_step_that_needs_the_large_state_gets_its_bodies() {
+    let rows = after_a_large_state("f3d", true, moves);
+    let (step, has_input) = second_step(&rows);
+    assert!(has_input);
+    assert_eq!(step["kind"], "move_face", "{step}");
+    assert_eq!(step["value"]["faces"]["kind"], "historical", "{step}");
+    // No other program's step is read in part.
+    let (step, has_input) = second_step(&after_a_large_state("test", true, moves));
+    assert!(!has_input);
+    assert_eq!(step["kind"], "native", "{step}");
+}
+
+#[test]
+fn a_step_that_projects_without_the_large_state_stays_as_it_was() {
+    let cuts = |_: &str| extrude(2, Some(blind(2.0)), cut());
+    let (step, has_input) = second_step(&after_a_large_state("f3d", true, cuts));
+    assert!(!has_input);
+    assert_eq!(step["kind"], "extrude", "{step}");
+    assert_eq!(
+        step,
+        second_step(&after_a_large_state("f3d", false, cuts)).0
+    );
+}
+
+/// Each kind of reader that finds something by how it looks or is called, or needs all of it.
+#[test]
+fn a_row_read_in_part_settles_nothing_that_another_body_could_be_too() {
+    use crate::design_history::{extent, face_edges, native_picks, ops, picked_face};
+
+    let step = feature_id(2);
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let mut whole = input_topology(&ir, &step).unwrap();
+    let flat = whole["face_geometry"][0].clone();
+    let edge = whole["edge_geometry"][0].clone();
+    whole["entity_names"] = json!([{"entity":{"kind":"face","value":flat["face"]},
+        "name":{"kind":"named"}, "native":null}]);
+    let mut part = whole.clone();
+    part[crate::state_parts::UNREAD_BODIES] = json!(["synthetic:other:body#0"]);
+
+    let on = |witness: Value| json!({"target":{"kind":"native","value":{}},"witness":witness});
+    let select =
+        |pick: &Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+    let surface = on(json!({"surface": flat["surface"]}));
+    let shape = on(json!({"endpoints":[edge["start"],edge["end"]],
+        "point":edge["interior"],"direction":edge["tangent"]}));
+    let point = whole["edge_geometry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["faces"].as_array().unwrap().contains(&flat["face"]))
+        .map(|row| row["interior"].clone())
+        .find(|point| *point != flat["surface"]["origin"])
+        .unwrap();
+    let placed = on(json!({"surface": flat["surface"], "point": point}));
+    let name = json!({"target":{"kind":"entity","value":{"kind":"named"}}});
+    let every = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"excluded":[],
+        "terms":[{"rule":{"kind":"of","value":{"kind":"edge"}},
+            "seeds":[{"target":{"kind":"container_result","value":"body"}}]}]}}});
+    let edges = whole["edges"].as_array().unwrap().clone();
+
+    type Reader<'a> = (&'a str, Box<dyn Fn(&Value) -> bool + 'a>);
+    let readers: Vec<Reader<'_>> = vec![
+        (
+            "a face by its surface",
+            Box::new(|row| native_picks::resolve(&surface, row, Some("face")).is_some()),
+        ),
+        (
+            "the face an extent ends at, by its surface",
+            Box::new(|row| {
+                extent::input_faces(&select(&surface), &step, std::slice::from_ref(row)).is_ok()
+            }),
+        ),
+        (
+            "a face by a point on it",
+            Box::new(|row| picked_face::settle(&select(&placed), row).is_some()),
+        ),
+        (
+            "a face by its name",
+            Box::new(|row| face_edges::picked_faces(&name, row).is_ok()),
+        ),
+        (
+            "a blend edge by its shape",
+            Box::new(|row| ops::resolve_blend_edge(&shape, row, &edges).is_ok()),
+        ),
+        (
+            "an edge by its shape",
+            Box::new(|row| ops::witnessed_edge(&shape, row, &edges).is_ok()),
+        ),
+        (
+            "every edge",
+            Box::new(|row| {
+                let mut row = row.clone();
+                row["input_of"] = json!("fcstd:feature#1");
+                ops::blend_edges(&every, "fcstd:feature#1", &[row]).is_ok()
+            }),
+        ),
+    ];
+    for (what, reads) in &readers {
+        assert!(reads(&whole), "{what}");
+        assert!(!reads(&part), "{what}");
+    }
+    // An identity says which face it is, whatever else there is.
+    let known = json!({"target":{"kind":"native","value":{}},
+        "resolved":[{"kind":"face","value":flat["face"]}]});
+    assert!(native_picks::resolve(&known, &part, Some("face")).is_some());
+}
