@@ -1717,6 +1717,11 @@ Link records normally name the source relative to the output folder. When the pa
 have no common parent beyond the root, including different Windows drives, they
 keep an absolute source path; moving the folders does not retarget that path.
 
+Sync checks the destination's whole-file fingerprint and checks again before publishing.
+Edits made during conversion and files created in an empty output slot during conversion
+are kept. An older record without an output fingerprint needs an explicit conversion
+before Sync can replace the design.
+
 When both the source and destination design change, Sync names the design and confirms
 that neither copy was overwritten. Its message explains how to keep the destination or
 replace it from the source; see [Keep designs up to date](keep-up-to-date.md).

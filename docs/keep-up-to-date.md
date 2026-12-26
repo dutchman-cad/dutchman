@@ -84,7 +84,12 @@ If the source changes and the destination design was also edited, Sync names the
 and says neither copy was overwritten. To keep the destination, convert the source to a
 different output path. To use the source instead, back up the destination, then convert the
 source again to that destination path with `--replace`. Sync keeps its existing refusal to
-replace an edited design automatically.
+replace an edited design automatically. It checks the whole destination against the output
+fingerprint in its link record, including changes outside the design document. It checks the
+approved file again just before publishing, so edits made while conversion runs are kept too.
+A design created in a previously empty output slot during conversion is also left alone.
+If an older record has no output fingerprint, convert explicitly to create a new record before
+using Sync to replace that design.
 
 ## Boards built from more than one file
 
@@ -188,8 +193,8 @@ icons (GNOME without an AppIndicator extension), Sync still runs; start it again
 
 The resizable Sync window groups designs into folder cards with aligned Design, Program, Status
 and Action columns. Status badges include text as well as color. Updating percentages reflect
-conversion stage events, rather than elapsed time. Empty folders show a message. Like the main
-app, controls currently use English; there is no separate Sync language setting.
+conversion stage events, rather than elapsed time. Empty folders show a message. The window
+follows the app's language, including English and German; there is no separate Sync language setting.
 
 - **Notifications.** A desktop notification appears when a design is updated, when an update
   fails (the previous design is kept), and, for a folder with auto-update off, when a source
@@ -255,8 +260,8 @@ left to the normal change checks.
 Rows show the design name, source file type, and a colored status with text:
 Up to date, Source changed, Updating, Update failed, or Source missing.
 Why? opens the conversion report, or the output folder when no report was produced.
-Add folder opens the existing folder picker. Controls use English. Percentages reflect
-conversion stage events.
+Add folder opens the existing folder picker. Controls follow the app's language. Percentages
+reflect conversion stage events.
 
 To check one open SolidCraft design or revisit its conversion options, use
 [Send to App](send-to-app.md).

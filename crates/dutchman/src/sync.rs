@@ -521,6 +521,58 @@ fn missing(design: &Design) -> Outcome {
     )
 }
 
+/// Approve the exact output before converting; publication must still match this snapshot.
+fn approved_output(
+    design: &Design,
+) -> Result<Option<dutchman_core::safe_output::CheckedOutput>, String> {
+    if dutchman_core::safe_output::same_file(&design.source, &design.output) {
+        return Err(
+            "The output names the source file. Choose a different output path and convert again."
+                .into(),
+        );
+    }
+    if std::fs::symlink_metadata(&design.output).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(
+            "The output is a symbolic link. Choose another output or convert again explicitly."
+                .into(),
+        );
+    }
+    let checked = match std::fs::symlink_metadata(&design.output) {
+        Ok(_) => Some(
+            dutchman_core::safe_output::CheckedOutput::capture(&design.output)
+                .ok_or_else(|| edited_output(design))?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => {
+            return Err(format!(
+                "Cannot check {}: {error}. Check its permissions and try again.",
+                design.output.display()
+            ))
+        }
+    };
+    let recorded = design
+        .record
+        .pointer("/output/sha256")
+        .and_then(Value::as_str);
+    if (checked.is_some()
+        && (recorded.is_none() || watch::hash(&design.output).ok().as_deref() != recorded))
+        || !matches!(
+            crate::mark::slot(&design.output, &design.source),
+            crate::mark::Slot::Ours | crate::mark::Slot::Free
+        )
+    {
+        return Err(edited_output(design));
+    }
+    Ok(checked)
+}
+
+fn edited_output(design: &Design) -> String {
+    format!(
+        "Cannot update {}: the destination design has been edited or belongs to another source. Neither copy was overwritten. To keep the destination, convert the source to a different output path. To use the source instead, back up the destination, then convert the source again to this output path with --replace.",
+        design.output.display()
+    )
+}
+
 /// Converts the source again and replaces the design and its record. On failure the design and
 /// record are as they were, and the message (with the conversion's report, when it made one)
 /// says why.
@@ -532,21 +584,7 @@ fn reconvert(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Result<Value, (String, Option<Value>)> {
     let fail = |message: String| (message, None);
-    if std::fs::symlink_metadata(&design.output).is_ok_and(|meta| meta.file_type().is_symlink()) {
-        return Err(fail(
-            "The output is a symbolic link. Choose another output or convert again explicitly."
-                .into(),
-        ));
-    }
-    if !matches!(
-        crate::mark::slot(&design.output, &design.source),
-        crate::mark::Slot::Ours | crate::mark::Slot::Free
-    ) {
-        return Err(fail(format!(
-            "Cannot update {}: the destination design has been edited or belongs to another source. Neither copy was overwritten. To keep the destination, convert the source to a different output path. To use the source instead, back up the destination, then convert the source again to this output path with --replace.",
-            design.output.display()
-        )));
-    }
+    let checked = approved_output(design).map_err(fail)?;
     let mut options = link::options_from_record(&design.record, &design.folder).map_err(fail)?;
     options.telemetry_entry = Some(crate::telemetry::EntryPoint::Sync);
     options.no_verify = context.no_verify;
@@ -610,16 +648,34 @@ fn reconvert(
     if !staged.is_file() {
         return Err(("the conversion wrote no design".to_owned(), Some(report)));
     }
+    // Record the converter's bytes, never an edit saved just after publication.
+    let output_digest = watch::hash(&staged).map_err(|error| fail(error.to_string()))?;
     std::fs::read(&staged)
-        .and_then(|bytes| dutchman_core::safe_output::write_own(&design.output, &bytes))
+        .and_then(|bytes| {
+            dutchman_core::safe_output::with_checked(&design.output, checked.as_ref(), || {
+                if checked.is_some() {
+                    dutchman_core::safe_output::write_own(&design.output, &bytes)
+                } else {
+                    // A design created while we converted is not ours to replace.
+                    dutchman_core::safe_output::write(&design.output, &bytes, false)
+                }
+            })
+        })
         .map_err(|e| {
             (
                 format!("cannot replace {}: {e}", design.output.display()),
                 Some(report.clone()),
             )
         })?;
-    let written = link::record(&design.source, &design.output, &options, &report, source)
-        .and_then(|record| link::write_file(&link::path_for(&design.output), &record));
+    let written = link::record_with_output_digest(
+        &design.source,
+        &design.output,
+        &options,
+        &report,
+        source,
+        output_digest,
+    )
+    .and_then(|record| link::write_file(&link::path_for(&design.output), &record));
     let mut report = report;
     // The conversion wrote to its staging file; the design is where the record says.
     if let Some(path) = report.pointer_mut("/output/path") {

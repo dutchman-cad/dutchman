@@ -1003,3 +1003,109 @@ fn link_records_sharing_a_source_both_update() {
         );
     }
 }
+
+#[test]
+fn sync_preserves_edits_outside_the_destination_document() {
+    let _integration_test = crate::parallel_test();
+    let (dir, input, output) = converted();
+    let saved = dir.path().join("saved.f3d");
+    resave(&input, &saved);
+    std::fs::rename(saved, &input).unwrap();
+    let edited = dir.path().join("edited.sc");
+    // An extra ZIP entry changes the design without changing document.json or its mark.
+    resave(&output, &edited);
+    std::fs::rename(edited, &output).unwrap();
+    assert!(dutchman::mark::made_from(&output, &input));
+    let before = std::fs::read(&output).unwrap();
+    let source_before = std::fs::read(&input).unwrap();
+    let record = output.with_extension("link.json");
+    let record_before = std::fs::read(&record).unwrap();
+    let result = sync(&dir, &["--json"]);
+    assert!(!result.status.success());
+    let event: Value = serde_json::from_str(text(&result).trim()).unwrap();
+    assert_eq!(event["event"], "failed");
+    assert!(event["message"].as_str().unwrap().contains("--replace"));
+    assert_eq!(std::fs::read(&output).unwrap(), before);
+    assert_eq!(std::fs::read(&input).unwrap(), source_before);
+    assert_eq!(std::fs::read(&record).unwrap(), record_before);
+}
+
+#[test]
+fn sync_preserves_destination_changes_during_conversion() {
+    let _integration_test = crate::parallel_test();
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Existing output edited in place, swapped for an identical file, or created after
+    // approval of an empty slot. None may be replaced by the conversion in progress.
+    for mode in ["edit", "swap", "create"] {
+        let (dir, input, output) = converted();
+        let original = std::fs::read(&output).unwrap();
+        let source_before = std::fs::read(&input).unwrap();
+        let record = output.with_extension("link.json");
+        let record_before = std::fs::read(&record).unwrap();
+        let entry = dutchman::sync::scan(&dir.path().join("out")).remove(0);
+        if mode == "create" {
+            std::fs::remove_file(&output).unwrap();
+        }
+        let changed = AtomicBool::new(false);
+        let context = dutchman::sync::Context {
+            program: None,
+            limits: dutchman::worker::Limits::default(),
+            no_verify: true,
+            solidcraft: None,
+        };
+        let result = dutchman::sync::update(&entry, &context, None, &|_| {
+            if !changed.swap(true, Ordering::SeqCst) {
+                if mode == "swap" {
+                    let foreign = dir.path().join("foreign.sc");
+                    std::fs::write(&foreign, &original).unwrap();
+                    std::fs::rename(foreign, &output).unwrap();
+                } else {
+                    std::fs::write(&output, b"edited while converting").unwrap();
+                }
+            }
+        });
+        assert!(
+            changed.load(Ordering::SeqCst),
+            "no progress callback: {mode}"
+        );
+        let (why, _) = result.unwrap_err();
+        assert!(why.contains("cannot replace"), "{mode}: {why}");
+        assert_eq!(
+            std::fs::read(&output).unwrap(),
+            if mode == "swap" {
+                original
+            } else {
+                b"edited while converting".to_vec()
+            },
+            "{mode}"
+        );
+        assert_eq!(std::fs::read(&input).unwrap(), source_before, "{mode}");
+        assert_eq!(std::fs::read(&record).unwrap(), record_before, "{mode}");
+        assert_eq!(
+            folder_listing(&dir.path().join("out")),
+            ["part.link.json", "part.sc"]
+        );
+    }
+}
+
+#[test]
+fn sync_refuses_a_link_record_that_names_the_source_as_output() {
+    let _integration_test = crate::parallel_test();
+    let (dir, _input, output) = converted();
+    let record = output.with_extension("link.json");
+    let mut value = read_record(&record);
+    value["source"]["path"] = Value::String("part.sc".into());
+    std::fs::write(&record, serde_json::to_vec(&value).unwrap()).unwrap();
+    let before = std::fs::read(&output).unwrap();
+    let entry = dutchman::sync::scan(&dir.path().join("out")).remove(0);
+    let context = dutchman::sync::Context {
+        program: None,
+        limits: dutchman::worker::Limits::default(),
+        no_verify: true,
+        solidcraft: None,
+    };
+    let (why, _) = dutchman::sync::update(&entry, &context, None, &|_| {}).unwrap_err();
+    assert!(why.contains("output names the source file"), "{why}");
+    assert_eq!(std::fs::read(&output).unwrap(), before);
+    assert_eq!(read_record(&record), value);
+}
