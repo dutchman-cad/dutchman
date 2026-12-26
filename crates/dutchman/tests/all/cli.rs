@@ -6,11 +6,6 @@
 
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::Mutex;
-
-// A fork must not inherit a write descriptor for an executable another test will run.
-// Hold this through each spawn (which waits for exec) and each executable publication.
-static EXECUTABLE_PUBLICATION: Mutex<()> = Mutex::new(());
 
 trait TestCommand {
     fn test_spawn(&mut self) -> std::io::Result<Child>;
@@ -19,22 +14,7 @@ trait TestCommand {
 
 impl TestCommand for Command {
     fn test_spawn(&mut self) -> std::io::Result<Child> {
-        let mut retries = 0;
-        loop {
-            let result = {
-                let _guard = EXECUTABLE_PUBLICATION.lock().unwrap();
-                self.spawn()
-            };
-            match result {
-                Err(error)
-                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy && retries < 5 =>
-                {
-                    retries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(10));
-                }
-                result => return result,
-            }
-        }
+        self.spawn()
     }
 
     fn test_output(&mut self) -> std::io::Result<Output> {
@@ -2711,7 +2691,6 @@ fn mistyped_options_get_a_suggestion_and_point_to_help() {
 mod external_tools {
     use super::*;
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
 
     fn script(dir: &std::path::Path, name: &str, body: &str) {
         let path = dir.join(format!("dutchman-{name}"));
@@ -2720,16 +2699,10 @@ mod external_tools {
         });
     }
 
-    fn executable(path: &std::path::Path, write: impl FnOnce(&mut std::fs::File)) {
-        let _guard = EXECUTABLE_PUBLICATION.lock().unwrap();
-        let mut temporary = tempfile::NamedTempFile::new_in(path.parent().unwrap()).unwrap();
-        write(temporary.as_file_mut());
-        temporary.as_file().sync_all().unwrap();
-        // Close the writer before chmod and rename. Publication alone cannot prevent
-        // inherited writers; the lock also excludes forks until the writer is closed.
-        let temporary = temporary.into_temp_path();
-        std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o755)).unwrap();
-        std::fs::rename(&temporary, path).unwrap();
+    fn executable(path: &std::path::Path, write: impl FnOnce(&mut Vec<u8>)) {
+        let mut bytes = Vec::new();
+        write(&mut bytes);
+        crate::test_program::write_program(path, bytes);
     }
 
     #[test]
@@ -2834,10 +2807,7 @@ exit 1
         let _integration_test = crate::parallel_test();
         let dir = tempfile::tempdir().unwrap();
         let binary = dir.path().join("dutchman");
-        executable(&binary, |file| {
-            let mut source = std::fs::File::open(env!("CARGO_BIN_EXE_dutchman")).unwrap();
-            std::io::copy(&mut source, file).unwrap();
-        });
+        crate::test_program::copy_program(env!("CARGO_BIN_EXE_dutchman"), &binary);
         script(dir.path(), "print", "printf '<%s>\\n' \"$@\"; exit 7");
         for (args, expected) in [
             (
@@ -2899,10 +2869,7 @@ exit 1
         let adjacent = tempfile::tempdir().unwrap();
         let path = tempfile::tempdir().unwrap();
         let binary = adjacent.path().join("dutchman");
-        executable(&binary, |file| {
-            let mut source = std::fs::File::open(env!("CARGO_BIN_EXE_dutchman")).unwrap();
-            std::io::copy(&mut source, file).unwrap();
-        });
+        crate::test_program::copy_program(env!("CARGO_BIN_EXE_dutchman"), &binary);
         script(adjacent.path(), "foo", "echo adjacent-1.0");
         script(path.path(), "foo", "echo path-2.0");
         let out = Command::new(&binary)
@@ -3810,15 +3777,12 @@ fn an_estimate_above_free_memory_does_not_refuse() {
 #[test]
 fn a_check_stopped_for_memory_keeps_the_design_unverified() {
     let _integration_test = crate::parallel_test();
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("solidcraft-cli");
-    std::fs::write(
+    crate::test_program::write_program(
         &cli,
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli 0.53.2'; exit 0; fi\nsleep 2\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let input = fixture("generated_unit_cube.f3d");
     let output = dir.path().join("kept.sc");
     let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
@@ -5990,13 +5954,11 @@ fn models_supplied_module_conversion() {
     std::fs::create_dir_all(&bin).unwrap();
     let cli = bin.join("dutchman");
     {
-        let _publication = EXECUTABLE_PUBLICATION.lock().unwrap();
-        std::fs::copy(
+        crate::test_program::copy_program(
             sample.join("dutchman-electronics-linux-x86_64"),
-            bin.join("dutchman-electronics"),
-        )
-        .unwrap();
-        std::fs::copy(env!("CARGO_BIN_EXE_dutchman"), &cli).unwrap();
+            &bin.join("dutchman-electronics"),
+        );
+        crate::test_program::copy_program(env!("CARGO_BIN_EXE_dutchman"), &cli);
     }
     let models_dir = std::env::var_os("DUTCHMAN_SAMPLE_MODELS_DIR");
     let mut command = Command::new(cli);

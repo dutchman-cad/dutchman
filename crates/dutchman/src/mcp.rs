@@ -2165,7 +2165,7 @@ mod cancellation_tests {
     fn client_cancellation_stops_conversion_and_serves_next_request() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("converter.sh");
-        crate::worker::spawn_retry_tests::write_script(
+        crate::test_program::write_program(
             &program,
             "#!/bin/sh\necho '{\"schema\":\"dutchman.progress/1\",\"stage\":\"write\",\"elapsed_ms\":0,\"designs_read\":0,\"designs_total\":null,\"heartbeat\":false}' >&2\nsleep 30\nprintf partial > \"$3\"\n",
         );

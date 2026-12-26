@@ -193,6 +193,13 @@ Mock servers use `accept_blocking` from
 `crates/dutchman/tests/support/net.rs`; include that module by path in test targets.
 The helper bounds accepting by a deadline and restores blocking reads on every platform.
 
+Executable fixtures in the CLI and desktop tests use the shared
+`crates/dutchman/tests/support/program.rs` helper. On Unix, it writes scripts and copies
+programs in a separate process before publishing them, so another test's fork cannot inherit
+a writable program handle. Closing or syncing the test runner's handle alone does not prevent
+"text file busy" errors. When product code writes and immediately starts the program itself,
+use the helper's `isolate` function to run that test in its own process.
+
 The Unix web integration test `concurrent_uploads_keep_their_results_and_queue_the_third`
 wraps the real web conversion worker in a bounded barrier. It verifies that the default two
 conversion slots can run together, a third upload waits, and each job keeps its own result

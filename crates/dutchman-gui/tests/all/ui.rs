@@ -1971,16 +1971,10 @@ fn screenshots() {
 
 /// Version/path fixture only: never pretend to replay a SolidCraft design.
 fn write_screenshot_cli(path: &Path, version: &str) {
-    std::fs::write(
+    crate::test_program::write_program(
         path,
         format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli {version}'; else exit 1; fi\n"),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    );
 }
 
 fn screenshot_harness(theme: ThemePreference) -> Harness<'static, App> {
@@ -2226,10 +2220,8 @@ fn solidcraft_panel_takes_a_chosen_cli_and_explains_the_app_alone() {
     {
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
     let script = |path: &std::path::Path, line: &str| {
-        std::fs::write(path, format!("#!/bin/sh\necho '{line}'\n")).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_program::write_program(path, format!("#!/bin/sh\necho '{line}'\n"));
     };
     let dir = tempfile::tempdir().unwrap();
     let app = dir.path().join("solidcraft");
@@ -2277,11 +2269,9 @@ fn solidcraft_panel_refuses_a_chosen_cli_older_than_the_oldest_supported() {
     ) {
         return;
     }
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("solidcraft-cli");
-    std::fs::write(&cli, "#!/bin/sh\necho 'solidcraft-cli 0.17.0'\n").unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    crate::test_program::write_program(&cli, "#!/bin/sh\necho 'solidcraft-cli 0.17.0'\n");
     let mut harness = Harness::builder()
         .with_size(egui::vec2(1120.0, 680.0))
         .build_eframe(|cc| test_app(cc));
@@ -3775,20 +3765,17 @@ fn anonymous_report_only_opens_review_and_sends_nothing() {
 #[cfg(all(feature = "test-support", target_os = "linux"))]
 #[test]
 fn gui_stop_terminates_the_isolated_converter_and_its_children_promptly() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let program = dir.path().join("sleeping-converter");
     let pids = dir.path().join("pids");
     // The stub receives the production worker arguments; its own child inherits the pipes.
-    std::fs::write(
+    crate::test_program::write_program(
         &program,
         format!(
             "#!/bin/sh\nsleep 120 &\necho \"$$ $!\" > '{}'\nwait\n",
             pids.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    );
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
         .build_eframe(|cc| test_app(cc));
@@ -9493,7 +9480,7 @@ fn electronics_settings_screenshots() {
         let app = demo.join("app");
         std::fs::create_dir_all(&app).unwrap();
         let child = app.join("settings-ui");
-        std::fs::copy(std::env::current_exe().unwrap(), &child).unwrap();
+        crate::test_program::copy_program(std::env::current_exe().unwrap(), &child);
         for state in ["missing", "bundled", "user-newer"] {
             let modules = screenshot_state
                 .env()
@@ -9520,17 +9507,10 @@ fn electronics_settings_screenshots() {
                         },
                     ),
                 ] {
-                    std::fs::write(
+                    crate::test_program::write_program(
                         path,
                         format!("#!/bin/sh\nprintf '%s\\n' '{{\"name\":\"electronics\",\"version\":\"{version}\",\"interface\":1}}'\n"),
-                    )
-                    .unwrap();
-                    #[cfg(unix)]
-                    {
-                        use std::os::unix::fs::PermissionsExt;
-                        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
-                            .unwrap();
-                    }
+                    );
                 }
             }
             let status = std::process::Command::new(&child)

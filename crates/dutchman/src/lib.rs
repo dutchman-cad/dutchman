@@ -8,6 +8,10 @@
 /// candidate, a nightly's own version): see [`dutchman_launcher::BUILD_VERSION`].
 pub use dutchman_launcher::BUILD_VERSION;
 
+#[cfg(test)]
+#[path = "../tests/support/program.rs"]
+mod test_program;
+
 pub mod addins;
 pub mod anon;
 pub mod batch;

@@ -628,11 +628,9 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn starting_a_build_to_compare_is_in_the_activity_log_only_while_recording() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("dutchman-older");
-        std::fs::write(&program, "#!/bin/sh\necho '{}'\n").unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+        crate::test_program::write_program(&program, "#!/bin/sh\necho '{}'\n");
         let input = dir.path().join("bracket.prt");
         std::fs::write(&input, b"synthetic").unwrap();
         let log = dir.path().join("activity.log");

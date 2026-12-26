@@ -741,6 +741,9 @@ mod install_tests {
     }
     #[test]
     fn local_manifest_archive_installs_only_the_user_program() {
+        if crate::test_program::isolate() {
+            return;
+        }
         let target = "x86_64-unknown-linux-gnu";
         let program =
             b"#!/bin/sh\ncase \"$0\" in */modules/.dutchman-module-*) ;; *) exit 8;; esac\necho '{\"name\":\"electronics\",\"version\":\"0.2.0\",\"interface\":1}'\n";

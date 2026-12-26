@@ -1,3 +1,6 @@
+#[path = "../../../dutchman/tests/support/program.rs"]
+mod test_program;
+
 mod fusion_export;
 mod logo;
 mod onshape_link;

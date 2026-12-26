@@ -257,11 +257,10 @@ fn windows_portable_swap_while_gui_is_running() {
     let installed = fixture(root.path());
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap());
     // A renamed cmd.exe blocked on stdin holds an executable image open without a GPU.
-    std::fs::copy(
+    crate::test_program::copy_program(
         system.join("System32/cmd.exe"),
-        installed.join("dutchman-gui.exe"),
-    )
-    .unwrap();
+        &installed.join("dutchman-gui.exe"),
+    );
     let mut child = dutchman_core::background_command(installed.join("dutchman-gui.exe"))
         .args(["/c", "set /p hold="])
         .stdin(Stdio::piped())

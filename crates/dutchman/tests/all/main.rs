@@ -1,3 +1,6 @@
+#[path = "../support/program.rs"]
+mod test_program;
+
 mod appearance_losses;
 mod background_commands;
 mod batch_report;

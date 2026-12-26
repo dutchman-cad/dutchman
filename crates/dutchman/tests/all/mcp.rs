@@ -367,14 +367,11 @@ fn check_contents_matches_cli(fixture_name: &str, verdict: &str) {
     cli_command.env("SOLIDCRAFT_CLI", dir.path().join("no-solidcraft-cli"));
     #[cfg(unix)]
     let marker = {
-        use std::os::unix::fs::PermissionsExt;
         let fake_cli = dir.path().join("solidcraft-cli");
-        std::fs::write(
+        crate::test_program::write_program(
             &fake_cli,
             "#!/bin/sh\nprintf invoked > \"$0.called\"\nprintf 'solidcraft-cli 0.18.2\\n'\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         server_command.env("SOLIDCRAFT_CLI", &fake_cli);
         cli_command.env("SOLIDCRAFT_CLI", &fake_cli);
         fake_cli.with_extension("called")

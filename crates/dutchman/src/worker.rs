@@ -1952,25 +1952,13 @@ mod left_out_tests {
 pub(crate) mod spawn_retry_tests {
     use super::*;
 
-    /// Test helper: writes an executable script so its write handle is closed before any exec.
-    #[allow(clippy::unwrap_used)]
-    pub(crate) fn write_script(path: &Path, contents: &str) {
-        use std::io::Write;
-        use std::os::unix::fs::PermissionsExt;
-        let mut file = std::fs::File::create(path).unwrap();
-        file.write_all(contents.as_bytes()).unwrap();
-        file.sync_all().unwrap();
-        drop(file);
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
     /// A program still open for writing cannot start; it starts once the writer lets go.
     #[test]
     fn a_program_busy_for_an_instant_still_starts() {
         use std::io::Write;
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("busy-worker");
-        write_script(&program, "#!/bin/sh\nexit 0\n");
+        crate::test_program::write_program(&program, "#!/bin/sh\nexit 0\n");
         let mut writer = std::fs::OpenOptions::new()
             .append(true)
             .open(&program)
@@ -2005,7 +1993,7 @@ mod output_kept_tests {
     /// A child that runs `body` (a shell script; `$2` is the input, `$3` the output).
     fn fake_child(dir: &Path, body: &str) -> PathBuf {
         let path = dir.join("fake-child.sh");
-        super::spawn_retry_tests::write_script(&path, &format!("#!/bin/sh\n{body}\n"));
+        crate::test_program::write_program(&path, format!("#!/bin/sh\n{body}\n"));
         path
     }
 

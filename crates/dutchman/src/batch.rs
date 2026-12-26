@@ -2279,7 +2279,7 @@ mod tests {
     fn stopping_an_isolated_batch_ends_the_current_file_promptly() {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("slow-worker");
-        crate::worker::spawn_retry_tests::write_script(&program, "#!/bin/sh\nexec sleep 120\n");
+        crate::test_program::write_program(&program, "#!/bin/sh\nexec sleep 120\n");
         let input = dir.path().join("synthetic.f3d");
         std::fs::write(&input, []).unwrap();
         let fallback = input.with_extension("step");
@@ -2363,7 +2363,7 @@ mod tests {
     fn isolated_within(script: &str, timeout: Duration) -> Value {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("fake-worker");
-        crate::worker::spawn_retry_tests::write_script(&program, &format!("#!/bin/sh\n{script}\n"));
+        crate::test_program::write_program(&program, format!("#!/bin/sh\n{script}\n"));
         let input = dir.path().join("synthetic.f3z");
         std::fs::write(&input, []).unwrap();
         let job = Job {
@@ -2952,7 +2952,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn zip_detection_routes_only_claimed_boards_to_the_module() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("fab.zip");
         project_zip(&archive, &[("part.f3d", b"synthetic project member")]);
@@ -2969,8 +2968,7 @@ mod tests {
             ("echo unsupported", true, false),
             ("", false, false),
         ] {
-            std::fs::write(&program, format!("#!/bin/sh\n{reply}\n")).unwrap();
-            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+            crate::test_program::write_program(&program, format!("#!/bin/sh\n{reply}\n"));
             let planned = plan_with_zip_detection(
                 std::slice::from_ref(&archive),
                 &dir.path().join("out"),

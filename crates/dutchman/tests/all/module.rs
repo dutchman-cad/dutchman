@@ -6,17 +6,11 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 #![cfg(unix)]
 
-use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::sync::Mutex;
 
 use cadmpeg_ir::codec::write::{target::TargetRequest, EncodeInput};
 use cadmpeg_registry::{build_encoder, Format};
-
-// A fork must not inherit a write descriptor for an executable another test will run.
-static EXECUTABLE_PUBLICATION: Mutex<()> = Mutex::new(());
 
 fn cube_step() -> Vec<u8> {
     let ir = cadmpeg_ir::examples::unit_cube().unwrap();
@@ -49,13 +43,7 @@ esac
         cube = cube.display()
     );
     let path = dir.join("dutchman-electronics");
-    let _guard = EXECUTABLE_PUBLICATION.lock().unwrap();
-    let mut temporary = tempfile::NamedTempFile::new_in(dir).unwrap();
-    temporary.write_all(script.as_bytes()).unwrap();
-    temporary.as_file().sync_all().unwrap();
-    let temporary = temporary.into_temp_path();
-    std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o755)).unwrap();
-    std::fs::rename(&temporary, path).unwrap();
+    crate::test_program::write_program(&path, script);
 }
 
 const GOOD_READ: &str = r#"cp "$cube" "$out/board.step"
@@ -73,7 +61,6 @@ fn convert(path_dir: Option<&Path>, input: &Path, output: &Path) -> Output {
         Some(dir) => format!("{}:/usr/bin:/bin", dir.display()),
         None => "/usr/bin:/bin".to_owned(),
     };
-    let _guard = EXECUTABLE_PUBLICATION.lock().unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
     command
         .args(["convert", "--no-verify", "--json"])
@@ -83,18 +70,7 @@ fn convert(path_dir: Option<&Path>, input: &Path, output: &Path) -> Output {
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let mut retries = 0;
-    let child = loop {
-        match command.spawn() {
-            Err(error) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && retries < 5 => {
-                retries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            result => break result.unwrap(),
-        }
-    };
-    drop(_guard);
-    child.wait_with_output().unwrap()
+    command.output().unwrap()
 }
 
 fn text(out: &Output) -> String {
@@ -168,9 +144,7 @@ fn a_module_that_cannot_run_info_is_named() {
     let dir = tempfile::tempdir().unwrap();
     module(dir.path(), GOOD_READ);
     let path = dir.path().join("dutchman-electronics");
-    let _guard = EXECUTABLE_PUBLICATION.lock().unwrap();
-    std::fs::write(&path, "#!/bin/sh\necho broken >&2\nexit 3\n").unwrap();
-    drop(_guard);
+    crate::test_program::write_program(&path, "#!/bin/sh\necho broken >&2\nexit 3\n");
     let input = board(dir.path());
     let out = convert(Some(dir.path()), &input, &dir.path().join("tiny.sc"));
     assert!(!out.status.success());
@@ -271,7 +245,6 @@ fn sync_converts_again_after_an_imported_file_changed_and_then_settles() {
     std::fs::write(dir.path().join("project/lib.ts"), "export const a = 2").unwrap();
     let before = std::fs::read(output.with_extension("link.json")).unwrap();
     let out = {
-        let _guard = EXECUTABLE_PUBLICATION.lock().unwrap();
         Command::new(env!("CARGO_BIN_EXE_dutchman"))
             .args(["sync", "--no-verify"])
             .arg(dir.path().join("out"))

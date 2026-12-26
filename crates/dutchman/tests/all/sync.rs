@@ -833,12 +833,7 @@ fn default_and_explicit_targets_survive_sync() {
         args.extend([input.to_str().unwrap(), output.to_str().unwrap()]);
         // Keep the automatic target independent of the installed CLI's probe timing.
         let cli = dir.path().join("solidcraft-cli");
-        std::fs::write(&cli, "#!/bin/sh\necho 'solidcraft-cli 0.46.0'\n").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+        crate::test_program::write_program(&cli, "#!/bin/sh\necho 'solidcraft-cli 0.46.0'\n");
         let converted = Command::new(env!("CARGO_BIN_EXE_dutchman"))
             .args(&args)
             .env("SOLIDCRAFT_CLI", &cli)

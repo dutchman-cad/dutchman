@@ -2488,7 +2488,7 @@ mod tests {
     fn explicit_unverified_target_does_not_spawn_for_writer_or_reports() {
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("solidcraft-cli");
-        crate::worker::spawn_retry_tests::write_script(
+        crate::test_program::write_program(
             &cli,
             "#!/bin/sh\ntouch \"$0.spawned\"\necho 'solidcraft-cli 0.26.0'\n",
         );

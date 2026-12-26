@@ -128,7 +128,6 @@ fn folder_checkpoints_resume_and_changed_source_is_checked_again() {
 #[test]
 fn diagnose_discovers_step_and_reports_a_planted_measurement_difference() {
     let _integration_test = crate::parallel_test();
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("private-part.f3d");
     std::fs::copy(fixture(), &input).unwrap();
@@ -143,7 +142,9 @@ fn diagnose_discovers_step_and_reports_a_planted_measurement_difference() {
         dutchman_solidcraft::restate_step(&model, &mut dutchman_core::Report::default()).unwrap();
     std::fs::write(input.with_extension("STEP"), step).unwrap();
     let cli = dir.path().join("synthetic-cli");
-    std::fs::write(&cli,r#"#!/bin/bash
+    crate::test_program::write_program(
+        &cli,
+        r#"#!/bin/bash
 if [ "$1" = --version ]; then echo 'solidcraft-cli 0.53.2'; exit; fi
 volume=1000
 case "$2" in *reference.solidcraft) volume=500;; esac
@@ -152,8 +153,8 @@ while [ "$#" -gt 0 ]; do
   shift
 done
 printf '{"bodies":[{"name":"private-cli-name","volume_mm3":%s,"area_mm2":600,"bbox":{"min":[0,0,0],"max":[10,10,10]},"faces":6}],"timeline":[]}' "$volume" > "$output"
-"#).unwrap();
-    std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o700)).unwrap();
+"#,
+    );
     let result = report(
         command()
             .arg("diagnose")
@@ -180,7 +181,6 @@ printf '{"bodies":[{"name":"private-cli-name","volume_mm3":%s,"area_mm2":600,"bb
 #[test]
 fn unsupported_solidcraft_versions_explain_verify_and_doctor_recovery() {
     let _integration_test = crate::parallel_test();
-    use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
     let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
@@ -193,12 +193,10 @@ fn unsupported_solidcraft_versions_explain_verify_and_doctor_recovery() {
     std::fs::copy(fixture(), folder.join("design.f3d")).unwrap();
     for version in ["0.18.1", newer.as_str()] {
         let cli = dir.path().join(format!("solidcraft-cli-{version}"));
-        std::fs::write(
+        crate::test_program::write_program(
             &cli,
             format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli {version}'; exit 0; fi\nexit 1\n"),
-        )
-        .unwrap();
-        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         for doctor in [false, true] {
             let out = dir.path().join(format!("output-{version}-{doctor}"));
             let mut cmd = command();
