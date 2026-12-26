@@ -15,7 +15,7 @@ gh variable set RELEASE_WINDOW --body 1 -R dutchman-cad/dutchman
 ```
 
 While it is `1`, scheduled workflow runs skip all jobs, including result and issue
-reporting jobs. Manual (`workflow_dispatch`), push (including tags), pull request
+reporting jobs. The one exception is `release-retry.yml`, which restarts the release itself. Manual (`workflow_dispatch`), push (including tags), pull request
 and merge group runs keep their usual behavior. This does not stop runs already
 in progress. Only `1` pauses schedules. An unset variable or any other value allows schedules as usual;
 CI warns on scheduled runs when a nonempty value other than `1` is set. An
@@ -327,10 +327,38 @@ Programs between releases: `scripts/fetch-ci-binary.sh main <target> <dir>` take
 nightly build of `main`, `rc`, or a tag such as `v0.2.8-rc.1` takes a candidate's and a pull
 request number takes its full build when it has one (CONTRIBUTING.md).
 
-A candidate whose only fault is jobs that no machine picked up (GitHub says a job "was not
-acquired by Runner") is rerun once, by itself, by `release-retry.yml`
-(`scripts/rerun-unacquired-release.py`). A failed job, a job a person canceled, or a second attempt
-is left alone.
+`release-retry.yml` checks the last seven days of pushed release tag runs every 15 minutes,
+at minutes 7, 22, 37, and 52, using `scripts/rerun-unacquired-release.py` from the default branch.
+We first leave a candidate (`vX.Y.Z-rc.N`) alone if a higher candidate of the same version has
+a run, its final tag has a run or release, or a higher version in the same X.Y line has either.
+Numbers compare numerically: rc.10 follows rc.9. Runs whose newest attempt's last job
+finished more than 24 hours ago are also left for manual review. Overtaken and old runs share
+one summary line with their count; only the remaining runs get detailed decisions.
+
+Recovery requires GitHub's "was not acquired by Runner" annotation and a job with no runner
+or steps. Each workflow run gets at most four attempts, including the original, with minimum
+pauses of 10, 20, and 40 minutes after the preceding attempt's last job finishes. Scheduled
+checks can be delayed; no runner waits out a pause. Only failed jobs and their dependents
+rerun. Final tags (`vX.Y.Z`) still promote candidate files without compiling again.
+
+When `ci-gate` failed after CI on the exact same tag and commit lost a machine, we retry CI's
+failed jobs first, with the same pauses and attempt limit. Queued or running CI blocks the
+release retry; green CI lets it resume. A real job failure or manual cancellation in any
+attempt blocks recovery, even alongside a machine loss. The only exempt failed steps are
+the known result checks (`required` and `ci-result`) after a machine loss, and `ci-gate`'s CI
+wait step after a confirmed CI machine loss. A failed checkout still blocks recovery.
+
+Publication must never repeat: if `draft-release` or `arch-package` started in any attempt of
+a recent `release.yml` run for that tag, recovery stops. Its run title, `Release <tag>`, records
+the input tag for manual runs; another tag's run cannot block it. A manual run from before
+this title change blocks only if it started after the run being considered and a publishing
+job started. Build jobs only upload Actions artifacts.
+
+Each detailed decision names the tag, run, attempt, confirmed machine losses, and next action
+on one plain line. Missing job data blocks recovery. API errors stop the check with an
+explanation; all decisions are read before any rerun request. The workflow only needs read
+access to contents and checks, and write access to Actions. It never downloads artifacts or
+reads code from the tag being retried.
 
 ## Packaging
 
