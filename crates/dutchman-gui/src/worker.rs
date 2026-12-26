@@ -119,6 +119,20 @@ fn converter_program() -> Option<std::path::PathBuf> {
     }
 }
 
+/// Use the desktop's conversion program and limits for every manual update.
+pub(crate) fn update_context(options: &ConvertOptions) -> dutchman::sync::Context {
+    dutchman::sync::Context {
+        program: converter_program(),
+        limits: dutchman::worker::Limits {
+            timeout: std::time::Duration::from_secs(u64::MAX / 4),
+            max_memory: None,
+            design: Some(dutchman::worker::DEFAULT_DESIGN_LIMIT),
+        },
+        no_verify: options.no_verify,
+        solidcraft: options.solidcraft.clone(),
+    }
+}
+
 impl Run {
     /// Converts `inputs` into `out_dir` in the background.
     pub fn start(
@@ -330,16 +344,7 @@ impl Run {
     ) -> Self {
         let stop = Arc::new(AtomicBool::new(false));
         let flag = Arc::clone(&stop);
-        let context = dutchman::sync::Context {
-            program: converter_program(),
-            limits: dutchman::worker::Limits {
-                timeout: std::time::Duration::from_secs(u64::MAX / 4),
-                max_memory: None,
-                design: Some(dutchman::worker::DEFAULT_DESIGN_LIMIT),
-            },
-            no_verify: options.no_verify,
-            solidcraft: options.solidcraft.clone(),
-        };
+        let context = update_context(options);
         std::thread::spawn(move || {
             let send = |message: Message| {
                 let _ = messages.send(message);
@@ -650,6 +655,35 @@ pub fn download_links(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn desktop_update_context_keeps_limits_and_settings() {
+        for (no_verify, solidcraft) in [
+            (false, None),
+            (false, Some(PathBuf::from("chosen/solidcraft-cli"))),
+            (true, None),
+            (true, Some(PathBuf::from("chosen/solidcraft-cli"))),
+        ] {
+            let options = ConvertOptions {
+                no_verify,
+                solidcraft: solidcraft.clone(),
+                ..ConvertOptions::default()
+            };
+            let context = update_context(&options);
+            assert_eq!(context.program, converter_program());
+            assert_eq!(
+                context.limits.timeout,
+                std::time::Duration::from_secs(u64::MAX / 4)
+            );
+            assert_eq!(context.limits.max_memory, None);
+            assert_eq!(
+                context.limits.design,
+                Some(dutchman::worker::DEFAULT_DESIGN_LIMIT)
+            );
+            assert_eq!(context.no_verify, no_verify);
+            assert_eq!(context.solidcraft, solidcraft);
+        }
+    }
 
     #[test]
     fn share_links_read_bounded_synthetic_shortcuts_without_network() {

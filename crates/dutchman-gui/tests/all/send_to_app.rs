@@ -57,7 +57,7 @@ fn harness(path: PathBuf) -> Harness<'static, (Design, Option<Action>)> {
                 if state.1 == Some(Action::Close) {
                     return;
                 }
-                if let Some(action) = state.0.ui(ctx) {
+                if let Some(action) = state.0.ui(ctx, &dutchman::ConvertOptions::default()) {
                     state.1 = Some(action);
                 }
             },
