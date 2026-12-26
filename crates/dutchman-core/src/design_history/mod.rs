@@ -74,6 +74,12 @@ use json::{kind, payload, text};
 
 pub use parameters::Parameter;
 
+/// Resolve a design thread specification's parameter operands for comparison with its
+/// projected history row. Numbers stay in canonical units; expressions are never evaluated.
+pub fn resolved_thread_specification(design: &Value, spec: &Value) -> Result<Value, String> {
+    hole::resolved_specification(spec, &parameters::Binder::new(design))
+}
+
 /// The design parameters of every scope the design layer states completely, scope by scope.
 pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
     let Ok(view) = crate::ir_read::ReadView::new(ir) else {
@@ -1239,8 +1245,16 @@ impl Plan {
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let bound = binder.take();
+        let fixed = binder.take_fixed();
         if built.is_ok() {
             header.bound = bound;
+            if !fixed.is_empty() {
+                report.push(
+                    Severity::Degraded,
+                    &header.name,
+                    format!("thread parameters {} kept as their resolved values; thread parameter bindings are not supported yet", fixed.join(", ")),
+                );
+            }
             if kind(operation) == Some("hole") && hole::takes_timeline_body(operation, id, self) {
                 report.push_coded(
                     Severity::Info,

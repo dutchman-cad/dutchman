@@ -50,6 +50,8 @@ unit. These parameters remain readable in editable history. Declared units keep
 the existing display behavior, and composite or unsupported quantities still
 fall back with a named reason.
 
+Cosmetic threads and tapped holes use resolved parameter values for their size, pitch, diameter, and modeled state, keep lengths in millimeters, and report bindings kept only as fixed values; a missing or ambiguous parameter, or one with the wrong value kind, still stops the step by name.
+
 ## Parts (`.sldprt`)
 
 If a part ends early or its storage header cannot be read, Dutchman says the file

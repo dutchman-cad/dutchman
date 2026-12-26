@@ -9,7 +9,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::json::{kind, literal, payload, vector, xyz};
+use super::json::{kind, payload, vector, xyz};
 use super::ops::{carrier, refuse_stated};
 use super::parameters::Binder;
 use super::sketch::Sketches;
@@ -299,7 +299,7 @@ fn placement_axis(placement: &Value) -> Result<Option<(Value, Value)>, String> {
 }
 
 /// A thread on a cylindrical face as a `cosmetic_thread` row.
-pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
+pub(super) fn thread(operation: &Value, _feature: &str, binder: &Binder<'_>) -> Projection {
     refuse_stated(operation, THREAD_KEYS, &[])?;
     let selection = operation.get("face").ok_or("it states no face")?;
     let mut row = Map::new();
@@ -319,17 +319,15 @@ pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
         ],
         &[],
     )?;
+    let resolved = resolved_specification(spec, binder)?;
+    let spec = &resolved;
     let standard = spec.get("standard");
     let name = standard.and_then(|standard| standard.get("standard"));
-    let size = match standard.and_then(|standard| standard.get("size")) {
-        Some(size) => Some(
-            literal(size)
-                .and_then(Value::as_str)
-                .ok_or("its thread size is bound to a parameter, which is not projected yet")?,
-        ),
-        None => None,
-    };
-    match (name.and_then(Value::as_str), size) {
+    let size = standard
+        .and_then(|standard| standard.get("size"))
+        .map(|size| binder.text(size))
+        .transpose()?;
+    match (name.and_then(Value::as_str), size.as_deref()) {
         (Some(name), Some(size)) => {
             row.insert(
                 "standard".to_owned(),
@@ -343,23 +341,23 @@ pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
         (None, _) => {}
     }
     if let Some(pitch) = spec.get("pitch") {
-        row.insert("pitch".to_owned(), json!(plain_number(pitch)?));
+        row.insert("pitch".to_owned(), json!(binder.fixed_number(pitch)?));
     }
     if size.is_none() {
         if let Some(major) = spec.get("major_diameter") {
-            row.insert("diameter".to_owned(), json!(plain_number(major)?));
+            row.insert("diameter".to_owned(), json!(binder.fixed_number(major)?));
         }
     }
     if let Some(modeled) = spec.get("modeled") {
-        let state = literal(modeled)
-            .and_then(Value::as_bool)
-            .ok_or("its modeled state is bound to a parameter, which is not projected yet")?;
+        let state = binder.boolean(modeled)?;
         row.insert("modeled".to_owned(), json!(state));
     }
     if let Some(length) = spec.get("length") {
         let extent = match kind(length) {
             Some("full") => json!({"kind": "through"}),
-            Some("blind") => json!({"kind": "blind", "length": plain_number(payload(length))?}),
+            Some("blind") => {
+                json!({"kind": "blind", "length": binder.fixed_number(payload(length))?})
+            }
             Some("standard") => {
                 return Err(
                     "a thread length from the standard's tapped-hole rule is not projected yet"
@@ -376,10 +374,36 @@ pub(super) fn thread(operation: &Value, _feature: &str) -> Projection {
     Ok((json!({"kind": "cosmetic_thread", "value": row}), Vec::new()))
 }
 
-/// The number of a literal dimension. A thread's dimensions are never bound to a parameter
-/// the row could name, so a binding is refused.
-fn plain_number(dimension: &Value) -> Result<f64, String> {
-    super::json::number(dimension)
+/// Resolve bindings for the mapper's comparison with the projected row. Literal fields,
+/// input-face proof, and class-diameter resize rules are left to the existing mapper.
+pub(super) fn resolved_specification(spec: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    let mut out = spec.clone();
+    for key in [
+        "pitch",
+        "major_diameter",
+        "minor_diameter",
+        "pitch_diameter",
+    ] {
+        if let Some(value) = out
+            .get_mut(key)
+            .filter(|value| kind(value) != Some("literal"))
+        {
+            *value = json!({"kind":"literal", "value":binder.fixed_number(value)?});
+        }
+    }
+    if let Some(size) = out
+        .pointer_mut("/standard/size")
+        .filter(|value| kind(value) != Some("literal"))
+    {
+        *size = json!({"kind":"literal", "value":binder.text(size)?});
+    }
+    if let Some(modeled) = out
+        .get_mut("modeled")
+        .filter(|value| kind(value) != Some("literal"))
+    {
+        *modeled = json!({"kind":"literal", "value":binder.boolean(modeled)?});
+    }
+    Ok(out)
 }
 
 /// The cylindrical face a thread names: the faces the pick resolved to, or the selection
@@ -976,6 +1000,8 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
         ],
         &[],
     )?;
+    let resolved = resolved_specification(thread, binder)?;
+    let thread = &resolved;
     if thread.get("standard").is_none() && thread.get("major_diameter").is_some() {
         return Err("a hole with native thread geometry is not mapped yet".into());
     }
@@ -990,9 +1016,7 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
     }
 
     if let Some(size) = standard.and_then(|standard| standard.get("size")) {
-        let size = literal(size)
-            .and_then(Value::as_str)
-            .ok_or("its thread size is bound to a parameter, which is not projected yet")?;
+        let size = binder.text(size)?;
         spec.insert("designation".to_owned(), json!(size));
     }
     if let Some(class) = standard
@@ -1001,23 +1025,21 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
     {
         spec.insert("class".to_owned(), json!(class));
     }
-    if let Some(pitch) = dimension(thread, "pitch", binder)? {
-        spec.insert("pitch".to_owned(), json!(pitch));
+    if let Some(pitch) = thread.get("pitch") {
+        spec.insert("pitch".to_owned(), json!(binder.fixed_number(pitch)?));
     }
     if let Some(hand) = thread.get("hand").and_then(Value::as_str) {
         spec.insert("hand".to_owned(), json!(hand));
     }
     if let Some(modeled) = thread.get("modeled") {
-        let state = literal(modeled)
-            .and_then(Value::as_bool)
-            .ok_or("its modeled state is bound to a parameter, which is not projected yet")?;
+        let state = binder.boolean(modeled)?;
         spec.insert("modeled".to_owned(), json!(state));
     }
     if let Some(length) = thread.get("length") {
         let depth = match kind(length) {
             Some("full") => Some(json!({"kind": "hole_depth"})),
             Some("blind") => {
-                Some(json!({"kind": "blind", "depth": binder.number(payload(length))?}))
+                Some(json!({"kind": "blind", "depth": binder.fixed_number(payload(length))?}))
             }
             Some("standard") => Some(json!({"kind": "tapped_standard"})),
             Some("to_element") => {

@@ -113,7 +113,7 @@ pub(super) fn project(
                 super::hole::project(operation, feature, plan, sketches, binder)
             }
         }
-        Some("thread") => super::hole::thread(payload(operation), feature),
+        Some("thread") => super::hole::thread(payload(operation), feature, binder),
         Some("pattern") => {
             super::pattern::project(payload(operation), feature, plan, sketches, binder)
         }
