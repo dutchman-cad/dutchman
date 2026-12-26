@@ -6169,12 +6169,41 @@ fn slice(
                     .map(|(id, _)| id.as_str()),
             )
             .collect();
+        // Whether the design's root or any component isn't where this part is, so that a plane of
+        // unknown origin can be out of place.
+        let elsewhere = std::cell::LazyCell::new(|| {
+            let here_id = match frame_of {
+                HistoryOwner::Definition(id) => Some(id),
+                HistoryOwner::Root | HistoryOwner::Unknown => None,
+            };
+            std::iter::once(None)
+                .chain(occurrences.iter().map(definition_key))
+                .any(|there| {
+                    here_id != there
+                        && !there
+                            .and_then(&inside)
+                            .or_else(|| {
+                                let there = there.map_or(Some(IDENTITY), world)?;
+                                here.map(|here| compose(&inverse(&here), &there))
+                            })
+                            .is_some_and(|by| poses::close(&by, &IDENTITY))
+                })
+        });
         for id in steps {
             let Some(feature) = stated.get(id) else {
                 continue;
             };
             let definition =
                 serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+            if crate::design_history::references::takes_unread_plane(&definition) && *elsewhere {
+                taken.unsure.insert(
+                    id.to_owned(),
+                    format!(
+                        "{name}: {} uses a plane, and the design doesn't tell which component it belongs to; it stays where the step states it, which isn't right if it belongs to a component at another place, so check where the step is",
+                        shown_name(id)
+                    ),
+                );
+            }
             let uses = solved_plane::uses(&definition, &model.ir.design);
             if uses.is_empty() {
                 continue;
@@ -10150,6 +10179,80 @@ mod tests {
             let sketch = &block["design"]["sketches"][0]["plane"]["resolved"];
             assert!(near_mm(&sketch["origin"]["x"], -3.0), "{away} {sketch}");
             assert_eq!(unsure_of_a_plane(&model), away != 0.0, "{away}");
+        }
+    }
+
+    #[test]
+    fn a_step_on_an_unread_plane_is_named_when_a_component_stands_elsewhere() {
+        use crate::design_history::tests as design;
+        let stated = |target: Value| {
+            json!({"inputs": [{
+                "role": {"subject": "whole", "relation": {"kind": "coincident"}},
+                "reference": {"kind": "picks", "value": {"at": {"kind": "input"},
+                    "picks": {"kind": "named", "value": [{"target": target}]}}}}],
+                "after": [], "resolved_in": {},
+                "resolved": {"origin": design::xyz([0.0, 0.0, 10.0]),
+                    "normal": design::xyz([0.0, 0.0, 1.0]),
+                    "x_axis": design::xyz([1.0, 0.0, 0.0])}})
+        };
+        let up_to = |sketch: u32, target: Value| {
+            let span = json!({"kind": "between", "start": {"kind": "at_origin"},
+                "end": {"kind": "to_plane", "value": stated(target)}});
+            design::extrude(sketch, Some(span), design::new_body())
+        };
+        let mirror = |target: Value| {
+            json!({"kind": "pattern", "value": {
+                "seeds": {"kind": "features", "features": {"at": {"kind": "input"},
+                    "picks": {"kind": "named", "value": [
+                        {"target": {"kind": "feature", "value": design::feature_id(7)}}]}}},
+                "layout": {"kind": "mirror", "value": {"plane": stated(target)}},
+                "instances": {"kind": "implicit", "value": []},
+                "native_options": {}, "source_settings": {}}})
+        };
+        let unread = || json!({"kind": "native", "value": {}});
+        let own = || json!({"kind": "datum", "value": {"feature": design::feature_id(4)}});
+        for (what, operation, shift, named) in [
+            ("up to it, own sketch", up_to(1, unread()), 30.0, true),
+            ("up to it, Layout's sketch", up_to(2, unread()), 30.0, true),
+            ("mirrored across it", mirror(unread()), 30.0, true),
+            ("all at one place", up_to(1, unread()), 0.0, false),
+            ("up to its own plane", up_to(1, own()), 30.0, false),
+        ] {
+            let features = vec![
+                design::datum(
+                    4,
+                    "Plane",
+                    "plane",
+                    design::construction(json!({"origin": design::xyz([0.0, 0.0, 10.0]),
+                        "normal": design::xyz([0.0, 0.0, 1.0]),
+                        "x_axis": design::xyz([1.0, 0.0, 0.0])})),
+                ),
+                design::feature(
+                    7,
+                    "Seed",
+                    design::extrude(1, Some(design::blind(1.0)), design::new_body()),
+                ),
+                design::feature(1, "Block", operation),
+                design::feature(
+                    2,
+                    "Layout",
+                    design::extrude(2, Some(design::blind(1.0)), design::new_body()),
+                ),
+            ];
+            let model = component_histories(
+                design::scopes(
+                    features,
+                    vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+                    &[&[2]],
+                ),
+                "layout",
+                false,
+                0,
+            );
+            let mut there = IDENTITY;
+            there[2][3] = shift;
+            let model = placed_at(model, &[json!(IDENTITY), json!(there)]);
+            assert_eq!(unsure_of_a_plane(&model), named, "{what}");
         }
     }
 

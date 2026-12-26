@@ -855,6 +855,9 @@ the plane stays where the step states it.
 
 A plane whose component the design doesn't state also stays, without a note in the report.
 
+When the design doesn't tell what such a plane was picked from, the plane stays too. The report names
+the step when the design's root or any component is at another place than the part.
+
 A later joint or captured position can have moved the components since. Joints count only when they
 connect to one of the two components, directly or through other joints and rigid groups, or when a
 side of one of them can't be read. Motion links (`f3d:MotionLink`) aren't read as connections, so a

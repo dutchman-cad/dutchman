@@ -136,6 +136,79 @@ fn target(value: &Value) -> Option<Target> {
     }
 }
 
+/// Whether the step `definition` states the result of a plane without telling whose it is: what
+/// it is taken from is missing or wasn't read, or it is an origin plane of a stated container.
+/// The faces of a body are where the body is, and a sketch and a datum state their own place.
+pub(crate) fn takes_unread_plane(definition: &Value) -> bool {
+    let operation = definition.get("operation").unwrap_or(&Value::Null);
+    !matches!(
+        kind(operation),
+        None | Some("sketch" | "spatial_sketch" | "datum" | "native" | "unresolved")
+    ) && states_unread_plane(payload(operation), 0)
+}
+
+fn states_unread_plane(value: &Value, depth: usize) -> bool {
+    if depth > MAX_DEPTH {
+        return false;
+    }
+    match value {
+        Value::Array(values) => values
+            .iter()
+            .any(|value| states_unread_plane(value, depth + 1)),
+        Value::Object(fields) => {
+            if value.pointer("/resolved/normal").is_some() {
+                let mut picks = Vec::new();
+                picked(fields.get("inputs").unwrap_or(&Value::Null), 0, &mut picks);
+                let known = !picks.is_empty()
+                    && picks.iter().all(|pick| match kind(pick) {
+                        Some("native") => target(pick).is_some(),
+                        Some("principal") => payload(pick)
+                            .get("container")
+                            .is_none_or(|container| !super::ops::stated(container)),
+                        kind => kind.is_some(),
+                    });
+                if !known {
+                    return true;
+                }
+            }
+            fields.iter().any(|(key, value)| {
+                !matches!(
+                    key.as_str(),
+                    "at" | "native"
+                        | "resolved"
+                        | "resolved_in"
+                        | "witness"
+                        | "native_options"
+                        | "source_settings"
+                ) && states_unread_plane(value, depth + 1)
+            })
+        }
+        _ => false,
+    }
+}
+
+/// The targets of the picks in the inputs of a construction.
+fn picked<'v>(value: &'v Value, depth: usize, found: &mut Vec<&'v Value>) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    match value {
+        Value::Array(values) => values
+            .iter()
+            .for_each(|value| picked(value, depth + 1, found)),
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                match key.as_str() {
+                    "at" | "native" | "resolved" | "resolved_in" | "witness" => {}
+                    "target" => found.push(value),
+                    _ => picked(value, depth + 1, found),
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
