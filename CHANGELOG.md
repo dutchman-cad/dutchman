@@ -39,6 +39,7 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 - Some Creo parts can come out with faces missing, without a warning. If a part opens as an open surface instead of a solid, compare it with the original.
 - Creo: the number of missing faces can read too high, because faces SolidCraft merges are counted as missing. Parts inside an assembly aren't checked for missing faces yet.
 - Creo: in a few parts that end as incomplete, a rounded edge of a face can run the wrong way round. Compare such a part with the original.
+- Creo, also in 0.6.5: the inside of some free-form surfaces can be slightly off, up to 0.05 mm in the cases we know, and the report doesn't mention it. Their edges are right.
 - Fusion: when one split makes several extra pieces, some of them can still lose their name and color.
 - Names and colors can end up on the wrong bodies when a design with a loose surface is converted with `--no-history`. The shapes are right.
 - Onshape, since 0.6.2: when a variable was changed after a sketch was last edited, Dutchman can use the sketch's old size. With SolidCraft installed, no such design is reported as matching, but a partial history can keep its first step in the old size. Without SolidCraft, wrong sizes are written and marked as not checked.
