@@ -9,6 +9,7 @@
 mod export;
 mod freecad;
 mod history_slice;
+pub(crate) mod part_losses;
 mod poses;
 mod position_bounds;
 mod position_skeleton;

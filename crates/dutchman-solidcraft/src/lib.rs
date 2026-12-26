@@ -623,7 +623,7 @@ impl SolidCraftWriter {
                 &mut history_report,
                 self.resolved_version(),
                 self.sketches,
-                report.losses(),
+                &report.history_losses(),
                 self.plan_deadline,
             )
         };
@@ -3374,7 +3374,7 @@ impl SolidCraftWriter {
                     stored: &stored,
                 },
                 progress,
-                report.losses(),
+                &report.history_losses(),
             );
             if let Ok(history) = &mut mapping.result {
                 if let Err(why) = history::base::restate(history, model) {
@@ -3391,9 +3391,12 @@ impl SolidCraftWriter {
                 }
             }
             if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
-                if let Some((confirmed, notes)) =
-                    self.confirm_historical_profile(model, &step, progress, report.losses())
-                {
+                if let Some((confirmed, notes)) = self.confirm_historical_profile(
+                    model,
+                    &step,
+                    progress,
+                    &report.history_losses(),
+                ) {
                     mapping = confirmed;
                     history_report = notes;
                     checked = Some(verify::Outcome::Matches);

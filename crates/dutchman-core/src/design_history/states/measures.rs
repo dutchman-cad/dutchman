@@ -10,7 +10,7 @@
 //! with their files yet.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy, ResourceLimits};
 use cadmpeg_ir::design::edit::state_view::ResolvedState;
@@ -28,7 +28,8 @@ use serde_json::Value;
 
 use super::qualified::{history_of, Assumed, At as AssumedAt, Qualifiers};
 use super::StateIndex;
-use crate::{Loss, Model};
+use crate::assembly::part_losses::PartLosses;
+use crate::{Loss, Model, Report};
 
 /// Ceilings against a hostile file, for a whole design: the records one state may hold, the
 /// records all states may hold together, and the faces measured over all of them. Past them a
@@ -102,6 +103,8 @@ pub struct StoredStep {
 /// and shared by all its components.
 pub struct DesignStates<'a> {
     design: &'a Model,
+    /// What the reader reported, by the part it is about.
+    losses: Arc<PartLosses>,
     qualifiers: Qualifiers,
     limits: Limits,
     measured: OnceLock<Measured>,
@@ -149,14 +152,32 @@ enum Owner {
 
 impl<'a> DesignStates<'a> {
     /// The states of `design`, qualified by what the reader reported in `losses`. `top` when it
-    /// is the converted design itself, not a file one refers to.
+    /// is the converted design itself, not a file one refers to. [`Self::losses_of`] gives nothing
+    /// for states made here, whatever `top` is; only [`Self::of_report`] sorts the losses.
     pub fn new(design: &'a Model, losses: &[Loss], top: bool) -> Self {
         Self {
             design,
+            losses: Arc::default(),
             qualifiers: Qualifiers::read(losses, &design.ir, &design.name, top),
             limits: LIMITS,
             measured: OnceLock::new(),
         }
+    }
+
+    /// The states of `design`, the converted design itself, with what `report` says was reported
+    /// while it was read.
+    pub fn of_report(design: &'a Model, report: &Report) -> Self {
+        Self {
+            losses: report.part_losses(design),
+            ..Self::new(design, report.losses(), true)
+        }
+    }
+
+    /// The losses the reader reported about `part`, a slice of the design: those that name one of
+    /// its steps or sketches, and those that can be about no other part. None for a part read
+    /// from a file of its own, or cut from one.
+    pub fn losses_of(&self, part: &Model) -> Vec<Loss> {
+        self.losses.of(part)
     }
 
     /// The bodies of `part` the source stores after `feature`. `part` is the design or a slice

@@ -5,7 +5,8 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
-use dutchman_core::{FeatureOutcome, FeatureStatus, Model, Report};
+use dutchman_core::design_history::states::measures::DesignStates;
+use dutchman_core::{FeatureOutcome, FeatureStatus, Loss, Model, Report};
 use serde_json::Value;
 
 use crate::{history, repeats, SolidCraftWriter};
@@ -94,14 +95,16 @@ impl SolidCraftWriter {
     /// What mapping says of each source feature of `model`, part by part, without running
     /// SolidCraft or writing anything. Parts an assembly repeats are listed once, as
     /// conversion writes them once. Without an explicit target version, use the newest
-    /// release known at build time, without discovering an installed CLI.
-    pub fn verdicts<'a>(&self, model: &'a Model) -> Vec<PartVerdicts<'a>> {
+    /// release known at build time, without discovering an installed CLI. `report` holds what
+    /// was reported while `model` was read, which can refuse a step as converting does.
+    pub fn verdicts<'a>(&self, model: &'a Model, report: &Report) -> Vec<PartVerdicts<'a>> {
         let Some(assembly) = &model.assembly else {
-            return vec![self.part_verdicts(model, model, None)];
+            return vec![self.part_verdicts(model, model, None, &report.history_losses())];
         };
         if let Some(flat) = crate::flattened_assembly(model) {
-            return vec![self.part_verdicts(&flat, model, None)];
+            return vec![self.part_verdicts(&flat, model, None, &report.history_losses())];
         }
+        let design = DesignStates::of_report(model, report);
         let repeated = repeats::find(assembly);
         let mut parts = Vec::new();
         repeats::leaves(assembly, &repeated, &mut Vec::new(), &mut parts);
@@ -114,7 +117,7 @@ impl SolidCraftWriter {
                     Some(file) if part.source_file != model.source_file => file.clone(),
                     _ => part.name.clone(),
                 };
-                self.part_verdicts(part, part, Some(label))
+                self.part_verdicts(part, part, Some(label), &design.losses_of(part))
             })
             .collect();
         self.container_verdicts(
@@ -202,7 +205,7 @@ impl SolidCraftWriter {
             merge_bodies: false,
             openscad: None,
         };
-        let mut verdicts = self.part_verdicts(&own, model, Some(format!("assembly: {path}")));
+        let mut verdicts = self.part_verdicts(&own, model, Some(format!("assembly: {path}")), &[]);
         // Map against the source geometry, but do not inventory aggregate bodies again.
         own.ir.geometry.bodies.clear();
         verdicts.model = Cow::Owned(own);
@@ -214,17 +217,19 @@ impl SolidCraftWriter {
         mapped: &Model,
         shown: &'a Model,
         part: Option<String>,
+        losses: &[Loss],
     ) -> PartVerdicts<'a> {
         // Each inferred profile candidate is accepted as SolidCraft's check would accept it,
         // so later features are mapped as converting maps them; the ids say which ones.
         let mut host = AcceptEvery::default();
-        let mapping = history::map_with_profile_check(
+        let mapping = history::map_with_source_profile_check(
             mapped,
             &mut Report::default(),
             self.target_version.unwrap_or_default(),
             self.sketches,
             &mut host,
             None,
+            losses,
         );
         let inferred = host.inferred;
         let mut checks: BTreeMap<usize, &'static str> = BTreeMap::new();
@@ -304,7 +309,7 @@ mod tests {
     fn a_design_without_history_has_one_part_and_says_why_nothing_maps() {
         let model = cube();
         let writer = SolidCraftWriter::new();
-        let parts = writer.verdicts(&model);
+        let parts = writer.verdicts(&model, &Report::default());
         assert!(writer.detected_version.get().is_none());
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].part, None);
@@ -313,6 +318,22 @@ mod tests {
             parts[0].history.as_deref(),
             Some("the design carries no feature history")
         );
+    }
+
+    #[test]
+    fn a_timeline_that_did_not_decode_is_said_as_converting_says_it() {
+        let model = cube();
+        let mut report = Report::default();
+        let code = "f3d/design.intent-undecoded";
+        report.push_coded(
+            dutchman_core::Severity::Degraded,
+            code,
+            code,
+            "dropped: damaged",
+        );
+        let parts = SolidCraftWriter::new().verdicts(&model, &report);
+        let why = parts[0].history.as_deref().unwrap_or_default();
+        assert!(why.contains("could not decode it (damaged)"), "{why}");
     }
 
     #[test]
@@ -329,7 +350,7 @@ mod tests {
             ],
             vec![],
         );
-        let parts = SolidCraftWriter::new().verdicts(&model);
+        let parts = SolidCraftWriter::new().verdicts(&model, &Report::default());
         let verdicts: Vec<(Option<&str>, Verdict)> = parts[0]
             .features
             .iter()

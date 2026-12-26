@@ -198,7 +198,7 @@ pub(crate) fn write(
     if let Some(p) = progress {
         p.begin_assembly_for(0, &model.name, assembly.parts.len() as u64);
     }
-    let stored = DesignStates::new(model, &source_losses, true);
+    let stored = DesignStates::of_report(model, report);
     let prepared = prepare_parts(
         writer,
         &stored,
@@ -594,7 +594,8 @@ pub(crate) fn plan(
     let repeats = repeats::find(assembly);
     let mut parts = Vec::new();
     repeats::leaves(assembly, &repeats, &mut Vec::new(), &mut parts);
-    plan_parts(writer, &parts, report, &mut checks, &mut features);
+    let design = DesignStates::of_report(model, report);
+    plan_parts(writer, &design, &parts, report, &mut checks, &mut features);
     if writer.sketches && !writer.import_only {
         let (kept, _) = history::sketches(model, report);
         let mut emitted = BTreeMap::<String, Vec<u64>>::new();
@@ -658,6 +659,7 @@ fn rooted(model: &Model, import_only: bool, mut result: Outcome) -> Outcome {
 
 fn plan_parts(
     writer: &SolidCraftWriter,
+    design: &DesignStates<'_>,
     parts: &[&Model],
     report: &mut Report,
     checks: &mut Vec<(String, Check)>,
@@ -681,7 +683,7 @@ fn plan_parts(
             &mut part_report,
             writer.resolved_version(),
             writer.sketches,
-            &own_losses(&part.name, report.losses()),
+            &design.losses_of(part),
             writer.plan_deadline,
         );
         writer.plan_blends(&mut mapping);
@@ -917,17 +919,6 @@ struct PreparedHistory {
     partial_check: Option<Check>,
 }
 
-/// The decode losses the source reported for `part`'s own design. cadmpeg prefixes a loss from
-/// a referenced design with `xref <design name>: `; another design's loss is never evidence here.
-fn own_losses(name: &str, losses: &[dutchman_core::Loss]) -> Vec<dutchman_core::Loss> {
-    let prefix = format!("xref {name}: ");
-    losses
-        .iter()
-        .filter(|loss| loss.detail.starts_with(&prefix))
-        .cloned()
-        .collect()
-}
-
 fn prepare_history(
     writer: &SolidCraftWriter,
     design: &DesignStates<'_>,
@@ -946,6 +937,7 @@ fn prepare_history(
         own = DesignStates::new(part, source_losses, false);
         &own
     };
+    let own_losses = design.losses_of(part);
     let mut mapping = history::map_with_source_profile_check(
         part,
         &mut part_report,
@@ -959,7 +951,7 @@ fn prepare_history(
             stored,
         },
         progress,
-        &own_losses(&part.name, source_losses),
+        &own_losses,
     );
     if let Ok(history) = &mut mapping.result {
         if let Err(why) = history::base::restate(history, part) {
@@ -978,12 +970,9 @@ fn prepare_history(
         None
     };
     if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
-        if let Some((confirmed, notes)) = writer.confirm_historical_profile(
-            part,
-            step,
-            progress,
-            &own_losses(&part.name, source_losses),
-        ) {
+        if let Some((confirmed, notes)) =
+            writer.confirm_historical_profile(part, step, progress, &own_losses)
+        {
             mapping = confirmed;
             part_report = notes;
             checked = Some(verify::Outcome::Matches);
@@ -2266,24 +2255,6 @@ fn sketch_owners(model: &Model) -> BTreeMap<String, String> {
         return BTreeMap::new();
     }
     dutchman_core::design_history::sketch_owners(&model.ir)
-}
-
-#[cfg(test)]
-#[test]
-fn a_part_keeps_only_the_decode_losses_of_its_own_design() {
-    let mut report = Report::default();
-    for design in ["Panel", "Panel Copy", "Other"] {
-        report.push_coded(
-            Severity::Degraded,
-            "source",
-            "f3d/feature.extrude-profile-sketch-absent",
-            format!("xref {design}: Extrude scope record 950 names an absent Sketch"),
-        );
-    }
-    let own = own_losses("Panel", report.losses());
-    assert_eq!(own.len(), 1);
-    assert!(own[0].detail.starts_with("xref Panel: "));
-    assert!(own_losses("Missing", report.losses()).is_empty());
 }
 
 #[cfg(test)]
