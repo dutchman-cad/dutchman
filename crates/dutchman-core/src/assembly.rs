@@ -6673,19 +6673,19 @@ fn drawn_followers<'a>(
                     (Some(evidence), places) => {
                         let fitting: Vec<&Placement3x4> =
                             places.iter().filter(|by| evidence.fits(by)).collect();
-                        // A cut can take away the faces that would show its sketch. An earlier
-                        // step that used the same sketch then says where it is.
-                        let by = match (fitting.as_slice(), sketches.get(evidence.sketch.as_str()))
-                        {
-                            ([by], None) => **by,
-                            ([by], Some(before)) if poses::close(by, before) => **by,
-                            ([], Some(before)) => *before,
-                            (several, Some(before))
-                                if several.iter().any(|by| poses::close(by, before)) =>
-                            {
-                                *before
+                        // A step can leave no face that shows its sketch, or one at each place.
+                        // An earlier step that used the same sketch then says where it is, or
+                        // else the step before.
+                        let before = sketches.get(evidence.sketch.as_str()).copied();
+                        let by = match (fitting.as_slice(), before) {
+                            ([by], Some(before)) if !poses::close(by, &before) => {
+                                continue 'components
                             }
-                            _ => continue 'components,
+                            ([by], _) => **by,
+                            _ => match before.or(last) {
+                                Some(before) => before,
+                                None => continue 'components,
+                            },
                         };
                         sketches.insert(evidence.sketch.as_str(), by);
                         by
@@ -9319,8 +9319,10 @@ mod tests {
             "controls": {"corners":[],"limits":[],"transitions":[]},
             "native_options":{}, "source_settings":{}
         }});
+        let empty = json!({"kind":"stored","value":{"bodies":[],"tessellations":[],
+            "origin":{"kind":"base"},"native_options":{},"source_settings":{}}});
         // Other's timeline states no component for its steps. Steps 1 and 4 change Other's own
-        // body. Step 2 draws the body of Block, which stands at `at` along x inside Other, from a
+        // body. Step 5, an import of nothing, has no stored state of its own. Step 2 draws the body of Block, which stands at `at` along x inside Other, from a
         // sketch at `drawn`, and step 3 rounds it, and Other's body too when `shared`. Returns
         // both parts.
         let parts = |at: f64, drawn: f64, shared: bool| {
@@ -9330,6 +9332,7 @@ mod tests {
                 design::scopes(
                     vec![
                         design::feature(1, "Own", extrude(1)),
+                        design::feature(5, "Empty", empty.clone()),
                         design::feature(2, "Drawn", extrude(2)),
                         design::feature(3, "Rounded", fillet.clone()),
                         design::feature(4, "Last", extrude(3)),
@@ -9360,9 +9363,18 @@ mod tests {
             *origin = json!(origin.as_f64().unwrap() + drawn);
             let rows = typed["model"]["occurrences"].as_array_mut().unwrap();
             let holder = rows.iter().find(|row| row["prototype"] == OTHER).unwrap()["id"].clone();
+            let mut inside = Vec::new();
             for row in rows.iter_mut().filter(|row| row["prototype"] == BLOCK) {
                 row["parent"] = json!({"kind": "occurrence", "occurrence": holder});
                 row["transform"][0][3] = json!(at);
+                inside.push(row["id"].clone());
+            }
+            for row in typed["model"]["product_definitions"]
+                .as_array_mut()
+                .unwrap()
+            {
+                let children = row["occurrences"].as_array_mut().unwrap();
+                children.retain(|id| !inside.contains(id));
             }
             let evaluation = |n: u32| format!("test:design:evaluation#after-{n}");
             let changed: [&[&str]; 4] = [

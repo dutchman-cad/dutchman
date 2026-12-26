@@ -173,8 +173,8 @@ impl Evidence {
 
     /// Whether the sketch, moved by `by`, lies on the body: a face on its plane, or the two end
     /// faces of a symmetric extrude as far from it as the extrude goes, and faces square to it along
-    /// two of the lines it took that aren't parallel, or, where it took no line, along every circle
-    /// and arc. A revolve needs a cylinder and a flat face about its axis
+    /// two of the lines it took that aren't parallel, or, where it took no two such lines, along
+    /// every circle and arc and every line. A revolve needs a cylinder and a flat face about its axis
     /// where its lines are.
     pub fn fits(&self, by: &Placement3x4) -> bool {
         if self.fixed && !super::poses::close(by, &crate::placement::IDENTITY) {
@@ -222,6 +222,7 @@ impl Evidence {
             return false;
         }
         let mut directions: Vec<Vector> = Vec::new();
+        let mut ways: Vec<Vector> = Vec::new();
         let (mut lines, mut rounds, mut round_sides) = (0_usize, 0_usize, 0_usize);
         for curve in &self.curves {
             match curve {
@@ -229,6 +230,7 @@ impl Evidence {
                     lines += 1;
                     let (start, end) = (moved(*start, by), moved(*end, by));
                     let along = unit(minus(end, start));
+                    ways.extend(along);
                     if let Some(along) = along.filter(|_| self.beside(start, end, normal)) {
                         directions.push(along);
                     }
@@ -239,8 +241,12 @@ impl Evidence {
                 }
             }
         }
-        if lines == 0 {
-            return rounds > 0 && round_sides == rounds;
+        // A slot has lines of one direction only, and its round ends say where it is along them.
+        if ways
+            .iter()
+            .all(|way| ways.first().is_none_or(|first| parallel(*way, *first)))
+        {
+            return rounds > 0 && round_sides == rounds && directions.len() == lines;
         }
         directions
             .iter()
@@ -812,5 +818,51 @@ mod tests {
         assert!(pin.fits(&IDENTITY));
         assert!(!pin.fits(&shift(0.1, 0.0, 0.0)));
         assert!(!pin.fits(&shift(0.0, 0.0, 0.1)));
+    }
+
+    #[test]
+    fn a_slot_fits_by_its_sides_and_its_round_ends() {
+        let round = |x: f64| Face::Cylinder {
+            origin: [x, 0.0, 9.0],
+            axis: UP,
+            radius: 1.0,
+        };
+        let mut slot = Evidence {
+            sketch: "sketch".to_owned(),
+            origin: [0.0; 3],
+            normal: UP,
+            axis: None,
+            full_turn: false,
+            fixed: false,
+            ends: None,
+            curves: vec![
+                Curve::Line([0.0, 1.0, 0.0], [5.0, 1.0, 0.0]),
+                Curve::Round([5.0, 0.0, 0.0], 1.0),
+                Curve::Line([5.0, -1.0, 0.0], [0.0, -1.0, 0.0]),
+                Curve::Round([0.0; 3], 1.0),
+            ],
+            faces: vec![
+                plane([0.0; 3], [0.0, 0.0, -1.0]),
+                plane([0.0, 1.0, 0.0], [0.0, 1.0, 0.0]),
+                plane([0.0, -1.0, 0.0], [0.0, -1.0, 0.0]),
+                round(0.0),
+                round(5.0),
+            ],
+        };
+        assert!(slot.fits(&IDENTITY));
+        // Along its sides only the ends show that it lies elsewhere.
+        for by in [
+            shift(0.5, 0.0, 0.0),
+            shift(5.0, 0.0, 0.0),
+            shift(0.0, 0.5, 0.0),
+            shift(0.0, 0.0, 0.5),
+        ] {
+            assert!(!slot.fits(&by));
+        }
+        // With one end cut off, or without a round end, its sides place nothing.
+        slot.faces.pop();
+        assert!(!slot.fits(&IDENTITY));
+        slot.curves.retain(|curve| matches!(curve, Curve::Line(..)));
+        assert!(!slot.fits(&IDENTITY));
     }
 }

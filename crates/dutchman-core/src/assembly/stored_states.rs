@@ -499,6 +499,23 @@ impl Index {
                     );
             }
         }
+        // The imports that state no body and no mesh change nothing beside another step.
+        let adds_nothing: BTreeSet<&str> = ir
+            .design
+            .features
+            .iter()
+            .filter(|feature| {
+                matches!(
+                    &feature.definition.operation,
+                    cadmpeg_ir::design::feature::FeatureOperation::Stored {
+                        bodies: Some(bodies),
+                        tessellations,
+                        ..
+                    } if bodies.is_empty() && tessellations.is_empty()
+                )
+            })
+            .map(|feature| feature.id.as_str())
+            .collect();
         // The later of two current states that a step stands between alone: its evaluation, or
         // `None` for the final geometry. Nothing after the step changed a body before it.
         let mut later_state: BTreeMap<&str, Option<&str>> = BTreeMap::new();
@@ -581,11 +598,14 @@ impl Index {
                 let (Some(a), Some(b)) = (rank(position), base) else {
                     continue;
                 };
-                let steps: Vec<&str> = ranks
+                let mut steps: Vec<&str> = ranks
                     .iter()
                     .filter(|(id, r)| **r > a.min(b) && **r <= a.max(b) && shape.contains(**id))
                     .map(|(id, _)| *id)
                     .collect();
+                if steps.len() > 1 {
+                    steps.retain(|id| !adds_nothing.contains(id));
+                }
                 let based = match &content.base {
                     StateBase::Evaluation(id) => evaluations
                         .get(id.as_str())
