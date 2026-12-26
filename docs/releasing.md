@@ -327,10 +327,39 @@ Programs between releases: `scripts/fetch-ci-binary.sh main <target> <dir>` take
 nightly build of `main`, `rc`, or a tag such as `v0.2.8-rc.1` takes a candidate's and a pull
 request number takes its full build when it has one (CONTRIBUTING.md).
 
-A candidate whose only fault is jobs that no machine picked up (GitHub says a job "was not
-acquired by Runner") is rerun once, by itself, by `release-retry.yml`
-(`scripts/rerun-unacquired-release.py`). A failed job, a job a person canceled, or a second attempt
-is left alone.
+`release-retry.yml` checks the last seven days of release runs every five minutes using
+`scripts/rerun-unacquired-release.py` from the default branch. We use a scheduled check because
+completion events cannot resume a retry after its pause expires. No runner waits out a pause.
+GitHub can delay scheduled checks, so these are minimum pauses, not promised start times.
+
+A pushed candidate tag (`vX.Y.Z-rc.N`) or final tag (`vX.Y.Z`) can recover when GitHub says a job
+"was not acquired by Runner" and the job has no runner or steps. Each workflow run gets at most
+four attempts, including the original: retries wait at least 10, 20, and 40 minutes after the
+preceding attempt's last job finishes. Only failed jobs and their dependents are rerun. This does
+not make final tags compile again: they still promote the candidate's files. Recovery covers
+`Release builds` and the pre-publication work in `Release`.
+
+If a candidate's `ci-gate` failed because CI on the exact same tag and commit lost a machine,
+we retry CI's failed jobs first, with the same attempt limit and pauses. While CI is queued or
+running, we leave the release alone. Once CI succeeds, the release's failed jobs can resume.
+CI on another tag or commit does not qualify. A real job failure or a manual cancellation in
+any attempt blocks automatic recovery, even alongside a machine loss. The only allowed failed
+steps are the known result checks (`required` and `ci-result`) after a machine loss, and the
+CI wait step of `ci-gate` after a confirmed CI machine loss. A failed checkout still blocks it.
+
+Publication must never repeat. In `release.yml`, `draft-release` creates the draft release and
+uploads its assets, and `arch-package` uploads the package to that draft. No job there publishes
+to a package registry, deploys a website, or pushes a branch. If either publishing job has
+started or succeeded in any attempt of a recent promotion for that tag, we do nothing and say
+why. A manual promotion does not expose its tag in the runs API, so a recent manual promotion
+with a started publishing job conservatively blocks all automatic release retries. Build jobs
+only upload Actions artifacts; they do not publish a release.
+
+Each decision is one plain line in the retry run's summary: the tag, run, attempt, confirmed
+machine losses, and next action. Missing job data blocks recovery. API errors stop the check
+with a failure and an explanation; no reruns are requested until all decisions have been read.
+The retry workflow only needs read access to contents and checks, and write access to Actions.
+It never downloads artifacts or reads code from the tag being retried.
 
 ## Packaging
 

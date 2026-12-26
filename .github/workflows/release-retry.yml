@@ -1,18 +1,22 @@
 name: Retry unacquired release jobs
 on:
-  workflow_run:
-    workflows: [Release builds]
-    types: [completed]
+  # A completion event cannot wake up after the backoff expires. No runner waits for it.
+  schedule:
+    - cron: '*/5 * * * *'
 permissions:
   contents: read
   actions: write
   checks: read
+# Serialize scans so two checks cannot request the same next attempt.
+concurrency:
+  group: release-machine-recovery
+  cancel-in-progress: false
 jobs:
   retry:
-    if: github.event.workflow_run.event == 'push' && github.event.workflow_run.run_attempt == 1 && startsWith(github.event.workflow_run.head_branch, 'v') && contains(github.event.workflow_run.head_branch, '-rc.')
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
-      # Use trusted default-branch code, never the triggering run's checkout or artifacts.
+      # Use trusted default-branch code, never a tag's checkout or artifacts.
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.event.repository.default_branch }}
