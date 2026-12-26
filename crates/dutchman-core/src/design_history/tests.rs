@@ -4141,3 +4141,69 @@ fn blend_order_uses_the_design_input_instead_of_final_geometry() {
     ir.design.evaluations.clear();
     assert!(super::resolve_blend_input(&ir, &feature_id(1)).is_err());
 }
+
+/// What a reader states for a text outline: one loop region for each face, lines and quadratic
+/// splines, a hole in one of them.
+#[test]
+fn a_sketch_of_letter_shaped_regions_keeps_each_outline_and_its_hole() {
+    let entity = |n: usize| format!("test:design:sketch-entity#{n}");
+    // A ringed shape with one curved side, its hole, and a separate shape beside it.
+    let squares = [(0.0, 10.0), (3.0, 4.0), (20.0, 5.0)];
+    let mut entities = Vec::new();
+    let mut loops = Vec::new();
+    for (at, size) in squares {
+        let corners = [
+            [at, at % 20.0],
+            [at + size, at % 20.0],
+            [at + size, at % 20.0 + size],
+            [at, at % 20.0 + size],
+        ];
+        let mut boundary = Vec::new();
+        for k in 0..4 {
+            let (a, b) = (corners[k], corners[(k + 1) % 4]);
+            let (a, b) = (json!({"u": a[0], "v": a[1]}), json!({"u": b[0], "v": b[1]}));
+            let curve = if entities.len() == 1 {
+                json!({"kind": "nurbs", "value": {"degree": 2,
+                    "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "periodic": false,
+                    "poles": {"kind": "polynomial",
+                        "points": [a, {"u": 12.0, "v": 5.0}, b]}}})
+            } else {
+                json!({"kind": "line", "value": {"start": a, "end": b}})
+            };
+            boundary.push(json!({"entity": entity(entities.len()), "reversed": false}));
+            entities.push(json!({"id": entity(entities.len()), "sketch": sketch_id(1),
+                "definition": {"kind": "free", "value": curve},
+                "roles": [], "native_options": {}, "source_settings": {}}));
+        }
+        loops.push(json!({"kind": "boundary", "value": boundary}));
+    }
+    let (mut sketch, _) = square_sketch(1, 1);
+    sketch["loops"] = json!(loops);
+    let region = |outer: u32, holes: Value| {
+        json!({"target": {"kind": "sketch_loop_region",
+            "value": {"sketch": sketch_id(1), "outer": outer, "holes": holes}}})
+    };
+    let mut pad = extrude(1, Some(blind(2.0)), new_body());
+    pad["value"]["profile"]["picks"]["value"] =
+        json!([region(0, json!([1])), region(2, json!([]))]);
+    let mut ir = design_only(
+        vec![
+            feature(1, "Label", json!({"kind": "sketch", "value": sketch_id(1)})),
+            feature(2, "Raised", pad),
+        ],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{report:?}");
+    let wire = crate::ir_wire::to_value(&ir).unwrap();
+    assert_eq!(
+        wire["model"]["sketch_entities"].as_array().unwrap().len(),
+        12
+    );
+    let extrude = rows(&ir)[1].to_string();
+    assert!(extrude.contains("sketch_regions"), "{extrude}");
+    assert!(extrude.contains(r#""holes":[1]"#), "{extrude}");
+    assert!(extrude.contains(r#""outer":2"#), "{extrude}");
+}
