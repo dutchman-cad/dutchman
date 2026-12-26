@@ -838,6 +838,7 @@ impl SolidCraftWriter {
                     |_, _, _| Err(why.clone()),
                     |_, _| history::infer::Fit::Unknown,
                     |_, _, _, _| Ok(history::infer::Fit::Unknown),
+                    |_, _, _| None,
                 );
             }
         }
@@ -856,6 +857,7 @@ impl SolidCraftWriter {
     ) -> Result<(), Error> {
         let remaining = self.timeout;
         let work = work::Budget::calls(self.timeout, "blend proofs");
+        let chain_work = work::Budget::new(16, "blend chain comparisons");
         let mut failure = None;
         let mut circles = false;
         // All containment replays share a fixed evaluator-call allowance.
@@ -988,6 +990,11 @@ impl SolidCraftWriter {
                     )
                 }
             },
+            |history, id, candidates| {
+                self.check_blend_chain(model, history, step, id, candidates, &chain_work)
+                    .ok()
+                    .flatten()
+            },
         );
         match failure {
             Some(err) => Err(err),
@@ -1019,6 +1026,100 @@ impl SolidCraftWriter {
             Some(why) => Err(why),
             None => Ok(()),
         }
+    }
+
+    /// Try the source's resolved list once, only with a complete source checkpoint as proof.
+    #[allow(clippy::too_many_arguments)]
+    fn check_blend_chain(
+        &self,
+        model: &Model,
+        history: &mut history::History,
+        step: &str,
+        id: u64,
+        candidates: &[u64],
+        work: &work::Budget,
+    ) -> Result<Option<&'static str>, String> {
+        if !VersionGate::BlendListedEdges.supported(self.resolved_version()) {
+            return Ok(None);
+        }
+        let Some(stored) = history.stored_bodies.get(&id).filter(|b| {
+            !b.is_empty()
+                && b.iter()
+                    .all(|body| body.lengths.is_some() && body.volume.is_some())
+        }) else {
+            return Ok(None);
+        };
+        if self.memory_refusal().is_some() {
+            return Ok(None);
+        }
+        let Ok(cli) = self.selected_evaluator(&self.replay) else {
+            return Ok(None);
+        };
+        let counted = evaluator::Counted {
+            evaluator: cli.as_ref(),
+            work,
+        };
+        let prefix = through_last(history, &[id]);
+        let prefix = prefix.as_ref().unwrap_or(history);
+        let compare = |prefix: &history::History| -> Option<bool> {
+            let design = self
+                .history_design(model, prefix, step, Live::History, false)
+                .ok()?;
+            let (outcome, bodies, notes) =
+                verify::source_checkpoint(&counted, self.timeout, &design, &[], stored);
+            // SolidCraft refuses a blend as a whole evaluation or as one failed feature.
+            let refused = matches!(&outcome, verify::Outcome::Unverified(why) if why == "checkpoint evaluation failed")
+                || bodies.is_none() && matches!(outcome, verify::Outcome::Differs(_));
+            if !refused
+                && bodies.as_ref().is_none_or(|bodies| {
+                    bodies
+                        .iter()
+                        .any(|body| body.lengths.is_none() || body.volume.is_none())
+                })
+            {
+                return None;
+            }
+            match outcome {
+                verify::Outcome::Unverified(why) if why != "checkpoint evaluation failed" => None,
+                _ => Some(
+                    notes.is_empty()
+                        && matches!(outcome, verify::Outcome::Matches)
+                        && verify::bodies_match(Some(stored), bodies.as_deref())
+                        // A box center does not move with the chain: volumes and faces do.
+                        && verify::profile_bodies_differ(Some(stored), bodies.as_deref()).is_none(),
+                ),
+            }
+        };
+        if compare(prefix) != Some(false) {
+            return Ok(None);
+        }
+        let mut retry = prefix.clone();
+        for feature in &mut retry.features {
+            if feature
+                .get("id")
+                .and_then(Value::as_u64)
+                .is_some_and(|id| candidates.contains(&id))
+            {
+                if let Some(fields) = feature.as_object_mut() {
+                    fields.insert("tangent_chain".to_owned(), json!(false));
+                }
+            }
+        }
+        if compare(&retry) != Some(true) {
+            return Ok(None);
+        }
+        for feature in &mut history.features {
+            if feature
+                .get("id")
+                .and_then(Value::as_u64)
+                .is_some_and(|id| candidates.contains(&id))
+            {
+                if let Some(fields) = feature.as_object_mut() {
+                    fields.insert("tangent_chain".to_owned(), json!(false));
+                }
+            }
+        }
+        Ok(Some("its tangent propagation is not stated; only the listed edges were used after a retry matched the stored source body"))
     }
 
     /// Proves an estimated outside-cut region without a recorded result: the bodies before the
@@ -3725,6 +3826,7 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         |_, _, _| Err("only a SolidCraft design is replayed to find them".to_owned()),
         |_, _| history::infer::Fit::Unknown,
         |_, _, _, _| Ok(history::infer::Fit::Unknown),
+        |_, _, _| None,
     );
     for feature in &mut mapping.features {
         feature.output = Default::default();

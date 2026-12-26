@@ -2657,6 +2657,8 @@ fn map_into(
                 let main = history.features.len().saturating_sub(1);
                 for proof in ctx.terminal_faces.drain(terminal_faces..) {
                     ctx.blends.push(blend::Pending {
+                        chain_unspecified: false,
+                        held: None,
                         feature: main,
                         outcome: out.len().saturating_sub(1),
                         subject: describe(feature),
@@ -3262,6 +3264,7 @@ pub(crate) fn prove_blends(
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
     mut result: impl FnMut(&mut History, u64, bool, bool) -> Result<infer::Fit, String>,
+    mut blend_result: impl FnMut(&mut History, u64, &[u64]) -> Option<&'static str>,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
@@ -3291,11 +3294,13 @@ pub(crate) fn prove_blends(
     let mut step = 0usize;
     let mut first = None;
     let mut inserted = 0usize;
+    let mut chain_candidates = Vec::new();
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
         let outside = history
             .features
             .get(pending.feature.saturating_add(inserted))
             .is_some_and(|feature| feature.get(extrude::OUTSIDE_RESULT).is_some());
+        let mut chain_adds_edges = false;
         let proven = if outside {
             if marker.is_some() {
                 step = step.saturating_add(1);
@@ -3344,6 +3349,14 @@ pub(crate) fn prove_blends(
                                         )
                                     })
                                     .transpose()?;
+                                if let Some(held) = &pending.held {
+                                    if blend::chain_adds_edges(&selections, &before.bodies, &held.on) {
+                                        refusal::report_subject(&pending.subject, &held.refusal, &mut mapping.notes);
+                                        return Err(held.refusal.clone());
+                                    }
+                                }
+                                chain_adds_edges = pending.chain_unspecified
+                                    && blend::chain_adds_edges(&selections, &before.bodies, &[]);
                                 let added = selections.len().saturating_sub(1);
                                 let at = pending.feature.saturating_add(inserted);
                                 split_blend(history, at, pending.outcome, selections)?;
@@ -3451,8 +3464,37 @@ pub(crate) fn prove_blends(
                     Proven::Bodies { added, flipped } => (added, flipped),
                     _ => (0, true),
                 };
+                let at = pending.feature.saturating_add(inserted);
+                if chain_adds_edges {
+                    chain_candidates.extend(
+                        history
+                            .features
+                            .iter()
+                            .skip(at)
+                            .take(added.saturating_add(1))
+                            .filter_map(|f| f.get("id").and_then(Value::as_u64)),
+                    );
+                }
+                let last_set = blends
+                    .get(index.saturating_add(1))
+                    .is_none_or(|next| next.outcome != pending.outcome);
+                let mut repaired = false;
+                if last_set && !chain_candidates.is_empty() {
+                    let id = history
+                        .features
+                        .get(at.saturating_add(added))
+                        .and_then(|f| f.get("id"))
+                        .and_then(Value::as_u64);
+                    if let Some(id) = id {
+                        if let Some(note) = blend_result(history, id, &chain_candidates) {
+                            repaired = true;
+                            mapping.notes.push(Severity::Info, &pending.subject, note);
+                        }
+                    }
+                    chain_candidates.clear();
+                }
                 inserted = inserted.saturating_add(added);
-                if (added > 0 || changed) && index.saturating_add(1) < blends.len() {
+                if (added > 0 || changed || repaired) && index.saturating_add(1) < blends.len() {
                     // Later blends must see all per-body operations, including earlier
                     // radius groups, as written. Their original last IDs remain rollback markers.
                     let remaining: Vec<u64> = after

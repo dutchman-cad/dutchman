@@ -1781,6 +1781,15 @@ fn blend(
             Some(edges) => edges,
             None => blend_edges(edges, feature, topologies)?,
         };
+        match blend_chain(group.get("edges").ok_or("its input edges are not given")?) {
+            Some(chain) => {
+                row.insert("tangent_chain".to_owned(), json!(chain));
+            }
+            None if group.pointer("/edges/picks/kind").and_then(Value::as_str) == Some("rule") => {
+                row.insert("dutchman_chain_unspecified".to_owned(), json!(true));
+            }
+            None => {}
+        }
         row.insert("edges".to_owned(), edges);
         let key = if kind == "fillet" { "radius" } else { "spec" };
         let dimension = group
@@ -1918,6 +1927,35 @@ fn stated_vertex(start: &Value, edges: Option<&Value>) -> Option<String> {
     (kind(target) == Some("vertex"))
         .then(|| payload(target).as_str().map(str::to_owned))
         .flatten()
+}
+
+/// Preserve the stated propagation independently of a cached rule result.
+fn blend_chain(selection: &Value) -> Option<bool> {
+    if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("rule") {
+        return None;
+    }
+    let terms = selection.pointer("/picks/value/terms")?.as_array()?;
+    // Propagation is only a hint. blend_picks/rule_seeds keep the existing refusals
+    // for rules without resolved picks; cached selections must remain usable.
+    if terms.len() > 256 {
+        return None;
+    }
+    let mut chain = None;
+    for (index, term) in terms.iter().enumerate() {
+        let next = match term.pointer("/propagation/kind").and_then(Value::as_str) {
+            Some("off") => Some(false),
+            Some("connected") => {
+                connected_by_tangency(term.pointer("/propagation/value")).ok()?;
+                Some(true)
+            }
+            _ => return None,
+        };
+        if index > 0 && next != chain {
+            return None;
+        }
+        chain = next;
+    }
+    chain
 }
 
 /// The picks a blend selection states, in source order. A rule's cached result is used when
@@ -3054,6 +3092,102 @@ mod blend_tests {
         )
         .unwrap_err()
         .contains("not in"));
+    }
+
+    #[test]
+    fn blend_sets_preserve_propagation_with_and_without_resolved_picks() {
+        let sample = |id: &str, x: f64| json!({"edge":id,"start":{"x":x,"y":0.,"z":0.},"end":{"x":x+1.,"y":0.,"z":0.},"interior":{"x":x+0.5,"y":0.,"z":0.},"tangent":{"x":1.,"y":0.,"z":0.},"curve_kind":"line"});
+        let state = json!({"id":"before","input_of":"blend","edges":["e1","e2"],"edge_geometry":[sample("e1",0.),sample("e2",5.)]});
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for kind in ["fillet", "chamfer"] {
+            for resolved in [false, true] {
+                for count in [1, 2] {
+                    let sets: Vec<Value> = (0..count).map(|index| {
+                        let pick = json!({"target":{"kind":"edge","value":if index == 0 {"e1"} else {"e2"}}});
+                        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{
+                            "terms":[{"rule":{"kind":"explicit"},"seeds":[pick.clone()],
+                                "propagation":if index == 0 {json!({"kind":"off"})} else {json!({"kind":"connected","value":{"continuity":{"kind":"g1"}}})}}],"excluded":[]}}});
+                        if resolved { selection["picks"]["value"]["resolved"] = json!([pick]); }
+                        if kind == "fillet" {
+                            json!({"kind":"edges","edges":selection,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":1.0}}}})
+                        } else {
+                            json!({"edges":selection,"size":{"kind":"distance","value":{"kind":"literal","value":1.0}}})
+                        }
+                    }).collect();
+                    let (row, _) = blend(
+                        kind,
+                        &json!({"sets":sets}),
+                        "blend",
+                        std::slice::from_ref(&state),
+                        false,
+                        &binder,
+                    )
+                    .unwrap();
+                    assert_eq!(row["value"]["groups"][0]["tangent_chain"], false);
+                    if count == 2 {
+                        assert_eq!(row["value"]["groups"][1]["tangent_chain"], true);
+                    }
+                }
+            }
+        }
+        let unstated = json!({"picks":{"kind":"rule","value":{"resolved":[{}],"terms":[{"rule":{"kind":"explicit"}}]}}});
+        assert_eq!(blend_chain(&unstated), None);
+    }
+
+    #[test]
+    fn cached_blend_picks_keep_unsupported_propagation_unspecified() {
+        let pick = json!({"target":{"kind":"edge","value":"e"}});
+        let explicit = |propagation: Value| json!({"rule":{"kind":"explicit"},"seeds":[pick.clone()],"propagation":propagation});
+        let off = explicit(json!({"kind":"off"}));
+        let cases = vec![
+            vec![explicit(json!({"kind":"unknown"}))],
+            vec![explicit(json!({"kind":"minimal"}))],
+            vec![explicit(json!({"kind":"connected","value":{"angle":1.0}}))],
+            vec![explicit(json!({"kind":"connected","value":{"gap":1.0}}))],
+            vec![explicit(
+                json!({"kind":"connected","value":{"continuity":{"kind":"g2"}}}),
+            )],
+            vec![off.clone(), explicit(json!({"kind":"connected"}))],
+            vec![off; 257],
+        ];
+        let edge = json!({"edge":"e","start":{"x":0.,"y":0.,"z":0.},"end":{"x":1.,"y":0.,"z":0.},"interior":{"x":0.5,"y":0.,"z":0.},"tangent":{"x":1.,"y":0.,"z":0.},"curve_kind":"line"});
+        let state = json!({"id":"before","input_of":"blend","edges":["e"],"edge_geometry":[edge]});
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for terms in cases {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":terms,"resolved":[pick.clone()]}}});
+            assert_eq!(blend_chain(&selection), None);
+            for kind in ["fillet", "chamfer"] {
+                let group = if kind == "fillet" {
+                    json!({"edges":selection,"radius":{"kind":"constant","radius":{"kind":"literal","value":1.0}}})
+                } else {
+                    json!({"edges":selection,"spec":{"kind":"distance","distance":{"kind":"literal","value":1.0}}})
+                };
+                let (row, _) = blend(
+                    kind,
+                    &json!({"groups":[group]}),
+                    "blend",
+                    std::slice::from_ref(&state),
+                    false,
+                    &binder,
+                )
+                .unwrap();
+                assert_eq!(
+                    row["value"]["groups"][0]["dutchman_chain_unspecified"],
+                    true
+                );
+            }
+            let mut no_cache = selection.clone();
+            no_cache["picks"]["value"]
+                .as_object_mut()
+                .unwrap()
+                .remove("resolved");
+            assert_eq!(
+                blend_picks(&no_cache),
+                rule_seeds(no_cache.pointer("/picks/value"))
+            );
+        }
     }
 
     #[test]

@@ -18170,6 +18170,86 @@ fn solidcraft_chamfers_lines_and_an_arc_at_45_degrees() {
     assert_eq!(actual["faces"], expected["faces"]);
 }
 
+/// Rewrites the only chamfer below `value` so that its first edge set is a rule that names its
+/// edges and states `propagation`, as Fusion and Onshape files do. Whether one was found.
+fn state_chamfer_propagation(value: &mut Value, propagation: &Value) -> bool {
+    if value["kind"] == "chamfer" {
+        if let Some(picks) = value.pointer_mut("/value/sets/0/edges/picks") {
+            let seeds = picks["value"].take();
+            *picks = json!({"kind": "rule", "value": {"excluded": [], "terms": [
+                {"rule": {"kind": "explicit"}, "seeds": seeds, "propagation": propagation}]}});
+            return true;
+        }
+    }
+    match value {
+        Value::Object(rows) => rows
+            .values_mut()
+            .any(|row| state_chamfer_propagation(row, propagation)),
+        Value::Array(rows) => rows
+            .iter_mut()
+            .any(|row| state_chamfer_propagation(row, propagation)),
+        _ => false,
+    }
+}
+
+/// A 1 mm chamfer of the front top edge, which the 2 mm corner round's arc continues smoothly:
+/// with propagation off it ends in the corner, with it on it runs round to the left edge.
+///
+/// Volumes by hand, on 1000 - (4 - pi) * 10 for the cube and its corner round. The front edge
+/// takes 8 * 1/2. Off, the flat chamfer also runs out through the corner, where the round has
+/// drawn back 2 - sqrt(4 - s^2) at s past the edge's end: the integral of
+/// (sqrt(4 - s^2) - 1)^2 / 2 from 0 to sqrt(3), which is (3 sqrt(3) - 4 pi / 3) / 2. On, the left
+/// edge takes 8 * 1/2 and the arc a quarter turn of the 1/2 mm2 triangle at radius 2 - 1/3.
+#[test]
+fn solidcraft_chamfers_run_on_only_where_the_source_says_so() {
+    use std::f64::consts::PI;
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // Older releases always run a chamfer on, so the setting is not written for them.
+    if !dutchman_solidcraft::VersionGate::BlendListedEdges.supported(
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+    ) {
+        return;
+    }
+    let base = front_angle_chamfer();
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let feature = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    feature["definition"]["value"]["value"]["groups"][0]["spec"] =
+        json!({"kind": "distance", "distance": 1.0});
+    let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let rounded = 1000.0 - (4.0 - PI) * 10.0;
+    let off = rounded - 4.0 - (3.0 * 3.0_f64.sqrt() - 4.0 * PI / 3.0) / 2.0;
+    let on = rounded - 8.0 - PI / 2.0 * (2.0 - 1.0 / 3.0) / 2.0;
+    for (propagation, expected) in [
+        (json!({"kind": "off"}), off),
+        (
+            json!({"kind": "connected", "value": {"continuity": {"kind": "g1"}}}),
+            on,
+        ),
+    ] {
+        let mut design = serde_json::to_value(&ir).unwrap();
+        assert!(state_chamfer_propagation(&mut design, &propagation));
+        let model = Model {
+            ir: serde_json::from_str(&design.to_string()).unwrap(),
+            ..front_angle_chamfer()
+        };
+        let (bytes, report) = written_with(&model, &replaying(&cli));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("actual.sc");
+        std::fs::write(&path, bytes).unwrap();
+        let actual = blend_measurement(&cli, &path, &dir.path().join("actual.json"));
+        let volume = actual["volume_mm3"].as_f64().unwrap();
+        assert!(
+            (volume - expected).abs() < 1e-5,
+            "{propagation}: {volume}, by hand {expected}: {report:?}"
+        );
+    }
+}
+
 /// [`arc_angle_chamfer`] with only the front edge selected: a straight edge whose neighbor at
 /// one end is the corner round's arc.
 fn front_angle_chamfer() -> Model {

@@ -617,6 +617,231 @@ fn checkpoint_and_prefix_work_stops_do_not_depend_on_host_speed() {
     }
 }
 
+#[derive(Debug)]
+struct BlendHost {
+    fault: Option<(bool, Fault)>,
+    refused: bool,
+    /// A refusal reported as a failed feature, not as a failed evaluation.
+    refused_feature: bool,
+    on_matches: bool,
+    off_matches: bool,
+    calls: Mutex<Vec<bool>>,
+}
+
+impl SolidCraftEvaluator for BlendHost {
+    fn evaluate(&self, design: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+        let doc: Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        let off = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "fillet" && f["tangent_chain"] == false);
+        self.calls.lock().unwrap().push(off);
+        if let Some((at, fault)) = self.fault {
+            if off == at {
+                return match fault {
+                    Fault::MissingBox => {
+                        Ok(json!({"bodies":[{"volume_mm3":blend_volume()}],"timeline":[]}))
+                    }
+                    _ => Err("synthetic evaluator stopped".into()),
+                };
+            }
+        }
+        if !off && self.refused && self.refused_feature {
+            return Ok(
+                json!({"bodies":[],"timeline":[{"name":"Round","error":"synthetic refusal"}]}),
+            );
+        }
+        if !off && self.refused {
+            return Ok(
+                json!({"evaluation_failed":"two rounds side by side round a vertex of four edges"}),
+            );
+        }
+        let matches = if off {
+            self.off_matches
+        } else {
+            self.on_matches
+        };
+        let volume = blend_volume() + if matches { 0.0 } else { 100.0 };
+        Ok(json!({"bodies":[{"volume_mm3":volume,
+            "bbox":{"min":[0,-6,0],"max":[20,12,20]}}],"timeline":[]}))
+    }
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("no edge replay needed in this checkpoint test".into())
+    }
+}
+
+// Box 0..20, -6..0, 0..20 joined to the 12-high concave prism whose x,z
+// outline is (0,0),(20,0),(20,20),(0,20),(12,16),(12,4).
+// Only the upper straight edge picked at (0,6,20) is rounded at 1 mm.
+fn blend_volume() -> f64 {
+    let a = (4.0_f64 / 12.0).atan();
+    4896.0 - 12.0 * (1.0 / (a / 2.0).tan() - (std::f64::consts::PI - a) / 2.0)
+}
+
+#[test]
+fn unstated_blend_chain_only_changes_history_for_a_matching_retry() {
+    for (refused_feature, (refused, on_matches, off_matches, stored, expected, calls)) in [
+        (true, false, true, true, Some(false), vec![false, true]),
+        (false, false, true, true, Some(false), vec![false, true]),
+        (false, true, true, true, None, vec![false]),
+        (true, false, false, true, None, vec![false, true]),
+        (false, false, false, true, None, vec![false, true]),
+        (true, false, true, false, None, vec![]),
+    ]
+    .into_iter()
+    .flat_map(|row| [(false, row.clone()), (true, row)])
+    {
+        let (model, step, mut history) = fixture();
+        history.features =
+            vec![json!({"id":4,"type":"fillet","radius":"1 mm","edges":[[0,6,20]],"body":"Prism"})];
+        history.stored_bodies.clear();
+        if stored {
+            history.stored_bodies.insert(
+                4,
+                vec![verify::StoredBody {
+                    center: [10.0, 3.0, 10.0],
+                    lengths: Some([20.0, 18.0, 20.0]),
+                    exact: true,
+                    volume: Some(blend_volume()),
+                    faces: None,
+                }],
+            );
+        }
+        let host = std::sync::Arc::new(BlendHost {
+            fault: None,
+            refused,
+            refused_feature,
+            on_matches,
+            off_matches,
+            calls: Mutex::new(Vec::new()),
+        });
+        let writer = SolidCraftWriter::default()
+            .target_version(Some(SolidCraftVersion::default()))
+            .evaluator(host.clone());
+        let work = work::Budget::new(2, "blend retry test");
+        let original = history.features.clone();
+        let result = writer.check_blend_chain(&model, &mut history, &step, 4, &[4], &work);
+        assert_eq!(*host.calls.lock().unwrap(), calls);
+        assert_eq!(
+            history.features[0]
+                .get("tangent_chain")
+                .and_then(Value::as_bool),
+            expected
+        );
+        assert!(result.is_ok());
+        if expected.is_none() {
+            assert_eq!(history.features, original);
+            assert_eq!(result.as_ref().unwrap(), &None);
+        }
+        if stored && off_matches && !on_matches {
+            assert!(result.unwrap().unwrap().contains("retry matched"));
+        }
+    }
+}
+
+#[test]
+fn stopped_blend_comparisons_preserve_history() {
+    for limit in [0, 1, 2] {
+        for old_target in [false, true] {
+            let (model, step, mut history) = fixture();
+            history.features = vec![
+                json!({"id":4,"type":"fillet","radius":"1 mm","edges":[[0,6,20]],"body":"Prism"}),
+            ];
+            history.stored_bodies.insert(
+                4,
+                vec![verify::StoredBody {
+                    center: [10.0, 3.0, 10.0],
+                    lengths: Some([20.0, 18.0, 20.0]),
+                    exact: true,
+                    volume: Some(blend_volume()),
+                    faces: None,
+                }],
+            );
+            let original = history.features.clone();
+            let host = std::sync::Arc::new(BlendHost {
+                fault: None,
+                refused: false,
+                refused_feature: false,
+                on_matches: false,
+                off_matches: true,
+                calls: Mutex::new(Vec::new()),
+            });
+            let version = if old_target {
+                "0.39.0".parse().unwrap()
+            } else {
+                SolidCraftVersion::default()
+            };
+            let writer = SolidCraftWriter::default()
+                .target_version(Some(version))
+                .evaluator(host.clone());
+            let work = work::Budget::new(limit, "blend chain comparisons");
+            if limit == 2 && !old_target {
+                work.charge().unwrap();
+            }
+            assert_eq!(
+                writer
+                    .check_blend_chain(&model, &mut history, &step, 4, &[4], &work)
+                    .unwrap(),
+                None
+            );
+            assert_eq!(history.features, original);
+            assert_eq!(
+                host.calls.lock().unwrap().len(),
+                if old_target { 0 } else { limit.min(1) }
+            );
+        }
+    }
+}
+
+#[test]
+fn unavailable_blend_measurements_preserve_history() {
+    for off in [false, true] {
+        for fault in [Fault::MissingBox, Fault::RollError] {
+            let (model, step, mut history) = fixture();
+            history.features = vec![
+                json!({"id":4,"type":"fillet","radius":"1 mm","edges":[[0,6,20]],"body":"Prism"}),
+            ];
+            history.stored_bodies.insert(
+                4,
+                vec![verify::StoredBody {
+                    center: [10.0, 3.0, 10.0],
+                    lengths: Some([20.0, 18.0, 20.0]),
+                    exact: true,
+                    volume: Some(blend_volume()),
+                    faces: None,
+                }],
+            );
+            let original = history.features.clone();
+            let host = std::sync::Arc::new(BlendHost {
+                fault: Some((off, fault)),
+                refused: false,
+                refused_feature: false,
+                on_matches: false,
+                off_matches: true,
+                calls: Mutex::new(Vec::new()),
+            });
+            let writer = SolidCraftWriter::default()
+                .target_version(Some(SolidCraftVersion::default()))
+                .evaluator(host.clone());
+            let work = work::Budget::new(2, "blend chain comparisons");
+            assert_eq!(
+                writer
+                    .check_blend_chain(&model, &mut history, &step, 4, &[4], &work)
+                    .unwrap(),
+                None
+            );
+            assert_eq!(history.features, original);
+            assert_eq!(
+                *host.calls.lock().unwrap(),
+                if off { vec![false, true] } else { vec![false] }
+            );
+        }
+    }
+}
+
 /// The fixture with the source's own cube stored after each source row, volume included.
 fn stated_fixture() -> (Model, String, history::History) {
     use dutchman_core::design_history::states::measures::{MeasuredBody, StoredBox, StoredStep};
