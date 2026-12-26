@@ -3768,25 +3768,72 @@ fn unequal_two_sided_full_turns_map_without_an_angular_start() {
 }
 
 #[test]
-fn unequal_partial_and_overlapping_revolve_sides_are_refused() {
+fn unequal_two_sided_revolves_turn_each_side_as_the_source_does() {
     let _integration_test = crate::parallel_test();
-    for (first, second, reason) in [
-        (30.0_f64, 60.0_f64, "which way each side turns"),
-        (180.0, 270.0, "beyond a full turn"),
+    let cli = solidcraft();
+    // The first angle turns by the right-hand rule about the axis, the second against it.
+    // About +Z the ring section at +X turns toward +Y, the sketch normal.
+    let half_diagonal = 10.0 * std::f64::consts::FRAC_1_SQRT_2;
+    for (axis, angle, angle2, y_range) in [
+        (1.0, "90 deg", "45 deg", [-half_diagonal, 10.0]),
+        (-1.0, "45 deg", "90 deg", [-10.0, half_diagonal]),
     ] {
-        let model = ring_history(json!({"kind": "two_sided",
-            "first": {"kind": "angle", "angle": first.to_radians()},
-            "second": {"kind": "angle", "angle": second.to_radians()}}));
-        let (_, report) = convert(
+        let mut model = ring_history(json!({"kind": "two_sided",
+            "first": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_2},
+            "second": {"kind": "angle", "angle": std::f64::consts::FRAC_PI_4}}));
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["definition"]["value"]["value"]["construction"]["value"]
+            ["axis"]["direction"] = json!({"x": 0.0, "y": 0.0, "z": axis});
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
         );
         assert!(
-            history_line(&report).contains(reason),
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
             "{}",
             history_line(&report)
         );
+        let revolve = &document["features"][1];
+        assert_eq!(revolve["angle"], angle);
+        assert_eq!(revolve["angle2"], angle2);
+        assert!(revolve.get("symmetric").is_none());
+        if let Some(cli) = &cli {
+            let bodies = bounds(cli, &written(&model).0);
+            assert_eq!(bodies.len(), 1);
+            let (low, high) = bodies[0];
+            assert!((low[1] - y_range[0]).abs() < 1e-3, "{low:?}");
+            assert!((high[1] - y_range[1]).abs() < 1e-3, "{high:?}");
+        }
+        let (_, older) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.44.0".parse().unwrap())),
+        );
+        assert!(
+            history_line(&older).contains("before SolidCraft 0.60.0"),
+            "{}",
+            history_line(&older)
+        );
     }
+}
+
+#[test]
+fn overlapping_revolve_sides_are_refused() {
+    let _integration_test = crate::parallel_test();
+    let model = ring_history(json!({"kind": "two_sided",
+        "first": {"kind": "angle", "angle": 180.0_f64.to_radians()},
+        "second": {"kind": "angle", "angle": 270.0_f64.to_radians()}}));
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("beyond a full turn"),
+        "{}",
+        history_line(&report)
+    );
 }
 
 #[test]
