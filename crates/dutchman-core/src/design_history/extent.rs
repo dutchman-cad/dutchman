@@ -1209,7 +1209,8 @@ pub(super) fn fixes_a_constructed_plane(span: &Value) -> bool {
 
 /// Marks an end at an object whose offset the source states without the side it runs to. The
 /// reader keeps such an offset as a source option; left out, the extrusion would end on the
-/// object itself. The mark lets the writer settle the side by the stored result, or refuse.
+/// object itself. The mark lets the writer settle the side by the stored result, or refuse. An
+/// offset from a point is refused here, because its end is already written as a length.
 pub(super) fn mark_unsettled_offsets(
     operation: &Value,
     extent: &mut Value,
@@ -1218,11 +1219,17 @@ pub(super) fn mark_unsettled_offsets(
     for (limit, option, two_sided) in [
         ("end", "f3d:Side1Offset", "first"),
         ("start", "f3d:Side2Offset", "second"),
+        ("limit", "f3d:Side1Offset", "first"),
     ] {
+        // A symmetric extrude has one limit for both sides, and only a point is read there.
+        let symmetric = limit == "limit";
         let Some(limit) = operation.get("span").and_then(|span| span.get(limit)) else {
             continue;
         };
-        if kind(limit) != Some("to_geometry") || payload(limit).get("offset").is_some() {
+        let point = kind(limit) == Some("to_point");
+        if !point && (symmetric || kind(limit) != Some("to_geometry"))
+            || payload(limit).get("offset").is_some()
+        {
             continue;
         }
         let Some(stated) = operation
@@ -1244,6 +1251,12 @@ pub(super) fn mark_unsettled_offsets(
         })?;
         if offset == 0.0 {
             continue;
+        }
+        if point {
+            return Err(
+                "it ends away from its limiting point, and the design does not say on which side, so its length is not known"
+                    .into(),
+            );
         }
         let side = if kind(extent) == Some("two_sided") {
             two_sided
@@ -3139,6 +3152,41 @@ mod normal_object_offset_tests {
         }
         let reason = marked(&origin, &object, option, json!({"kind":"text"})).unwrap_err();
         assert!(reason.contains(option), "{reason}");
+    }
+
+    #[test]
+    fn an_end_away_from_a_point_is_refused() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let point = json!({"kind":"to_point","value":{"resolved":{"x":0.0,"y":0.0,"z":4.0}}});
+        let origin = json!({"kind":"at_origin"});
+        let refused = |span: &Value, option: &str, offset: f64| {
+            let operation = json!({"span":span, "native_options":{
+                option:{"kind":"length","value":{"kind":"literal","value":offset}}}});
+            mark_unsettled_offsets(&operation, &mut json!({"kind":"one_sided"}), &binder)
+                .is_err_and(|why| why.contains("away from its limiting point"))
+        };
+        for (span, option, other) in [
+            (
+                json!({"kind":"between","start":origin,"end":point}),
+                "f3d:Side1Offset",
+                "f3d:Side2Offset",
+            ),
+            (
+                json!({"kind":"between","start":point,"end":origin}),
+                "f3d:Side2Offset",
+                "f3d:Side1Offset",
+            ),
+            (
+                json!({"kind":"symmetric","measure":"per_side","limit":point}),
+                "f3d:Side1Offset",
+                "f3d:Side2Offset",
+            ),
+        ] {
+            assert!(refused(&span, option, 1.5), "{span}");
+            assert!(!refused(&span, option, 0.0), "{span}");
+            assert!(!refused(&span, other, 1.5), "{span}");
+        }
     }
 }
 

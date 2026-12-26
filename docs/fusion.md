@@ -605,7 +605,8 @@ end on a face's surface maps as a pick of that face; other plane ends (a constru
 or point) map as a blind distance from the extrude's start to the plane, on SolidCraft 0.46
 or newer, on either side of a two-sided extrude whose other side is blind. Older targets keep
 the stored geometry and name the release. Tilted plane ends and native,
-generated, or historical vertex selections are not supported yet. Symmetric To Object ends
+generated, or historical vertex selections are not supported yet. An end at a point with an offset is
+refused, because the file doesn't say on which side of the point the extrude ends. Symmetric To Object ends
 remain unsupported. A two-sided extrude whose end against the sketch normal reaches a face or
 plane, with a blind other side, runs against the normal to that end with the blind side as its
 second distance. On SolidCraft 0.52 and newer targets, two-sided extrudes with two non-blind ends, or through all against the normal,
