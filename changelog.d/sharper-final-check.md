@@ -7,5 +7,5 @@
 - Where the check cannot confirm a small feature or a surface, name it instead of calling the
   history verified.
 - FreeCAD springs whose ends are cut square to the wire keep their sketch as drawn, with its
-  dimensions, on SolidCraft 0.52 or newer. Before, the sketch was turned upright and the rebuilt
+  dimensions, on SolidCraft 0.63 or newer. Before, the sketch was turned upright and the rebuilt
   ends were up to 0.08 mm off.

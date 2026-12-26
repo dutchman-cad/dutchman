@@ -635,7 +635,7 @@ is the whole of a sketch with several profiles. Onshape's whole sketch takes eve
 region, so a sketch whose outlines all lie apart needs no confirmation there.
 
 A helical sweep whose profile sketch is square to the helix at its start keeps that sketch for
-SolidCraft 0.52 and newer. Any other profile sketch on a plane across the coil's axis, and a square
+SolidCraft 0.63 and newer. Any other profile sketch on a plane across the coil's axis, and a square
 one for an older SolidCraft, is rewritten on a plane through the axis. The loss `history/coil-profile-moved` has level
 `Info`, names the helical sweep in `subject`, and says the sketch's dimensions were not kept. A profile
 already on a plane through the axis keeps its sketch and gets no such loss.

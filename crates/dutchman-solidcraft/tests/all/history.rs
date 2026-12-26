@@ -4995,7 +4995,7 @@ fn a_coil_sketch_square_to_its_path_is_written_as_drawn() {
                     shared,
                 };
                 let model = spring.model();
-                for (target, kept) in [("0.51.2", false), ("0.52.0", true), ("0.73.0", true)] {
+                for (target, kept) in [("0.62.0", false), ("0.63.0", true), ("0.73.0", true)] {
                     let writer = SolidCraftWriter::new()
                         .verification(Verification::Off)
                         .target_version(Some(target.parse().unwrap()));
@@ -5040,7 +5040,7 @@ fn solidcraft_builds_the_ends_of_a_square_coil_sketch_where_the_source_has_them(
     let Some(cli) = helix_cli() else { return };
     let version =
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
-    if version < dutchman_solidcraft::SolidCraftVersion::V0_52_0 {
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_63_0 {
         return;
     }
     for op in ["new_body", "join", "cut", "intersect"] {
@@ -5088,7 +5088,7 @@ fn freecad_springs_keep_their_tilted_sketch_and_rebuild_their_ends() {
             &model,
             &SolidCraftWriter::new()
                 .verification(Verification::Off)
-                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0)),
+                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_63_0)),
         );
         assert!(
             history_line(&report).starts_with("2 of 2 features rebuilt"),
@@ -5126,14 +5126,23 @@ fn freecad_springs_keep_their_tilted_sketch_and_rebuild_their_ends() {
             assert!(has_wire_end(&cli, &bytes, [10.0, 0.0, z], along), "{name}");
         }
 
-        // The sketch stood upright, as SolidCraft 0.51 needs it, builds ends up to 0.08 mm off.
-        // At each end one half gains what the other loses, so the volume stays and only the area
-        // tells. The final check must not confirm it.
-        let (_, report) = written_with(
+        // A target below 0.63 gets the sketch upright, which builds ends up to 0.08 mm off. At
+        // each end one half gains what the other loses, so the volume stays and only the area
+        // tells. The final check must not confirm that coil: the original shape comes instead,
+        // and the report names the reason.
+        let (bytes, report) = written_with(
             &model,
-            &writer.target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_51_2)),
+            &writer.target_version(Some("0.62.0".parse().unwrap())),
         );
         assert_eq!(report.outcome().unwrap().mode, Mode::Import, "{report:?}");
+        assert_ne!(
+            report.outcome().unwrap().check,
+            Check::Verified,
+            "{report:?}"
+        );
+        for z in [0.0, 20.0] {
+            assert!(has_wire_end(&cli, &bytes, [10.0, 0.0, z], along), "{name}");
+        }
         assert!(
             history_line(&report).contains("a body's area is "),
             "{}",

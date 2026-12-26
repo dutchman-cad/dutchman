@@ -67,6 +67,10 @@
   "state": "ok",
   "time": 1798214569.2907906
  },
+ "https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.5.0": {
+  "state": "ok",
+  "time": 1798300876.7468925
+ },
  "https://github.com/dutchman-cad/dutchman-export-fusion": {
   "state": "ok",
   "time": 1798214569.2907906
@@ -178,6 +182,10 @@
  "https://github.com/dutchman-cad/dutchman/issues/1271": {
   "state": "ok",
   "time": 1798214569.2907906
+ },
+ "https://github.com/dutchman-cad/dutchman/issues/1999": {
+  "state": "ok",
+  "time": 1798300876.7468925
  },
  "https://github.com/dutchman-cad/dutchman/issues/487": {
   "state": "ok",
