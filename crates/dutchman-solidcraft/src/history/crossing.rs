@@ -1735,7 +1735,7 @@ pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -
     let edge_count = std::iter::once(ring)
         .chain(others.iter().copied())
         .try_fold(0usize, |count, ring| count.checked_add(ring.len()))?;
-    if edge_count > MAX_POINTS {
+    if edge_count > MAX_NARROW_POINTS {
         return None;
     }
     let mut best: Option<(f64, P2)> = None;
@@ -1885,6 +1885,9 @@ pub(super) const MAX_LINES: usize = 128;
 const MAX_SELECTION_DEPTH: usize = 64;
 const MAX_EDGES: usize = 16_384;
 const MAX_POINTS: usize = 2048;
+/// The most points of a region and those beside it that [`narrow_interior_point`] searches. Its
+/// callers sample curves up to eight times as densely as others.
+const MAX_NARROW_POINTS: usize = 8192;
 const EPS: f64 = 1e-8;
 /// The largest distance between two curve ends of one ring, in the sketch's unit (mm).
 const RING_JOIN: f64 = 1e-6;
@@ -4590,8 +4593,18 @@ mod tests {
         let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         assert!(narrow_interior_point(&square, &[&square], 0.0).is_none());
         assert!(narrow_interior_point(&square, &[], f64::NAN).is_none());
-        let excessive = vec![[0.0, 0.0]; MAX_POINTS + 1];
+        let excessive = vec![[0.0, 0.0]; MAX_NARROW_POINTS + 1];
         assert!(narrow_interior_point(&excessive, &[], 0.0).is_none());
+        // A densely sampled ring within the limit has a point, beside a hole that leaves little.
+        let circle = |radius: f64, count: usize| -> Vec<P2> {
+            (0..count)
+                .map(|n| n as f64 / count as f64 * std::f64::consts::TAU)
+                .map(|angle| [radius * angle.cos(), radius * angle.sin()])
+                .collect()
+        };
+        let (ring, hole) = (circle(20.0, 3000), circle(19.8, 3000));
+        let point = narrow_interior_point(&ring, &[&hole], 0.001).unwrap();
+        assert!(inside(point, &ring) && !inside(point, &hole));
     }
 
     #[test]
