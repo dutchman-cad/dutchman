@@ -2251,6 +2251,7 @@ fn independent_sketch_outcomes(
                 variant: None,
                 profile_unverified: false,
                 body_unchecked: false,
+                stored_body: None,
                 reapplied: false,
                 final_body: false,
                 inferred: None,

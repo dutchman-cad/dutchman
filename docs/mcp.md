@@ -940,6 +940,7 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history.features[].selected_face_ids` | Optional selected source face identifiers. |
 | `history.features[].profile_unverified` | Whether the selected profile lacks independent verification. |
 | `history.features[].body_unchecked` | Whether the body this feature leaves was not confirmed against the original. |
+| `history.features[].stored_body` | Whether the bodies after this step equal the ones the file stores there: `equal`, `not_compared`, or `differs`. |
 | `history.features[].reapplied` | Whether this feature was reapplied. |
 | `history.features[].final_body` | Whether this feature represents the final body. |
 | `history.features[].source` | Project that refused the feature. |
