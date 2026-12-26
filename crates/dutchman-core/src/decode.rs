@@ -2394,6 +2394,31 @@ fn validate_decoded_inner(
             );
         }
     }
+    // One expression that does not type-check costs that parameter its expression, not the
+    // design its history: the parameter keeps its value and the checks run again.
+    if recover && !validation.is_ok() && depth == DecodeDepth::Design {
+        if let Some((candidate, demoted)) = demote_parameter_expressions(ir, &validation.findings) {
+            *ir = candidate;
+            for (name, why) in demoted {
+                report.push_coded_at(
+                    Stage::Project,
+                    Severity::Degraded,
+                    format!("parameter {name}"),
+                    "history/parameter-expression-kept-as-value",
+                    format!("kept as its stored value without its expression: {why}"),
+                );
+            }
+            return validate_decoded_inner(
+                ir,
+                depth,
+                policy,
+                input_bytes,
+                report,
+                recover,
+                localize,
+            );
+        }
+    }
     if !validation.is_ok() {
         if localize && depth == DecodeDepth::Design {
             let attributed = attribute_validation(ir, &validation.findings);
@@ -2683,6 +2708,89 @@ fn attribute_validation<'a>(
             }
         })
         .collect()
+}
+
+/// The design with each parameter whose neutral expression fails the type check restated as the
+/// source text of its stored value, and the names of the parameters it changed with the check's
+/// reason. `None` when no parameter qualifies, or when no source dialect is stated to restate
+/// it in (the design's other source expressions give it).
+fn demote_parameter_expressions(
+    ir: &cadmpeg_ir::CadIr,
+    findings: &[cadmpeg_ir::report::check::Finding],
+) -> Option<(cadmpeg_ir::CadIr, Vec<(String, String)>)> {
+    use serde_json::{json, Value};
+    const RULE: &str = "expression does not type-check";
+    let mut why: std::collections::BTreeMap<&str, &str> = std::collections::BTreeMap::new();
+    for finding in findings {
+        if finding.severity >= CadmpegSeverity::Error && finding.message.starts_with(RULE) {
+            if let Some(entity) = finding.entity.as_deref() {
+                why.entry(entity).or_insert(finding.message.as_str());
+            }
+        }
+    }
+    if why.is_empty() {
+        return None;
+    }
+    let mut rows = serde_json::to_value(&ir.design.parameters).ok()?;
+    let rows = rows.as_array_mut()?;
+    let dialect = rows.iter().find_map(|row| {
+        let source = row.pointer("/definition/value")?;
+        (source.get("kind")?.as_str()? == "source")
+            .then(|| source.pointer("/value/dialect").cloned())
+            .flatten()
+    })?;
+    let mut changed = Vec::new();
+    for row in rows.iter_mut() {
+        let Some(id) = row.get("id").and_then(Value::as_str).map(str::to_owned) else {
+            continue;
+        };
+        let Some(reason) = why.get(id.as_str()) else {
+            continue;
+        };
+        let neutral = row
+            .pointer("/definition/value/kind")
+            .and_then(Value::as_str)
+            == Some("neutral");
+        if !neutral {
+            continue;
+        }
+        let text = match row.pointer("/value/value").and_then(Value::as_f64) {
+            Some(number)
+                if matches!(
+                    row.pointer("/value/kind").and_then(Value::as_str),
+                    Some("number" | "integer")
+                ) =>
+            {
+                number.to_string()
+            }
+            _ => String::new(),
+        };
+        let tokens = if text.is_empty() {
+            json!([])
+        } else {
+            json!([{"kind": "text", "value": text}])
+        };
+        if let Some(object) = row.as_object_mut() {
+            object.insert(
+                "definition".to_owned(),
+                json!({"kind": "expression", "value": {"kind": "source", "value": {
+                    "dialect": dialect, "tokens": tokens, "unplaced": []}}}),
+            );
+        }
+        let name = row
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(id.as_str())
+            .to_owned();
+        changed.push((name, (*reason).to_owned()));
+    }
+    if changed.is_empty() {
+        return None;
+    }
+    let mut candidate = ir.clone();
+    candidate.design.parameters =
+        serde_json::from_value(Value::Array(std::mem::take(rows))).ok()?;
+    Some((candidate, changed))
 }
 
 /// Replace only identified recipes. The caller revalidates the entire candidate.
@@ -5087,5 +5195,130 @@ mod configuration_tests {
         assert!(report.losses().is_empty());
         assert!(active_configuration(&ir).is_none());
         assert!(retain_configuration_geometry(&ir).contains_key("Tall"));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod parameter_expression_recovery_tests {
+    use super::*;
+    use cadmpeg_ir::report::check::{Check, Finding, RuleName};
+    use serde_json::{json, Value};
+
+    const SCOPE: &str = "f3d:model:component#root";
+
+    fn source(name: &str, value: i64) -> Value {
+        json!({"id": format!("f3d:model:parameter#{name}"), "scope": SCOPE, "name": name,
+            "kind": {"kind": "integer"},
+            "definition": {"kind": "expression", "value": {"kind": "source", "value": {
+                "dialect": {"kind": "fusion"},
+                "tokens": [{"kind": "text", "value": value.to_string()}], "unplaced": []}}},
+            "value": {"kind": "integer", "value": value},
+            "native_options": {}, "source_settings": {}})
+    }
+
+    fn neutral(name: &str, reads: &str, value: i64) -> Value {
+        json!({"id": format!("f3d:model:parameter#{name}"), "scope": SCOPE, "name": name,
+            "kind": {"kind": "integer"},
+            "definition": {"kind": "expression", "value": {"kind": "neutral", "value": {
+                "text": "$0 * 2",
+                "refs": [{"target": {"kind": "parameter",
+                    "value": format!("f3d:model:parameter#{reads}")}}],
+                "measures": []}}},
+            "value": {"kind": "integer", "value": value},
+            "native_options": {}, "source_settings": {}})
+    }
+
+    fn design(rows: Vec<Value>) -> cadmpeg_ir::CadIr {
+        let mut wire = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap();
+        wire["design"]["parameters"] = Value::Array(rows);
+        crate::ir_wire::from_value(wire).unwrap()
+    }
+
+    fn error(name: &str) -> Finding {
+        Finding {
+            check: Check::Design,
+            rule: RuleName::from_static("design.expression-does-not-type-check"),
+            severity: CadmpegSeverity::Error,
+            message: "expression does not type-check: a reason".to_owned(),
+            entity: Some(format!("f3d:model:parameter#{name}")),
+            related: Vec::new(),
+        }
+    }
+
+    fn definition_kind(ir: &cadmpeg_ir::CadIr, name: &str) -> String {
+        let rows = serde_json::to_value(&ir.design.parameters).unwrap();
+        let row = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == name)
+            .unwrap();
+        row["definition"]["value"]["kind"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[test]
+    fn one_bad_expression_costs_only_its_parameter() {
+        let ir = design(vec![
+            source("base", 3),
+            neutral("bad", "base", 6),
+            neutral("fine", "base", 6),
+        ]);
+        let (kept, changed) = demote_parameter_expressions(&ir, &[error("bad")]).unwrap();
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0].0, "bad");
+        assert_eq!(definition_kind(&kept, "bad"), "source");
+        assert_eq!(definition_kind(&kept, "fine"), "neutral");
+        assert_eq!(definition_kind(&kept, "base"), "source");
+        let rows = serde_json::to_value(&kept.design.parameters).unwrap();
+        let bad = rows
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "bad")
+            .unwrap();
+        assert_eq!(bad["value"]["value"], 6);
+        assert_eq!(
+            bad["definition"]["value"]["value"]["tokens"][0]["value"],
+            "6"
+        );
+    }
+
+    #[test]
+    fn two_unrelated_bad_expressions_each_cost_only_their_own_parameter() {
+        let ir = design(vec![
+            source("base", 3),
+            neutral("first", "base", 6),
+            neutral("second", "base", 8),
+            neutral("fine", "base", 2),
+        ]);
+        let findings = [error("first"), error("second")];
+        let (kept, changed) = demote_parameter_expressions(&ir, &findings).unwrap();
+        assert_eq!(changed.len(), 2);
+        assert_eq!(definition_kind(&kept, "first"), "source");
+        assert_eq!(definition_kind(&kept, "second"), "source");
+        assert_eq!(definition_kind(&kept, "fine"), "neutral");
+    }
+
+    #[test]
+    fn an_error_that_is_not_one_parameters_expression_is_not_cut_away() {
+        let ir = design(vec![source("base", 3), neutral("bad", "base", 6)]);
+        let mut elsewhere = error("bad");
+        elsewhere.entity = Some("f3d:model:feature#extrude".to_owned());
+        assert!(demote_parameter_expressions(&ir, &[elsewhere]).is_none());
+        let mut other = error("bad");
+        other.message = "a pick states `resolved`, but the document stores no state".to_owned();
+        assert!(demote_parameter_expressions(&ir, &[other]).is_none());
+        // A parameter already stated as source text has no expression left to cut.
+        assert!(demote_parameter_expressions(&ir, &[error("base")]).is_none());
+    }
+
+    #[test]
+    fn with_no_source_dialect_stated_nothing_is_cut() {
+        let ir = design(vec![neutral("bad", "bad", 6)]);
+        assert!(demote_parameter_expressions(&ir, &[error("bad")]).is_none());
     }
 }
