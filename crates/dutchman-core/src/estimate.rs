@@ -719,15 +719,16 @@ const COEFFICIENTS: &[Coefficients] = &[
         memory_band: 1.0,
         time_band: None,
     },
-    // SketchUp models: provisional, from STEP's row, until real files are measured.
+    // SketchUp models: memory measured on 84 public files of up to 98 MB. A component placed many
+    // times, or a dense model, holds more than its file size shows. Time is still STEP's.
     Coefficients {
         format: Format::SketchUp,
         model: CostModel::Legacy(LegacyCost {
-            base_bytes: 100_000_000,
-            bytes_per_byte: 20.0,
+            base_bytes: 60_000_000,
+            bytes_per_byte: 120.0,
             base_seconds: 1.0,
             seconds_per_mib: 1.0,
-            history_factor: 2.0,
+            history_factor: 1.5,
             history_seconds_factor: 2.0,
             startup: None,
             check_share: 1.1,
@@ -1102,6 +1103,34 @@ mod tests {
             assert!(c.memory_band.is_finite() && c.memory_band > 0.0 && c.memory_band <= c.band);
             if let Some(time_band) = c.time_band {
                 assert!(time_band.is_finite() && time_band > 0.0 && time_band <= c.band);
+            }
+        }
+    }
+
+    #[test]
+    fn sketchup_memory_stays_within_its_band_of_measured_models() {
+        // File size, and peak without and with history in MiB, of public models.
+        for (bytes, shape, history) in [
+            (6_931_000, 1608, 2173),
+            (15_645_000, 2329, 2490),
+            (28_301_000, 4055, 5453),
+            (48_224_000, 3381, 4637),
+            (103_211_000, 8377, 12_488),
+        ] {
+            let sizes = Sizes {
+                format: Format::SketchUp,
+                bytes,
+                members: 0,
+            };
+            for (keep, measured) in [(false, shape), (true, history)] {
+                let estimate = sizes.calculate(&Choices { history: keep }).unwrap();
+                let most = estimate.peak_bytes as f64 * (1.0 + estimate.memory_band);
+                let measured = f64::from(measured) * f64::from(1 << 20);
+                assert!(
+                    measured < most && measured > estimate.peak_bytes as f64 / 3.0,
+                    "{bytes} {keep}: {measured} against {}",
+                    estimate.peak_bytes
+                );
             }
         }
     }
