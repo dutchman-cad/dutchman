@@ -405,11 +405,8 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
         return Value::Null;
     }
     // A design that was written but is incomplete has no error: its reason says why.
-    let error = if written_incomplete(report) {
-        &report["reason"]
-    } else {
-        &report["error"]
-    };
+    let reason = incomplete_reason(report);
+    let error = reason.as_ref().unwrap_or(&report["error"]);
     let stage = error["stage"]
         .as_str()
         .and_then(|s| Stage::ALL.into_iter().find(|stage| stage.id() == s));
@@ -450,6 +447,7 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
                 | "parts_without_files"
                 | "missing_geometry"
                 | "wrong_bodies"
+                | "edges_off_faces"
                 | "differs_from_script"
                 | "steps_do_not_rebuild"
                 | "design_limit"
@@ -486,18 +484,27 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
     failure
 }
 
-/// Whether a report is of a design that was written, but not whole.
-fn written_incomplete(report: &Value) -> bool {
-    report.get("ok") != Some(&Value::Bool(true))
-        && report.get("error").is_none_or(Value::is_null)
-        && report["reason"]["kind"] == "incomplete"
+/// Why a design that was written isn't whole. The log ends before a report gets its `reason`,
+/// so it is worked out here from the same facts.
+fn incomplete_reason(report: &Value) -> Option<Value> {
+    if report.get("ok") == Some(&Value::Bool(true))
+        || report.get("error").is_some_and(|error| !error.is_null())
+    {
+        return None;
+    }
+    let mut report = report.clone();
+    if !report["reason"].is_object() {
+        crate::json::ensure_reason(&mut report);
+    }
+    let reason = report.get_mut("reason")?.take();
+    (reason["kind"] == "incomplete").then_some(reason)
 }
 
 /// The result a finished run's log is named by.
 pub fn log_result(report: &Value) -> &'static str {
     if report.get("ok") == Some(&Value::Bool(true)) {
         "converted"
-    } else if written_incomplete(report) {
+    } else if incomplete_reason(report).is_some() {
         "incomplete"
     } else {
         "failed"
@@ -588,6 +595,21 @@ pub fn prepare(options: &mut ConvertOptions, threads: usize) -> Result<(), Strin
         options.diagnostics_salt = Some(anon::Salt::random()?);
     }
     Ok(())
+}
+
+/// The result a finished batch's log is named by: the worst one of its files.
+pub(crate) fn batch_log_result(report: &Value) -> &'static str {
+    if report.get("ok") == Some(&Value::Bool(true)) {
+        return "converted";
+    }
+    let results = report["results"].as_array().map_or(&[][..], Vec::as_slice);
+    let only_incomplete = results.iter().any(|row| log_result(row) == "incomplete")
+        && results.iter().all(|row| log_result(row) != "failed");
+    if only_incomplete {
+        "incomplete"
+    } else {
+        "failed"
+    }
 }
 
 /// Wrap front-end work, including pre-read refusals, with a live log and final summary.
@@ -939,6 +961,18 @@ mod tests {
         );
         assert_eq!(log_result(&incomplete), "incomplete");
         assert_eq!(log_result(&json!({"ok": true})), "converted");
+        // A report has no reason yet when its log ends.
+        let ended = json!({"ok": false, "output": {"path": "PrivateName.sc"},
+            "missing_geometry": {"message": "2 faces are missing from \"PrivateName\"", "parts": []}});
+        assert_eq!(anonymous_failure(&ended), anonymous_failure(&incomplete));
+        assert_eq!(log_result(&ended), "incomplete");
+        let batch = |rows: Value| batch_log_result(&json!({"ok": false, "results": rows}));
+        let whole = json!({"ok": true});
+        let refused = json!({"ok": false, "error": {"message": "cannot read"}});
+        assert_eq!(batch(json!([whole, ended])), "incomplete");
+        assert_eq!(batch(json!([whole, ended, refused])), "failed");
+        assert_eq!(batch(json!([])), "failed");
+        assert_eq!(batch_log_result(&json!({"ok": true})), "converted");
         // An error decides, also beside a reason, and a private code never enters the log.
         let failed = json!({"ok": false, "error": {"stage": "write", "kind": "timed_out",
             "code": "PrivateCode"}, "reason": {"kind": "incomplete"}});

@@ -2069,8 +2069,8 @@ also add `kind` and, for check failures, `findings` and `curve_kinds`; their exi
 `message` stays private. Other failures use diagnostic kind `other`.
 A design that was written but isn't whole has no error. Its `kind` is then `incomplete`, and `code`
 says why: `missing_linked_components`, `unplaced_parts`, `excluded_pattern_copies`,
-`parts_without_files`, `missing_geometry`, `wrong_bodies`, `differs_from_script`, or
-`steps_do_not_rebuild`. A stopped conversion has kind `timed_out`, `stuck_design`, `canceled`,
+`parts_without_files`, `missing_geometry`, `wrong_bodies`, `edges_off_faces`,
+`differs_from_script`, or `steps_do_not_rebuild`. A stopped conversion has kind `timed_out`, `stuck_design`, `canceled`,
 `out_of_memory`, or `worker_exit`, with a `code` when the reason has a fixed one. `code` is left
 out otherwise.
 Model check failures have failure stage `project`, independently of the last progress stage.
