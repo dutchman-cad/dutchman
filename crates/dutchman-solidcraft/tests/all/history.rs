@@ -920,9 +920,38 @@ fn sweeps_solidcraft_would_build_differently_flatten_the_history() {
             "sweeps with native smooth section interpolation are not mapped yet",
         ),
         (
-            json!({"shape": {"kind": "solid", "op": "new_body", "section": {"kind": "generated", "value": {
-                    "kind": "circular_region", "region": {"outer_radius": 2.0}}}, "sections": []}}),
-            "sweeps with generated circular sections are not mapped yet",
+            json!({"shape": generated_section(json!({"kind": "circle", "value": {}}))}),
+            "the diameter of its circular section is not stated",
+        ),
+        (
+            json!({"shape": generated_section(json!({"kind": "circle", "value": {
+                "diameter": {"kind": "literal", "value": 4.0},
+                "inner_diameter": {"kind": "literal", "value": 2.0}}}))}),
+            "sweeps with hollow circular sections are not mapped yet",
+        ),
+        (
+            json!({"shape": generated_section(json!({"kind": "square", "value": {
+                "size": {"kind": "literal", "value": 4.0}}}))}),
+            "sweeps with generated square sections are not mapped yet",
+        ),
+        (
+            json!({"shape": round_section(3.0), "orientation": {"kind": "fixed"}}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
+        (
+            json!({"shape": round_section(3.0), "orientation": {"kind": "binormal",
+                "direction": {"x": 0.0, "y": 1.0, "z": 0.0}}}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
+        (
+            json!({"shape": round_section(3.0), "scale": 2.0}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
+        ),
+        (
+            json!({"shape": round_section(3.0), "guide_rail": {
+                "path": {"kind": "sketch", "value": PATH},
+                "extent": {"along_fraction": 1.0, "against_fraction": 0.0}}}),
+            "a circular section with a fixed direction, an end scale, or a guide rail is not mapped yet: the source does not state at which end it starts",
         ),
     ] {
         let model = sweep_history(|definition| {
@@ -946,6 +975,207 @@ fn sweeps_solidcraft_would_build_differently_flatten_the_history() {
             history_line(&report).contains(reason),
             "{}",
             history_line(&report)
+        );
+    }
+}
+
+/// A solid new-body sweep shape whose section the source states by size alone.
+fn generated_section(section: Value) -> Value {
+    json!({"kind": "solid", "op": "new_body", "sections": [],
+        "section": {"kind": "generated", "value": section}})
+}
+
+/// A section the source states only as a circle of this radius.
+fn round_section(radius: f64) -> Value {
+    generated_section(json!({"kind": "circular_region", "region": {"outer_radius": radius}}))
+}
+
+/// A round section of 3 mm radius along a 3D sketch of lines through `points`.
+fn round_polyline(points: &[[f64; 3]]) -> Model {
+    spatial_sweep_history(|entities, definition| {
+        *entities = (1..)
+            .zip(points.windows(2))
+            .map(|(key, ends)| {
+                spatial_entity(
+                    key,
+                    json!({"kind": "line", "start": xyz(ends[0]), "end": xyz(ends[1])}),
+                )
+            })
+            .collect();
+        let curves: Vec<_> = entities.iter().map(|entity| entity["id"].clone()).collect();
+        definition["path"]["value"]["curves"] = json!(curves);
+        definition["shape"] = round_section(3.0);
+    })
+}
+
+/// A path of two square corners that leaves its first plane.
+const BENT: [[f64; 3]; 4] = [
+    [0.0, 0.0, 0.0],
+    [25.0, 0.0, 0.0],
+    [25.0, 35.0, 0.0],
+    [25.0, 35.0, 15.0],
+];
+
+#[test]
+fn a_circular_section_is_drawn_square_to_the_start_of_its_path() {
+    let _integration_test = crate::parallel_test();
+    for (model, origin, along) in [
+        (
+            sweep_history(|d| d["shape"] = round_section(3.0)),
+            [0.0, 0.0, 0.0],
+            2,
+        ),
+        (
+            sweep_history(|d| {
+                d["shape"] = round_section(3.0);
+                d["path"] = json!({"kind": "sketch", "value": PATH});
+            }),
+            [0.0, 0.0, 0.0],
+            2,
+        ),
+        (
+            sweep_history(|d| {
+                d["shape"] = round_section(3.0);
+                d["twist"] = json!(1.0);
+            }),
+            [0.0, 0.0, 0.0],
+            2,
+        ),
+        (round_polyline(&BENT), BENT[0], 0),
+    ] {
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let features = document["features"].as_array().unwrap();
+        let sweep = features.iter().position(|f| f["type"] == "sweep").unwrap();
+        let section = features
+            .iter()
+            .position(|f| f["id"] == features[sweep]["sketch"])
+            .unwrap();
+        assert!(section < sweep);
+        let section = &features[section];
+        assert_eq!(section["name"], "Block section");
+        assert_ne!(section["id"], features[sweep]["path_sketch"]);
+        // A twist changes nothing about a round section, so it is left out.
+        assert!(features[sweep].get("twist").is_none());
+        let curves = section["sketch"]["curves"].as_array().unwrap();
+        assert_eq!(curves.len(), 1);
+        assert_eq!(curves[0]["type"], "circle");
+        assert_eq!(curves[0]["r"], 3.0);
+        assert_eq!(section["sketch"]["constraints"][0]["type"], "diameter");
+        assert_eq!(section["sketch"]["constraints"][0]["value"], 6.0);
+        assert_eq!(
+            features[sweep]["profiles"],
+            json!({"type": "curves", "loops": [[curves[0]["id"]]]})
+        );
+        let plane = &section["plane"]["plane"];
+        assert_eq!(plane["origin"], json!(origin));
+        // Both axes of the plane are square to the path's first line.
+        for axis in ["x_dir", "y_dir"] {
+            assert!(plane[axis][along].as_f64().unwrap().abs() < 1e-12);
+        }
+        assert!(
+            history_line(&report).contains("3 of 3 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn a_circular_section_needs_one_open_path_of_sketch_curves() {
+    let _integration_test = crate::parallel_test();
+    let ring = [BENT[0], BENT[1], BENT[2], BENT[0]];
+    let circle = spatial_sweep_history(|entities, definition| {
+        *entities = vec![spatial_entity(
+            1,
+            json!({"kind": "circle", "center": xyz([0.0, 0.0, 0.0]), "normal": xyz([0.0, 0.0, 1.0]),
+                   "reference_direction": xyz([1.0, 0.0, 0.0]), "radius": 30.0}),
+        )];
+        definition["path"]["value"]["curves"] = json!([spatial_id(1)]);
+        definition["shape"] = round_section(3.0);
+    });
+    let spline = spatial_sweep_history(|_, definition| {
+        definition["path"]["value"]["curves"] = json!([spatial_id(3)]);
+        definition["shape"] = round_section(3.0);
+    });
+    let apart = spatial_sweep_history(|_, definition| {
+        definition["path"]["value"]["curves"] = json!([spatial_id(1), spatial_id(3)]);
+        definition["shape"] = round_section(3.0);
+    });
+    for (model, reason) in [
+        (round_polyline(&ring), "along a closed path"),
+        (circle, "along a closed path"),
+        (spline, "no line or arc at either end"),
+        (apart, "not one open chain of curves"),
+    ] {
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let features = document["features"].as_array().unwrap();
+        assert!(features.iter().all(|f| f["type"] != "sweep"), "{reason}");
+        assert!(
+            features.iter().all(|f| f["name"] != "Block section"),
+            "{reason}"
+        );
+        assert!(
+            history_line(&report).contains(reason),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn solidcraft_sweeps_a_circular_section_along_its_path() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    // A tube of round section fills its area times the length of its center line, and mitred
+    // corners keep that volume.
+    let area = std::f64::consts::PI * 9.0;
+    let arc = 30.0 + 20.0 * std::f64::consts::FRAC_PI_2;
+    // Along a straight path it is a cylinder. SolidCraft 0.18.2 measures volumes from a mesh, a
+    // little under the exact one, so the same cylinder is extruded and measured alike.
+    let cylinder = volumes(&cli, &written(&nested_native_profile(&[3.0])).0);
+    assert_eq!(cylinder.len(), 1);
+    let mut cases = vec![
+        (
+            sweep_history(|d| d["shape"] = round_section(3.0)),
+            cylinder[0],
+        ),
+        // A twist turns a round section onto itself.
+        (
+            sweep_history(|d| {
+                d["shape"] = round_section(3.0);
+                d["twist"] = json!(1.0);
+            }),
+            cylinder[0],
+        ),
+    ];
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
+    if version >= "0.26.1".parse().unwrap() {
+        cases.push((
+            sweep_history(|d| d["shape"] = round_section(3.0)),
+            10.0 * area,
+        ));
+        cases.push((
+            spatial_sweep_history(|_, definition| {
+                definition["path"]["value"]["curves"] = json!([spatial_id(1), spatial_id(2)]);
+                definition["shape"] = round_section(3.0);
+            }),
+            arc * area,
+        ));
+        cases.push((round_polyline(&BENT), 75.0 * area));
+    }
+    for (model, expected) in cases {
+        let volume = volumes(&cli, &written(&model).0);
+        assert_eq!(volume.len(), 1);
+        assert!(
+            (volume[0] - expected).abs() / expected < dutchman_solidcraft::VOLUME_TOLERANCE,
+            "{volume:?} {expected}"
         );
     }
 }
