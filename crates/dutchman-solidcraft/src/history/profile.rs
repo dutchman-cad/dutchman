@@ -2221,7 +2221,8 @@ fn region_points(
     sketch: &str,
     mapped: &Mapped,
 ) -> Option<Vec<P2>> {
-    let original = region_points_at(regions, ctx, sketch, mapped, false, false);
+    let mut left = super::crossing::NARROW_WORK;
+    let original = region_points_at(regions, ctx, sketch, mapped, false, false, &mut left);
     if let Some(points) = &original {
         if let Some(points) = points.iter().copied().collect::<Option<Vec<_>>>() {
             return Some(points);
@@ -2234,7 +2235,7 @@ fn region_points(
         .into_iter()
         .filter(|(_, settle)| branched || !settle)
         .find_map(|(refined, settle)| {
-            region_points_at(regions, ctx, sketch, mapped, refined, settle)
+            region_points_at(regions, ctx, sketch, mapped, refined, settle, &mut left)
         })?;
     refined
         .into_iter()
@@ -2309,6 +2310,7 @@ fn unsettled_case(regions: &[Value], ctx: &Context, sketch: &str) -> Unsettled {
 }
 
 /// `settle` also reads a boundary whose plain polygon doesn't close by how its pieces meet.
+/// `left` is the work left for the finer searches of the step.
 fn region_points_at(
     regions: &[Value],
     ctx: &Context,
@@ -2316,6 +2318,7 @@ fn region_points_at(
     mapped: &Mapped,
     refined: bool,
     settle: bool,
+    left: &mut usize,
 ) -> Option<Vec<Option<P2>>> {
     let entities = sketch_entities(ctx, sketch);
     let gate = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
@@ -2451,7 +2454,7 @@ fn region_points_at(
                 .map(Vec::as_slice),
         );
         let point = if refined || settle {
-            super::crossing::narrow_interior_point(ring, &others, error)
+            super::crossing::narrow_interior_point(ring, &others, error, left)
         } else {
             super::crossing::interior_point(ring, &others, error)
         };
