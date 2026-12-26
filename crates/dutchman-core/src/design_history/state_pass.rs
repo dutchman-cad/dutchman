@@ -338,6 +338,7 @@ pub(super) fn read(
                     .and_then(|operation| operation.pointer("/value/output"))
                     .is_some_and(ops::joins_a_solid)
                     && index.joins_nothing(id)
+                    && !index.rests_on_assumed(id)
                 {
                     separate_joins.insert(id.clone());
                 }

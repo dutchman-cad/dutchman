@@ -1205,6 +1205,44 @@ fn a_join_that_changes_an_earlier_body_stays_a_join() {
     assert!(!stays_apart(|_, second| second.clone()).0);
 }
 
+#[test]
+fn a_join_beside_a_body_a_state_only_assumes_stays_a_join() {
+    // Both states hold the first body as the finished model does, beside a new one.
+    let ir = history(|earlier, _| {
+        let named = |name: &str| -> Value {
+            serde_json::from_str(&earlier.to_string().replace("synthetic:earlier:", name)).unwrap()
+        };
+        let first = named("synthetic:cube:");
+        let both = beside(&first, &named("synthetic:second:"));
+        vec![state(1, 1, &first), state(2, 2, &both)]
+    });
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][1]["definition"]["operation"]["value"]["output"] = json!({
+        "body":{"kind":"solid"},"boolean":{"kind":"apply",
+        "op":{"kind":"join"},"targets":{"kind":"all"}}});
+    let mut report = crate::Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "f3d/history.state-body-inherited",
+        format!(
+            "scope {SCOPE}: the states after its timeline items hold the current bodies \
+             synthetic:cube:body#0 as the current geometry does"
+        ),
+    );
+    for assumed in [false, true] {
+        let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        let mut index = super::StateIndex::new(&ir);
+        if assumed {
+            index.doubt(super::Doubts::read(report.losses()));
+        }
+        assert!(index.joins_nothing(&feature_id(2)));
+        let none = std::collections::BTreeSet::new();
+        crate::design_history::state_pass::read(&mut plan, &index, &none);
+        assert_eq!(plan.separate_joins.contains(&feature_id(2)), !assumed);
+    }
+}
+
 /// A cube feature, `between` members that leave the bodies as they are, then a cut. The state
 /// after the cube is stored; the cut is the last feature.
 fn input_after_of_cut_after(between: Vec<Value>) -> Option<String> {
