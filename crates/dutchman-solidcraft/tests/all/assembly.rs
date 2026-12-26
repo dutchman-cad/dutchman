@@ -850,6 +850,43 @@ pub(crate) fn evaluate(cli: &Path, design: &[u8]) -> Vec<Value> {
     result["bodies"].as_array().unwrap().clone()
 }
 
+/// The name of each body SolidCraft lists for `design`, and whether it shows the body.
+pub(crate) fn listed(cli: &Path, design: &[u8]) -> Vec<(String, bool)> {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("design.solidcraft");
+    let script = dir.path().join("inspect.json");
+    let output = dir.path().join("inspect.out.json");
+    std::fs::write(&input, design).unwrap();
+    std::fs::write(
+        &script,
+        r#"[{"command": "document.inspect", "params": {}}]"#,
+    )
+    .unwrap();
+    let status = std::process::Command::new(cli)
+        .arg("run")
+        .arg(&script)
+        .arg("--in")
+        .arg(&input)
+        .arg("--results")
+        .arg("--json-out")
+        .arg(&output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let results: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
+    results[0]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| {
+            (
+                body["name"].as_str().unwrap().to_owned(),
+                body["visible"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
 /// A design (CADIR built here from the synthetic cube) whose component owns the cube and is
 /// placed at the origin and 30 mm along X, as a Fusion design with components would be. With
 /// `nested`, both placements are inside an occurrence of the design's root component placed
@@ -2761,6 +2798,48 @@ fn component_appearance_bindings_do_not_color_an_unpainted_namesake() {
         "{:?}",
         report.losses()
     );
+}
+
+/// SolidCraft trims the names of imported bodies, so two components whose bodies differ only by
+/// a space need two names, and each look and hidden body must use the one its import states.
+#[test]
+fn components_whose_body_names_differ_by_a_space_keep_their_looks_and_visibility() {
+    let _integration_test = crate::parallel_test();
+    for stored in [false, true] {
+        let mut model = bound_components("body", stored);
+        let assembly = model.assembly.as_mut().unwrap();
+        assembly.parts[0].ir.geometry.bodies[0].name = Some("Rib".to_owned());
+        let mut padded = assembly.parts[0].clone();
+        padded.ir.geometry.bodies[0].name = Some("Rib ".to_owned());
+        padded.ir.geometry.bodies[0].visible = Some(false);
+        assembly.parts.push(padded);
+        assembly.placements[1].part = 1;
+        let (bytes, _) = written(&model);
+        if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
+            let bodies = listed(&cli, &bytes);
+            let shown: Vec<bool> = bodies.iter().map(|(_, visible)| *visible).collect();
+            assert_eq!(shown, [true, false], "{bodies:?}");
+        }
+        let doc = document(&bytes);
+        let names: Vec<&str> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "import" && f["suppressed"] == false)
+            .map(|f| f["body_names"][0].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 2, "{doc}");
+        assert!(names.iter().all(|name| *name == name.trim()), "{names:?}");
+        assert_eq!(names[0], "Rib");
+        assert_ne!(names[1], "Rib");
+        assert_eq!(doc["visibility"]["hidden_bodies"], json!([names[1]]));
+        for name in &names {
+            assert_eq!(
+                doc["appearances"]["bodies"][name]["color"],
+                json!([255, 0, 0])
+            );
+        }
+    }
 }
 
 fn occurrence_rows(o: &Value) -> dutchman_core::placement::Placement3x4 {

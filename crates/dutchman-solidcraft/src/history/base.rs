@@ -1254,9 +1254,11 @@ impl Names {
     }
 }
 
-/// A history body's own name, or `Body`.
+/// A history body's own name as SolidCraft's Import keeps it, or `Body`.
 fn base_name(own: Option<&str>) -> &str {
-    own.filter(|body| !body.trim().is_empty()).unwrap_or("Body")
+    own.map(str::trim)
+        .filter(|body| !body.is_empty())
+        .unwrap_or("Body")
 }
 
 /// The name a history body is imported under, made unique among the bodies already named.

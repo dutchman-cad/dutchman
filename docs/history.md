@@ -978,6 +978,11 @@ stop editable body-building history with a specific reason. This CADIR version h
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.
 
+SolidCraft drops the spaces before and after an imported body's name. Dutchman writes body names
+without them, adds a number such as `Rib (2)` when another body has that name, and uses the
+final name for the body's look, its visibility, and the steps that use it. Feature and sketch
+names keep their spaces, and the report states them as the source does.
+
 A pattern that puts one instance on each picked sketch point becomes one two-instance
 SolidCraft pattern per point, because SolidCraft has no pattern over points. Each follows a
 construction line that Dutchman adds to the points' own sketch, from the seed's reference point
