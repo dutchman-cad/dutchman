@@ -516,16 +516,18 @@ mod tests {
     /// a circle, though of one with another center.
     #[test]
     fn a_short_arc_of_an_oval_is_picked_on_the_circle_measured_for_it() {
-        for (long, short, reach) in [(106.418, 100.0, 0.05), (28.28, 20.0, 0.05)] {
-            let end = |t: f64| [long * f64::cos(t), short * f64::sin(t), 0.0];
+        // Away from the end of an axis, where the proof for circles takes the arc already.
+        let (middle, reach) = (0.2, 0.05);
+        for (long, short) in [(106.418, 100.0), (28.28, 20.0)] {
+            let at = |t: f64| [long * f64::cos(t), short * f64::sin(t), 0.0];
             let input = input(
-                (end(-reach), end(reach)),
-                [long, 0.0, 0.0],
-                [0.0, short, 0.0],
+                (at(middle - reach), at(middle + reach)),
+                at(middle),
+                [-long * f64::sin(middle), short * f64::cos(middle), 0.0],
                 json!({"kind": "ellipse", "center": xyz([0.0; 3]), "axis": xyz([0.0, 0.0, 1.0]),
                     "major_direction": xyz([1.0, 0.0, 0.0]), "major_radius": long,
                     "minor_radius": short}),
-                [-reach, reach],
+                [middle - reach, middle + reach],
             )
             .unwrap();
             let edge = round(&input, measured(&input));
