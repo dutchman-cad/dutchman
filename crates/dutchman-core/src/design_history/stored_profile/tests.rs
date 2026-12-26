@@ -166,7 +166,10 @@ fn regions(ir: &CadIr) -> Result<Vec<Vec<u64>>, String> {
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == feature_id(last))
+        .find(|row| {
+            let id = row["id"].as_str().unwrap();
+            id.ends_with(&format!("feature#{last}"))
+        })
         .unwrap();
     let Some(found) = row
         .pointer("/definition/value/value/profile/value/value/regions")
@@ -284,4 +287,94 @@ fn a_step_that_changed_no_stored_body_is_refused_as_before() {
     let after = [block("part", [0.; 3], [10., 10., 5.])];
     let said = regions(&cut_from(&shapes, &after)).unwrap_err();
     assert!(said.contains(TODAY), "{said}");
+}
+
+/// Two rectangles that share the line at u = 4, picked as a whole sketch, with a drawn point.
+/// `after` is the body stored after the step.
+fn shared_line(after: Option<&[Value]>) -> CadIr {
+    let shapes = [[0., 0., 4., 10.], [4., 0., 10., 10.]];
+    let (sketch, mut entities) = rectangles(1, &shapes);
+    // The second rectangle's own copy of the shared line gives way to a point.
+    entities[7]["definition"]["value"] = json!({"kind": "point", "value": {"u": 4., "v": 0.}});
+    let ir = design_only(
+        vec![feature(1, "Part", extrude(1, Some(blind(5.)), new_body()))],
+        vec![(sketch, entities)],
+        None,
+    );
+    stored(&ir, after.map(|bodies| state(1, 1, bodies)).into_iter())
+}
+
+#[test]
+fn the_stored_body_tells_which_side_of_a_shared_line_a_whole_sketch_fills() {
+    let sides = |low, high| {
+        let body = block("part", low, high);
+        regions(&shared_line(Some(&[body]))).unwrap()
+    };
+    let first = sides([0.; 3], [4., 10., 5.]);
+    assert_eq!(first, [FIRST]);
+    let second = sides([4., 0., 0.], [10., 10., 5.]);
+    assert_eq!(second, [vec![101, 110, 111, 112]]);
+    let both = sides([0.; 3], [10., 10., 5.]);
+    assert_eq!(both.len(), 2, "{both:?}");
+}
+
+#[test]
+fn the_finished_body_tells_which_side_of_a_shared_line_the_last_step_fills() {
+    let sides = |low, high| {
+        let mut wire = crate::ir_wire::to_value(&shared_line(None)).unwrap();
+        wire["geometry"] = block("part", low, high);
+        let bodies = json!([wire["geometry"]["bodies"][0]["id"]]);
+        wire["design"]["scopes"][0]["current"] = json!([{
+            "at":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}},
+            "bodies":bodies,"poses":[],"status":"current"}]);
+        regions(&crate::ir_wire::from_str(&wire.to_string()).unwrap()).unwrap()
+    };
+    assert_eq!(sides([0.; 3], [4., 10., 5.]), [FIRST]);
+    let second = sides([4., 0., 0.], [10., 10., 5.]);
+    assert_eq!(second, [vec![101, 110, 111, 112]]);
+}
+
+#[test]
+fn a_whole_sketch_that_no_stored_body_settles_is_refused_for_its_curves() {
+    let missing = regions(&shared_line(None)).unwrap_err();
+    assert!(missing.contains("not uniquely closed"), "{missing}");
+    // A body that neither side makes.
+    let other = block("part", [0.; 3], [2., 10., 5.]);
+    assert_eq!(regions(&shared_line(Some(&[other]))).unwrap_err(), missing);
+}
+
+#[test]
+fn a_whole_sketch_of_separate_outlines_takes_the_ones_the_stored_body_shows() {
+    let whole = |bodies: &[Value]| {
+        let (sketch, entities) = rectangles(1, &APART);
+        let ir = design_only(
+            vec![feature(1, "Part", extrude(1, Some(blind(5.)), new_body()))],
+            vec![(sketch, entities)],
+            None,
+        );
+        stored(&ir, std::iter::once(state(1, 1, bodies)))
+    };
+    let solidworks = |ir: &CadIr| -> CadIr {
+        let wire = crate::ir_wire::to_value(ir).unwrap().to_string();
+        crate::ir_wire::from_str(&wire.replace("test:design:feature#", "sldprt:design:feature#"))
+            .unwrap()
+    };
+    let proves = |ir: &CadIr| {
+        let mut report = Report::default();
+        assert!(project(ir, &mut report).is_some());
+        let mut codes = report.losses().iter().map(|loss| loss.code.as_deref());
+        codes.any(|code| code == Some(CODE_STORED_REGION))
+    };
+    let first = block("part", [0.; 3], [10., 10., 5.]);
+    let fusion = whole(std::slice::from_ref(&first));
+    let one = solidworks(&fusion);
+    assert_eq!(regions(&one).unwrap(), [FIRST]);
+    assert!(proves(&one));
+    // Elsewhere the writer finds the outlines.
+    assert!(!proves(&fusion));
+    // Both outlines, and a body that neither makes, leave the whole sketch as it is.
+    let other = block("other", [20., 0., 0.], [26., 8., 5.]);
+    assert!(!proves(&solidworks(&whole(&[first, other]))));
+    let part = block("part", [0.; 3], [5., 10., 5.]);
+    assert!(!proves(&solidworks(&whole(&[part]))));
 }

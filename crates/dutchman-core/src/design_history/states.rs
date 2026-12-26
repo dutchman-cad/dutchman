@@ -1806,6 +1806,69 @@ impl<'a> StateIndex<'a> {
         target
     }
 
+    /// Whether adjacent stored states show that a join merged nothing: every earlier body keeps
+    /// exactly its faces, and the step adds at least one body, made of new faces only. A program
+    /// that merges only bodies that touch leaves the others apart like this.
+    pub(super) fn joins_nothing(&self, feature: &str) -> bool {
+        self.separate_bodies(feature).unwrap_or(false)
+    }
+
+    fn separate_bodies(&self, feature: &str) -> Option<bool> {
+        if self.outputs.bodyless.contains(feature) {
+            return None;
+        }
+        let place = self.outputs.places.get(feature)?;
+        if self.omits_around(place) {
+            return None;
+        }
+        // The state before may stand in front of the sketches the step follows.
+        let (_, before, input) = self.bodies_before(place)?;
+        let stored = bodies(self, place.scope, &place.after).map(|(_, _, state)| state);
+        let output = match &stored {
+            Some(stored) => stored.state.clone(),
+            None => self.finished_after(place)?,
+        };
+        let output = output.records();
+        let after: BTreeSet<&str> = output.bodies.iter().map(|body| body.id.as_str()).collect();
+        // The names are at hand; the faces are only read where a body was added.
+        if before.is_empty()
+            || after.len() <= before.len()
+            || !before.keys().all(|id| after.contains(id.as_str()))
+        {
+            return Some(false);
+        }
+        let mut earlier = BTreeSet::new();
+        for id in before.keys() {
+            let kept = input.faces(id);
+            if kept.is_empty() || kept != faces(output, id) {
+                return Some(false);
+            }
+            earlier.extend(kept);
+        }
+        Some(
+            after
+                .iter()
+                .filter(|id| !before.contains_key(**id))
+                .all(|id| {
+                    let added = faces(output, id);
+                    !added.is_empty() && added.is_disjoint(&earlier)
+                }),
+        )
+    }
+
+    /// The finished model, when it is the state right after `place`. A source that stores the
+    /// states before its last step only has no other state there.
+    fn finished_after(&self, place: &Place<'a>) -> Option<Rc<ResolvedState>> {
+        if self.evaluations.any_stale(place.scope) {
+            return None;
+        }
+        let current = self.current_after(place)?;
+        self.ir
+            .resolved_current_state(&place.scope.definition, &current.at)
+            .ok()
+            .map(Rc::new)
+    }
+
     /// The modified bodies, using the feature's timeline endpoints rather than the storage
     /// base (which may point forward in the timeline). Where several bodies changed, each of
     /// them has to gain a wall of the hole.
@@ -2504,8 +2567,9 @@ impl<'a> StateIndex<'a> {
     }
 
     /// The states stored right before and right after `feature`, each the only one there and
-    /// built on current states alone. No state before is stated as `None`, and only where
-    /// nothing earlier in the feature's scope can have made a body.
+    /// built on current states alone. After the last step that is the finished model. No state
+    /// before is stated as `None`, and only where nothing earlier in the feature's scope can
+    /// have made a body.
     pub(super) fn around(
         &self,
         feature: &str,
@@ -2530,7 +2594,10 @@ impl<'a> StateIndex<'a> {
             }
             Some(Some(self.resolved_state(evaluation)?))
         };
-        let after = sole(&place.after)??;
+        let after = match sole(&place.after)? {
+            Some(after) => after,
+            None => self.finished_after(place)?,
+        };
         if let Some(before) = sole(&place.before)? {
             return Some((Some(before), after));
         }

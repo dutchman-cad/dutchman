@@ -1090,6 +1090,121 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
     }
 }
 
+/// What the states around a second step stated as a join into every body show: `second` turns
+/// the state after the first step and an independent cube into the state after the second.
+fn stays_apart(second: impl Fn(&Value, &Value) -> Value) -> (bool, Value) {
+    stays_apart_after(&[], second)
+}
+
+/// [`stays_apart`] with the timeline members `between` the two steps, which store no state.
+fn stays_apart_after(between: &[Value], second: impl Fn(&Value, &Value) -> Value) -> (bool, Value) {
+    let ir = history(|earlier, _| {
+        let other: Value = serde_json::from_str(
+            &earlier
+                .to_string()
+                .replace("synthetic:earlier:", "synthetic:second:"),
+        )
+        .unwrap();
+        vec![state(1, 1, earlier), state(2, 2, &second(earlier, &other))]
+    });
+    let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+        "op":{"kind":"join"},"targets":{"kind":"all"}}});
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][1]["definition"]["operation"]["value"]["output"] = output.clone();
+    for row in between {
+        let member = json!({"kind": "feature", "value": row["id"]});
+        for (at, place, row) in [
+            ("/design/features", 1, row),
+            ("/design/containers/0/value/members", 1, &member),
+        ] {
+            let list = wire.pointer_mut(at).unwrap().as_array_mut().unwrap();
+            list.insert(place, row.clone());
+        }
+    }
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+    crate::design_history::state_pass::read(
+        &mut plan,
+        &super::StateIndex::new(&ir),
+        &std::collections::BTreeSet::new(),
+    );
+    let id = feature_id(2);
+    (
+        plan.separate_joins.contains(&id),
+        crate::design_history::ops::first_body_output(&output, &id, &plan)["boolean"].clone(),
+    )
+}
+
+#[test]
+fn a_last_join_is_read_against_the_finished_model() {
+    // Nothing is stored after the last step: the model as it is now is that state.
+    let read = |status: &str, joined: bool| {
+        let ir = history(|_, _| Vec::new());
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        let first = serde_json::to_value(&ir.geometry).unwrap();
+        let mut finished = with_second(&first, "synthetic:cube:");
+        if joined {
+            finished["faces"].as_array_mut().unwrap().remove(0);
+        }
+        wire["geometry"] = finished;
+        wire["design"]["evaluations"] = json!([state(1, 1, &first)]);
+        wire["design"]["scopes"][0]["current"] = json!([{
+            "at":{"kind":"after","value":{"kind":"feature","value":feature_id(2)}},
+            "bodies":["synthetic:cube:body#0","synthetic:second:body#0"],
+            "poses":[],"status":status}]);
+        let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        super::StateIndex::new(&ir).joins_nothing(&feature_id(2))
+    };
+    assert!(read("current", false));
+    assert!(!read("stale", false));
+    // The first body lost a face, so the step changed it.
+    assert!(!read("current", true));
+}
+
+/// Both sets of records in one state.
+fn beside(a: &Value, b: &Value) -> Value {
+    let mut both = a.clone();
+    for (arena, rows) in b.as_object().unwrap() {
+        both[arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(rows.as_array().unwrap().clone());
+    }
+    both
+}
+
+#[test]
+fn a_join_whose_states_show_a_body_apart_makes_a_new_body() {
+    let (apart, boolean) = stays_apart(beside);
+    assert!(apart);
+    assert_eq!(boolean, json!({"kind":"new_body"}));
+    // The state before the step stands in front of the sketch and the plane it follows.
+    let between = [plane_feature(3), sketch_feature(4)];
+    let (apart, boolean) = stays_apart_after(&between, beside);
+    assert!(apart);
+    assert_eq!(boolean, json!({"kind":"new_body"}));
+}
+
+#[test]
+fn a_join_that_changes_an_earlier_body_stays_a_join() {
+    let merged = |earlier: &Value, added: Option<&Value>| {
+        let mut after = added.map_or_else(|| earlier.clone(), |added| beside(earlier, added));
+        let faces = after["faces"].as_array_mut().unwrap();
+        let mut face = faces[0].clone();
+        face["id"] = json!("synthetic:joined:face#1");
+        faces.push(face);
+        after
+    };
+    // The earlier body gains a face, alone or beside a new body.
+    assert!(!stays_apart(|earlier, _| merged(earlier, None)).0);
+    let (apart, boolean) = stays_apart(|earlier, second| merged(earlier, Some(second)));
+    assert!(!apart);
+    assert_eq!(boolean["op"]["kind"], "join");
+    // Nothing is added, or the earlier body is gone.
+    assert!(!stays_apart(|earlier, _| earlier.clone()).0);
+    assert!(!stays_apart(|_, second| second.clone()).0);
+}
+
 /// A cube feature, `between` members that leave the bodies as they are, then a cut. The state
 /// after the cube is stored; the cut is the last feature.
 fn input_after_of_cut_after(between: Vec<Value>) -> Option<String> {
@@ -3248,7 +3363,8 @@ fn a_joining_loft_takes_the_regions_its_own_end_faces_show() {
             Some(&[base.clone(), loft]),
         )
         .unwrap();
-        assert_eq!(row["value"]["op"], "join");
+        // The stored states keep the two bodies apart, so the loft makes its own.
+        assert_eq!(row["value"]["op"], "new_body");
         assert_eq!(section_curves(&row), [sides(1, of), sides(2, of)], "{row}");
     }
 }

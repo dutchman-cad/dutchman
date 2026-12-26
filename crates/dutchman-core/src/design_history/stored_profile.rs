@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use super::json::{kind, literal, payload, rows, vector};
 use super::parameters::Binder;
-use super::sketch::cells::Cells;
+use super::sketch::cells::{Cell, Cells};
 use super::sketch::Sketches;
 use super::states::StateIndex;
 use super::stored_solid::{along, cross, dot, norm, sub, Edge, Solid, V};
@@ -39,6 +39,9 @@ enum Change {
 struct Step<'a> {
     sketch: &'a str,
     picks: Vec<&'a Value>,
+    /// The profile is a whole sketch whose curves say which regions that takes. Only bodies that
+    /// show fewer of its separate regions speak against it.
+    settled: bool,
     change: Change,
     new_body: bool,
     /// Where the profile lies along the sketch normal, and which way the extrude runs from it.
@@ -82,6 +85,37 @@ pub(super) fn unnamed_parts(selection: &Value) -> Result<Option<(&str, Vec<&Valu
     }
 }
 
+/// The sketch of several regions that a profile picks whole and says nothing more about, and
+/// whether its curves alone say which regions that takes. A program that fills one side of a line
+/// drawn between two sides of an outline, or one of two separate outlines, can store the same pick
+/// as one that fills both.
+fn bare_whole<'a>(selection: &'a Value, sketches: &Sketches<'_>) -> Option<(&'a str, bool)> {
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.get("native").is_some()
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return None;
+    }
+    let bare = selection
+        .pointer("/picks/value/0")
+        .and_then(Value::as_object)
+        .is_some_and(|pick| pick.len() == 1);
+    let sketch = picks_whole(selection).filter(|_| bare)?;
+    let id = sketches.resolve(sketch)?;
+    (!sketches.has_one_region(id))
+        .then(|| (sketch, sketches.profile_selection(selection, id).is_ok()))
+}
+
+/// Whether a profile picks one whole sketch by name.
+pub(super) fn picks_whole(selection: &Value) -> Option<&str> {
+    let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    pick.get("target")
+        .filter(|target| kind(target) == Some("sketch"))
+        .and_then(|target| payload(target).as_str())
+}
+
 /// Whether the sketch and the picks' own points settle the region without a stored body.
 pub(super) fn settled(sketch: &str, picks: &[&Value], sketches: &Sketches<'_>) -> bool {
     let id = sketches.resolve(sketch).unwrap_or(sketch);
@@ -91,8 +125,10 @@ pub(super) fn settled(sketch: &str, picks: &[&Value], sketches: &Sketches<'_>) -
             .all(|pick| sketches.native_region(id, pick.get("witness")).is_ok())
 }
 
-/// The regions of every extrude that picks unnamed parts of a sketch and whose stored bodies
-/// say something about them, or why they fit no single choice.
+/// The regions of every extrude that picks unnamed parts of a sketch, or a whole one of several
+/// regions, and whose stored bodies say something about them, or why they fit no single choice.
+/// Left out is a whole sketch whose curves settle it, unless the bodies show a part of it. Only
+/// SolidWorks stores that; elsewhere the writer measures which outlines such a step takes.
 pub(super) fn collect(
     plan: &Plan<'_>,
     sketches: &Sketches<'_>,
@@ -107,7 +143,8 @@ pub(super) fn collect(
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"))
             .filter(|operation| kind(operation) == Some("extrude"))
-            .and_then(|operation| read(payload(operation), sketches, binder));
+            .and_then(|operation| read(payload(operation), sketches, binder))
+            .filter(|step| !step.settled || id.starts_with("sldprt:"));
         if let Some(step) = step {
             found.push((id, step));
         }
@@ -115,8 +152,12 @@ pub(super) fn collect(
     // In the order the states build on each other, so that each is composed once.
     found.sort_by_cached_key(|(id, _)| states.step_visit(id));
     for (id, step) in found {
-        if let Some(regions) = prove(id, &step, sketches, states).transpose() {
-            out.insert(id.clone(), regions);
+        match prove(id, &step, sketches, states).transpose() {
+            Some(Err(_)) if step.settled => {}
+            Some(regions) => {
+                out.insert(id.clone(), regions);
+            }
+            None => {}
         }
     }
     // These reads are not the dimensions of the step that is projected next.
@@ -129,10 +170,15 @@ fn read<'a>(
     sketches: &Sketches<'a>,
     binder: &Binder<'_>,
 ) -> Option<Step<'a>> {
-    let (sketch, picks) = unnamed_parts(operation.get("profile")?).ok()??;
-    if settled(sketch, &picks, sketches) {
-        return None;
-    }
+    let profile = operation.get("profile")?;
+    let (sketch, picks, settled) = match unnamed_parts(profile).ok()? {
+        Some((sketch, picks)) if !settled(sketch, &picks, sketches) => (sketch, picks, false),
+        Some(_) => return None,
+        None => {
+            let (sketch, settled) = bare_whole(profile, sketches)?;
+            (sketch, Vec::new(), settled)
+        }
+    };
     let sketch = sketches.resolve(sketch)?;
     let known = |value: &Value, keys: &[&str]| {
         value
@@ -222,6 +268,7 @@ fn read<'a>(
     Some(Step {
         sketch,
         picks,
+        settled,
         change,
         new_body,
         offset,
@@ -252,6 +299,10 @@ fn prove(
     let Some(ground) = Ground::read(feature, step, sketches, states) else {
         return Ok(None);
     };
+    // One outline inside another is a hole of it, which the curves already say.
+    if step.settled && ground.cells.cells.iter().any(Cell::has_holes) {
+        return Ok(None);
+    }
     let Some(fits) = ground.edges_fit() else {
         return Ok(None);
     };
@@ -309,6 +360,9 @@ fn prove(
         return Err(format!(
             "it picks a part of a sketch without saying which region, and {choices} choices of the sketch's closed regions fit the body stored right after this step; this is not supported yet"
         ));
+    }
+    if step.settled && picked.len() == ground.cells.cells.len() {
+        return Ok(None);
     }
     for pick in &step.picks {
         let Some(witness) = pick.get("witness").filter(|w| !w.is_null()) else {
