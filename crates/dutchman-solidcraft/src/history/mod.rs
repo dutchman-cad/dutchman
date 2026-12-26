@@ -38,6 +38,7 @@ mod profile;
 mod reference;
 mod refusal;
 mod revolve;
+mod rib;
 mod sheet;
 mod shell;
 mod sketch;
@@ -4889,6 +4890,7 @@ fn map_feature(
         Some("revolve") => revolve::map(feature, definition, ctx).map(Mapped::Feature),
         Some("loft") => loft::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("sweep") => sweep::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("rib") => rib::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("sphere") => primitive::sphere(feature, definition, ctx).map(Mapped::Feature),
         Some("torus") => primitive::torus(feature, definition, ctx).map(Mapped::Feature),
         Some("coil") => primitive::coil(feature, definition, ctx).map(Mapped::Feature),

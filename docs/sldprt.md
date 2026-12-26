@@ -141,6 +141,7 @@ SolidWorks set:
 | Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
 | Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
+| Ribs | "its draft angle is stated, but not which end of the wall has the stated thickness or which way the wall narrows", "which side of its curves the rib fills was not read from the file", "the part has material on both sides of the rib's curves, and SolidCraft chooses the side a rib fills itself", or that the body it joins is not proven. The others map ([history.md](history.md)). | [#2091](https://github.com/dutchman-cad/dutchman/issues/2091) |
 | Sweeps | "it has no path", or "its swept shape is not resolved". | [#871](https://github.com/dutchman-cad/dutchman/issues/871) |
 | Lofts | "a loft needs between two and fifty sections". | [#872](https://github.com/dutchman-cad/dutchman/issues/872) |
 | Helices and spirals | A constant helix maps to a coil; "conical and spiral helical sweeps are not supported yet". | [#908](https://github.com/dutchman-cad/dutchman/issues/908) |

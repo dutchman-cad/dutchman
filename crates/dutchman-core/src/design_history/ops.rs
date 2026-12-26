@@ -60,6 +60,7 @@ pub(super) fn project(
             Ok((row, dependencies))
         }
         Some("extrude") => extrude(payload(operation), feature, plan, sketches, binder),
+        Some("rib") => super::rib::project(payload(operation), feature, plan, sketches, binder),
         Some("revolve") => revolve(payload(operation), feature, plan, sketches, binder),
         Some(kind @ ("fillet" | "chamfer")) => blend(
             kind,
@@ -811,6 +812,10 @@ fn stated_bodies(plan: &Plan, end: Option<usize>) -> Option<StatedBodies> {
                 }
             }
             "fillet" | "chamfer" if bodies.count == 1 => {}
+            // A rib that joins only adds material to the body it grows to.
+            "rib"
+                if bodies.count == 1
+                    && operation.pointer("/value/boolean/op").and_then(kind) == Some("join") => {}
             "hole" if bodies.count == 1 => bodies.may_split = true,
             _ => return None,
         }

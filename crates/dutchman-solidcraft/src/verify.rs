@@ -745,6 +745,10 @@ pub enum VersionGate {
     /// Fillets with a setback on each face (`type: two_distance`). New work targets SolidCraft 0.68
     /// and newer; older targets retain the original geometry.
     TwoDistanceFillet,
+    /// Ribs in the plane of their sketch (`rib`), whose open ends run on to the part. The volumes
+    /// were checked from SolidCraft 0.58.0, the oldest release of the support window; older targets
+    /// retain the original geometry.
+    Rib,
     /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
     /// open circular arcs and straight edges beside a curved one, with or without the curve in
     /// the selection, and every edge the tangent chain carries the chamfer on to. The gate
@@ -826,6 +830,7 @@ impl VersionGate {
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
             Self::SignedRevolve => SolidCraftVersion::V0_60_0,
             Self::TwoDistanceFillet => SolidCraftVersion::V0_68_0,
+            Self::Rib => SolidCraftVersion::V0_58_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
@@ -942,6 +947,7 @@ impl SolidCraftVersion {
 
     /// The default target when design-layer history was mapped: negative revolve angles, corner
     /// joins and blend edges named by generated faces start here.
+    pub const V0_58_0: Self = Self([0, 58, 0]);
     pub const V0_60_0: Self = Self([0, 60, 0]);
 
     /// First release whose CLI eval path can be avoided with a measured inspection.

@@ -768,6 +768,61 @@ fn input_after_of_cut_after(between: Vec<Value>) -> Option<String> {
     input["input_after"].as_str().map(str::to_owned)
 }
 
+/// A cube, a sketch and a plane, then a feature that adds a face to the cube, with `also` stored
+/// beside the cube all along.
+fn only_joined(also: Option<&str>) -> Option<String> {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            plane_feature(2),
+            sketch_feature(3),
+            feature(4, "Join", extrude(2, Some(blind(2.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 3)],
+        None,
+    );
+    let earlier = elsewhere(&ir);
+    let mut before = earlier.clone();
+    if let Some(name) = also {
+        let second: Value =
+            serde_json::from_str(&earlier.to_string().replace("synthetic:earlier:", name)).unwrap();
+        for (arena, rows) in second.as_object().unwrap() {
+            before[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().clone());
+        }
+    }
+    let mut after = before.clone();
+    let mut added = after["faces"][0].clone();
+    added["id"] = json!("synthetic:joined:face#1");
+    after["faces"].as_array_mut().unwrap().push(added);
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &before), state(2, 4, &after)]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let index = super::StateIndex::new(&ir);
+    // The state right before the join is not stored: only the one after the cube is.
+    assert_eq!(index.unique_join(&feature_id(4)), None);
+    assert_eq!(
+        index.records_before(&feature_id(4)).unwrap().bodies.len(),
+        before["bodies"].as_array().unwrap().len()
+    );
+    index.only_body_joined(&feature_id(4))
+}
+
+#[test]
+fn the_only_body_joined_is_read_across_sketches_and_planes() {
+    assert_eq!(
+        only_joined(None).as_deref(),
+        Some("synthetic:earlier:body#0")
+    );
+}
+
+#[test]
+fn a_join_beside_a_second_body_does_not_join_the_only_body() {
+    assert_eq!(only_joined(Some("synthetic:second:")), None);
+}
+
 fn sketch_feature(n: u32) -> Value {
     feature(
         n,

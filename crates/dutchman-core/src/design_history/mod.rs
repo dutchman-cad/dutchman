@@ -51,6 +51,7 @@ mod primitive;
 #[cfg(feature = "onshape")]
 mod reference;
 pub mod retention;
+mod rib;
 mod shape_binder;
 mod sheet;
 mod sketch;
@@ -771,6 +772,20 @@ impl Plan {
             })
             .filter_map(|id| index.unique_join(id).map(|body| (id.clone(), body)))
             .collect();
+        // SolidCraft picks the body of a rib itself, so a rib is proven only on the one body.
+        let ribs: Vec<_> = self
+            .order
+            .members
+            .iter()
+            .filter(|id| {
+                self.features
+                    .get(*id)
+                    .and_then(|feature| feature.pointer("/definition/operation"))
+                    .is_some_and(|operation| kind(operation) == Some("rib"))
+            })
+            .filter_map(|id| index.only_body_joined(id).map(|body| (id.clone(), body)))
+            .collect();
+        self.proven_joins.extend(ribs);
     }
 
     /// Reads the stored result of every feature that a Boolean or hole target names.
@@ -1241,7 +1256,12 @@ impl Plan {
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
-            if kind(operation) == Some("hole") && hole::takes_timeline_body(operation, id, self) {
+            let infers_target = match kind(operation) {
+                Some("hole") => hole::takes_timeline_body(operation, id, self),
+                Some("rib") => rib::takes_timeline_body(operation, id, self),
+                _ => false,
+            };
+            if infers_target {
                 report.push_coded(
                     Severity::Info,
                     &header.name,
