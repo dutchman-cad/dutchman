@@ -1,203 +1,72 @@
 name: First run
 
-# Does what a new user does, on GitHub's runners: downloads a published release the way the
-# README and docs/install.md say, checks its checksum, unpacks it, clears quarantine on macOS,
-# runs the command and converts the repository's public fixtures. On macOS it also mounts the
-# disk image and checks the app's signature. Runs weekly, when a release is published, and on
-# demand for `latest` (the version-less files the README links), `nightly`, or a tag.
+# Runs the first-run check on a candidate's files before they are published.
 
 on:
   workflow_dispatch:
     inputs:
       release:
-        description: latest, nightly, or a release tag such as v0.2.5
+        description: version of the candidate
         type: string
-        default: latest
-  schedule:
-    - cron: "17 5 * * 1"
-  release:
-    types: [published]
+        default: "0.6.6"
+      run:
+        description: id of the candidate's release build
+        type: string
+        default: "51881595634"
 
 permissions:
   contents: read
+  actions: read
 
 env:
-  REPO_URL: https://github.com/dutchman-cad/dutchman
-
-concurrency:
-  group: first-run-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
-  cancel-in-progress: false
+  GH_TOKEN: ${{ github.token }}
+  V: ${{ inputs.release }}
+  RUN: ${{ inputs.run }}
 
 jobs:
-  resolve:
-    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      # pick-runners.sh reads the repository's queued and running jobs.
-      actions: read
-    outputs:
-      mac: ${{ steps.runners.outputs.mac }}
-      base: ${{ steps.pick.outputs.base }}
-      prefix: ${{ steps.pick.outputs.prefix }}
-      label: ${{ steps.pick.outputs.label }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: scripts/pick-runners.sh
-          sparse-checkout-cone-mode: false
-      # Our self-hosted runners supplement GitHub's: a job uses ours only when ours is idle.
-      - id: runners
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
-          FLYER_PLACES: ${{ vars.FLYER_PLACES }}
-          FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
-        run: bash scripts/pick-runners.sh
-      - id: pick
-        env:
-          CHOICE: ${{ github.event_name == 'workflow_dispatch' && inputs.release || github.event_name == 'release' && github.event.release.tag_name || 'latest' }}
-        run: |
-          choice=${CHOICE:-latest}
-          case "$choice" in
-            latest)
-              base="$REPO_URL/releases/latest/download"; prefix=dutchman ;;
-            nightly)
-              base="$REPO_URL/releases/download/nightly"; prefix=dutchman-nightly ;;
-            v[0-9]*)
-              base="$REPO_URL/releases/download/$choice"; prefix="dutchman-${choice#v}" ;;
-            *)
-              echo "Unknown release: $choice (use latest, nightly, or a tag such as v0.2.5)" >&2
-              exit 1 ;;
-          esac
-          echo "base=$base" >> "$GITHUB_OUTPUT"
-          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
-          echo "label=$choice" >> "$GITHUB_OUTPUT"
-
-  linux:
-    name: Linux x86_64 (${{ needs.resolve.outputs.label }})
-    needs: resolve
-    runs-on: ubuntu-latest
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, artifact: "x86_64-unknown-linux-gnu.tar.gz", file: "x86_64-unknown-linux-gnu.tar.gz"}
+          - {os: windows-latest, artifact: "x86_64-pc-windows-msvc.zip", file: "x86_64-pc-windows-msvc.zip"}
+          - {os: macos-latest, artifact: "macos", file: "macos-universal.tar.gz"}
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v7
       - name: Download and check the archive
-        working-directory: ${{ runner.temp }}
         run: |
-          mkdir -p dl && cd dl
-          archive="${{ needs.resolve.outputs.prefix }}-x86_64-unknown-linux-gnu.tar.gz"
-          curl -fLO "${{ needs.resolve.outputs.base }}/$archive"
-          curl -fLO "${{ needs.resolve.outputs.base }}/$archive.sha256"
-          sha256sum -c "$archive.sha256"
-          tar xzf "$archive"
-          ls
-          echo "DUTCHMAN=$PWD/$(ls -d dutchman-*/ | head -1)dutchman" >> "$GITHUB_ENV"
+          mkdir -p "$RUNNER_TEMP/dl"
+          cd "$RUNNER_TEMP/dl"
+          gh run download "$RUN" -R "$GITHUB_REPOSITORY" -n "dutchman-$V-${{ matrix.artifact }}"
+          file=$(find . -name "dutchman-$V-${{ matrix.file }}" | head -1)
+          cd "$(dirname "$file")"
+          file=$(basename "$file")
+          want=$(tr -d '\r' < "$file.sha256" | awk '{print $1}')
+          got=$( (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | awk '{print $1}')
+          [ -n "$want" ] && [ "$want" = "$got" ] || { echo "checksum: $got, expected $want" >&2; exit 1; }
+          mkdir unpacked
+          case "$file" in *.zip) unzip -q "$file" -d unpacked ;; *) tar xzf "$file" -C unpacked ;; esac
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          program="$PWD/$(ls -d unpacked/dutchman-*/ | head -1)dutchman$exe"
+          said=$("$program" --version | tr -d '\r')
+          echo "$said"
+          [ "$said" = "dutchman $V" ]
+          echo "DUTCHMAN=$program" >> "$GITHUB_ENV"
       - name: Run and convert the fixtures
-        run: |
-          echo "## First run: Linux x86_64, ${{ needs.resolve.outputs.label }}" >> "$GITHUB_STEP_SUMMARY"
-          TIME_CMD="/usr/bin/time -v" scripts/first-run-check.sh "$DUTCHMAN" \
-            crates/dutchman-core/tests/fixtures "$RUNNER_TEMP/out"
-
-  macos:
-    name: macOS (${{ needs.resolve.outputs.label }})
-    needs: resolve
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.resolve.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
-    steps:
-      - uses: actions/checkout@v7
-      - name: Download and check the archive
-        working-directory: ${{ runner.temp }}
-        run: |
-          mkdir -p dl && cd dl
-          prefix="${{ needs.resolve.outputs.prefix }}"
-          base="${{ needs.resolve.outputs.base }}"
-          # The nightly has per-chip archives only; this runner is Apple silicon.
-          if [[ $prefix == dutchman-nightly ]]; then
-            archive="$prefix-aarch64-apple-darwin.tar.gz"
-          else
-            archive="$prefix-macos-universal.tar.gz"
-          fi
-          curl -fLO "$base/$archive"
-          curl -fLO "$base/$archive.sha256"
-          shasum -a 256 -c "$archive.sha256"
-          tar xzf "$archive"
-          cd dutchman-*/
-          # The documented step (docs/install.md); it must succeed with no flag present.
-          xattr -dr com.apple.quarantine . 2>/dev/null || true
-          echo "DUTCHMAN=$PWD/dutchman" >> "$GITHUB_ENV"
-      - name: Run and convert the fixtures
-        run: |
-          echo "## First run: macOS archive, ${{ needs.resolve.outputs.label }}" >> "$GITHUB_STEP_SUMMARY"
-          TIME_CMD="/usr/bin/time -l" scripts/first-run-check.sh "$DUTCHMAN" \
-            crates/dutchman-core/tests/fixtures "$RUNNER_TEMP/out"
+        run: scripts/first-run-check.sh "$DUTCHMAN" crates/dutchman-core/tests/fixtures "$RUNNER_TEMP/out"
       - name: Disk image and signature
-        working-directory: ${{ runner.temp }}
+        if: runner.os == 'macOS'
         run: |
-          mkdir -p dmg && cd dmg
-          prefix="${{ needs.resolve.outputs.prefix }}"
-          base="${{ needs.resolve.outputs.base }}"
-          dmg="$prefix-macos-universal.dmg"
-          curl -fLO "$base/$dmg"
-          curl -fLO "$base/$dmg.sha256"
-          shasum -a 256 -c "$dmg.sha256"
-          mnt="$RUNNER_TEMP/mnt"
-          mkdir -p "$mnt"
+          dmg=$(find "$RUNNER_TEMP/dl" -name "dutchman-$V-macos-universal.dmg" | head -1)
+          [ "$(awk '{print $1}' "$dmg.sha256")" = "$(shasum -a 256 "$dmg" | awk '{print $1}')" ]
+          mnt="$RUNNER_TEMP/mnt"; mkdir -p "$mnt"
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
           trap 'hdiutil detach "$mnt" || hdiutil detach -force "$mnt"' EXIT
           app=$(ls -d "$mnt"/*.app | head -1)
-          echo "App: $app"
-          test -d "$app/Contents/MacOS"
-          test -d "$app/Contents/Helpers"
-          ls "$app/Contents/MacOS" "$app/Contents/Helpers"
           "$app/Contents/Helpers/dutchman" --version
-          verify=ok
-          codesign --verify --deep --strict --verbose=2 "$app" || verify=FAILED
-          sig=$(codesign -dv "$app" 2>&1 || true)
-          echo "$sig"
-          spctl_out=$(spctl -a -vv "$app" 2>&1 || true)
-          echo "$spctl_out"
-          {
-            echo "## First run: macOS disk image, ${{ needs.resolve.outputs.label }}"
-            echo
-            echo "- App: \`$(basename "$app")\`, \`Contents/MacOS\` and \`Contents/Helpers\` present"
-            echo "- \`codesign --verify --deep --strict\`: $verify"
-            echo "- \`codesign -dv\`:"
-            echo '```'
-            echo "$sig"
-            echo '```'
-            echo "- \`spctl -a -vv\` (rejected is expected while the app is not notarised):"
-            echo '```'
-            echo "$spctl_out"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [[ $verify != ok ]]; then
-            echo "::error::codesign verification failed"
-            exit 1
-          fi
-          echo "$sig" | grep -q '^Signature\|^Identifier' || { echo "::error::no signature shown"; exit 1; }
-
-  windows:
-    name: Windows x86_64 (${{ needs.resolve.outputs.label }})
-    needs: resolve
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-      - name: Download and check the archive
-        working-directory: ${{ runner.temp }}
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force dl | Out-Null
-          Set-Location dl
-          $archive = "${{ needs.resolve.outputs.prefix }}-x86_64-pc-windows-msvc.zip"
-          $base = "${{ needs.resolve.outputs.base }}"
-          curl.exe -fLO "$base/$archive"
-          curl.exe -fLO "$base/$archive.sha256"
-          $want = ((Get-Content "$archive.sha256" -Raw).Trim() -split '\s+')[0]
-          $got = (Get-FileHash $archive -Algorithm SHA256).Hash
-          if ($want -ne $got) { Write-Error "Checksum mismatch: $got, expected $want"; exit 1 }
-          Expand-Archive $archive -DestinationPath .
-          $dir = Get-ChildItem -Directory -Filter "dutchman-*" | Select-Object -First 1
-          "DUTCHMAN=$($dir.FullName)\dutchman.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
-      - name: Run and convert the fixtures
-        shell: bash
-        run: |
-          echo "## First run: Windows x86_64, ${{ needs.resolve.outputs.label }}" >> "$GITHUB_STEP_SUMMARY"
-          scripts/first-run-check.sh "$DUTCHMAN" crates/dutchman-core/tests/fixtures "$RUNNER_TEMP/out"
+          codesign --verify --deep --strict --verbose=2 "$app"
