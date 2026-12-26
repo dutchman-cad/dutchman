@@ -1414,6 +1414,17 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 } else {
                     print!("{}", batch::text(&report, verbose));
                 }
+                if let Some(hint) = dutchman::fusion_advice::hint(
+                    report
+                        .get("results")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                    json,
+                    quiet,
+                ) {
+                    eprintln!("dutchman: {hint}");
+                }
                 let log = log.unwrap_or_else(|| out_dir.join(batch::LOG_NAME));
                 if let Err(err) =
                     dutchman::write_file(&log, batch::full_log(&report).as_bytes(), options.replace)
@@ -1658,6 +1669,17 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         println!("{pitch}");
                     }
                 }
+            }
+            if let Some(hint) = dutchman::fusion_advice::hint(
+                report
+                    .get("results")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+                json,
+                quiet,
+            ) {
+                eprintln!("dutchman: {hint}");
             }
             if batch_report {
                 let results = report
@@ -2296,6 +2318,9 @@ fn convert(
         if let Some(pitch) = json::fixtures_pitch([&report]) {
             println!("{pitch}");
         }
+    }
+    if let Some(hint) = dutchman::fusion_advice::hint([&report], as_json, quiet) {
+        eprintln!("dutchman: {hint}");
     }
     exit(&report)
 }
