@@ -4375,7 +4375,7 @@ mod tests {
     use super::{generated, historical, recover_sample, Context};
     use crate::history::sketch::Mapped;
 
-    fn proof(edges: Vec<super::Input>) -> super::Pending {
+    pub(super) fn proof(edges: Vec<super::Input>) -> super::Pending {
         super::Pending {
             feature: 0,
             outcome: 0,
