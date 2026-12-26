@@ -1768,7 +1768,8 @@ impl<'a> StateIndex<'a> {
         if self.omits_around(place) {
             return None;
         }
-        let (_, before, input) = bodies(self, place.scope, &place.before)?;
+        // The state before may stand in front of the sketches the step follows.
+        let (_, before, input) = self.bodies_before(place)?;
         let (_, after, output) = bodies(self, place.scope, &place.after)?;
         // The names are at hand; the faces are only read where a body was added.
         if before.is_empty()

@@ -1093,6 +1093,11 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
 /// What the states around a second step stated as a join into every body show: `second` turns
 /// the state after the first step and an independent cube into the state after the second.
 fn stays_apart(second: impl Fn(&Value, &Value) -> Value) -> (bool, Value) {
+    stays_apart_after(&[], second)
+}
+
+/// [`stays_apart`] with the timeline members `between` the two steps, which store no state.
+fn stays_apart_after(between: &[Value], second: impl Fn(&Value, &Value) -> Value) -> (bool, Value) {
     let ir = history(|earlier, _| {
         let other: Value = serde_json::from_str(
             &earlier
@@ -1106,6 +1111,17 @@ fn stays_apart(second: impl Fn(&Value, &Value) -> Value) -> (bool, Value) {
         "op":{"kind":"join"},"targets":{"kind":"all"}}});
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["features"][1]["definition"]["operation"]["value"]["output"] = output.clone();
+    for row in between {
+        let member = json!({"kind": "feature", "value": row["id"]});
+        for (at, place, row) in [
+            ("/design/features", 1, row),
+            ("/design/containers/0/value/members", 1, &member),
+        ] {
+            let list = wire.pointer_mut(at).unwrap().as_array_mut().unwrap();
+            list.insert(place, row.clone());
+        }
+    }
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
     let mut plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
     crate::design_history::state_pass::read(
         &mut plan,
@@ -1134,6 +1150,11 @@ fn beside(a: &Value, b: &Value) -> Value {
 #[test]
 fn a_join_whose_states_show_a_body_apart_makes_a_new_body() {
     let (apart, boolean) = stays_apart(beside);
+    assert!(apart);
+    assert_eq!(boolean, json!({"kind":"new_body"}));
+    // The state before the step stands in front of the sketch and the plane it follows.
+    let between = [plane_feature(3), sketch_feature(4)];
+    let (apart, boolean) = stays_apart_after(&between, beside);
     assert!(apart);
     assert_eq!(boolean, json!({"kind":"new_body"}));
 }

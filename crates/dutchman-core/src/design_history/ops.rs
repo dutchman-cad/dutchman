@@ -3357,7 +3357,24 @@ fn with_sole_region(
     else {
         return Ok(restated);
     };
+    let named = |sketch: &str, regions: &[Value]| -> Value {
+        regions
+            .iter()
+            .map(|region| {
+                json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}})
+            })
+            .collect()
+    };
     let Some((sketch, parts)) = super::stored_profile::unnamed_parts(selection)? else {
+        // A whole sketch is only read from the bodies where its curves leave it open. Where the
+        // bodies don't settle it either, it is refused for its curves as before.
+        if let (Some(sketch), Some(Ok(regions))) =
+            (super::stored_profile::picks_whole(selection), stored)
+        {
+            if let Some(stated) = restated.pointer_mut("/profile/picks/value") {
+                *stated = named(sketch, regions);
+            }
+        }
         return Ok(restated);
     };
     let picks = if sketches.has_one_region(sketch) {
@@ -3369,14 +3386,7 @@ fn with_sole_region(
         let regions = stored.ok_or(
             "it picks a part of a sketch without saying which region, and the sketch does not hold exactly one closed region",
         )?;
-        regions
-            .as_ref()
-            .map_err(Clone::clone)?
-            .iter()
-            .map(|region| {
-                json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}})
-            })
-            .collect()
+        named(sketch, regions.as_ref().map_err(Clone::clone)?)
     };
     if let Some(stated) = restated.pointer_mut("/profile/picks/value") {
         *stated = picks;

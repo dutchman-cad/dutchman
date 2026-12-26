@@ -285,3 +285,41 @@ fn a_step_that_changed_no_stored_body_is_refused_as_before() {
     let said = regions(&cut_from(&shapes, &after)).unwrap_err();
     assert!(said.contains(TODAY), "{said}");
 }
+
+/// Two rectangles that share the line at u = 4, picked as a whole sketch, with a drawn point.
+/// `after` is the body stored after the step.
+fn shared_line(after: Option<&[Value]>) -> CadIr {
+    let shapes = [[0., 0., 4., 10.], [4., 0., 10., 10.]];
+    let (sketch, mut entities) = rectangles(1, &shapes);
+    // The second rectangle's own copy of the shared line gives way to a point.
+    entities[7]["definition"]["value"] = json!({"kind": "point", "value": {"u": 4., "v": 0.}});
+    let ir = design_only(
+        vec![feature(1, "Part", extrude(1, Some(blind(5.)), new_body()))],
+        vec![(sketch, entities)],
+        None,
+    );
+    stored(&ir, after.map(|bodies| state(1, 1, bodies)).into_iter())
+}
+
+#[test]
+fn the_stored_body_tells_which_side_of_a_shared_line_a_whole_sketch_fills() {
+    let sides = |low, high| {
+        let body = block("part", low, high);
+        regions(&shared_line(Some(&[body]))).unwrap()
+    };
+    let first = sides([0.; 3], [4., 10., 5.]);
+    assert_eq!(first, [FIRST]);
+    let second = sides([4., 0., 0.], [10., 10., 5.]);
+    assert_eq!(second, [vec![101, 110, 111, 112]]);
+    let both = sides([0.; 3], [10., 10., 5.]);
+    assert_eq!(both.len(), 2, "{both:?}");
+}
+
+#[test]
+fn a_whole_sketch_that_no_stored_body_settles_is_refused_for_its_curves() {
+    let missing = regions(&shared_line(None)).unwrap_err();
+    assert!(missing.contains("not uniquely closed"), "{missing}");
+    // A body that neither side makes.
+    let other = block("part", [0.; 3], [2., 10., 5.]);
+    assert_eq!(regions(&shared_line(Some(&[other]))).unwrap_err(), missing);
+}

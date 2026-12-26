@@ -82,6 +82,36 @@ pub(super) fn unnamed_parts(selection: &Value) -> Result<Option<(&str, Vec<&Valu
     }
 }
 
+/// The sketch a profile picks whole and says nothing more about, when its curves alone don't say
+/// which regions that takes. A program that fills one side of a line drawn between two sides of
+/// an outline stores the same pick as one that fills both.
+fn open_whole<'a>(selection: &'a Value, sketches: &Sketches<'_>) -> Option<&'a str> {
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.get("native").is_some()
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return None;
+    }
+    let bare = selection
+        .pointer("/picks/value/0")
+        .and_then(Value::as_object)
+        .is_some_and(|pick| pick.len() == 1);
+    let sketch = picks_whole(selection).filter(|_| bare)?;
+    let id = sketches.resolve(sketch)?;
+    (!sketches.has_one_region(id) && sketches.profile_selection(selection, id).is_err())
+        .then_some(sketch)
+}
+
+/// Whether a profile picks one whole sketch by name.
+pub(super) fn picks_whole(selection: &Value) -> Option<&str> {
+    let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    pick.get("target")
+        .filter(|target| kind(target) == Some("sketch"))
+        .and_then(|target| payload(target).as_str())
+}
+
 /// Whether the sketch and the picks' own points settle the region without a stored body.
 pub(super) fn settled(sketch: &str, picks: &[&Value], sketches: &Sketches<'_>) -> bool {
     let id = sketches.resolve(sketch).unwrap_or(sketch);
@@ -91,7 +121,8 @@ pub(super) fn settled(sketch: &str, picks: &[&Value], sketches: &Sketches<'_>) -
             .all(|pick| sketches.native_region(id, pick.get("witness")).is_ok())
 }
 
-/// The regions of every extrude that picks unnamed parts of a sketch and whose stored bodies
+/// The regions of every extrude that picks unnamed parts of a sketch, or a whole one whose curves
+/// don't settle what that takes, and whose stored bodies
 /// say something about them, or why they fit no single choice.
 pub(super) fn collect(
     plan: &Plan<'_>,
@@ -129,10 +160,12 @@ fn read<'a>(
     sketches: &Sketches<'a>,
     binder: &Binder<'_>,
 ) -> Option<Step<'a>> {
-    let (sketch, picks) = unnamed_parts(operation.get("profile")?).ok()??;
-    if settled(sketch, &picks, sketches) {
-        return None;
-    }
+    let profile = operation.get("profile")?;
+    let (sketch, picks) = match unnamed_parts(profile).ok()? {
+        Some((sketch, picks)) if !settled(sketch, &picks, sketches) => (sketch, picks),
+        Some(_) => return None,
+        None => (open_whole(profile, sketches)?, Vec::new()),
+    };
     let sketch = sketches.resolve(sketch)?;
     let known = |value: &Value, keys: &[&str]| {
         value

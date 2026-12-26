@@ -213,6 +213,10 @@ SolidWorks merges a new body only with bodies it touches. A step stated as a joi
 body where the stored states before and after it show that every earlier body kept its faces and
 that the step added a body of its own.
 
+An extrude that picks a whole sketch whose curves don't settle its regions, such as two outlines
+that share a line, takes the regions that the body stored right after it fills. Without that body,
+or where no regions fit it, the step stops the history.
+
 A stored face name that mentions a step its state doesn't contain is left out, and the report
 counts such names. The history stays; a step that picks a face by such a name stops it.
 
