@@ -42,8 +42,8 @@ pick one. Each distinct entry of the large lists (`edge_geometry`, `face_geometr
 list names its entries. A reader of those lists takes the row whole with
 `dutchman_core::state_parts::whole`, one row at a time.
 
-A state with more than 2,000 faces, edges, bodies or names is not sampled whole. A Fusion extrude,
-hole, fillet, chamfer, Move Face or Delete Face is then projected without an input row, as where
+A state with more than 2,000 faces, edges, bodies, or names is not sampled whole. A Fusion extrude,
+hole, fillet, chamfer, Move Face, or Delete Face is then projected without an input row, as where
 the file stores no state. When that fails, or leaves an operand open, the bodies that the step
 picks or changes are sampled, with all their faces and edges. The same is tried for a step that
 names a face or edge the finished design no longer has, or keeps a pick in the source's own terms;
@@ -55,7 +55,7 @@ needs all faces, or finds one by its surface or its name, asks
 `dutchman_core::state_parts::holds_every_face` and refuses. A pick by identity in a body that was
 read is as good as in a whole row.
 
-A row read in part has at most 10,000 faces, edges, bodies and names each. All such rows of one
+A row read in part has at most 10,000 faces, edges, bodies, and names each. All such rows of one
 projection hold at most 4 million JSON values, counting once what several rows share, and at most
 20 million records are looked through for them. Steps that stop without a row come first. The
 parts of an assembly share both limits. A part that is also projected with the steps of other
