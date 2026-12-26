@@ -166,7 +166,10 @@ fn regions(ir: &CadIr) -> Result<Vec<Vec<u64>>, String> {
         .as_array()
         .unwrap()
         .iter()
-        .find(|row| row["id"] == feature_id(last))
+        .find(|row| {
+            let id = row["id"].as_str().unwrap();
+            id.ends_with(&format!("feature#{last}"))
+        })
         .unwrap();
     let Some(found) = row
         .pointer("/definition/value/value/profile/value/value/regions")
@@ -351,6 +354,11 @@ fn a_whole_sketch_of_separate_outlines_takes_the_ones_the_stored_body_shows() {
         );
         stored(&ir, std::iter::once(state(1, 1, bodies)))
     };
+    let solidworks = |ir: &CadIr| -> CadIr {
+        let wire = crate::ir_wire::to_value(ir).unwrap().to_string();
+        crate::ir_wire::from_str(&wire.replace("test:design:feature#", "sldprt:design:feature#"))
+            .unwrap()
+    };
     let proves = |ir: &CadIr| {
         let mut report = Report::default();
         assert!(project(ir, &mut report).is_some());
@@ -358,11 +366,15 @@ fn a_whole_sketch_of_separate_outlines_takes_the_ones_the_stored_body_shows() {
         codes.any(|code| code == Some(CODE_STORED_REGION))
     };
     let first = block("part", [0.; 3], [10., 10., 5.]);
-    let one = whole(std::slice::from_ref(&first));
+    let fusion = whole(std::slice::from_ref(&first));
+    let one = solidworks(&fusion);
     assert_eq!(regions(&one).unwrap(), [FIRST]);
     assert!(proves(&one));
+    // Elsewhere the writer finds the outlines.
+    assert!(!proves(&fusion));
     // Both outlines, and a body that neither makes, leave the whole sketch as it is.
     let other = block("other", [20., 0., 0.], [26., 8., 5.]);
-    assert!(!proves(&whole(&[first, other])));
-    assert!(!proves(&whole(&[block("part", [0.; 3], [5., 10., 5.])])));
+    assert!(!proves(&solidworks(&whole(&[first, other]))));
+    let part = block("part", [0.; 3], [5., 10., 5.]);
+    assert!(!proves(&solidworks(&whole(&[part]))));
 }

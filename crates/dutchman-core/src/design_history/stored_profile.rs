@@ -127,7 +127,8 @@ pub(super) fn settled(sketch: &str, picks: &[&Value], sketches: &Sketches<'_>) -
 
 /// The regions of every extrude that picks unnamed parts of a sketch, or a whole one of several
 /// regions, and whose stored bodies say something about them, or why they fit no single choice.
-/// Left out is a whole sketch whose curves settle it, unless the bodies show a part of it.
+/// Left out is a whole sketch whose curves settle it, unless the bodies show a part of it. Only
+/// SolidWorks stores that; elsewhere the writer measures which outlines such a step takes.
 pub(super) fn collect(
     plan: &Plan<'_>,
     sketches: &Sketches<'_>,
@@ -142,7 +143,8 @@ pub(super) fn collect(
             .get(id)
             .and_then(|feature| feature.pointer("/definition/operation"))
             .filter(|operation| kind(operation) == Some("extrude"))
-            .and_then(|operation| read(payload(operation), sketches, binder));
+            .and_then(|operation| read(payload(operation), sketches, binder))
+            .filter(|step| !step.settled || id.starts_with("sldprt:"));
         if let Some(step) = step {
             found.push((id, step));
         }
