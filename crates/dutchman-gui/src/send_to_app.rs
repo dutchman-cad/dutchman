@@ -146,7 +146,21 @@ impl Design {
             locale: Locale::default(),
         }
     }
-    pub fn ui(&mut self, ctx: &egui::Context) -> Option<Action> {
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        options: &dutchman::ConvertOptions,
+    ) -> Option<Action> {
+        self.ui_with_update(ctx, options, update_design)
+    }
+
+    /// Keep the button's context construction in the path exercised by UI tests.
+    fn ui_with_update(
+        &mut self,
+        ctx: &egui::Context,
+        options: &dutchman::ConvertOptions,
+        update: impl FnOnce(PathBuf, dutchman::sync::Context) -> Message + Send + 'static,
+    ) -> Option<Action> {
         if let Some(receiver) = &self.update {
             if let Ok(message) = receiver.try_recv() {
                 if message == Message::UpToDate {
@@ -244,31 +258,9 @@ impl Design {
                         let (send, receive) = std::sync::mpsc::channel();
                         self.update = Some(receive);
                         self.message = Message::Checking;
+                        let context = crate::worker::update_context(options);
                         std::thread::spawn(move || {
-                            let design = Self::open(path);
-                            let message = match design.entry {
-                                Some(entry)
-                                    if matches!(
-                                        entry.status,
-                                        dutchman::sync::ScanStatus::Current
-                                    ) =>
-                                {
-                                    Message::UpToDate
-                                }
-                                Some(entry) => {
-                                    let context = dutchman::sync::Context {
-                                        program: std::env::current_exe().ok(),
-                                        limits: dutchman::worker::Limits::default(),
-                                        no_verify: false,
-                                        solidcraft: None,
-                                    };
-                                    match dutchman::sync::update(&entry, &context, None, &|_| {}) {
-                                        Ok(_) => Message::UpToDate,
-                                        Err((why, _)) => Message::Plain(why),
-                                    }
-                                }
-                                None => design.message,
-                            };
+                            let message = update(path, context);
                             let _ = send.send(message);
                         });
                     }
@@ -289,6 +281,20 @@ impl Design {
             action = Some(Action::Close);
         }
         action
+    }
+}
+
+fn update_design(path: PathBuf, context: dutchman::sync::Context) -> Message {
+    let design = Design::open(path);
+    match design.entry {
+        Some(entry) if matches!(entry.status, dutchman::sync::ScanStatus::Current) => {
+            Message::UpToDate
+        }
+        Some(entry) => match dutchman::sync::update(&entry, &context, None, &|_| {}) {
+            Ok(_) => Message::UpToDate,
+            Err((why, _)) => Message::Plain(why),
+        },
+        None => design.message,
     }
 }
 
@@ -545,6 +551,68 @@ mod tests {
         assert_eq!(design.message, Message::NotMade);
     }
 
+    #[test]
+    fn desktop_update_button_uses_desktop_limits_and_current_settings() {
+        use egui_kittest::kittest::Queryable;
+
+        let path = PathBuf::from("synthetic.sc");
+        let design = Design {
+            path: path.clone(),
+            entry: Some(dutchman::sync::Entry {
+                record: path.with_extension("sc.link.json"),
+                output: path.clone(),
+                source: path.with_extension("f3d"),
+                program: "Fusion".into(),
+                status: dutchman::sync::ScanStatus::Changed,
+                input_change: None,
+            }),
+            message: Message::SourceChanged,
+            evidence: None,
+            focus_pending: true,
+            update: None,
+            locale: Locale::En,
+        };
+        let (send, receive) = std::sync::mpsc::channel();
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_state(
+                move |ctx, (design, options): &mut (Design, dutchman::ConvertOptions)| {
+                    egui::CentralPanel::default().show(ctx, |_| {});
+                    let send = send.clone();
+                    design.ui_with_update(ctx, options, move |path, context| {
+                        send.send((path, context)).unwrap();
+                        Message::Plain("Update finished".into())
+                    });
+                },
+                (design, dutchman::ConvertOptions::default()),
+            );
+        harness.run_steps(4);
+        assert!(receive.try_recv().is_err());
+        // Settings changed while the window is open must apply to its next update.
+        let cli = PathBuf::from("chosen program/solidcraft-cli");
+        harness.state_mut().1.no_verify = true;
+        harness.state_mut().1.solidcraft = Some(cli.clone());
+        harness.get_by_label("Update from source").click();
+        harness.step();
+        let (updated, context) = receive
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(updated, path);
+        // Unit tests convert in process, just like the main window's update path.
+        assert_eq!(context.program, None);
+        assert_eq!(
+            context.limits.timeout,
+            std::time::Duration::from_secs(u64::MAX / 4)
+        );
+        assert_eq!(context.limits.max_memory, None);
+        assert_eq!(
+            context.limits.design,
+            Some(dutchman::worker::DEFAULT_DESIGN_LIMIT)
+        );
+        assert!(context.no_verify);
+        assert_eq!(context.solidcraft, Some(cli));
+    }
+
     /// Each string of the dialog with the English it had before it moved to the catalogs.
     const PLAIN: &[(Text, &str)] = &[
         (Text::SendToAppTitle, "From SolidCraft"),
@@ -696,7 +764,7 @@ mod tests {
             .build_state(
                 |ctx, design: &mut Design| {
                     egui::CentralPanel::default().show(ctx, |_| {});
-                    design.ui(ctx);
+                    design.ui(ctx, &dutchman::ConvertOptions::default());
                 },
                 design,
             );
