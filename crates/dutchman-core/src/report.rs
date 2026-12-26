@@ -398,11 +398,8 @@ impl Completeness {
             .filter_map(|group| group.file.as_deref())
             .collect();
         if !files.is_empty() {
-            let mut shown: Vec<String> = files
-                .iter()
-                .take(NAMED)
-                .map(|s| (*s).to_owned())
-                .collect();
+            let mut shown: Vec<String> =
+                files.iter().take(NAMED).map(|s| (*s).to_owned()).collect();
             if files.len() > shown.len() {
                 shown.push(format!("{} more", files.len().saturating_sub(shown.len())));
             }

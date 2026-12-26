@@ -138,13 +138,15 @@ impl Assembly {
         let placed = self.count(1, &mut groups, &mut placed_empty, &mut unplaced, false, 0);
         let mut left_out: Vec<LeftOutGroup> = groups
             .into_iter()
-            .map(|((file, part_without_file, reason, stage), count)| LeftOutGroup {
-                file,
-                part_without_file,
-                reason,
-                stage,
-                count,
-            })
+            .map(
+                |((file, part_without_file, reason, stage), count)| LeftOutGroup {
+                    file,
+                    part_without_file,
+                    reason,
+                    stage,
+                    count,
+                },
+            )
             .collect();
         left_out.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.file.cmp(&b.file)));
         Completeness {
@@ -186,7 +188,9 @@ impl Assembly {
                     .get(placement.part)
                     .and_then(|p| p.source_file.clone());
                 let reason = format!("Occurrence index {index} is left out: {kind}");
-                let count = groups.entry((file, None, reason, Stage::Write)).or_default();
+                let count = groups
+                    .entry((file, None, reason, Stage::Write))
+                    .or_default();
                 *count = count.saturating_add(times);
                 continue;
             }
@@ -196,7 +200,9 @@ impl Assembly {
                 let reason = format!(
                     "Occurrence index {index} ({name}) is left out: its component could not be written"
                 );
-                let count = groups.entry((None, None, reason, Stage::Write)).or_default();
+                let count = groups
+                    .entry((None, None, reason, Stage::Write))
+                    .or_default();
                 *count = count.saturating_add(times);
                 continue;
             }
