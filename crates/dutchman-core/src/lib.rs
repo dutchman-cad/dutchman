@@ -729,10 +729,19 @@ fn missing_linked_component_names(
         .into_iter()
         .flatten()
         .filter(|row| {
+            // One that isn't in the Fusion design (see `NotInDesign`) is not missing from it.
+            let not_in_design = row.get("suppressed").and_then(serde_json::Value::as_bool)
+                == Some(true)
+                && row
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| id.starts_with("f3d:"));
             // An insertion the export folder filled is placed, or left out with its own reason.
-            !row.get("id")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|id| inserted.contains_key(id))
+            !not_in_design
+                && !row
+                    .get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|id| inserted.contains_key(id))
         })
         .filter_map(|row| {
             // Definition-owned products name the prototype directly by id. Keep the older

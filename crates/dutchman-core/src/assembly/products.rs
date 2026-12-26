@@ -88,6 +88,7 @@ pub(crate) fn project(model: &mut Value) -> Result<(), String> {
         overrides,
         used: BTreeSet::new(),
         seen: BTreeSet::new(),
+        not_in_design: NotInDesign::default(),
         out: Vec::new(),
         path: Vec::new(),
         level: 0,
@@ -102,8 +103,20 @@ pub(crate) fn project(model: &mut Value) -> Result<(), String> {
             "some components are placed inside components the design does not place".to_owned(),
         );
     }
-    let out = tree.out;
+    let (out, mut not_in_design) = (tree.out, tree.not_in_design);
+    // A component the design also places elsewhere is in it.
+    for row in &out {
+        if let Some(id) = row.pointer("/prototype/definition").and_then(Value::as_str) {
+            not_in_design.definitions.remove(id);
+        }
+    }
     if let Some(model) = model.as_object_mut() {
+        if !not_in_design.names.is_empty() {
+            model.insert(
+                NOT_IN_DESIGN.to_owned(),
+                json!({"names": not_in_design.names, "definitions": not_in_design.definitions}),
+            );
+        }
         model.insert("occurrences".to_owned(), Value::Array(out));
     }
     Ok(())
@@ -328,6 +341,79 @@ impl<'a> Uses<'a> {
     }
 }
 
+/// Where the placed view keeps its [`NotInDesign`].
+const NOT_IN_DESIGN: &str = "not_in_design";
+
+/// The components a Fusion file stores that aren't in its design: cadmpeg states such an
+/// occurrence as suppressed, for example a mirror's copy of a component that was removed.
+#[derive(Debug, Default)]
+pub(super) struct NotInDesign {
+    /// The name of each occurrence left out for that reason, by its id. What it holds is not
+    /// listed.
+    names: BTreeMap<String, String>,
+    /// The definitions left out with them, at any depth, that nothing else places.
+    pub(super) definitions: BTreeSet<String>,
+}
+
+impl NotInDesign {
+    /// Takes what [`project`] left out of the placed view of `document`.
+    pub(super) fn take(document: &mut Value) -> Self {
+        let taken = document
+            .get_mut("model")
+            .and_then(Value::as_object_mut)
+            .and_then(|model| model.remove(NOT_IN_DESIGN))
+            .unwrap_or_default();
+        let texts = |value: &Value| value.as_str().map(str::to_owned);
+        Self {
+            names: taken
+                .get("names")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(id, name)| Some((id.clone(), texts(name)?)))
+                .collect(),
+            definitions: taken
+                .get("definitions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(texts)
+                .collect(),
+        }
+    }
+
+    /// Says what was left out. Nothing the user sees in Fusion is lost.
+    pub(super) fn note(&self, report: &mut Report) {
+        let count = self.names.len();
+        if count == 0 {
+            return;
+        }
+        let shown: Vec<&str> = self.names.values().take(5).map(String::as_str).collect();
+        report.push(
+            Severity::Info,
+            "components not in the design",
+            format!(
+                "{count} {} stored in the Fusion file but not part of the design {} left out ({}{})",
+                if count == 1 { "component" } else { "components" },
+                if count == 1 { "is" } else { "are" },
+                shown.join(", "),
+                if count > shown.len() { ", ..." } else { "" }
+            ),
+        );
+    }
+}
+
+/// Whether the source file states the occurrence `row` as suppressed and is a Fusion design,
+/// where a component the user sees is never stored that way.
+fn stated_out_of_fusion_design(row: &Value) -> bool {
+    row.get("suppressed").and_then(Value::as_bool) == Some(true)
+        && ["id", "native_ref"].iter().any(|key| {
+            row.get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|id| id.starts_with("f3d:"))
+        })
+}
+
 /// Marks a placed row whose occurrence states no transform, its overrides included.
 pub(super) const UNSTATED: &str = "placement_unstated";
 
@@ -370,6 +456,7 @@ struct Products<'a> {
     used: BTreeSet<String>,
     /// Rows the walk reached, or deliberately left out with what they hold.
     seen: BTreeSet<String>,
+    not_in_design: NotInDesign,
     out: Vec<Value>,
     path: Vec<String>,
     level: usize,
@@ -422,6 +509,41 @@ impl Products<'_> {
         }
     }
 
+    /// Notes `row` as stored but not part of the design, with every definition it holds.
+    fn leave_out_of_design(&mut self, original: &str, row: &Value) {
+        let name = row
+            .get("name")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                let prototype = row.get("prototype")?.as_str()?;
+                name_of(self.definitions.get(prototype)?)
+            })
+            .unwrap_or(original)
+            .to_owned();
+        self.not_in_design.names.insert(original.to_owned(), name);
+        let mut open: Vec<&str> = row
+            .get("prototype")
+            .and_then(Value::as_str)
+            .into_iter()
+            .collect();
+        while let Some(id) = open.pop() {
+            let Some(definition) = self.definitions.get(id) else {
+                continue;
+            };
+            if !self.not_in_design.definitions.insert(id.to_owned()) {
+                continue;
+            }
+            open.extend(
+                definition
+                    .get("occurrences")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|child| self.rows.get(child.as_str()?)?.get("prototype")?.as_str()),
+            );
+        }
+    }
+
     fn visit(
         &mut self,
         definition: &Value,
@@ -454,6 +576,10 @@ impl Products<'_> {
                 .and_then(Value::as_str)
                 .and_then(|id| self.definitions.get(id))
             else {
+                if stated_out_of_fusion_design(row) {
+                    self.leave_out_of_design(original, row);
+                    continue;
+                }
                 // The definition is not stated (an unresolved link). Place it as an external
                 // component with no file, which the assembly reports as left out.
                 let id = self.fresh_id(original);
@@ -496,7 +622,8 @@ impl Products<'_> {
                 }
             }
             // An occurrence the source itself states suppressed is kept, with what it holds,
-            // and placed hidden (see `suppresses`). Suppression an override states (Fusion
+            // and placed hidden (see `suppresses`), except in a Fusion design, which doesn't
+            // have such a component (see `NotInDesign`). Suppression an override states (Fusion
             // selects each stored layout of a component by suppressing the children an
             // insertion does not hold) still leaves the occurrence out: there it names which
             // children exist, not a component the user suppressed. One whose alternate
@@ -505,12 +632,17 @@ impl Products<'_> {
             let stated = row.get("suppressed").and_then(Value::as_bool) == Some(true);
             let suppressed = placed.get("suppressed").and_then(Value::as_bool) == Some(true);
             let by_override = suppressed && !stated;
+            let not_in_design = suppressed && stated_out_of_fusion_design(row);
+            if not_in_design {
+                self.leave_out_of_design(original, row);
+            }
             let unplaceable = placed.get("representation").is_some()
                 || prototype
                     .get("instance_bodies")
                     .and_then(Value::as_array)
                     .is_some_and(|rows| !rows.is_empty());
             if by_override
+                || not_in_design
                 || (suppressed && unplaceable)
                 || prototype.get("active").and_then(Value::as_bool) == Some(false)
             {
@@ -582,6 +714,7 @@ mod tests {
                 out: Vec::new(),
                 path: Vec::new(),
                 level: 0,
+                not_in_design: NotInDesign::default(),
             };
             let (first, second) = (tree.fresh_id(original), tree.fresh_id(original));
             assert_ne!(first, second);
@@ -834,6 +967,60 @@ mod tests {
         ]});
         model["occurrences"][0]["representation"] = json!("x");
         project(&mut model).unwrap();
+    }
+
+    #[test]
+    fn what_a_fusion_file_states_as_suppressed_is_not_in_the_design() {
+        // `outer` is placed twice and holds a suppressed `sub`, which holds `inner`. `part`, which
+        // `inner` places, is in the design as well; `sub` and `only` are not.
+        let mut model = json!({"product_definitions":[
+            {"id":"root", "storage":{"kind":"file", "document":{}}, "occurrences":["o1","o2","p"]},
+            {"id":"outer", "storage":{"kind":"embedded"}, "occurrences":["f3d:s", "q"]},
+            {"id":"sub", "source_name":"Gone", "storage":{"kind":"embedded"},
+             "occurrences":["inner","last"]},
+            {"id":"part", "storage":{"kind":"embedded"}, "occurrences":[]},
+            {"id":"only", "storage":{"kind":"embedded"}, "occurrences":[]}
+        ], "occurrences":[
+            {"id":"o1", "prototype":"outer"}, {"id":"o2", "prototype":"outer"},
+            {"id":"p", "prototype":"part"}, {"id":"q", "prototype":"part"},
+            {"id":"f3d:s", "prototype":"sub", "suppressed":true},
+            {"id":"inner", "prototype":"part"}, {"id":"last", "prototype":"only"}
+        ]});
+        let inventor = |mut model: Value| {
+            model["product_definitions"][1]["occurrences"][0] = json!("s");
+            model["occurrences"][4]["id"] = json!("s");
+            model
+        };
+        let mut other = inventor(model.clone());
+        project(&mut model).unwrap();
+        let rows = model["occurrences"].as_array().unwrap();
+        assert_eq!(rows.len(), 5, "{rows:?}");
+        assert!(rows.iter().all(|row| row.get("suppressed").is_none()));
+        let mut document = json!({"model": model});
+        let left_out = NotInDesign::take(&mut document);
+        assert_eq!(
+            left_out.names,
+            BTreeMap::from([("f3d:s".to_owned(), "Gone".to_owned())])
+        );
+        assert_eq!(
+            left_out.definitions,
+            BTreeSet::from(["only".to_owned(), "sub".to_owned()])
+        );
+        assert!(document["model"].get(NOT_IN_DESIGN).is_none());
+        // Another format's suppressed component stays, with what it holds.
+        project(&mut other).unwrap();
+        assert_eq!(other["occurrences"].as_array().unwrap().len(), 11);
+        assert!(other.get(NOT_IN_DESIGN).is_none());
+    }
+
+    #[test]
+    fn a_suppressed_fusion_link_to_nothing_is_not_missing() {
+        let mut model = json!({"product_definitions":[
+            {"id":"root", "storage":{"kind":"file", "document":{}}, "occurrences":["a"]}
+        ], "occurrences":[{"id":"a", "native_ref":"f3d:x", "suppressed":true,
+            "prototype":"absent/unresolved"}]});
+        project(&mut model).unwrap();
+        assert_eq!(model["occurrences"], json!([]));
     }
 
     #[test]

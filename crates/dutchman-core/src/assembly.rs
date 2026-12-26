@@ -450,9 +450,9 @@ fn leave_out_solidworks_suppressed(
 /// itself where the source holds the instance out of the product: Inventor's and Solid Edge's
 /// suppressed components. There the component is neither shown nor counted, so it is placed
 /// hidden. Suppression an override states (Fusion's selection of a stored layout) never
-/// reaches here: the placed tree leaves that occurrence out. (SolidWorks' suppressed components are
-/// left out before this, see `leave_out_solidworks_suppressed`; STEP, FreeCAD and Onshape state
-/// none.)
+/// reaches here, and neither does a suppressed occurrence of a Fusion design: the placed tree
+/// leaves those out. (SolidWorks' suppressed components are left out before this, see
+/// `leave_out_solidworks_suppressed`; STEP, FreeCAD and Onshape state none.)
 fn suppresses(occurrence: &Value) -> bool {
     occurrence.get("suppressed").and_then(Value::as_bool) == Some(true)
 }
@@ -1232,6 +1232,7 @@ fn local_components_in_document(
     source: &slicing::Packed<'_>,
     mut document: Value,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
+    let not_in_design = products::NotInDesign::take(&mut document);
     source_occurrence_order(&mut document);
     let displayed = poses::select(model, &mut document, positions, report)?;
     // Keep the identities of bodies covered by explicit placement refusals.
@@ -1353,6 +1354,7 @@ fn local_components_in_document(
         }
         return Ok(None);
     }
+    not_in_design.note(report);
     if occurrences.len() > MAX_PLACEMENTS {
         return Err(format!("it places over {MAX_PLACEMENTS} components"));
     }
@@ -1363,6 +1365,13 @@ fn local_components_in_document(
     let definitions: BTreeMap<&str, &Value> = arena("product_definitions")
         .iter()
         .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
+    let bodies_not_in_design: BTreeSet<&str> = not_in_design
+        .definitions
+        .iter()
+        .filter_map(|id| definitions.get(id.as_str())?.get("bodies")?.as_array())
+        .flatten()
+        .filter_map(Value::as_str)
         .collect();
     let owned: Vec<&str> = definitions
         .values()
@@ -1632,7 +1641,10 @@ fn local_components_in_document(
         .bodies
         .iter()
         .filter(|body| {
-            !kept_bodies.contains(body.id.as_str()) && !refused_bodies.contains(body.id.as_str())
+            let id = body.id.as_str();
+            !kept_bodies.contains(id)
+                && !refused_bodies.contains(id)
+                && !bodies_not_in_design.contains(id)
         })
         .count();
     if missing != 0 {
@@ -1669,8 +1681,18 @@ fn local_components_in_document(
     }
     let mut kept = BTreeSet::new();
     bindings(&assembly, &mut kept);
+    let faces_not_in_design = faces_of(&model.ir.geometry, &bodies_not_in_design);
+    let of_none_in_design = |binding: &cadmpeg_ir::appearance::AppearanceBinding| {
+        use cadmpeg_ir::appearance::AppearanceTarget;
+        match &binding.target.entity {
+            AppearanceTarget::Body(id) => bodies_not_in_design.contains(id.as_str()),
+            AppearanceTarget::Face(id) => faces_not_in_design.contains(id.as_str()),
+            AppearanceTarget::Definition(id) => not_in_design.definitions.contains(id.as_str()),
+            _ => false,
+        }
+    };
     for binding in &model.ir.model.appearance_bindings {
-        if !kept.contains(binding.id.as_str()) {
+        if !kept.contains(binding.id.as_str()) && !of_none_in_design(binding) {
             report.push_appearance(
                 model.unplaced_appearance_cause(binding),
                 model.unplaced_appearance_binding(binding),
@@ -4441,6 +4463,34 @@ fn scope(occurrence: &Value) -> Option<&str> {
     occurrence
         .pointer("/prototype/kind")
         .and_then(Value::as_str)
+}
+
+/// The faces of `bodies` in `topology`.
+fn faces_of<'a>(
+    topology: &'a cadmpeg_ir::document::Topology,
+    bodies: &BTreeSet<&str>,
+) -> BTreeSet<&'a str> {
+    if bodies.is_empty() {
+        return BTreeSet::new();
+    }
+    let regions: BTreeSet<&str> = topology
+        .regions
+        .iter()
+        .filter(|region| bodies.contains(region.body.as_str()))
+        .map(|region| region.id.as_str())
+        .collect();
+    let shells: BTreeSet<&str> = topology
+        .shells
+        .iter()
+        .filter(|shell| regions.contains(shell.region.as_str()))
+        .map(|shell| shell.id.as_str())
+        .collect();
+    topology
+        .faces
+        .iter()
+        .filter(|face| shells.contains(face.shell.as_str()))
+        .map(|face| face.id.as_str())
+        .collect()
 }
 
 /// What makes two placements copies of each other: the component they place, or for a
@@ -11162,10 +11212,11 @@ mod tests {
         suppressed["name"] = json!("Gone");
         let mut off = placed(2, "block", inside(0), 30.0);
         off["suppressed"] = json!(false);
-        let model = nested(
-            false,
-            Some(json!([placed(0, "frame", root(), 100.0), suppressed, off])),
-        );
+        // As in an Inventor or Solid Edge assembly: a Fusion one is left out instead.
+        let rows = json!([placed(0, "frame", root(), 100.0), suppressed, off])
+            .to_string()
+            .replace("f3d:model:occurrence", "inventor:model:occurrence");
+        let model = nested(false, Some(serde_json::from_str(&rows).unwrap()));
         let mut report = Report::default();
         let (assembly, _) = local_components_with_threads(
             &model,
@@ -11193,6 +11244,77 @@ mod tests {
         assert_eq!(notes.len(), 1);
         assert_eq!(notes[0].severity, Severity::Info);
         assert!(notes[0].detail.contains("Gone"));
+    }
+
+    #[test]
+    fn a_suppressed_fusion_component_is_left_out_and_nothing_of_it_is_missing() {
+        for suppressed in [false, true] {
+            let mut extra = placed(2, "extra", inside(0), 30.0);
+            extra["name"] = json!("Mirrored");
+            if suppressed {
+                extra["suppressed"] = json!(true);
+            }
+            let (part, mut wire) = nested_wire(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 100.0),
+                    placed(1, "block", inside(0), 0.0),
+                    extra
+                ])),
+            );
+            let mut body = wire["geometry"]["bodies"][0].clone();
+            body["id"] = json!("synthetic:test:body#extra");
+            wire["geometry"]["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .push(body);
+            wire["model"]["product_definitions"]
+                .as_array_mut()
+                .unwrap()
+                .push(
+                    json!({"id": "f3d:model:component#extra", "kind": "part", "label": "Extra",
+                    "bodies": ["synthetic:test:body#extra"], "bom_properties": {}}),
+                );
+            let mut model = Model {
+                ir: crate::test_products::read(&wire),
+                ..part
+            };
+            model.ir.model.appearance_bindings = serde_json::from_value(json!([{
+                "id": "synthetic:test:appearance-binding#extra",
+                "target": {"entity": {"kind": "body", "value": "synthetic:test:body#extra"}},
+                "appearance": "synthetic:test:appearance#red", "channels": {}}]))
+            .unwrap();
+            let mut report = Report::default();
+            let (assembly, _) = local_components_with_threads(
+                &model,
+                &BTreeMap::new(),
+                1,
+                crate::PartPositions::Smart,
+                &mut report,
+            )
+            .unwrap()
+            .unwrap();
+            let frame = assembly.parts[assembly.placements[0].part]
+                .assembly
+                .as_ref()
+                .unwrap();
+            assert_eq!(frame.placements.len(), if suppressed { 1 } else { 2 });
+            assert!(frame.placements.iter().all(|p| !p.hidden));
+            assert!(assembly.left_out.is_empty());
+            let losses = report.losses();
+            assert!(!losses.iter().any(|loss| loss.severity == Severity::Dropped));
+            assert!(!losses.iter().any(|loss| loss.subject == "appearance"));
+            let note = losses
+                .iter()
+                .find(|loss| loss.subject == "components not in the design");
+            assert_eq!(note.is_some(), suppressed);
+            assert!(note.is_none_or(|loss| {
+                loss.severity == Severity::Info
+                && loss.detail
+                    == "1 component stored in the Fusion file but not part of the design is left \
+                        out (Mirrored)"
+            }));
+        }
     }
 
     #[test]
