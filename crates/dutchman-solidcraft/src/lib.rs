@@ -3684,9 +3684,48 @@ impl Writer for SolidCraftWriter {
         };
         if !self.construction {
             self.verify_written(model, &bytes, report, progress);
+            if let Some(note) = large_design(bytes.len()) {
+                report.push_coded(Severity::Degraded, "design file", LARGE_DESIGN, note);
+            }
         }
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
+    }
+}
+
+/// The code of the note that SolidCraft opens the design only with a higher limit.
+const LARGE_DESIGN: &str = "solidcraft/large-design";
+
+/// The largest design file SolidCraft opens without a change to its settings.
+const OPENS: usize = 256 << 20;
+
+/// What to say about a design file of `bytes` when SolidCraft does not open it as it is set up at
+/// first.
+fn large_design(bytes: usize) -> Option<String> {
+    (bytes > OPENS).then(|| {
+        format!(
+            "the design file is {} MB, and SolidCraft opens files of up to {} MB unless you raise \
+             the limit: in Preferences > General > Largest file to open, or start SolidCraft with \
+             --max-file-size (for example --max-file-size {}GB)",
+            bytes.div_ceil(1 << 20),
+            OPENS >> 20,
+            bytes.div_ceil(1 << 30).saturating_add(1)
+        )
+    })
+}
+
+#[cfg(test)]
+mod large_design_tests {
+    use super::{large_design, OPENS};
+
+    #[test]
+    fn a_design_that_solidcraft_refuses_at_first_says_what_to_do() {
+        assert_eq!(large_design(0), None);
+        assert_eq!(large_design(OPENS), None);
+        let note = large_design(398_804_349).unwrap_or_default();
+        assert!(note.starts_with("the design file is 381 MB, and"), "{note}");
+        assert!(note.contains("up to 256 MB"), "{note}");
+        assert!(note.ends_with("--max-file-size 2GB)"), "{note}");
     }
 }
 

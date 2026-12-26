@@ -343,6 +343,9 @@ not state which entities of that sketch are construction geometry and they were 
 profile geometry; the sketch's history row carries `source_properties.construction_stated=false`. This adds no report fields or schema
 version. See [the port audit](cadir-v11.md).
 
+`solidcraft/large-design` (Degraded, subject `design file`) says the design was written in full, but
+is larger than the 256 MB SolidCraft opens unless its limit is raised, and how to raise it.
+
 OpenSCAD scripts add the format identifier `openscad` and extension `scad` to the existing
 format fields and listings. Their losses are at stage `map` with subject `openscad` (or `includes`
 for a file that was not read) and a stable code starting `openscad/`; docs/openscad.md lists
