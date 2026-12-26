@@ -224,6 +224,43 @@ pub(super) fn named(text: &str) -> Words<String> {
     edits.apply(text)
 }
 
+/// OpenSCAD leaves a scalar rotation about the zero vector unchanged. Evaluate the test in
+/// the script's own scope, including module arguments, and use zero Euler angles there.
+pub(super) fn rotated(text: &str) -> Words<String> {
+    let list = tree(text)?;
+    let known = Known::of(&list);
+    let mut edits = Edits::default();
+    for s in everywhere(&list) {
+        let S::Call(name, args, _) = &s.kind else {
+            continue;
+        };
+        if name != "rotate" || !known.shape(name) {
+            continue;
+        }
+        let mut positional = args.iter().filter(|a| a.name.is_none());
+        let angle = args
+            .iter()
+            .find(|a| a.name.as_deref() == Some("a"))
+            .or_else(|| positional.next());
+        let axis = args
+            .iter()
+            .find(|a| a.name.as_deref() == Some("v"))
+            .or_else(|| positional.next());
+        let (Some(angle), Some(axis)) = (angle, axis) else {
+            continue;
+        };
+        if matches!(angle.value.kind, E::Vector(_)) {
+            continue;
+        }
+        let a = slice(text, angle.value.span.start, angle.value.span.end)?;
+        let v = super::one_line(slice(text, axis.value.span.start, axis.value.span.end)?)?;
+        edits.replace(angle.value.span.start, angle.value.span.end, format!(
+            "(let (dutchman_angle = {a}) is_list(dutchman_angle) ? dutchman_angle : (({v}) == [0, 0, 0] ? [0, 0, 0] : dutchman_angle))"
+        ));
+    }
+    edits.apply(text)
+}
+
 /// A text with `\x41` and `\u0041` as the characters they stand for, if it has any.
 fn characters(own: &str) -> Option<String> {
     let mut out = String::with_capacity(own.len());
@@ -673,12 +710,14 @@ impl Around<'_> {
     /// The expression with its changes, on as many lines as before, or nothing for none.
     fn expression(&self, e: &Expr) -> Words<Option<String>> {
         let with = self.changed(e)?;
-        let Some(mut with) = with else {
+        let Some(with) = with else {
             return Ok(None);
         };
         let own = slice(self.text, e.span.start, e.span.end)?;
-        let lines = |text: &str| text.matches('\n').count();
-        with.push_str(&"\n".repeat(lines(own).saturating_sub(lines(&with))));
+        // Rewrites can repeat endpoints or arguments. Copying their newlines repeats those
+        // too, so first put the result on one line, then restore exactly the original count.
+        let mut with = super::one_line(&with)?;
+        with.push_str(&"\n".repeat(own.matches('\n').count()));
         if with.len() > super::MAX_SOURCE_BYTES {
             return Err(super::too_large());
         }

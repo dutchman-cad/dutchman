@@ -87,7 +87,14 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
         } else {
             "Fix that line, or export a STEP file from OpenSCAD and convert that."
         };
-        let message = cut_off.unwrap_or_else(|| error.message.trim_end_matches('.').to_owned());
+        let message = cut_off.unwrap_or_else(|| match error.message.as_str() {
+            "recursion depth limit" => format!(
+                "a function or module calls itself too many times; the reader allows at most {} nested calls and evaluations. Reduce the recursion and convert the script again",
+                limits().recursion
+            ),
+            "invalid rotation axis" => "the rotation axis could not be read as a direction. Give `rotate` a list of three finite numbers".to_owned(),
+            _ => error.message.trim_end_matches('.').to_owned(),
+        });
         Error::Decode(format!(
             "OpenSCAD script, line {}, column {}: {message}. {advice}",
             error.span.line, error.span.column
@@ -359,6 +366,7 @@ mod words {
     use super::{limits, Includes, MAX_SOURCE_BYTES};
 
     mod checks;
+    mod facets;
     pub(super) use checks::found_another_range;
 
     /// Stands in front of the path of a file read with `use`: only its modules and functions
@@ -676,14 +684,22 @@ mod words {
 
     /// `text` as the reader gets it: the script itself, or a file it reads with `use`.
     pub(super) fn reworded(text: &str, used: bool, files: &mut Includes) -> Words<String> {
+        files.facet_settings |= facets::sets_settings(text)?;
         let text = in_place(text, used, files, &mut Vec::new())?;
+        files.facet_settings |= facets::sets_settings(&text)?;
         let text = settled(&text)?;
         let text = defined(&text)?;
         let text = checks::named(&text)?;
         let text = valued(&text, used)?;
         let text = checks::asked(&text, files)?;
+        let text = checks::rotated(&text)?;
         let text = negated(&text, files)?;
-        grouped(&text)
+        let text = grouped(&text)?;
+        if files.facet_settings {
+            facets::marked(&text)
+        } else {
+            Ok(text)
+        }
     }
 
     /// The text with each included file that shares variables put where it is included. The
@@ -1223,7 +1239,8 @@ mod words {
                     _ => {}
                 }
             }
-            // How round a circle is makes no difference here, as long as it is round.
+            // These settings reach shapes built in the module itself. The reader has
+            // already evaluated children supplied by the caller; keep that existing gap.
             set.retain(|name| name.starts_with('$') && !matches!(*name, "$fa" | "$fs"));
             let value = if set.iter().any(|name| *name != "$fn") {
                 "true"
@@ -1437,6 +1454,7 @@ mod words {
 
     /// Takes the marks for what can be no part out of the tree again.
     pub(super) fn unmarked(document: &mut Document) {
+        document.params.retain(|p| p.name != facets::EXPLICIT);
         document
             .losses
             .retain(|loss| !matches!(loss.kind.as_str(), MAYBE | SPOKEN | "render" | "group"));
@@ -1509,12 +1527,30 @@ mod words {
         }
     }
 
-    /// How many sides OpenSCAD gives a circle of radius `r`, where `$fn` says so and they are few.
-    fn few_sides(facets: &Facets) -> Option<usize> {
-        match facets.fn_ {
-            Value::Number(n) if n > 0.0 && n < FEW_SIDES => Some(n.max(3.0).floor() as usize),
-            _ => None,
-        }
+    /// Few sides from `$fn`, or from explicitly chosen `$fa` or `$fs` settings.
+    fn few_sides(facets: &Facets, r: f64) -> Option<usize> {
+        let n = match facets.fn_ {
+            Value::Number(n) if n > 0.0 => n.max(3.0).floor(),
+            _ => {
+                // The rewriter wraps `$fa` in a one-item list only where the script sets
+                // `$fa` or `$fs`. Plain reader defaults keep the existing exact curves.
+                let Value::List(marked) = &facets.fa else {
+                    return None;
+                };
+                let (Some(Value::Number(fa)), Value::Number(fs)) = (marked.first(), &facets.fs)
+                else {
+                    return None;
+                };
+                if !fa.is_finite() || !fs.is_finite() {
+                    return None;
+                }
+                (360.0 / fa)
+                    .min(r * std::f64::consts::TAU / fs)
+                    .max(5.0)
+                    .ceil()
+            }
+        };
+        (n.is_finite() && n < FEW_SIDES).then_some(n as usize)
     }
 
     /// The circles with few sides: the first corner is on the X axis, at the radius.
@@ -1549,16 +1585,15 @@ mod words {
     }
 
     /// Whether a group holds flat shapes and solids in a way that leaves something else in
-    /// OpenSCAD: it keeps the kind of the first one. Several groups can stand in one list here,
-    /// so among solids only a flat shape with no solid behind it makes no difference.
+    /// OpenSCAD: it keeps the kind of the first one. A flat shape between solids is left out
+    /// on both sides, while intersections and mixed profiles still need a warning.
     fn mixed(nodes: &[Node], profile: bool, all_count: bool) -> bool {
         let kinds: Vec<bool> = nodes.iter().filter_map(flat).collect();
-        let first_flat = kinds.iter().position(|flat| *flat);
-        let last_solid = kinds.iter().rposition(|flat| !*flat);
-        if let (Some(flat), Some(solid)) = (first_flat, last_solid) {
-            if profile || all_count || flat < solid {
-                return true;
-            }
+        if kinds.contains(&true)
+            && kinds.contains(&false)
+            && (profile || all_count || kinds.first() == Some(&true))
+        {
+            return true;
         }
         nodes.iter().any(|node| match node {
             Node::Primitive2 { .. } | Node::Primitive3 { .. } => false,
@@ -1610,8 +1645,10 @@ mod words {
                     shape: shape @ Primitive2::Circle { .. },
                     facets,
                 } => {
-                    let (Primitive2::Circle { r }, Some(sides)) = (&*shape, few_sides(facets))
-                    else {
+                    let Primitive2::Circle { r } = &*shape else {
+                        return;
+                    };
+                    let Some(sides) = few_sides(facets, *r) else {
                         return;
                     };
                     self.any = true;
@@ -1625,7 +1662,12 @@ mod words {
                     shape,
                     facets,
                 } => {
-                    let Some(sides) = few_sides(facets) else {
+                    let r = match *shape {
+                        Primitive3::Cylinder { r1, r2, .. } => r1.max(r2),
+                        Primitive3::Sphere { r } => r,
+                        _ => return,
+                    };
+                    let Some(sides) = few_sides(facets, r) else {
                         return;
                     };
                     self.any |= !matches!(
@@ -1668,7 +1710,11 @@ mod words {
         }
 
         fn fix(&mut self, sources: impl Iterator<Item = solidcraft_scad::ir::ArgSource>) {
-            self.fixed.extend(sources.flat_map(|source| source.refs));
+            self.fixed.extend(
+                sources
+                    .flat_map(|source| source.refs)
+                    .filter(|name| name != facets::EXPLICIT),
+            );
         }
 
         fn tell(self, losses: &mut Vec<Loss>) {
@@ -1682,7 +1728,9 @@ mod words {
             for shape in self.round {
                 push(
                     &format!("few-sided {shape}"),
-                    format!("a {shape} with a `$fn` below {FEW_SIDES} has flat sides in OpenSCAD, and the design has a round one"),
+                    format!(
+                        "a {shape} with fewer than {FEW_SIDES} sides has flat sides in OpenSCAD, and the design has a round one"
+                    ),
                 );
             }
             if !self.fixed.is_empty() {
@@ -1690,7 +1738,10 @@ mod words {
                     self.fixed.iter().map(|name| format!("`{name}`")).collect();
                 push(
                     "parameter-expression",
-                    format!("the corners of circles with a `$fn` below {FEW_SIDES} are kept as numbers, so editing {} will not move them", names.join(", ")),
+                    format!(
+                        "the corners of circles with fewer than {FEW_SIDES} sides are kept as numbers, so editing {} will not move them",
+                        names.join(", ")
+                    ),
                 );
             }
         }
@@ -1863,6 +1914,8 @@ struct Includes {
     /// How this reading goes, and whether anything in it asked for the kind of a value.
     way: words::Way,
     asked: bool,
+    /// Whether a source sets `$fa` or `$fs`, so defaults and explicit settings are marked apart.
+    facet_settings: bool,
     total: u64,
     /// Includes that were not read, each with its code and a plain sentence.
     skipped: Vec<(String, &'static str, String)>,
@@ -1888,6 +1941,7 @@ impl Includes {
             loaded: BTreeMap::new(),
             way: words::Way::default(),
             asked: false,
+            facet_settings: false,
             total: 0,
             skipped: Vec::new(),
             used: false,
@@ -2324,6 +2378,7 @@ mod tests {
             ("echo(\"x\") echo(\"y\");", 875),
             ("assert(true) { if (false) cube(3); }", 875),
             ("assert(true);", 875),
+            ("module peg() { cube(2); }", 875),
             ("*cube(20);", 875),
             ("%cube(20);", 875),
             (";", 875),
@@ -2550,7 +2605,10 @@ mod tests {
                 "own.scad",
                 "wide = 7;\nmodule plate() { cube([wide, 2, 1]); }\nmodule block() { side = 3; cube(side); }\n",
             ),
-            ("ask.scad", "module ask() { cube(is_undef(wide) ? 2 : wide); }\n"),
+            (
+                "ask.scad",
+                "module ask() { cube(is_undef(wide) ? 2 : wide); }\n",
+            ),
             ("both.scad", "include <sizes.scad>\ninclude <plate.scad>\n"),
         ];
         for (text, expected) in [
@@ -2753,6 +2811,108 @@ mod tests {
     }
 
     #[test]
+    fn openscad_explicit_fa_and_fs_choose_few_sides() {
+        for (text, count) in [
+            ("$fa=60; $fs=5; cylinder(r=5,h=10);", 6),
+            ("cylinder(r=5,h=10,$fa=60,$fs=5);", 6),
+            ("module m() { $fa=60; $fs=5; cylinder(r=5,h=10); } m();", 6),
+            ("module m($fa=60,$fs=5) cylinder(r=5,h=10); m();", 6),
+            ("module m() cylinder(r=5,h=10); m($fa=60,$fs=5);", 6),
+            ("let($fa=60,$fs=5) linear_extrude(2) circle(5);", 6),
+            ("for($fa=[60]) cylinder(r=5,h=10);", 6),
+            ("cylinder(r=5,h=10,$fa=90);", 5),
+            ("cylinder(r=5,h=10,$fs=5);", 7),
+            ("cylinder(d=10,h=10,$fs=5);", 7),
+            ("$fa=60; $fs=5; cylinder(r=5,h=10,$fn=4);", 4),
+            ("$fa=60; $fs=5; cylinder(r=5,h=10,$fn=30);", 0),
+            ("cylinder(r=1,h=10);", 0),
+            ("cylinder(r=1,h=10,$fa=12,$fs=2);", 5),
+            ("cylinder(r=5,h=10,$fa=5,$fs=0.1);", 0),
+            (
+                "$fa=60; module m() cylinder(r=5,h=10); cylinder(r=5,h=10);",
+                6,
+            ),
+            (
+                "module m() { $fa=60; cylinder(r=5,h=10); } cylinder(r=1,h=10);",
+                0,
+            ),
+        ] {
+            assert_eq!(sides(text), count, "{text}");
+        }
+    }
+
+    #[test]
+    fn openscad_zero_rotation_axis_keeps_the_shape_in_place() {
+        for text in [
+            "rotate(90,[0,0,0]) cube(3);",
+            "rotate(v=[0,0,0],a=90) cube(3);",
+            "module m(axis) rotate(90,axis) cube(3); m([0,0,0]);",
+            "module m(axis) rotate(a=90,v=axis) cube(3); m([0,0,0]);",
+        ] {
+            let tree = read_ok(text).tree;
+            let [ir::Node::Transform { matrix, .. }] = tree.as_slice() else {
+                panic!("{text}: {tree:?}");
+            };
+            for (row, values) in matrix.iter().enumerate() {
+                for (col, value) in values.iter().enumerate() {
+                    assert_eq!(*value, if row == col { 1.0 } else { 0.0 }, "{text}");
+                }
+            }
+        }
+        // A vector of Euler angles still turns even if an unused axis is zero.
+        let tree = read_ok("rotate([90,0,0], [0,0,0]) cube(3);").tree;
+        let [ir::Node::Transform { matrix, .. }] = tree.as_slice() else {
+            panic!()
+        };
+        assert!((matrix[1][2] + 1.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn openscad_recursion_and_errors_after_rewrites_name_the_original_line() {
+        let prefixes = [
+            "",
+            "values = [\n  3 :\n  1\n];\n\n",
+            "for (i = [\n  0 :\n  0.1 :\n  0.3\n]) cube(1);\n\n",
+            "values = [for (i = [\n  0 :\n  0.1 :\n  0.3\n]) i];\n\n",
+        ];
+        for prefix in prefixes {
+            let document = read_ok(&format!("{prefix}\necho(\"location\");\nhull() cube(1);"));
+            let echo_line = prefix.matches('\n').count() + 2;
+            assert!(document
+                .diagnostics
+                .iter()
+                .any(|d| d.kind == "echo" && d.span.line == echo_line));
+            assert!(document
+                .losses
+                .iter()
+                .any(|loss| loss.kind == "hull" && loss.span.line == echo_line + 1));
+            for fault in [
+                "cube(missing);\ncube(1);",
+                "cube(search(1, [1]));\ncube(1);",
+                "assert(false);\ncube(1);",
+                "function f(x)=x>0?f(x-1):0;\ncube(f(100000)+3);",
+            ] {
+                let text = format!("{prefix}{fault}");
+                let mut report = Report::default();
+                let Err(Error::Decode(message)) =
+                    read(Path::new("lines.scad"), text.as_bytes(), &mut report)
+                else {
+                    panic!("expected an error: {text}");
+                };
+                let line = prefix.lines().count() + 1;
+                assert!(
+                    message.contains(&format!("line {line},")),
+                    "{text}: {message}"
+                );
+                if fault.starts_with("function") {
+                    assert!(message.contains("calls itself too many times"), "{message}");
+                    assert!(message.contains("128"), "{message}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn a_shape_with_few_sides_that_stays_round_is_named() {
         for (text, kind) in [
             (
@@ -2781,6 +2941,8 @@ mod tests {
                 Some("flat and solid"),
             ),
             ("cube(3);\nsquare(5);", None),
+            ("cube(3); square(5); cube(2);", None),
+            ("union() { cube(3); square(5); cube(2); }", None),
             ("difference() { cube(3); square(5); }", None),
             ("include <none.scad>\ncube(3);", Some("include left out")),
             ("include <../none.scad>\ncube(3);", Some("include left out")),

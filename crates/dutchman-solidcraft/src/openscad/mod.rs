@@ -1,7 +1,7 @@
 //! OpenSCAD scripts as SolidCraft designs: the script's top-level variables become design
 //! parameters and its solids become editable features (boxes, cylinders, cones, spheres,
-//! extrusions, revolves, patterns and combines). Circles stay true circles; the reader records
-//! `$fn` but Dutchman does not turn it into facets.
+//! extrusions, revolves, patterns and combines). Circles and cylinders with few explicit sides
+//! become polygons; other curves stay exact.
 //!
 //! The reader keeps, for every argument of a call, the expression it was written as, rewritten
 //! over the script's top-level variables. A dimension, a translation, a polygon point or a loop
@@ -147,7 +147,7 @@ fn parameters(document: &Document, notes: &mut Notes) -> (Vec<Value>, sym::Param
                 Severity::Info,
                 "openscad/special-variable",
                 format!(
-                    "`{}` is an OpenSCAD setting, not a design parameter; circles are exact, so facet settings have no effect",
+                    "`{}` is an OpenSCAD setting, not a design parameter; explicit facet settings are followed for circles and cylinders with fewer than 9 sides; other curves stay exact",
                     parameter.name
                 ),
             );
@@ -327,7 +327,7 @@ impl SolidCraftWriter {
         notes.push(
             Severity::Info,
             "openscad/exact-curves",
-            "circles, cylinders, cones, and spheres are exact; OpenSCAD's own output is a polygon at its $fn, inside the circle. A circle there is 8% smaller with 9 sides and 1% with 25, and a sphere 17% and 2%. Without a $fn, small ones, and those with a large $fa or $fs, have as few as 5 sides: a circle is then 24% smaller, and a sphere 43%".to_owned(),
+            "circles and cylinders with fewer than 9 sides from an explicit $fn, $fa, or $fs are polygons; other circles, cylinders, cones, and spheres stay exact. OpenSCAD's own output is a polygon inside the circle. A circle there is 8% smaller with 9 sides and 1% with 25, and a sphere 17% and 2%. With default facet settings, small ones have as few as 5 sides: a circle is then 24% smaller, and a sphere 43%".to_owned(),
         );
         notes.flush(report);
         let mut design = json!({

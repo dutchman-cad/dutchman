@@ -3067,7 +3067,7 @@ OpenSCAD conversion uses these codes:
 | `openscad/color-mixed` | A combined result has differing colors that cannot all be preserved. |
 | `openscad/customizer-comment` | Customizer comments are not carried into the design. |
 | `openscad/empty-solid` | An operation produces no writable solid. |
-| `openscad/exact-curves` | Curves are written exactly rather than using OpenSCAD's faceting settings. |
+| `openscad/exact-curves` | Curves stay exact except for circles and cylinders with fewer than 9 sides from explicit `$fn`, `$fa`, or `$fs` settings. |
 | `openscad/extrude-scale` | The extrusion's scale is not supported yet. |
 | `openscad/extrude-twist` | The extrusion's twist is not supported yet. |
 | `openscad/flat-shape` | A 2D shape has no standalone solid representation. |

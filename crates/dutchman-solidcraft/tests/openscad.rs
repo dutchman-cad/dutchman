@@ -364,7 +364,11 @@ fn a_step_that_solidcraft_leaves_out_makes_the_design_differ_from_its_script() {
         "cube(3); translate([50, 0, 0]) linear_extrude(2) polygon([[0, 0], [4, 4], [4, 0], [0, 4]]);",
     ] {
         let (_, report) = convert_text("left_out.scad", text);
-        assert!(!report.script_differences().is_empty(), "{text}: {:?}", codes(&report));
+        assert!(
+            !report.script_differences().is_empty(),
+            "{text}: {:?}",
+            codes(&report)
+        );
         assert!(report.incomplete_message().is_some(), "{text}");
     }
     // Where nothing at all remains, the check itself says so.
@@ -477,6 +481,7 @@ fn only_a_loss_that_changes_the_shape_makes_a_design_differ_from_its_script() {
         ("include <../none.scad>\ncube(3);", true),
         ("square(5); cube(3);", true),
         ("cube(3); square(5);", false),
+        ("cube(3); square(5); cube(2);", false),
         ("sphere(5, $fn = 6); hull() cube(9);", true),
     ] {
         let (_, report) = convert_ok("differs.scad", text);
@@ -516,6 +521,46 @@ fn settings_and_flags_are_not_numeric_parameters_of_the_design() {
         !all.contains(&"openscad/parameter-expression".to_owned()),
         "{all:?}"
     );
+}
+
+#[test]
+fn openscad_facet_settings_write_a_prism_and_describe_their_effect() {
+    let (bytes, report) = convert_ok("facets.scad", "$fa=60; $fs=5; cylinder(r=5,h=10);");
+    assert_eq!(feature_types(&document(&bytes)), ["sketch", "extrude"]);
+    assert!(report.script_differences().is_empty());
+    let notes = format!("{:?}", report.losses());
+    assert!(!notes.contains("no effect"), "{notes}");
+    assert!(notes.contains("fewer than 9 sides"), "{notes}");
+    let Some(cli) = cli() else { return };
+    let base = eval(&cli, &bytes, &[]);
+    close(
+        volume(&base),
+        6.0 * 25.0 * (PI / 3.0).sin() / 2.0 * 10.0,
+        "six-sided prism",
+    );
+}
+
+#[test]
+fn openscad_a_flat_shape_between_solids_keeps_the_drop_note() {
+    let (bytes, report) = convert_ok("mixed.scad", "cube(3); square(5); cube(2);");
+    assert_eq!(feature_types(&document(&bytes)), ["box", "box"]);
+    assert!(codes(&report).contains(&"openscad/flat-shape".to_owned()));
+    assert!(report.script_differences().is_empty());
+}
+
+#[test]
+fn openscad_zero_axis_in_a_module_keeps_all_three_cutters() {
+    let (bytes, report) = convert_ok(
+        "crossing.scad",
+        "module bore(axis) rotate(90, axis) cylinder(r=1,h=12,center=true);\n\
+         difference() { sphere(4); bore([0,0,0]); bore([1,0,0]); bore([0,1,0]); }",
+    );
+    assert_eq!(
+        feature_types(&document(&bytes)),
+        ["sphere", "cylinder", "cylinder", "cylinder"]
+    );
+    assert!(report.script_differences().is_empty());
+    check_replayed(&report);
 }
 
 #[test]
