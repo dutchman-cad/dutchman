@@ -475,6 +475,10 @@
     "source": "A cut was made with the sheet unfolded and folded back; there is nothing to do.",
     "text": "Ein Schnitt wurde am abgewickelten Blech ausgeführt, das danach wieder gefaltet wurde; es ist nichts zu tun."
   },
+  "result.note_40": {
+    "source": "A feature uses a plane of another component, and the file doesn't show for certain where that plane was; check that the feature starts, ends, or mirrors at the right place.",
+    "text": "Ein Feature verwendet eine Ebene einer anderen Komponente, und die Datei zeigt nicht sicher, wo diese Ebene lag; prüfe, ob das Feature an der richtigen Stelle beginnt, endet oder spiegelt."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"

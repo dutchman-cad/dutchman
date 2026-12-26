@@ -797,6 +797,7 @@
   "result.note_37": "A body that a Combine uses up couldn't be rebuilt here, so its stored shape was imported as a solid; that body can't be edited.",
   "result.note_38": "A cut reaches a bend where SolidCraft can't keep the sheet, so the part is a plain solid from that step on, with no flat pattern.",
   "result.note_39": "A cut was made with the sheet unfolded and folded back; there is nothing to do.",
+  "result.note_40": "A feature uses a plane of another component, and the file doesn't show for certain where that plane was; check that the feature starts, ends, or mirrors at the right place.",
   "result.reportfile": "Report this file…",
   "result.jointitle": "Join our Discord",
   "result.joinbutton": "Open invite",

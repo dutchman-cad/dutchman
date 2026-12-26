@@ -13,6 +13,7 @@ Dutchman read on which side of its sketch a flat sheet lies from the faces of th
 A cut reaches a bend where SolidCraft can't keep the sheet, so the part is a plain solid from that step on, with no flat pattern.
 A cut was made with the sheet unfolded and folded back; there is nothing to do.
 Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.
+A feature uses a plane of another component, and the file doesn't show for certain where that plane was; check that the feature starts, ends, or mirrors at the right place.
 A modeled thread was kept in the shape but is not an editable thread feature yet.
 Dutchman confirmed which bodies a feature acts on; there is nothing to do.
 The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.
