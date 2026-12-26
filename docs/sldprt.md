@@ -137,7 +137,7 @@ SolidWorks set:
 | Extrudes | Typed thin walls with a whole-sketch projection carry their decoded inside/outside thickness to SolidCraft 0.44 or newer. Directional left/right walls remain unsupported. Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
 | Revolves | "its revolve profile is not resolved" (or its axis). | [#787](https://github.com/dutchman-cad/dutchman/issues/787) |
 | Holes | "its face is not resolved". | [#868](https://github.com/dutchman-cad/dutchman/issues/868) |
-| Sketch blocks | Definitions build no geometry. Resolved instances insert lines and points into their explicitly dependent host sketch with affine translation, rotation, and scale; circles support similarity placements. Reader-assembled profiles are preserved. Missing definitions or placements, out-of-plane or collapsed placements, and unsupported transformed curves report a named reason. | cadmpeg / Dutchman |
+| Sketch blocks | Definitions build no geometry. Resolved instances insert lines and points into their explicitly dependent host sketch with affine translation, rotation, and scale; circles support similarity placements. Reader-assembled profiles are preserved. Missing definitions or placements, out-of-plane or collapsed placements, and unsupported transformed curves report a named reason. How a block in the design layer is placed is [described below](#sketch-blocks). | cadmpeg / Dutchman |
 | Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
 | Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
@@ -444,3 +444,25 @@ don't change.
 Extrudes that start at an offset measure it along the stated direction, also when the design
 reverses the sketch normal. Symmetric and two-sided spans keep that same start. An extrude whose
 direction isn't stated, or is oblique, isn't supported yet; the original geometry is kept.
+
+### Sketch blocks
+
+A sketch that places a block converts to ordinary editable points, lines, circles, arcs,
+conics, and splines, also when one block sits inside another. The block needs a definition,
+an insertion point, a rotation, and one scale, or a complete stored placement. SolidCraft
+gets no reusable block, so changing one placement no longer changes the others, and the
+report says so. Construction lines stay construction lines. The block definition on its own
+draws nothing.
+
+Constraints inside a block are kept when they still hold where the block is placed. We leave
+these out and list them in the report. The curves stay where they are:
+
+- size dimensions, when the block is scaled,
+- horizontal and vertical constraints, when the block is turned by anything but quarter turns,
+- horizontal and vertical distances, when the block is turned at all,
+- fixed points and curves, and constraints to the sketch's own origin or axes.
+
+A missing rotation, scale, or insertion point is never assumed. That sketch isn't converted,
+and the report names what is missing. The same goes for a mirrored or unevenly scaled block,
+statements of one placement that disagree, a curve that isn't where the placement puts it,
+and blocks nested more than 32 levels deep or drawing more than 100,000 entities.

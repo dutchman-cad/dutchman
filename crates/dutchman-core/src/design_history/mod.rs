@@ -32,6 +32,7 @@
 //! the parameter in source property `bound_parameter`; a parameter with no resolved value
 //! declines the feature, naming the parameter.
 
+mod blocks;
 mod body;
 mod coil;
 pub(crate) mod configuration;
@@ -319,10 +320,30 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     project_design(ir, &design, report)
 }
 
+/// Says which sketches hold the entities of placed blocks instead of the blocks.
+fn report_expanded(sketches: &[String], report: &mut Report) {
+    for sketch in sketches {
+        report.push_coded(
+            Severity::Info,
+            sketch.as_str(),
+            blocks::CODE_EXPANDED,
+            "its sketch blocks were written as ordinary sketch entities; changing one no longer changes the other places the block is used",
+        );
+    }
+}
+
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+    // Placed sketch blocks become ordinary entities before anything reads the sketches.
+    let expanded = blocks::expand(design);
+    let (design, expanded) = match &expanded {
+        Some(expanded) => (&expanded.design, expanded.sketches.as_slice()),
+        None => (design, &[][..]),
+    };
     if without_design_history(ir) {
-        return project_without_history(design, report);
+        let projected = project_without_history(design, report)?;
+        report_expanded(expanded, report);
+        return Some(projected);
     }
     if ir.design.features.is_empty() {
         return None;
@@ -341,6 +362,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             return None;
         }
     };
+    report_expanded(expanded, report);
     #[cfg(feature = "onshape")]
     {
         plan.references = reference::references(ir, &plan.features);
@@ -1130,6 +1152,25 @@ impl Plan {
                 }
                 Err(reason) => out.operation_feature(header, operation, Err(reason), report),
             }
+            return;
+        }
+        // A block definition has no place of its own: only its placements draw anything.
+        if refusal.is_none()
+            && sketch_of(feature).is_some_and(|sketch| {
+                json::rows(&self.design, "sketches")
+                    .find(|row| text(row, "id") == Some(sketch))
+                    .and_then(|row| row.get("plane"))
+                    .and_then(kind)
+                    == Some("block")
+            })
+        {
+            let mut row = out.row(&header);
+            set_operation(
+                &mut row,
+                json!({"kind": "sketch_block_definition", "value": {"sketch": null}}),
+            );
+            out.rolled_back += usize::from(header.rolled_back);
+            out.features.push(row);
             return;
         }
         if let Some(sketch) = sketch_of(feature) {
