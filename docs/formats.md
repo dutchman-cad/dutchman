@@ -130,8 +130,7 @@ convert the part files, or expect the report to say that no placements were writ
 When the reader identifies a synchronous base body, the report explains that it was modeled
 in synchronous mode, Solid Edge stores no feature steps for that body, and its shape is kept
 as it is. The note applies only to that base body; later ordered features keep their current
-mapping. This mapping awaits a reader pin that emits the identifying feature and verification
-with a public CC0 part and its STEP export. See [Solid Edge](solidedge.md#testing).
+mapping. Verification with a public CC0 part and its STEP export is still open. See [Solid Edge](solidedge.md#testing).
 
 ## Onshape bundles
 

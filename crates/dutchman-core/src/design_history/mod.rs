@@ -725,9 +725,29 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     out.finish(report, &plan)
 }
 
-/// The reader's exact feature tag identifies synchronous modeling, independently of whether
-/// the timeline can be projected. A generic stored body or an empty synchronous section does
-/// not establish this. Only add information: projection and replay keep their existing gates.
+/// The function that makes a synchronous base body. The reader states it as the kind of a
+/// feature it does not map, and as a native option of a stored body.
+const SYNCHRONOUS_FUNCTION: &str = "SEDirectEditFeatureAssocFunc";
+
+fn is_synchronous_body(feature: &Value) -> bool {
+    let Some(operation) = feature.pointer("/definition/operation") else {
+        return false;
+    };
+    let function = match kind(operation) {
+        Some("native") => {
+            text(payload(operation), "kind").and_then(|name| name.strip_prefix("solidedge:"))
+        }
+        Some("stored") => operation
+            .pointer("/value/native_options/solidedge:body-function/value/value")
+            .and_then(Value::as_str),
+        _ => None,
+    };
+    function == Some(SYNCHRONOUS_FUNCTION)
+}
+
+/// The function name identifies synchronous modeling, independently of whether the timeline
+/// can be projected. A generic stored body or an empty synchronous section does not establish
+/// this. Only add information: projection and replay keep their existing gates.
 fn report_synchronous_bodies(design: &Value, report: &mut Report) {
     let mut reported: BTreeSet<_> = report
         .losses()
@@ -739,9 +759,7 @@ fn report_synchronous_bodies(design: &Value, report: &mut Report) {
         let Some(id) = text(feature, "id").filter(|id| id.starts_with("solidedge:")) else {
             continue;
         };
-        if text(feature, "source_tag") == Some("SEDirectEditFeatureAssocFunc")
-            && reported.insert(id.to_owned())
-        {
+        if is_synchronous_body(feature) && reported.insert(id.to_owned()) {
             report.push_coded(Severity::Info, id, CODE_SYNCHRONOUS, SYNCHRONOUS_BASE_BODY);
         }
     }

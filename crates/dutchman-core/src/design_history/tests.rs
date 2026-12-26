@@ -24,10 +24,11 @@ fn synchronous_report_survives_an_unreadable_timeline_and_is_not_duplicated() {
         1,
         "Base body",
         json!({"kind": "stored", "value": {"bodies": [], "tessellations": [],
-            "origin": {"kind": "base"}, "native_options": {}, "source_settings": {}}}),
+            "origin": {"kind": "base"}, "native_options": {"solidedge:body-function":
+                {"kind": "text", "value": {"kind": "literal",
+                    "value": "SEDirectEditFeatureAssocFunc"}}}, "source_settings": {}}}),
     );
     base["id"] = json!("solidedge:design:feature#1");
-    base["source_tag"] = json!("SEDirectEditFeatureAssocFunc");
     let mut wire = serde_json::to_value(design_only(vec![base], Vec::new(), None)).unwrap();
     wire["design"]["containers"] = json!([]);
     let ir = crate::ir_wire::from_value(wire).unwrap();

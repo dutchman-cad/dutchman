@@ -24753,20 +24753,29 @@ fn rename_design(value: &mut Value, namespace: &str) {
     }
 }
 
-/// Synthetic design-layer base body, optionally followed by an ordered extrusion. No native
-/// file is involved: the reader pin need not emit the synchronous feature yet.
-fn synchronous_report_model(tag: &str, ordered: bool, namespace: &str) -> Model {
+const SYNCHRONOUS_FUNCTION: &str = "SEDirectEditFeatureAssocFunc";
+const BODY_FUNCTION: &str = "JMBodyFeatureAssocFunc";
+
+/// A base body as the reader states it once it links the body to its feature.
+fn stored_base(function: &str) -> Value {
     let cube = cadmpeg_ir::examples::unit_cube().unwrap();
     let geometry = serde_json::to_value(&cube.geometry).unwrap();
-    let mut base = design_feature(
-        1,
-        "Base body",
-        json!({"kind": "stored", "value": {"bodies": [geometry["bodies"][0]["id"]],
-            "tessellations": [], "origin": {"kind": "base"},
-            "native_options": {}, "source_settings": {}}}),
-    );
-    base["source_tag"] = json!(tag);
-    let mut features = vec![base];
+    json!({"kind": "stored", "value": {"bodies": [geometry["bodies"][0]["id"]],
+        "tessellations": [], "origin": {"kind": "base"},
+        "native_options": {"solidedge:body-function":
+            {"kind": "text", "value": {"kind": "literal", "value": function}}},
+        "source_settings": {}}})
+}
+
+/// A base body as the reader states it while it does not map the feature.
+fn unmapped_base(function: &str) -> Value {
+    json!({"kind": "native", "value": {"kind": format!("solidedge:{function}"),
+        "native_options": {}, "source_settings": {}}})
+}
+
+/// Synthetic design-layer base body, optionally followed by an ordered extrusion.
+fn synchronous_report_model(base: Value, ordered: bool, namespace: &str) -> Model {
+    let mut features = vec![design_feature(1, "Base body", base)];
     if ordered {
         features.push(design_feature(
             2,
@@ -24786,14 +24795,14 @@ fn synchronous_report_model(tag: &str, ordered: bool, namespace: &str) -> Model 
     model
 }
 
-/// Compare conversion with the same design bearing a generic base-body tag. Report wording
+/// Compare conversion with the same design bearing the generic base-body function. Report wording
 /// is the only permitted difference: preserve geometry, feature statuses and conversion mode.
 fn assert_synchronous_report(model: &Model, expected: bool) {
     let before = serde_json::to_value(&model.ir.geometry).unwrap();
     let mut baseline = model.clone();
-    let mut wire = serde_json::to_value(&baseline.ir).unwrap();
-    wire["design"]["features"][0]["source_tag"] = json!("JMBodyFeatureAssocFunc");
-    baseline.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let wire = serde_json::to_string(&baseline.ir).unwrap();
+    let wire = wire.replace(SYNCHRONOUS_FUNCTION, BODY_FUNCTION);
+    baseline.ir = dutchman_core::ir_wire::from_str(&wire).unwrap();
     let (baseline_document, baseline_report) = projected(baseline);
     let (document, report) = projected(model.clone());
     assert_eq!(serde_json::to_value(&model.ir.geometry).unwrap(), before);
@@ -24821,29 +24830,35 @@ fn assert_synchronous_report(model: &Model, expected: bool) {
         assert_eq!(document["features"][0]["type"], "import");
         assert!(document["features"][0]["step_blob"].as_str().is_some());
     }
-    assert_eq!(
-        report
-            .losses()
-            .iter()
-            .filter(|loss| loss.code.as_deref() != Some(code))
-            .collect::<Vec<_>>(),
-        baseline_report.losses().iter().collect::<Vec<_>>()
-    );
+    let others: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() != Some(code))
+        .map(|loss| format!("{loss:?}").replace(SYNCHRONOUS_FUNCTION, BODY_FUNCTION))
+        .collect();
+    let unchanged: Vec<_> = baseline_report
+        .losses()
+        .iter()
+        .map(|loss| format!("{loss:?}"))
+        .collect();
+    assert_eq!(others, unchanged);
 }
 
 #[test]
 fn synchronous_report_names_a_base_body_once_and_keeps_its_shape() {
     let _integration_test = crate::parallel_test();
-    assert_synchronous_report(
-        &synchronous_report_model("SEDirectEditFeatureAssocFunc", false, "solidedge:"),
-        true,
-    );
+    for base in [stored_base, unmapped_base] {
+        assert_synchronous_report(
+            &synchronous_report_model(base(SYNCHRONOUS_FUNCTION), false, "solidedge:"),
+            true,
+        );
+    }
 }
 
 #[test]
 fn synchronous_report_names_only_the_base_and_preserves_ordered_steps() {
     let _integration_test = crate::parallel_test();
-    let model = synchronous_report_model("SEDirectEditFeatureAssocFunc", true, "solidedge:");
+    let model = synchronous_report_model(stored_base(SYNCHRONOUS_FUNCTION), true, "solidedge:");
     let (document, _) = projected(model.clone());
     assert!(types(&document).iter().any(|(kind, _)| kind == "extrude"));
     assert_synchronous_report(&model, true);
@@ -24852,7 +24867,7 @@ fn synchronous_report_names_only_the_base_and_preserves_ordered_steps() {
 #[test]
 fn synchronous_report_does_not_treat_an_empty_section_as_synchronous_modeling() {
     let _integration_test = crate::parallel_test();
-    let mut model = synchronous_report_model("JMBodyFeatureAssocFunc", true, "solidedge:");
+    let mut model = synchronous_report_model(stored_base(BODY_FUNCTION), true, "solidedge:");
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     wire["design"]["features"].as_array_mut().unwrap().remove(0);
     wire["design"]["containers"][0]["value"]["members"]
@@ -24878,16 +24893,18 @@ fn synchronous_report_does_not_treat_an_empty_section_as_synchronous_modeling() 
 #[test]
 fn synchronous_report_keeps_the_generic_base_body_reason() {
     let _integration_test = crate::parallel_test();
-    assert_synchronous_report(
-        &synchronous_report_model("JMBodyFeatureAssocFunc", false, "solidedge:"),
-        false,
-    );
+    for base in [stored_base, unmapped_base] {
+        assert_synchronous_report(
+            &synchronous_report_model(base(BODY_FUNCTION), false, "solidedge:"),
+            false,
+        );
+    }
 }
 
 #[test]
 fn synchronous_report_requires_solid_edge_feature_identity() {
     let _integration_test = crate::parallel_test();
-    let mut model = synchronous_report_model("SEDirectEditFeatureAssocFunc", false, "f3d:");
+    let mut model = synchronous_report_model(stored_base(SYNCHRONOUS_FUNCTION), false, "f3d:");
     model.source_file = Some("cube.f3d".to_owned());
     assert_synchronous_report(&model, false);
 }

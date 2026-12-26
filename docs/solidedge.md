@@ -43,12 +43,12 @@ The steps below track detection, geometry, and the remaining history and assembl
 
 ## Testing
 
-The synchronous-mode report uses the exact design-feature tag
-`SEDirectEditFeatureAssocFunc` on a `solidedge:` feature identity. A generic
+The synchronous-mode report uses the function name `SEDirectEditFeatureAssocFunc` of a
+`solidedge:` feature. The reader states it as the kind of a feature it does not map, or as the
+native option `solidedge:body-function` of a stored body. A generic
 `JMBodyFeatureAssocFunc` base body does not establish synchronous modeling. The reader's
 `solidedge/feature.synchronous-empty-assumed` note means the synchronous section is empty
-and the part is ordered; it does not trigger this report. The current reader pin may not
-emit the identifying feature yet. Synthetic CADIR tests cover the report mapping; verification
+and the part is ordered; it does not trigger this report. Synthetic CADIR tests cover the report mapping; verification
 with a public CC0 synchronous part and its matching STEP export remains open.
 
 Native Solid Edge fixtures are not included. Design-history tests build synthetic CADIR

@@ -344,8 +344,9 @@ profile geometry; the sketch's history row carries `source_properties.constructi
 version. See [the port audit](cadir-v11.md).
 
 `solidedge/feature.synchronous-base-body` (Info, stage `map`, subject the design-feature ID)
-identifies a synchronous base body by the exact `SEDirectEditFeatureAssocFunc` source tag
-on a `solidedge:` feature. Its message and plain summary explain that Solid Edge stores no
+identifies a synchronous base body by the function name `SEDirectEditFeatureAssocFunc` of a
+`solidedge:` feature: the kind of a native operation, or the native option
+`solidedge:body-function` of a stored body. Its message and plain summary explain that Solid Edge stores no
 feature steps for that body and its shape is kept as it is. It adds no report fields or schema
 version and changes no history status or exit code. A generic `JMBodyFeatureAssocFunc` base
 body and `solidedge/feature.synchronous-empty-assumed` do not trigger this note.
