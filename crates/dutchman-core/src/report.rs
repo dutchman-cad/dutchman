@@ -1423,6 +1423,26 @@ impl Report {
         }
     }
 
+    /// Whether [`Report::saw`] has no room left, so that no further name is recorded.
+    pub(crate) fn names_full(&self) -> bool {
+        self.names.len() >= MAX_NAMES
+    }
+
+    /// Records every name `seen` holds, or none and `false` when either report may lack the
+    /// room for all of them.
+    pub(crate) fn saw_every(&mut self, seen: Self) -> bool {
+        let new = seen
+            .names
+            .iter()
+            .filter(|name| !self.names.contains(*name))
+            .count();
+        if seen.names.len() >= MAX_NAMES || self.names.len().saturating_add(new) > MAX_NAMES {
+            return false;
+        }
+        self.names.extend(seen.names);
+        true
+    }
+
     /// Every name the conversion met (see [`Report::saw`]).
     pub fn names(&self) -> &std::collections::BTreeSet<String> {
         &self.names

@@ -573,6 +573,34 @@ mod tests {
         dir
     }
 
+    #[test]
+    fn listed_insertions_free_the_kept_history_and_read_the_same() {
+        let count = || crate::design_history::PROJECTIONS.with(std::cell::Cell::get);
+        let cube = include_bytes!("../../tests/fixtures/generated_unit_cube.f3d");
+        let read = |path: &Path| {
+            std::fs::write(path, cube).unwrap();
+            let search = crate::PartSearch {
+                threads: 1,
+                ..Default::default()
+            };
+            let mut report = Report::default();
+            let start = count();
+            let model = crate::read_in(Format::FusionArchive, path, &search, &mut report).unwrap();
+            (model, report, count() - start)
+        };
+        let listed = export_folder();
+        let alone = tempfile::tempdir().unwrap();
+        let (fresh, fresh_report, projections) = read(&listed.path().join("Asm v1.f3d"));
+        let (shared, shared_report, once) = read(&alone.path().join("Asm v1.f3d"));
+        assert_eq!((projections, once), (2, 1));
+        assert_eq!(fresh.ir, shared.ir);
+        assert_eq!(
+            format!("{:?}", fresh.assembly),
+            format!("{:?}", shared.assembly)
+        );
+        assert_eq!(fresh_report.losses(), shared_report.losses());
+    }
+
     fn insertion(key: usize, name: &str, x: f64) -> Value {
         json!({"id": format!("synthetic:assembly:occurrence#{key}"), "ordinal": key, "name": name,
                "parent": {"kind": "root"},

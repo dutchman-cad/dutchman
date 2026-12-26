@@ -315,6 +315,45 @@ pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
+    #[cfg(test)]
+    PROJECTIONS.with(|count| count.set(count.get().saturating_add(1)));
+    project_rows(ir, report)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread has called [`project`].
+    pub(crate) static PROJECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The rows [`project`] gave one document, `None` when it gave none. The decoder projects the
+/// history to say what it holds; the assembly reader takes the same rows instead of projecting
+/// them again. They stand only for that document as it was: whoever changes it drops them.
+///
+/// This serves a Fusion file read by its path that inserts no design from an export folder and
+/// has no hidden body to leave out. Other readers, the slices of an assembly and the writers
+/// still project the documents they work on.
+pub(crate) struct Projection(Option<Value>);
+
+/// Where the decoder leaves the projection for a caller that wants it.
+pub(crate) type KeepProjection<'a> = Option<&'a std::cell::Cell<Option<Projection>>>;
+
+impl Projection {
+    pub(crate) fn new(ir: &CadIr, report: &mut Report) -> Self {
+        Self(project(ir, report).map(|(rows, _)| rows))
+    }
+
+    pub(crate) fn into_rows(self) -> Option<Value> {
+        self.0
+    }
+
+    /// Whether projecting `ir` now gives these rows. As slow as projecting: for assertions.
+    pub(crate) fn matches(&self, ir: &CadIr) -> bool {
+        project_rows(ir, &mut Report::default()).map(|(rows, _)| rows) == self.0
+    }
+}
+
+fn project_rows(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     let design = serde_json::to_value(&ir.design).ok()?;
     project_design(ir, &design, report)
 }

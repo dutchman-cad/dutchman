@@ -311,6 +311,7 @@ pub fn assembly_references(
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
                 &search.layers,
+                None,
             )
         };
         let Ok(model) = decode(Format::FusionArchive, input, &mut Report::default()) else {
@@ -347,6 +348,7 @@ pub fn assembly_references(
             search.board_variant.as_deref(),
             search.models_dir.as_deref(),
             &search.layers,
+            None,
         )?;
         return Ok(alibre_companions::component_files(input, &model));
     }
@@ -364,6 +366,7 @@ pub fn assembly_references(
         search.board_variant.as_deref(),
         search.models_dir.as_deref(),
         &search.layers,
+        None,
     )?;
     let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
@@ -488,6 +491,8 @@ pub fn read_with_progress(
     }
     let read = std::sync::Mutex::new(std::collections::BTreeSet::new());
     let finder = locate::Finder::new(search);
+    // The input's own history rows, which gathering its components needs again.
+    let kept = std::cell::Cell::new(None);
     let decode_design =
         |format: Format, path: &Path, report: &mut Report| -> Result<Model, Error> {
             let model = decode_file(
@@ -501,6 +506,7 @@ pub fn read_with_progress(
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
                 &search.layers,
+                (path == input).then_some(&kept),
             )?;
             source_version::record(report, path, input, &model.ir.native);
             // The codec owns Fusion archive members; do not count the whole archive as one.
@@ -534,12 +540,16 @@ pub fn read_with_progress(
         report.push_at(Stage::Input, Severity::Info, "parts search", searched);
     }
     // A Fusion assembly from a bulk export: the designs it inserts are in the export folder.
+    let mut projection = kept.take();
     let inserted = if format == Format::FusionArchive {
-        if let (Some(progress), Some(Ok(listing))) = (
-            progress,
-            export_folder::inserted(input, search.project.as_deref()),
-        ) {
-            progress.designs_total(1 + listing.references.len() as u64);
+        if let Some(Ok(listing)) = export_folder::inserted(input, search.project.as_deref()) {
+            if let Some(progress) = progress {
+                progress.designs_total(1 + listing.references.len() as u64);
+            }
+            // Decoding the inserted designs needs the memory more than the rows save time.
+            if !listing.references.is_empty() {
+                projection = None;
+            }
         }
         assembly::resolve_inserted(
             &model,
@@ -559,6 +569,7 @@ pub fn read_with_progress(
         finder.threads,
         search.part_positions,
         report,
+        projection,
     );
     report.note_part_positions(search.part_positions);
     if matches!(format, Format::FusionArchive | Format::FusionMultiDocument) {
@@ -625,6 +636,7 @@ fn local_components(
         threads,
         positions,
         report,
+        None,
     );
 }
 
@@ -636,9 +648,10 @@ fn local_components_with(
     threads: usize,
     positions: PartPositions,
     report: &mut Report,
+    projection: Option<design_history::Projection>,
 ) {
     if model.assembly.is_none() {
-        match assembly::local(model, inserted, threads, positions, report) {
+        match assembly::local(model, inserted, threads, positions, report, projection) {
             assembly::Components::None => {}
             // The writer reports the assembly's joint notes: what it leaves out depends on
             // what it can build.
@@ -791,7 +804,7 @@ pub fn read_bytes(
     }
     report.saw(&name.display().to_string());
     names::saw_stored(&name.display().to_string(), report);
-    let mut model = decode_bytes(format, name, bytes, report, None)?;
+    let mut model = decode_bytes(format, name, bytes, report, None, None)?;
     local_components(&mut model, 1, PartPositions::Smart, report);
     report.note_part_positions(PartPositions::Smart);
     if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
@@ -816,6 +829,7 @@ fn decode_file(
     variant: Option<&str>,
     models_dir: Option<&Path>,
     layers: &[module::LayerMapping],
+    keep: design_history::KeepProjection<'_>,
 ) -> Result<Model, Error> {
     if !format.can_convert() {
         return Err(Error::NotSupportedYet { format });
@@ -846,7 +860,7 @@ fn decode_file(
             &Default::default(),
             report,
         )?;
-        return source::finish_decoded(format, model, false, report);
+        return source::finish_decoded(format, model, false, report, None);
     }
     let input_name = input.file_name().map(|name| name.to_string_lossy());
     let opening = progress.map(|p| p.step(StepKind::Opening, input_name.as_deref(), None, None));
@@ -857,7 +871,7 @@ fn decode_file(
         source,
     })?;
     drop(opening);
-    decode_bytes(format, input, &bytes, report, progress)
+    decode_bytes(format, input, &bytes, report, progress, keep)
 }
 
 /// Decodes one file's `bytes` (named `input`) into the neutral model, the way
@@ -868,8 +882,9 @@ fn decode_bytes(
     bytes: &[u8],
     report: &mut Report,
     progress: Option<&Progress<'_>>,
+    keep: design_history::KeepProjection<'_>,
 ) -> Result<Model, Error> {
-    source::decode_source_bytes(format, input, bytes, false, report, progress)
+    source::decode_source_bytes(format, input, bytes, false, report, progress, keep)
 }
 
 /// Converts the file at `input` into `output` through `writer`, replacing an existing output.
@@ -1287,6 +1302,19 @@ mod tests {
         let mut report = Report::default();
         local_components(&mut model, 1, PartPositions::FirstPlaced, &mut report);
         assert!(report.completeness().is_none());
+    }
+
+    #[test]
+    fn reading_a_fusion_design_projects_its_history_once() {
+        let count = || design_history::PROJECTIONS.with(std::cell::Cell::get);
+        for fixture in ["generated_unit_cube.f3d", "extrude_two_sided_signs.f3d"] {
+            let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures")
+                .join(fixture);
+            let before = count();
+            read(Format::FusionArchive, &input, &mut Report::default()).unwrap();
+            assert_eq!(count() - before, 1, "{fixture}");
+        }
     }
 
     #[test]
@@ -1733,6 +1761,7 @@ mod missing_links_tests {
                 None,
                 None,
                 &[],
+                None,
             )
             .unwrap();
             // Save the assembly under the name its own root component carries (a placed
