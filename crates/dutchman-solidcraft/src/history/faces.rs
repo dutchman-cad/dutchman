@@ -763,9 +763,17 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
         }
         for (face, look) in faces.iter().zip(painted) {
             let Some(look) = look else { continue };
-            let written = if Some(&look) == body_look.as_ref() {
+            let written = if Some(&look) == body_look.as_ref()
+                || super::import_face_looks::already_styled(
+                    ctx,
+                    name,
+                    face,
+                    &look,
+                    body_look.as_ref(),
+                ) {
                 true
             } else if let Some(point) = appearance_point(ctx, face).and_then(|p| placed(body, p)) {
+                // Imported face names are uncertain; a wrong name can color a different face.
                 out.push(json!({"body": name, "point": point, "look": look}));
                 true
             } else {

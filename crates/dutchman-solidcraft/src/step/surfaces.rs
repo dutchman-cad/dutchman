@@ -1,5 +1,7 @@
 //! Restate chosen solids of an encoded STEP as separate open surfaces, without changing any
 //! point, curve or surface.
+pub(super) mod face_styles;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 

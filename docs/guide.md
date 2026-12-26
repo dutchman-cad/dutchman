@@ -569,8 +569,8 @@ Appearance or attribute bindings for one placed instance or an evaluation state 
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
 
-We retain resolved body and face base colors, alpha opacity, and appearance names as
-copied look labels. We carry an opaque PBR response only when the decoded appearance
+We retain resolved body and face base colors and alpha opacity. Where a look is needed,
+we keep appearance names as copied look labels. We carry an opaque PBR response only when the decoded appearance
 states all three neutral properties: `metallic` (0–1), `roughness` (0.045–1), and
 `dielectric_ior` (1–3). We do not invent missing values or clamp native source values. Parts-package parts
 and overlays keep their format defaults: IOR 1.5 and a minimum roughness of 0.045.
@@ -580,6 +580,13 @@ name is a label, not a request to substitute a similarly named SolidCraft recipe
 We cannot create a physical material from an appearance without a stated density.
 The STEP loss describes the embedded geometry payload; resolved looks stored beside
 that payload can preserve more than STEP's base color.
+
+We leave out repeated face looks on unchanged STEP imports only when the embedded
+STEP proves the same face has the same rounded color and opacity. Body looks,
+rebuilt history, uncertain face matches, and changes to opacity keep their face looks.
+We currently prove matches for planar faces with straight boundaries. Curved faces and
+placed bodies retain their looks when we cannot establish the match. We keep point selections
+for remaining face looks because imported face names are uncertain.
 
 We retry unresolved face appearance points with a finer bounded surface-parameter grid,
 including thin rims around holes. We keep points on the exact surface and check them

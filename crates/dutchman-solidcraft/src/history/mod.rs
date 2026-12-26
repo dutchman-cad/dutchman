@@ -26,6 +26,7 @@ pub(crate) mod faces;
 mod helix;
 mod helpers;
 mod hole;
+mod import_face_looks;
 pub(crate) mod infer;
 mod loft;
 mod modify;
@@ -817,6 +818,7 @@ pub(crate) fn imported_restated(
         .map(|body| body.id.as_str())
         .collect();
     let names = faces::import_names(&mut ctx, &ids, Some(step));
+    import_face_looks::record(&mut ctx, step, &names);
     let face_looks = faces::looks(&mut ctx, report);
     let hidden_bodies = hidden_bodies(&ctx);
     Ok(History {
@@ -1318,6 +1320,8 @@ pub(crate) struct Context<'a> {
     default_bodies: BTreeMap<String, String>,
     /// Region of each explicitly named imported shape.
     imported_regions: BTreeMap<String, String>,
+    /// Proven face looks carried by the exact STEP payload, by imported body name and face id.
+    imported_face_looks: BTreeMap<(String, String), Value>,
     /// Bodies proven to produce no solid/surface shape in the STEP restatement.
     unwritten_bodies: BTreeSet<String>,
     /// Resolved frames of earlier nonbuilding datum planes.
@@ -1412,6 +1416,7 @@ impl<'a> Context<'a> {
             confirming_consumed_bodies: false,
             default_bodies: BTreeMap::new(),
             imported_regions: BTreeMap::new(),
+            imported_face_looks: BTreeMap::new(),
             unwritten_bodies: BTreeSet::new(),
             planes: BTreeMap::new(),
             builds: false,
@@ -2893,6 +2898,7 @@ fn map_into(
     history.params = params;
     params::unsigned_dimensions(&mut history, &ctx);
     let mut appearance_report = Report::default();
+    import_face_looks::record_history(&mut ctx, &history.features);
     history.face_looks = faces::looks(&mut ctx, &mut appearance_report);
     // A partial prefix becomes a hidden editable copy. Its unnamed final
     // bodies are mapped by the visible original's Import instead.
