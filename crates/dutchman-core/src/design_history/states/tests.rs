@@ -1307,7 +1307,8 @@ fn only_an_edge_of_a_wire_body_without_faces_is_marked_as_saved() {
     let without_body = |after: &mut Value| {
         after["faces"][0]["shell"] = json!("synthetic:earlier:shell#lost");
     };
-    let lost: [(&str, &dyn Fn(&mut Value)); 6] = [
+    type Change<'a> = &'a dyn Fn(&mut Value);
+    let lost: [(&str, Change); 6] = [
         ("body", &row("bodies", "unstated", json!("members"))),
         (
             "region",
