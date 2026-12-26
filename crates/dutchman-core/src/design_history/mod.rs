@@ -618,6 +618,7 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         }
         match spatial::project(&design, id) {
             Ok((mut row, entities, constraints)) => {
+                report_uncarried_relations(&mut row, text(record, "name").unwrap_or(id), report);
                 if let Some(fields) = row.as_object_mut() {
                     fields.remove("construction_notes");
                     if let Some(profiles) = plan.spatial_profiles.sketches.get(id) {
@@ -1087,6 +1088,7 @@ impl Plan {
             );
             match built {
                 Ok((mut sketch, entities, constraints)) => {
+                    report_uncarried_relations(&mut sketch, &header.name, report);
                     if let Some(notes) = sketch
                         .as_object_mut()
                         .and_then(|s| s.remove("construction_notes"))
@@ -1453,6 +1455,16 @@ fn unsupported_envelope(feature: &Value) -> Option<String> {
         }
     }
     None
+}
+
+/// Moves the note on a 3D sketch's uncarried relations from its row to the report.
+fn report_uncarried_relations(sketch: &mut Value, name: &str, report: &mut Report) {
+    if let Some(Value::String(note)) = sketch
+        .as_object_mut()
+        .and_then(|fields| fields.remove("relation_note"))
+    {
+        report.push(Severity::Info, name, note);
+    }
 }
 
 /// The rows written so far.

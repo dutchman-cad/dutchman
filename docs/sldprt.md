@@ -373,6 +373,10 @@ Literal translations and rotations use the axes left by earlier steps. Geometric
 plane constraints alone still stop with the unresolved-origin reason when they
 do not specify the sketch frame.
 
+A 3D sketch with relations or dimensions keeps its lines and points where SolidWorks last
+solved them. The relations and dimensions themselves are not carried yet, and the report
+says how many were left out. A sweep along the sketch's lines maps as it does without them.
+
 When the source leaves a picked 3D sketch entity's construction state unstated,
 Dutchman reads it as profile geometry and reports the same construction-state note as for
 a flat sketch. Entities nothing picks remain construction helpers, with their

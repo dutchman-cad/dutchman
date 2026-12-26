@@ -3804,6 +3804,100 @@ fn spatial_unknown_construction_converts_with_the_flat_sketch_note() {
 }
 
 #[test]
+fn a_sweep_follows_a_solidworks_3d_sketch_with_a_relation_and_a_dimension() {
+    let sketch = "sldprt:model:spatial-sketch#1";
+    let entity_id = |n: u32| format!("sldprt:model:spatial-sketch-entity#{n}");
+    let pick = |targets: Vec<Value>| {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":targets
+            .into_iter().map(|target| json!({"target":target})).collect::<Vec<_>>()}})
+    };
+    let mut section = pick(vec![json!({"kind":"sketch","value":sketch_id(1)})]);
+    section["kind"] = json!("profile");
+    let path = pick(
+        [1, 2]
+            .map(|n| json!({"kind":"spatial_sketch_entity","value":entity_id(n)}))
+            .into(),
+    );
+    let ir = design_only(
+        vec![
+            feature(1, "Section", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Path", json!({"kind":"spatial_sketch","value":sketch})),
+            feature(
+                3,
+                "Rod",
+                json!({"kind":"sweep","value":{
+                    "section":section,"path":path,"controls":{},"guides":[],"limits":{},
+                    "output":{"body":{"kind":"solid"},"boolean":new_body()},
+                    "native_options":{},"source_settings":{}}}),
+            ),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let entity = |n: u32, origin: Value, direction: Value, length: f64| {
+        json!({"id":entity_id(n),"sketch":sketch,"construction":false,"roles":[],
+            "native_options":{},"source_settings":{},
+            "definition":{"kind":"free","value":{"kind":"bounded","value":{
+                "carrier":{"kind":"line","origin":origin,"direction":direction},
+                "range":[0.0,length]}}}})
+    };
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["spatial_sketches"] = json!([{
+        "id":sketch,"owner":feature_id(2),"solve":{"status":"current"},
+        "native_options":{},"source_settings":{}
+    }]);
+    wire["design"]["spatial_sketch_entities"] = json!([
+        entity(
+            1,
+            json!({"x":0.0,"y":0.0,"z":0.0}),
+            json!({"x":0.0,"y":0.0,"z":1.0}),
+            30.0
+        ),
+        entity(
+            2,
+            json!({"x":0.0,"y":0.0,"z":30.0}),
+            json!({"x":1.0,"y":0.0,"z":0.0}),
+            20.0
+        ),
+        {"id":entity_id(3),"sketch":sketch,"construction":true,"roles":[],
+            "native_options":{},"source_settings":{},"definition":{"kind":"free","value":{
+                "kind":"point","value":{"x":20.0,"y":0.0,"z":30.0}}}},
+    ]);
+    wire["design"]["spatial_sketch_constraints"] = json!([
+        {"id":"sldprt:model:sketch-constraint#1","sketch":sketch,
+            "relation":{"kind":"native","value":{"kind":"along_z",
+                "operands":[{"kind":"entity","value":entity_id(1)}],"values":[]}},
+            "native_options":{"sldprt:operand.0.kind":{"kind":"text","value":lit(json!("line"))}},
+            "source_settings":{}},
+        {"id":"sldprt:model:sketch-constraint#2","sketch":sketch,
+            "relation":{"kind":"distance","value":{
+                "a":{"kind":"entity","value":entity_id(3)},"b":{"kind":"entity","value":entity_id(1)},
+                "along":{"kind":"aligned"},"value":lit(json!(20.0))}},
+            "native_options":{},"source_settings":{}},
+    ]);
+    let mut ir = crate::ir_wire::from_value(wire).unwrap();
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{report:?}");
+    let projected = rows(&ir);
+    assert_eq!(operation(&projected[1])["kind"], "spatial_sketch");
+    assert_eq!(operation(&projected[2])["kind"], "sweep");
+    assert_eq!(
+        operation(&projected[2])["value"]["path"]["value"]["curves"],
+        json!([entity_id(1), entity_id(2)])
+    );
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.detail.contains("of this 3D sketch not carried"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{report:?}");
+    assert_eq!(notes[0].subject, "Path");
+    assert_eq!(notes[0].severity, crate::Severity::Info);
+    assert!(notes[0].detail.starts_with("2 "));
+}
+
+#[test]
 fn geometry_free_native_requires_equal_stored_states_and_no_consumers() {
     for case in [
         "equal",

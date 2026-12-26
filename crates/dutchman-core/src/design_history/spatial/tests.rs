@@ -165,3 +165,55 @@ fn mixed_unstated_entities_keep_unused_helpers_and_mark_the_picked_sketch() {
     assert_eq!(sketch["construction_stated"], false);
     assert_eq!(sketch["construction_notes"].as_array().unwrap().len(), 1);
 }
+
+fn with_solidworks_relations(sketch: &str) -> Value {
+    let mut source = design();
+    source["spatial_sketches"][0]["id"] = json!(sketch);
+    source["spatial_sketch_entities"][0]["sketch"] = json!(sketch);
+    source["spatial_sketch_constraints"] = json!([
+        {"id":"along","sketch":sketch,"relation":{"kind":"native","value":{
+            "kind":"along_z","operands":[{"kind":"entity","value":"e"}],"values":[]}},
+            "native_options":{"sldprt:operand.0.kind":{"kind":"text","value":{
+                "kind":"literal","value":"line"}}},"source_settings":{}},
+        {"id":"distance","sketch":sketch,"relation":{"kind":"distance","value":{
+            "a":{"kind":"entity","value":"e"},"b":{"kind":"entity","value":"e"},
+            "along":{"kind":"aligned"},"value":{"kind":"parameter","value":"p"}}},
+            "native_options":{},"source_settings":{}}
+    ]);
+    source
+}
+
+#[test]
+fn solidworks_relations_leave_the_solved_curves_and_are_counted() {
+    let id = "sldprt:model:spatial-sketch#s";
+    let mut source = with_solidworks_relations(id);
+    let (sketch, entities, constraints) = project(&source, id).unwrap();
+    assert_eq!(entities.len(), 1);
+    assert_eq!(
+        entities[0]["geometry"]["end"],
+        json!({"x":4.0,"y":6.0,"z":9.0})
+    );
+    assert!(constraints.is_empty());
+    let note = sketch["relation_note"].as_str().unwrap();
+    assert!(
+        note.starts_with("2 relations and dimensions of this 3D sketch not carried"),
+        "{note}"
+    );
+
+    source["spatial_sketch_constraints"] = json!([]);
+    let (sketch, _, _) = project(&source, id).unwrap();
+    assert!(sketch.get("relation_note").is_none());
+}
+
+#[test]
+fn relations_outside_the_two_solidworks_forms_still_refuse_the_sketch() {
+    // The same relations of another source.
+    let source = with_solidworks_relations("s");
+    assert!(project(&source, "s").is_err());
+    // A form the SolidWorks reader does not state.
+    let id = "sldprt:model:spatial-sketch#s";
+    let mut source = with_solidworks_relations(id);
+    source["spatial_sketch_constraints"][1]["relation"]["value"]["along"] =
+        json!({"kind":"horizontal"});
+    assert!(project(&source, id).is_err());
+}
