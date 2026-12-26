@@ -208,6 +208,47 @@ pub fn record(
 /// The options that change what is written, and the folders part files are searched in (named
 /// like the source: relative to `folder`, else absolute), so a later run can convert the same way.
 fn options_json(options: &ConvertOptions, _report: &Value, folder: &Path) -> Result<Value, String> {
+    // Exhaustive on purpose: every new option needs a link-record decision here.
+    let ConvertOptions {
+        to,
+        preset,
+        import_only: _,    // Recorded in the effective history choice below.
+        no_sketches: _,    // Recorded in the effective sketches choice below.
+        no_joints: _,      // Recorded in the effective joints choice below.
+        part_positions: _, // Recorded through effective_part_positions, including the alias.
+        stored_placements: _,
+        stand_up: _, // Recorded through stand_up_choice, including keep-axes.
+        no_stand_up: _,
+        solidcraft_version: _, // Record the resolved target, even when it was automatic.
+        part,
+        project,
+        search,
+        layers,
+        file_layers: _, // write_for_report folds this input's choices into layers first.
+        copper,
+        board_bodies,
+        board_mask,
+        board_variant,
+        models_dir,
+        no_memory_check,
+        board_bodies_explicit: _, // Desktop settings provenance, not a conversion choice.
+        threads: _,               // Worker scheduling is chosen for the current machine.
+        diagnostics_threads: _,   // Current front-end concurrency, not design intent.
+        telemetry_entry: _,       // Attribution and diagnostics belong to the current run.
+        telemetry_fusion_inputs: _,
+        diagnostics: _,
+        diagnostics_default: _,
+        diagnostics_salt: _,
+        solidcraft: _, // Verification uses the current app/Sync context and installed CLI.
+        no_verify: _,
+        verify: _,
+        verify_timeout: _,
+        freecad_timeout: _,
+        write_replay: _,   // Optional sidecar, not part of the written design.
+        no_link_record: _, // A conversion without a record cannot be synchronized.
+        replace: _,        // Sync stages and publishes the existing output itself.
+        no_clobber: _,
+    } = options;
     let choices = options.choices();
     let target = options
         .solidcraft_version
@@ -215,40 +256,83 @@ fn options_json(options: &ConvertOptions, _report: &Value, folder: &Path) -> Res
             dutchman_solidcraft::SolidCraftVersion::detected(&options.verification())
         })
         .to_string();
-    let project = options
-        .project
+    let project = project
         .as_deref()
         .map(|path| source_path(folder, path))
         .transpose()?;
-    let search = options
-        .search
+    let search = search
         .iter()
         .map(|path| source_path(folder, path))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({
-        "to": match options.to {
+    let mut recorded = json!({
+        "to": match to {
             OutputFormat::Solidcraft => "solidcraft",
             OutputFormat::Freecad => "freecad",
             OutputFormat::Fcstd => "fcstd",
             OutputFormat::Dxf => "dxf",
             OutputFormat::Solidworks => "solidworks",
         },
-        "preset": options.preset.name(),
+        "preset": preset.name(),
         "history": choices.history,
         "sketches": choices.sketches,
         "joints": choices.joints,
         "part_positions": options.effective_part_positions().name(),
         "stand_up": options.stand_up_choice(),
         "solidcraft_version": target,
-        "part": options.part.map(|part| json!({
+        "part": part.map(|part| json!({
             "number": part.number,
             "children": part.children,
             "stop_at_feature": part.stop_at_feature,
         })),
         "project": project,
         "search": search,
-        "layers": options.layers,
-    }))
+        "layers": layers,
+    });
+    let defaults = ConvertOptions::default();
+    if let Some(fields) = recorded.as_object_mut() {
+        // Leave default conversions byte for byte as before, including other formats.
+        if *copper != defaults.copper {
+            fields.insert("copper".to_owned(), json!(copper.name()));
+        }
+        if *board_bodies != defaults.board_bodies {
+            fields.insert("board_bodies".to_owned(), json!(board_bodies.name()));
+        }
+        if *board_mask != defaults.board_mask {
+            fields.insert("board_mask".to_owned(), json!(board_mask.name()));
+        }
+        if let Some(variant) = board_variant {
+            fields.insert("board_variant".to_owned(), json!(variant));
+        }
+        if let Some(path) = models_dir {
+            fields.insert("models_dir".to_owned(), json!(source_path(folder, path)?));
+        }
+        if *no_memory_check {
+            fields.insert("no_memory_check".to_owned(), json!(true));
+        }
+    }
+    Ok(recorded)
+}
+
+/// Missing choices keep the older behavior; present choices must be understood, including
+/// their JSON type, rather than silently changing the design on a later conversion.
+fn recorded_text<'a>(recorded: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    recorded
+        .get(key)
+        .map(|value| value.as_str().ok_or_else(|| unreadable_option(key, value)))
+        .transpose()
+}
+
+fn unreadable_option(key: &str, value: &Value) -> String {
+    format!("Cannot read options.{key} value {value} in the link record; convert the source file again to recreate the link record")
+}
+
+fn recorded_choice<T: std::str::FromStr>(recorded: &Value, key: &str) -> Result<Option<T>, String> {
+    recorded_text(recorded, key)?
+        .map(|name| {
+            name.parse()
+                .map_err(|_| unreadable_option(key, &json!(name)))
+        })
+        .transpose()
 }
 
 /// The options `record` was converted with, to convert its source again the same way. Folders it
@@ -269,6 +353,21 @@ pub fn options_from_record(record: &Value, folder: &Path) -> Result<ConvertOptio
         },
         ..ConvertOptions::default()
     };
+    if let Some(copper) = recorded_choice(recorded, "copper")? {
+        options.copper = copper;
+    }
+    if let Some(bodies) = recorded_choice(recorded, "board_bodies")? {
+        options.board_bodies = bodies;
+    }
+    if let Some(mask) = recorded_choice(recorded, "board_mask")? {
+        options.board_mask = mask;
+    }
+    options.board_variant = recorded_text(recorded, "board_variant")?.map(str::to_owned);
+    if let Some(value) = recorded.get("no_memory_check") {
+        options.no_memory_check = value
+            .as_bool()
+            .ok_or_else(|| unreadable_option("no_memory_check", value))?;
+    }
     if let Some(value) = recorded.get("layers") {
         options.layers = serde_json::from_value(value.clone())
             .map_err(|e| format!("Could not read layer mappings: {e}"))?;
@@ -311,6 +410,7 @@ pub fn options_from_record(record: &Value, folder: &Path) -> Result<ConvertOptio
         }
     };
     options.project = text("project").map(folder_path);
+    options.models_dir = recorded_text(recorded, "models_dir")?.map(folder_path);
     options.search = recorded
         .get("search")
         .and_then(Value::as_array)
@@ -433,6 +533,203 @@ fn fetch_url(input: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn legacy_options() -> Value {
+        json!({
+            "to": "solidcraft", "preset": "standard",
+            "history": true, "sketches": true, "joints": true,
+            "part_positions": "smart", "stand_up": null,
+            "solidcraft_version": "0.44.1", "part": null,
+            "project": null, "search": [], "layers": [],
+        })
+    }
+
+    fn board_round_trip(options: &ConvertOptions, folder: &Path) -> (Value, ConvertOptions) {
+        let value = options_json(options, &json!({}), folder).unwrap();
+        let restored = options_from_record(&json!({"options": value}), folder).unwrap();
+        (value, restored)
+    }
+
+    #[test]
+    fn board_options_defaults_leave_the_serialized_options_unchanged() {
+        let options = ConvertOptions {
+            solidcraft_version: Some("0.44.1".parse().unwrap()),
+            ..Default::default()
+        };
+        let (value, _) = board_round_trip(&options, Path::new("."));
+        assert_eq!(
+            serde_json::to_vec(&value).unwrap(),
+            serde_json::to_vec(&legacy_options()).unwrap()
+        );
+    }
+
+    #[test]
+    fn board_options_missing_in_older_records_restore_defaults() {
+        let options =
+            options_from_record(&json!({"options": legacy_options()}), Path::new(".")).unwrap();
+        let defaults = ConvertOptions::default();
+        assert_eq!(options.copper, defaults.copper);
+        assert_eq!(options.board_bodies, defaults.board_bodies);
+        assert_eq!(options.board_mask, defaults.board_mask);
+        assert_eq!(options.board_variant, defaults.board_variant);
+        assert_eq!(options.models_dir, defaults.models_dir);
+        assert_eq!(options.no_memory_check, defaults.no_memory_check);
+    }
+
+    #[test]
+    fn board_options_copper_round_trip() {
+        let options = ConvertOptions {
+            copper: dutchman_core::CopperLayers::All,
+            solidcraft_version: Some("0.44.1".parse().unwrap()),
+            ..Default::default()
+        };
+        let (mut value, restored) = board_round_trip(&options, Path::new("."));
+        assert_eq!(
+            value.as_object_mut().unwrap().remove("copper"),
+            Some(json!("all"))
+        );
+        assert_eq!(value, legacy_options());
+        assert_eq!(restored.copper, options.copper);
+    }
+
+    #[test]
+    fn board_options_bodies_round_trip() {
+        for bodies in [
+            dutchman_core::BoardBodies::Standard,
+            dutchman_core::BoardBodies::None,
+        ] {
+            let options = ConvertOptions {
+                board_bodies: bodies,
+                solidcraft_version: Some("0.44.1".parse().unwrap()),
+                ..Default::default()
+            };
+            let (mut value, restored) = board_round_trip(&options, Path::new("."));
+            assert_eq!(
+                value.as_object_mut().unwrap().remove("board_bodies"),
+                Some(json!(bodies.name()))
+            );
+            assert_eq!(value, legacy_options());
+            assert_eq!(restored.board_bodies, bodies);
+        }
+    }
+
+    #[test]
+    fn board_options_mask_round_trip() {
+        let options = ConvertOptions {
+            board_mask: dutchman_core::BoardMask::Flat,
+            solidcraft_version: Some("0.44.1".parse().unwrap()),
+            ..Default::default()
+        };
+        let (mut value, restored) = board_round_trip(&options, Path::new("."));
+        assert_eq!(
+            value.as_object_mut().unwrap().remove("board_mask"),
+            Some(json!("flat"))
+        );
+        assert_eq!(value, legacy_options());
+        assert_eq!(restored.board_mask, options.board_mask);
+    }
+
+    #[test]
+    fn board_options_variant_round_trip() {
+        let options = ConvertOptions {
+            board_variant: Some("Assembly B".to_owned()),
+            solidcraft_version: Some("0.44.1".parse().unwrap()),
+            ..Default::default()
+        };
+        let (mut value, restored) = board_round_trip(&options, Path::new("."));
+        assert_eq!(
+            value.as_object_mut().unwrap().remove("board_variant"),
+            Some(json!("Assembly B"))
+        );
+        assert_eq!(value, legacy_options());
+        assert_eq!(restored.board_variant, options.board_variant);
+    }
+
+    #[test]
+    fn board_options_models_directory_round_trip_and_relocation() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("out");
+        let options = ConvertOptions {
+            models_dir: Some(dir.path().join("models")),
+            solidcraft_version: Some("0.44.1".parse().unwrap()),
+            ..Default::default()
+        };
+        let (mut value, restored) = board_round_trip(&options, &folder);
+        assert_eq!(value["models_dir"], "../models");
+        assert_eq!(
+            normal(restored.models_dir.as_deref().unwrap()),
+            normal(options.models_dir.as_deref().unwrap())
+        );
+        let moved = dir.path().join("moved/out");
+        let relocated = options_from_record(&json!({"options": value}), &moved).unwrap();
+        assert_eq!(
+            normal(relocated.models_dir.as_deref().unwrap()),
+            normal(&dir.path().join("moved/models"))
+        );
+        value.as_object_mut().unwrap().remove("models_dir");
+        assert_eq!(value, legacy_options());
+    }
+
+    #[test]
+    fn board_options_models_directory_can_stay_absolute() {
+        let folder = std::path::absolute(".").unwrap();
+        // A different top-level folder shares only the root (and a drive on Windows).
+        let root = folder.ancestors().last().unwrap();
+        let models = root.join("board-models");
+        let options = ConvertOptions {
+            models_dir: Some(models.clone()),
+            solidcraft_version: Some("0.44.1".parse().unwrap()),
+            ..Default::default()
+        };
+        let (value, restored) = board_round_trip(&options, &folder);
+        assert_eq!(value["models_dir"], json!(models));
+        assert_eq!(restored.models_dir, options.models_dir);
+    }
+
+    #[test]
+    fn board_options_reject_unknown_choices_and_wrong_types_with_recovery_advice() {
+        for field in [
+            "copper",
+            "board_bodies",
+            "board_mask",
+            "board_variant",
+            "models_dir",
+            "no_memory_check",
+        ] {
+            let mut values = vec![Value::Null, json!(17), json!([]), json!({}), json!(false)];
+            if matches!(
+                field,
+                "copper" | "board_bodies" | "board_mask" | "no_memory_check"
+            ) {
+                values.push(json!("future-choice"));
+            }
+            for value in values {
+                if field == "no_memory_check" && value.is_boolean() {
+                    continue;
+                }
+                let record = json!({"options": {field: value}});
+                let error = options_from_record(&record, Path::new(".")).unwrap_err();
+                assert!(error.contains(&format!("options.{field}")), "{error}");
+                assert!(error.contains("convert the source file again"), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn board_options_memory_policy_round_trip() {
+        let options = ConvertOptions {
+            no_memory_check: true,
+            solidcraft_version: Some("0.44.1".parse().unwrap()),
+            ..Default::default()
+        };
+        let (mut value, restored) = board_round_trip(&options, Path::new("."));
+        assert_eq!(
+            value.as_object_mut().unwrap().remove("no_memory_check"),
+            Some(json!(true))
+        );
+        assert_eq!(value, legacy_options());
+        assert!(restored.no_memory_check);
+    }
 
     #[cfg(windows)]
     #[test]

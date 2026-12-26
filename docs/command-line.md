@@ -548,6 +548,11 @@ in place.
   same way. `dutchman.commit` is present in builds that know the commit they were made from.
   `source.read_at` is when the source was read: a size and time are only trusted as "not
   changed" when they are older than that by a margin.
+- Circuit board choices (`copper`, `board_bodies`, `board_mask`, `board_variant`, and
+  `models_dir`) are recorded under `options` only when they differ from the defaults, as is
+  `no_memory_check` when enabled. The model folder follows the same path rules as `project`.
+  Older records keep the defaults; an unknown choice stops the update and asks you to convert
+  the source file again. See the [link record fields](json.md) for values and defaults.
 - The record is written whole or not at all. A failed conversion, a refused overwrite, and a
   conversion that wrote no file leave an existing record as it was. `dutchman watch` writes
   it with each published design and owns it like the design.

@@ -2958,6 +2958,27 @@ Conversion, batch, diagnose, and doctor reports add top-level `version` (Dutchma
 Link records (`dutchman.link/1`) add `options.layers`: an array of
 `{"source":"Mechanical 10","role":"silkscreen-top"}` entries, retained in order
 for synchronization. An absent field means the original default layer drawing.
+
+Link records also retain these optional `options` fields for Sync and **Re-convert changed**.
+We omit each field when it equals its default, preserving the existing options for default
+conversions and other file formats:
+
+| Field | Values | Default when absent |
+| --- | --- | --- |
+| `options.copper` | `"outer"` or `"all"` | `"outer"` |
+| `options.board_bodies` | `"file"`, `"standard"`, or `"none"` | `"file"` |
+| `options.board_mask` | `"conformal"` or `"flat"` | `"conformal"` |
+| `options.board_variant` | String naming the requested variant | No named variant |
+| `options.models_dir` | String naming the 3D model folder | No model folder override |
+| `options.no_memory_check` | Boolean: skip memory-based history limits | `false` |
+
+`models_dir` follows `project` and `search`: relative to the link record's folder when they
+share a parent beyond the root, otherwise absolute (including across Windows drives).
+Unknown enum values or wrong JSON types in these fields are errors naming the field and
+asking you to convert the source file again to recreate the link record. They never silently
+fall back to a default. Arbitrary variant names remain strings for the electronics module to
+resolve. Older records without these fields retain their previous behavior.
+
 The `layers` command forwards the electronics module's
 `dutchman.module-layers/1` JSON list, including format, source names,
 default drawing roles, types, purposes, and item counts.

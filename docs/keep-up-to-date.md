@@ -46,9 +46,19 @@ The source is found from the record: its path is relative to the record's folder
 Size and modified time are a quick first check; when they differ the file is read and its
 SHA-256 compared, so a file that was only saved again with the same contents is `unchanged`.
 A design is converted again with the options recorded in its record (output format, preset,
-what to keep, part positions, SolidCraft version, and the project and search folders). The new
-design is written to a temporary file in the same folder and renamed over the old one, so a
-reader never sees half a design. The exit status is 1 when a design failed.
+what to keep, part positions, SolidCraft version, project folder, search folders, circuit board
+choices, and whether to skip the memory check). The new design is written to a temporary file
+in the same folder and renamed over the old one, so a reader never sees half a design. The exit
+status is 1 when a design failed.
+
+Circuit board choices include copper layers (`copper`), part bodies (`board_bodies`), solder
+mask shape (`board_mask`), the named variant (`board_variant`), and the 3D model folder
+(`models_dir`). These fields appear under `options` only for choices other than the defaults:
+outer copper, file bodies, conformal mask, no named variant, and no model folder. The model
+folder is relative to the record's folder when they share a parent beyond the root; otherwise
+it is absolute. Older records without these fields keep those defaults. A choice or value type
+we do not recognize stops the update with the field name and asks you to convert the source
+file again to recreate the record. This applies to both **Re-convert changed** and Dutchman Sync.
 
 Keep a folder up to date as you work:
 

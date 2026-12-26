@@ -33,13 +33,18 @@ fn cube_step() -> Vec<u8> {
 /// Installs `dutchman-electronics` in `dir`: `read_body` is the shell text for `read`, run with
 /// `$in` (the board file), `$out` (the folder to fill) and `$cube` (a STEP file to copy).
 fn module(dir: &Path, read_body: &str) {
+    module_with_options(dir, read_body, "");
+}
+
+/// `info_fields` adds advertised read options to the synthetic module's info response.
+fn module_with_options(dir: &Path, read_body: &str, info_fields: &str) {
     let cube = dir.join("cube.step");
     std::fs::write(&cube, cube_step()).unwrap();
     let script = format!(
         r#"#!/bin/sh
 cube='{cube}'
 case "$1" in
-info) echo '{{"schema":"dutchman.module-info/1","name":"electronics","display_name":"Electronics","version":"0.1.0","repository":"x","interface":1,"extensions":["PcbDoc","kicad_pcb"],"formats":[]}}' ;;
+info) echo '{{"schema":"dutchman.module-info/1","name":"electronics","display_name":"Electronics","version":"0.1.0","repository":"x","interface":1,"extensions":["PcbDoc","kicad_pcb"],"formats":[]{info_fields}}}' ;;
 detect) echo '{{"schema":"dutchman.module-detect/1","detection":"yes","format":"altium_pcbdoc"}}' ;;
 read) in="$2"; out="$4"
 {read_body}
@@ -117,6 +122,115 @@ fn a_board_converts_to_a_design_through_the_module() {
     assert!(output.is_file(), "{}", text(&out));
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(report["ok"], true, "{report}");
+}
+
+#[test]
+fn sync_preserves_board_options_in_the_module_arguments() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    module_with_options(
+        dir.path(),
+        &format!("printf '%s\\n' \"$@\" >> \"$(dirname \"$in\")/calls\"\nprintf '%s\\n' END >> \"$(dirname \"$in\")/calls\"\n{GOOD_READ}"),
+        r#", "read_options":{"copper":{"values":["outer","all"]},"bodies":{"values":["file","standard","none"]},"mask":{"values":["conformal","flat"]},"variant":{}}"#,
+    );
+    let input = board(dir.path());
+    let output_folder = dir.path().join("out");
+    std::fs::create_dir(&output_folder).unwrap();
+    let output = output_folder.join("tiny.sc");
+    let models = dir.path().join("models");
+    std::fs::create_dir(&models).unwrap();
+    let run = |args: &[&str]| {
+        let _guard = EXECUTABLE_PUBLICATION.lock().unwrap();
+        Command::new(env!("CARGO_BIN_EXE_dutchman"))
+            .args(args)
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap()
+    };
+    let first = run(&[
+        "convert",
+        "--no-verify",
+        "--solidcraft-version",
+        "0.44.1",
+        "--copper",
+        "all",
+        "--board-variant",
+        "Assembly B",
+        "--board-bodies",
+        "standard",
+        "--board-mask",
+        "flat",
+        "--models-dir",
+        models.to_str().unwrap(),
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+    ]);
+    assert!(first.status.success(), "{}", text(&first));
+    let record_path = output.with_extension("link.json");
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(record["options"]["models_dir"], "../models");
+    std::fs::write(&input, b"synthetic board saved again with different bytes").unwrap();
+    let updated = run(&["sync", "--no-verify", output_folder.to_str().unwrap()]);
+    assert!(updated.status.success(), "{}", text(&updated));
+    assert!(
+        text(&updated).contains("updated tiny.sc"),
+        "{}",
+        text(&updated)
+    );
+    let after: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(after["options"], record["options"]);
+    assert_ne!(after["source"]["sha256"], record["source"]["sha256"]);
+    let calls = std::fs::read_to_string(dir.path().join("calls")).unwrap();
+    let calls: Vec<_> = calls
+        .split("END\n")
+        .filter(|call| !call.is_empty())
+        .collect();
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    // Module scratch paths differ. Compare every other argument, preserving spaces in values.
+    let stable_args = |call: &str| {
+        let mut args = call.lines();
+        let mut stable = Vec::new();
+        while let Some(arg) = args.next() {
+            if arg == "--out" {
+                assert!(args.next().is_some());
+            } else if arg == "--models" {
+                stable.push(arg.to_owned());
+                stable.push(
+                    std::fs::canonicalize(args.next().unwrap())
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            } else {
+                stable.push(arg.to_owned());
+            }
+        }
+        stable
+    };
+    let before = stable_args(calls[0]);
+    assert_eq!(stable_args(calls[1]), before);
+    for (flag, value) in [
+        ("--copper", "all"),
+        ("--variant", "Assembly B"),
+        ("--bodies", "standard"),
+        ("--mask", "flat"),
+    ] {
+        assert!(
+            before.windows(2).any(|pair| pair == [flag, value]),
+            "{before:?}"
+        );
+    }
+    let models_arg = before
+        .windows(2)
+        .find(|pair| pair[0] == "--models")
+        .unwrap();
+    assert_eq!(
+        std::fs::canonicalize(&models_arg[1]).unwrap(),
+        std::fs::canonicalize(&models).unwrap()
+    );
 }
 
 #[test]
