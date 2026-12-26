@@ -91,8 +91,8 @@ fn both_number_forms_and_several_solids_are_read() {
             found("Bob's lid; left", 2, 0.36)
         ]
     );
-    assert!(truncated(&warning));
-    assert!(!truncated(&line("Cover", 1, "0.36")));
+    assert!(left_out(&warning).is_some());
+    assert_eq!(left_out(&line("Cover", 1, "0.36")), None);
 }
 
 #[test]
@@ -275,6 +275,237 @@ fn a_cut_list_is_read_again_from_the_step_import() {
     let names: Vec<_> = report.edge_gaps().iter().map(|g| g.name.as_str()).collect();
     assert_eq!(names, ["B", "A"]);
     assert!(report.incomplete_message().unwrap().contains("\"B\""));
+}
+
+/// The gaps that are named when an import's warning shows the note of "A" and leaves out
+/// `hidden` more, SolidCraft lists `defects`, and only a second read tells of "C".
+fn named_with(hidden: usize, defects: &[String]) -> Vec<String> {
+    let design = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+    let blob = design.step_blob().to_owned();
+    let design = design
+        .finish(&json!({"features": [{"id": 1, "type": "import", "step_blob": blob}]}))
+        .unwrap();
+    let shown = line("A", 2, "0.02");
+    let mut result = evaluation(&["A", "B", "C"], &format!("{shown} (+{hidden} more)"));
+    result["defects"] = defects
+        .iter()
+        .map(|note| json!({"body": "Body", "kind": "repaired", "detail": note}))
+        .collect();
+    let mut report = Report::default();
+    let again = Host(Some(vec![line("C", 3, "0.5")]));
+    record(
+        &result,
+        &design,
+        &again,
+        Duration::from_secs(1),
+        &mut report,
+    );
+    let gaps = report.edge_gaps().iter();
+    gaps.map(|gap| gap.name.clone()).collect()
+}
+
+#[test]
+fn a_cut_list_that_the_design_holds_in_full_is_not_read_again() {
+    let (a, b) = (line("A", 2, "0.02"), line("B", 3, "0.5"));
+    let seam = "solid 'B': 1 seam edges added to faces that wind around their surface".to_owned();
+    assert_eq!(
+        named_with(1, &[a.clone(), b.clone(), b.clone()]),
+        ["B", "A"]
+    );
+    assert_eq!(
+        named_with(2, &[seam.clone(), a.clone(), b.clone()]),
+        ["B", "A"]
+    );
+    // One note is in neither list: it can be the one that counts.
+    assert_eq!(named_with(3, &[a.clone(), b, seam]), ["C", "A"]);
+    assert_eq!(named_with(1, &[a]), ["C", "A"]);
+    assert_eq!(named_with(1, &[]), ["C", "A"]);
+}
+
+/// The one note left out is of a body that a step used up, and the list holds one entry of another
+/// kind instead.
+#[test]
+fn an_entry_of_another_kind_does_not_stand_for_a_note_left_out() {
+    let a = line("A", 2, "0.02");
+    let design = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+    let blob = design.step_blob().to_owned();
+    let design = design
+        .finish(&json!({"features": [{"id": 1, "type": "import", "step_blob": blob}]}))
+        .unwrap();
+    for kind in ["not_imported", "refused", "open_body", "needs_repair"] {
+        let mut result = evaluation(&["A", "C"], &format!("{a} (+1 more)"));
+        result["timeline"][0]["type"] = json!("BaseFeature");
+        let step = json!({"id": 2, "type": "Extrude"});
+        result["timeline"].as_array_mut().unwrap().push(step);
+        result["defects"] = json!([
+            {"body": "A", "kind": "repaired", "detail": a},
+            {"component": 1, "kind": kind, "detail": "solid 'D': lost"}
+        ]);
+        let again = Host(Some(vec![a.clone(), line("C", 3, "0.5")]));
+        let mut report = Report::default();
+        record(
+            &result,
+            &design,
+            &again,
+            Duration::from_secs(1),
+            &mut report,
+        );
+        let names: Vec<_> = report.edge_gaps().iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["C", "A"], "{kind}");
+        assert!(report.incomplete_message().unwrap().contains("\"C\""));
+    }
+}
+
+/// SolidCraft counts a note twice that two bodies share, so the number of notes left out doesn't
+/// match. A design of imports and sketches alone still lists every one of them.
+#[test]
+fn a_shared_note_needs_no_second_read_unless_a_body_may_be_gone() {
+    let (a, b) = (line("A", 2, "0.02"), line("B", 3, "0.5"));
+    let design = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+    let blob = design.step_blob().to_owned();
+    let design = design
+        .finish(&json!({"features": [{"id": 1, "type": "import", "step_blob": blob}]}))
+        .unwrap();
+    let named = |step: &str, off: &str, notes: [&str; 3], lost: &str| {
+        let mut result = evaluation(&["A", "B", "C"], &format!("{a} (+3 more)"));
+        result["timeline"][0]["type"] = json!("BaseFeature");
+        let row = json!({"id": 2, "type": step, off: true});
+        result["timeline"].as_array_mut().unwrap().push(row);
+        result["defects"] = notes
+            .iter()
+            .map(|note| json!({"body": "Body", "kind": "repaired", "detail": note}))
+            .collect();
+        if !lost.is_empty() {
+            let part = json!({"component": 1, "kind": lost, "detail": "solid 'D': lost"});
+            result["defects"].as_array_mut().unwrap().push(part);
+        }
+        let mut report = Report::default();
+        let again = Host(Some(vec![line("C", 3, "0.5")]));
+        record(
+            &result,
+            &design,
+            &again,
+            Duration::from_secs(1),
+            &mut report,
+        );
+        let gaps = report.edge_gaps().iter();
+        gaps.map(|gap| gap.name.clone()).collect::<Vec<_>>()
+    };
+    let all = [a.as_str(), &b, &b];
+    assert_eq!(named("Sketch", "visible", all, ""), ["B", "A"]);
+    assert_eq!(named("Extrude", "suppressed", all, ""), ["B", "A"]);
+    assert_eq!(named("Extrude", "rolled_back", all, ""), ["B", "A"]);
+    // A part that isn't in the design never had such a note.
+    for lost in ["not_imported", "refused"] {
+        assert_eq!(named("Sketch", "visible", all, lost), ["B", "A"]);
+    }
+    // Neither does it stand for the note of a body that a step used up, also where the numbers
+    // are the same: three are left out, and B, its neighbor, and D make three.
+    let seam = "solid 'B': 1 seam edges added to faces that wind around their surface";
+    for lost in ["not_imported", "refused"] {
+        assert_eq!(
+            named("Extrude", "visible", [&a, &b, seam], lost),
+            ["C", "A"]
+        );
+    }
+    // A step may have used a body up, or a note that is shown is missing.
+    assert_eq!(named("Extrude", "visible", all, ""), ["C", "A"]);
+    assert_eq!(named("Sketch", "visible", [&b, &b, &b], ""), ["C", "A"]);
+}
+
+/// A host that rolls the design back: its answer after each import, and what a second read of
+/// an import tells.
+#[derive(Debug)]
+struct Rolling(BTreeMap<u64, Value>, Vec<String>);
+
+impl SolidCraftEvaluator for Rolling {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        Err("not used".to_owned())
+    }
+    fn import_warnings(&self, _: &[u8], _: Duration, _: &str) -> Option<Vec<String>> {
+        Some(self.1.clone())
+    }
+    fn run(
+        &self,
+        _: &[u8],
+        commands: &[Value],
+        _: Duration,
+        _: &str,
+    ) -> Result<Vec<Value>, String> {
+        let mut at = None;
+        let answers = commands.iter().map(|command| {
+            if command["command"] == "timeline.roll_to" {
+                at = command["params"]["feature"].as_u64();
+                return json!({});
+            }
+            assert_eq!(command["command"], "document.inspect");
+            self.0[&at.unwrap()].clone()
+        });
+        Ok(answers.collect())
+    }
+}
+
+/// After a step that may use bodies up, each import's notes come from the design rolled back to
+/// it. Only an import whose list may lack a gap there is read again.
+#[test]
+fn a_design_with_other_steps_lists_the_notes_after_each_import() {
+    let (a, b, c) = (
+        line("A", 2, "0.02"),
+        line("B", 3, "0.5"),
+        line("C", 3, "0.6"),
+    );
+    let container = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+    let blob = container.step_blob().to_owned();
+    let design = container
+        .finish(&json!({"features": [
+            {"id": 1, "type": "import", "step_blob": blob},
+            {"id": 2, "type": "extrude"},
+            {"id": 3, "type": "import", "step_blob": blob}
+        ]}))
+        .unwrap();
+    let rows = |rolled: bool| {
+        json!([
+            {"id": 1, "type": "BaseFeature", "warning": format!("{a} (+2 more)")},
+            {"id": 2, "type": "Extrude", "rolled_back": rolled},
+            {"id": 3, "type": "BaseFeature", "warning": format!("{a} (+2 more)"), "rolled_back": rolled}
+        ])
+    };
+    let mut result = evaluation(&["A", "B", "C", "D"], "");
+    result["timeline"] = rows(false);
+    result["defects"] = json!([]);
+    let answer = |rolled: bool, notes: &[&String]| {
+        let defects: Vec<Value> = notes
+            .iter()
+            .map(|note| json!({"body": "Body", "kind": "repaired", "detail": note}))
+            .collect();
+        json!({"timeline": rows(rolled), "defects": defects})
+    };
+    let named = |first: Value, last: Value| {
+        let host = Rolling([(1, first), (3, last)].into(), vec![line("D", 3, "0.7")]);
+        let mut report = Report::default();
+        record(&result, &design, &host, Duration::from_secs(1), &mut report);
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("geometry/edge-gaps-not-listed")));
+        let mut names: Vec<_> = report.edge_gaps().iter().map(|g| g.name.clone()).collect();
+        names.sort();
+        names
+    };
+    let (first, last) = (answer(true, &[&a, &b]), answer(false, &[&a, &c]));
+    assert_eq!(named(first, last.clone()), ["A", "B", "C"]);
+    // The list lacks the gap that is shown, the design wasn't rolled back, or there is no list.
+    let lacking = answer(true, &[&b]);
+    for bad in [
+        lacking,
+        answer(false, &[&a, &b]),
+        json!({"error": "refused"}),
+    ] {
+        assert_eq!(named(bad, last.clone()), ["A", "C", "D"]);
+    }
 }
 
 #[test]

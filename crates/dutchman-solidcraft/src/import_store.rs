@@ -147,7 +147,8 @@ impl Shelf {
 
     /// Keeps the bodies of a run that ended with `answers`. One that ended without any may have
     /// left a body unfinished, so nothing of it is kept. A body that SolidCraft refused is kept
-    /// as the build has always found it, but not as taken.
+    /// as the build has always found it, but not as taken. Where the answers don't show whether
+    /// it was refused, it isn't kept either, so the next run is the first to see it.
     pub(crate) fn answered(self, answers: &[Value]) {
         let Some(after) = files(self.view.path()) else {
             return;
@@ -160,7 +161,11 @@ impl Shelf {
             return;
         }
         let failed = answers.iter().any(shows_failure);
-        if failed || imports_shown(answers).is_some_and(|imports| new.len() <= imports) {
+        let shown = imports_shown(answers);
+        if !failed && shown.is_none() {
+            return;
+        }
+        if failed || shown.is_some_and(|imports| new.len() <= imports) {
             if let Ok(mut verdicts) = VERDICTS.lock() {
                 let verdicts = verdicts.entry(self.store.clone()).or_default();
                 if failed {
@@ -205,30 +210,41 @@ fn list<'a>(answer: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// Whether `answer` names an error, its own or one of a step or a body.
+/// The type SolidCraft gives a step that imports bodies.
+const IMPORT: &str = "BaseFeature";
+
+/// Whether `answer` names an error of its own or of an import, which is where a refused body
+/// shows. Another step that fails says nothing of the bodies: the build tries many that do. A
+/// body that can't be measured was taken: SolidCraft stores it without its measures and gives the
+/// same error again when it opens the stored one. A solid that the kernel refused within an import
+/// that went through is only in the list of what the imports noted. One that can't be read stands
+/// there too, but the stored import says the same of it.
 fn shows_failure(answer: &Value) -> bool {
     let failed =
         |value: &Value| set(value, "error") || value.get("ok") == Some(&Value::Bool(false));
+    let other = |row: &Value| {
+        let kind = row.get("type").and_then(Value::as_str);
+        kind.is_some_and(|kind| kind != IMPORT)
+    };
+    let refused = |defect: &Value| defect.get("kind").and_then(Value::as_str) == Some("refused");
     failed(answer)
-        || list(answer, "timeline").iter().any(failed)
-        || list(answer, "bodies").iter().any(failed)
+        || list(answer, "defects").iter().any(refused)
+        || list(answer, "timeline")
+            .iter()
+            .any(|row| failed(row) && !other(row))
 }
 
-/// How many imports the answer to a whole design with a body shows. A suppressed one isn't
-/// computed, and one behind the timeline's marker would not show its error.
+/// How many imports the first answer shows that has a body and every import. A suppressed one
+/// isn't computed, and one behind the timeline's marker would not show its error.
 fn imports_shown(answers: &[Value]) -> Option<usize> {
+    let computed = |row: &&Value| {
+        row.get("type").and_then(Value::as_str) == Some(IMPORT) && !set(row, "suppressed")
+    };
     answers.iter().find_map(|answer| {
-        let rows = list(answer, "timeline");
-        let whole =
-            !list(answer, "bodies").is_empty() && !rows.iter().any(|row| set(row, "rolled_back"));
-        whole.then(|| {
-            rows.iter()
-                .filter(|row| {
-                    row.get("type").and_then(Value::as_str) == Some("BaseFeature")
-                        && !set(row, "suppressed")
-                })
-                .count()
-        })
+        let imports: Vec<&Value> = list(answer, "timeline").iter().filter(computed).collect();
+        let whole = !list(answer, "bodies").is_empty()
+            && !imports.iter().any(|row| set(row, "rolled_back"));
+        whole.then_some(imports.len())
     })
 }
 
@@ -415,6 +431,23 @@ mod tests {
         assert!(!conversion.all_taken());
     }
 
+    /// The import of three solids went through without one of them.
+    #[test]
+    fn a_solid_the_kernel_refused_within_an_import_counts_as_a_failure() {
+        let without = |kind: &str| {
+            json!({
+                "timeline": [{"name": "Body", "type": "BaseFeature"}],
+                "bodies": [{"name": "A"}, {"name": "B"}],
+                "defects": [{"component": 1, "kind": kind, "detail": "solid 'C': not imported: why"}],
+            })
+        };
+        assert!(shows_failure(&without("refused")));
+        // The stored import has the same bodies and says the same of these.
+        for kind in ["not_imported", "repaired", "imported_as_surfaces"] {
+            assert!(!shows_failure(&without(kind)), "{kind}");
+        }
+    }
+
     #[test]
     fn a_body_that_one_of_two_first_looks_refused_is_not_taken() {
         for refused_first in [false, true] {
@@ -443,6 +476,31 @@ mod tests {
         import(&run, "a");
         run.answered(&[json!({"evaluation_failed": "exited with 1"})]);
         assert!(!conversion.run().folder().join("a.step-import").exists());
+    }
+
+    #[test]
+    fn a_body_whose_first_answer_says_nothing_of_it_is_seen_anew() {
+        let mut hidden = answer(Value::Null);
+        hidden["bodies"] = json!([]);
+        let mut behind = answer(Value::Null);
+        behind["timeline"][0]["rolled_back"] = json!(true);
+        for silent in [hidden, behind, json!({"edges": []})] {
+            let conversion = Conversion::new();
+            let run = conversion.run();
+            import(&run, "a");
+            run.answered(&[answer(Value::Null)]);
+            let run = conversion.run();
+            import(&run, "b");
+            run.answered(&[silent.clone()]);
+            // It does not make the other bodies unknown, and the next run computes it.
+            assert!(conversion.all_taken(), "{silent}");
+            let run = conversion.run();
+            assert!(run.folder().join("a.step-import").exists());
+            assert!(!run.folder().join("b.step-import").exists());
+            import(&run, "b");
+            run.answered(&[answer(json!("refused"))]);
+            assert!(!conversion.all_taken() && saw_refusal(&conversion.store()));
+        }
     }
 
     #[test]
@@ -479,8 +537,10 @@ mod tests {
         // The original beside its suppressed history, and a history beside its suppressed original.
         assert_eq!(imports_shown(&[with("Extrude", "suppressed")]), Some(1));
         assert_eq!(imports_shown(&[with("BaseFeature", "suppressed")]), Some(1));
-        // One result of a script shows the whole design, another one a part of it.
-        let rolled = with("Extrude", "rolled_back");
+        // Only an import behind the marker hides an error of an import.
+        assert_eq!(imports_shown(&[with("Extrude", "rolled_back")]), Some(1));
+        // One result of a script shows every import, another one a part of them.
+        let rolled = with("BaseFeature", "rolled_back");
         assert_eq!(
             imports_shown(&[rolled.clone(), answer(Value::Null)]),
             Some(1)
@@ -494,10 +554,41 @@ mod tests {
 
         let mut unmeasured = answer(Value::Null);
         unmeasured["bodies"][0]["error"] = json!("no volume");
-        for failure in [unmeasured, answer(json!("refused")), json!({"ok": false})] {
+        for failure in [answer(json!("refused")), json!({"ok": false})] {
             assert!(shows_failure(&failure), "{failure}");
         }
-        assert!(!shows_failure(&answer(Value::Null)));
+        for taken in [unmeasured.clone(), answer(Value::Null)] {
+            assert!(!shows_failure(&taken), "{taken}");
+        }
+
+        // A step that fails after an import isn't the import's refusal, but doesn't hide one.
+        let mut step = with("Fillet", "visible");
+        step["timeline"][1]["error"] = json!("no such edge");
+        let conversion = Conversion::new();
+        let run = conversion.run();
+        import(&run, "a");
+        run.answered(&[step.clone()]);
+        assert!(conversion.all_taken() && !saw_refusal(&conversion.store()));
+        let run = conversion.run();
+        import(&run, "b");
+        step["timeline"][0]["error"] = json!("refused");
+        run.answered(&[step]);
+        assert!(!conversion.all_taken() && saw_refusal(&conversion.store()));
+        assert!(shows_failure(
+            &json!({"timeline": [{"error": "of a step without a type"}]})
+        ));
+
+        // A body that can't be measured beside a refused one doesn't hide the refusal.
+        let conversion = Conversion::new();
+        let run = conversion.run();
+        import(&run, "a");
+        run.answered(&[unmeasured.clone()]);
+        assert!(conversion.all_taken() && !saw_refusal(&conversion.store()));
+        let run = conversion.run();
+        import(&run, "b");
+        unmeasured["timeline"][0]["error"] = json!("refused");
+        run.answered(&[unmeasured]);
+        assert!(!conversion.all_taken() && saw_refusal(&conversion.store()));
     }
 
     #[test]

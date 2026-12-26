@@ -9,12 +9,14 @@ use std::io::{Cursor, Read};
 use std::time::Duration;
 
 use dutchman_core::{time::Instant, EdgeGap, Report, Severity, Stage};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use crate::tolerances::{EDGE_GAP_NOTE_MM, EDGE_GAP_PARTIAL_DIAGONAL, EDGE_GAP_PARTIAL_MM};
 use crate::{SolidCraftEvaluator, GEOMETRY};
 
 const COUNT: &str = " edges lie off their faces' surfaces";
+/// The kind SolidCraft gives such a note in its list of what the imports noted.
+const REPAIRED: &str = "repaired";
 /// The note of a SolidCraft that states the gap itself.
 const GAP: &str = " (up to ";
 const COVERED: &str = "): their tolerances cover the gaps";
@@ -113,12 +115,117 @@ fn parse(warning: &str) -> Vec<Found> {
         .collect()
 }
 
-/// Whether SolidCraft left lines out of `warning`: it ends "(+N more)".
-fn truncated(warning: &str) -> bool {
-    warning
-        .strip_suffix(" more)")
-        .and_then(|rest| rest.rsplit_once(" (+"))
-        .is_some_and(|(_, count)| !count.is_empty() && count.chars().all(|c| c.is_ascii_digit()))
+/// How many notes SolidCraft left out of `warning`: it ends "(+N more)".
+fn left_out(warning: &str) -> Option<usize> {
+    let (_, count) = warning.strip_suffix(" more)")?.rsplit_once(" (+")?;
+    if !count.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    count.parse().ok()
+}
+
+/// The notes that the warnings of the steps `live` leave out, from the list SolidCraft gives of
+/// what its imports noted about the bodies. `None` when it may lack an edge that lies off its
+/// faces: an older SolidCraft and the full evaluation give no such list.
+///
+/// Such a note is about a body, and the list has it as long as that body is there: in a design
+/// of imports and sketches alone. After other steps the list has every note if it holds as many
+/// of this kind as the warnings leave out. Entries of other kinds don't count: a lost part is
+/// always named in the warning. The warnings count a note twice that two bodies share, so a
+/// lower number says nothing.
+fn noted_elsewhere<'a>(result: &'a Value, live: &[&'a Value]) -> Option<BTreeSet<&'a str>> {
+    let defects = result.get("defects")?.as_array()?;
+    let warnings: Vec<&str> = live.iter().filter_map(|row| warning(row)).collect();
+    let hidden = warnings
+        .iter()
+        .filter_map(|warning| left_out(warning))
+        .try_fold(0_usize, usize::checked_add)?;
+    let notes: BTreeSet<&str> = defects
+        .iter()
+        .filter(|defect| defect.get("kind").and_then(Value::as_str) == Some(REPAIRED))
+        .filter_map(|defect| defect.get("detail")?.as_str())
+        .filter(|note| !warnings.iter().any(|warning| warning.contains(note)))
+        .collect();
+    let untouched = live.iter().all(|row| {
+        let kind = row.get("type").and_then(Value::as_str);
+        matches!(kind, Some("BaseFeature" | "Sketch"))
+    });
+    let complete = || untouched && listed(defects, &warnings).is_some();
+    (notes.len() == hidden || complete()).then_some(notes)
+}
+
+/// The gaps that the list `defects` names while every imported body is still there. `None` when
+/// one that `shown` names is missing. SolidCraft notes a gap as it makes the part a body, so a
+/// part that it doesn't import has none.
+fn listed(defects: &[Value], shown: &[&str]) -> Option<Vec<Found>> {
+    let gaps: Vec<Found> = defects
+        .iter()
+        .filter_map(|defect| defect.get("detail")?.as_str())
+        .flat_map(parse)
+        .collect();
+    let mut shown = shown.iter().flat_map(|warning| parse(warning));
+    shown.all(|gap| gaps.contains(&gap)).then_some(gaps)
+}
+
+/// The gaps of the imports `cut`, each from the list SolidCraft gives when the design is rolled
+/// back to just after it: no later step has used its bodies up there. One opening of the design
+/// answers for all of them. An import leaves `cut` when its list is known to be complete.
+fn noted_after_each(
+    design: &[u8],
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    live: &[&Value],
+    cut: &mut BTreeSet<u64>,
+) -> Vec<Found> {
+    let mut found = Vec::new();
+    if !cli.supports_measured_rollbacks() {
+        return found;
+    }
+    let imports: Vec<(u64, &str)> = live
+        .iter()
+        .filter_map(|row| Some((row.get("id")?.as_u64()?, warning(row)?)))
+        .filter(|(id, _)| cut.contains(id))
+        .collect();
+    let commands: Vec<Value> = imports
+        .iter()
+        .flat_map(|(id, _)| {
+            [
+                json!({"command": "timeline.roll_to", "params": {"feature": id}}),
+                json!({"command": "document.inspect", "params": {"timeline": "summary"}}),
+            ]
+        })
+        .collect();
+    let answers = cli
+        .run(design, &commands, timeout, "notes after each import")
+        .unwrap_or_default();
+    if answers.len() != commands.len() {
+        return found;
+    }
+    for ((id, shown), answer) in imports.iter().zip(answers.iter().skip(1).step_by(2)) {
+        let rows = answer.get("timeline").and_then(Value::as_array);
+        let last = rows.into_iter().flatten().rfind(|row| is_live(row));
+        if last.and_then(|row| row.get("id")?.as_u64()) != Some(*id) {
+            continue;
+        }
+        let defects = answer.get("defects").and_then(Value::as_array);
+        if let Some(gaps) = defects.and_then(|defects| listed(defects, &[shown])) {
+            found.extend(gaps);
+            cut.remove(id);
+        }
+    }
+    found
+}
+
+/// Whether the step of the timeline `row` has a part in the design as it is shown.
+fn is_live(row: &Value) -> bool {
+    !["suppressed", "rolled_back"]
+        .iter()
+        .any(|key| row.get(key).and_then(Value::as_bool) == Some(true))
+}
+
+/// The import notes of a step, as far as SolidCraft shows them there.
+fn warning(row: &Value) -> Option<&str> {
+    row.get("warning")?.as_str()
 }
 
 /// Each body's box diagonal in millimeters, the largest where several share a name.
@@ -219,8 +326,9 @@ fn step_blobs(design: &[u8], features: &BTreeSet<u64>) -> Option<(Vec<Vec<u8>>, 
 }
 
 /// Records what `result`, SolidCraft's evaluation of the finished `design`, says of edges off
-/// their faces. Where a feature kept only its first warnings, its STEP import is read again
-/// for the full list, within `budget`.
+/// their faces. Where a feature kept only its first warnings and `result` doesn't hold the others
+/// elsewhere, its STEP import is read again for the full list, within `budget`. That takes as
+/// long as the first import: SolidCraft doesn't find a file by itself among its stored imports.
 pub(crate) fn record(
     result: &Value,
     design: &[u8],
@@ -230,26 +338,33 @@ pub(crate) fn record(
 ) {
     let mut found = Vec::new();
     let mut cut = BTreeSet::new();
-    for row in result
+    let live: Vec<&Value> = result
         .get("timeline")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-    {
-        let off = |key: &str| row.get(key).and_then(Value::as_bool) == Some(true);
-        let Some(warning) = row.get("warning").and_then(Value::as_str) else {
+        .filter(|row| is_live(row))
+        .collect();
+    for row in &live {
+        let Some(warning) = warning(row) else {
             continue;
         };
-        if off("suppressed") || off("rolled_back") {
-            continue;
-        }
         found.extend(parse(warning));
-        if truncated(warning) {
+        if left_out(warning).is_some() {
             cut.extend(row.get("id").and_then(Value::as_u64));
         }
     }
+    let elsewhere = (!cut.is_empty())
+        .then(|| noted_elsewhere(result, &live))
+        .flatten();
+    let started = Instant::now();
+    if let Some(notes) = elsewhere {
+        found.extend(notes.into_iter().flat_map(parse));
+        cut.clear();
+    } else if !cut.is_empty() {
+        found.extend(noted_after_each(design, cli, budget, &live, &mut cut));
+    }
     if !cut.is_empty() {
-        let started = Instant::now();
         let mut stopped = false;
         let (steps, all) = step_blobs(design, &cut).unwrap_or_default();
         let mut unanswered = !all;
