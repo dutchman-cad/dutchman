@@ -739,6 +739,8 @@ pub fn error(schema: &str, input: Value, error: &Error) -> Value {
             fields.insert("curve_kinds".into(), json!(facts.curve_kinds));
         }
     }
+    // The advice depends on the kind, which is only known now.
+    crate::fusion_advice::annotate(&mut report);
     report
 }
 

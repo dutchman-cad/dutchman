@@ -20,6 +20,17 @@ pub fn needed(report: &Value) -> bool {
     {
         return false;
     }
+    // A file that isn't there, or an output that can't be written, is not a design we lost
+    // steps of. A memory limit is recorded at the same stage, and there the exporter helps.
+    let error = |field: &str| {
+        report
+            .get("error")
+            .and_then(|error| error.get(field))
+            .and_then(Value::as_str)
+    };
+    if error("stage") == Some("input") && error("kind") != Some("memory_budget") {
+        return false;
+    }
     report.get("ok") == Some(&Value::Bool(false))
         || crate::present::incomplete(report)
         || report.get("mode").and_then(Value::as_str) == Some("partial_history")
@@ -161,6 +172,19 @@ mod tests {
             if offered {
                 assert_eq!(report["fusion_exporter"]["releases"], RELEASES);
             }
+        }
+    }
+
+    #[test]
+    fn a_file_that_was_never_read_gets_no_advice() {
+        for (error, offered) in [
+            (json!({"stage": "input", "kind": "io"}), false),
+            (json!({"stage": "input"}), false),
+            (json!({"stage": "input", "kind": "memory_budget"}), true),
+            (json!({"stage": "decode", "kind": "decode"}), true),
+        ] {
+            let report = json!({"ok": false, "input": {"path": "design.f3d"}, "error": error});
+            assert_eq!(needed(&report), offered, "{report}");
         }
     }
 
