@@ -506,7 +506,7 @@ class RetryRelease(unittest.TestCase):
         self.assertEqual(self.api.posts, [])
 
     def test_main_fails_loudly_and_writes_plain_summary(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / '.lane') as scratch:
+        with tempfile.TemporaryDirectory() as scratch:
             summary = Path(scratch) / 'summary'
             with patch.dict(os.environ, GITHUB_REPOSITORY=REPO, GITHUB_STEP_SUMMARY=str(summary)), \
                     patch.object(retry.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'gh api')), \
