@@ -1742,8 +1742,7 @@ pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Val
             .push(json!({"id": id, "name": format!("{title} input"),
             "type": "remove", "suppressed": false, "bodies": names}));
     }
-    ctx.stored_patterns
-        .insert(feature_id.to_owned(), names.clone());
+    ctx.stored_patterns.push(names.clone());
     ctx.named_bodies.retain(|(_, name)| !names.contains(name));
     ctx.generated_bodies
         .retain(|(_, name)| !names.contains(name));
@@ -2032,6 +2031,33 @@ mod tests {
             let live: Vec<&str> = ctx.named_bodies.iter().map(|(_, name)| &**name).collect();
             assert_eq!(live, ["Lid", named]);
         }
+
+        // A mirror of a cut on the replaced body is written as its stored result too.
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        ctx.named_bodies.extend(names.clone());
+        ctx.stored_patterns.push(vec!["Old".into()]);
+        ctx.feature_names.insert("cut".into(), "Cut".into());
+        let mut written = vec![json!({"id": 1, "name": "Cut", "type": "extrude",
+            "operation": "cut", "targets": ["Old"]})];
+        let mirror = json!({"id": "f3d:design:feature#2", "name": "Mirror", "definition": {
+            "kind": "operation", "value": {"kind": "pattern", "value": {
+                "seeds": [{"kind": "feature", "value": "cut"}],
+                "pattern": {"kind": "mirror", "plane_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                    "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}}}}});
+        let mut report = Report::default();
+        let mapped = super::super::map_feature(&mirror, &mut ctx, &mut report, &mut written);
+        let Ok(super::super::Mapped::Feature(mapped)) = mapped else {
+            panic!("the mirror is not mapped");
+        };
+        assert_eq!(mapped["type"], "import");
+        assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
+        assert_eq!(ctx.stored_patterns, [["Old"], ["Seed body"]]);
+        let code = "history/adjust-pattern-imported";
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(code)));
 
         // A copy that stays apart comes in with the changed body, as one import of two shapes.
         let mut copy = renamed(&prism(&square, 10.0), "synthetic:copy:");

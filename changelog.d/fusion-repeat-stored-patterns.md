@@ -1,5 +1,5 @@
 ### History
 
-- A Fusion pattern or mirror of a step that was imported as its stored result (a pattern with
-  Adjust compute) now keeps its own stored result too, and the steps after it can be rebuilt.
-  This needs SolidCraft 0.69 or newer.
+- A Fusion pattern or mirror now keeps its own stored result when the step it repeats was
+  imported as a stored result, or worked on a body that such a result replaced. The steps after
+  it can then be rebuilt. This needs SolidCraft 0.69 or newer.
