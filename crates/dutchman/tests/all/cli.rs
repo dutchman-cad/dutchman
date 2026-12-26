@@ -3878,6 +3878,20 @@ fn running_low_on_memory_stops_a_conversion_with_exit_two_or_a_failed_result() {
         .as_str()
         .unwrap()
         .starts_with("stopped before this computer ran out of memory"));
+    // It advises a lighter preset only while there is one.
+    for (preset, advised) in [("standard", true), ("fast", false)] {
+        let stopped = low(&[
+            "convert",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--json",
+            "--preset",
+            preset,
+        ]);
+        let report: serde_json::Value = serde_json::from_slice(&stopped.stdout).unwrap();
+        let message = report["error"]["message"].as_str().unwrap();
+        assert_eq!(message.contains("--preset fast"), advised, "{message}");
+    }
     let batch = low(&[
         "convert-all",
         input.to_str().unwrap(),
