@@ -150,6 +150,23 @@ fn flange_uses_only_its_own_input_edges() {
         &Binder::new(&Value::Null),
     );
     assert!(refused.unwrap_err().contains("sharp bend"));
+    // Without a radius of its own it takes its rule's, unless its own couldn't be read.
+    let mut ruled = value.clone();
+    ruled["kind"]["value"]["bend"] = json!({"radius_side":"inside"});
+    ruled["kind"]["value"]["rule"]["bend_radius"] = json!({"kind":"literal","value":2.0});
+    let result = |value: &Value| {
+        project(
+            value,
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+    assert_eq!(result(&ruled).unwrap().0["value"]["bend_radius"], 2.0);
+    ruled["native_options"]["f3d:bend_radius_overridden"] =
+        json!({"kind":"bool","value":{"kind":"literal","value":true}});
+    assert!(result(&ruled).unwrap_err().contains("couldn't be read"));
     // The flip has no typed field: without it, the wall would start at the wrong sheet face.
     let mut flipped = value.clone();
     flipped["native_options"]["f3d:flange_flipped"] =
