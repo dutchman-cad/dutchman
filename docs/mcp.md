@@ -956,7 +956,7 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `part_positions.holder_conflicts` | Holders whose displayed children disagree on a pose. |
 | `part_positions.bound_displayed` | Displayed occurrences with a directly bound pose. |
 | `part_positions.fallbacks` | Counts of why placement fell back to a first placement. |
-| `part_positions.fallbacks.no_current_pose` | No current pose was available. |
+| `part_positions.fallbacks.no_current_pose` | No current pose was available, or only one that the decoder marks as superseded. |
 | `part_positions.fallbacks.ambiguous` | A carrier did not identify one occurrence. |
 | `part_positions.fallbacks.unsupported` | A pose was not rigid or its frame could not be established. |
 | `part_positions.fallbacks.joints` | A touching joint did not close or could not be checked. |

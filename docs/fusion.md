@@ -791,6 +791,8 @@ it. **As first placed** reads no displayed poses, so it needs the stored transfo
 **As Fusion last showed them** prefers the displayed-pose source, then uses current poses
 where available without Smart's checks, and first placements otherwise. Until displayed
 poses are bound by the decoder, this option relies on current poses, which can be stale.
+No option uses a current pose that cadmpeg marks as superseded, which is one from before the
+component, or one that holds it, moved into or out of another one.
 **As first placed** ignores later poses throughout. Native current-pose matrices use centimeters and are
 converted to millimeters. A pose in an inserted design is composed with that document's
 insertion. Definition-local operation poses are not used as world poses. First placements retain

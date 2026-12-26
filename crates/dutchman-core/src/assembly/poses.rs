@@ -132,6 +132,27 @@ pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
         .collect()
 }
 
+/// Takes out the current poses that cadmpeg marks as superseded: a component that moved into or
+/// out of another one, by itself or inside one that did, keeps the pose it had before, in a
+/// record that names its old place. Such a pose neither places the component nor shows that the
+/// file does, so nothing may read it.
+pub(super) fn drop_superseded(document: &mut Value) {
+    for arena in ["design_component_occurrences", "xref_references"] {
+        for record in document
+            .pointer_mut(&format!("/native/f3d/{arena}"))
+            .and_then(Value::as_array_mut)
+            .into_iter()
+            .flatten()
+        {
+            if let Some(pose) = record.get_mut("current_pose") {
+                if pose.get("superseded").and_then(Value::as_bool) == Some(true) {
+                    *pose = Value::Null;
+                }
+            }
+        }
+    }
+}
+
 /// The one source-precedence seam: displayed, current, then first placement.
 /// Smart admits the current branch only after joint, bounds, and instance checks.
 pub(super) fn select(

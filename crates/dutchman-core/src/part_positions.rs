@@ -76,7 +76,7 @@ pub struct PartPositionCounts {
     pub current: u64,
     /// A stored placement, including occurrences with no later pose.
     pub first_placed: u64,
-    /// No current pose was available.
+    /// No current pose was available, or only a superseded one.
     pub no_current_pose: u64,
     /// A carrier did not identify one occurrence in its document.
     pub ambiguous: u64,
