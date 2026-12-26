@@ -1142,6 +1142,46 @@ fn refuse_unstated_placements(
     left_out
 }
 
+/// Takes out each occurrence whose component the decoder could not resolve (an Onshape part
+/// studio or document the bundle does not hold), and records it as left out. The decoder's own
+/// loss for the reference is already in the report; the occurrence is not kept as an empty
+/// placement, so the others are placed as stated.
+fn leave_out_unresolved_references(
+    document: &mut Value,
+    external: &ExternalParts,
+    report: &mut Report,
+) -> Vec<LeftOut> {
+    let mut left_out = Vec::new();
+    let Some(rows) = document
+        .pointer_mut("/model/occurrences")
+        .and_then(Value::as_array_mut)
+    else {
+        return left_out;
+    };
+    rows.retain(|row| {
+        let flagged = row
+            .get(products::UNRESOLVED_REFERENCE)
+            .and_then(Value::as_bool)
+            == Some(true);
+        let id = row.get("id").and_then(Value::as_str).unwrap_or("");
+        if !flagged || external.contains_key(id) {
+            return true;
+        }
+        let name = row.get("name").and_then(Value::as_str).map(str::to_owned);
+        leave_out(
+            report,
+            &mut left_out,
+            (name.as_deref().unwrap_or("component"), &name, None),
+            Stage::Map,
+            "the file does not hold the part this component places (its part studio or \
+             document is missing), so it is left out"
+                .to_owned(),
+        );
+        false
+    });
+    left_out
+}
+
 /// A decoder may retain a sketch selection beside a fallback historical face.
 /// Restore that resolved selection before slicing so its sketch comes along too.
 fn restore_sketch_profiles(document: &mut Value, sketches: &BTreeMap<String, usize>) {
@@ -1225,13 +1265,18 @@ fn local_components_in_document(
         })
         .collect();
     let keep_empty_links = model.ir.geometry.bodies.is_empty();
-    let unstated = refuse_unstated_placements(
+    let mut unstated = refuse_unstated_placements(
         &mut document,
         &displayed,
         external,
         keep_empty_links,
         report,
     );
+    unstated.extend(leave_out_unresolved_references(
+        &mut document,
+        external,
+        report,
+    ));
     let remaining: BTreeSet<&str> = document
         .pointer("/model/occurrences")
         .and_then(Value::as_array)
@@ -1385,6 +1430,7 @@ fn local_components_in_document(
         layouts.classify(occurrence, &children, external, 0);
     }
     let mut tree = Tree {
+        studio_steps: std::cell::OnceCell::new(),
         unproven,
         prepared,
         external,
@@ -4051,6 +4097,8 @@ fn prepare_slices<'a>(
 
 /// A design's occurrence tree, turned into parts and sub-assemblies one definition at a time.
 struct Tree<'a> {
+    /// The Part Studio exports of an Onshape design, read the first time a part needs one.
+    studio_steps: std::cell::OnceCell<crate::decode::StudioSteps>,
     unproven: BTreeSet<String>,
     prepared: BTreeMap<Slice<'a>, Model>,
     external: &'a ExternalParts,
@@ -4223,6 +4271,17 @@ impl<'a> Tree<'a> {
         }
     }
 
+    /// Gives `part` the STEP export of the Part Studio its bodies come from, when it has none.
+    fn keep_studio_step(&self, part: &mut Model) {
+        if part.source_step.is_some() || part.ir.geometry.bodies.is_empty() {
+            return;
+        }
+        let steps = self
+            .studio_steps
+            .get_or_init(|| crate::decode::StudioSteps::of(&self.model.ir));
+        part.source_step = steps.for_bodies(part.ir.geometry.bodies.iter().map(|b| b.id.as_str()));
+    }
+
     /// The part an occurrence places: its definition's bodies, and, when components are
     /// placed inside it, those as a sub-assembly beside them. `shared` is for the components
     /// inside it, as for [`Tree::placements`].
@@ -4232,7 +4291,9 @@ impl<'a> Tree<'a> {
             if let Some(part) = self.external_built.get(key) {
                 return Ok(*part);
             }
-            self.parts.push(model.as_ref().clone());
+            let mut copy = model.as_ref().clone();
+            self.keep_studio_step(&mut copy);
+            self.parts.push(copy);
             self.part_definitions.push(None);
             self.part_identities.push(self.layout_identity(id));
             let part = self.parts.len() - 1;
@@ -4394,6 +4455,10 @@ impl<'a> Tree<'a> {
             });
             holder
         };
+        let mut model = model;
+        if model.assembly.is_none() {
+            self.keep_studio_step(&mut model);
+        }
         self.parts.push(model);
         self.part_definitions.push(Some(definition.to_owned()));
         self.part_identities.push(self.layout_identity(id));

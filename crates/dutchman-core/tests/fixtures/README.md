@@ -752,6 +752,11 @@ Document.xml strings authored for issue #919. They cover sketch references,
 spreadsheet aliases, expressions, and Assembly3/Assembly4 markers. No external
 CAD file supplies their contents.
 
+`tests/onshape_design.rs` builds assembly bundles in memory by duplicating the
+synthetic Part Studio members above and adding invented instances, references and
+occurrence transforms. These regressions originate in #1711; no captured CAD
+design or network response is used.
+
 The truncated-script tests in `src/openscad.rs` build synthetic OpenSCAD text inline:
 an unclosed module body, an unterminated string, and a call ending after an argument's
 equals sign. No external designs or files are used.

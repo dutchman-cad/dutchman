@@ -1255,6 +1255,135 @@ fn retained_onshape_step(ir: &cadmpeg_ir::CadIr) -> Option<String> {
     retained
 }
 
+/// Each Part Studio's exact STEP export from an Onshape assembly design, and which studio
+/// holds which body, so that an assembly part can keep the export of the studio it comes
+/// from. Embedded assets only, bounded in size, exactly one export per studio.
+#[derive(Debug, Default)]
+pub(crate) struct StudioSteps {
+    /// The export text by studio prefix (`partstudios/<id>` or `external/<n>`).
+    steps: std::collections::BTreeMap<String, String>,
+    /// The studio prefix that holds each body.
+    studio_of: std::collections::BTreeMap<String, String>,
+}
+
+impl StudioSteps {
+    /// The studios of `ir`: nothing for a design without Part Studio exports.
+    #[cfg(feature = "onshape")]
+    pub(crate) fn of(ir: &cadmpeg_ir::CadIr) -> Self {
+        use base64::Engine;
+        const MAX_BYTES: usize = 512 << 20;
+        let mut out = Self::default();
+        if ir.model.assets.len() > 10_000 || ir.model.product_definitions.len() > 100_000 {
+            return out;
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        let mut spoiled = std::collections::BTreeSet::new();
+        for asset in &ir.model.assets {
+            let Ok(row) = serde_json::to_value(asset) else {
+                continue;
+            };
+            let Some(prefix) = row
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .and_then(studio_prefix)
+            else {
+                continue;
+            };
+            if !seen.insert(prefix.to_owned()) {
+                spoiled.insert(prefix.to_owned());
+                continue;
+            }
+            let embedded = row
+                .pointer("/content/kind")
+                .and_then(serde_json::Value::as_str)
+                == Some("embedded");
+            let text = row
+                .pointer("/content/data")
+                .and_then(serde_json::Value::as_str)
+                .filter(|data| embedded && data.len() <= MAX_BYTES.div_ceil(3) * 4)
+                .and_then(|data| base64::engine::general_purpose::STANDARD.decode(data).ok())
+                .filter(|bytes| bytes.len() <= MAX_BYTES)
+                .and_then(|bytes| String::from_utf8(bytes).ok());
+            match text {
+                Some(text) => {
+                    out.steps.insert(prefix.to_owned(), text);
+                }
+                None => {
+                    spoiled.insert(prefix.to_owned());
+                }
+            }
+        }
+        for prefix in &spoiled {
+            out.steps.remove(prefix);
+        }
+        let rows = serde_json::to_value(&ir.model.product_definitions).unwrap_or_default();
+        for row in rows.as_array().into_iter().flatten() {
+            if row
+                .pointer("/storage/kind")
+                .and_then(serde_json::Value::as_str)
+                != Some("file")
+            {
+                continue;
+            }
+            let Some(prefix) = row
+                .pointer("/storage/document/path")
+                .and_then(serde_json::Value::as_str)
+                .and_then(studio_prefix)
+            else {
+                continue;
+            };
+            for body in row
+                .get("bodies")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+            {
+                // A body claimed by two studios belongs to neither.
+                match out.studio_of.get(body) {
+                    Some(other) if other != prefix => {
+                        out.studio_of.insert(body.to_owned(), String::new());
+                    }
+                    _ => {
+                        out.studio_of.insert(body.to_owned(), prefix.to_owned());
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[cfg(not(feature = "onshape"))]
+    pub(crate) fn of(_: &cadmpeg_ir::CadIr) -> Self {
+        Self::default()
+    }
+
+    /// The export of the one studio that holds every one of `bodies`; `None` when there are
+    /// no bodies, they come from several studios, or that studio has no single embedded export.
+    pub(crate) fn for_bodies<'a>(
+        &self,
+        bodies: impl IntoIterator<Item = &'a str>,
+    ) -> Option<String> {
+        let mut studio: Option<&String> = None;
+        for body in bodies {
+            let here = self.studio_of.get(body)?;
+            if studio.is_some_and(|studio| studio != here) {
+                return None;
+            }
+            studio = Some(here);
+        }
+        self.steps.get(studio?).cloned()
+    }
+}
+
+/// The studio prefix of a `<prefix>/export.step` member name of a Part Studio, or of a
+/// fetched external studio.
+#[cfg(any(feature = "onshape", test))]
+fn studio_prefix(name: &str) -> Option<&str> {
+    let prefix = name.strip_suffix("/export.step")?;
+    (prefix.starts_with("partstudios/") || prefix.starts_with("external/")).then_some(prefix)
+}
+
 /// The refusal of a writer that cannot keep mesh bodies, for a design whose only bodies are
 /// decoded meshes; `None` for any other design.
 pub fn mesh_only_refusal(ir: &cadmpeg_ir::CadIr) -> Option<Error> {
@@ -3257,6 +3386,43 @@ pub(crate) fn preflight_codec(prefix: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn studio_steps_match_parts_to_their_own_studio() {
+        let steps = super::StudioSteps {
+            steps: [("partstudios/a", "A"), ("external/0", "X")]
+                .into_iter()
+                .map(|(k, v)| (k.to_owned(), v.to_owned()))
+                .collect(),
+            studio_of: [
+                ("b1", "partstudios/a"),
+                ("b2", "partstudios/a"),
+                ("b3", "partstudios/missing"),
+                ("b4", "external/0"),
+                ("b5", ""),
+            ]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .collect(),
+        };
+        assert_eq!(steps.for_bodies(["b1", "b2"]).as_deref(), Some("A"));
+        assert_eq!(steps.for_bodies(["b4"]).as_deref(), Some("X"));
+        assert_eq!(steps.for_bodies(["b1", "b4"]), None);
+        assert_eq!(steps.for_bodies(["b3"]), None);
+        assert_eq!(steps.for_bodies(["b5"]), None);
+        assert_eq!(steps.for_bodies(["unknown"]), None);
+        assert_eq!(steps.for_bodies([]), None);
+        assert_eq!(
+            super::studio_prefix("partstudios/a/export.step"),
+            Some("partstudios/a")
+        );
+        assert_eq!(
+            super::studio_prefix("external/2/export.step"),
+            Some("external/2")
+        );
+        assert_eq!(super::studio_prefix("references/x/export.step"), None);
+        assert_eq!(super::studio_prefix("partstudios/a/other.step"), None);
+    }
+
     #[cfg(feature = "onshape")]
     fn source_asset(name: &str, bytes: &[u8]) -> serde_json::Value {
         use base64::Engine;

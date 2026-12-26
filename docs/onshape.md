@@ -59,6 +59,12 @@ The reader accepts stored and deflated members, without
 extracting them to disk. A manifest with several Part Studio elements and no assembly must
 name its root with `root_element`; conversion starts with that studio.
 
+On the cadmpeg route, an assembly bundle places each occurrence whose Part Studio
+is in the file. An occurrence whose Part Studio or document is not in the file is
+left out and listed with its reason; the other occurrences are placed as before.
+Each placed part keeps the STEP export of the Part Studio it comes from, and a part
+of another document keeps that document's embedded export.
+
 A Part Studio with several parts converts as one design holding every part as a
 body, with one shared history, as in Onshape. Its STEP export lists each part as a
 product of its own; when every part sits once in the Part Studio's own frame, those
