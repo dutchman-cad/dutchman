@@ -2883,7 +2883,11 @@ fn map_into(
                     return "this design was saved without design history; its bodies and sketches came across".to_owned();
                 }
                 undecoded_history(source_losses)
-                    .unwrap_or_else(|| "the design carries no feature history".to_owned())
+                    .unwrap_or_else(|| if model.ir.design.features.is_empty() {
+                        "the design carries no feature history".to_owned()
+                    } else {
+                        "the design has feature history, but no steps could be assigned to this part".to_owned()
+                    })
             } else {
                 "no feature in the history builds geometry".to_owned()
             }

@@ -3344,3 +3344,7 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
+
+Assembly feature totals retain projected source steps that no part reports. These steps
+have `status: "blocked"`, no output ids, and a reason explaining that part ownership
+or output could not be proven. Their presence prevents a complete-history verdict.
