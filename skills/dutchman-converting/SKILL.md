@@ -1009,7 +1009,7 @@ FreeCAD TechDraw drawing output is available from the CLI:
 `part-PageName.dxf` per page; `-o` accepts an existing directory or a file base
 (an exact file path with `--page`). An existing page file is never replaced:
 the page takes the next free name (`part-Page (2).dxf`) unless `--replace` is set. Page names are FreeCAD
-object names. Pages keep neutral view curves, dimension labels, annotations, template frames, and
+object names. Pages keep neutral view curves, dimensions, annotations, template frames, and
 resolved title-block text in millimeter page space. Unsupported content is reported
 in per-page JSON `pages` results. No page is an error. See [FreeCAD coverage](https://github.com/dutchman-cad/dutchman/blob/main/docs/freecad.md#techdraw-to-dxf).
 DXF conversion is not supported yet by convert-all, the MCP convert tool, desktop,

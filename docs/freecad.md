@@ -359,15 +359,34 @@ page returns a clear error. Pages without a 3D body can be exported.
 |---|---|
 | Page sheet | Millimeter page limits; page coordinates are written at 1:1. |
 | Page, projection group, and clip listings, and template links | Determine page membership and place each view and annotation through the listings it sits in. |
-| View curves | Exact lines, circles, and arcs, scaled and rotated about the view origin; polylines are written as polylines, ellipses as sampled polylines, and non-periodic NURBS curves as splines. Each view has a layer; hidden curves use a HIDDEN line type, and center lines use CENTER. Cosmetic curves have separate layers. |
-| Dimension measurement, kind, replacement text, tolerances, and reference anchors | Labels on DIMENSIONS, with verified measurements in mm or degrees. Linear and radial anchor pairs generate conventional lines and open arrows; these are not the saved source layout. Angular dimensions and missing anchors keep text only, with a loss; dimensions are not associative DXF DIMENSION entities. |
-| Template primitives and resolved text | FRAME geometry and TITLE_BLOCK text, directly in page coordinates. Unpositioned editable fields are reported. |
-| Annotation text, position, and text style | One TEXT or MTEXT entity per nonempty line on ANNOTATIONS; blank line spacing is preserved. Neutral physical height is kept, with 2.5 mm as fallback and line spacing at 1.4 times height. Font family, alignment, and rich styling are reported as losses. |
+| View curves | Lines, circles, arcs, ellipses, elliptical arcs, polylines, and NURBS curves are written as the same kind of curve, scaled and rotated about the view origin. A clockwise arc is written counterclockwise from its other end, a polyline that ends where it starts is closed, and a periodic NURBS curve keeps its shape with knots that start and stop on it. A NURBS curve of a degree above 10, or with a weight that is not positive, is left out and named. Each view has a layer; hidden curves, center lines, and cosmetic curves have layers of their own. |
+| Clip window | View curves in a clip end at its window, and those outside it are left out and counted. A note, leader, or other annotation placed on the clip itself is left out when its place is outside. A spline across the edge, and everything in a clip of no stated size, is written whole and named. Whether the window's frame shows is not carried. |
+| Detail view | The circle around the enlarged part, on the view it is taken from, with the detail's mark beside it. It is on a `_DETAIL` layer of that view. |
+| Dimension measurement, kind, number format, replacement text, tolerances, and reference anchors | DIMENSION entities on DIMENSIONS: horizontal, vertical, aligned, radius, and diameter. Each has a block with its extension lines, dimension line, filled arrows, and text as plain TEXT, so a program that does not work dimensions out itself can show the block. A dimension whose text is longer than 250 characters is written as loose lines and text instead. The text follows the source's prefix, suffix, decimals, and rounding; equal deviations show as ±, unequal ones one above the other (beside each other in the block), a fit as its letter and grade, and a theoretically exact value in a frame. A tolerance hidden by replacement text is named. Reference points are placed with the view's scale and rotation, while the text and stated line directions follow the page and do not turn with the view; the dimension's own scale factor keeps the model's value. Lines and arrows are generated, not the saved source layout, and nothing links a dimension to the model's edges. Angular dimensions and missing anchors keep text only, with a loss. |
+| Template primitives and resolved text | FRAME geometry and TITLE_BLOCK text, directly in page coordinates. A template states its text size as an em size; a capital letter is written at 0.7 of it. Unpositioned editable fields are reported. |
+| Annotation text, position, anchor, turn, and text style | One MTEXT on ANNOTATIONS with every line, placed from the point of the text the source states (the center, for FreeCAD). Text with no stated anchor, or one on a baseline, has one TEXT per nonempty line at 1.4 times its height. Neutral physical height is kept; where none is stated, the text is 2.5 mm high and the report says so. Font family and rich styling are reported as losses. |
+| Leaders and balloons | A leader is a line through its points with an arrow at the first one. A balloon is its text in a circle, with a straight line and an arrow to its tip. End symbols, the balloon's outline and bend, width, and color are reported as losses. |
 | Drawing visibility, with agreed `ViewPresentation.visible` as fallback | Hidden objects are left out with Info notes; conflicting flags are Degraded; page UI visibility does not filter selected pages. Curve display visibility is separate from its hidden-line class. |
 | Unsupported objects, resources, parameters, and relationships | Specific losses; unassigned drawing objects are reported at conversion level when exporting every page. |
 
-The encoder supports LINE, ARC, CIRCLE, LWPOLYLINE, exact polynomial/rational
-SPLINE (degree 1–10 with explicit knots/control points/weights), and TEXT/MTEXT.
+Layers say what their lines are:
+
+| Lines | Line type | Color | Width |
+|---|---|---|---|
+| Visible edges, page frame | Continuous | 7 (black or white) | 0.50 mm |
+| Hidden edges | HIDDEN | 3 (green) | 0.25 mm |
+| Center lines | CENTER | 1 (red) | 0.25 mm |
+| Dimensions | Continuous | 5 (blue) | 0.25 mm |
+| Cosmetic curves, detail circles, notes, leaders, balloons, title block | Continuous | 7 (black or white) | 0.25 mm |
+
+Not written yet, and named in the report: hatches of section views (cadmpeg does not read which
+area is cut), section lines (a view does not state which model point it is centered on), captions
+under views, symbols, center marks, and images. Angular dimensions are text only.
+
+Each file has the header, tables, blocks, and objects of an R2000 file, and opens on the whole
+sheet. The encoder supports LINE, ARC, CIRCLE, ELLIPSE, LWPOLYLINE, exact polynomial/rational
+SPLINE (degree 1–10 with explicit knots/control points/weights), SOLID, TEXT/MTEXT, and
+DIMENSION.
 Unicode text is ASCII escaped. No model projection or native/SVG parsing is done
 in Dutchman. View edges absent from the neutral model, unsupported text styling,
 and dimension decoration that cannot be carried are reported explicitly.

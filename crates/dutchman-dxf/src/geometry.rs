@@ -1,14 +1,14 @@
 //! Exact neutral curves placed in millimeter page space.
 
 use crate::entities::Entity;
+use crate::splines::clamped;
 use cadmpeg_ir::drawings::DrawingCurveGeometry;
 use dutchman_core::drawing::Frame;
-
-/// The most points an ellipse is written as.
-const ELLIPSE_POINTS_PER_TURN: usize = 128;
+use std::f64::consts::TAU;
 
 /// The entity a curve of a view is written as. `frame` places the view on the page and `scale`
-/// is the view's scale. `None` when the curve has no DXF form: a periodic NURBS curve.
+/// is the view's scale. `None` when the curve has no DXF form: a NURBS curve with a weight that
+/// is not positive, or of a degree above 10.
 pub(crate) fn curve(geometry: &DrawingCurveGeometry, frame: Frame, scale: f64) -> Option<Entity> {
     placed_curve(geometry, frame.origin, scale, frame.angle)
 }
@@ -25,7 +25,7 @@ pub(crate) fn placed_curve(
             y + scale * (u * angle.sin() + v * angle.cos()),
         ]
     };
-    Some(match geometry {
+    let entity = match geometry {
         DrawingCurveGeometry::Line { start, end } => Entity::Line {
             start: place(start.get()),
             end: place(end.get()),
@@ -59,67 +59,79 @@ pub(crate) fn placed_curve(
                 end_degrees: b + angle.to_degrees(),
             }
         }
-        DrawingCurveGeometry::Polyline { points } => Entity::Polyline {
-            points: points.iter().map(|p| place(p.get())).collect(),
-            closed: false,
-        },
+        DrawingCurveGeometry::Polyline { points } => {
+            let mut points: Vec<_> = points.iter().map(|p| place(p.get())).collect();
+            // A polyline that ends where it starts is a closed one, without the repeated point.
+            let closed = points.len() > 3 && points.first() == points.last();
+            if closed {
+                points.pop();
+            }
+            Entity::Polyline { points, closed }
+        }
         DrawingCurveGeometry::Ellipse {
             center,
             major,
             radii,
             range,
         } => {
-            let [cx, cy] = center.get();
             let [mx, my] = major.get();
-            let [rx, ry] = [radii[0].get(), radii[1].get()];
-            let (start, end) =
-                range.map_or((0.0, std::f64::consts::TAU), |[a, b]| (a.get(), b.get()));
-            let steps = (((end - start).abs() / std::f64::consts::TAU)
-                * ELLIPSE_POINTS_PER_TURN as f64)
-                .ceil()
-                .max(8.0) as usize;
-            let closed = range.is_none();
-            // A complete ellipse closes on its first point.
-            let points = (0..=steps - usize::from(closed))
-                .map(|step| {
-                    let t = start + (end - start) * step as f64 / steps as f64;
-                    let (sin, cos) = t.sin_cos();
-                    place([
-                        cx + rx * cos * mx - ry * sin * my,
-                        cy + rx * cos * my + ry * sin * mx,
-                    ])
-                })
-                .collect();
-            Entity::Polyline { points, closed }
+            let [long, short] = [radii[0].get(), radii[1].get()];
+            // DXF runs an elliptical arc counterclockwise: one that runs from the greater to
+            // the smaller parameter is written from its other end.
+            let range = match range.map(|[a, b]| [a.get(), b.get()]) {
+                Some([a, b]) if (b - a).abs() < TAU => {
+                    let start = a.min(b).rem_euclid(TAU);
+                    [start, start + (b - a).abs()]
+                }
+                _ => [0.0, TAU],
+            };
+            let length = long * scale;
+            Entity::Ellipse {
+                center: place(center.get()),
+                major: [
+                    length * (mx * angle.cos() - my * angle.sin()),
+                    length * (mx * angle.sin() + my * angle.cos()),
+                ],
+                ratio: short / long,
+                range,
+            }
         }
         DrawingCurveGeometry::Nurbs { nurbs } => {
-            if nurbs.periodic() {
-                return None;
-            }
+            let degree = u16::try_from(nurbs.degree()).ok()?;
+            let points = nurbs
+                .control_points()
+                .into_iter()
+                .map(|p| {
+                    let p = p.get();
+                    place([p.u, p.v])
+                })
+                .collect();
+            let weights = nurbs
+                .weights()
+                .map(|weights| weights.into_iter().map(|w| w.get()).collect())
+                .unwrap_or_default();
+            // A periodic curve runs through its poles past its ends; the same curve is written
+            // with knots that start and stop on it.
+            let spline = clamped(degree, nurbs.knots().as_slice(), points, weights)?;
             Entity::Spline {
-                degree: u16::try_from(nurbs.degree()).ok()?,
-                knots: nurbs.knots().as_slice().to_vec(),
-                control_points: nurbs
-                    .control_points()
-                    .into_iter()
-                    .map(|p| {
-                        let p = p.get();
-                        place([p.u, p.v])
-                    })
-                    .collect(),
-                weights: nurbs
-                    .weights()
-                    .map(|weights| weights.into_iter().map(|w| w.get()).collect())
-                    .unwrap_or_default(),
+                degree,
+                knots: spline.knots,
+                control_points: spline.points,
+                weights: spline.weights,
             }
         }
-    })
+    };
+    entity.fits().then_some(entity)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadmpeg_ir::{scalar::PositiveLength, units::FiniteVector};
+    use cadmpeg_ir::geometry::pcurve::PcurveNurbs;
+    use cadmpeg_ir::math::Point2;
+    use cadmpeg_ir::scalar::{Angle, PositiveLength};
+    use cadmpeg_ir::units::FiniteVector;
+    use std::f64::consts::FRAC_PI_2;
 
     #[test]
     fn transforms_exact_curves_and_preserves_clockwise_arc_sweep() {
@@ -159,40 +171,95 @@ mod tests {
         assert_eq!(end_degrees, 0.0);
     }
 
+    fn point(at: [f64; 2]) -> FiniteVector<2> {
+        FiniteVector::new(at).unwrap()
+    }
+
     #[test]
-    fn polylines_and_ellipses_are_written_as_polylines() {
-        let polyline = DrawingCurveGeometry::Polyline {
-            points: vec![
-                FiniteVector::new([0.0, 0.0]).unwrap(),
-                FiniteVector::new([1.0, 0.0]).unwrap(),
-                FiniteVector::new([1.0, 1.0]).unwrap(),
-            ],
+    fn polylines_keep_their_points_and_close_on_a_repeated_one() {
+        let polyline = |points: &[[f64; 2]]| {
+            let points = points.iter().copied().map(point).collect();
+            placed_curve(
+                &DrawingCurveGeometry::Polyline { points },
+                [10.0, 0.0],
+                2.0,
+                0.0,
+            )
         };
         let Some(Entity::Polyline { points, closed }) =
-            placed_curve(&polyline, [10.0, 0.0], 2.0, 0.0)
+            polyline(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]])
         else {
             panic!("polyline expected")
         };
         assert!(!closed);
         assert_eq!(points, vec![[10.0, 0.0], [12.0, 0.0], [12.0, 2.0]]);
+        let Some(Entity::Polyline { points, closed }) =
+            polyline(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 0.0]])
+        else {
+            panic!("polyline expected")
+        };
+        assert!(closed);
+        assert_eq!(points.len(), 3);
+    }
+
+    fn ellipse(range: Option<[f64; 2]>, scale: f64, turn: f64) -> ([f64; 2], f64, [f64; 2]) {
         let ellipse = DrawingCurveGeometry::Ellipse {
-            center: FiniteVector::new([0.0, 0.0]).unwrap(),
+            center: point([0.0, 0.0]),
             major: cadmpeg_ir::units::UnitVector2::new([1.0, 0.0]).unwrap(),
             radii: [
                 PositiveLength::new(4.0).unwrap(),
                 PositiveLength::new(2.0).unwrap(),
             ],
-            range: None,
+            range: range.map(|ends| ends.map(|end| Angle::new(end).unwrap())),
         };
-        let Some(Entity::Polyline { points, closed }) =
-            placed_curve(&ellipse, [0.0, 0.0], 1.0, 0.0)
+        let Some(Entity::Ellipse {
+            major,
+            ratio,
+            range,
+            ..
+        }) = placed_curve(&ellipse, [0.0, 0.0], scale, turn)
         else {
-            panic!("polyline expected")
+            panic!("ellipse expected")
         };
-        assert!(closed);
-        assert_eq!(points[0], [4.0, 0.0]);
-        assert!(points
-            .iter()
-            .all(|[x, y]| (x / 4.0).powi(2) + (y / 2.0).powi(2) - 1.0 < 1e-9));
+        (major, ratio, range)
+    }
+
+    #[test]
+    fn ellipses_stay_ellipses_with_their_direction_and_range() {
+        assert_eq!(ellipse(None, 1.0, 0.0), ([4.0, 0.0], 0.5, [0.0, TAU]));
+        // Scale and turn move the major axis; the parameters are measured from it.
+        let (major, ratio, range) = ellipse(Some([0.5, 1.5]), 2.0, FRAC_PI_2);
+        assert!(major[0].abs() < 1e-12 && (major[1] - 8.0).abs() < 1e-12);
+        assert_eq!((ratio, range), (0.5, [0.5, 1.5]));
+        // Clockwise from 1.5 to 0.5 is the same arc.
+        assert_eq!(ellipse(Some([1.5, 0.5]), 1.0, 0.0).2, [0.5, 1.5]);
+        // An arc over the parameter zero keeps its sweep.
+        let (_, _, [start, end]) = ellipse(Some([-1.0, 1.0]), 1.0, 0.0);
+        assert!((start - (TAU - 1.0)).abs() < 1e-12 && (end - start - 2.0).abs() < 1e-12);
+        // A turn between two stated ends is the complete ellipse.
+        assert_eq!(ellipse(Some([1.0, 1.0 + TAU]), 1.0, 0.0).2, [0.0, TAU]);
+    }
+
+    #[test]
+    fn a_spline_dxf_cannot_hold_is_left_out_by_itself() {
+        let nurbs = |weight: f64| DrawingCurveGeometry::Nurbs {
+            nurbs: PcurveNurbs::from_lanes(
+                2,
+                vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+                vec![
+                    Point2::new(0.0, 0.0),
+                    Point2::new(1.0, 1.0),
+                    Point2::new(2.0, 0.0),
+                ],
+                Some(vec![1.0, weight, 1.0]),
+                false,
+            )
+            .unwrap(),
+        };
+        assert!(matches!(
+            placed_curve(&nurbs(0.5), [0.0, 0.0], 1.0, 0.0),
+            Some(Entity::Spline { .. })
+        ));
+        assert!(placed_curve(&nurbs(-0.5), [0.0, 0.0], 1.0, 0.0).is_none());
     }
 }

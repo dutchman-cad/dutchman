@@ -1,7 +1,7 @@
 {
   "drawings": [
     {
-      "converts": "page curves, dimension labels, annotations, and templates; unsupported content reported as Dropped",
+      "converts": "page curves, dimensions, annotations, and templates; unsupported content reported as Dropped",
       "input": "freecad_document",
       "name": "FreeCAD TechDraw",
       "output": "dxf"

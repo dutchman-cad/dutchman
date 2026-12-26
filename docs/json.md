@@ -1839,7 +1839,8 @@ view of its own.
 `partial_lines_and_text` when some have only text or are omitted, `text_only`
 when all dimensions have labels but no lines, `partial_text_only` when some labels
 are omitted and none have lines, `omitted_missing_ir` when none can be written,
-or `none` when the page has no visible dimension), and
+or `none` when the page has no visible dimension; a dimension with lines is one DXF
+DIMENSION entity, counted once in `entities_per_layer`), and
 `losses` with the same fields as conversion losses. Info notes describe kept content;
 Degraded notes describe presentation changes; Dropped notes name unavailable view,
 dimension and template content and unmapped metadata/resources. IR gaps use
