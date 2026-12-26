@@ -9350,6 +9350,20 @@ mod tests {
             );
             let mut typed = crate::ir_wire::to_value(&model.ir).unwrap();
             typed["design"]["scopes"][0]["definition"] = json!(OTHER);
+            // Other's body is a cube with faces of its own.
+            for (arena, rows) in typed["geometry"].as_object_mut().unwrap() {
+                let Some(rows) = rows.as_array_mut() else {
+                    continue;
+                };
+                rows.retain(|row| row["id"] != copy);
+                let twins = json!(rows)
+                    .to_string()
+                    .replace("synthetic:cube:", "synthetic:copy:")
+                    .replace("synthetic:copy:body#0", copy);
+                let twins: Vec<Value> = serde_json::from_str(&twins).unwrap();
+                assert!(arena != "bodies" || twins.len() == 1);
+                rows.extend(twins);
+            }
             for feature in typed["design"]["features"].as_array_mut().unwrap() {
                 feature.as_object_mut().unwrap().remove("component");
             }
@@ -9387,15 +9401,14 @@ mod tests {
                 .zip(changed)
                 .map(|(n, changed)| {
                     let mut records = typed["geometry"].clone();
-                    records["bodies"]
-                        .as_array_mut()
-                        .unwrap()
-                        .retain(|row| changed.iter().any(|id| row["id"] == *id));
-                    if !changed.contains(&own) {
-                        for (arena, rows) in records.as_object_mut().unwrap() {
-                            if arena != "bodies" && rows.is_array() {
-                                *rows = json!([]);
-                            }
+                    let of_a_changed_body = |row: &Value| {
+                        let id = row["id"].as_str().unwrap();
+                        (changed.contains(&own) && id.starts_with("synthetic:cube:"))
+                            || (changed.contains(&copy) && id.starts_with("synthetic:copy:"))
+                    };
+                    for rows in records.as_object_mut().unwrap().values_mut() {
+                        if let Some(rows) = rows.as_array_mut() {
+                            rows.retain(of_a_changed_body);
                         }
                     }
                     let base = if n == 1 {
@@ -9440,7 +9453,10 @@ mod tests {
                 assert_eq!(refusal(&block, &design::feature_id(step)), None);
             }
             for step in [1, 4] {
-                assert!(has(&other, step) && !has(&block, step), "step {step}");
+                assert!(
+                    has(&other, step) && !has(&block, step),
+                    "step {step} at {at} {drawn}"
+                );
             }
             let wire = crate::ir_wire::to_value(&block.ir).unwrap();
             let sketches = wire["model"]["sketches"].as_array().unwrap();
