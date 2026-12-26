@@ -593,7 +593,14 @@ fn an_unreadable_archive_suggests_recovery_in_text_and_json() {
     assert_eq!(report["error"]["stage"], "decode");
     assert_eq!(report["error"]["upstream"], "cadmpeg");
     let message = report["error"]["message"].as_str().unwrap();
-    assert_text_error_with_progress(&text, &input, &format!("dutchman: {message}"));
+    // A damaged archive also gets the way out for someone who still has the design in Fusion.
+    assert_eq!(
+        stderr.lines().collect::<Vec<_>>(),
+        [
+            format!("dutchman: {message}"),
+            format!("dutchman: {}", dutchman::fusion_advice::HINT),
+        ]
+    );
     assert!(!output.exists());
 }
 
