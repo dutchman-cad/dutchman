@@ -7,6 +7,7 @@
 //! the stable contract cadmpeg publishes, rather than its Rust accessors. It knows the wire
 //! versions in [`IR_VERSIONS`] and refuses others rather than misread them.
 
+mod assumed;
 pub(crate) mod automatic;
 pub(crate) mod base;
 mod blend;
@@ -171,9 +172,9 @@ pub(crate) struct History {
     /// The cuts of each such step over several sketches, by the id of its last cut, which is
     /// the one in `next_ends`. They are proven as one step.
     pub(crate) next_groups: BTreeMap<u64, Vec<u64>>,
-    /// Open profile joins with no stored body of their own, by feature id, with the source
-    /// feature as the report names it. A later comparison proves them ([`late_join`]).
-    pub(crate) late_joins: BTreeMap<u64, String>,
+    /// Open profile joins, and ends at a stated place, with no stored body of their own, by
+    /// feature id. A later comparison proves them ([`late_join`]).
+    pub(crate) late_joins: BTreeMap<u64, late_join::Late>,
     /// Holes to both sides of their sketch plane: the id of the hole on the other side, with
     /// the id of the hole on the stated side ([`hole_sides`]).
     pub(crate) hole_sides: BTreeMap<u64, u64>,
@@ -1032,6 +1033,15 @@ impl History {
                 _ => None,
             }
         })
+    }
+
+    /// The bodies the source stores after the feature `id`, where it gives all their volumes.
+    pub(crate) fn volumes_after(&self, id: u64) -> Option<&[crate::verify::StoredBody]> {
+        [&self.stored_results, &self.stored_bodies]
+            .into_iter()
+            .filter_map(|stored| stored.get(&id))
+            .find(|bodies| !bodies.is_empty() && bodies.iter().all(|body| body.volume.is_some()))
+            .map(Vec::as_slice)
     }
 
     /// Where the source stores the bodies at the point this history ends, when its last
@@ -3786,6 +3796,28 @@ fn map_into(
                             history.next_ends.insert(id, describe(feature));
                         }
                     }
+                    // An imported result is the source's own and rests on no reading.
+                    let several = ctx.unnamed_bodies || ctx.named_bodies.len() > 1;
+                    let written = assumed::Written {
+                        several,
+                        oriented: fields.contains_key("orientation"),
+                    };
+                    let reading = assumed::reading(feature, ctx.design, source_losses, written)
+                        .filter(|_| frozen.is_none() && !imported_body);
+                    if let Some((reading, id)) =
+                        reading.zip(fields.get("id").and_then(Value::as_u64))
+                    {
+                        let late = late_join::Late::assumed(&describe(feature), reading);
+                        history.late_joins.insert(id, late);
+                    }
+                    if assumed::owner(feature, ctx.design, source_losses) {
+                        report.push_coded(
+                            Severity::Info,
+                            describe(feature),
+                            "history/step-component-assumed",
+                            "the file doesn't say which component this step belongs to; it was put in this one by its place in the file or by the bodies it changes",
+                        );
+                    }
                     for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
                         if fields.contains_key(key) {
                             fields.insert(
@@ -4896,11 +4928,33 @@ pub(crate) fn prove_blends(
     late_join::prove(mapping, &mut result);
 }
 
+/// A mapping of `history` whose step `id` waits for a comparison, as one read on an assumption.
+#[cfg(test)]
+pub(crate) fn assumed_step(mut history: History, id: u64, reading: &'static str) -> Mapping {
+    let late = late_join::Late::assumed(&format!("step {id}"), reading);
+    history.late_joins.insert(id, late);
+    Mapping {
+        notes: Report::default(),
+        result: Ok(history),
+        features: Vec::new(),
+        references: History::default(),
+        keep_sketches: false,
+        withdrawn: Vec::new(),
+    }
+}
+
 /// What the result of one step is compared for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum ResultCheck {
     /// The shape after a reduced to-shape sweep, or after a step that follows an open join.
     Shape,
+    /// The place an extrude ends at, where its geometry does not settle it. A pocket leaves the
+    /// box of its body as it was, so this needs the volume of every body. Holds the least volume
+    /// that lies between the two places.
+    Place(f64),
+    /// What a step the decoder read on an assumption leaves: the number, box and volume of every
+    /// body. All such checks of a part share one allowance of time.
+    Reading,
     /// That an outside cut leaves nothing beyond its region.
     Outside,
     /// That a cut to the next face, written as through all, cut nothing behind that face.
@@ -4909,6 +4963,25 @@ pub(crate) enum ResultCheck {
     NextGroup,
     /// That the same cut, ended at the next face, leaves the body the cut through everything does.
     NextWitness,
+}
+
+/// Why the comparison `fit` does not prove an end that `refusal` is the reason against.
+fn curved_end_refusal(fit: Result<infer::Fit, String>, refusal: &str) -> Option<String> {
+    match fit {
+        Ok(infer::Fit::Matches(_)) => None,
+        Ok(infer::Fit::Exhausted(why) | infer::Fit::Differs(why)) => {
+            Some(format!("{refusal}: {why}"))
+        }
+        Ok(infer::Fit::Unknown) | Err(_) => Some(refusal.to_owned()),
+    }
+}
+
+/// [`curved_end_refusal`] for a stated place, with the reason that nothing could be compared.
+fn place_end_refusal(fit: Result<infer::Fit, String>, refusal: &str) -> Option<String> {
+    match fit {
+        Err(why) => Some(format!("{refusal}: {why}")),
+        fit => curved_end_refusal(fit, refusal),
+    }
 }
 
 /// Removes the private result samples from the rows of a history and returns them by row id.
@@ -5068,6 +5141,12 @@ fn prove_blend_inputs(
             .filter(|_| result_only)
             .and_then(|feature| feature.get(extrude::CURVED_OFFSET_RESULT))
             .map(extrude::curved_offset_refusal);
+        let place = history
+            .features
+            .get(pending.feature.saturating_add(inserted))
+            .filter(|_| result_only)
+            .and_then(|feature| feature.get(extrude::CURVED_OFFSET_RESULT))
+            .and_then(extrude::place_refusal);
         let proven = if result_only {
             if marker.is_some() {
                 step = step.saturating_add(1);
@@ -5506,7 +5585,9 @@ fn prove_blend_inputs(
                 .and_then(|f| f.get("id"))
                 .and_then(Value::as_u64)
             {
-                history.late_joins.insert(id, pending.subject.clone());
+                let late = late_join::Late::new(&pending.subject, place)
+                    .after(history.late_joins.get(&id));
+                history.late_joins.insert(id, late);
             }
         }
         if admitted && !waits {
@@ -5517,13 +5598,27 @@ fn prove_blend_inputs(
                     .and_then(|f| f.get("id"))
                     .and_then(Value::as_u64);
                 let final_result = final_state && (hole_result.is_some() || history.stop.is_none());
+                // Nothing at this step can show the place: a later one has to.
+                let late = id.filter(|id| {
+                    place.is_some() && !final_result && history.volumes_after(*id).is_none()
+                });
+                if let Some(id) = late {
+                    let late = late_join::Late::new(&pending.subject, place)
+                        .after(history.late_joins.get(&id));
+                    history.late_joins.insert(id, late);
+                }
                 let fit = id
                     .map(|id| {
                         let check = if outside {
                             ResultCheck::Outside
+                        } else if let Some((_, volume)) = place {
+                            ResultCheck::Place(volume)
                         } else {
                             ResultCheck::Shape
                         };
+                        if !outside && late.is_some() {
+                            return Ok(infer::Fit::Unknown);
+                        }
                         result(history, id, final_result, check)
                     })
                     .unwrap_or_else(|| Err("the mapped cut has no feature identifier".to_owned()));
@@ -5563,14 +5658,12 @@ fn prove_blend_inputs(
                             "its inferred hole entry is not verified against the final body: {why}"
                         )),
                     }
+                } else if late.is_some() {
+                    None
+                } else if let Some((refusal, _)) = place {
+                    place_end_refusal(fit, refusal)
                 } else if let Some(refusal) = curved_offset {
-                    match fit {
-                        Ok(infer::Fit::Matches(_)) => None,
-                        Ok(infer::Fit::Exhausted(why) | infer::Fit::Differs(why)) => {
-                            Some(format!("{refusal}: {why}"))
-                        }
-                        Ok(infer::Fit::Unknown) | Err(_) => Some(refusal.to_owned()),
-                    }
+                    curved_end_refusal(fit, refusal)
                 } else {
                     match fit {
                     Ok(infer::Fit::Matches(_)) => None,
@@ -5579,6 +5672,14 @@ fn prove_blend_inputs(
                     Ok(infer::Fit::Unknown) | Err(_) => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
                 }
                 };
+                // What proves the region of an outside cut says nothing of where the cut ends.
+                let why = why.or_else(|| {
+                    let (refusal, volume) = place.filter(|_| outside && late.is_none())?;
+                    place_end_refusal(
+                        result(history, id?, final_result, ResultCheck::Place(volume)),
+                        refusal,
+                    )
+                });
                 if let Some(why) = why {
                     if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
                         outcome.status = FeatureStatus::Blocked;
@@ -8140,21 +8241,32 @@ mod tests {
             against: dutchman_core::InferredAgainst::OriginalShape,
             deviation: None,
         });
-        for (kind, refusal, fit, kept) in ["distance", "translated"]
-            .into_iter()
-            .zip([extrude::CURVED_DISTANCE, extrude::CURVED_TRANSLATION])
-            .flat_map(|(kind, refusal)| {
-                [
-                    (matches.clone(), true),
-                    (infer::Fit::Differs("another volume".to_owned()), false),
-                    (infer::Fit::Unknown, false),
-                ]
-                .map(|(fit, kept)| (kind, refusal, fit, kept))
-            })
-        {
+        for (kind, refusal, fit, kept) in [
+            json!("distance"),
+            json!("translated"),
+            json!({"place": "farthest", "volume": 50.0}),
+            json!({"place": "nearest", "volume": 50.0}),
+        ]
+        .into_iter()
+        .zip([
+            extrude::CURVED_DISTANCE,
+            extrude::CURVED_TRANSLATION,
+            extrude::CURVED_FARTHEST,
+            extrude::CURVED_NEAREST,
+        ])
+        .flat_map(|(kind, refusal)| {
+            [
+                (Ok(matches.clone()), true),
+                (Ok(infer::Fit::Differs("another volume".to_owned())), false),
+                (Ok(infer::Fit::Unknown), false),
+                // No stored result, or no replay to compare it with.
+                (Err("no stored result".to_owned()), false),
+            ]
+            .map(|(fit, kept)| (kind.clone(), refusal, fit, kept))
+        }) {
             let mut end = json!({"id": 2, "name": "End", "type": "extrude"});
             end[extrude::SHAPE_RESULT] = json!(true);
-            end[extrude::CURVED_OFFSET_RESULT] = json!(kind);
+            end[extrude::CURVED_OFFSET_RESULT] = kind.clone();
             let mut mapping = Mapping {
                 notes: Report::default(),
                 result: Ok(History {
@@ -8194,8 +8306,13 @@ mod tests {
                 |_, _, _| Err("no replay".to_owned()),
                 |_, _| infer::Fit::Unknown,
                 |_, id, last, check| {
-                    assert_eq!((id, last, check), (2, true, ResultCheck::Shape));
-                    Ok(fit.take().unwrap())
+                    let wanted = if kind.is_object() {
+                        ResultCheck::Place(50.0)
+                    } else {
+                        ResultCheck::Shape
+                    };
+                    assert_eq!((id, last, check), (2, true, wanted));
+                    fit.take().unwrap()
                 },
                 |_, _, _| Ok(infer::Fit::Unknown),
                 |_, _| Err(String::new()),
@@ -8214,6 +8331,129 @@ mod tests {
                 assert!(reason.starts_with(refusal), "{reason}");
             }
         }
+    }
+
+    /// Proves an extrude that ends at a stated place, before a last step, with bodies of these
+    /// volumes stored after it. `answer` gives each comparison.
+    fn placed_end(
+        outside: bool,
+        volume: Option<f64>,
+        mut answer: impl FnMut(ResultCheck) -> Result<infer::Fit, String>,
+    ) -> (FeatureOutcome, Vec<(u64, bool, ResultCheck)>) {
+        let row = || FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: "extrude".to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            body_unchecked: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+            stated: None,
+        };
+        let mut end = json!({"id": 2, "name": "End", "type": "extrude", "operation": "cut"});
+        end[extrude::SHAPE_RESULT] = json!(false);
+        end[extrude::CURVED_OFFSET_RESULT] = json!({"place": "nearest", "volume": 50.0});
+        if outside {
+            end[extrude::OUTSIDE_RESULT] = json!(true);
+        }
+        let mut pending = extrude::result_only();
+        pending.feature = 1;
+        pending.outcome = 1;
+        let mut mapping = Mapping {
+            notes: Report::default(),
+            result: Ok(History {
+                features: vec![
+                    json!({"id": 1, "name": "Block", "type": "extrude"}),
+                    end,
+                    json!({"id": 3, "name": "Last", "type": "extrude"}),
+                ],
+                sources: BTreeMap::from([(1, 0), (2, 1), (3, 2)]),
+                blends: vec![pending],
+                stored_bodies: BTreeMap::from([(
+                    2,
+                    vec![crate::verify::StoredBody {
+                        lengths: Some([10.0; 3]),
+                        center: [5.0; 3],
+                        exact: true,
+                        volume,
+                        faces: None,
+                    }],
+                )]),
+                mapped: 3,
+                total: 3,
+                next_id: 4,
+                ..Default::default()
+            }),
+            features: vec![row(), row(), row()],
+            references: History::default(),
+            keep_sketches: false,
+            withdrawn: Vec::new(),
+        };
+        let mut asked = Vec::new();
+        prove_blends(
+            &mut mapping,
+            |_, _, _| Err("no replay".to_owned()),
+            |_, _| infer::Fit::Unknown,
+            |_, id, last, check| {
+                asked.push((id, last, check));
+                answer(check)
+            },
+            |_, _, _| Ok(infer::Fit::Unknown),
+            |_, _| Err(String::new()),
+        );
+        (mapping.features[1].clone(), asked)
+    }
+
+    #[test]
+    fn a_place_in_the_middle_of_a_history_is_compared_by_volume() {
+        let matches = || {
+            Ok(infer::Fit::Matches(infer::Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            }))
+        };
+        // A stored volume decides at the step, and a box alone leaves it to the finished body.
+        for (volume, asked) in [
+            (Some(900.0), (2, false, ResultCheck::Place(50.0))),
+            (None, (3, true, ResultCheck::Place(50.0))),
+        ] {
+            let (kept, checks) = placed_end(false, volume, |_| matches());
+            assert_eq!(kept.status, FeatureStatus::Mapped, "{kept:?}");
+            assert_eq!(checks, [asked]);
+            let (refused, _) = placed_end(false, volume, |_| {
+                Ok(infer::Fit::Differs("another volume".to_owned()))
+            });
+            assert_eq!(refused.status, FeatureStatus::Blocked);
+            let why = refused.reason.unwrap();
+            assert!(why.starts_with(extrude::CURVED_NEAREST), "{why}");
+        }
+        // The proof of an outside cut's region leaves the place open.
+        let (kept, checks) = placed_end(true, Some(900.0), |_| matches());
+        assert_eq!(kept.status, FeatureStatus::Mapped, "{kept:?}");
+        assert_eq!(
+            checks,
+            [
+                (2, false, ResultCheck::Outside),
+                (2, false, ResultCheck::Place(50.0))
+            ]
+        );
+        let (refused, _) = placed_end(true, Some(900.0), |check| {
+            if check == ResultCheck::Outside {
+                matches()
+            } else {
+                Ok(infer::Fit::Differs("another volume".to_owned()))
+            }
+        });
+        assert_eq!(refused.status, FeatureStatus::Blocked);
     }
 
     #[test]

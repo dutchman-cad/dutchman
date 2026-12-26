@@ -94,3 +94,56 @@ fn an_end_that_gives_no_single_face_or_side_is_refused() {
     let why = side(&end_from(2.0, 3.0), &older, [1.0, 0.0, 0.0]).unwrap_err();
     assert!(why.contains("SolidCraft 0.65"), "{why}");
 }
+
+#[test]
+fn a_stated_place_picks_the_copied_face_on_its_half() {
+    // Two quarters of a cylinder of radius 5 on opposite sides of Z, 3 mm outside their source.
+    let mut model = quarter();
+    let mut other = quarter();
+    for point in other["points"].as_array_mut().unwrap() {
+        for key in ["x", "y"] {
+            point["position"][key] = json!(-point["position"][key].as_f64().unwrap());
+        }
+    }
+    for (arena, rows) in other.as_object_mut().unwrap() {
+        for row in rows.as_array_mut().unwrap() {
+            let renamed = row.to_string();
+            let mut renamed = renamed.replace("\"f\"", "\"g\"").replace("\"l\"", "\"m\"");
+            for k in 0..4 {
+                for name in ["c", "e", "v", "p"] {
+                    renamed =
+                        renamed.replace(&format!("\"{name}{k}\""), &format!("\"other-{name}{k}\""));
+                }
+            }
+            if arena != "surfaces" {
+                let row = serde_json::from_str(&renamed).unwrap();
+                model[arena].as_array_mut().unwrap().push(row);
+            }
+        }
+    }
+    let ctx = Context::testing(&model);
+    let mut end = end_from(2.0, 3.0);
+    let mut second = end["faces"][0].clone();
+    second["face"] = json!("g");
+    end["faces"].as_array_mut().unwrap().push(second);
+    let travel = [1.0, 0.0, 0.0];
+    let (plain, offset) = side(&end, &ctx, travel).unwrap();
+    assert!(plain[0] > 0.0 && offset > 0.0);
+    // Nothing is known of the start, so the half that the sweep leaves by stays.
+    for far in [true, false] {
+        let placed = placed_side(&end, &ctx, travel, &Start::default(), far).unwrap();
+        assert_eq!((placed.0, placed.1, placed.2.once), (plain, offset, false));
+    }
+    // From in front, the nearest place is on the other half.
+    let before = Start::around([-9.0, 0.0, 4.0]);
+    let near = placed_side(&end, &ctx, travel, &before, false).unwrap();
+    assert!(near.0[0] < 0.0 && near.1 < 0.0 && !near.2.once, "{near:?}");
+    let far = placed_side(&end, &ctx, travel, &before, true).unwrap();
+    assert_eq!((far.0, far.1, far.2.once), (plain, offset, false));
+    // From the axis, both are the one place ahead.
+    for far in [true, false] {
+        let inside = Start::around([0.0, 0.0, 4.0]);
+        let once = placed_side(&end, &ctx, travel, &inside, far).unwrap();
+        assert_eq!((once.0, once.1, once.2.once), (plain, offset, true));
+    }
+}

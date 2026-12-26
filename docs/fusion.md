@@ -45,6 +45,24 @@ fits. The refusal says whether the shapes point to another face, fit several, or
 face, or which of the two shapes is not stored whole. Drafted extrudes, extrudes that start away
 from the face, and outlines with curves other than lines, arcs, and circles can't be confirmed
 this way.
+Newer cadmpeg versions read more kinds of steps, and say where they only assumed how: which region
+of its sketch a step uses, which way an extrude or revolve runs, where it ends or how it tapers,
+the side of a rib, the settings of a loft or of a pattern along a path, or the bend values of a
+sheet-metal rule. Such a step is mapped, and kept only when the result confirms it: SolidCraft's
+replay has to give as many bodies as the file stores after the step, each with the same box and
+volume. When the file stores none there, the bodies after a later step count, or the finished
+body. These prove the steps up to there together, not each one: a wrong step whose effect a later
+one removes again is not noticed. Without a match, or without SolidCraft to compare with, the
+history stops at the step and says what was assumed. A design with more than eight such steps
+compares neighbours together first, and tells them apart when that fails. All these comparisons of
+one part share the time limit of one, and nothing else uses it up; when it runs out, the history
+stops at the first step not confirmed yet. A reading that cadmpeg always gave stays as it was, also where it now says that it
+is assumed. A thread is kept as stated, because its position doesn't show in the body.
+When the file doesn't say which component a step belongs to, and cadmpeg took it from the step's
+place in the file or the bodies it changes, the report names the step
+(`history/step-component-assumed`).
+The stored state of a derived base whose history cadmpeg assumed
+(`history.derived-base-history-assumed`) proves nothing at that step.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved
@@ -507,7 +525,9 @@ also map; curved starts, unresolved trims and planar faces with holes retain nam
 blockers. A recovered circular starting face reports `history/extent-face-inferred`;
 review that inferred face in SolidCraft. Replay still compares the result with the
 source checkpoint. Older targets preserve the original geometry with a named
-version reason.
+version reason. Where the design states whether an extrude ends at the nearest or the farthest
+place on a curved face, the extrude is kept when the geometry settles the place, or when the
+volumes of the source's bodies at that step, a later one, or the end match SolidCraft's.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind

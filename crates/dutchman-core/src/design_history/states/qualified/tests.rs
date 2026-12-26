@@ -175,6 +175,10 @@ fn an_uncertain_owner_leaves_the_states_but_not_their_owners() {
             "f3d/assembly.component-body-owner-unresolved",
             "2 solved body bindings have no unique admitted Body-container component owner.",
         ),
+        (
+            "f3d/assembly.component-body-owner-roster-assumed",
+            "2 solved body binding(s) are in a Body container whose owner is not a component definition; the component definition of the roster that lists that owner is assumed to own them, and each occurrence of it places them (DR-114)",
+        ),
         // The other text of the code that also names bodies of states, and any new one.
         (
             "f3d/assembly.component-body-owner-fallback",
@@ -338,4 +342,43 @@ fn a_loss_about_another_design_is_left_to_that_design() {
     let bare = text("other:definition#1");
     assert_eq!(read(&[(code, &bare)], true).of(SCOPE, |_| true), None);
     assert!(read(&[(code, &bare)], false).of(SCOPE, |_| true).is_some());
+}
+
+#[test]
+fn a_derived_base_whose_history_was_assumed_gives_no_evidence_at_its_step() {
+    let code = "f3d/history.derived-base-history-assumed";
+    let record = "f3d:Design/BulkStream.dat:design-parameter-scope#7";
+    let mut design = block(None);
+    let step = design
+        .design
+        .features
+        .iter_mut()
+        .find(|feature| feature.id.as_str() == feature_id(1))
+        .unwrap();
+    step.native_ref = Some(cadmpeg_ir::ids::Identity::new(record).unwrap());
+    let read = |detail: &str| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Qualifiers::read(report.losses(), &design, "Synthetic", true)
+    };
+    let text = |record: &str| {
+        format!("scope {record}: it is taken to commit its states to f3d:asm-history#1, and the Design body map does not name the BREP blob of that history for each of its saved result bodies.")
+    };
+    let found = read(&text(record));
+    assert_eq!(
+        found.of(SCOPE, |_| true),
+        Some(Assumed {
+            inferred: BTreeSet::from([(feature_id(1), None)]),
+            ..Assumed::default()
+        })
+    );
+    assert!(found.unreadable().is_empty());
+    // Another design's says nothing here. One that names no step here could mean any.
+    let other = format!("xref Bracket: {}", text(record));
+    assert_eq!(read(&other).of(SCOPE, |_| true), Some(Assumed::default()));
+    for unknown in [text("f3d:other#1"), "worded in another way.".to_owned()] {
+        let found = read(&unknown);
+        assert_eq!(found.of(SCOPE, |_| true), None);
+        assert_eq!(found.unreadable().len(), 1);
+    }
 }

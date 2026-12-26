@@ -384,6 +384,52 @@ fn export_reads_joints_in_a_mixed_body_timeline_and_holds_rigid_group_members() 
         .contains("not placed"));
 }
 
+/// cadmpeg names the component that owns a joint, and a pick of its origin states no context.
+#[test]
+fn a_joint_to_the_origin_of_its_component_holds_that_component() {
+    let mut own = feature("own", joint(json!({"kind":"rigid"})));
+    own["component"] = json!("sub");
+    own["definition"]["operation"]["value"]["connectors"][0]["inputs"][0]["reference"]["value"]
+        ["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
+    let mut wire = document(vec![own]);
+    let read = |wire: &Value| {
+        read_for_export(&ReadView::from_test_document(wire.clone()), "assembly").rows
+    };
+    let container = |rows: &[Value]| {
+        rows[0]["operands"]["value"]["connectors"][0]["operand"]["container"].clone()
+    };
+    wire["model"]["occurrences"] = json!([{"id":"held","prototype":"sub"},{"id":"a"},{"id":"b"}]);
+    let rows = read(&wire);
+    assert_eq!(
+        container(&rows),
+        json!({"kind":"occurrence","occurrence":"held"})
+    );
+    // The other side names its occurrence itself.
+    assert_eq!(
+        rows[0]["operands"]["value"]["connectors"][1]["operand"]["container"]["occurrence"],
+        "b"
+    );
+    // A joint of the design itself keeps the design's origin.
+    for owner in [json!("assembly"), Value::Null] {
+        let mut plain = wire.clone();
+        plain["design"]["features"][0]["component"] = owner;
+        assert_eq!(container(&read(&plain)), json!({"kind":"root"}));
+    }
+    wire["model"]["occurrences"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"again","prototype":"sub"}));
+    let rows = read(&wire);
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0]["frame_projection_error"]
+        .as_str()
+        .unwrap()
+        .contains("several times"));
+}
+
 #[test]
 fn exporting_an_unsuppressed_placement_keeps_the_scopes_grounding() {
     let mut placed = feature("place", joint(json!({"kind":"rigid"})));

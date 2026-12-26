@@ -2826,6 +2826,39 @@ pub(crate) fn same_as_stored(
     Some(Ok(()))
 }
 
+/// How many times the volume that a comparison lets pass a difference has to be to show clearly.
+const CLEAR: f64 = 4.0;
+
+/// Whether a difference of `volume` would show clearly in every body of `design`, over what the
+/// comparisons of bodies let pass.
+pub(crate) fn volume_shows(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    timeout: Duration,
+    design: &[u8],
+    volume: f64,
+) -> Result<(), String> {
+    let unmeasured = || "the rebuilt bodies could not be measured".to_owned();
+    let Ok(Evaluation::Done(eval)) = evaluate(cli, timeout, "place volume", design) else {
+        return Err(unmeasured());
+    };
+    if !eval.errors.is_empty()
+        || eval.bodies.is_empty()
+        || eval.bodies.iter().any(|body| body.unmeasured)
+    {
+        return Err(unmeasured());
+    }
+    let passed = eval
+        .bodies
+        .iter()
+        .map(|body| (VOLUME_TOLERANCE * body.volume.abs()).max(mesh_slack(body, body)))
+        .fold(0.0, f64::max);
+    if volume > CLEAR * passed {
+        Ok(())
+    } else {
+        Err("its two places lie too close together to show in the volume of the body".to_owned())
+    }
+}
+
 /// Whether two designs replay to the same solids: as many bodies, each with a partner of the
 /// same volume, area, box, center of mass and face count. The two holes of a mirrored pair leave
 /// everything alike but the center of mass. `None` when either design fails or a measure is

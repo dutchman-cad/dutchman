@@ -1079,6 +1079,84 @@ fn a_result_agrees_with_a_stored_state_in_box_volume_and_number() {
 }
 
 #[test]
+fn a_place_is_not_proven_by_an_unchanged_box() {
+    use history::infer::Fit;
+    let (model, step, mut history) = fixture();
+    let host = std::sync::Arc::new(Host {
+        batch: false,
+        fault: Fault::None,
+        calls: Mutex::default(),
+    });
+    let writer = SolidCraftWriter::new()
+        .evaluator(host.clone())
+        .target_version(Some(SolidCraftVersion::default()));
+    let mut fit = |volume: Option<f64>| {
+        // The box is the replay's own each time, as after a pocket of another depth.
+        let stored = verify::StoredBody {
+            lengths: Some([10.0; 3]),
+            center: [5.0; 3],
+            exact: true,
+            volume,
+            faces: None,
+        };
+        history.stored_bodies.insert(4, vec![stored]);
+        writer.place_fit(&model, &history, 4, &step, host.as_ref())
+    };
+    assert!(matches!(fit(Some(1000.0)), Ok(Fit::Matches(_))));
+    assert!(matches!(fit(Some(900.0)), Ok(Fit::Differs(_))));
+    assert!(fit(None).is_err());
+    // The comparison lets 0.1 mm³ of this 1000 mm³ body pass.
+    let shows = |volume: f64| writer.place_shows(&model, &history, 4, &step, host.as_ref(), volume);
+    assert!(shows(50.0).is_ok());
+    assert!(shows(0.2).unwrap_err().contains("too close together"));
+    assert!(shows(0.0).unwrap_err().contains("not known"));
+}
+
+/// The replay keeps its box in every case, as after a pocket of another depth. Only the volume
+/// tells a step that was read wrong.
+#[test]
+fn an_assumed_step_needs_the_volume_and_not_only_the_box() {
+    let host = std::sync::Arc::new(Host {
+        batch: false,
+        fault: Fault::None,
+        calls: Mutex::default(),
+    });
+    let writer = SolidCraftWriter::new()
+        .evaluator(host)
+        .target_version(Some(SolidCraftVersion::default()));
+    let steps = |volume: f64, budget: Duration| {
+        let (model, step, mut history) = fixture();
+        for id in [3, 4] {
+            let stored = verify::StoredBody {
+                lengths: Some([10.0; 3]),
+                center: [5.0; 3],
+                exact: true,
+                volume: Some(volume),
+                faces: None,
+            };
+            history.stored_bodies.insert(id, vec![stored]);
+        }
+        let mut mapping = history::assumed_step(history, 3, "in which direction it runs");
+        let left = ReadingTime::new(budget);
+        writer
+            .prove_blends(&model, &mut mapping, &step, None, &left)
+            .unwrap();
+        assert!(left.get() <= budget);
+        let history = mapping.result.unwrap();
+        (history.features.len(), history.stop)
+    };
+    let time = Duration::from_secs(60);
+    assert_eq!(steps(1000.0, time), (4, None));
+    let (kept, stop) = steps(900.0, time);
+    assert_eq!(kept, 2);
+    assert!(stop.unwrap().contains("in which direction it runs"));
+    // Without time left nothing is confirmed.
+    let (kept, stop) = steps(1000.0, Duration::ZERO);
+    assert_eq!(kept, 2);
+    assert!(stop.unwrap().contains("ran out"));
+}
+
+#[test]
 fn a_step_that_differs_from_a_state_that_may_be_short_stays_unchecked() {
     let history = history::History {
         features: [1, 2, 3].map(|id| json!({"id": id})).into(),
@@ -1182,6 +1260,7 @@ fn a_flange_search_evaluates_the_original_once() {
         rejected: None,
         choices: Default::default(),
         clock: Default::default(),
+        readings: Default::default(),
     };
     // With no time left for sketch profiles, nothing more is measured.
     measuring.clock.budget = Duration::ZERO;
