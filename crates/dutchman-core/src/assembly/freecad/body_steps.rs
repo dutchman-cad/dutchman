@@ -84,7 +84,7 @@ pub(super) fn place(ir: &mut CadIr, positions: &BTreeMap<String, Transform>, rep
             refuse(ir, &refused, &BTreeSet::new(), body.placement);
             report.push(
                 Severity::Degraded,
-                body.name,
+                body.name.clone(),
                 format!(
                     "steps of this Body that state a position we can't move with the Body's \
                      Placement: {}. This is not supported yet, and the original shape stands in \
