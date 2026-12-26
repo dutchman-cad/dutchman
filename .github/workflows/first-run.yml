@@ -50,7 +50,7 @@ jobs:
           got=$( (sha256sum "$file" 2>/dev/null || shasum -a 256 "$file") | awk '{print $1}')
           [ -n "$want" ] && [ "$want" = "$got" ] || { echo "checksum: $got, expected $want" >&2; exit 1; }
           mkdir unpacked
-          case "$file" in *.zip) unzip -q "$file" -d unpacked ;; *) tar xzf "$file" -C unpacked ;; esac
+          case "$file" in *.zip) "$(cygpath "$SYSTEMROOT")/System32/tar.exe" -xf "$file" -C unpacked ;; *) tar xzf "$file" -C unpacked ;; esac
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
           program="$PWD/$(ls -d unpacked/dutchman-*/ | head -1)dutchman$exe"
           said=$("$program" --version | tr -d '\r')
