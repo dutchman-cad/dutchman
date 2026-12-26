@@ -122,23 +122,47 @@ fn left_out(warning: &str) -> Option<usize> {
     count.parse().ok()
 }
 
-/// The notes that the `warnings` of a design's imports leave out, from the list SolidCraft gives
-/// of what its imports noted about the bodies. `None` unless that is every one of them: it holds
-/// none about a file as a whole, or about a body that a later step used up, and an older
-/// SolidCraft or the full evaluation gives no such list.
-fn noted_elsewhere<'a>(result: &'a Value, warnings: &[&str]) -> Option<BTreeSet<&'a str>> {
+/// The notes that the warnings of the steps `live` leave out, from the list SolidCraft gives of
+/// what its imports noted about the bodies. `None` when it may lack an edge that lies off its
+/// faces: an older SolidCraft and the full evaluation give no such list.
+///
+/// Such a note is about a body, and the list has it as long as that body is there: in a design
+/// of imports and sketches alone, where each part was imported. After other steps it has every
+/// note if it holds as many as the warnings leave out. They count a note twice that two bodies
+/// share, so a lower number says nothing.
+fn noted_elsewhere<'a>(result: &'a Value, live: &[&'a Value]) -> Option<BTreeSet<&'a str>> {
+    let defects = result.get("defects")?.as_array()?;
+    let details = || {
+        defects
+            .iter()
+            .filter_map(|defect| defect.get("detail")?.as_str())
+    };
+    let warnings: Vec<&str> = live.iter().filter_map(|row| warning(row)).collect();
     let hidden = warnings
         .iter()
         .filter_map(|warning| left_out(warning))
         .try_fold(0_usize, usize::checked_add)?;
-    let notes: BTreeSet<&str> = result
-        .get("defects")?
-        .as_array()?
-        .iter()
-        .filter_map(|defect| defect.get("detail")?.as_str())
+    let notes: BTreeSet<&str> = details()
         .filter(|note| !warnings.iter().any(|warning| warning.contains(note)))
         .collect();
-    (notes.len() == hidden).then_some(notes)
+    let untouched = live.iter().all(|row| {
+        let kind = row.get("type").and_then(Value::as_str);
+        matches!(kind, Some("BaseFeature" | "Sketch"))
+    });
+    let imported = defects
+        .iter()
+        .all(|defect| defect.get("body").is_some_and(Value::is_string));
+    let listed: Vec<Found> = details().flat_map(parse).collect();
+    let shown_too = warnings
+        .iter()
+        .flat_map(|warning| parse(warning))
+        .all(|gap| listed.contains(&gap));
+    (notes.len() == hidden || (untouched && imported && shown_too)).then_some(notes)
+}
+
+/// The import notes of a step, as far as SolidCraft shows them there.
+fn warning(row: &Value) -> Option<&str> {
+    row.get("warning")?.as_str()
 }
 
 /// Each body's box diagonal in millimeters, the largest where several share a name.
@@ -251,28 +275,25 @@ pub(crate) fn record(
 ) {
     let mut found = Vec::new();
     let mut cut = BTreeSet::new();
-    let mut warnings = Vec::new();
-    for row in result
+    let off = |row: &Value, key: &str| row.get(key).and_then(Value::as_bool) == Some(true);
+    let live: Vec<&Value> = result
         .get("timeline")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-    {
-        let off = |key: &str| row.get(key).and_then(Value::as_bool) == Some(true);
-        let Some(warning) = row.get("warning").and_then(Value::as_str) else {
+        .filter(|row| !off(row, "suppressed") && !off(row, "rolled_back"))
+        .collect();
+    for row in &live {
+        let Some(warning) = warning(row) else {
             continue;
         };
-        if off("suppressed") || off("rolled_back") {
-            continue;
-        }
         found.extend(parse(warning));
-        warnings.push(warning);
         if left_out(warning).is_some() {
             cut.extend(row.get("id").and_then(Value::as_u64));
         }
     }
     let elsewhere = (!cut.is_empty())
-        .then(|| noted_elsewhere(result, &warnings))
+        .then(|| noted_elsewhere(result, &live))
         .flatten();
     if let Some(notes) = elsewhere {
         found.extend(notes.into_iter().flat_map(parse));

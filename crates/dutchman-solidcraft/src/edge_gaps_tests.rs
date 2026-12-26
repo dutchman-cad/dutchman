@@ -322,6 +322,51 @@ fn a_cut_list_that_the_design_holds_in_full_is_not_read_again() {
     assert_eq!(named_with(1, &[]), ["C", "A"]);
 }
 
+/// SolidCraft counts a note twice that two bodies share, so the number of notes left out doesn't
+/// match. A design of imports and sketches alone still lists every one of them.
+#[test]
+fn a_shared_note_needs_no_second_read_unless_a_body_may_be_gone() {
+    let (a, b) = (line("A", 2, "0.02"), line("B", 3, "0.5"));
+    let design = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+    let blob = design.step_blob().to_owned();
+    let design = design
+        .finish(&json!({"features": [{"id": 1, "type": "import", "step_blob": blob}]}))
+        .unwrap();
+    let named = |step: &str, off: &str, notes: [&str; 3], lost: bool| {
+        let mut result = evaluation(&["A", "B", "C"], &format!("{a} (+3 more)"));
+        result["timeline"][0]["type"] = json!("BaseFeature");
+        let row = json!({"id": 2, "type": step, off: true});
+        result["timeline"].as_array_mut().unwrap().push(row);
+        result["defects"] = notes
+            .iter()
+            .map(|note| json!({"body": "Body", "kind": "repaired", "detail": note}))
+            .collect();
+        if lost {
+            let part = json!({"component": 1, "kind": "not_imported", "detail": "solid 'D': lost"});
+            result["defects"].as_array_mut().unwrap().push(part);
+        }
+        let mut report = Report::default();
+        let again = Host(Some(vec![line("C", 3, "0.5")]));
+        record(
+            &result,
+            &design,
+            &again,
+            Duration::from_secs(1),
+            &mut report,
+        );
+        let gaps = report.edge_gaps().iter();
+        gaps.map(|gap| gap.name.clone()).collect::<Vec<_>>()
+    };
+    let all = [a.as_str(), &b, &b];
+    assert_eq!(named("Sketch", "visible", all, false), ["B", "A"]);
+    assert_eq!(named("Extrude", "suppressed", all, false), ["B", "A"]);
+    assert_eq!(named("Extrude", "rolled_back", all, false), ["B", "A"]);
+    // A step may have used a body up, a part wasn't imported, or a note that is shown is missing.
+    assert_eq!(named("Extrude", "visible", all, false), ["C", "A"]);
+    assert_eq!(named("Sketch", "visible", all, true), ["C", "A"]);
+    assert_eq!(named("Sketch", "visible", [&b, &b, &b], false), ["C", "A"]);
+}
+
 #[test]
 fn a_suppressed_import_says_nothing() {
     let mut result = evaluation(&["Cover"], &line("Cover", 51, "0.36"));
