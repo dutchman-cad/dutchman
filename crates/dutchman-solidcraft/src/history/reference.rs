@@ -55,14 +55,13 @@ pub(super) fn map(
         source_file: None,
         assembly: None,
     };
-    let bodies = reference
-        .get("bodies")
-        .and_then(Value::as_array)
-        .filter(|b| !b.is_empty() && b.len() <= 10_000)
-        .ok_or("the referenced body identities are missing")?;
+    let bodies = super::body_names::settled_reference(&reference);
+    if bodies.is_empty() || bodies.len() > 10_000 {
+        return Err("the referenced body identities are missing".into());
+    }
     let mut names = Vec::new();
     let mut bindings = Vec::new();
-    for body in bodies {
+    for body in &bodies {
         let id = body
             .get("id")
             .and_then(Value::as_str)
@@ -79,7 +78,8 @@ pub(super) fn map(
         bindings.push((id.to_owned(), name.to_owned()));
     }
     let step = crate::step::restate(&source, &mut Report::default()).map_err(|e| e.to_string())?;
-    let wire = dutchman_core::ir_wire::model_to_value(&source.ir).map_err(|e| e.to_string())?;
+    let mut wire = dutchman_core::ir_wire::model_to_value(&source.ir).map_err(|e| e.to_string())?;
+    super::body_names::settle(&mut wire);
     let mut source_ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
     source_ctx.set_source(&source);
@@ -147,12 +147,13 @@ pub(super) fn body_bindings(feature: &Value) -> Result<Option<Vec<(String, Strin
             .as_str()
             .filter(|text| text.len() <= 32 << 20)
             .ok_or("the historical body identities exceed their size limit")?;
-        serde_json::from_str::<Value>(text).map_err(|e| e.to_string())?
+        let mut value = serde_json::from_str::<Value>(text).map_err(|e| e.to_string())?;
+        if let Some(rows) = value.as_array_mut() {
+            super::body_names::settle_rows(rows);
+        }
+        value
     } else if let Some(value) = feature.pointer("/source_properties/design_reference") {
-        payload(value)?
-            .get("bodies")
-            .cloned()
-            .ok_or("the referenced body identities are missing")?
+        Value::Array(super::body_names::settled_reference(&payload(value)?))
     } else {
         return Ok(None);
     };

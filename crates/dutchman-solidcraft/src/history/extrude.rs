@@ -3301,7 +3301,8 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
             row.as_ref()
                 .and_then(|row| row.get("name"))
                 .and_then(Value::as_str)
-                .filter(|name| !name.trim().is_empty())
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
                 .map(str::to_owned)
         })
         .collect();

@@ -2002,7 +2002,8 @@ fn split_by_stored_result(
     let plane = plane(origin, normal)?;
     let stated = other.and_then(|other| other.name.as_deref());
     let base = stated
-        .filter(|name| !name.trim().is_empty() && *name != target)
+        .map(str::trim)
+        .filter(|name| !name.is_empty() && *name != target)
         .map_or_else(|| format!("{target} (split)"), str::to_owned);
     let mut piece = base.clone();
     let mut n = 2;
