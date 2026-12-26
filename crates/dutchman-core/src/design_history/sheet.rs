@@ -1,4 +1,6 @@
 //! Sheet-metal operands carried over from the design-first sheet reader.
+use std::borrow::Cow;
+
 use serde_json::{json, Value};
 
 use super::json::{kind, payload, text};
@@ -13,6 +15,9 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    let unwritten = unwritten_bend_lengths(sheet);
+    let sheet = without_restated_options(sheet);
+    let sheet = sheet.as_ref();
     let source_settings = unread_source_settings(sheet, plan);
     if source_settings > 0 && !checked_construction(sheet) {
         return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
@@ -22,7 +27,7 @@ pub(super) fn project(
     } else {
         operation(sheet, feature, sketches, binder, plan)?
     };
-    if unread_options(sheet, plan) || source_settings > 0 {
+    if unwritten || unread_options(sheet, plan) || source_settings > 0 {
         if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
             fields.insert("unread_sheet_options".into(), json!(true));
             if source_settings > 0 {
@@ -56,6 +61,85 @@ fn checked_construction(sheet: &Value) -> bool {
     matches!(
         sheet.pointer("/kind/kind").and_then(Value::as_str),
         Some("wall" | "contour_flange" | "flange")
+    )
+}
+
+/// An attached plate or bend without the native options that only repeat its own operands.
+/// Inventor's decoder states the attachment, the paired plate, and the bend's relief, remnant,
+/// gap, and transition lengths both ways. An option that is not an exact repeat stays, and is
+/// refused by name.
+fn without_restated_options(sheet: &Value) -> Cow<'_, Value> {
+    if !attached(sheet)
+        || sheet
+            .get("native_options")
+            .and_then(Value::as_object)
+            .is_none_or(serde_json::Map::is_empty)
+    {
+        return Cow::Borrowed(sheet);
+    }
+    let operand = |path: &str| sheet.pointer(&format!("/kind/value/{path}"));
+    let literal_text = |option: &Value| {
+        (kind(option) == Some("text") && kind(payload(option)) == Some("literal"))
+            .then(|| payload(payload(option)).as_str().map(str::to_owned))
+            .flatten()
+    };
+    let repeats = |key: &str, option: &Value| {
+        let length = match key {
+            "inventor:attachment_edges" => {
+                return kind(option) == Some("ordered_selection")
+                    && operand("attachment") == Some(payload(option));
+            }
+            "inventor:paired_plate" => {
+                let text = literal_text(option);
+                return text.is_some()
+                    && operand("plate").and_then(Value::as_str) == text.as_deref();
+            }
+            // The attachment's source record, which its selection names as its only group.
+            "inventor:attachment" => {
+                return literal_text(option)
+                    .is_some_and(|text| operand("attachment/native") == Some(&json!([text])));
+            }
+            "inventor:relief_width" => "relief/width",
+            "inventor:relief_depth" => "relief/depth",
+            "inventor:minimum_remnant" => "relief/minimum_remnant",
+            "inventor:seam_gap" => "relief/seam_gap",
+            "inventor:transition_radius" => "transition_radius",
+            _ => return false,
+        };
+        kind(option) == Some("length") && operand(length) == Some(payload(option))
+    };
+    let mut kept = sheet.clone();
+    if let Some(options) = kept
+        .get_mut("native_options")
+        .and_then(Value::as_object_mut)
+    {
+        options.retain(|key, option| !repeats(key, option));
+    }
+    Cow::Owned(kept)
+}
+
+/// Whether a source file's bend states relief, remnant, gap, and transition lengths that no
+/// SolidCraft flange is given, so the rebuilt body has to match before the history is live.
+/// The schema makes those lengths part of every attached bend. What tells a file's bend from
+/// one built only from typed operands is that its codec wrote it: it has native options, or
+/// its picks carry the source's own names. Either is enough, so this doesn't depend on the
+/// decoder repeating the lengths as options.
+fn unwritten_bend_lengths(sheet: &Value) -> bool {
+    sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("attached_bend")
+        && (sheet
+            .get("native_options")
+            .and_then(Value::as_object)
+            .is_some_and(|options| !options.is_empty())
+            || sheet
+                .pointer("/kind/value/attachment/picks/value")
+                .and_then(Value::as_array)
+                .is_some_and(|picks| picks.iter().any(|pick| pick.get("native").is_some())))
+}
+
+fn attached(sheet: &Value) -> bool {
+    matches!(
+        sheet.pointer("/kind/kind").and_then(Value::as_str),
+        Some("attached_plate" | "attached_bend")
     )
 }
 
@@ -365,10 +449,9 @@ fn operation(
         }
         Some("attached_plate") => {
             super::ops::refuse_stated(data, &["profile", "thickness", "side", "attachment"], &[])?;
-            let profile = profile(
-                data.get("profile")
-                    .ok_or("its attached-plate profile is missing")?,
-            )?;
+            super::ops::profile(data.get("profile"), feature, plan, sketches)?;
+            let (profile, _) =
+                super::ops::swept_profile(data.get("profile"), feature, plan, sketches)?;
             let side = match text(data, "side") {
                 Some("along") => "forward",
                 Some("against") => "reverse",
@@ -453,17 +536,23 @@ fn operation(
     }
 }
 
-// Use the same complete named selection and input-state membership proof as a flange.
+/// The edges an attached plate or bend joins. Edges the source measures itself come from
+/// [`attachment_input`]; any others need the same selection and input-state proof as a flange.
 fn attachment(
     data: &Value,
     feature: &str,
     plan: &Plan,
     binder: &Binder<'_>,
 ) -> Result<Value, String> {
-    let edges = data
+    let selection = data
         .get("attachment")
         .ok_or("its attached sheet attachment selection is missing")?;
-    let sheet = json!({"kind":{"kind":"flange","value":{"edges":edges,"bend":{"radius_side":"inside"}}},
+    if let Some(state) = measured_attachment(selection, feature) {
+        let state = state?;
+        return Ok(json!({"kind":"historical","value":{"state":state.get("id"),
+            "edges":state.get("edges"),"native":"design input edges"}}));
+    }
+    let sheet = json!({"kind":{"kind":"flange","value":{"edges":selection,"bend":{"radius_side":"inside"}}},
         "native_options":{},"source_settings":{}});
     let row = flange(&sheet, feature, plan, binder)?;
     row.pointer("/value/edges")
@@ -471,28 +560,91 @@ fn attachment(
         .ok_or_else(|| "its attachment edges are missing".into())
 }
 
-fn profile(value: &Value) -> Result<Value, String> {
-    let selection = value;
+/// The input topology an attached plate or bend states through its own picks, for the row its
+/// attachment names.
+pub(super) fn attachment_input(operation: &Value, feature: &str) -> Option<Value> {
+    if kind(operation) != Some("sheet_metal") || !attached(payload(operation)) {
+        return None;
+    }
+    let selection = operation.pointer("/value/kind/value/attachment")?;
+    measured_attachment(selection, feature)?.ok()
+}
+
+/// Inventor stores no body state before a plate. Each picked edge instead carries the ends,
+/// interior point and tangent the source measured on the input body, and that is all the
+/// writer compares with the edge it rebuilds. `None` when a pick is not such a native edge.
+fn measured_attachment(selection: &Value, feature: &str) -> Option<Result<Value, String>> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
         || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
-        || selection.get("native").is_some()
     {
-        return Err("its sheet profile has no complete input selection".into());
+        return None;
     }
-    let picks = selection
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .ok_or("its sheet profile picks are missing")?;
-    let [pick] = picks.as_slice() else {
-        return Err("its sheet profile is not one whole sketch".into());
+    let picks = selection.pointer("/picks/value")?.as_array()?;
+    if picks.is_empty()
+        || !picks.iter().all(|pick| {
+            pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                && pick.get("resolved").is_none()
+                && pick.get("resolution").is_none()
+        })
+    {
+        return None;
+    }
+    Some(measured_edges(picks, feature))
+}
+
+fn measured_edges(picks: &[Value], feature: &str) -> Result<Value, String> {
+    if picks.len() > 4 {
+        return Err("a plate attached to more than four edges is not supported yet".into());
+    }
+    let mut edges = Vec::new();
+    let mut geometry = Vec::new();
+    for (index, pick) in picks.iter().enumerate() {
+        super::ops::refuse_stated(pick, &["target", "native", "witness"], &[])?;
+        let witness = pick.get("witness").unwrap_or(&Value::Null);
+        let read = |path: &str| witness.pointer(path).and_then(super::json::vector);
+        let (Some(start), Some(end), Some(point), Some(tangent)) = (
+            read("/endpoints/0"),
+            read("/endpoints/1"),
+            read("/point"),
+            read("/direction"),
+        ) else {
+            return Err(
+                "one of its attached edges has no complete stored geometry, which is not supported yet"
+                    .into(),
+            );
+        };
+        if !straight(start, end, point, tangent) {
+            return Err("a plate attached to a curved edge is not supported yet".into());
+        }
+        let edge = format!("{feature}:attached-edge#{index}");
+        geometry.push(json!({"edge":edge,"start":super::json::xyz(start),
+            "end":super::json::xyz(end),"interior":super::json::xyz(point),
+            "tangent":super::json::xyz(tangent),"faces":[],"supports":[]}));
+        edges.push(edge);
+    }
+    // `selection_at` marks a state one selection states, not the feature's whole input.
+    Ok(
+        json!({"id":format!("{feature}:attachment-input"),"input_of":feature,
+        "selection_at":{"kind":"input"},"bodies":[],"faces":[],"edges":edges,
+        "edge_geometry":geometry,"face_geometry":[],"face_owners":[],"body_writers":[],
+        "vertices":[]}),
+    )
+}
+
+/// Whether an edge's measured interior point and tangent both lie along its chord. The source
+/// states no curve for these edges, so its measurements are the only sign of an arc.
+fn straight(start: [f64; 3], end: [f64; 3], point: [f64; 3], tangent: [f64; 3]) -> bool {
+    let less = |[ax, ay, az]: [f64; 3], [bx, by, bz]: [f64; 3]| [ax - bx, ay - by, az - bz];
+    let length = |[x, y, z]: [f64; 3]| x.hypot(y).hypot(z);
+    // How far `v` reaches square to the chord.
+    let aside = |v: [f64; 3], chord: [f64; 3]| {
+        let ([ax, ay, az], [bx, by, bz]) = (v, chord);
+        length([ay * bz - az * by, az * bx - ax * bz, ax * by - ay * bx]) / length(chord)
     };
-    let target = pick
-        .get("target")
-        .ok_or("its sheet profile target is missing")?;
-    if kind(target) != Some("sketch") || pick.as_object().is_none_or(|p| p.len() != 1) {
-        return Err("its sheet profile is not one whole sketch".into());
-    }
-    Ok(json!({"kind":"sketch", "value":payload(target)}))
+    let chord = less(end, start);
+    // A millimeter tolerance for the point, and one of direction for the unit tangent. A
+    // closed or empty edge has no chord and fails both.
+    aside(less(point, start), chord) <= 1e-6 && aside(tangent, chord) <= 1e-6
 }
 
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {

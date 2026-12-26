@@ -591,3 +591,254 @@ fn referenced_source_settings_do_not_hide_typed_rule_operands() {
     .unwrap_err()
     .contains("thickness conflicts"));
 }
+
+/// An attached plate's or bend's edge as Inventor's decoder states it: a native selector with
+/// the ends, interior point and tangent the source measured, resolved to nothing.
+fn measured_edge(
+    selector: i64,
+    [start, end]: [[f64; 3]; 2],
+    point: [f64; 3],
+    tangent: [f64; 3],
+) -> Value {
+    let xyz = super::super::json::xyz;
+    json!({"target":{"kind":"native","value":{}},
+        "native":{"codec":"inventor","value":{"kind":"integers","value":[selector]}},
+        "witness":{"point":xyz(point),"direction":xyz(tangent),
+            "endpoints":[xyz(start), xyz(end)],"curves":[]}})
+}
+
+fn measured_pick(selector: i64, start: [f64; 3], end: [f64; 3]) -> Value {
+    let along: [f64; 3] = std::array::from_fn(|i| end[i] - start[i]);
+    let length = along.iter().map(|v| v * v).sum::<f64>().sqrt();
+    measured_edge(
+        selector,
+        [start, end],
+        std::array::from_fn(|i| (start[i] + end[i]) / 2.0),
+        along.map(|v| v / length),
+    )
+}
+
+fn length(value: f64) -> Value {
+    json!({"kind":"literal","value":value})
+}
+
+const ATTACHMENT: &str = "inventor:pmdc:selection#attachment";
+
+/// An Inventor plate or bend with every native option its decoder repeats the operands in,
+/// read back from the pinned decoder's own type, as a converted file is.
+fn inventor_sheet(kind: &str, picks: &[Value]) -> Value {
+    let attachment = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks},
+        "native":[ATTACHMENT]});
+    let option = |value: f64| json!({"kind":"length","value":length(value)});
+    let text = |value: &str| json!({"kind":"text","value":{"kind":"literal","value":value}});
+    let edges = json!({"kind":"ordered_selection","value":attachment});
+    let value = if kind == "attached_plate" {
+        let (_, entities) = square_sketch(1, 1);
+        let outer: Vec<_> = entities.iter().map(|e| json!({"entity":e["id"]})).collect();
+        let mut value = sheet(
+            kind,
+            json!({"profile":selection(json!({"kind":"sketch_region","value":{"sketch":sketch_id(1),
+                    "region":{"outer":outer,"holes":[]}}})),
+                "thickness":length(1.0),"side":"along","attachment":attachment}),
+        );
+        value["native_options"] = json!({"inventor:attachment_edges":edges});
+        value
+    } else {
+        let mut value = sheet(
+            kind,
+            json!({"plate":feature_id(1),"attachment":attachment,"inside_radius":length(2.0),
+                "relief":{"form":"style_default","width":length(1.0),"depth":length(0.5),
+                    "minimum_remnant":length(0.25),"seam_gap":length(0.125)},
+                "transition_form":"style_default","transition_radius":length(0.0)}),
+        );
+        value["native_options"] = json!({"inventor:attachment_edges":edges,
+            "inventor:relief_width":option(1.0),"inventor:relief_depth":option(0.5),
+            "inventor:minimum_remnant":option(0.25),"inventor:seam_gap":option(0.125),
+            "inventor:transition_radius":option(0.0),
+            "inventor:paired_plate":text(&feature_id(1)),"inventor:attachment":text(ATTACHMENT)});
+        value
+    };
+    let typed: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+        serde_json::from_value(value).unwrap();
+    serde_json::to_value(typed).unwrap()
+}
+
+#[test]
+fn inventor_plates_and_bends_bind_the_edges_the_source_measured() {
+    let picks = [
+        measured_pick(12, [0.0, 0.0, 1.0], [10.0, 0.0, 1.0]),
+        measured_pick(7, [0.0, 10.0, 1.0], [10.0, 10.0, 1.0]),
+    ];
+    for (kind, row_kind) in [
+        ("attached_plate", "sheet_metal_attached_plate"),
+        ("attached_bend", "sheet_metal_bend"),
+    ] {
+        let value = inventor_sheet(kind, &picks);
+        let (row, _) = run(value.clone()).unwrap();
+        assert_eq!(row["kind"], row_kind);
+        // The flange carries all of the plate, but not the bend's relief and gap lengths.
+        assert_eq!(
+            row["value"].get("unread_sheet_options"),
+            (kind == "attached_bend").then_some(&json!(true))
+        );
+
+        let operation = json!({"kind":"sheet_metal","value":value});
+        let state = attachment_input(&operation, &feature_id(2)).unwrap();
+        assert_eq!(row["value"]["attachment"]["value"]["state"], state["id"]);
+        assert_eq!(row["value"]["attachment"]["value"]["edges"], state["edges"]);
+        assert_eq!(state["input_of"], feature_id(2));
+        let geometry = state["edge_geometry"].as_array().unwrap();
+        assert_eq!(geometry.len(), 2);
+        // The picks keep their stored order, which is not the selector order.
+        assert_eq!(geometry[0]["interior"], json!({"x":5.0,"y":0.0,"z":1.0}));
+        assert_eq!(geometry[1]["interior"], json!({"x":5.0,"y":10.0,"z":1.0}));
+        assert_eq!(geometry[1]["start"], json!({"x":0.0,"y":10.0,"z":1.0}));
+        assert_eq!(geometry[1]["end"], json!({"x":10.0,"y":10.0,"z":1.0}));
+        assert_eq!(geometry[1]["tangent"], json!({"x":1.0,"y":0.0,"z":0.0}));
+    }
+    // A sketch's loops are numbered from the regions its own design's features state, so the
+    // plate has to be one of them, as it is in a file.
+    let plate = inventor_sheet("attached_plate", &picks);
+    let mut d = design();
+    d["features"][1]["definition"]["operation"] =
+        json!({"kind":"sheet_metal","value":plate.clone()});
+    let (row, dependencies) = project(
+        &plate,
+        &feature_id(2),
+        &Plan::new(&d).unwrap(),
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(
+        row["value"]["profile"],
+        json!({"kind":"sketch_profiles","value":{"sketch":sketch_id(1),"profiles":[0]}})
+    );
+    assert_eq!(dependencies, [feature_id(1)]);
+}
+
+/// The written flange has no field for the bend's relief, gap, and transition lengths. If the
+/// decoder stops repeating them as options, the bend must still ask for a matching replay.
+#[test]
+fn a_bend_is_noticed_as_partly_written_without_its_repeated_options() {
+    let picks = [measured_pick(12, [0.0, 0.0, 1.0], [10.0, 0.0, 1.0])];
+    let whole = inventor_sheet("attached_bend", &picks);
+    let lengths = [
+        "inventor:relief_width",
+        "inventor:relief_depth",
+        "inventor:minimum_remnant",
+        "inventor:seam_gap",
+        "inventor:transition_radius",
+    ];
+    let mut without_lengths = whole.clone();
+    for key in lengths {
+        let options = without_lengths["native_options"].as_object_mut().unwrap();
+        assert!(options.remove(key).is_some(), "{key}");
+    }
+    let mut without_options = whole.clone();
+    without_options["native_options"] = json!({});
+    for bend in [whole, without_lengths, without_options] {
+        assert!(bend["kind"]["value"]["relief"]["width"].is_object());
+        let (row, _) = run(bend).unwrap();
+        assert_eq!(row["value"]["unread_sheet_options"], true);
+    }
+}
+
+#[test]
+fn sheet_options_that_do_more_than_repeat_an_operand_are_refused() {
+    let picks = [measured_pick(12, [0.0, 0.0, 1.0], [10.0, 0.0, 1.0])];
+    let text = |value: &str| json!({"kind":"text","value":{"kind":"literal","value":value}});
+    for (key, option) in [
+        (
+            "inventor:seam_gap",
+            json!({"kind":"length","value":length(9.0)}),
+        ),
+        (
+            "inventor:relief_width",
+            json!({"kind":"real","value":length(1.0)}),
+        ),
+        ("inventor:paired_plate", text(&feature_id(7))),
+        (
+            "inventor:paired_plate",
+            json!({"kind":"text","value":{"kind":"parameter","value":feature_id(1)}}),
+        ),
+        ("inventor:attachment", text("inventor:pmdc:selection#other")),
+        (
+            "inventor:unknown",
+            json!({"kind":"length","value":length(1.0)}),
+        ),
+    ] {
+        let mut value = inventor_sheet("attached_bend", &picks);
+        value["native_options"][key] = option;
+        let why = run(value).unwrap_err();
+        assert!(why.contains(&format!("({key})")), "{why}");
+    }
+    let mut value = inventor_sheet("attached_plate", &picks);
+    value["native_options"]["inventor:attachment_edges"]["value"]["picks"]["value"][0]["native"]
+        ["value"]["value"] = json!([13]);
+    assert!(run(value)
+        .unwrap_err()
+        .contains("inventor:attachment_edges"));
+}
+
+#[test]
+fn attached_edges_without_complete_straight_geometry_are_refused() {
+    let whole = measured_pick(12, [0.0, 0.0, 1.0], [10.0, 0.0, 1.0]);
+    for field in ["point", "direction", "endpoints"] {
+        let mut pick = measured_pick(13, [0.0, 10.0, 1.0], [10.0, 10.0, 1.0]);
+        pick["witness"].as_object_mut().unwrap().remove(field);
+        let value = inventor_sheet("attached_plate", &[whole.clone(), pick]);
+        let operation = json!({"kind":"sheet_metal","value":value});
+        assert!(attachment_input(&operation, &feature_id(2)).is_none());
+        let why = run(value).unwrap_err();
+        assert!(
+            why.contains("no complete stored geometry"),
+            "{field}: {why}"
+        );
+    }
+    let half = std::f64::consts::FRAC_1_SQRT_2;
+    let quarter = [[10.0, 0.0, 1.0], [0.0, 10.0, 1.0]];
+    for edge in [
+        // A quarter arc: its tangent runs along the chord halfway round, its midpoint doesn't.
+        measured_edge(
+            3,
+            quarter,
+            [10.0 * half, 10.0 * half, 1.0],
+            [-half, half, 0.0],
+        ),
+        // An S curve can cross its chord, but not along it.
+        measured_edge(3, quarter, [5.0, 5.0, 1.0], [0.0, 1.0, 0.0]),
+        // A closed edge has no chord.
+        measured_edge(
+            3,
+            [[10.0, 0.0, 1.0]; 2],
+            [-10.0, 0.0, 1.0],
+            [0.0, -1.0, 0.0],
+        ),
+    ] {
+        let why = run(inventor_sheet("attached_bend", &[edge])).unwrap_err();
+        assert!(why.contains("curved edge"), "{why}");
+    }
+    let five: Vec<_> = (0..5)
+        .map(|i| measured_pick(i, [0.0, i as f64, 1.0], [10.0, i as f64, 1.0]))
+        .collect();
+    assert!(run(inventor_sheet("attached_plate", &five))
+        .unwrap_err()
+        .contains("more than four edges"));
+}
+
+#[test]
+fn an_attached_edge_in_another_context_is_refused() {
+    let mut value = inventor_sheet(
+        "attached_bend",
+        &[measured_pick(12, [0.0, 0.0, 1.0], [10.0, 0.0, 1.0])],
+    );
+    let elsewhere = json!({"kind":"definition","value":"test:other"});
+    for path in [
+        "/kind/value/attachment/picks/value/0",
+        "/native_options/inventor:attachment_edges/value/picks/value/0",
+    ] {
+        value.pointer_mut(path).unwrap()["context"] = elsewhere.clone();
+    }
+    assert!(run(value).unwrap_err().contains("context"));
+}

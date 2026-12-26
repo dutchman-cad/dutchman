@@ -430,6 +430,15 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         })
         .collect();
+    // An Inventor plate or bend measures the edges it joins without storing the body's state.
+    for id in &plan.order.members {
+        let state = plan
+            .features
+            .get(id)
+            .and_then(|feature| feature.pointer("/definition/operation"))
+            .and_then(|operation| sheet::attachment_input(operation, id));
+        plan.input_topologies.extend(state);
+    }
     // Blends may pin their picks to a specific historical input position. Keep those
     // separate from the implicit input so a missing pin cannot use a nearby state.
     for id in &plan.order.members {
@@ -1650,6 +1659,10 @@ impl Rows {
                         || (unread_sheet_options
                             && (options.is_some() || unread_source_settings_count == 0))
                     {
+                        let bend = operation
+                            .pointer("/value/kind/kind")
+                            .and_then(Value::as_str)
+                            == Some("attached_bend");
                         let family = match label {
                             "helical_sweep" => "helix",
                             "loft" => "loft",
@@ -1658,7 +1671,18 @@ impl Rows {
                         let keys = options
                             .map(|options| options.keys().cloned().collect::<Vec<_>>().join(", "))
                             .unwrap_or_else(|| "sheet-metal rule options".to_owned());
-                        report.push_coded(Severity::Info, &header.name, "design-history/native-options-unread", format!("{family} options were not read: {keys}; rebuilt geometry must match the original"));
+                        let detail = if bend {
+                            // Its other options repeat operands the flange does carry.
+                            "the bend's relief, remnant, gap, and transition lengths were not written; rebuilt geometry must match the original".to_owned()
+                        } else {
+                            format!("{family} options were not read: {keys}; rebuilt geometry must match the original")
+                        };
+                        report.push_coded(
+                            Severity::Info,
+                            &header.name,
+                            "design-history/native-options-unread",
+                            detail,
+                        );
                     }
                     if unread_source_settings_count > 0 {
                         report.push_coded(

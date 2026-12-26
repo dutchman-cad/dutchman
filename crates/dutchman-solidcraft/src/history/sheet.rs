@@ -506,6 +506,8 @@ struct Tip {
     b: V3,
     /// The direction a flange attached here rises: the earlier flange's outward.
     rise: V3,
+    /// The direction out of the tip's end face: the way the earlier flange itself rises.
+    outward: V3,
 }
 
 /// The input topology row and the selected edge ids of a historical selection.
@@ -607,7 +609,7 @@ fn prove_picks(state: &Value, selected: &[Value], base: &Base) -> Result<Vec<Pic
                         point[1] - base.thickness * tip.rise[1],
                         point[2] - base.thickness * tip.rise[2],
                     ];
-                    (index, (tip.a, tip.b), 2, tip.rise, outer, tip.rise)
+                    (index, (tip.a, tip.b), 2, tip.rise, outer, tip.outward)
                 }
                 _ => {
                     return Err(
@@ -820,6 +822,7 @@ fn tip_edges(
                 a: [a[0] + off[0], a[1] + off[1], a[2] + off[2]],
                 b: [b[0] + off[0], b[1] + off[1], b[2] + off[2]],
                 rise,
+                outward: parent_rise,
             });
         }
     }
@@ -1118,11 +1121,6 @@ pub(super) fn attached_plate(
     // The profile's winding supplies the local outward direction even at a concave edge.
     let out = pick.outward;
     let offset = dot(difference(sketch.origin, a), out);
-    if offset.abs() > TOL && (offset + thickness).abs() > TOL {
-        return Err(
-            "a plate not flush with the end face of the sheet is not supported yet".to_owned(),
-        );
-    }
     // The flange rises from the picked side: up or down from a base face, outward from a tip.
     let rise = pick.rise;
     let outer = pick.outer;
@@ -1149,6 +1147,25 @@ pub(super) fn attached_plate(
             radius + thickness
         ));
     }
+    let side = definition.get("side").and_then(Value::as_str);
+    let (inner, outer) = plate_interval(offset, dot(normal, out), thickness, side)
+        .ok_or("its thickness side is not given")?;
+    if (inner + thickness).abs() > TOL || outer.abs() > TOL {
+        return Err(format!(
+            "a plate whose outer face is not flush with the end face of the sheet is not \
+             supported yet (it lies from {inner:.4} to {outer:.4} mm out from that face)"
+        ));
+    }
+    same_attachment(state, selected, bend, ctx)?;
+    // The one flange stands for both features, and its rule doesn't carry the bend's own
+    // relief, gap and transition lengths: they only hold if the replay matches.
+    if super::operation(bend)
+        .get("unread_sheet_options")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        ctx.topological_replay_required = true;
+    }
     ctx.consumed_bends.insert(bend_id);
     let id = ctx.id();
     Ok(json!({
@@ -1159,6 +1176,72 @@ pub(super) fn attached_plate(
         "height": format!("{} mm", super::helpers::clean(far)),
         "angle": "90 deg", "radius": format!("{radius} mm"), "position": "inside",
     }))
+}
+
+/// Where a plate's thickness lies, measured outward from the end face of the sheet it joins.
+/// Its sketch plane is `offset` out from that face, and `along` is the outward component of the
+/// sketch normal. SolidCraft's `inside` flange at 90 degrees has its outer face flush with the
+/// end face, so it fills from one thickness inside the face up to the face.
+fn plate_interval(
+    offset: f64,
+    along: f64,
+    thickness: f64,
+    side: Option<&str>,
+) -> Option<(f64, f64)> {
+    let (from, to) = match side? {
+        "forward" => (0.0, thickness),
+        "reverse" => (-thickness, 0.0),
+        "symmetric" => (-thickness / 2.0, thickness / 2.0),
+        _ => return None,
+    };
+    let (a, b) = (offset + along * from, offset + along * to);
+    Some((a.min(b), a.max(b)))
+}
+
+/// Whether the bend joins the same edges as its plate, by their geometry: each states them in
+/// its own input state, so the ids may differ.
+fn same_attachment(
+    state: &Value,
+    selected: &[Value],
+    bend: &Value,
+    ctx: &Context,
+) -> Result<(), String> {
+    let selection = super::operation(bend)
+        .get("attachment")
+        .ok_or("its paired bend has no selected sheet edge")?;
+    let (bend_state, bend_selected) =
+        selected_edges(bend, selection, ctx).map_err(|why| format!("its paired bend: {why}"))?;
+    let read = |state: &Value, edges: &[Value]| {
+        let rows = state.get("edge_geometry")?.as_array()?;
+        edges
+            .iter()
+            .map(|edge| {
+                let mut rows = rows.iter().filter(|row| row.get("edge") == Some(edge));
+                let row = rows.next()?;
+                rows.next().is_none().then_some(())?;
+                Some([
+                    v3(row.get("start"))?,
+                    v3(row.get("end"))?,
+                    v3(row.get("interior"))?,
+                ])
+            })
+            .collect::<Option<Vec<_>>>()
+    };
+    let plate = read(state, selected).ok_or("its attached edge geometry is missing")?;
+    let bend = read(bend_state, bend_selected)
+        .ok_or("its paired bend's attached edge geometry is missing")?;
+    let same = |[a, b, m]: &[V3; 3], [c, d, n]: &[V3; 3]| {
+        near(*m, *n) && ((near(*a, *c) && near(*b, *d)) || (near(*a, *d) && near(*b, *c)))
+    };
+    let covers = |these: &[[V3; 3]], those: &[[V3; 3]]| {
+        these
+            .iter()
+            .all(|edge| those.iter().any(|other| same(edge, other)))
+    };
+    if plate.len() != bend.len() || !covers(&plate, &bend) || !covers(&bend, &plate) {
+        return Err("its paired bend joins other edges than the plate does".to_owned());
+    }
+    Ok(())
 }
 
 /// The four world-space corners of a sketch that is exactly one rectangle of four lines.
@@ -1368,6 +1451,55 @@ mod tests {
         ctx.sketches.insert("s".to_owned(), sketch());
         let out = contour_flange(&json!({"name": "Contour"}), &definition(change), &mut ctx)?;
         Ok((out, ctx.sheet_rules.iter().map(SheetRule::value).collect()))
+    }
+
+    #[test]
+    fn a_plate_lies_where_its_offset_side_and_normal_put_it() {
+        // `along` is +1 where the sketch normal points out of the sheet. A flange fills -2..0.
+        for (offset, along, side, interval) in [
+            (0.0, 1.0, "forward", (0.0, 2.0)),
+            (0.0, 1.0, "reverse", (-2.0, 0.0)),
+            (0.0, -1.0, "forward", (-2.0, 0.0)),
+            (0.0, -1.0, "reverse", (0.0, 2.0)),
+            (-2.0, 1.0, "forward", (-2.0, 0.0)),
+            (-2.0, -1.0, "forward", (-4.0, -2.0)),
+            (-2.0, -1.0, "reverse", (-2.0, 0.0)),
+            (0.0, 1.0, "symmetric", (-1.0, 1.0)),
+            (-1.0, -1.0, "symmetric", (-2.0, 0.0)),
+        ] {
+            assert_eq!(
+                plate_interval(offset, along, 2.0, Some(side)),
+                Some(interval),
+                "{offset} {along} {side}"
+            );
+        }
+        assert_eq!(plate_interval(0.0, 1.0, 2.0, None), None);
+        assert_eq!(plate_interval(0.0, 1.0, 2.0, Some("both")), None);
+    }
+
+    #[test]
+    fn a_flange_tip_faces_the_way_its_flange_rises() {
+        // A 2 mm sheet growing up +Z, with a 20 mm flange on the top edge at y = 0.
+        let edges = [
+            ([0.0, 0.0, 0.0], [10.0, 0.0, 0.0]),
+            ([0.0, 0.0, 2.0], [10.0, 0.0, 2.0]),
+        ];
+        let flange = json!({"type": "sheet_flange", "height": "20 mm", "edges": [[5.0, 0.0, 2.0]]});
+        let tips = tip_edges(
+            &[flange],
+            &edges,
+            &[[0.0, -1.0, 0.0]],
+            1,
+            [0.0, 0.0, 1.0],
+            2.0,
+        );
+        let [tip] = tips.as_slice() else {
+            panic!("{} tips", tips.len())
+        };
+        assert_eq!((tip.a, tip.b), ([0.0, 0.0, 20.0], [10.0, 0.0, 20.0]));
+        // A further flange rises out from the first; its end face looks up.
+        assert_eq!(tip.rise, [0.0, -1.0, 0.0]);
+        assert_eq!(tip.outward, [0.0, 0.0, 1.0]);
     }
 
     #[test]
