@@ -1780,3 +1780,8 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+Conversion reports may include the optional `fusion_exporter` object when a Fusion archive
+fails, is incomplete, or loses history steps. It supplies an install command and a releases
+URL as advice; it installs nothing. See [the JSON field](json.md) and
+[Export from inside Fusion](fusion.md#export-from-inside-fusion).

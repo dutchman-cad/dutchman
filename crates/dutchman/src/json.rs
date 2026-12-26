@@ -717,6 +717,7 @@ pub fn failure_at(
         "error": {"message": message, "stage": stage.id(), "upstream": upstream},
     });
     crate::identity::add(&mut report);
+    crate::fusion_advice::annotate(&mut report);
     report
 }
 
@@ -2094,6 +2095,7 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
         // Beside `choices`, not in it: `choices` is the key a journal entry is reused by.
         fields.insert("verify".to_owned(), json!(!options.no_verify));
     }
+    crate::fusion_advice::annotate(report);
 }
 
 /// The shared estimate representation; null means it could not be pre-read.
