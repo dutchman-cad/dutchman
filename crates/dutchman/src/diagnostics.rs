@@ -493,11 +493,11 @@ fn incomplete_reason(report: &Value) -> Option<Value> {
         return None;
     }
     let mut report = report.clone();
-    if !report["reason"].is_object() {
+    if !report.get("reason").is_some_and(Value::is_object) {
         crate::json::ensure_reason(&mut report);
     }
     let reason = report.get_mut("reason")?.take();
-    (reason["kind"] == "incomplete").then_some(reason)
+    (reason.get("kind").and_then(Value::as_str) == Some("incomplete")).then_some(reason)
 }
 
 /// The result a finished run's log is named by.
