@@ -1572,6 +1572,33 @@ impl<'a> Context<'a> {
         })
     }
 
+    /// The SolidCraft expression of the parameter a blind `termination` names as the one that
+    /// sets its length (`length_parameter`, by identity). The name is inside `abs()` when the
+    /// source signs it. `None` when it names none, or when the parameter holds another length.
+    fn length_parameter(&self, termination: &Value) -> Option<String> {
+        let id = termination.pointer("/length_parameter/value")?.as_str()?;
+        let length = sketch::number(termination.get("length"))?.abs();
+        let model = self.source?;
+        let row = self
+            .source_parameters
+            .get_or_init(|| crate::source_params::of(model))
+            .iter()
+            .find(|row| row.id.as_str() == id)?;
+        let crate::source_params::ParameterValue::Length(value) = row.value.as_ref()? else {
+            return None;
+        };
+        let value = value.get();
+        if (value.abs() - length).abs() > 1e-6 * length.max(1.0) {
+            return None;
+        }
+        let name = self.params.get(id)?;
+        Some(if value < 0.0 {
+            format!("abs({name})")
+        } else {
+            name.clone()
+        })
+    }
+
     /// The SolidCraft name of the parameter the projected feature binds (its source property
     /// `bound_parameter`, the parameters' source names joined by `, `) that holds `magnitude`
     /// (mm or radians) as its own value. The name is inside `abs()` when the source signs it.

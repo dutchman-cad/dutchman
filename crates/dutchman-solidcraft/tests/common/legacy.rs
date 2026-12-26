@@ -1553,7 +1553,10 @@ fn extrude(value: &Value) -> Option<Value> {
                 between(json!({"kind":"through_all"}), json!({"kind":"through_all"}))
             } else {
                 json!({"kind": "symmetric", "measure": "total",
-                "amount": lit(json!(termination["length"].as_f64()?))})
+                "amount": match termination.get("length_parameter") {
+                    Some(bound) => bound.clone(),
+                    None => lit(json!(termination["length"].as_f64()?)),
+                }})
             }
         }
         "two_sided" => between(side_end(&extent["second"])?, side_end(&extent["first"])?),
