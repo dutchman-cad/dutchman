@@ -147,7 +147,8 @@ impl Shelf {
 
     /// Keeps the bodies of a run that ended with `answers`. One that ended without any may have
     /// left a body unfinished, so nothing of it is kept. A body that SolidCraft refused is kept
-    /// as the build has always found it, but not as taken.
+    /// as the build has always found it, but not as taken. Where the answers don't show whether
+    /// it was refused, it isn't kept either, so the next run is the first to see it.
     pub(crate) fn answered(self, answers: &[Value]) {
         let Some(after) = files(self.view.path()) else {
             return;
@@ -160,7 +161,11 @@ impl Shelf {
             return;
         }
         let failed = answers.iter().any(shows_failure);
-        if failed || imports_shown(answers).is_some_and(|imports| new.len() <= imports) {
+        let shown = imports_shown(answers);
+        if !failed && shown.is_none() {
+            return;
+        }
+        if failed || shown.is_some_and(|imports| new.len() <= imports) {
             if let Ok(mut verdicts) = VERDICTS.lock() {
                 let verdicts = verdicts.entry(self.store.clone()).or_default();
                 if failed {
@@ -225,21 +230,17 @@ fn shows_failure(answer: &Value) -> bool {
             .any(|row| failed(row) && !other(row))
 }
 
-/// How many imports the answer to a whole design with a body shows. A suppressed one isn't
-/// computed, and one behind the timeline's marker would not show its error.
+/// How many imports the first answer shows that has a body and every import. A suppressed one
+/// isn't computed, and one behind the timeline's marker would not show its error.
 fn imports_shown(answers: &[Value]) -> Option<usize> {
+    let computed = |row: &&Value| {
+        row.get("type").and_then(Value::as_str) == Some(IMPORT) && !set(row, "suppressed")
+    };
     answers.iter().find_map(|answer| {
-        let rows = list(answer, "timeline");
-        let whole =
-            !list(answer, "bodies").is_empty() && !rows.iter().any(|row| set(row, "rolled_back"));
-        whole.then(|| {
-            rows.iter()
-                .filter(|row| {
-                    row.get("type").and_then(Value::as_str) == Some(IMPORT)
-                        && !set(row, "suppressed")
-                })
-                .count()
-        })
+        let imports: Vec<&Value> = list(answer, "timeline").iter().filter(computed).collect();
+        let whole = !list(answer, "bodies").is_empty()
+            && !imports.iter().any(|row| set(row, "rolled_back"));
+        whole.then_some(imports.len())
     })
 }
 
@@ -457,6 +458,31 @@ mod tests {
     }
 
     #[test]
+    fn a_body_whose_first_answer_says_nothing_of_it_is_seen_anew() {
+        let mut hidden = answer(Value::Null);
+        hidden["bodies"] = json!([]);
+        let mut behind = answer(Value::Null);
+        behind["timeline"][0]["rolled_back"] = json!(true);
+        for silent in [hidden, behind, json!({"edges": []})] {
+            let conversion = Conversion::new();
+            let run = conversion.run();
+            import(&run, "a");
+            run.answered(&[answer(Value::Null)]);
+            let run = conversion.run();
+            import(&run, "b");
+            run.answered(&[silent.clone()]);
+            // It does not make the other bodies unknown, and the next run computes it.
+            assert!(conversion.all_taken(), "{silent}");
+            let run = conversion.run();
+            assert!(run.folder().join("a.step-import").exists());
+            assert!(!run.folder().join("b.step-import").exists());
+            import(&run, "b");
+            run.answered(&[answer(json!("refused"))]);
+            assert!(!conversion.all_taken() && saw_refusal(&conversion.store()));
+        }
+    }
+
+    #[test]
     fn more_new_bodies_than_shown_imports_or_other_files_stay_unknown() {
         let conversion = Conversion::new();
         let run = conversion.run();
@@ -490,8 +516,10 @@ mod tests {
         // The original beside its suppressed history, and a history beside its suppressed original.
         assert_eq!(imports_shown(&[with("Extrude", "suppressed")]), Some(1));
         assert_eq!(imports_shown(&[with("BaseFeature", "suppressed")]), Some(1));
-        // One result of a script shows the whole design, another one a part of it.
-        let rolled = with("Extrude", "rolled_back");
+        // Only an import behind the marker hides an error of an import.
+        assert_eq!(imports_shown(&[with("Extrude", "rolled_back")]), Some(1));
+        // One result of a script shows every import, another one a part of them.
+        let rolled = with("BaseFeature", "rolled_back");
         assert_eq!(
             imports_shown(&[rolled.clone(), answer(Value::Null)]),
             Some(1)
