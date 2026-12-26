@@ -7741,10 +7741,10 @@ mod parameter_expression_recovery_tests {
             let own = definition["id"] == scope;
             definition["bodies"] = if own { json!(bodies) } else { json!([]) };
         }
-        let timeline = wire["design"]["scopes"][0]["roots"][0].clone();
+        let members = wire["design"]["containers"][0]["value"]["members"].as_array();
+        let last = members.unwrap().last().unwrap().clone();
         wire["design"]["names"] = Value::Array(rows);
-        wire["design"]["scopes"][0]["current"] = json!([{"at": {"kind": "after",
-                "value": {"kind": "container", "value": timeline}},
+        wire["design"]["scopes"][0]["current"] = json!([{"at": {"kind": "after", "value": last},
             "bodies": bodies, "poses": [], "status": "current"}]);
         *ir = crate::ir_wire::from_value(wire).unwrap();
     }
