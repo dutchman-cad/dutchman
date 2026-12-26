@@ -867,6 +867,22 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     if let Some(mode) = &report.board_bodies {
         out.insert("board_bodies".to_owned(), json!(mode));
     }
+    if let Some(options) = &report.board_options {
+        let mut fields = Map::new();
+        if let Some(path) = &options.model_map {
+            fields.insert("model_map".to_owned(), json!(path));
+        }
+        for (name, value) in [
+            ("mask_color", &options.mask_color),
+            ("silk_color", &options.silk_color),
+            ("finish", &options.finish),
+        ] {
+            if let Some(value) = value {
+                fields.insert(name.to_owned(), json!(value));
+            }
+        }
+        out.insert("board_options".to_owned(), Value::Object(fields));
+    }
     if !report.board_source_inputs.is_empty() {
         out.insert(
             "board_source_inputs".to_owned(),
@@ -2149,6 +2165,12 @@ mod tests {
         let mut report = Report::default();
         report.set_result_note("Synthetic conversion");
         report.board_bodies = Some("file".into());
+        report.board_options = Some(module::BoardReadOptions {
+            model_map: Some("/synthetic/parts.csv".into()),
+            mask_color: Some("green".into()),
+            silk_color: Some("white".into()),
+            finish: Some("gold".into()),
+        });
         report.board_summary = Some("One synthetic component".into());
         report.board_mask = Some("flat".into());
         report.board_variant = Some("test".into());

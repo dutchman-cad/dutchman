@@ -203,6 +203,7 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
         }
         job.search.also.clone_from(&options.search);
         job.search.models_dir.clone_from(&options.models_dir);
+        job.search.board_options = options.board_options();
         job.search.layers = options
             .file_layers
             .get(&job.input)
@@ -336,13 +337,14 @@ pub fn convert_all_with_progress(
     on_progress: &(dyn Fn(&Path, dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Result<Value, String> {
     // Refuse before creating diagnostics, a journal, or any output.
+    let mut prepared = options.clone();
+    prepared.prepare_board_options()?;
     let mut proposed = plan(inputs, out_dir).jobs;
-    prepare_options(&mut proposed, options);
+    prepare_options(&mut proposed, &prepared);
     for job in &proposed {
         crate::check_output_is_not_input(&job.input, &job.output)?;
     }
-    let owns_log = options.diagnostics_default && options.diagnostics.is_none();
-    let mut prepared = options.clone();
+    let owns_log = prepared.diagnostics_default && prepared.diagnostics.is_none();
     crate::diagnostics::prepare(&mut prepared, workers(settings.jobs))?;
     let result = convert_all_prepared(inputs, out_dir, &prepared, settings, on_progress);
     if owns_log {
@@ -1040,6 +1042,7 @@ fn plan_with_zip_detection(
                     board_mask: Default::default(),
                     board_variant: None,
                     models_dir: None,
+                    board_options: Default::default(),
                 },
             });
         }

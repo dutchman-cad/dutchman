@@ -279,6 +279,8 @@ pub struct Report {
     result_note: Option<String>,
     /// Bodies mode used by the electronics module; absent when unsupported or not a board.
     pub board_bodies: Option<String>,
+    /// Explicit model mapping, colors, and pad finish passed to the electronics module.
+    pub board_options: Option<crate::module::BoardReadOptions>,
     pub board_summary: Option<String>,
     /// Validated, bounded electronics module model provenance.
     pub board_model_details: Option<serde_json::Map<String, serde_json::Value>>,
@@ -1259,6 +1261,9 @@ impl Report {
             self.board_source_inputs = other.board_source_inputs.clone();
             self.board_source_inputs_incomplete = other.board_source_inputs_incomplete;
         }
+        if other.board_options.is_some() {
+            self.board_options = other.board_options.clone();
+        }
         if other.board_bodies.is_some() {
             self.board_bodies = other.board_bodies.clone();
         }
@@ -1320,6 +1325,9 @@ impl Report {
         if !other.board_source_inputs.is_empty() {
             self.board_source_inputs = other.board_source_inputs.clone();
             self.board_source_inputs_incomplete = other.board_source_inputs_incomplete;
+        }
+        if other.board_options.is_some() {
+            self.board_options = other.board_options.clone();
         }
         if other.board_bodies.is_some() {
             self.board_bodies = other.board_bodies.clone();

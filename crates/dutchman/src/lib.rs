@@ -342,6 +342,22 @@ pub struct ConvertOptions {
     #[arg(long, value_name = "DIR")]
     #[arg(verbatim_doc_comment)]
     pub models_dir: Option<std::path::PathBuf>,
+    /// CSV mapping circuit board parts to your STEP files; an empty model means no body.
+    #[arg(long, value_name = "FILE.csv")]
+    #[arg(verbatim_doc_comment)]
+    pub model_map: Option<PathBuf>,
+    /// Circuit board solder mask color, passed unchanged to electronics module 0.6.0 or newer.
+    #[arg(long, value_name = "VALUE")]
+    #[arg(verbatim_doc_comment)]
+    pub mask_color: Option<String>,
+    /// Circuit board print color, passed unchanged to electronics module 0.6.0 or newer.
+    #[arg(long, value_name = "VALUE")]
+    #[arg(verbatim_doc_comment)]
+    pub silk_color: Option<String>,
+    /// Circuit board pad finish, passed unchanged to electronics module 0.6.0 or newer.
+    #[arg(long, value_name = "VALUE")]
+    #[arg(verbatim_doc_comment)]
+    pub finish: Option<String>,
     /// Convert only this part of the design (set by `convert --part`).
     #[arg(skip)]
     pub part: Option<dutchman_core::PartSelection>,
@@ -387,12 +403,33 @@ impl Default for ConvertOptions {
             board_mask: Default::default(),
             board_variant: None,
             models_dir: None,
+            model_map: None,
+            mask_color: None,
+            silk_color: None,
+            finish: None,
             part: None,
         }
     }
 }
 
 impl ConvertOptions {
+    pub(crate) fn board_options(&self) -> dutchman_core::module::BoardReadOptions {
+        dutchman_core::module::BoardReadOptions {
+            model_map: self.model_map.clone(),
+            mask_color: self.mask_color.clone(),
+            silk_color: self.silk_color.clone(),
+            finish: self.finish.clone(),
+        }
+    }
+
+    /// Check the user's map before any conversion or folder planning starts.
+    pub fn prepare_board_options(&mut self) -> Result<(), String> {
+        let mut options = self.board_options();
+        options.prepare()?;
+        self.model_map = options.model_map;
+        Ok(())
+    }
+
     /// How these options check written designs in SolidCraft.
     pub fn verification(&self) -> Verification {
         match (self.no_verify, &self.solidcraft) {
@@ -482,6 +519,7 @@ impl ConvertOptions {
             board_mask: self.board_mask,
             board_variant: self.board_variant.clone(),
             models_dir: self.models_dir.clone(),
+            board_options: self.board_options(),
         }
     }
 

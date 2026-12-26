@@ -33,13 +33,17 @@ fn cube_step() -> Vec<u8> {
 /// Installs `dutchman-electronics` in `dir`: `read_body` is the shell text for `read`, run with
 /// `$in` (the board file), `$out` (the folder to fill) and `$cube` (a STEP file to copy).
 fn module(dir: &Path, read_body: &str) {
+    module_version(dir, "0.1.0", read_body);
+}
+
+fn module_version(dir: &Path, version: &str, read_body: &str) {
     let cube = dir.join("cube.step");
     std::fs::write(&cube, cube_step()).unwrap();
     let script = format!(
         r#"#!/bin/sh
 cube='{cube}'
 case "$1" in
-info) echo '{{"schema":"dutchman.module-info/1","name":"electronics","display_name":"Electronics","version":"0.1.0","repository":"x","interface":1,"extensions":["PcbDoc","kicad_pcb"],"formats":[]}}' ;;
+info) echo '{{"schema":"dutchman.module-info/1","name":"electronics","display_name":"Electronics","version":"{version}","repository":"x","interface":1,"extensions":["PcbDoc","kicad_pcb"],"formats":[]}}' ;;
 detect) echo '{{"schema":"dutchman.module-detect/1","detection":"yes","format":"altium_pcbdoc"}}' ;;
 read) in="$2"; out="$4"
 {read_body}
@@ -69,6 +73,15 @@ fn board(dir: &Path) -> PathBuf {
 }
 
 fn convert(path_dir: Option<&Path>, input: &Path, output: &Path) -> Output {
+    convert_with_options(path_dir, input, output, &[])
+}
+
+fn convert_with_options(
+    path_dir: Option<&Path>,
+    input: &Path,
+    output: &Path,
+    options: &[&str],
+) -> Output {
     let path = match path_dir {
         Some(dir) => format!("{}:/usr/bin:/bin", dir.display()),
         None => "/usr/bin:/bin".to_owned(),
@@ -79,10 +92,15 @@ fn convert(path_dir: Option<&Path>, input: &Path, output: &Path) -> Output {
         .args(["convert", "--no-verify", "--json"])
         .arg(input)
         .arg(output)
+        .args(options)
         .env("PATH", path)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    if let Some(dir) = path_dir {
+        command.current_dir(dir);
+        command.env("DUTCHMAN_HOME", dir.join("home"));
+    }
     let mut retries = 0;
     let child = loop {
         match command.spawn() {
@@ -316,4 +334,278 @@ fn a_design_with_no_recorded_inputs_is_checked_by_its_chosen_file_alone() {
         scan_one(dir.path()).status,
         dutchman::sync::ScanStatus::Changed
     );
+}
+
+const RECORD_ARGS: &str = r#"printf '%s\n' "$@" >> "$(dirname "$cube")/args.txt""#;
+
+fn recorded_args(dir: &Path) -> Vec<String> {
+    std::fs::read_to_string(dir.join("args.txt"))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn board_options_are_passed_exactly_and_reported() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    module_version(dir.path(), "0.6.0", &format!("{RECORD_ARGS}\n{GOOD_READ}"));
+    let map = dir.path().join("parts map.csv");
+    let contents = "part,model\nR1,\nC1,relative/model.step\n";
+    std::fs::write(&map, contents).unwrap();
+    let input = board(dir.path());
+    let out = convert_with_options(
+        Some(dir.path()),
+        &input,
+        &dir.path().join("tiny.sc"),
+        &[
+            "--model-map",
+            "parts map.csv",
+            "--mask-color",
+            "a custom tone",
+            "--silk-color",
+            "#ddeeff",
+            "--finish",
+            "a custom finish",
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let args = recorded_args(dir.path());
+    for (flag, value) in [
+        ("--model-map", map.canonicalize().unwrap().to_str().unwrap()),
+        ("--mask-color", "a custom tone"),
+        ("--silk-color", "#ddeeff"),
+        ("--finish", "a custom finish"),
+    ] {
+        assert_eq!(
+            args.iter().filter(|a| a.as_str() == flag).count(),
+            1,
+            "{args:?}"
+        );
+        assert!(
+            args.windows(2).any(|pair| pair == [flag, value]),
+            "{args:?}"
+        );
+    }
+    assert_eq!(std::fs::read_to_string(&map).unwrap(), contents);
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        report["board_options"],
+        serde_json::json!({
+            "model_map": map.canonicalize().unwrap(), "mask_color": "a custom tone",
+            "silk_color": "#ddeeff", "finish": "a custom finish",
+        })
+    );
+}
+
+#[test]
+fn board_options_are_absent_unless_requested() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    module(dir.path(), &format!("{RECORD_ARGS}\n{GOOD_READ}"));
+    let out = convert(
+        Some(dir.path()),
+        &board(dir.path()),
+        &dir.path().join("tiny.sc"),
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let args = recorded_args(dir.path());
+    for flag in ["--model-map", "--mask-color", "--silk-color", "--finish"] {
+        assert!(!args.iter().any(|arg| arg == flag), "{args:?}");
+    }
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(report.get("board_options").is_none(), "{report}");
+}
+
+#[test]
+fn board_options_refuse_older_modules_before_reading() {
+    let _integration_test = crate::parallel_test();
+    for version in ["0.5.9", "0.6.0-rc.1"] {
+        for (flag, value) in [
+            ("--model-map", "parts.csv"),
+            ("--mask-color", "green"),
+            ("--silk-color", "white"),
+            ("--finish", "gold"),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            std::fs::write(dir.path().join("parts.csv"), "part,model\n").unwrap();
+            module_version(dir.path(), version, &format!("{RECORD_ARGS}\n{GOOD_READ}"));
+            let output = dir.path().join("tiny.sc");
+            let out = convert_with_options(
+                Some(dir.path()),
+                &board(dir.path()),
+                &output,
+                &[flag, value],
+            );
+            assert!(!out.status.success(), "{}", text(&out));
+            let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            let message = report["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("electronics module 0.6.0 or newer"),
+                "{message}"
+            );
+            assert!(message.contains(version), "{message}");
+            assert!(message.contains("Settings > Updates"), "{message}");
+            assert!(message.contains("releases"), "{message}");
+            assert!(!dir.path().join("args.txt").exists());
+            assert!(!output.exists());
+        }
+    }
+}
+
+#[test]
+fn board_options_preserve_the_modules_own_error_without_retrying() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let message = "--mask-color: choose a supported color, not custom green";
+    module_version(
+        dir.path(),
+        "0.6.0",
+        &format!("{RECORD_ARGS}\necho '{message}' >&2\nexit 2"),
+    );
+    let out = convert_with_options(
+        Some(dir.path()),
+        &board(dir.path()),
+        &dir.path().join("tiny.sc"),
+        &["--mask-color", "custom green"],
+    );
+    assert!(!out.status.success(), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        report["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains(message),
+        "{report}"
+    );
+    assert_eq!(
+        recorded_args(dir.path())
+            .iter()
+            .filter(|arg| arg.as_str() == "read")
+            .count(),
+        1
+    );
+    for flag in ["--model-map", "--silk-color", "--finish"] {
+        assert!(!recorded_args(dir.path()).iter().any(|arg| arg == flag));
+    }
+    assert!(report.get("board_options").is_none(), "{report}");
+}
+
+#[test]
+fn board_options_on_a_non_board_are_explained_and_conversion_continues() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    module(dir.path(), RECORD_ARGS);
+    std::fs::write(dir.path().join("parts.csv"), "part,model\n").unwrap();
+    let output = dir.path().join("cube.sc");
+    let out = convert_with_options(
+        Some(dir.path()),
+        &dir.path().join("cube.step"),
+        &output,
+        &[
+            "--model-map",
+            "parts.csv",
+            "--mask-color",
+            "green",
+            "--silk-color",
+            "white",
+            "--finish",
+            "gold",
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    assert!(output.is_file());
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let notes = report["losses"].to_string();
+    assert!(notes.contains("only to circuit boards"), "{report}");
+    for flag in ["--model-map", "--mask-color", "--silk-color", "--finish"] {
+        assert!(notes.contains(flag), "{report}");
+    }
+    assert!(report.get("board_options").is_none(), "{report}");
+    assert!(!dir.path().join("args.txt").exists());
+}
+
+#[test]
+fn board_options_apply_to_boards_in_a_mixed_folder() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    module_version(dir.path(), "0.6.0", &format!("{RECORD_ARGS}\n{GOOD_READ}"));
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    board(&inputs);
+    std::fs::copy(dir.path().join("cube.step"), inputs.join("cube.step")).unwrap();
+    std::fs::write(dir.path().join("parts.csv"), "part,model\n").unwrap();
+    let out = convert_with_options(
+        Some(dir.path()),
+        &inputs,
+        &dir.path().join("out"),
+        &[
+            "--model-map",
+            "parts.csv",
+            "--mask-color",
+            "green",
+            "--silk-color",
+            "white",
+            "--finish",
+            "gold",
+        ],
+    );
+    assert!(out.status.success(), "{}", text(&out));
+    let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let results = report["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2, "{report}");
+    let board = results
+        .iter()
+        .find(|r| r["input"]["format"] == "module_board")
+        .unwrap();
+    assert_eq!(board["board_options"]["finish"], "gold", "{report}");
+    assert_eq!(
+        board["board_options"]["model_map"],
+        serde_json::json!(dir.path().join("parts.csv").canonicalize().unwrap())
+    );
+    let part = results
+        .iter()
+        .find(|r| r["input"]["format"] == "step")
+        .unwrap();
+    assert!(part.get("board_options").is_none(), "{report}");
+    assert!(
+        part["losses"]
+            .to_string()
+            .contains("only to circuit boards"),
+        "{report}"
+    );
+    let args = recorded_args(dir.path());
+    for flag in ["--model-map", "--mask-color", "--silk-color", "--finish"] {
+        assert_eq!(
+            args.iter().filter(|arg| arg.as_str() == flag).count(),
+            1,
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn board_options_require_a_readable_map_before_single_or_folder_conversion() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    module_version(dir.path(), "0.6.0", &format!("{RECORD_ARGS}\n{GOOD_READ}"));
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    let input = board(&inputs);
+    for source in [&input, &inputs] {
+        for map in ["missing.csv", "inputs"] {
+            let output = dir.path().join("out");
+            let out =
+                convert_with_options(Some(dir.path()), source, &output, &["--model-map", map]);
+            assert_eq!(out.status.code(), Some(2), "{}", text(&out));
+            assert!(
+                text(&out).contains("Cannot read --model-map"),
+                "{}",
+                text(&out)
+            );
+            assert!(!output.exists());
+            assert!(!dir.path().join("args.txt").exists());
+        }
+    }
 }

@@ -91,6 +91,23 @@ Dutchman talks to a module with three commands, each with `--json`:
    `--accept-overlay` alone keeps `--copper all`; one naming `--copper`, or neither option, leaves both out. The
    report notes each option that was dropped. A new kind is added in one place, `ACCEPTED_OVERLAY_KINDS`.
 
+The CLI also accepts `--model-map FILE.csv`, `--mask-color VALUE`, `--silk-color VALUE`,
+and `--finish VALUE` for boards. These require electronics module **0.6.0 or newer**, which
+is not bundled yet. We check the installed version from `info` before `read`. If it is too
+old, conversion stops for that file with the installed version and directions to
+**Settings > Updates** or the module's releases; we never silently omit a requested choice.
+
+The four flags are passed to `read` only when supplied. The model map chooses the user's
+STEP file per part; an empty model means no body. Before conversion starts, Dutchman checks
+that the CSV is a readable file and makes its path absolute. Its contents, including relative
+model paths, are the module's business. Dutchman does not check color or finish values;
+the module's own error message is preserved. With these explicit choices, a refused read
+stops rather than retrying with defaults. Without them, existing option fallbacks still apply.
+
+On a non-board input, a report note explains that these flags are for circuit boards, and
+conversion continues. Folder runs apply them to each board. Ordinary reports record them
+under `board_options`; anonymous and counts-only reports omit that object and its paths.
+
 The conversion then goes on like any other: Results card, report, `--json`.
 
 - **Missing module.** A file with a known board extension (`.PcbDoc`, `.circuit.json`) is recognized and the

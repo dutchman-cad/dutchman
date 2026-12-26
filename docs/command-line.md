@@ -135,6 +135,10 @@ CAD extension selects conversion.
 | `--no-joints` | Leave assembly joints out and retain the selected placements before joint solving. |
 | `--part-positions MODE` | Part positions: `smart` (default), `last-shown`, or `first-placed`. |
 | `--copper LAYERS` | Circuit boards: `outer` (default) reads the top and bottom copper; `all` also reads each inner copper layer, as its own overlay named like `Inner copper (In1.Cu)`. It passes `--copper all` to `dutchman-electronics read`; a module too old to know it is read for the outer layers, and the report says so. |
+| `--model-map FILE.csv` | Circuit boards: use your own STEP file per part; an empty model means no body. The CSV must exist and be readable before conversion starts. Dutchman passes its absolute path; the module resolves paths inside it. Requires electronics module 0.6.0 or newer. |
+| `--mask-color VALUE` | Circuit board solder mask color. Passed unchanged to electronics module 0.6.0 or newer. |
+| `--silk-color VALUE` | Circuit board print color. Passed unchanged to electronics module 0.6.0 or newer. |
+| `--finish VALUE` | Circuit board pad finish. Passed unchanged to electronics module 0.6.0 or newer. |
 | `--stored-placements` | Alias of `--part-positions first-placed`: place parts where they were first placed, ignoring later moves. |
 | `--stand-up`, `--keep-axes` | The up axis. By default (automatic) a design is stood up (+90° about +X, so +Y becomes SolidCraft's +Z) when its source states that it is Y-up, as a Fusion export's manifest does; a design that is Z-up, or whose up axis is unknown, keeps its axes. `--stand-up` always rotates; `--keep-axes` never rotates (`--no-stand-up` is the same option). The report's `up_axis` states what was found, where, and what was done. |
 | `--no-memory-check` | Bypass the memory refusal, Standard's history budget, and automatic history-check skipping. |
@@ -157,6 +161,14 @@ CAD extension selects conversion.
 | `--verbose` | Print every loss, each note in full. Without it, a file with more than 12 losses is summarized by component (below), repeated notes of the same kind are grouped with a count, and long notes are cut to their first sentence. The JSON report always has them all in full. |
 | `--part N`, `--with-children` | Convert only part N, as `dutchman diagnose` numbers it (with the parts inside it, for a sub-assembly). See [Find what breaks in a large private file](diagnose.md). |
 | `--log FILE` | Also write the whole text report, every loss in full, grouped by component, to `FILE`. |
+
+The four board options above are sent only when supplied. We pass color and finish values
+unchanged and show the module's own message if it refuses a value. On a file the electronics
+module does not read, the report explains that these options apply only to circuit boards,
+and the file still converts. In a folder run, including `convert-all`, they apply to each
+board. With any of these options, an electronics module older than 0.6.0 stops that file
+before `read`; update it in **Settings > Updates** or from the module's releases. Version
+0.6.0 is not bundled yet.
 
 History checks remain enabled by default. After reading, Dutchman estimates the extra
 memory needed for a SolidCraft rebuild from resident memory, then rechecks free memory
@@ -866,6 +878,10 @@ shown by their help; shared conversion options also apply to `doctor` and
 | `--max-calls` | Maximum HTTP attempts, including metadata, polling, retries, and downloads. Without it the limit grows with the document's elements and parts, up to a fixed ceiling. |
 | `--memory-mb` | Total converter memory budget in MiB, shared across jobs. |
 | `--models-dir` | Folder containing circuit board 3D models. |
+| `--model-map` | Circuit board CSV mapping parts to STEP files; an empty model means no body. Requires electronics module 0.6.0 or newer. |
+| `--mask-color` | Circuit board solder mask color; requires electronics module 0.6.0 or newer. |
+| `--silk-color` | Circuit board print color; requires electronics module 0.6.0 or newer. |
+| `--finish` | Circuit board pad finish; requires electronics module 0.6.0 or newer. |
 | `--output` | Output path (an alternative to the positional output). |
 | `--page` | Select one TechDraw page by object name (requires --to dxf). |
 | `--public-test` | Allow this report to be used in a public test case. |

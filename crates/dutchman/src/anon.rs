@@ -943,6 +943,12 @@ impl Scrubber {
     /// Learns every name a convert report says its conversion met (`names`) and the names of
     /// its features.
     pub fn know_names_in(&mut self, report: &Value) {
+        if let Some(path) = report
+            .pointer("/board_options/model_map")
+            .and_then(Value::as_str)
+        {
+            self.know_path(Path::new(path));
+        }
         let met = report.get("names").and_then(Value::as_array);
         let features = report
             .pointer("/history/features")
@@ -1341,6 +1347,28 @@ mod tests {
         // What is left still says what happened.
         assert!(text.contains("files in the project have this name; used"));
         assert!(text.contains("is not mapped yet"));
+    }
+
+    #[test]
+    fn board_options_and_model_map_paths_stay_out_of_shared_reports() {
+        let map = "/private/custom-parts/parts-list.csv";
+        let batch = json!({"results": [{
+            "ok": true, "input": {"path": "/input/board.kicad_pcb", "format": "module_board"},
+            "board_options": {"model_map": map, "mask_color": "green", "finish": "gold"},
+            "losses": [{"level": "Info", "stage": "decode", "subject": "electronics module",
+                "message": format!("Read model map {map}; parts-list.csv selected") }]
+        }]});
+        let (anonymous, _) = report(
+            &batch,
+            &[],
+            Path::new("/output"),
+            &Salt::random().unwrap(),
+            &Run::default(),
+        );
+        let text = anonymous.to_string();
+        for private in ["board_options", "model_map", "custom-parts", "parts-list"] {
+            assert!(!text.contains(private), "{text}");
+        }
     }
 
     #[test]

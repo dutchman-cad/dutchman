@@ -1783,6 +1783,16 @@ the available fixtures do not establish an up direction.
 
 Circuit board conversions accept `--models-dir DIR` (or `DUTCHMAN_MODELS_DIR`). In the desktop app, choose **Advanced > Circuit boards > 3D models folder**; the choice is remembered. Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR, or KICAD8_3DMODEL_DIR). Recent electronics modules report model sources and missing references; older modules keep the existing result card.
 
+For circuit boards, `dutchman convert` and `convert-all` also accept `--model-map FILE.csv`,
+`--mask-color VALUE`, `--silk-color VALUE`, and `--finish VALUE` with electronics module 0.6.0
+or newer (not bundled yet). The CSV chooses your STEP file per part; an empty model means no
+body. It must be readable before conversion starts; Dutchman passes its absolute path and
+leaves paths inside it to the module. Colors and finish are passed unchanged. These options
+apply only when supplied and only to boards in a mixed folder; other files still convert
+with a note. An older module stops that board before reading it and names its installed
+version; update it in Settings > Updates or from the module's releases. Ordinary JSON records
+the choices in `board_options`; shared reports omit them and their paths.
+
 Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards lead with the number of parts that have 3D models and their nonzero sources, in order: KiCad library, project, board file, models folder, then bodies drawn from the board. Stand-ins and missing parts are counted separately. Cards list stand-ins separately from parts left out because a model was not found, with their reference, footprint, and expected model path. Each list shows at most five parts and the number remaining; the JSON report keeps the full lists. The library-copy hint and folder chooser appear only when no part used a KiCad install model and at least one part was left out.
 
 For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.

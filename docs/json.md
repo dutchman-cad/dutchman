@@ -972,6 +972,11 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 |---|---|---|---|
 | `arch` | string | Build architecture. | Always in a successful report. |
 | `board_bodies` | string | Accepted component bodies mode. | When supplied by the electronics module; board_variant omitted for base design. |
+| `board_options` | object | Explicit circuit board choices passed to the electronics module. | After a successful module read with at least one of these choices. |
+| `board_options.model_map` | string | Absolute path of the user's model-map CSV. | Only when `--model-map` was supplied. |
+| `board_options.mask_color` | string | Requested solder mask color, unchanged. | Only when `--mask-color` was supplied. |
+| `board_options.silk_color` | string | Requested print color, unchanged. | Only when `--silk-color` was supplied. |
+| `board_options.finish` | string | Requested pad finish, unchanged. | Only when `--finish` was supplied. |
 | `board_mask` | string | Accepted solder mask mode. | When supplied by the electronics module; board_variant omitted for base design. |
 | `board_missing_models` | array of objects | Missing component model references. | When supplied by the electronics module. |
 | `board_missing_models[]` | object | One missing-model record. | For each missing model. |
@@ -2834,6 +2839,22 @@ Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`
 After conversion, available variants appear on the result card. Choose Convert a variant… to convert one, or pass `--board-variant NAME` (MCP `board_variant`). The module must advertise variant support or list the selected name in its manifest. Reports add optional `board_mask` and `board_variant` strings naming the modes used, and `board_variants`, an array of available names.
 
 `board_mask` is omitted when the module did not accept mask selection.
+
+`board_options` is an optional object beside the other board fields. It records only the
+explicit `--model-map`, `--mask-color`, `--silk-color`, and `--finish` choices used by a
+successful read with electronics module 0.6.0 or newer. Its keys are `model_map` (an absolute
+CSV path), `mask_color`, `silk_color`, and `finish` (strings passed unchanged). Unspecified
+keys are omitted. The object is absent for non-board inputs and when none of these options
+was supplied. For example:
+
+```json
+{"board_options":{"mask_color":"green","silk_color":"white","finish":"gold"}}
+```
+
+Ordinary conversion reports and logs contain local paths and must stay private. Anonymous
+(`dutchman.report-anon/1`) and counts-only (`dutchman.report-counts/1`) reports omit
+`board_options` entirely, as they do other local board details. Model-map paths and their
+file names are also removed from messages in shared reports.
 `board_variant` is omitted for the base design. `board_variants` is omitted when
 the available list is empty.
 

@@ -1292,6 +1292,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             json,
         } => {
             let explicit = output.or(output_flag);
+            if let Err(code) = prepare_board_options(&mut options, &input, json::CONVERT, json) {
+                return code;
+            }
             // Register the parent before starting any network work. It remains owned through
             // conversion and reporting, including errors and intentional process exits.
             let scratch = if dutchman::share_links::is_url(&input.to_string_lossy()) {
@@ -1552,6 +1555,14 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             log,
             json,
         } => {
+            if let Err(code) = prepare_board_options(
+                &mut options,
+                inputs.first().map_or(Path::new("."), PathBuf::as_path),
+                batch::SCHEMA,
+                json,
+            ) {
+                return code;
+            }
             let _resume = share_scratch::BatchResume::new(journal.as_deref());
             let out_dir = out_dir.unwrap_or_else(|| {
                 inputs
@@ -1688,6 +1699,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 board_mask: Default::default(),
                 board_variant: None,
                 models_dir: None,
+                board_options: Default::default(),
             },
             json,
             verbose,
@@ -2398,6 +2410,7 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         board_mask: Default::default(),
         board_variant: None,
         models_dir: None,
+        board_options: Default::default(),
     };
     contents(input, &search, *json, quiet, verbose)
 }
@@ -2434,6 +2447,23 @@ fn contents(
     let losses = report.get("losses").and_then(Value::as_array);
     print_losses(losses.map_or(&[][..], Vec::as_slice), verbose);
     ExitCode::SUCCESS
+}
+
+/// Check explicit board choices before conversion or folder planning starts.
+fn prepare_board_options(
+    options: &mut ConvertOptions,
+    input: &Path,
+    schema: &str,
+    json_output: bool,
+) -> Result<(), ExitCode> {
+    options.prepare_board_options().map_err(|message| {
+        if json_output {
+            print_json(&json::failure(schema, json::input(input), &message));
+        } else {
+            eprintln!("dutchman: {message}");
+        }
+        ExitCode::from(2)
+    })
 }
 
 /// Success when the report says the run succeeded.

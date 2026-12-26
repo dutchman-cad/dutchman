@@ -226,6 +226,7 @@ fn external_links_use_search_folders_and_case_insensitive_filenames() {
             board_mask: Default::default(),
             board_variant: None,
             models_dir: None,
+            board_options: Default::default(),
         },
         &mut Report::default(),
     )

@@ -1568,6 +1568,16 @@ the available fixtures do not establish an up direction.
 
 For circuit boards, pass `--models-dir DIR` to choose the KiCad model library, or set `DUTCHMAN_MODELS_DIR`. The desktop remembers Advanced > Circuit boards > 3D models folder. New module reports show model sources and missing references; older modules keep their existing cards.
 
+For circuit boards, `dutchman convert` and `convert-all` also accept `--model-map FILE.csv`,
+`--mask-color VALUE`, `--silk-color VALUE`, and `--finish VALUE` with electronics module 0.6.0
+or newer (not bundled yet). The CSV chooses your STEP file per part; an empty model means no
+body. It must be readable before conversion starts; Dutchman passes its absolute path and
+leaves paths inside it to the module. Colors and finish are passed unchanged. These options
+apply only when supplied and only to boards in a mixed folder; other files still convert
+with a note. An older module stops that board before reading it and names its installed
+version; update it in Settings > Updates or from the module's releases. Ordinary JSON records
+the choices in `board_options`; shared reports omit them and their paths.
+
 Circuit board bodies now default to `file`: preserve the board’s own models and use stand-ins only where models cannot be found. Restore the previous behavior with **Part bodies: Standard** or `--board-bodies standard` (MCP: `board_bodies: "standard"`). Cards lead with the total number of parts that have 3D models and their nonzero sources; stand-ins and missing parts are counted separately. Cards list stand-ins separately from parts left out because their models were not found, with their reference, footprint and expected model path. Each list shows up to five parts and the number remaining; the report retains the full lists. The library-copy hint and folder chooser appear only when no part used KiCad install models and at least one part is missing.
 
 For project-local models, place a `3dmodels` folder beside the `.kicad_pcb`, containing KiCad’s `.3dshapes` folders with their usual layout. The project root is the folder holding the `.kicad_pro`; model paths using `${KIPRJMOD}` resolve to that project root, as in KiCad.

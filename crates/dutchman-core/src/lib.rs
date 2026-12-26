@@ -311,6 +311,7 @@ pub fn assembly_references(
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
                 &search.layers,
+                &search.board_options,
             )
         };
         let Ok(model) = decode(Format::FusionArchive, input, &mut Report::default()) else {
@@ -347,6 +348,7 @@ pub fn assembly_references(
             search.board_variant.as_deref(),
             search.models_dir.as_deref(),
             &search.layers,
+            &search.board_options,
         )?;
         return Ok(alibre_companions::component_files(input, &model));
     }
@@ -364,6 +366,7 @@ pub fn assembly_references(
         search.board_variant.as_deref(),
         search.models_dir.as_deref(),
         &search.layers,
+        &search.board_options,
     )?;
     let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
@@ -501,6 +504,7 @@ pub fn read_with_progress(
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
                 &search.layers,
+                &search.board_options,
             )?;
             source_version::record(report, path, input, &model.ir.native);
             // The codec owns Fusion archive members; do not count the whole archive as one.
@@ -816,6 +820,7 @@ fn decode_file(
     variant: Option<&str>,
     models_dir: Option<&Path>,
     layers: &[module::LayerMapping],
+    board_options: &module::BoardReadOptions,
 ) -> Result<Model, Error> {
     if !format.can_convert() {
         return Err(Error::NotSupportedYet { format });
@@ -834,7 +839,7 @@ fn decode_file(
             report,
         )
         .ok_or(Error::NotSupportedYet { format })?;
-        let model = module::read_board_layers_with(
+        let model = module::read_board_options_with(
             &program,
             input,
             copper,
@@ -843,10 +848,22 @@ fn decode_file(
             variant,
             models_dir,
             layers,
+            board_options,
             &Default::default(),
             report,
         )?;
         return source::finish_decoded(format, model, false, report);
+    }
+    if !board_options.is_empty() {
+        let flags = board_options
+            .args()
+            .into_iter()
+            .step_by(2)
+            .map(|flag| flag.to_string_lossy())
+            .collect::<Vec<_>>()
+            .join(", ");
+        report.push_at(Stage::Decode, Severity::Info, "circuit board options",
+            format!("{flags} apply only to circuit boards read by the electronics module; this file converts without them."));
     }
     let input_name = input.file_name().map(|name| name.to_string_lossy());
     let opening = progress.map(|p| p.step(StepKind::Opening, input_name.as_deref(), None, None));
@@ -1733,6 +1750,7 @@ mod missing_links_tests {
                 None,
                 None,
                 &[],
+                &Default::default(),
             )
             .unwrap();
             // Save the assembly under the name its own root component carries (a placed

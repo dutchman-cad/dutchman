@@ -808,6 +808,64 @@ impl std::str::FromStr for CopperLayers {
     }
 }
 
+/// Explicit circuit board choices supported from electronics module 0.6.0.
+/// Color and finish values belong to the module; Dutchman passes them unchanged.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoardReadOptions {
+    pub model_map: Option<PathBuf>,
+    pub mask_color: Option<String>,
+    pub silk_color: Option<String>,
+    pub finish: Option<String>,
+}
+
+impl BoardReadOptions {
+    pub fn is_empty(&self) -> bool {
+        self.model_map.is_none()
+            && self.mask_color.is_none()
+            && self.silk_color.is_none()
+            && self.finish.is_none()
+    }
+
+    /// Check the map before conversion starts, without interpreting its contents.
+    pub fn prepare(&mut self) -> Result<(), String> {
+        if let Some(path) = &self.model_map {
+            let readable = || -> std::io::Result<PathBuf> {
+                let absolute = path.canonicalize()?;
+                if !std::fs::metadata(&absolute)?.is_file() {
+                    return Err(std::io::Error::other("not a regular file"));
+                }
+                let _file = std::fs::File::open(&absolute)?;
+                Ok(absolute)
+            };
+            self.model_map = Some(readable().map_err(|err| {
+                format!(
+                    "Cannot read --model-map {}: {err}. Choose a readable CSV file and try again.",
+                    path.display()
+                )
+            })?);
+        }
+        Ok(())
+    }
+
+    /// Only explicitly supplied options, each kept as a separate process argument.
+    pub fn args(&self) -> Vec<&OsStr> {
+        let mut args = Vec::new();
+        if let Some(path) = &self.model_map {
+            args.extend([OsStr::new("--model-map"), path.as_os_str()]);
+        }
+        for (flag, value) in [
+            ("--mask-color", &self.mask_color),
+            ("--silk-color", &self.silk_color),
+            ("--finish", &self.finish),
+        ] {
+            if let Some(value) = value {
+                args.extend([OsStr::new(flag), OsStr::new(value)]);
+            }
+        }
+        args
+    }
+}
+
 /// Reads `input` with the installed electronics module.
 pub fn read(
     input: &Path,
@@ -903,6 +961,41 @@ pub fn read_board_layers_with(
     limits: &Limits,
     report: &mut Report,
 ) -> Result<Model, Error> {
+    read_board_options_with(
+        program,
+        input,
+        copper,
+        bodies,
+        mask,
+        variant,
+        models_dir,
+        layers,
+        &BoardReadOptions::default(),
+        limits,
+        report,
+    )
+}
+
+/// Read a board with explicit model mapping, colors, and pad finish.
+#[allow(clippy::too_many_arguments)]
+pub fn read_board_options_with(
+    program: &Path,
+    input: &Path,
+    copper: CopperLayers,
+    bodies: BoardBodies,
+    mask: BoardMask,
+    variant: Option<&str>,
+    models_dir: Option<&Path>,
+    layers: &[LayerMapping],
+    options: &BoardReadOptions,
+    limits: &Limits,
+    report: &mut Report,
+) -> Result<Model, Error> {
+    let mut options = options.clone();
+    if let Some(path) = &options.model_map {
+        crate::names::saw_path(path, report);
+    }
+    options.prepare().map_err(Error::Module)?;
     let env_models = std::env::var_os("DUTCHMAN_MODELS_DIR").map(std::path::PathBuf::from);
     let models_dir = models_dir.or(env_models.as_deref());
     let info = info(program, limits).map_err(|err| match err {
@@ -916,6 +1009,18 @@ pub fn read_board_layers_with(
             "the electronics module {} speaks module interface {}, and this Dutchman speaks interface {INTERFACE}. \
              Install a matching version: {ELECTRONICS_URL}",
             info.version, info.interface
+        )));
+    }
+    if !options.is_empty()
+        && !semver::Version::parse(&info.version).is_ok_and(|version| {
+            version
+                .cmp_precedence(&semver::Version::new(0, 6, 0))
+                .is_ge()
+        })
+    {
+        return Err(Error::Module(format!(
+            "These circuit board options need electronics module 0.6.0 or newer; installed version: {}. Update it in Settings > Updates or from the module's releases: {ELECTRONICS_URL}",
+            info.version
         )));
     }
     if layers.len() > 4096
@@ -995,7 +1100,7 @@ pub fn read_board_layers_with(
 
     if let Some(name) = variant.filter(|_| !supports_variant) {
         let mut base_report = Report::default();
-        let _ = read_board_models_with(
+        let _ = read_board_options_with(
             program,
             input,
             copper,
@@ -1003,6 +1108,8 @@ pub fn read_board_layers_with(
             mask,
             None,
             models_dir,
+            &[],
+            &options,
             limits,
             &mut base_report,
         )?;
@@ -1023,6 +1130,7 @@ pub fn read_board_layers_with(
             out.as_os_str(),
             "--json".as_ref(),
         ];
+        args.extend(options.args());
         for layer in &layer_args {
             args.extend([OsStr::new("--layer"), OsStr::new(layer)]);
         }
@@ -1079,7 +1187,9 @@ pub fn read_board_layers_with(
     let mut bodies_unsupported = !supports_bodies;
     let mut mask_used = true;
     let mut variant_used = true;
-    if !run.timed_out && !run.status.is_some_and(|s| s.success()) {
+    // Explicit board choices must never be dropped or mistaken for older optional flags.
+    // In particular, --mask-color is not a rejection of --mask.
+    if options.is_empty() && !run.timed_out && !run.status.is_some_and(|s| s.success()) {
         let said = format!("{}{}", lossy(&run.stderr), lossy(&run.stdout)).to_ascii_lowercase();
         let rejected = said.contains("unexpected argument")
             || said.contains("unrecognized")
@@ -1185,6 +1295,9 @@ pub fn read_board_layers_with(
                 }
             ),
         );
+    }
+    if !options.is_empty() {
+        report.board_options = Some(options);
     }
     if let Err(message) = measure(out, limits.output_bytes) {
         return fail(report, message);
