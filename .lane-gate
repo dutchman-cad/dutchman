@@ -1,0 +1,3 @@
+-p dutchman-core -p dutchman-solidcraft
+all
+solidcraft newest
