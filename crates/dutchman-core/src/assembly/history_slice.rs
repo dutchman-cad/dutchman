@@ -343,12 +343,13 @@ pub(super) fn retain(
     // An extrude's start or end face can be pinned to the state after a step of another component.
     // The slice holds that state after its own last step before it, when nothing of its bodies
     // changed in between, so the pin goes there with it.
+    let own: BTreeSet<&str> = members.iter().copied().collect();
     let mut pinned = Vec::new();
     for (at, feature) in slice.features.iter().enumerate() {
         if matches!(feature.definition.operation, FeatureOperation::Extrude(_)) {
             let row = serde_json::to_value(feature).map_err(|err| err.to_string())?;
             let pins = crate::design_history::extrude_face_pins(&row);
-            if pins.iter().any(|pin| !kept.contains(pin.as_str())) {
+            if pins.iter().any(|pin| !own.contains(pin.as_str())) {
                 pinned.push((at, row, pins));
             }
         }
@@ -356,7 +357,7 @@ pub(super) fn retain(
     let pins: BTreeSet<String> = pinned
         .iter()
         .flat_map(|(_, _, pins)| pins)
-        .filter(|pin| !kept.contains(pin.as_str()))
+        .filter(|pin| !own.contains(pin.as_str()))
         .cloned()
         .collect();
     let retained = super::stored_states::retain(
