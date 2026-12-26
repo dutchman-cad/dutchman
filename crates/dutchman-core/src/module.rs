@@ -1437,7 +1437,7 @@ fn drain(mut pipe: impl Read + Send + 'static, keep: u64) -> std::thread::JoinHa
 fn start_module(
     command: &mut std::process::Command,
     purpose: &str,
-) -> std::io::Result<std::process::Child> {
+) -> std::io::Result<crate::activity::Process> {
     for _ in 0..20 {
         match crate::activity::spawn(command, purpose) {
             Err(err) if err.kind() == std::io::ErrorKind::ExecutableFileBusy => {
