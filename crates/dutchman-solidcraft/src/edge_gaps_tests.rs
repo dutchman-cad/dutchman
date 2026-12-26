@@ -289,7 +289,7 @@ fn named_with(hidden: usize, defects: &[String]) -> Vec<String> {
     let mut result = evaluation(&["A", "B", "C"], &format!("{shown} (+{hidden} more)"));
     result["defects"] = defects
         .iter()
-        .map(|note| json!({"body": "Body", "kind": "Repaired", "detail": note}))
+        .map(|note| json!({"body": "Body", "kind": "repaired", "detail": note}))
         .collect();
     let mut report = Report::default();
     let again = Host(Some(vec![line("C", 3, "0.5")]));
@@ -320,6 +320,40 @@ fn a_cut_list_that_the_design_holds_in_full_is_not_read_again() {
     assert_eq!(named_with(3, &[a.clone(), b, seam]), ["C", "A"]);
     assert_eq!(named_with(1, &[a]), ["C", "A"]);
     assert_eq!(named_with(1, &[]), ["C", "A"]);
+}
+
+/// The one note left out is of a body that a step used up, and the list holds one entry of another
+/// kind instead.
+#[test]
+fn an_entry_of_another_kind_does_not_stand_for_a_note_left_out() {
+    let a = line("A", 2, "0.02");
+    let design = crate::container::Container::new(b"ISO-10303-21;").unwrap();
+    let blob = design.step_blob().to_owned();
+    let design = design
+        .finish(&json!({"features": [{"id": 1, "type": "import", "step_blob": blob}]}))
+        .unwrap();
+    for kind in ["not_imported", "refused", "open_body", "needs_repair"] {
+        let mut result = evaluation(&["A", "C"], &format!("{a} (+1 more)"));
+        result["timeline"][0]["type"] = json!("BaseFeature");
+        let step = json!({"id": 2, "type": "Extrude"});
+        result["timeline"].as_array_mut().unwrap().push(step);
+        result["defects"] = json!([
+            {"body": "A", "kind": "repaired", "detail": a},
+            {"component": 1, "kind": kind, "detail": "solid 'D': lost"}
+        ]);
+        let again = Host(Some(vec![a.clone(), line("C", 3, "0.5")]));
+        let mut report = Report::default();
+        record(
+            &result,
+            &design,
+            &again,
+            Duration::from_secs(1),
+            &mut report,
+        );
+        let names: Vec<_> = report.edge_gaps().iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["C", "A"], "{kind}");
+        assert!(report.incomplete_message().unwrap().contains("\"C\""));
+    }
 }
 
 /// SolidCraft counts a note twice that two bodies share, so the number of notes left out doesn't
@@ -364,6 +398,15 @@ fn a_shared_note_needs_no_second_read_unless_a_body_may_be_gone() {
     // A part that isn't in the design never had such a note.
     for lost in ["not_imported", "refused"] {
         assert_eq!(named("Sketch", "visible", all, lost), ["B", "A"]);
+    }
+    // Neither does it stand for the note of a body that a step used up, also where the numbers
+    // are the same: three are left out, and B, its neighbor, and D make three.
+    let seam = "solid 'B': 1 seam edges added to faces that wind around their surface";
+    for lost in ["not_imported", "refused"] {
+        assert_eq!(
+            named("Extrude", "visible", [&a, &b, seam], lost),
+            ["C", "A"]
+        );
     }
     // A step may have used a body up, or a note that is shown is missing.
     assert_eq!(named("Extrude", "visible", all, ""), ["C", "A"]);

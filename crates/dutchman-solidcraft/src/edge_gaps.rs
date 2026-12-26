@@ -15,6 +15,8 @@ use crate::tolerances::{EDGE_GAP_NOTE_MM, EDGE_GAP_PARTIAL_DIAGONAL, EDGE_GAP_PA
 use crate::{SolidCraftEvaluator, GEOMETRY};
 
 const COUNT: &str = " edges lie off their faces' surfaces";
+/// The kind SolidCraft gives such a note in its list of what the imports noted.
+const REPAIRED: &str = "repaired";
 /// The note of a SolidCraft that states the gap itself.
 const GAP: &str = " (up to ";
 const COVERED: &str = "): their tolerances cover the gaps";
@@ -128,21 +130,20 @@ fn left_out(warning: &str) -> Option<usize> {
 ///
 /// Such a note is about a body, and the list has it as long as that body is there: in a design
 /// of imports and sketches alone. After other steps the list has every note if it holds as many
-/// as the warnings leave out. They count a note twice that two bodies share, so a lower number
-/// says nothing.
+/// of this kind as the warnings leave out. Entries of other kinds don't count: a lost part is
+/// always named in the warning. The warnings count a note twice that two bodies share, so a
+/// lower number says nothing.
 fn noted_elsewhere<'a>(result: &'a Value, live: &[&'a Value]) -> Option<BTreeSet<&'a str>> {
     let defects = result.get("defects")?.as_array()?;
-    let details = || {
-        defects
-            .iter()
-            .filter_map(|defect| defect.get("detail")?.as_str())
-    };
     let warnings: Vec<&str> = live.iter().filter_map(|row| warning(row)).collect();
     let hidden = warnings
         .iter()
         .filter_map(|warning| left_out(warning))
         .try_fold(0_usize, usize::checked_add)?;
-    let notes: BTreeSet<&str> = details()
+    let notes: BTreeSet<&str> = defects
+        .iter()
+        .filter(|defect| defect.get("kind").and_then(Value::as_str) == Some(REPAIRED))
+        .filter_map(|defect| defect.get("detail")?.as_str())
         .filter(|note| !warnings.iter().any(|warning| warning.contains(note)))
         .collect();
     let untouched = live.iter().all(|row| {
