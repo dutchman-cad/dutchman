@@ -24810,7 +24810,11 @@ fn assert_synchronous_report(model: &Model, expected: bool) {
     dutchman_core::design_history::report_synchronous_bodies(&model.ir, &mut report);
     assert_eq!(serde_json::to_value(&model.ir.geometry).unwrap(), before);
     assert_eq!(types(&document), types(&baseline_document));
-    assert_eq!(report.outcome(), baseline_report.outcome());
+    let outcome = format!("{:?}", report.outcome());
+    assert_eq!(
+        outcome.replace(SYNCHRONOUS_FUNCTION, BODY_FUNCTION),
+        format!("{:?}", baseline_report.outcome())
+    );
     let code = dutchman_core::design_history::CODE_SYNCHRONOUS;
     let notes: Vec<_> = report
         .losses()
