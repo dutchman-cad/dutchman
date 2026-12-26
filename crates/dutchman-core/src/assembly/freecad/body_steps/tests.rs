@@ -230,6 +230,34 @@ fn a_primitive_takes_the_placement_with_or_without_a_frame_of_its_own() {
 }
 
 #[test]
+fn a_step_outside_the_body_that_uses_its_sketch_is_refused() {
+    let elsewhere = |sketch: &str| -> Feature {
+        serde_json::from_value(json!({"id": "fcstd:design:feature#Elsewhere", "definition":
+            {"operation": {"kind": "sketch", "value": sketch}}}))
+        .unwrap()
+    };
+    for (sketch, refused) in [
+        ("fcstd:design:sketch#Sketch", true),
+        ("fcstd:design:sketch#Other", false),
+    ] {
+        let mut ir = design(Some(placement()));
+        ir.design.features.push(elsewhere(sketch));
+        let mut report = Report::default();
+        place(&mut ir, &BTreeMap::new(), &mut report);
+        let marked = |feature: &Feature| {
+            let placement = feature.placement.as_ref();
+            placement.is_some_and(|placement| placement.resolved.is_none())
+        };
+        let (outside, own) = ir.design.features.split_last().unwrap();
+        assert_eq!(marked(outside), refused, "{sketch}");
+        assert!(!own.iter().any(marked), "{sketch}");
+        let mut losses = report.losses().iter();
+        let said = losses.any(|loss| loss.detail.contains("steps outside this Body"));
+        assert_eq!(said, refused, "{sketch}");
+    }
+}
+
+#[test]
 fn a_placement_is_applied_once() {
     let mut ir = design(Some(placement()));
     place(&mut ir, &BTreeMap::new(), &mut Report::default());

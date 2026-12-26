@@ -218,9 +218,12 @@ fn the_stored_shapes_a_step_picks_from_stand_with_the_body() {
         };
         assert_eq!(base(flat), base(placed));
     };
-    let (mut edges, mut planes) = (0, 0);
+    let (mut edges, mut planes, mut again) = (0, 0, 0);
     for (flat, placed) in flat.iter().zip(&placed) {
         let rows = |state: &Value, key: &str| state[key].as_array().unwrap().clone();
+        for key in ["edge_geometry", "face_geometry"] {
+            assert_eq!(rows(flat, key).len(), rows(placed, key).len(), "{key}");
+        }
         for (flat, placed) in rows(flat, "edge_geometry")
             .iter()
             .zip(&rows(placed, "edge_geometry"))
@@ -243,7 +246,19 @@ fn the_stored_shapes_a_step_picks_from_stand_with_the_body() {
                 assert_near(numbers(&placed["surface"]["normal"]), normal, "face normal");
                 planes += 1;
             }
+            // The far end of the pad is its near end, placed again.
+            if flat["surface"]["kind"] == "transformed" {
+                assert_eq!(flat["surface"]["basis"], placed["surface"]["basis"]);
+                let origin = |face: &Value| {
+                    [0, 1, 2].map(|row| face["surface"]["transform"][row][3].as_f64().unwrap())
+                };
+                assert_near(origin(placed), stand.point(origin(flat)), "placed face");
+                again += 1;
+            }
         }
     }
-    assert!(edges > 0 && planes > 0, "{edges} edges, {planes} planes");
+    assert!(
+        edges > 0 && planes > 0 && again > 0,
+        "{edges} edges, {planes} planes, {again} placed again"
+    );
 }

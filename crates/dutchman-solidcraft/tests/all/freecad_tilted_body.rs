@@ -8,7 +8,7 @@ mod support;
 
 use std::path::{Path, PathBuf};
 
-use dutchman_core::{parts, read, FeatureStatus, Format, Report, Writer};
+use dutchman_core::{read, FeatureStatus, Format, Report, Writer};
 use dutchman_solidcraft::{SolidCraftWriter, Verification};
 use serde_json::Value;
 use support::{tilted, Document, Stand};
@@ -61,8 +61,6 @@ fn a_turned_and_moved_body_is_rebuilt_where_it_stands() {
     let dir = tempfile::tempdir().unwrap();
     let path = document.write(dir.path());
     let model = read(Format::FreeCadDocument, &path, &mut Report::default()).unwrap();
-    // The sketch, the pad, the second sketch, and the pocket, without the fillet after them.
-    let model = parts::stop_at_feature(&model, 4).unwrap();
     let mut report = Report::default();
     let mut design = Vec::new();
     SolidCraftWriter::new()
@@ -78,26 +76,35 @@ fn a_turned_and_moved_body_is_rebuilt_where_it_stands() {
         );
     }
 
-    // 24 x 16 x 10 mm, less a pocket of 3 mm radius, 6 mm deep, in the middle of the top.
+    // 24 x 16 x 10 mm, less a pocket of 3 mm radius, 6 mm deep, in the middle of the top, and
+    // less what a fillet of 1 mm radius takes off the upright edge at the origin.
     let block = 24.0 * 16.0 * 10.0;
     let pocket = std::f64::consts::PI * 9.0 * 6.0;
-    let volume = block - pocket;
-    let height = (block * 5.0 - pocket * 7.0) / volume;
+    let quarter = std::f64::consts::PI / 4.0;
+    let fillet = (1.0 - quarter) * 10.0;
+    // How far from the edge the middle of that sliver lies, along X and along Y.
+    let sliver = (0.5 - quarter * (1.0 - 4.0 / (3.0 * std::f64::consts::PI))) / (1.0 - quarter);
+    let volume = block - pocket - fillet;
+    let middle = |block_at: f64, pocket_at: f64, fillet_at: f64| {
+        (block * block_at - pocket * pocket_at - fillet * fillet_at) / volume
+    };
+    let center = [
+        middle(12.0, 12.0, sliver),
+        middle(8.0, 8.0, sliver),
+        middle(5.0, 7.0, 5.0),
+    ];
     let built = bodies(&cli, &design);
     let body = built
         .iter()
         .find(|body| (body["volume_mm3"].as_f64().unwrap() - volume).abs() < 1e-3)
         .unwrap_or_else(|| panic!("no body of {volume} mm3 in {built:?}"));
-    assert_near(
-        &body["center_of_mass"],
-        stand.point([12.0, 8.0, height]),
-        "center",
-    );
+    assert_near(&body["center_of_mass"], stand.point(center), "center");
     // The corners of the block, turned by hand, reach these bounds.
     let third = 1.0 / 3.0;
+    let rounded = 2.0 * (2.0 - 2.0_f64.sqrt());
     assert_near(
         &body["bbox"]["min"],
-        [14.0 * third, 50.0 * third, 22.0],
+        [14.0 * third, (50.0 + rounded) * third, 22.0],
         "box minimum",
     );
     assert_near(

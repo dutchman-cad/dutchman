@@ -1303,7 +1303,15 @@ fn where_it_stands(surface: &Value, body: Option<&Value>) -> Option<Value> {
     let Some(placement) = placement else {
         return Some(surface.clone());
     };
-    let placement = serde_json::from_value(placement.clone()).ok()?;
+    let placement: cadmpeg_ir::transform::Transform =
+        serde_json::from_value(placement.clone()).ok()?;
+    // A surface that is placed already, as the far end of a pad can be, keeps its basis.
+    if surface.get("kind").and_then(Value::as_str) == Some("transformed") {
+        let own = serde_json::from_value(surface.get("transform")?.clone()).ok()?;
+        let mut moved = surface.clone();
+        *moved.get_mut("transform")? = serde_json::to_value(placement.compose(own).ok()?).ok()?;
+        return Some(moved);
+    }
     let surface = serde_json::from_value(surface.clone()).ok()?;
     let placed = cadmpeg_ir::geometry::placement::placed_surface(placement, &surface)?;
     serde_json::to_value(placed).ok()

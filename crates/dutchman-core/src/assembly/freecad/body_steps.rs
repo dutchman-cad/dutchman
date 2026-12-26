@@ -94,6 +94,21 @@ pub(super) fn place(ir: &mut CadIr, positions: &BTreeMap<String, Transform>, rep
                 ),
             );
         }
+        let outside = users_elsewhere(ir, &body);
+        if !outside.is_empty() {
+            refuse(ir, &outside, &BTreeSet::new(), body.placement);
+            report.push(
+                Severity::Degraded,
+                body.name,
+                format!(
+                    "steps outside this Body that use its sketches: {}. The Body has a Placement, \
+                     and this is not supported yet, so the original shape stands in for them. To \
+                     keep them, set the Body's Placement to zero in FreeCAD, save, and convert \
+                     again",
+                    outside.len()
+                ),
+            );
+        }
         for container in &mut ir.design.containers {
             if let Container::Ordered { id, placement, .. } = container {
                 if *id == body.container {
@@ -225,6 +240,44 @@ fn move_steps(ir: &mut CadIr, body: &Placed) -> BTreeSet<FeatureId> {
         move_state(evaluation, body);
     }
     refused
+}
+
+/// The steps outside a Body that use one of its sketches. FreeCAD builds them where the sketch
+/// stands in the Body's own frame, and the sketch has moved away from there.
+fn users_elsewhere(ir: &CadIr, body: &Placed) -> BTreeSet<FeatureId> {
+    let sketches: BTreeSet<&str> = ir
+        .design
+        .sketches
+        .iter()
+        .filter(|sketch| body.steps.contains(&sketch.owner))
+        .map(|sketch| sketch.id.as_str())
+        .collect();
+    if sketches.is_empty() {
+        return BTreeSet::new();
+    }
+    ir.design
+        .features
+        .iter()
+        .filter(|feature| !body.steps.contains(&feature.id))
+        .filter(|feature| {
+            // A step that can't be read this way is not known to leave the sketches alone.
+            serde_json::to_value(feature).map_or(true, |value| names_one(&value, &sketches, 0))
+        })
+        .map(|feature| feature.id.clone())
+        .collect()
+}
+
+/// Whether a record holds one of `ids`. One nested too deep to read counts as if it did.
+fn names_one(value: &Value, ids: &BTreeSet<&str>, depth: usize) -> bool {
+    if depth > MAX_NESTING {
+        return true;
+    }
+    match value {
+        Value::String(text) => ids.contains(text.as_str()),
+        Value::Array(rows) => rows.iter().any(|row| names_one(row, ids, depth + 1)),
+        Value::Object(fields) => fields.values().any(|part| names_one(part, ids, depth + 1)),
+        _ => false,
+    }
 }
 
 /// Move the shapes stored after a Body's step, or as its tool, which are in the Body's frame.
