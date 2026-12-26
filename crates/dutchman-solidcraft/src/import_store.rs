@@ -205,13 +205,13 @@ fn list<'a>(answer: &'a Value, key: &str) -> &'a [Value] {
         .map_or(&[], Vec::as_slice)
 }
 
-/// Whether `answer` names an error, its own or one of a step or a body.
+/// Whether `answer` names an error of its own or of a step, which is where a refused import
+/// shows. A body that can't be measured was taken: SolidCraft stores it without its measures and
+/// gives the same error again when it opens the stored one.
 fn shows_failure(answer: &Value) -> bool {
     let failed =
         |value: &Value| set(value, "error") || value.get("ok") == Some(&Value::Bool(false));
-    failed(answer)
-        || list(answer, "timeline").iter().any(failed)
-        || list(answer, "bodies").iter().any(failed)
+    failed(answer) || list(answer, "timeline").iter().any(failed)
 }
 
 /// How many imports the answer to a whole design with a body shows. A suppressed one isn't
@@ -494,10 +494,24 @@ mod tests {
 
         let mut unmeasured = answer(Value::Null);
         unmeasured["bodies"][0]["error"] = json!("no volume");
-        for failure in [unmeasured, answer(json!("refused")), json!({"ok": false})] {
+        for failure in [answer(json!("refused")), json!({"ok": false})] {
             assert!(shows_failure(&failure), "{failure}");
         }
-        assert!(!shows_failure(&answer(Value::Null)));
+        for taken in [unmeasured.clone(), answer(Value::Null)] {
+            assert!(!shows_failure(&taken), "{taken}");
+        }
+
+        // A body that can't be measured beside a refused one doesn't hide the refusal.
+        let conversion = Conversion::new();
+        let run = conversion.run();
+        import(&run, "a");
+        run.answered(&[unmeasured.clone()]);
+        assert!(conversion.all_taken() && !saw_refusal(&conversion.store()));
+        let run = conversion.run();
+        import(&run, "b");
+        unmeasured["timeline"][0]["error"] = json!("refused");
+        run.answered(&[unmeasured]);
+        assert!(!conversion.all_taken() && saw_refusal(&conversion.store()));
     }
 
     #[test]
