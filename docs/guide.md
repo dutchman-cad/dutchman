@@ -1956,6 +1956,10 @@ what the design writer supports. Check the source dimensions and placement, then
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
+When the measurement is in the shape of one body, only that body is left out and the rest is
+written. A dropped `body.number-out-of-range` loss names the body, and the result is partial
+(exit code 3). If we can't tell which steps depend on that body, the others are written without
+history and the report says so. If no other body remains, conversion stops as described above.
 
 Before a design is imported, the conversion report names closed shells in the written
 STEP with edges used once or more than twice; these may import open or as separate bodies.

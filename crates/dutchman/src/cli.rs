@@ -3600,7 +3600,11 @@ mod activity_option_tests {
 mod partial_body_exit_tests {
     #[test]
     fn omitted_bodies_return_exit_code_three() {
-        for code in ["body.check-failed", "body.voids-not-closed"] {
+        for code in [
+            "body.check-failed",
+            "body.voids-not-closed",
+            "body.number-out-of-range",
+        ] {
             let mut report = dutchman_core::Report::default();
             report.push_coded(
                 dutchman_core::Severity::Dropped,

@@ -3228,6 +3228,13 @@ part is refused as before. If we can't tell which features depend on the missing
 others are written without history and the report says so. Designs that already convert
 don't change.
 
+The loss code `body.number-out-of-range` has stage `project` and severity `dropped`. It is
+emitted once for each body left out because a number in its geometry is not finite or is over
+1e9, more than a SolidCraft design can hold. The subject is `body <name>`, with
+` in part <part>` when the part is known. The other bodies are written, `verification.status` is
+`partial`, and the exit code is 3. If no body remains, conversion fails with the
+`numeric-range guard` message. No report fields are added.
+
 Preflight's existing `detail` field includes observed usage, the ceiling, and
 the CLI option for byte, time, feature count, and decoder resource budget stops.
 Byte and feature observations can be lower bounds after an early stop. Decoder

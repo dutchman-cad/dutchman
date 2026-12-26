@@ -3629,6 +3629,35 @@ impl SolidCraftWriter {
     }
 }
 
+impl SolidCraftWriter {
+    /// Builds the design's archive, before the finished file is verified.
+    fn build(
+        &self,
+        model: &Model,
+        report: &mut Report,
+        progress: Option<&dutchman_core::Progress<'_>>,
+    ) -> Result<Vec<u8>, Error> {
+        let mut builder = self.clone();
+        builder.construction = true;
+        // Verification settings must not change candidate/proof work or archive bytes.
+        // Keep the established construction work limits; finite timeouts belong
+        // only to verify_written after the archive has been completed.
+        builder.timeout = DEFAULT_TIMEOUT;
+        builder.opening_timeout = None;
+        builder.construction_failure = std::sync::Arc::new(OnceLock::new());
+        builder.detected_version = OnceLock::new();
+        builder.memory_skip = std::sync::Arc::new(OnceLock::new());
+        // A completed fallback archive is still useful even if a construction
+        // proof was unavailable. Fail only when no archive could be built.
+        verify::construction(|| builder.write_design(model, report, progress)).map_err(|error| {
+            builder
+                .construction_failure
+                .get()
+                .map_or(error, |why| Error::Encode(why.clone()))
+        })
+    }
+}
+
 impl Writer for SolidCraftWriter {
     fn companion_files(&self, encoded: &[u8]) -> Result<Vec<(String, Vec<u8>)>, Error> {
         linked::companions(encoded)
@@ -3660,28 +3689,24 @@ impl Writer for SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
-        let mut builder = self.clone();
-        builder.construction = true;
-        // Verification settings must not change candidate/proof work or archive bytes.
-        // Keep the established construction work limits; finite timeouts belong
-        // only to verify_written after the archive has been completed.
-        builder.timeout = DEFAULT_TIMEOUT;
-        builder.opening_timeout = None;
-        builder.construction_failure = std::sync::Arc::new(OnceLock::new());
-        builder.detected_version = OnceLock::new();
-        builder.memory_skip = std::sync::Arc::new(OnceLock::new());
-        let built = verify::construction(|| builder.write_design(model, report, progress));
-        // A completed fallback archive is still useful even if a construction
-        // proof was unavailable. Fail only when no archive could be built.
-        let bytes = match built {
-            Ok(bytes) => bytes,
-            Err(error) => {
-                return Err(builder
-                    .construction_failure
-                    .get()
-                    .map_or(error, |why| Error::Encode(why.clone())))
+        // What is known before writing: a second attempt starts from it again.
+        let known = report.clone();
+        let mut built = self.build(model, report, progress);
+        let mut recovered = None;
+        if matches!(&built, Err(error) if container::is_step_number_refusal(error)) {
+            let mut notes = known;
+            if let Some(reduced) = step::recover_numbers(model, &mut notes) {
+                let bytes = self.build(&reduced, &mut notes, progress);
+                // A design that still can't be written keeps its first refusal and report.
+                if bytes.is_ok() {
+                    built = bytes;
+                    *report = notes;
+                    recovered = Some(reduced);
+                }
             }
-        };
+        }
+        let bytes = built?;
+        let model = recovered.as_ref().unwrap_or(model);
         if !self.construction {
             self.verify_written(model, &bytes, report, progress);
         }
