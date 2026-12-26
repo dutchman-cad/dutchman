@@ -80,6 +80,7 @@ container.
   and newer. Thicknesses (shells), bounded entry recesses with drill points on older
   targets, and unproven revolution sweep sides stop the history; the original geometry
   stays visible, and the report names the first blocker.
+  The steps of a PartDesign Body with a Placement of its own are rebuilt where the Body stands.
 
 Hidden container visibility takes precedence over a child's own shown flag, including
 nested Parts, groups, and PartDesign Bodies. A body hidden only by its source container can still supply a separately shown occurrence.
