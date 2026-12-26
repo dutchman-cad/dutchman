@@ -6571,7 +6571,10 @@ impl eframe::App for App {
         }
         self.fit_window(ctx);
         self.ui(ctx);
-        let action = self.sent_design.as_mut().and_then(|design| design.ui(ctx));
+        let action = self
+            .sent_design
+            .as_mut()
+            .and_then(|design| design.ui(ctx, &self.options));
         if let Some(action) = action {
             if let Some(design) = self.sent_design.take() {
                 match action {
