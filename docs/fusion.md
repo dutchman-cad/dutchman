@@ -1783,6 +1783,13 @@ checkpoint, and every stored edge sample must lie on the rebuilt result within
 the existing position tolerance. Missing or differing checks keep the original
 geometry; no alternative taper reference or sign is tried. The check compares the
 whole body, so a difference left by an earlier step stops the history here too.
+Fusion also saves some edges on their own, such as the outline of a face that a later step
+changes. cadmpeg gives each as a wire body of its own that holds nothing else. No rebuilt body has
+them, so this check leaves them out. It leaves out none where the stored shape shows that a part of
+a body could not be read, because a face may be missing there. And when it leaves some out, one of
+the edges it still compares has to be of a body that the extrusion made or changed, where the
+source stores the shapes before and after it. All other edges are compared, except those whose
+curve or ends can't be read; those were never part of this check.
 
 A cut with a draft, and a drafted extrusion that starts away from its sketch plane, state
 an angle whose direction is not settled by the file alone. The angle is read as on an

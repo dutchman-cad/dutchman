@@ -1,5 +1,7 @@
 //! Extrudes, as SolidCraft extrude features.
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use serde_json::{json, Map, Value};
 
 use super::profile::{profile, profile_beside_text};
@@ -2326,6 +2328,69 @@ fn extent(
     Ok(out)
 }
 
+/// Whether the source saved the stored `edge` on its own, as Fusion saves the outline of a face
+/// that a later step changes. It is part of no solid or surface body, so no rebuilt body has it.
+fn saved_edge(edge: &Value) -> bool {
+    edge.get("saved_edge").and_then(Value::as_bool) == Some(true)
+        && edge
+            .get("faces")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+}
+
+/// The bodies that a stored `edge` borders a face of, where `owners` gives the body of a face.
+fn edge_bodies<'a>(edge: &'a Value, owners: &BTreeMap<&str, &'a str>) -> Vec<&'a str> {
+    edge.get("faces")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|face| owners.get(face.as_str()?).copied())
+        .collect()
+}
+
+/// The body of each face of the stored shape `state`.
+fn face_bodies(state: &Value) -> BTreeMap<&str, &str> {
+    state
+        .get("face_owners")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row.get("face")?.as_str()?, row.get("body")?.as_str()?)))
+        .collect()
+}
+
+/// The samples of the edges around each body of the stored shape `state`.
+fn body_outlines(state: &Value) -> BTreeMap<&str, BTreeSet<String>> {
+    let owners = face_bodies(state);
+    let mut outlines: BTreeMap<&str, BTreeSet<String>> = BTreeMap::new();
+    for edge in state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let at = ["start", "interior", "end"].map(|key| edge.get(key));
+        for body in edge_bodies(edge, &owners) {
+            outlines.entry(body).or_default().insert(format!("{at:?}"));
+        }
+    }
+    outlines
+}
+
+/// Whether one of the `compared` edges of the stored shape `state` is of a body that is new in
+/// `after`, or has other edges there than in `before`.
+fn shows_a_change(compared: &[&Value], state: &Value, before: &Value, after: &Value) -> bool {
+    let (owners, before) = (face_bodies(state), body_outlines(before));
+    let after = body_outlines(after);
+    compared.iter().any(|edge| {
+        edge_bodies(edge, &owners).into_iter().any(|body| {
+            after
+                .get(body)
+                .is_some_and(|now| before.get(body) != Some(now))
+        })
+    })
+}
+
 /// Validate the one prescribed construction against this source checkpoint,
 /// never against a later state and never by trying other draft conventions.
 fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, String> {
@@ -2379,8 +2444,24 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
         .and_then(Value::as_array)
         .filter(|edges| !edges.is_empty() && edges.len() <= 10_000)
         .ok_or("a displaced extrusion start needs 1 to 10000 stored source result edges")?;
+    let compared: Vec<&Value> = edges.iter().filter(|edge| !saved_edge(edge)).collect();
+    // Edges of bodies the step left alone would match without it. That was not looked at before
+    // any edge was left out, and stays so where the source does not store both shapes.
+    if compared.len() < edges.len() {
+        let around = feature
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.states()?.shapes_around(id).ok());
+        if around.is_some_and(|(before, after)| !shows_a_change(&compared, state, &before, &after))
+        {
+            return Err(
+                "the extrusion's stored result has no edge of a body that the extrusion changed"
+                    .to_owned(),
+            );
+        }
+    }
     let mut samples = Vec::new();
-    for edge in edges {
+    for edge in compared {
         for key in ["start", "interior", "end"] {
             let sample = edge
                 .get(key)
@@ -2388,6 +2469,9 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
                 .ok_or("the extrusion's stored result edge samples are incomplete")?;
             samples.push(sample.clone());
         }
+    }
+    if samples.is_empty() {
+        return Err("the extrusion's stored result holds only edges saved on their own".to_owned());
     }
     Ok(samples)
 }
@@ -3193,6 +3277,143 @@ mod tests {
             let model = json!({"feature_result_topologies":results});
             assert!(start_result_samples(&feature, &Context::testing(&model)).is_err());
         }
+    }
+
+    #[test]
+    fn an_edge_saved_on_its_own_is_no_sample_of_the_result() {
+        let feature = json!({"id":"test:extrude", "ordinal":1});
+        let edge = |z: f64, saved: Option<bool>, faces: &[&str]| {
+            let point = json!({"x":0.0,"y":0.0,"z":z});
+            let mut edge = json!({"start":point,"interior":point,"end":point,"faces":faces});
+            if let Some(saved) = saved {
+                edge["saved_edge"] = json!(saved);
+            }
+            edge
+        };
+        let heights = |edges: Vec<Value>| -> Result<Vec<f64>, String> {
+            let model = json!({"feature_result_topologies":[
+                {"output_of":"test:extrude","edge_geometry":edges}]});
+            let samples = start_result_samples(&feature, &Context::testing(&model))?;
+            let mut heights: Vec<f64> = samples
+                .iter()
+                .map(|point| point["z"].as_f64().unwrap())
+                .collect();
+            heights.dedup();
+            Ok(heights)
+        };
+        let kept = heights(vec![
+            edge(1.0, None, &["solid"]),
+            edge(2.0, Some(true), &[]),
+            // Nothing says that these are saved edges, or a face says that they are not.
+            edge(3.0, None, &[]),
+            edge(4.0, Some(false), &[]),
+            edge(5.0, Some(true), &["sheet"]),
+        ]);
+        assert_eq!(kept.unwrap(), [1.0, 3.0, 4.0, 5.0]);
+        // Without any other edge nothing is proven.
+        assert!(heights(vec![edge(2.0, Some(true), &[])]).is_err());
+    }
+
+    /// The samples of the second step of a design, which stores the shapes `before` and `after`
+    /// it. A name stands for a cube of its own, "saved" for an edge saved on its own.
+    fn samples_between(before: &[&str], after: &[&str]) -> Result<usize, String> {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let step = |n: u32| design_feature(n, &format!("Step {n}"), native_operation());
+        let mut source = designed(cube(), vec![step(1), step(2)], vec![], vec![]);
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let block = cadmpeg_ir::examples::unit_cube().unwrap();
+        let block = serde_json::to_value(&block.geometry).unwrap();
+        let records = |held: &[&str]| {
+            let mut records = block.clone();
+            for rows in records.as_object_mut().unwrap().values_mut() {
+                *rows = json!([]);
+            }
+            let mut add = |more: Value| {
+                for (arena, rows) in more.as_object().unwrap() {
+                    let rows = rows.as_array().unwrap().iter().cloned();
+                    records[arena].as_array_mut().unwrap().extend(rows);
+                }
+            };
+            for name in held {
+                if *name == "saved" {
+                    let mut edge = block["edges"][0].clone();
+                    edge["id"] = json!("synthetic:cube:edge#saved");
+                    add(json!({"edges": [edge],
+                        "bodies": [{"id": "synthetic:cube:body#saved", "kind": "wire"}],
+                        "regions": [{"id": "synthetic:cube:region#saved",
+                            "body": "synthetic:cube:body#saved",
+                            "shells": ["synthetic:cube:shell#saved"]}],
+                        "shells": [{"id": "synthetic:cube:shell#saved",
+                            "region": "synthetic:cube:region#saved",
+                            "members": [{"kind": "wire_edge",
+                                "id": "synthetic:cube:edge#saved"}]}]}));
+                } else {
+                    let own = format!("synthetic:{name}:");
+                    let text = block.to_string().replace("synthetic:cube:", &own);
+                    add(serde_json::from_str(&text).unwrap());
+                }
+            }
+            records
+        };
+        let state = |n: u32, held: &[&str]| {
+            json!({"id": format!("test:design:evaluation#{n}"), "scope": scope,
+                "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": format!("test:design:feature#{n}")}}},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records(held),
+                    "removed": [], "names": [], "owners": {}, "members": {},
+                    "instance_bodies": [], "poses": []}}})
+        };
+        wire["design"]["evaluations"] = json!([state(1, before), state(2, after)]);
+        *source.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let nothing = json!({});
+        let mut ctx = Context::testing(&nothing);
+        ctx.set_source(&source);
+        let (_, result) = ctx
+            .states()
+            .unwrap()
+            .shapes_around("test:design:feature#2")
+            .unwrap();
+        let model = json!({"feature_result_topologies": [result]});
+        let mut ctx = Context::testing(&model);
+        ctx.set_source(&source);
+        let feature = json!({"id": "test:design:feature#2", "ordinal": 2});
+        start_result_samples(&feature, &ctx).map(|samples| samples.len())
+    }
+
+    #[test]
+    fn what_is_left_beside_a_saved_edge_has_to_show_the_step() {
+        // Three samples of each edge of a cube; the saved edge gives none.
+        assert_eq!(
+            samples_between(&["cube"], &["cube", "new", "saved"]),
+            Ok(72)
+        );
+        // Only the cube from before is left, which would match without the step.
+        assert!(samples_between(&["cube"], &["cube", "saved"])
+            .unwrap_err()
+            .contains("no edge of a body that the extrusion changed"));
+        // Where no edge is left out, nothing changes.
+        assert_eq!(samples_between(&["cube"], &["cube"]), Ok(36));
+    }
+
+    #[test]
+    fn a_body_with_other_edges_than_before_shows_the_step() {
+        let edge = |x: f64, face: &str| {
+            let point = json!({"x": x, "y": 0.0, "z": 0.0});
+            json!({"start": point, "interior": point, "end": point, "faces": [face]})
+        };
+        let shape = |edges: Vec<Value>| {
+            json!({"edge_geometry": edges, "face_owners": [
+                {"face": "a", "body": "A"}, {"face": "b", "body": "B"}]})
+        };
+        let before = shape(vec![edge(1.0, "a"), edge(2.0, "a"), edge(5.0, "b")]);
+        // The step took an edge off A.
+        let after = shape(vec![edge(1.0, "a"), edge(5.0, "b")]);
+        let shows = |edge: &Value| shows_a_change(&[edge], &after, &before, &after);
+        assert!(shows(&edge(1.0, "a")));
+        assert!(!shows(&edge(5.0, "b")));
+        // A face without a known body shows nothing.
+        assert!(!shows(&edge(1.0, "c")));
     }
 
     #[test]
