@@ -6557,8 +6557,8 @@ fn base_followers<'a>(
 /// A timeline can state no component for any of its steps, though they built the bodies of the
 /// components inside its design. The stored states then say which body each step changed. A
 /// component takes the steps that changed its bodies when they changed no other body, the first
-/// of them drew the body, and the results show where their sketches lay. It takes all of them or
-/// none: a body can't be built in two parts.
+/// of them drew the body, the results show where their sketches lay, and no step on either side
+/// names one on the other. It takes all of them or none: a body can't be built in two parts.
 fn drawn_followers<'a>(
     ir: &'a cadmpeg_ir::CadIr,
     lookup: &foreign::Lookup,
@@ -6654,7 +6654,8 @@ fn drawn_followers<'a>(
                 places.push(inverse(&within));
             }
             let mut last: Option<Placement3x4> = None;
-            let mut taken = Vec::new();
+            let mut sketches: BTreeMap<&str, Placement3x4> = BTreeMap::new();
+            let mut taken: BTreeMap<&str, Placement3x4> = BTreeMap::new();
             for feature in list {
                 let id = feature.id.as_str();
                 let operation = &feature.definition.operation;
@@ -6664,7 +6665,7 @@ fn drawn_followers<'a>(
                     continue 'components;
                 }
                 if draws_nothing(ir, lookup, feature)? {
-                    taken.push((id, last.unwrap_or(IDENTITY)));
+                    taken.insert(id, last.unwrap_or(IDENTITY));
                     continue;
                 }
                 let by = match (states.evidence.get(id), places.as_slice()) {
@@ -6672,10 +6673,22 @@ fn drawn_followers<'a>(
                     (Some(evidence), places) => {
                         let fitting: Vec<&Placement3x4> =
                             places.iter().filter(|by| evidence.fits(by)).collect();
-                        let [by] = fitting.as_slice() else {
-                            continue 'components;
+                        // A cut can take away the faces that would show its sketch. An earlier
+                        // step that used the same sketch then says where it is.
+                        let by = match (fitting.as_slice(), sketches.get(evidence.sketch.as_str()))
+                        {
+                            ([by], None) => **by,
+                            ([by], Some(before)) if poses::close(by, before) => **by,
+                            ([], Some(before)) => *before,
+                            (several, Some(before))
+                                if several.iter().any(|by| poses::close(by, before)) =>
+                            {
+                                *before
+                            }
+                            _ => continue 'components,
                         };
-                        **by
+                        sketches.insert(evidence.sketch.as_str(), by);
+                        by
                     }
                     // Its result shows no place, so it is where the step before it was.
                     (None, _) => match last {
@@ -6691,7 +6704,25 @@ fn drawn_followers<'a>(
                     continue 'components;
                 }
                 last = Some(by);
-                taken.push((id, by));
+                taken.insert(id, by);
+            }
+            // A step that names one on the other side needs both in one timeline.
+            let mut apart = true;
+            for id in &history.members {
+                let Some(feature) = stated.get(id.as_str()) else {
+                    continue;
+                };
+                let row =
+                    serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
+                let mut named = Vec::new();
+                strings(&row, &mut named);
+                let inside = taken.contains_key(id.as_str());
+                apart &= !named.iter().any(|other| {
+                    timeline.contains_key(other) && taken.contains_key(other) != inside
+                });
+            }
+            if !apart {
+                continue;
             }
             for (id, by) in taken {
                 found.insert(id, (holder, by));

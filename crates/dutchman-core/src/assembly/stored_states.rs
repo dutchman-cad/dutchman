@@ -773,8 +773,22 @@ impl Index {
                     .map(|id| (*id).to_owned())
             })
         };
-        // The components whose steps build each sketch.
+        // The components whose steps build each sketch. A sketch without a step of its own is
+        // built by the step that owns it.
         let mut builders: BTreeMap<&str, BTreeSet<Option<String>>> = BTreeMap::new();
+        for sketch in &ir.design.sketches {
+            if let Some(feature) = ir
+                .design
+                .features
+                .iter()
+                .find(|feature| feature.id == sketch.owner)
+            {
+                builders
+                    .entry(sketch.id.as_str())
+                    .or_default()
+                    .insert(owner_of(feature));
+            }
+        }
         for feature in &ir.design.features {
             if let cadmpeg_ir::design::feature::FeatureOperation::Sketch(sketch) =
                 &feature.definition.operation
