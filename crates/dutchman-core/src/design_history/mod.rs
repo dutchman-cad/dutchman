@@ -34,6 +34,7 @@
 //! the parameter in source property `bound_parameter`; a parameter with no resolved value
 //! declines the feature, naming the parameter.
 
+mod apart;
 mod base_copy;
 mod body;
 mod body_targets;
@@ -931,6 +932,9 @@ struct Plan<'a> {
     /// to a feature that is neither earlier in its scope nor later in its timeline.
     pinned_faces: BTreeMap<(String, String), states::PinnedState>,
     proven_joins: BTreeMap<String, String>,
+    /// The joins that touched no body before them, as the stored states show. Each only made new
+    /// bodies.
+    apart_joins: BTreeSet<String>,
     /// The bodies each step that removes bodies took out of the model, as the states around it
     /// show, for the steps that pick a body the source does not resolve.
     removed_bodies: BTreeMap<String, Vec<String>>,
@@ -1378,6 +1382,7 @@ impl<'a> Plan<'a> {
             input_topologies_by_feature: BTreeMap::new(),
             pinned_faces: BTreeMap::new(),
             proven_joins: BTreeMap::new(),
+            apart_joins: BTreeSet::new(),
             removed_bodies: BTreeMap::new(),
             touched_bodies: BTreeMap::new(),
             hole_targets: BTreeMap::new(),

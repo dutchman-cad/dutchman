@@ -1735,10 +1735,13 @@ fn target_op<'a, I: Iterator<Item = &'a Value>>(
 }
 
 /// `output` as a revolve, loft or sweep reads it: a join with unread targets and no body before
-/// it makes the first body, by the same proof as for an extrude. Every other output is returned
-/// as stated, so it keeps its reader's refusal.
+/// it makes the first body, by the same proof as for an extrude. So does a join that the stored
+/// states show apart from every body: written as a join, it would put its solids into the body it
+/// names. Every other output is returned as stated, so it keeps its reader's refusal.
 pub(super) fn first_body_output(output: &Value, feature: &str, plan: &Plan) -> Value {
-    if reads_join_proof(output) && extrude_op(output, feature, plan) == Ok("new_body") {
+    if plan.apart_joins.contains(feature)
+        || reads_join_proof(output) && extrude_op(output, feature, plan) == Ok("new_body")
+    {
         json!({"body":{"kind":"solid"},"boolean":{"kind":"new_body"}})
     } else {
         output.clone()
@@ -2873,6 +2876,11 @@ pub(super) fn extrude(
     }
     let by_writer = without_writer_targets(output, feature, plan);
     let output = by_writer.as_ref().unwrap_or(output);
+    let apart = plan
+        .apart_joins
+        .contains(feature)
+        .then(|| first_body_output(output, feature, plan));
+    let output = apart.as_ref().unwrap_or(output);
     row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
     match boolean_subset(output, feature, plan)? {
         Some(targets) => {

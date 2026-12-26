@@ -1428,6 +1428,43 @@ impl<'a> StateIndex<'a> {
         })
     }
 
+    /// Whether the join `feature` touched no body: every body before it stands unchanged after it,
+    /// and the step added `pieces` solids and nothing else. With fewer, a piece can have gone into
+    /// a body without changing it. `false` when no two states say.
+    pub(super) fn joins_apart(&self, feature: &str, pieces: usize) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        if self.outputs.bodyless.contains(feature) || self.omits_around(place) {
+            return false;
+        }
+        let held = |after: bool| {
+            let state = self.step_state(place, after).ok()?;
+            let mut held = BTreeMap::new();
+            for body in &state.records().bodies {
+                // Edges the source saves on their own are no bodies of the shape.
+                if body.kind != cadmpeg_ir::topology::BodyKind::Wire {
+                    held.insert(body.id.as_str().to_owned(), body.kind);
+                }
+            }
+            Some(held)
+        };
+        let (Some(before), Some(after)) = (held(false), held(true)) else {
+            return false;
+        };
+        // Comparing whole bodies takes long, and few joins add one.
+        let mut made = after.iter().filter(|(id, _)| !before.contains_key(*id));
+        !before.is_empty()
+            && before.len().checked_add(pieces) == Some(after.len())
+            && pieces > 0
+            && before.keys().all(|id| after.contains_key(id))
+            && made.all(|(_, kind)| *kind == cadmpeg_ir::topology::BodyKind::Solid)
+            && !self.rests_on_assumed(feature)
+            && self
+                .touched_bodies(feature)
+                .is_ok_and(|touched| touched.changed.iter().all(|id| !before.contains_key(id)))
+    }
+
     /// Records of a stored evaluation, resolved once for this index.
     pub fn records(&self, id: &str) -> Option<Rc<Topology>> {
         let evaluation = self.evaluations.ids.get(id)?;
