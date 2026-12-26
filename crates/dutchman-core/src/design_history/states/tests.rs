@@ -1120,7 +1120,7 @@ fn stays_apart(second: impl Fn(&Value, &Value) -> Value) -> (bool, Value) {
 }
 
 /// Both sets of records in one state.
-fn together(a: &Value, b: &Value) -> Value {
+fn beside(a: &Value, b: &Value) -> Value {
     let mut both = a.clone();
     for (arena, rows) in b.as_object().unwrap() {
         both[arena]
@@ -1133,7 +1133,7 @@ fn together(a: &Value, b: &Value) -> Value {
 
 #[test]
 fn a_join_whose_states_show_a_body_apart_makes_a_new_body() {
-    let (apart, boolean) = stays_apart(together);
+    let (apart, boolean) = stays_apart(beside);
     assert!(apart);
     assert_eq!(boolean, json!({"kind":"new_body"}));
 }
@@ -1141,7 +1141,7 @@ fn a_join_whose_states_show_a_body_apart_makes_a_new_body() {
 #[test]
 fn a_join_that_changes_an_earlier_body_stays_a_join() {
     let merged = |earlier: &Value, added: Option<&Value>| {
-        let mut after = added.map_or_else(|| earlier.clone(), |added| together(earlier, added));
+        let mut after = added.map_or_else(|| earlier.clone(), |added| beside(earlier, added));
         let faces = after["faces"].as_array_mut().unwrap();
         let mut face = faces[0].clone();
         face["id"] = json!("synthetic:joined:face#1");

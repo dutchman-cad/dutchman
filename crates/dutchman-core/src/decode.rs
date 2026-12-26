@@ -3012,11 +3012,7 @@ fn drop_misplaced_names(
     let mut dropped = 0_usize;
     let mut drop_from = |holder: &str, entry: &mut NameEntry| {
         let wrong = misplaced.get(holder).is_some_and(|features| {
-            entry
-                .name
-                .iter()
-                .flat_map(|name| name.features())
-                .any(|feature| features.contains(feature.as_str()))
+            serde_json::to_value(&entry.name).is_ok_and(|name| mentions(&name, features))
         });
         if wrong {
             entry.name = None;
@@ -3044,6 +3040,19 @@ fn drop_misplaced_names(
         }
     }
     dropped
+}
+
+/// Whether a written name, or a name nested in it, is of one of `features`.
+fn mentions(name: &serde_json::Value, features: &std::collections::BTreeSet<&str>) -> bool {
+    use serde_json::Value;
+    match name {
+        Value::Object(fields) => fields.iter().any(|(key, value)| match value {
+            Value::String(id) => key == "feature" && features.contains(id.as_str()),
+            nested => mentions(nested, features),
+        }),
+        Value::Array(rows) => rows.iter().any(|row| mentions(row, features)),
+        _ => false,
+    }
 }
 
 /// The checks a decoded design goes through, for the writers' tests.
