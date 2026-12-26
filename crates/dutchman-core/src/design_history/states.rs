@@ -781,6 +781,39 @@ impl<'a> StateIndex<'a> {
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
         Some((before.len(), after.len()))
     }
+    /// The solids of the states around `feature`: per body before it, and in all after it.
+    /// The state after the last feature of a scope is its current geometry.
+    pub(super) fn solids_around(&self, feature: &str) -> Option<Solids> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, _, before) = bodies(self, place.scope, &place.before)?;
+        let mut held = BTreeMap::new();
+        for region in &before.state.records().regions {
+            let count: &mut usize = held.entry(region.body.as_str().to_owned()).or_default();
+            *count = count.saturating_add(1);
+        }
+        let after = match bodies(self, place.scope, &place.after) {
+            Some((_, _, state)) => state.state.records().regions.len(),
+            None => {
+                let current = place.scope.current.iter().find(|current| {
+                    current.at == place.after
+                        && current.status
+                            == cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+                })?;
+                let ids: BTreeSet<&str> = current.bodies.iter().map(|id| id.as_str()).collect();
+                self.ir
+                    .geometry
+                    .regions
+                    .iter()
+                    .filter(|region| ids.contains(region.body.as_str()))
+                    .count()
+            }
+        };
+        Some(Solids {
+            before: held,
+            after,
+        })
+    }
+
     /// Body inventory for a pattern, including states with several bodies so the
     /// mapper can report the ambiguity rather than falling back to final identities.
     pub(super) fn input_bodies(&self, feature: &str) -> Option<Value> {
@@ -846,6 +879,14 @@ impl<'a> StateIndex<'a> {
             .insert("selection_at".into(), at.clone());
         Some(topology)
     }
+}
+
+/// How many solids the states around a feature hold.
+pub(super) struct Solids {
+    /// By body, before the feature.
+    pub before: BTreeMap<String, usize>,
+    /// In all, after it.
+    pub after: usize,
 }
 
 /// A stored state's evaluation id, body names by body id, and records.
