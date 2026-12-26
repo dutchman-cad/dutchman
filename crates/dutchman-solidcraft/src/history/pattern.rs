@@ -799,6 +799,28 @@ mod tests {
         assert!(layout(Some(&json!({"kind": "linear", "spacing": 1.0, "count": 2, "omitted_instances": [], "symmetric": false}))).is_err());
     }
     #[test]
+    fn a_whole_turn_keeps_every_instance_and_a_first_to_last_turn_repeats_the_seed() {
+        let axis = json!({"x": 0.0, "y": 0.0, "z": 1.0});
+        let origin = json!({"x": 0.0, "y": 0.0, "z": 0.0});
+        // Six instances spread over the whole turn are 60 degrees apart.
+        let spread = json!({"kind": "circular", "axis_origin": origin, "axis_dir": axis,
+            "angle": TAU, "count": 6});
+        assert!(!repeated_endpoint(Some(&spread)));
+        let mapped = layout(Some(&spread)).unwrap();
+        assert_eq!(mapped["count"], "6");
+        assert_eq!(mapped["angle"], "360 deg");
+        // Six from the first to the last over a turn are 72 degrees apart, and the sixth is
+        // on the seed. A source that means the spread above must not state this.
+        let angles: Vec<f64> = (0..6_u32).map(|i| TAU / 5.0 * f64::from(i)).collect();
+        let ends = json!({"kind": "circular_angles", "axis_origin": origin, "axis_dir": axis,
+            "angles": angles});
+        assert!(repeated_endpoint(Some(&ends)));
+        let mapped = layout(Some(&ends)).unwrap();
+        assert_eq!(mapped["count"], "5");
+        assert_eq!(mapped["angle"], "360 deg");
+    }
+
+    #[test]
     fn patterns_cadmpeg_does_not_decode_say_so() {
         let model = json!({});
         let reason = |definition: Value| {
