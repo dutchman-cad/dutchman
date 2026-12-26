@@ -537,10 +537,18 @@ impl Timeline {
             .collect();
         // A feature without a state may have deleted a body that the later states still hold.
         // One the design ends with was not.
+        let after_partial = |rank: usize| {
+            let from = |feature: &String| self.ranks.get(feature).map(|first| rank >= *first);
+            assumed.partial.iter().any(|id| from(id).unwrap_or(true))
+                || assumed.histories.iter().any(|id| from(id).unwrap_or(false))
+        };
         let after_gap = assumed.missing && self.first_gap.is_none_or(|gap| step.rank > gap);
+        // There a body may also still have the shape from before the feature.
+        let only_final = assumed.only_final || after_partial(step.rank);
         step.counted = !assumed.too_few
             && assumed.bodies.is_empty()
             && !after_gap
+            && !only_final
             && inferred.is_empty()
             && unborn.is_empty()
             && short.is_empty()
@@ -549,7 +557,13 @@ impl Timeline {
         step.owners_unsure |= self.last_giver.is_some_and(|giver| step.rank < giver);
         step.bodies.retain_mut(|held| {
             let id = held.body.id.as_str();
-            held.born = self.born.get(id).cloned().flatten();
+            // From such a feature on, a body can show up later than it was made.
+            held.born = self.born.get(id).cloned().flatten().filter(|born| {
+                !self
+                    .ranks
+                    .get(born)
+                    .is_some_and(|born| after_partial(*born))
+            });
             let ends = || ir.geometry.bodies.iter().any(|body| body.id.as_str() == id);
             !assumed.bodies.contains(id)
                 && !inferred
@@ -558,6 +572,7 @@ impl Timeline {
                     .chain(&short)
                     .any(|at| self.concerns(at, id))
                 && (!after_gap || ends())
+                && (!only_final || held.body.as_it_ends)
                 && (held.body.as_it_ends || !after_short.iter().any(|at| self.concerns(at, id)))
         });
         !step.bodies.is_empty() || inferred.is_empty() && unborn.is_empty() && short.is_empty()
