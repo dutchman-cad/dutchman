@@ -9,9 +9,9 @@ separate file, `dutchman-plugin.zip`, installed in SolidCraft with **Install plu
 ## Circuit boards: the electronics module
 
 Every Dutchman download since 0.4.0 includes `dutchman-electronics` beside the program.
-It reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`), and KiCad 9 and 10 boards
-(`.kicad_pcb`, file version 20241229 or later). Open older KiCad boards in KiCad 9 or 10
-and save them before converting.
+It reads Altium boards (`.PcbDoc`) and projects (`.PrjPcb`), KiCad 4 to 10 boards
+(`.kicad_pcb`), Eagle boards (`.brd`, also from Fusion Electronics), and IPC-2581 revision C files
+(`.xml`) and ODB++ jobs as a ZIP, both in millimeters.
 
 Use Settings → Check for update to update the electronics module into your per-user
 modules folder. That folder survives Dutchman updates. Settings shows the selected version
@@ -375,7 +375,7 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.61–0.70; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.62–0.72; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
 even with `--no-verify`, else the default (currently 0.69).
 In that last case the report says "This file needs SolidCraft 0.69 or newer"; pick an older

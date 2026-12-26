@@ -1044,6 +1044,10 @@ SolidCraft 0.70.0 still opens our format 23 designs. We keep the 0.18.2 floor an
 writer gate. No command we write changed. SolidCraft lists very large designs saved by
 earlier versions, with large sketches, as not opening in 0.70.0
 ([tangency-labs/solidcraft#36938](https://github.com/tangency-labs/solidcraft/issues/36938)).
+They open again in 0.71.0.
+
+SolidCraft 0.71 and 0.72 still open our format 23 designs. We keep the 0.18.2 floor and
+every writer gate. No command we write changed.
 
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed

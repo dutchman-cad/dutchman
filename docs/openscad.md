@@ -1,7 +1,7 @@
 # OpenSCAD
 
 Dutchman converts OpenSCAD scripts (`.scad`) into SolidCraft designs. It reads the script
-with [`solidcraft-scad`](https://github.com/raykholo/solidcraft/tree/main/crates/scad), a
+with [`solidcraft-scad`](https://github.com/raykholo/solidcraft/tree/scad-2026-12-02/crates/scad), a
 reader written from the OpenSCAD language manual alone (no OpenSCAD program, source or
 library code is used), and writes what the script builds as editable history: the script's
 variables become design parameters and its solids become features.
