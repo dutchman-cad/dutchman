@@ -114,6 +114,16 @@ impl ReadView {
             .is_some()
     }
 
+    /// The rows of one arena of a format's native namespace.
+    pub(crate) fn native_rows(&self, format: &str, arena: &str) -> &[Value] {
+        self.document
+            .get("native")
+            .and_then(|native| native.get(format))
+            .and_then(|namespace| namespace.get(arena))
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
+    }
+
     fn layer(&self, name: &str) -> Layer<'_> {
         Layer {
             value: self.document.get(name),

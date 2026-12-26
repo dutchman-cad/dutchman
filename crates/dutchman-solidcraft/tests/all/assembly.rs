@@ -17,7 +17,7 @@ use dutchman_solidcraft::{SolidCraftWriter, Verification, CLI_ENV};
 use serde_json::{json, Value};
 use zip::ZipArchive;
 
-fn placed_twice() -> Model {
+pub(crate) fn placed_twice() -> Model {
     let part = read(
         Format::InventorPart,
         &Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -70,7 +70,7 @@ fn placed_twice() -> Model {
     }
 }
 
-fn written(model: &Model) -> (Vec<u8>, Report) {
+pub(crate) fn written(model: &Model) -> (Vec<u8>, Report) {
     let mut report = Report::default();
     let mut bytes = Vec::new();
     SolidCraftWriter::new()
@@ -93,7 +93,7 @@ fn written(model: &Model) -> (Vec<u8>, Report) {
     (bytes, report)
 }
 
-fn document(bytes: &[u8]) -> Value {
+pub(crate) fn document(bytes: &[u8]) -> Value {
     let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
     serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap()
 }
@@ -3111,7 +3111,7 @@ fn solver_worlds(
 
 /// Every occurrence's placement in the world as the written document composes it: its own
 /// transform after those of each occurrence of the component that holds it.
-fn written_worlds(
+pub(crate) fn written_worlds(
     doc: &Value,
     occurrence: &Value,
     depth: usize,
