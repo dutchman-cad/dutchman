@@ -554,4 +554,38 @@ fn connected_faces_that_are_not_all_flat_say_so() {
     }
     let pair = translate(ALONG_X, 6.0, &["right", "front"]);
     assert_eq!(mapped(&round, &pair, |_| {}).unwrap_err(), NOT_FLAT);
+
+    // Flat faces would not help an older target alone, wherever the reason comes from.
+    let newer = ", and flat faces need SolidCraft 0.69 or newer";
+    let with = |face: &str| {
+        let mut body = pocketed(20.0, 4.0, 16.0);
+        for row in body["face_geometry"].as_array_mut().unwrap() {
+            if row["face"] == face {
+                row["surface"]["kind"] = json!("cylinder");
+            }
+        }
+        body
+    };
+    for (body, reason) in [
+        (&round, NOT_FLAT),
+        (&with("front"), NOT_FLAT),
+        (&with("top"), CORNERS),
+    ] {
+        for target in [
+            crate::SolidCraftVersion::V0_52_0,
+            crate::SolidCraftVersion::V0_68_0,
+        ] {
+            let refused = mapped(body, &pair, |ctx| ctx.target_version = target).unwrap_err();
+            assert_eq!(refused, format!("{reason}{newer}"));
+        }
+    }
+
+    // No several faces can be rotated, flat or not.
+    let mut turn = pair.clone();
+    turn["motion"] = json!({"kind": "rotate", "axis_origin": point([0.0; 3]),
+        "axis_dir": point(ALONG_X), "angle": 0.1});
+    assert_eq!(
+        mapped(&round, &turn, |_| {}).unwrap_err(),
+        "rotating several faces is not supported yet"
+    );
 }

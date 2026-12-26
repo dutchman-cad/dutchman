@@ -728,7 +728,7 @@ pub(super) fn transform_points(
             .into_iter()
             .flatten();
         if why == SHARED && picked.all(alone) {
-            flat_moves::NOT_FLAT.to_owned()
+            flat_moves::named(flat_moves::NOT_FLAT, ctx)
         } else {
             why
         }

@@ -106,11 +106,11 @@ pub(in super::super) fn steps(
         } else if kinds.contains(&None) {
             UNREAD.to_owned()
         } else {
-            NOT_FLAT.to_owned()
+            named(NOT_FLAT, ctx)
         });
     }
     let (solid, numbers) = Solid::read(&state, &picked)?;
-    let (points, end) = solid.moved(&numbers, by)?;
+    let (points, end) = solid.moved(&numbers, by).map_err(|why| named(why, ctx))?;
     // As for every other moved face, a step after which no shape of this body is stored is left
     // to the checks of the replay.
     let owner = picked
@@ -127,6 +127,18 @@ pub(in super::super) fn steps(
         return Err(NEWER.to_owned());
     }
     Ok(points)
+}
+
+/// The refusal `why`. Where it says that flat faces could move, an older target also hears which
+/// release that needs.
+pub(super) fn named(why: &str, ctx: &Context) -> String {
+    if matches!(why, NOT_FLAT | CORNERS)
+        && !crate::VersionGate::FlatFaceMoves.supported(ctx.target_version)
+    {
+        format!("{why}, and flat faces need SolidCraft 0.69 or newer")
+    } else {
+        why.to_owned()
+    }
 }
 
 /// The kind of surface `state` says `face` lies on.

@@ -99,6 +99,14 @@ fn map_motion(
         }
         Some("historical") if affine => {
             let value = selection.get("value").unwrap_or(&Value::Null);
+            // No shape of the faces would help, so this comes before any reason about it.
+            let several = value
+                .get("faces")
+                .and_then(Value::as_array)
+                .is_some_and(|faces| faces.len() > 1);
+            if several && kind == Some("rotate") {
+                return Err("rotating several faces is not supported yet".into());
+            }
             face_profile::transform_points(feature, value, ctx)?
         }
         Some("historical") => face_profile::offset_points(
@@ -170,9 +178,6 @@ fn map_motion(
         };
         // SolidCraft's Transform Face takes one face, so several are moved one at a time.
         let several = points.len() > 1;
-        if several && kind != Some("translate") {
-            return Err("rotating several faces is not supported yet".into());
-        }
         if several && body.is_none() {
             return Err(
                 "moving several faces of a body no earlier step names is not supported yet".into(),

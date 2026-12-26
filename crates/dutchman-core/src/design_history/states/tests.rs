@@ -4005,6 +4005,59 @@ fn a_body_a_state_only_assumes_proves_nothing_about_a_step() {
 }
 
 #[test]
+fn the_shape_after_a_step_is_judged_for_one_body() {
+    // The current geometry holds the cube, and both states hold it just like that.
+    const ASSUMED: &str = "synthetic:cube:body#0";
+    const OTHER: &str = "synthetic:earlier:body#0";
+    let mut report = crate::Report::default();
+    report.push_coded(
+        crate::Severity::Degraded,
+        "history",
+        "f3d/history.state-body-inherited",
+        format!(
+            "scope {SCOPE}: the states after its timeline items hold the current bodies {ASSUMED} \
+             as the current geometry does"
+        ),
+    );
+    let ir = history(|earlier, _| {
+        let mut both = earlier.clone();
+        add(&mut both, &named_body(earlier, "cube"));
+        vec![state(1, 1, &both), state(2, 2, &both)]
+    });
+    let mut index = super::StateIndex::new(&ir);
+    let step = feature_id(2);
+    assert!(index.shape_after(&step, Some(ASSUMED)).is_some());
+    index.doubt(super::Doubts::read(report.losses()));
+    assert!(index.rests_on_assumed(&step));
+    assert!(index.shape_after(&step, Some(OTHER)).is_some());
+    assert!(index.shape_after(&step, Some(ASSUMED)).is_none());
+    // Without a name, it may be any of them.
+    assert!(index.shape_after(&step, None).is_none());
+}
+
+#[test]
+fn a_body_left_out_of_the_shape_after_a_step_hides_only_itself() {
+    const HELD: &str = "synthetic:earlier:body#0";
+    const STOPPED: &str = "synthetic:stopped:body#0";
+    let states = |earlier: &Value| vec![state(1, 1, earlier), state(2, 2, earlier)];
+    let step = feature_id(2);
+
+    let ir = leaving_out(STOPPED, states);
+    let index = super::StateIndex::new(&ir);
+    let shape = index.shape_after(&step, Some(HELD)).unwrap();
+    assert_eq!(shape["bodies"], json!([HELD, super::OMITTED_BODIES]));
+    assert!(index.shape_after(&step, Some(STOPPED)).is_none());
+    assert!(index.shape_after(&step, None).is_none());
+
+    // A shape that leaves nothing out is compared whatever it calls the body.
+    let ir = history(|earlier, _| states(earlier));
+    let index = super::StateIndex::new(&ir);
+    assert!(index.shape_after(&step, Some(HELD)).is_some());
+    assert!(index.shape_after(&step, Some(STOPPED)).is_some());
+    assert!(index.shape_after(&step, None).is_some());
+}
+
+#[test]
 fn the_shapes_around_a_step_are_only_the_whole_ones_right_beside_it() {
     let around = |evaluations: &dyn Fn(&Value) -> Vec<Value>| {
         let ir = history(|earlier, _| evaluations(earlier));
