@@ -6869,7 +6869,7 @@ mod cli_tests {
         let eval = parse(&serde_json::json!({
             "bodies": [
                 {"volume_mm3": 1000.0, "closed": true, "faces": 6},
-                {"volume_mm3": null, "closed": false, "faces": 5},
+                {"name": "Skin", "volume_mm3": null, "closed": false, "faces": 5},
                 {"volume_mm3": null, "closed": true, "faces": 4},
             ],
             "timeline": [{"name": "Import", "error": null,
@@ -6886,6 +6886,7 @@ mod cli_tests {
                 kernel_faces: None,
                 open_faces: Some(5),
                 open_surfaces: 1,
+                without_volume: vec![("Skin".to_owned(), true), (String::new(), false)],
                 volume: 1000.0,
                 size: None,
                 area: None,

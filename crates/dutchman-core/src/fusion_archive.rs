@@ -11,7 +11,7 @@ use std::io::{Cursor, Read};
 /// The most directory or recovery members inspected in a Fusion archive.
 ///
 /// A large assembly holds well over 10,000. The directory's own size is bounded beside this.
-const MAX_MEMBERS: usize = 65_535;
+const MAX_MEMBERS: usize = 50_000;
 /// Bound the directory rebuilt from local headers, including their names.
 const MAX_DIRECTORY_BYTES: usize = 16 << 20;
 

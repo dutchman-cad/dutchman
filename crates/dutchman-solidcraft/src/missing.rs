@@ -1310,6 +1310,7 @@ mod tests {
             kernel_faces: None,
             open_faces: Some(0),
             open_surfaces: 0,
+            without_volume: Vec::new(),
             volume: 1000.0,
             size: None,
             area: None,

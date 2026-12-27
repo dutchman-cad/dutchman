@@ -2299,7 +2299,7 @@ Onshape Derived bundles retain their 4,096-member limit. If an archive exceeds t
 limits, choose a smaller archive or export it again; optional metadata is omitted
 when its archive cannot be read within the limits.
 
-Fusion archive diagnostics cap directories at 65,535 members and 16 MiB.
+Fusion archive diagnostics cap directories at 50,000 members and 16 MiB.
 Tool-library ZIP readers retain their 1,000-member limit and check the directory
 before allocating its member table. A refusal identifies the count or size limit
 and asks you to choose a smaller archive or export it again.
