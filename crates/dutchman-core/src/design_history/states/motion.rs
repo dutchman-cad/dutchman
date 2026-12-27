@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{body_records, StateIndex, Touched};
 
-/// How far a stored point may lie from where the motion takes it, in millimetres.
+/// How far a stored point may lie from where the motion takes it, in millimeters.
 const NEAR: f64 = 1e-4;
 /// The most points of one side that are compared.
 pub(super) const POINTS: usize = 20_000;
