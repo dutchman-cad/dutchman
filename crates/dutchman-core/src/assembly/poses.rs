@@ -117,9 +117,10 @@ pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
                 return Some(id.to_owned());
             }
             let reference = references.get(row.get("native_ref")?.as_str()?)?;
-            let missing = ["transform", "placement_source", "current_pose"]
-                .iter()
-                .all(|key| reference.get(*key).is_none_or(Value::is_null));
+            let missing = current_pose(reference).is_none()
+                && ["transform", "placement_source"]
+                    .iter()
+                    .all(|key| reference.get(*key).is_none_or(Value::is_null));
             let failed = reference
                 .get("relative_path")
                 .and_then(Value::as_str)
@@ -131,6 +132,15 @@ pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
             }
         })
         .collect()
+}
+
+/// The later pose a Fusion record states for its occurrence. cadmpeg keeps a pose whose
+/// component path a later move left without an instance, marks it `superseded` and places
+/// the occurrence without it, so it says nothing about where the part sits now.
+pub(super) fn current_pose(record: &Value) -> Option<&Value> {
+    record.get("current_pose").filter(|pose| {
+        !pose.is_null() && pose.get("superseded").and_then(Value::as_bool) != Some(true)
+    })
 }
 
 /// The one source-precedence seam: displayed, current, then first placement.
@@ -229,9 +239,7 @@ pub(super) fn select(
             }
             up = outer.pointer("/parent/occurrence").and_then(Value::as_str);
         }
-        if let Some(native) = native
-            .filter(|_| record.is_some_and(|r| r.get("current_pose").is_some_and(|p| !p.is_null())))
-        {
+        if let Some(native) = native.filter(|_| record.is_some_and(|r| current_pose(r).is_some())) {
             uses.entry((member.clone(), native)).or_default().push(id);
         }
         if mode == PartPositions::FirstPlaced {
@@ -244,21 +252,21 @@ pub(super) fn select(
             display.insert((*id).to_owned());
             continue;
         }
-        let pose = record
-            .and_then(|r| r.get("current_pose"))
-            .filter(|p| !p.is_null())
-            .filter(|pose| match age(pose, native, pasted.get(*id)) {
-                Age::BeforePaste => false,
-                Age::Unstated => {
-                    unsure.push(id);
-                    true
-                }
-                Age::Contradicted(last) => {
-                    contradicted.push((id, Pose::Document(member.clone(), last)));
-                    false
-                }
-                Age::Current => true,
-            });
+        let pose =
+            record
+                .and_then(current_pose)
+                .filter(|pose| match age(pose, native, pasted.get(*id)) {
+                    Age::BeforePaste => false,
+                    Age::Unstated => {
+                        unsure.push(id);
+                        true
+                    }
+                    Age::Contradicted(last) => {
+                        contradicted.push((id, Pose::Document(member.clone(), last)));
+                        false
+                    }
+                    Age::Current => true,
+                });
         let Some(pose) = pose else {
             counts.no_current_pose += 1;
             continue;
@@ -996,7 +1004,7 @@ fn note_assumptions(
             if accepted.contains(parent) {
                 within_file = true;
             } else if (inserted || !within_file)
-                && record.is_some_and(|(record, _)| present(record, "current_pose"))
+                && record.is_some_and(|(record, _)| current_pose(record).is_some())
             {
                 return true;
             }
@@ -1020,7 +1028,7 @@ fn note_assumptions(
             .get("native_ref")
             .and_then(Value::as_str)
             .and_then(|native| records.get(native));
-        let later = record.is_some_and(|(record, _)| present(record, "current_pose"));
+        let later = record.is_some_and(|(record, _)| current_pose(record).is_some());
         let assumption = if stored_frame_fallback(id)
             || record.is_some_and(|(record, external)| {
                 *external
@@ -1153,6 +1161,24 @@ mod tests {
         let got = assumed(&mut document, crate::PartPositions::LastShown);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].1, "later_pose_unused");
+    }
+
+    #[test]
+    fn a_later_pose_the_reader_marks_superseded_moves_nothing() {
+        let pose = |superseded: bool| json!({"transform": at(5.0), "superseded": superseded});
+        let mut document = json!({"model":{"occurrences":[
+            occurrence("left", None, "l", 0.0),
+            occurrence("right", None, "r", 1.0)
+        ]},"native":{"f3d":{"design_component_occurrences":[
+            {"id":"l","current_pose":pose(true)},
+            {"id":"r","current_pose":pose(false)}
+        ]}}});
+        let got = assumed(&mut document, crate::PartPositions::LastShown);
+        let x = |row: usize| transform(&document["model"]["occurrences"][row]).unwrap()[0][3];
+        assert_eq!((x(0), x(1)), (0.0, 50.0));
+        // The part is where the file's other poses put it, and no usable later pose was refused.
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert_eq!(got[0].1, "only_stored_pose");
     }
 
     #[test]

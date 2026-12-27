@@ -2544,7 +2544,7 @@ fn world_posed(document: &Value) -> BTreeSet<String> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|row| row.get("current_pose").is_some_and(|pose| !pose.is_null()))
+        .filter(|row| poses::current_pose(row).is_some())
         .filter_map(|row| row.get("id")?.as_str())
         .collect();
     document
@@ -2575,9 +2575,7 @@ fn unstored_poses(document: &Value) -> BTreeSet<String> {
         .iter()
         .chain(records("design_component_occurrences"))
         .filter(|row| {
-            ["transform", "current_pose"]
-                .iter()
-                .all(|key| row.get(key).is_none_or(Value::is_null))
+            row.get("transform").is_none_or(Value::is_null) && poses::current_pose(row).is_none()
         })
         .filter_map(|row| row.get("id")?.as_str())
         .collect();
@@ -2613,7 +2611,7 @@ fn source_posed(document: &Value) -> BTreeSet<String> {
         .iter()
         .chain(records("design_component_occurrences"))
         .filter(|row| {
-            row.get("current_pose").is_some_and(|pose| !pose.is_null())
+            poses::current_pose(row).is_some()
                 || row
                     .get("contained_poses")
                     .and_then(Value::as_array)
