@@ -7,13 +7,13 @@ The legacy reader also reads a Part Studio bundle whose history states an option
 leaves out of a step that changes its shape: a flat-pattern extrude, smooth fillet corners, or a revolve end
 that isn’t blind. The codec’s typed source history remains available for diagnosis and inspection
 while the legacy history drives conversion.
-A Part Studio bundle with incomplete rollback evidence or unsupported history operands keeps the
-codec's history.
+The legacy reader also reads a bundle whose history doesn't state complete rollback evidence or
+has an operand the codec doesn't support yet. A bundle with stored rollback bodies is one of these.
 A feature with a named missing-evidence diagnostic stops editable replay at that feature;
 earlier features remain editable. An unscoped diagnostic alone does not stop history.
 Malformed containers and resource limits do not trigger the legacy reader.
-An **Assembly** bundle keeps its subassemblies, whatever rollback evidence it states. The legacy
-reader reads an assembly only when the codec refuses the bundle; it places every part at its
+An **Assembly** bundle that states complete rollback evidence keeps its subassemblies. Otherwise,
+and when the codec refuses the bundle, the legacy reader reads it and places every part at its
 position in the whole assembly, without subassemblies.
 The report names each Part Studio of an assembly by its own name.
 In an assembly, a step with such an option is not dropped to the legacy reader: history stops at
@@ -26,7 +26,7 @@ a reason that names it.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
 existing `.onshape-bundle` to convert it offline. Bundles fetched from **Assembly** links
-convert with their subassemblies and each instance at its saved position; see
+convert with each instance at its saved position; see
 [mates](#assembly-mates).
 
 In the desktop app, choose **Connect Onshape** (or **Onshape connected ✓**), then
@@ -218,7 +218,7 @@ before construction, including when several midpoints share a sketch.
 | Assigned variables | SolidCraft parameters retaining units, with the same names and expressions (`#len / 2` becomes `len / 2`) | Earlier variables, literal units, parentheses, and `+`, `-`, `*`, `/` with compatible units; measured variables, reassignment, forward references, and FeatureScript functions are not supported yet. A length written without a unit takes the value the bundle stores; without one it is left out, with the reason. A refused replacement blocks each later consumer of that name; earlier parameters remain historical records. Sketch dimensions, blind and symmetric extrude depths and one-direction revolve angles that use variables stay driven by them, so editing the parameter in SolidCraft rebuilds the part. Other values that use variables (fillet and chamfer sizes, hole sizes) are written as their evaluated values with an `onshape/history.variable-evaluated` loss naming each one. Suppressed features, including parent-suppressed features, do not produce these losses. |
 | Derived / Part Studio insert | A linked SolidCraft Insert Design of the captured studio, followed by resolved body booleans | Whole default-configuration studios at a pinned document/version/element reference, with unique body names and unchanged placement. SolidCraft 0.44 or newer keeps the link; earlier targets keep frozen derived bodies with `design/reference.frozen`. Part subsets, transformed inserts, configuration changes, and unresolved references stop history with a named reason. |
 | Body Boolean after a Derived insert | Join, cut or intersect with one target, disjoint tools, and an explicit keep-tools choice | Every deterministic body identity must exist at the Boolean's own rollback index and resolve uniquely to an earlier captured feature result. |
-| Custom FeatureScript | One fixed body, as the bundle stores it right after the feature, with later steps editable on it; the named `onshape/history.not-supported` loss stays | Needs the complete body in the rollback `bodydetails` right after the feature. Otherwise the history stops here with the reason, with the final STEP shape visible and the editable prefix retained where possible. |
+| Custom FeatureScript | Named `onshape/history.not-supported` loss | Not supported yet. The history stops here with the reason, with the final STEP shape visible and the editable prefix retained where possible. |
 | Other features | Named `onshape/history.not-supported` loss | The shared partial-history path keeps the final STEP shape visible and retains the editable prefix where possible. |
 
 ### Sketch relations
@@ -241,28 +241,10 @@ a curve. Which of them Dutchman receives depends on what the Onshape reader stat
 A construction line with no length (both ends at one point, as in a sketch chamfer's helper lines) or a construction arc with no sweep is left out with a loss that names it, and a constraint on one of its ends moves to the point where it sits; a profile line with no length is still refused.
 
 Custom features from a Feature Studio are identified by their non-empty `namespace`,
-even when their feature type has the same name as a built-in feature. The bundle does not say
-how such a feature builds its shape, so the feature itself is never editable: an
-`onshape/history.not-supported` loss names it. Suppressed custom features are left out without
-this loss.
-
-The history carries on past a custom feature when the bundle stores the body right after it.
-That is the rollback `bodydetails` captured before the next feature. The body is written as one
-Import with the custom feature's name, its `history` row has status `frozen`, and later sketches,
-extrudes, and other steps stay editable on it.
-
-- The stored body must be complete: every face with its whole boundary, every surface and curve
-  one that can be read, and the faces closing to one solid. Planes, cylinders, cones, tori, lines,
-  and circles can be read today; a body with other shapes is not supported yet.
-- The state must hold one body, or exactly one new body beside unchanged ones.
-- A custom feature that comes last has no state after it in the bundle. The final STEP shape is
-  never used in its place.
-- When the custom feature follows steps that built bodies, the fixed body replaces those bodies.
-  The earlier steps stay editable, but no longer change the shape after the custom feature. A
-  `history/cut-off-by-custom-feature` loss names each of them.
-
-If the state is missing or incomplete, the history stops at the custom feature and its reason
-says which. Later body-building features then remain blocked, and the final STEP shape is kept.
+even when their feature type has the same name as a built-in feature. An active custom
+feature from a fetched bundle stops history with the reason: `custom FeatureScript feature
+<name> is not supported yet`. Suppressed custom features are left out without this loss.
+Later body-building features remain blocked, and the final STEP shape is kept.
 
 Assigned variables remain design parameters even if no sketch can be mapped and
 conversion falls back to the STEP body. Sketch dimensions and blind extrude depths
@@ -330,7 +312,7 @@ A compressed sketch-region query carries topology disambiguation naming its sour
 sketch curves through `derivedFrom`, `sketchEntityId`, and the sketch's `wireOp` and
 `imprint` operations. The reader resolves each selected region to directed source
 boundaries, including separate regions and holes. It does not infer region order
-from `deterministicIds` or expand a subset to the whole sketch. When a query names exactly one curve that no stored file holds, the reader takes the region that borders all its other curves on the stated sides, if exactly one fits, and reports `onshape/sketch.region-missing-entity-assumed`. A plain region query whose text is exactly `qSketchRegion(id + "<its own sketch>", <inner loops>)` names the whole sketch even when Onshape stores the resolved region ids beside it, so it maps as the whole sketch; any other query with ids is still refused as a subset. A whole sketch whose outlines cross each other, such as two overlapping rectangles, keeps every region between the crossings when the outlines are proved to fill one shared outline. A single outline that crosses itself, outlines that only touch or run along each other, an outline inside another beside such a crossing, and crossing outlines around a gap are not supported yet. The same ellipse can supply several boundary pieces: nested `INTERSECT`/`ORDER`
+from `deterministicIds` or expand a subset to the whole sketch. A query that names a curve no stored file holds stays unresolved, with that reason. A plain region query whose text is exactly `qSketchRegion(id + "<its own sketch>", <inner loops>)` names the whole sketch even when Onshape stores the resolved region ids beside it, so it maps as the whole sketch; any other query with ids is still refused as a subset. A whole sketch whose outlines cross each other, such as two overlapping rectangles, keeps every region between the crossings when the outlines are proved to fill one shared outline. A single outline that crosses itself, outlines that only touch or run along each other, an outline inside another beside such a crossing, and crossing outlines around a gap are not supported yet. The same ellipse can supply several boundary pieces: nested `INTERSECT`/`ORDER`
 records identify their endpoints on solved chords in the source angular chart.
 The chords retain their own start/end parameters; neither input order nor nearest
 intersections supply an interval. An outside-face query using those intersections may list only witnesses,
