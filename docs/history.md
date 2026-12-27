@@ -312,10 +312,37 @@ A step that differs stops the history after the last step that was compared and 
 later step that agrees doesn't excuse it: a wrong depth can be trimmed away and still be wrong.
 Fusion can store a pattern, a mirror, or an import of several bodies without its last changes, so
 a difference there counts only if the next step compared differs too. Otherwise the step stays,
-marked `body_unchecked`, and the reason states the measured difference. A stored volume whose own
-error is above 1e-4 can show a difference but can't confirm a shape. When only the whole replay
+marked `body_unchecked`, and the reason states the measured difference. A stored volume that can't
+be computed to 1e-4 can show a difference but can't confirm a shape. The same goes for one that the
+file leaves open by more than 1e-3, through the tolerances it declares or gaps between its faces and
+edges. Below that the shape is compared as it is stored. When only the whole replay
 differs, the history stops after the last confirmed step. If that is the last step of all, it is
 given up, and the history stops after the confirmed one before it.
+
+SolidCraft's join keeps what it adds in one body, also where the pieces don't touch. Fusion stores a
+body for each. When one replayed body stands for several stored ones, it is compared with those taken
+together: their common box, the sum of their volumes, and their common center of mass, within the
+allowances of the table. Each must be known closely, and no two of their boxes may overlap. If that
+doesn't agree, the history stops there. If it does, the step alone doesn't stop the history, and the
+reason says so. This step and every later one are marked `body_unchecked`: material on the wrong piece
+hardly shows in a common volume and center. When the finished bodies differ then, or the kept steps
+do, the history stops before that step after all. So a complete history whose pieces stay apart to the
+end stops there, and one that joins them later goes on. Bodies are only counted, and not taken
+together, where the stored state can lack its last changes or a stored body has several pieces.
+
+Sometimes the file stores a state after at least one of the steps, but no state confirms a step, or
+only the last one, and none differs. When the whole replay then differs, the last steps are given up
+one by one. The steps before them stay once all of this holds:
+
+- The whole history makes as many bodies as the original.
+- The steps given up only added bodies.
+- Every body that is left matches a finished body of the original, each its own.
+
+This confirms none of the steps, so each is marked `body_unchecked`: a body can stand where its equal
+twin belongs, and a later step can cut away what an earlier one got wrong. Otherwise no edit is kept.
+A state of one solid with only flat faces and straight edges is used before all this: the history
+then stops at the first step that has no such state or differs from it. A file that stores no body
+states is checked as in [Steps before an assumed one](#steps-before-an-assumed-one).
 
 A join, cut, intersection, or hole can be given the wrong body and change nothing, by less than the
 table can show. So the states on both sides of such a step are compared with each other too. When
@@ -923,6 +950,10 @@ instances keep fixed distances instead and do not follow the sketch. These patte
 SolidCraft 0.69 or newer and take up to 256 points. A reference point without a stated position
 (the seed's centroid, for example), a pick that is not a point of its sketch, points of several
 sketches, and skipped instances stop the history there with a reason that names them.
+
+A Fusion pattern can leave out instances that cadmpeg cannot name yet, for example in a symmetric
+circular pattern. The history stops at such a pattern with that reason, because it would
+otherwise add a copy where the design has none.
 
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
