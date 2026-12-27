@@ -326,6 +326,22 @@ pub(super) fn assumed_pick(
         .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?
         .pointer("/definition/operation")?;
     let step = operation.get("kind").and_then(Value::as_str);
+    // Which bodies a Scale works on, where the source's own list does not hold them all.
+    let scales = step == Some("transform_bodies")
+        && operation
+            .pointer("/value/transformation/steps")
+            .and_then(Value::as_array)
+            .is_some_and(|steps| {
+                (steps.iter()).any(|step| step.get("kind").and_then(Value::as_str) == Some("scale"))
+            });
+    let scaled = scales
+        && [
+            "/feature.scale-unlisted-groups-assumed",
+            "/feature.body-tail-slot-assumed",
+            "/feature.body-design-link-assumed",
+        ]
+        .iter()
+        .any(|suffix| named_loss(feature, losses, suffix));
     // A body loss names its feature.
     let body = step == Some("pattern")
         && named_operands(operation, "body")
@@ -350,7 +366,7 @@ pub(super) fn assumed_pick(
             || (step == Some("replace_faces")
                 && named_loss(feature, losses, "/feature.replace-face-frame-assumed"))
             || (step == Some("split") && lost("/feature.split-face-indexed-operand-assumed")));
-    (body || face).then(|| {
+    (body || scaled || face).then(|| {
         "the decoder assumed which face or body it picks, which is not supported yet".to_owned()
     })
 }
@@ -2036,6 +2052,12 @@ mod tests {
             {"id": "synthetic:feature#6", "definition": {"operation": {
                 "kind": "split", "value": {"mode": {"kind": "by_tools",
                     "value": {"targets": pick("face")}}}}}},
+            {"id": "synthetic:feature#7", "definition": {"operation": {
+                "kind": "transform_bodies", "value": {"bodies": pick("body"),
+                    "transformation": {"steps": [{"kind": "scale", "value": {}}]}}}}},
+            {"id": "synthetic:feature#8", "definition": {"operation": {
+                "kind": "transform_bodies", "value": {"bodies": pick("body"),
+                    "transformation": {"steps": [{"kind": "translate", "value": {}}]}}}}},
         ]});
         let row = |n: u32| json!({"id": format!("synthetic:feature#{n}")});
         let losses = |code: &str, detail: &str| {
@@ -2049,6 +2071,15 @@ mod tests {
         );
         assert!(assumed_pick(&row(1), &design, body.losses()).is_some());
         assert!(assumed_pick(&row(2), &design, body.losses()).is_none());
+        // Only the bodies of a scale, and only where the loss names that feature.
+        for (named, refused) in [(7, [true, false]), (8, [false, false])] {
+            let groups = losses(
+                "f3d/feature.scale-unlisted-groups-assumed",
+                &format!("feature synthetic:feature#{named}: its groups are assumed."),
+            );
+            let found = [7, 8].map(|n| assumed_pick(&row(n), &design, groups.losses()).is_some());
+            assert_eq!(found, refused, "{named}");
+        }
         let face = losses(
             "f3d/feature.extrude-face-recipe-every-name-assumed",
             "Face operand synthetic:operand#9 selects preceding face 4.",

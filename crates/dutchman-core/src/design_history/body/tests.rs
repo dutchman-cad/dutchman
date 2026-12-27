@@ -1471,9 +1471,9 @@ fn a_scale_projects_its_fixed_point_and_factors() {
         ),
         (
             operation(json!({"kind":"copy"}), json!([whole.clone()])),
-            "copy",
+            "divisions are not resolved",
         ),
-        (operation(copy, json!([whole])), "copy"),
+        (operation(copy, json!([whole])), "scaling a copy"),
         (of(scale(framed)), "axes other than"),
         (of(scale(unread)), "not read"),
         (

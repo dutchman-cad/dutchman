@@ -36203,6 +36203,58 @@ fn solidcraft_replays_body_moves_and_later_features_with_source_centroids() {
     }
 }
 
+#[test]
+fn solidcraft_replays_a_body_scale_about_its_fixed_point() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let scale = |factors: [f64; 3]| {
+        let mut definition = body_move([0.0; 3], None);
+        let fields = definition["value"].as_object_mut().unwrap();
+        fields.remove("translation");
+        fields.insert(
+            "scale".into(),
+            json!({"origin": {"x": 2.0, "y": 0.0, "z": 0.0}, "factors": factors}),
+        );
+        definition
+    };
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (factors, volume, center) in [
+        ([2.0, 1.0, 1.25], 2500.0, [8.0, 5.0, 6.25]),
+        ([0.5; 3], 125.0, [3.5, 2.5, 2.5]),
+    ] {
+        let base = modifying(scale(factors));
+        let scaled = evaluated(&cli, &written_with(&base, &writer).0);
+        let body = &scaled["bodies"][0];
+        assert!((body["volume_mm3"].as_f64().unwrap() - volume).abs() < 1e-6);
+        let found = body["center_of_mass"].as_array().unwrap();
+        for (found, center) in found.iter().zip(center) {
+            assert!((found.as_f64().unwrap() - center).abs() < 1e-6, "{body}");
+        }
+        // The inverse scale gives the source's cube again.
+        let mut wire = unshared_value(&base.ir).unwrap();
+        let mut later = wire["model"]["features"][2].clone();
+        later["id"] = json!("f3d:model:feature#4");
+        later["ordinal"] = json!(3);
+        later["name"] = json!("Scale back");
+        later["definition"]["value"] = scale(factors.map(f64::recip));
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(later);
+        let model = Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
+            ..base
+        };
+        let checked = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
+        let (_, report) = written_with(&model, &checked);
+        assert!(
+            history_line(&report).contains("4 of 4 features rebuilt; verified"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
 /// Evaluates every design as a cube of `side` mm at the origin, the live extrude's as `kept`
 /// mm when it is the history's and not the original's, and gives no edges to any blend, so a
 /// blend after the extrude is refused and the history stops there.

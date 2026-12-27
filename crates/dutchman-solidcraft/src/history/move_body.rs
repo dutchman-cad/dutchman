@@ -15,6 +15,9 @@ pub(super) fn map(
     preceding: &[Value],
 ) -> Result<Value, String> {
     if !crate::VersionGate::MoveBody.supported(ctx.target_version) {
+        if definition.get("scale").is_some() {
+            return Err("Dutchman writes a scale of bodies for SolidCraft 0.45 or newer; choose a newer target to keep this feature editable".into());
+        }
         return Err("body moves require SolidCraft 0.45 or newer; choose a newer target to keep this feature editable".into());
     }
     let copy = match definition.get("copies").and_then(Value::as_u64) {
