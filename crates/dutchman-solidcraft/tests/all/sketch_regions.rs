@@ -111,16 +111,12 @@ fn crossed_rectangle(picked: bool) -> Model {
     if picked {
         pick["witness"] = json!({"curves":[],"point":{"x":2.,"y":2.,"z":0.}});
     }
-    let mut result = model(
+    // The cube the model starts from matches neither region, so it can't choose one on behalf of
+    // the source.
+    model(
         curves,
         json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}}),
-    );
-    // The cube the model starts from matches neither region, so it can't choose one on behalf of
-    // the source. Without a pick there is no body at all.
-    if !picked {
-        result.ir.geometry.bodies.clear();
-    }
-    result
+    )
 }
 
 #[test]
@@ -137,7 +133,7 @@ fn a_crossed_rectangle_requires_the_sources_region_pick() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "extrude"));
-    // With no selected point and no stored body, a reason is required even when nothing can be written.
+    // With no selected point and no stored body that fits, the step stops and names the reason.
     let mut report = Report::default();
     let mut bytes = Vec::new();
     let result = writer.write(&crossed_rectangle(false), &mut bytes, &mut report);

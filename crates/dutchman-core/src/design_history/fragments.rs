@@ -1992,10 +1992,10 @@ mod tests {
         };
         let boundary = json!([piece("a"), piece("b"), piece("c"), piece("d")]);
         for gap in [0., 5. * EPS, 9. * EPS] {
-            let closed = ring_within(&boundary, &square(gap), 10. * EPS).unwrap();
+            let closed = ring(&boundary, &square(gap)).unwrap();
             assert_eq!(closed.as_array().unwrap().len(), 4, "{gap}");
             assert!(matches!(
-                loops_named(&boundary, &square(gap), &numbered(&square(gap)), 10. * EPS),
+                loops(&boundary, &square(gap)),
                 Ok(Loops::One(ring)) if ring == closed
             ));
         }
@@ -2015,10 +2015,7 @@ mod tests {
             (row.clone(), (1. + 3. * EPS, 0.), (1. + 6. * EPS, 0.)),
             (row, (1. + 9. * EPS, 0.), (0., 0.)),
         ];
-        assert!(!matches!(
-            rounded_ends::join(&short, 10. * EPS),
-            Some(Ok(_))
-        ));
+        assert!(!matches!(rounded_ends::join(&short, EPS), Some(Ok(_))));
     }
 
     #[test]
@@ -2032,12 +2029,9 @@ mod tests {
                 (id(4), line((0., 4.), (0., gap))),
             ]);
             let boundary = json!([1, 2, 3, 4].map(|n| json!({"entity": id(n)})));
-            let tolerance = if format == "f3d" { 100. * EPS } else { EPS };
-            let closed = ring_within(&boundary, &curves, tolerance);
-            assert_eq!(
-                closed.is_ok(),
-                loops_named(&boundary, &curves, &numbered(&curves), tolerance).is_ok()
-            );
+            // No stated tolerance reaches the proof here.
+            let closed = ring(&boundary, &curves);
+            assert_eq!(closed.is_ok(), loops(&boundary, &curves).is_ok());
             closed.is_ok()
         };
         for gap in [0., 9. * EPS, 25. * EPS, 90. * EPS] {
@@ -2045,8 +2039,7 @@ mod tests {
         }
         assert!(!square("f3d", 200. * EPS));
         // Another format's reader joins curves by a rule of its own.
-        assert!(square("sldprt", 0.));
-        assert!(!square("sldprt", 9. * EPS));
+        assert!(square("sldprt", 9. * EPS));
         assert!(!square("sldprt", 25. * EPS));
         // Two ends within the wider gap still leave open which pieces join.
         let row = json!({"entity": "f3d:sketch-entity#1"});
@@ -2056,10 +2049,7 @@ mod tests {
             (row.clone(), (1. - 30. * EPS, 0.), (2., 0.)),
             (row, (1., 1.), (0., 0.)),
         ];
-        assert!(!matches!(
-            rounded_ends::join(&fork, 100. * EPS),
-            Some(Ok(_))
-        ));
+        assert!(!matches!(rounded_ends::join(&fork, EPS), Some(Ok(_))));
     }
 
     #[test]

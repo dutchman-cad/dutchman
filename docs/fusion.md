@@ -979,9 +979,9 @@ source counts them as one. A spline that runs along another curve has no decided
 pieces without stated ends are then refused with "the point where they meet is not decided".
 The same spline drawn twice, in either direction, counts once.
 
-Two curve ends that miss each other by rounding close a profile when they lie within the linear
-tolerance that the file states (0.00001 mm in most Fusion files, and never more than 0.0001 mm
-here) and no third end lies that close. With a third end, the profile is refused, because it is
+Two curve ends that miss each other by rounding close a profile when they lie within 0.00001 mm,
+or within the linear tolerance that the file states where that is wider (never more than 0.0001 mm
+here), and no third end lies that close. With a third end, the profile is refused, because it is
 not decided which ends meet. This also holds for a corner of one loop among several, and where
 picked sides run together. One curve whose own two ends are that close is not closed this way.
 Points stated for the ends of a piece may lie as far beside their curve, splines included. A curve
@@ -2074,7 +2074,7 @@ present. Spline self-intersection checks and curve comparisons share one bounded
 boundary; exceeding it is a refusal, not a selection of the boundary as stated.
 
 Only Fusion sketches use the document's stated linear tolerance to close rounded corners.
-Other formats keep the strict closure check until their tolerance semantics are verified.
+Other formats close a corner only within 0.000001 mm until their tolerance semantics are verified.
 A line that runs past an outline can bound a region using only part of that line. A point stated
 inside one proven region can select it; without a selected region or a unique match to a stored
 body, multiple regions remain refused. No region is chosen by its order, size, or name.

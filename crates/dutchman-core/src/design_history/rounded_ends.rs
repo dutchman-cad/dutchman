@@ -1,12 +1,18 @@
 //! Curve ends that miss each other by rounding only. The source closes its profiles with a
 //! tolerance of its own; ends within it are one point there, and here only when no other end
 //! could be meant.
-use super::{near, within, EPS, P};
+use super::{near, text, within, EPS, P};
 use serde_json::Value;
 
 /// No source tolerance above this is used, in millimeters. The writer joins sketch points up to
 /// this far apart.
 const WIDEST: f64 = 1e-4;
+/// The widest gap, in millimeters, between two ends of a stated boundary that rounding leaves,
+/// whatever tolerance the source states.
+const GAP: f64 = 10. * EPS;
+/// [`GAP`] between Fusion curves: Fusion joins sketch curves within this, so a boundary it states
+/// as closed can hold such gaps also where the document's tolerance was not read.
+const FUSION_GAP: f64 = 100. * EPS;
 
 /// The tolerance to join ends with, for a source that states `linear`.
 pub(in super::super) fn joining(linear: f64) -> f64 {
@@ -17,15 +23,26 @@ pub(in super::super) fn joining(linear: f64) -> f64 {
     }
 }
 
-/// The uses with every open end moved onto the one other open end within `tolerance`. `None`
-/// when there is nothing to join, and a reason when it is not decided which ends meet.
+/// The widest gap that rounding leaves between the pieces of `uses`.
+fn widest_gap(uses: &[(Value, P, P)]) -> f64 {
+    let fusion = uses
+        .iter()
+        .all(|(row, ..)| text(row, "entity").is_some_and(|id| id.starts_with("f3d:")));
+    if fusion {
+        FUSION_GAP
+    } else {
+        GAP
+    }
+}
+
+/// The uses with every open end moved onto the one other open end within `tolerance`, or within
+/// [`widest_gap`] where that is wider. `None` when there is nothing to join, and a reason when it
+/// is not decided which ends meet.
 pub(super) fn join(
     uses: &[(Value, P, P)],
     tolerance: f64,
 ) -> Option<Result<Vec<(Value, P, P)>, String>> {
-    if tolerance <= EPS {
-        return None;
-    }
+    let tolerance = tolerance.max(widest_gap(uses));
     // The start of each use and then its end.
     let ends: Vec<P> = uses.iter().flat_map(|(_, a, b)| [*a, *b]).collect();
     let others = |i: usize, p: P, reach: f64| {
@@ -54,7 +71,7 @@ pub(super) fn join(
         );
         if candidates.next().is_some() || back.next() != Some(i) || back.next().is_some() {
             return Some(Err(format!(
-                "more than two curve ends lie within the {tolerance} mm tolerance of the source, so which of them meet is not decided; join the sketch curves at their ends"
+                "more than two curve ends lie within {tolerance} mm of each other, so which of them meet is not decided; join the sketch curves at their ends"
             )));
         }
         *moved.get_mut(i)? = ((p.0 + q.0) / 2., (p.1 + q.1) / 2.);
