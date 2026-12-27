@@ -4037,9 +4037,8 @@ mod tests {
 
     #[test]
     fn a_part_that_already_has_the_numbered_name_keeps_both_rules() {
-        let [one, two, three, ..] = &rules_of_one_name()[..] else {
-            unreachable!()
-        };
+        let rules = rules_of_one_name();
+        let (one, two, three) = (&rules[0], &rules[1], &rules[2]);
         let mut design = vec![one.clone()];
         let mut numbered = three.clone();
         numbered["name"] = json!("Sheet (2)");
@@ -4055,9 +4054,8 @@ mod tests {
 
     #[test]
     fn a_numbered_name_that_is_taken_is_passed_over() {
-        let [one, two, three, ..] = &rules_of_one_name()[..] else {
-            unreachable!()
-        };
+        let rules = rules_of_one_name();
+        let (one, two, three) = (&rules[0], &rules[1], &rules[2]);
         let mut numbered = three.clone();
         numbered["name"] = json!("Sheet (2)");
         let mut design = vec![one.clone(), numbered.clone()];
