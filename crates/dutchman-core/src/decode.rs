@@ -1462,8 +1462,9 @@ fn decode_native(
     {
         return Err(error);
     }
-    // A design that names bodies which the file doesn't store is incomplete, whatever else it holds.
+    // A design that names bodies which the file doesn't store is incomplete. Its meshes are kept.
     if !drawings
+        && !meshes_only
         && !decode_report.geometry_transferred()
         && names_missing_bodies(&decode_report.losses)
     {
