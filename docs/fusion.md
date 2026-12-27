@@ -2033,3 +2033,7 @@ shape Fusion stored right after the extrude. If its only new end plane lies at t
 the face, on either side, the extrude ends there, as a distance. This takes a one-sided,
 untapered extrude of a sketch and an end plane parallel to it. In every other case the history
 stops and the reason says that the side of the offset is not proven.
+
+A free-form face can have a flat outline and still bulge inside it. An offset of such a face
+requires a comparison with the source body; if no comparison is available, the step is refused,
+and its original geometry is kept. This protection also applies with `--no-verify`.
