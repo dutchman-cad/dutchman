@@ -2581,7 +2581,7 @@ fn fixed_motion(matrix: &Placement) -> Result<([f64; 3], Option<Turn>), String> 
     Ok((translation, Some((axis, angle))))
 }
 
-/// The fixed point and the factors along x, y and z of a transform that scales its bodies and
+/// The fixed point and the factors along x, y, and z of a transform that scales its bodies and
 /// does nothing else. `None` for any other transform.
 fn scaling(value: &Value, binder: &Binder<'_>) -> Result<Option<Value>, String> {
     let steps = value
@@ -2617,7 +2617,9 @@ fn scaling(value: &Value, binder: &Binder<'_>) -> Result<Option<Value>, String> 
         Some("per_axis") => {
             let axes = payload(stated);
             if axes.get("frame").is_some_and(|frame| !frame.is_null()) {
-                return Err("scaling along axes other than x, y and z is not supported yet".into());
+                return Err(
+                    "scaling along axes other than x, y, and z is not supported yet".into(),
+                );
             }
             match axes
                 .get("factors")

@@ -404,7 +404,7 @@ point-to-point motion, several copies, and copies of several bodies in one move 
 blockers; a move that copies one body keeps the original and names the copy. A matrix that
 scales, shears, or mirrors, and one that disagrees with the result the source stores beside it,
 are blockers too. A Scale of bodies about a stated point becomes SolidCraft's Scale, with one
-factor or one for each of x, y and z. Factors along other axes, a factor that is not positive,
+factor or one for each of x, y, and z. Factors along other axes, a factor that is not positive,
 and a scale combined with a move or a copy stop the history there. Bodies
 available only as final geometry also require a captured pre-move body: a pasted or base body
 that a later move shifts is imported as the source stored it right before that move. Older

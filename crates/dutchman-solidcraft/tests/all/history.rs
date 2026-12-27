@@ -36225,7 +36225,8 @@ fn solidcraft_replays_a_body_scale_about_its_fixed_point() {
         let base = modifying(scale(factors));
         let scaled = evaluated(&cli, &written_with(&base, &writer).0);
         let body = &scaled["bodies"][0];
-        assert!((body["volume_mm3"].as_f64().unwrap() - volume).abs() < 1e-6);
+        let found = body["volume_mm3"].as_f64().unwrap();
+        assert!((found - volume).abs() < 1e-6, "{body}");
         let found = body["center_of_mass"].as_array().unwrap();
         for (found, center) in found.iter().zip(center) {
             assert!((found.as_f64().unwrap() - center).abs() < 1e-6, "{body}");
