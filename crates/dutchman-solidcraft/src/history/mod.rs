@@ -3148,18 +3148,11 @@ fn map_checked_until(
     mapping
 }
 
-/// Whether a custom Onshape feature's stored body stands in for it. Not supported yet: the
-/// history stops at such a step.
-const HOLDS_CUSTOM_FEATURES: bool = false;
-
 /// The ids of the source steps that are custom Onshape features: programmed by a user, so the
 /// source gives no construction for them. Only the reader's own loss says so, and it names the
 /// step. A name shared with a step that did not get that loss names none.
 fn custom_features(model: &Model, losses: &[dutchman_core::Loss]) -> BTreeSet<String> {
     use cadmpeg_ir::design::feature::FeatureOperation;
-    if !HOLDS_CUSTOM_FEATURES {
-        return BTreeSet::new();
-    }
     let mut said: BTreeMap<&str, usize> = BTreeMap::new();
     for loss in losses {
         if loss.code.as_deref() != Some("onshape/history.not-supported") {

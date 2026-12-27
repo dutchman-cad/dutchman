@@ -49134,24 +49134,120 @@ fn losses_coded<'a>(report: &'a Report, code: &str) -> Vec<&'a dutchman_core::Lo
         .collect()
 }
 
-// The reader's note that a step is a custom feature changes nothing about what is rebuilt.
 #[test]
-fn a_custom_feature_is_not_held_as_its_stored_body() {
+fn a_custom_feature_first_stands_as_a_fixed_body_with_later_steps_editable() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{Frozen, Mapped};
+    let (document, report) = convert_custom(&custom_feature_first(true));
+    let statuses: Vec<_> = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .map(|row| row.status)
+        .collect();
+    assert_eq!(statuses, [Frozen, Mapped, Mapped], "{report:?}");
+    assert_eq!(
+        steps_of(&document),
+        [
+            ("import", "Unsupported step"),
+            ("sketch", "Base sketch"),
+            ("extrude", "Join"),
+        ]
+    );
+    let frozen = losses_coded(&report, "history/frozen-step");
+    assert_eq!(frozen.len(), 1, "{report:?}");
+    assert_eq!(frozen[0].subject, "feature \"Unsupported step\"");
+    assert!(frozen[0]
+        .detail
+        .contains("Custom feature kept as a fixed body"));
+    // Nothing stands before it to cut off, and the reader's own loss stays.
+    assert!(losses_coded(&report, "history/cut-off-by-custom-feature").is_empty());
+    assert_eq!(
+        losses_coded(&report, "onshape/history.not-supported").len(),
+        1
+    );
+}
+
+#[test]
+fn a_custom_feature_in_the_middle_names_the_steps_it_cuts_off() {
+    let _integration_test = crate::parallel_test();
+    use dutchman_core::FeatureStatus::{Blocked, Frozen, Mapped};
+    let square = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0]}});
+    let absent = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [99]}});
+    for (later, last) in [(square, Mapped), (absent, Blocked)] {
+        let model = without_body_kinds(blocked_between_two_extrudes(Some(2), later), |_| {});
+        let (document, report) = convert_custom(&model);
+        let statuses: Vec<_> = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .map(|row| row.status)
+            .collect();
+        // A later step that can't be rebuilt stops the history there, not at the custom feature.
+        assert_eq!(statuses, [Mapped, Mapped, Frozen, last], "{report:?}");
+        let steps = steps_of(&document);
+        assert_eq!(
+            steps[..4],
+            [
+                ("sketch", "Base sketch"),
+                ("extrude", "Block"),
+                ("remove", "Unsupported step (replaced body)"),
+                ("import", "Unsupported step"),
+            ]
+        );
+        assert_eq!(steps.contains(&("extrude", "Join")), last == Mapped);
+        let cut = losses_coded(&report, "history/cut-off-by-custom-feature");
+        // The sketch builds no body, so only the extrude is cut off.
+        let subjects: Vec<_> = cut.iter().map(|loss| loss.subject.as_str()).collect();
+        assert_eq!(subjects, ["feature \"Block\""], "{report:?}");
+        assert!(cut[0].detail.contains("feature \"Unsupported step\""));
+    }
+}
+
+#[test]
+fn a_custom_feature_without_a_whole_stored_body_stops_the_history_with_the_reason() {
     let _integration_test = crate::parallel_test();
     let square = json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0]}});
-    for model in [
-        custom_feature_first(true),
-        without_body_kinds(blocked_between_two_extrudes(Some(2), square), |_| {}),
+    let middle = |stored| blocked_between_two_extrudes(stored, square.clone());
+    let missing = "the file stores no body state right after it";
+    for (case, model, at, why) in [
+        ("missing, first", custom_feature_first(false), 0, missing),
+        ("missing, middle", middle(None), 2, missing),
+        // The state after the last step is not the state after the custom feature.
+        ("the finished part's state", middle(Some(3)), 2, missing),
+        (
+            "a face without its boundary",
+            without_body_kinds(middle(Some(2)), |records| {
+                records["faces"][0]["loops"] = json!({"kind": "partial_unspecified", "loops": []});
+            }),
+            2,
+            "is incomplete: the boundaries of 1 face are not stored whole",
+        ),
     ] {
-        let (plain, _) = convert(
-            &model,
-            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(MeasuringEvaluator::default())),
-        );
         let (document, report) = convert_custom(&model);
-        assert_eq!(steps_of(&document), steps_of(&plain), "{report:?}");
+        let row = &report.outcome().unwrap().features[at];
+        assert_eq!(
+            row.status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{case}: {report:?}"
+        );
         assert!(
-            losses_coded(&report, "history/cut-off-by-custom-feature").is_empty(),
-            "{report:?}"
+            row.reason.as_deref().unwrap().contains(why),
+            "{case}: {:?}",
+            row.reason
+        );
+        assert!(
+            losses_coded(&report, "history/frozen-step").is_empty()
+                && losses_coded(&report, "history/cut-off-by-custom-feature").is_empty(),
+            "{case}: {report:?}"
+        );
+        assert!(
+            steps_of(&document)
+                .iter()
+                .all(|(_, name)| !matches!(*name, "Unsupported step" | "Join")),
+            "{case}: {document}"
         );
     }
 }
