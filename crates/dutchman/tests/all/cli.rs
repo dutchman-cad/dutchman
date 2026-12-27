@@ -733,6 +733,30 @@ fn convert_leaves_no_file_when_the_input_has_no_geometry() {
 }
 
 #[test]
+fn convert_says_a_design_without_geometry_is_empty_in_text_and_json() {
+    let _integration_test = crate::parallel_test();
+    let input = fixture("empty_export.step");
+    let output = scratch("no-shapes.solidcraft");
+
+    let text = dutchman(&["convert", &input, output.to_str().unwrap()]);
+    assert_eq!(text.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&text.stderr);
+    assert!(stderr.contains("contains no shapes"), "{stderr}");
+
+    let out = dutchman(&["convert", "--json", &input, output.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let report = json_of(&out);
+    assert_eq!(report["ok"], false);
+    assert_eq!(report["error"]["cause"], "empty_export");
+    assert_eq!(report["error"]["stage"], "input");
+    assert!(report["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("contains no shapes"));
+    assert!(!output.exists(), "no output file is created on failure");
+}
+
+#[test]
 fn convert_reports_what_became_of_the_history() {
     let _integration_test = crate::parallel_test();
     let input = concat!(
@@ -4494,7 +4518,8 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
         .unwrap()
         .contains(&format!("--part {first}")));
 
-    // That part alone fails; the others convert.
+    // That part alone fails; the others convert, and none of them is blamed for the link whose
+    // shape is not read. A part without geometry of its own is refused, never written empty.
     let scratch = tempfile::tempdir().unwrap();
     for (number, _) in &names {
         let output = scratch.path().join(format!("part{number}.sc"));
@@ -4520,7 +4545,17 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
         if failing.contains(number) {
             assert_eq!(result["ok"], false, "{result}");
             assert_eq!(result["error"]["kind"], "restate");
-        } else if !is_container {
+        } else if is_container {
+            assert_eq!(result["ok"], false, "part {number}: {result}");
+            assert!(
+                matches!(
+                    result["error"]["kind"].as_str(),
+                    Some("assembly" | "no_geometry")
+                ),
+                "part {number}: {result}"
+            );
+            assert!(!output.exists());
+        } else {
             assert_eq!(result["ok"], true, "part {number}: {result}");
             assert!(output.is_file());
         }
@@ -5113,7 +5148,7 @@ fn a_conversion_the_machine_cannot_finish_stops_early_naming_the_largest_parts()
     assert!(stderr.contains("--part N"), "{stderr}");
     assert!(!output.exists());
     // The override converts anyway; so does converting one part. The whole design lacks a
-    // linked file, the part alone does not.
+    // linked file and the shape of a link that shows another link, the part alone does not.
     let mut forced = args.to_vec();
     forced.push("--no-memory-check");
     assert_eq!(dutchman_with(&forced, &env).status.code(), Some(3));
@@ -5462,7 +5497,7 @@ fn automatic_assembly_workers_use_the_synthetic_free_memory_budget() {
         ],
         &[("DUTCHMAN_TEST_MEMORY", "100000000,500000000")],
     );
-    // The assembly links a file that isn't there.
+    // The design is written; the shape of a link that shows another link is not read yet.
     assert_eq!(
         out.status.code(),
         Some(3),
@@ -7113,6 +7148,55 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
                 requested.to_str().unwrap()
             );
             assert!(dutchman::batch::text(&report, false).contains("saved as"));
+        }
+    }
+}
+
+/// Written out, an assembly without its part files would be an empty design that looks
+/// finished.
+#[test]
+fn an_assembly_without_any_of_its_part_files_is_refused() {
+    let _integration_test = crate::parallel_test();
+    for (assembly, part) in [
+        ("freecad-1.1.4-A01/A01a.FCStd", "P01a"),
+        ("alibre-asm-cc0/asm_two.AD_ASM", "asm_box"),
+    ] {
+        if assembly.ends_with(".FCStd") && !cfg!(feature = "freecad") {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // Parts are also looked for in the folders above the assembly's own.
+        let folder = dir.path().join("a/b/c/d");
+        std::fs::create_dir_all(&folder).unwrap();
+        let input = folder.join(std::path::Path::new(assembly).file_name().unwrap());
+        std::fs::copy(fixture(assembly), &input).unwrap();
+        let mut targets = vec![("solidcraft", "sc")];
+        if cfg!(feature = "freecad") {
+            targets.push(("freecad", "FCMacro"));
+        }
+        for (target, extension) in targets {
+            let output = dir.path().join(format!("assembly.{extension}"));
+            let out = dutchman(&[
+                "convert",
+                input.to_str().unwrap(),
+                output.to_str().unwrap(),
+                "--to",
+                target,
+                "--no-verify",
+                "--no-memory-check",
+                "--json",
+                "--quiet",
+            ]);
+            let report = json_of(&out);
+            assert_eq!(out.status.code(), Some(1), "{assembly}: {report}");
+            assert_eq!(report["ok"], false, "{assembly}: {report}");
+            let message = report["error"]["message"].as_str().unwrap();
+            assert!(
+                message.contains("none of the assembly's parts could be found or read"),
+                "{assembly}: {message}"
+            );
+            assert!(message.contains(part), "{assembly}: {message}");
+            assert!(!output.exists(), "{assembly}: {target}");
         }
     }
 }

@@ -6,10 +6,13 @@ mod counts;
 mod diagnostics;
 mod doctor;
 mod drawings;
+#[cfg(feature = "freecad")]
+mod freecad_missing;
 mod from_solidcraft;
 mod link_record;
 mod mcp;
 mod module;
+mod module_export;
 mod onshape;
 mod onshape_bearer;
 mod preflight;
