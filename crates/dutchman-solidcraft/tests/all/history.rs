@@ -44067,7 +44067,7 @@ fn an_assumed_start_stays_only_where_the_shape_confirms_it() {
                 json!([])
             };
             feature["definition"]["operation"]["value"]["origin"] = json!({
-                "kind":"plane", "value":{"inputs":inputs, "after":[],
+                "kind":"plane", "value":{"inputs":inputs, "after":[], "resolved_in":{},
                     "resolved":{"origin":{"x":0.0,"y":0.0,"z":11.0},
                         "normal":{"x":0.0,"y":0.0,"z":1.0},
                         "x_axis":{"x":1.0,"y":0.0,"z":0.0}}}});
