@@ -146,6 +146,9 @@ the stated surface; otherwise the step stops with that reason. When a Split Body
 Face, Replace Face, or Delete Face pick states its surface and the picked point, and several input
 faces lie on that surface, the one face whose boundary holds the point is taken. A point in no face
 or in two, or a face whose boundary is not read, stops the step with the same reason.
+A Shell states only the faces it removes. When the part has several bodies, the shell works on the
+body that holds all of those faces in the model right before it. That body needs a name of its own
+from an earlier step; otherwise the step stops with that reason.
 
 The reader also retains more box, Pipe, unequal-wall Shell, and UnStitch definitions in
 neutral history. These still need the operands and feature forms Dutchman supports;
@@ -627,7 +630,8 @@ end on a face's surface maps as a pick of that face; other plane ends (a constru
 or point) map as a blind distance from the extrude's start to the plane, on SolidCraft 0.46
 or newer, on either side of a two-sided extrude whose other side is blind. Older targets keep
 the stored geometry and name the release. Tilted plane ends and native,
-generated, or historical vertex selections are not supported yet. Symmetric To Object ends
+generated, or historical vertex selections are not supported yet. An end at a point with an offset is
+refused, because the file doesn't say on which side of the point the extrude ends. Symmetric To Object ends
 remain unsupported. A two-sided extrude whose end against the sketch normal reaches a face or
 plane, with a blind other side, runs against the normal to that end with the blind side as its
 second distance. On SolidCraft 0.52 and newer targets, two-sided extrudes with two non-blind ends, or through all against the normal,
@@ -743,6 +747,9 @@ source's bodies with the result of the Split itself, not with the import placed 
 Each piece is told apart by which side of the plane its vertices lie on, and the plane is written
 facing the piece that the source treats as the split body: the one with its id, or else its name. A piece whose body
 has a placement of its own is placed by it first, so a piece of a moved body is named too.
+A Split Body by a plane needs only the list of bodies right before it, so it also works when that
+model is too large to read face by face. A Split Face whose tool is picked as a body by Fusion's own
+record is left out with its reason, and the features after it can keep their history.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
@@ -906,6 +913,27 @@ including across a closed curve's seam. Dutchman checks that both ends lie on th
 carrier and preserves a stated traversal direction. Without ends, the sketch
 arrangement must still prove the fragment numbering. Coincident ends remain
 unsupported because they do not distinguish an empty span from a complete turn.
+
+A line that stops beside another line or an arc is stated with its own end, while the piece it
+cuts off ends on its own curve, less than a millionth of a millimeter away. Where a line runs
+into an arc without a corner, rounding can put the line's cut as far from the arc's end. When
+an outline of such pieces doesn't close exactly, Dutchman joins two ends up to 0.000001 mm
+apart, but only when no other end of the outline lies within 0.00001 mm of either, and only
+when the closed outline is wider than the gaps. An end that stops this close beside a curve
+also divides it when the source counts the piece. The curves are not moved: SolidCraft joins
+curves this close itself. An outline that closes exactly is read as before, and one with a
+wider gap, a second end nearby, or a spline is still refused with "fragment boundary is not
+uniquely closed". When the pieces have no stated ends and the count still doesn't fit, the
+refusal says "the source divides this curve at", and picks that run along each other keep their
+"coincident" refusal. The same reading applies to outlines of curve pieces from every format;
+the distances were measured on Fusion designs only.
+
+A hole that touches the region's outline in a point, such as a circle tangent to a side of its
+plate or a rectangle that meets a notch corner to corner, is stated by Fusion as part of the outer
+boundary. Dutchman reads the outline and its holes from it when the exact lines, arcs, and circles
+prove that they touch only there. A circle or ellipse that touches the outline can be stated in
+pieces or as one use of the whole curve; both give the same region. Two areas that are joined only
+in a point, and a hole that cuts the region in two by touching it twice, are refused.
 
 Splines take part in this too. Dutchman computes where a spline crosses the lines, circles,
 arcs, ellipses, and other splines of the sketch, and numbers the pieces of a spline along its
@@ -1613,6 +1641,14 @@ that edge; spline and elliptical edges can only be read this way. Otherwise the 
 blocked, and the reason gives the number of candidates. A face beside the edge that cannot be read
 afterward proves nothing, and nothing is read without both states.
 
+Two bodies can have an edge or a full circle each in one place: a body and its copy, or bodies
+that touch along an edge. The point that finds the picked edge then finds both. Dutchman takes the
+edge on the body that holds the picked edge in the stored state, when the history makes that body
+under a name of its own, and looks for all other edges of the feature on their own bodies too. The
+feature stays blocked when one of those bodies is not known, has two edges there itself, or no
+longer has the whole edge because an earlier group of the feature shortened it. A sweep path, a
+variable fillet, and a fillet or chamfer with two different setbacks stay blocked too.
+
 When the stored state before a fillet or chamfer does not describe a picked edge, the edge can
 come from an earlier stored state. Every state in between must record that nothing changed; a
 changed body, name, or placement ends the search, and an ambiguous match is still refused.
@@ -1772,6 +1808,10 @@ A grounding, a motion link, a geometric relationship, and a cut or copy of a com
 no body's shape. Dutchman reports such a step as not needed, and it doesn't count it between two
 stored states, so the difference can still belong to the one step that builds something there.
 A cut or copy of bodies is a different kind of step and is not treated this way.
+
+The removal of a component gives no body to another component, so it leaves no doubt which component
+the bodies of the earlier steps belong to. That doesn't show that it changes no body. Between two
+stored states it counts as a step that may have.
 
 A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
 several times. Every face of the one body it made must then lie exactly where the step's own
