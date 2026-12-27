@@ -1097,8 +1097,9 @@ pub(super) fn region_loops(
     let mut beside = Beside::Divide(None);
     uses_named(boundary, geometries, labels, &paths, &mut beside)
         .and_then(|mut read| {
+            let overlap = read.overlap.take();
             let reason = match read_region(&read, hole, joined) {
-                Err(reason) => reason,
+                Err(reason) => overlap.unwrap_or(reason),
                 found => return found,
             };
             if !join_ends(&mut read.rows) {
@@ -1234,6 +1235,9 @@ struct Uses<'a> {
     /// The carrier and the used part of it, for each entry of `rows`.
     spans: Vec<(Curve<'a>, Curve<'a>)>,
     duplicates: usize,
+    /// Why the boundary is refused if joining its near ends doesn't close it: picks run just past
+    /// each other, and dividing them there left it open.
+    overlap: Option<String>,
 }
 
 /// Where `points` cut `c`, as sorted parameters of `c`.
@@ -1568,24 +1572,23 @@ fn uses_named<'a>(
         };
         uses.push((row, start, end));
     }
+    let mut open = None;
     if let Some(refusal) = overlap {
-        let open = || {
-            format!(
-                "{refusal}: two picked pieces run along one stretch, and using each stretch once \
-                 does not make one closed outline"
-            )
-        };
+        let refusal = format!(
+            "{refusal}: two picked pieces run along one stretch, and using each stretch once \
+             does not make one closed outline"
+        );
         let stated = (uses.clone(), spans.clone());
-        let divided = split_overlaps(&mut uses, &mut spans).and_then(|dropped| {
-            chain(uses.clone(), duplicates + dropped).map_err(|_| open())?;
-            Ok(dropped)
-        });
-        match divided {
-            Ok(dropped) => duplicates += dropped,
+        let dropped = split_overlaps(&mut uses, &mut spans)?;
+        if chain(uses.clone(), duplicates + dropped).is_ok() {
+            duplicates += dropped;
+        } else if slight && matches!(beside, Beside::Divide(_)) {
             // The ends can lie too close together to divide the pieces there, and too far apart
             // to be one corner. `region_loops` joins such ends.
-            Err(_) if slight && matches!(beside, Beside::Divide(_)) => (uses, spans) = stated,
-            Err(reason) => return Err(reason),
+            (uses, spans) = stated;
+            open = Some(refusal);
+        } else {
+            return Err(refusal);
         }
     }
     split_at_seams(&mut uses, &mut spans);
@@ -1593,6 +1596,7 @@ fn uses_named<'a>(
         rows: uses,
         spans,
         duplicates,
+        overlap: open,
     })
 }
 
@@ -2139,9 +2143,21 @@ mod tests {
             assert_eq!(names(ring).len(), 5, "{past}");
         }
         // Whole-curve readers join no ends, and a missing piece leaves the outline open.
-        assert!(super::ring(&boundary, &curves(1.92e-7)).is_err());
+        assert_coincident(&boundary, &curves(1.92e-7), "circles");
         let open = json!([arc, quarter(1), quarter(3)]);
-        assert!(region(&open, &curves(1.92e-7)).is_err());
+        for past in [1.92e-7, 8e-6, 1.5e-5] {
+            let refusal = region(&open, &curves(past)).unwrap_err();
+            assert!(
+                refusal.starts_with("coincident fragment circles are not supported yet"),
+                "{past}: {refusal}"
+            );
+        }
+        // Pieces that state opposite directions along their stretch are refused for that.
+        let against = json!([{"entity":"arc","reversed":true}, quarter(1), quarter(2), quarter(3)]);
+        assert_eq!(
+            region(&against, &curves(8e-6)).unwrap_err(),
+            "two picks of one stretch state opposite directions"
+        );
     }
 
     #[test]
@@ -2170,7 +2186,11 @@ mod tests {
         };
         assert!(short(10. - 5e-6, 10.).is_ok());
         // An outline that would run back over it is none.
-        assert!(short(10. - 5e-6, 10. - 5e-6).is_err());
+        let refusal = short(10. - 5e-6, 10. - 5e-6).unwrap_err();
+        assert!(
+            refusal.starts_with("coincident fragment carriers are not supported yet"),
+            "{refusal}"
+        );
     }
 
     #[test]

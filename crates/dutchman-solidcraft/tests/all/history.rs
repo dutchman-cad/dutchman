@@ -8812,6 +8812,74 @@ fn a_design_region_that_nearly_closes_becomes_an_extrude_or_a_revolve() {
     }
 }
 
+/// A rectangle `2 * half` by 10 mm, picked as one design region and extruded by 4 mm. Its first
+/// side is two lines on one line, and the second one starts `past` before the first one ends.
+fn overlapping_side_region(half: f64, past: f64) -> Model {
+    with_design(&unstated_loops(&[], false), |wire| {
+        let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+        let sample = entities[0].clone();
+        let (from, middle, to) = (5.0, 5.0 + half, 5.0 + 2.0 * half);
+        let outer: Vec<Value> = [
+            ([from, 0.0], [middle, 0.0]),
+            ([middle - past, 0.0], [to, 0.0]),
+            ([to, 0.0], [to, -10.0]),
+            ([to, -10.0], [from, -10.0]),
+            ([from, -10.0], [from, 0.0]),
+        ]
+        .into_iter()
+        .zip(1..)
+        .map(|((start, end), key)| {
+            let id = json!(format!("f3d:model:sketch-entity#{key}"));
+            let mut row = sample.clone();
+            row["id"] = id.clone();
+            row["definition"] = json!({"kind": "free", "value": {"kind": "line", "value": {
+                "start": {"u": start[0], "v": start[1]}, "end": {"u": end[0], "v": end[1]}}}});
+            match entities.iter().position(|known| known["id"] == id) {
+                Some(at) => entities[at] = row,
+                None => entities.push(row),
+            }
+            // Fusion states a curve it uses whole without a piece number.
+            json!({"entity": id})
+        })
+        .collect();
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["definition"]["operation"]["kind"] == "extrude")
+            .unwrap();
+        feature["definition"]["operation"]["value"]["profile"] = json!({
+            "at": {"kind": "input"}, "picks": {"kind": "named", "value": [{"target": {
+                "kind": "sketch_region",
+                "value": {"sketch": SKETCH, "region": {"outer": outer, "holes": []}}}}]}});
+    })
+}
+
+#[test]
+fn solidcraft_closes_an_outline_whose_lines_run_just_past_each_other() {
+    let _integration_test = crate::parallel_test();
+    let cli = solidcraft();
+    // On long lines the overlap is too short to divide them, and their ends are joined. On short
+    // ones it becomes a piece of its own.
+    for (half, past) in [(100.0, 8.9e-6), (100.0, 3.5e-6), (10.0, 8.9e-6)] {
+        let writer = SolidCraftWriter::new().verification(Verification::Off);
+        let (design, report) = written_with(&overlapping_side_region(half, past), &writer);
+        assert_eq!(
+            status_and_reason(&report, "Block").0,
+            dutchman_core::FeatureStatus::Mapped,
+            "{half} {past}: {report:?}"
+        );
+        let Some(cli) = &cli else { continue };
+        let got = volumes(cli, &design);
+        let want = 2.0 * half * 10.0 * 4.0;
+        assert_eq!(got.len(), 1, "{half} {past}: {got:?}");
+        assert!(
+            (got[0] - want).abs() / want < 1e-3,
+            "{half} {past}: {got:?} vs {want}"
+        );
+    }
+}
+
 /// The same square with a line that ends inside it and a circle on the end of that line, all
 /// stated as one boundary: it runs along the line both ways and around the circle once.
 fn bridged_hole_history() -> Model {
