@@ -6196,8 +6196,7 @@ mod mesh_only_tests {
                 design::feature(
                     1,
                     "Profile",
-                    json!({"kind": "sketch", "value": {"sketch":
-                        {"kind": "planar", "sketch": design::sketch_id(1)}}}),
+                    json!({"kind": "sketch", "value": design::sketch_id(1)}),
                 ),
                 design::feature(
                     2,

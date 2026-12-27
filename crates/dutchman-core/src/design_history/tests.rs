@@ -2873,10 +2873,13 @@ fn a_mesh_step_that_nothing_later_uses_is_left_without_a_row() {
     for (later, rows_left) in [(None, 0), (Some("f3d:Convert Mesh"), 2)] {
         let mut features = vec![feature(1, "Mesh", native("f3d:Mesh"))];
         features.extend(later.map(|kind| feature(2, "Later", native(kind))));
-        let mut ir = design_only(features, Vec::new(), None);
+        let ir = design_only(features, Vec::new(), None);
         let mut report = Report::default();
-        project(&mut ir, &mut report).unwrap();
-        assert_eq!(rows(&ir).len(), rows_left, "{later:?}");
+        let rows = match super::project(&ir, &mut report) {
+            Some((rows, _)) => rows["features"].as_array().unwrap().len(),
+            None => 0,
+        };
+        assert_eq!(rows, rows_left, "{later:?}");
     }
 }
 

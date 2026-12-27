@@ -837,7 +837,7 @@ fn points_on(
         let surface = super::faces::historical_carrier(ctx, feature, Some(&one))
             .and_then(|row| row.get("surface"));
         let kind = surface.and_then(|surface| surface.get("kind")?.as_str());
-        let found = if matches!(kind, Some("cone" | "sphere" | "torus")) {
+        let found = if matches!(kind, Some("cone" | "sphere" | "torus" | "nurbs")) {
             // One circle around such a face is flat, but the face is not.
             Err(if planar_only {
                 MOVE_NOT_FLAT
