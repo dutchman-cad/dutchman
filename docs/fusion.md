@@ -861,9 +861,11 @@ into the part as a plane, so the step no longer follows the other component:
 - Otherwise the current positions count, of the very occurrence the pick names. When cadmpeg
   couldn't confirm them, or knows the face by its name alone, the step stays at that position and
   the report names it (`history/foreign-plane-unsure`), unless the step left a cap there.
-- The history stops at the step when neither gives a position, when the face isn't flat, when the
-  step's own component is another than the part's, or when two ends state positions and nothing says
-  which is which. An offset from such a start face isn't supported yet.
+- The history stops at the step when neither gives a position, when the face isn't flat, or when two
+  ends state positions and nothing says which is which. An offset from such a start face isn't
+  supported yet.
+- A step of another component than the part's stops as well, unless it was drawn in the part's
+  coordinates and the file states the position for the one face it ends at.
 
 cadmpeg can also state such a position, or say that it couldn't confirm one, for a face without
 naming its component: it then lies in another copy of the step's own component. That step used to

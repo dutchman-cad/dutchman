@@ -6037,11 +6037,16 @@ fn slice(
                 serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
             let uses = solved_plane::uses(&definition, &model.ir.design);
             // Faces of other components are placed only for a step in the part's own coordinates.
-            // The faces of a visiting step can show that it was drawn there too. Its component is
-            // not the part's, so only a place that the file states for the face counts then.
+            // A step of another component is drawn there too when its faces show it, or when that
+            // component is at the part's place. Then only a place that the file states for the
+            // face counts, because the rest is stated from the step's own component.
+            let unmoved = || match placed.get(id) {
+                Some(by) => *by == IDENTITY,
+                None => rows.get(id).is_some_and(|entry| beside(entry.row)),
+            };
             let limits = if rows.get(id).is_some_and(|entry| in_part(entry.row)) {
                 foreign_face::limits(&definition)
-            } else if placed.get(id) == Some(&IDENTITY) {
+            } else if unmoved() {
                 foreign_face::stated_end(&definition)
             } else {
                 Vec::new()
