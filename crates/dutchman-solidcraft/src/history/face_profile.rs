@@ -3706,14 +3706,94 @@ fn straight_runs(lines: Vec<(V3, V3)>) -> Vec<(V3, V3)> {
     runs.into_iter().map(|(a, b, _)| (a, b)).collect()
 }
 
+/// `edges` with every circle that is stored as several arcs, end to end, made whole. SolidCraft
+/// keeps no point on a circle where nothing else ends.
+fn with_whole_circles(edges: &[Edge]) -> Vec<Edge> {
+    let mut left: Vec<&Edge> = edges.iter().collect();
+    let mut whole = Vec::new();
+    let mut kept = Vec::new();
+    while !left.is_empty() {
+        let first = left.remove(0);
+        let Edge::Arc {
+            start,
+            center,
+            radius,
+            axis,
+            ..
+        } = first
+        else {
+            kept.push(first.clone());
+            continue;
+        };
+        // The ends of an arc of the same circle, in the order of a turn about `axis`.
+        let ends = |edge: &Edge| match edge {
+            Edge::Arc {
+                start,
+                end,
+                center: other,
+                radius: size,
+                axis: about,
+                ..
+            } if close(*center, *other)
+                && (radius - size).abs() <= NEAR
+                && (dot(*axis, *about).abs() - 1.0).abs() <= ANGLE =>
+            {
+                let forward = (dot(*axis, *about) > 0.0) == (edge_sweep(edge) > 0.0);
+                Some(if forward {
+                    (*start, *end)
+                } else {
+                    (*end, *start)
+                })
+            }
+            _ => None,
+        };
+        let Some((from, mut at)) = ends(first) else {
+            kept.push(first.clone());
+            continue;
+        };
+        let mut turn = edge_sweep(first).abs();
+        let mut pieces = Vec::new();
+        while !close(at, from) {
+            let next = left.iter().enumerate().find_map(|(k, edge)| {
+                let (start, end) = ends(edge).filter(|_| !pieces.contains(&k))?;
+                close(start, at).then_some((k, end, edge_sweep(edge).abs()))
+            });
+            let Some((k, end, part)) = next else {
+                break;
+            };
+            pieces.push(k);
+            at = end;
+            turn += part;
+        }
+        if pieces.is_empty() || !close(at, from) || (turn - TAU).abs() > TURN_SLACK {
+            kept.push(first.clone());
+            continue;
+        }
+        pieces.sort_unstable();
+        for k in pieces.into_iter().rev() {
+            left.remove(k);
+        }
+        whole.push(Edge::Circle {
+            start: *start,
+            mid: sub(scale(*center, 2.0), *start),
+            center: *center,
+            radius: *radius,
+            axis: *axis,
+        });
+    }
+    kept.extend(whole);
+    kept
+}
+
 /// Whether `named`, the edges SolidCraft names for a face, are exactly the face's edges: each
 /// lies along one of them, and together they run its whole length. SolidCraft may split a
 /// circle in two, and measures a curved edge from its mesh: a short arc can come back as a
 /// single chord. Straight runs are joined on both sides before comparing endpoints;
 /// an arc or circle is covered by the turn its pieces span about its center.
 fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
+    let face_edges = with_whole_circles(&face.edges);
     let source_lines = straight_runs(
-        face.edges
+        face_edges
             .iter()
             .filter_map(|edge| match edge {
                 Edge::Line { start, end } => Some((*start, *end)),
@@ -3751,10 +3831,9 @@ fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
     {
         return false;
     }
-    let mut covered = vec![0.0; face.edges.len()];
+    let mut covered = vec![0.0; face_edges.len()];
     for rebuilt in curved {
-        let mut along = face
-            .edges
+        let mut along = face_edges
             .iter()
             .enumerate()
             .filter(|(_, edge)| lies_on(edge, rebuilt));
@@ -3769,7 +3848,7 @@ fn bounds(face: &Boundary, named: &[&ReplayedEdge]) -> bool {
             *total += part;
         }
     }
-    face.edges
+    face_edges
         .iter()
         .zip(&covered)
         .all(|(edge, total)| match edge {
@@ -5945,6 +6024,57 @@ mod tests {
             &square_boundary(false),
             &split.iter().collect::<Vec<_>>()
         ));
+    }
+
+    #[test]
+    fn a_circle_stored_as_arcs_matches_a_whole_one() {
+        let at = |radius: f64, turn: f64| about_z(radius, turn, 0.0);
+        let arc = |radius: f64, from: f64, to: f64| Edge::Arc {
+            start: at(radius, from),
+            mid: at(radius, (from + to) / 2.0),
+            end: at(radius, to),
+            center: [0.0; 3],
+            radius,
+            axis: if to > from {
+                [0.0, 0.0, 1.0]
+            } else {
+                [0.0, 0.0, -1.0]
+            },
+        };
+        let whole = |radius: f64| ReplayedEdge {
+            start: at(radius, 0.4),
+            mid: at(radius, 0.4 + TAU / 2.0),
+            end: at(radius, 0.4),
+            length: TAU * radius,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let quarter = TAU / 4.0;
+        let ring = |outer: Vec<Edge>| Boundary {
+            // The inner circle runs the other way, in two unequal pieces.
+            edges: [
+                outer,
+                vec![arc(5.0, 0.0, -quarter), arc(5.0, -quarter, -TAU)],
+            ]
+            .concat(),
+            ..quarter_disc()
+        };
+        let named = [whole(8.0), whole(5.0)];
+        let named: Vec<&ReplayedEdge> = named.iter().collect();
+        let quarters = |turns: [usize; 4]| -> Vec<Edge> {
+            (turns.iter().map(|k| *k as f64 * quarter))
+                .map(|from| arc(8.0, from, from + quarter))
+                .collect()
+        };
+        assert!(bounds(&ring(quarters([0, 1, 2, 3])), &named));
+        // The order and the direction the pieces are stored in don't matter.
+        let mut mixed = quarters([2, 0, 3, 1]);
+        mixed[1] = arc(8.0, quarter, 0.0);
+        assert!(bounds(&ring(mixed), &named));
+        // A piece missing, or one stored twice, is no whole circle.
+        assert!(!bounds(&ring(quarters([0, 1, 2, 3])[..3].to_vec()), &named));
+        assert!(!bounds(&ring(quarters([0, 1, 2, 2])), &named));
     }
 
     #[test]
