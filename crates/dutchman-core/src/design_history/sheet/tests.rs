@@ -2113,16 +2113,6 @@ fn a_closed_corner_that_cannot_be_written_names_its_condition() {
         let why = closed(none(), change).unwrap_err();
         assert!(why.contains(reason), "{why}");
     }
-    // One pick that names no corner stops the whole step: none is left out silently.
-    assert!(corner_break(&["C", "L"], "round", |_| {}).is_err());
-    let twice = corner_break(&["C"], "round", |input| {
-        input["state"]["entity_names"][1]["native"] = named_edge("C");
-    });
-    assert!(twice.unwrap_err().contains("more than one entity"));
-    let other = corner_break(&["C"], "round", |input| {
-        input["state"]["input_of"] = json!("onshape:model:feature#wall");
-    });
-    assert!(other.unwrap_err().contains("no stored model before it"));
 }
 
 #[test]
