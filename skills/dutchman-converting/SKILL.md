@@ -21,6 +21,15 @@ those sides is not supported yet, so the final STEP geometry remains.
 
 # Converting CAD files with Dutchman
 
+After a failed or incomplete Fusion `.f3d`/`.f3z` conversion, or lost timeline steps,
+text-mode commands suggest `dutchman addin install fusion` once per batch. JSON and
+quiet mode omit this hint. If the person has Fusion, the separate DutchmanExport
+add-in often keeps more timeline steps. The desktop result card opens **Export
+from inside Fusion**, also available through Settings' **How to use it**. This is
+separate from CAD Lifeboat's bulk exporter. Follow [the seven steps](https://github.com/dutchman-cad/dutchman/blob/main/docs/fusion.md#export-from-inside-fusion).
+The `.steps-to-report.json` file describes steps without names; ask the person to
+review it before sharing, and never send it automatically.
+
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression
@@ -1621,9 +1630,12 @@ Onshape API-key JSON config diagnostics name the file, line, and key and describ
 what value is expected, without printing credential values. Unknown keys produce a
 warning and are ignored; existing API-key settings continue to work.
 
-When running the CLI as a process, exit code `3` means **converted with unplaced
-parts**. Keep the output and report the part names and counts in
-`completeness.unplaced`. Codes `0` and `3` both produce a design; see the
+When running the CLI as a process, exit code `3` means **converted with missing linked
+parts, unplaced parts, or missing geometry**. Keep the output and report the names,
+counts, and reasons in `missing_linked_components`, `completeness.left_out`,
+`completeness.unplaced`, and `missing_geometry`. Missing linked parts alone keep
+the existing JSON values, including `ok: true`, despite exit code `3`.
+Codes `0` and `3` both produce a design; see the
 [exit-code table](https://github.com/dutchman-cad/dutchman/blob/main/docs/command-line.md#calling-dutchman-from-another-application).
 
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed

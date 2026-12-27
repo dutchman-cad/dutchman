@@ -23,6 +23,13 @@ class ClassifyTest(unittest.TestCase):
         for code, report in ((1, refused), (3, refused), (3, None), (0, None)):
             self.assertEqual(corpus_convert.classify(code, report, ""), "failed")
 
+    def test_a_design_dutchman_stopped_for_memory_needs_memory(self):
+        for message in ("this conversion needs about 20 GB of memory",
+                        "stopped before this computer ran out of memory: 1.1 GB left free while this "
+                        "conversion held 14.2 GB"):
+            report = {"ok": False, "error": {"message": message}}
+            self.assertEqual(corpus_convert.classify(2, report, ""), "needs_memory")
+
 
 def design(path, features, occurrences=(), blobs=None):
     with zipfile.ZipFile(path, "w") as z:

@@ -2,7 +2,7 @@
 # Repackages the release archive; nothing is compiled. After a release, run
 # packaging/arch/update.sh <version> to set pkgver and the checksums (see docs/releasing.md).
 pkgname=dutchman-bin
-pkgver=0.6.5
+pkgver=0.6.6
 pkgrel=1
 pkgdesc='Converts CAD designs from other programs into editable SolidCraft designs (prebuilt release)'
 arch=('x86_64' 'aarch64')
@@ -17,13 +17,13 @@ options=('!strip' '!debug')
 source=('dutchman.desktop'
         'dutchman.svg'
         'dutchman-sync.svg')
-source_x86_64=("dutchman-$pkgver-x86_64-unknown-linux-gnu.tar.gz::$url/releases/download/v$pkgver/dutchman-$pkgver-x86_64-unknown-linux-gnu.tar.gz" "dutchman-electronics-0.3.0-x86_64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman-electronics/releases/download/v0.3.0/dutchman-electronics-0.3.0-x86_64-unknown-linux-gnu.tar.gz")
-source_aarch64=("dutchman-$pkgver-aarch64-unknown-linux-gnu.tar.gz::$url/releases/download/v$pkgver/dutchman-$pkgver-aarch64-unknown-linux-gnu.tar.gz" "dutchman-electronics-0.3.0-aarch64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman-electronics/releases/download/v0.3.0/dutchman-electronics-0.3.0-aarch64-unknown-linux-gnu.tar.gz")
+source_x86_64=("dutchman-$pkgver-x86_64-unknown-linux-gnu.tar.gz::$url/releases/download/v$pkgver/dutchman-$pkgver-x86_64-unknown-linux-gnu.tar.gz" "dutchman-electronics-0.5.0-x86_64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman-electronics/releases/download/v0.5.0/dutchman-electronics-0.5.0-x86_64-unknown-linux-gnu.tar.gz")
+source_aarch64=("dutchman-$pkgver-aarch64-unknown-linux-gnu.tar.gz::$url/releases/download/v$pkgver/dutchman-$pkgver-aarch64-unknown-linux-gnu.tar.gz" "dutchman-electronics-0.5.0-aarch64-unknown-linux-gnu.tar.gz::https://github.com/dutchman-cad/dutchman-electronics/releases/download/v0.5.0/dutchman-electronics-0.5.0-aarch64-unknown-linux-gnu.tar.gz")
 sha256sums=('90fabfb61237df80a1a28f752999834e6769978044470621b8b75c65ab48bdf1'
             '904c8d8ef916b46fd136eca1054a970318d63a3376b069d2571835245af36420'
             '855e620cf5b519766efddc15081d41efc4aaf297939cd3774e572c8fdc33d856')
-sha256sums_x86_64=('eb5141815879fccb7c6d0e1596472e88b5859e774d4faa970cb92a2e91d12795' '0e3a8a7583e43a1232115317ded55720fad45be8f9c11280e68339031bd51fb0')
-sha256sums_aarch64=('7804624360e91a001833580a1f0006461cd62288c420619ee02f6247571eae48' 'f2e7e69bc3c96446de8ac1e0ec64ac8f2e2e030e00c61706bbcedc6d566c90b5')
+sha256sums_x86_64=('2af38764f88c477209a37a52acbb0edfa3bb449094a1dbf353616170686a7f43' 'f4f9b1349b8a13d176e4fad29f853d2e08ef4cf798c64228271524a031c76088')
+sha256sums_aarch64=('14579acb716c9d9868ed8f627359071511c2bdb7d7ed241f25878cff38a85c1a' 'c0fc6dd98ceed4a848431f5a5b2cdea3539560ebdb447c52217089df7a5617a0')
 
 package() {
   local dir="$srcdir/dutchman-$pkgver-$CARCH-unknown-linux-gnu"
@@ -31,7 +31,7 @@ package() {
   for program in dutchman dutchman-mcp dutchman-gui dutchman-sync dutchman-web; do
     install -Dm755 "$dir/$program" "$pkgdir/usr/bin/$program"
   done
-  install -Dm755 "$srcdir/dutchman-electronics-0.3.0-$CARCH-unknown-linux-gnu/dutchman-electronics" "$pkgdir/usr/bin/dutchman-electronics"
+  install -Dm755 "$srcdir/dutchman-electronics-0.5.0-$CARCH-unknown-linux-gnu/dutchman-electronics" "$pkgdir/usr/bin/dutchman-electronics"
   mkdir -p "$pkgdir/usr/share/licenses/$pkgname"
   cp -R "$dir/THIRD-PARTY" "$pkgdir/usr/share/licenses/$pkgname/"
   install -Dm644 "$srcdir/dutchman.desktop" "$pkgdir/usr/share/applications/dutchman.desktop"
