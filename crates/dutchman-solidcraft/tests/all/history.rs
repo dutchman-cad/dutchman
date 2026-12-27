@@ -26390,6 +26390,80 @@ fn solidcraft_cuts_unequal_chamfers_on_the_faces_the_source_shows() {
     }
 }
 
+/// [`chamfered_cube`] with a chamfer of 1 mm and `degrees` whose source offsets the faces and
+/// states the direction `flip`. The source body has the setbacks `cut` taken off.
+fn offset_face_chamfer(degrees: f64, flip: bool, cut: (f64, f64)) -> Model {
+    let spec = json!({"kind": "distance_angle", "distance": 1.0, "angle": degrees.to_radians()});
+    change_design_operation(chamfered_cube(spec, Some(cut)), "chamfer", |operation| {
+        for set in operation["sets"].as_array_mut().unwrap() {
+            set["measure"] = json!({"kind": "offset_faces"});
+            set["flip"] = json!({"kind": "literal", "value": flip});
+        }
+    })
+}
+
+/// The source's final body, not the direction its step states, decides the side of a chamfer by
+/// a distance and an angle that offsets its faces. Whatever the stated direction, the cut sits
+/// where the body has it. Where the body has it on neither side, as with an angle that opens
+/// from the other face, the step is refused.
+#[test]
+fn solidcraft_cuts_an_offset_face_angle_only_where_the_source_body_has_it() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::With(cli.clone()))
+        .replay(Verification::With(cli.clone()));
+    let dir = tempfile::tempdir().unwrap();
+    for degrees in [30.0_f64, 60.0] {
+        let second = degrees.to_radians().tan();
+        for flip in [false, true] {
+            for (on_top, on_front) in [(second, 1.0), (1.0, second)] {
+                let case = format!("{degrees} degrees, flip {flip}, cut ({on_top}, {on_front})");
+                let model = offset_face_chamfer(degrees, flip, (on_top, on_front));
+                let (bytes, report) = written_with(&model, &writer);
+                assert_eq!(history_line(&report), all_verified(&cli, 3), "{case}");
+                let path = dir.path().join("chamfered.sc");
+                std::fs::write(&path, bytes).unwrap();
+                let body = blend_measurement(&cli, &path, &dir.path().join("chamfered.json"));
+                let cut = on_top * on_front / 2.0 * 10.0;
+                let volume = 1000.0 - cut;
+                for (found, wanted) in [
+                    (&body["volume_mm3"], volume),
+                    (
+                        &body["center_of_mass"][1],
+                        (5000.0 - cut * on_top / 3.0) / volume,
+                    ),
+                    (
+                        &body["center_of_mass"][2],
+                        (5000.0 - cut * (10.0 - on_front / 3.0)) / volume,
+                    ),
+                ] {
+                    let found = found.as_f64().unwrap();
+                    assert!((found - wanted).abs() < 1e-6, "{case}: {body}");
+                }
+            }
+            for cut in [(1.0 / second, 1.0), (1.0, 1.0 / second)] {
+                let case = format!("{degrees} degrees, flip {flip}, body cut {cut:?}");
+                let (document, report) = convert(&offset_face_chamfer(degrees, flip, cut), &writer);
+                let line = history_line(&report);
+                assert!(
+                    line.contains("no chamfer face where either face order puts it"),
+                    "{case}: {line}"
+                );
+                assert_eq!(
+                    report.outcome().unwrap().mode,
+                    Mode::PartialHistory,
+                    "{case}: {line}"
+                );
+                assert!(
+                    types(&document).iter().all(|(kind, _)| kind != "chamfer"),
+                    "{case}"
+                );
+            }
+        }
+    }
+}
+
 /// Which face takes an unequal chamfer's distance is proven from the source body and from
 /// SolidCraft's own cut; without either, the chamfer is refused, saying which is missing.
 #[cfg(unix)]
