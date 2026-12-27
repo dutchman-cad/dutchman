@@ -2628,6 +2628,7 @@ fn side(
             let mut settled = place::Settled::default();
             let mut half = None;
             let inset = inset(termination);
+            let moved = number(termination.get("offset")).is_some_and(|offset| offset != 0.0);
             let (point, surface) = match super::faces::end_pick(
                 ctx,
                 feature,
@@ -2640,8 +2641,12 @@ fn side(
                         if let Some((far, round)) = far.zip(place::Round::read(ctx, selection)) {
                             settled = round.settle(travel, start, far, inset);
                             half = match &round {
-                                place::Round::Cylinder(cylinder) => cylinder.pick(travel, settled),
-                                place::Round::Sphere(_) => None,
+                                place::Round::Cylinder(cylinder)
+                                    if CurvedOffset::states(far, settled, moved, side, start) =>
+                                {
+                                    cylinder.pick(travel, settled)
+                                }
+                                _ => None,
                             };
                         }
                     }
@@ -2713,6 +2718,7 @@ fn side(
                     let cylinder = super::face_profile::end_cylinder(feature, value, ctx);
                     if let Some((far, cylinder)) = far.zip(cylinder) {
                         settled = cylinder.settle(travel, start, far, inset);
+                        settled.enters &= CurvedOffset::states(far, settled, moved, side, start);
                     }
                     let point = super::face_profile::cylinder_end(
                         feature,
@@ -2738,7 +2744,6 @@ fn side(
             // Every line along the travel meets a flat face once, so its place does not matter.
             // On a curved face, its geometry can settle the place for a straight sweep. An
             // offset moves the face, so there only a face met once settles it.
-            let moved = offset.is_some_and(|offset| offset != 0.0);
             let place = far
                 .filter(|_| surface == super::faces::EndSurface::Curved)
                 .and_then(|far| CurvedOffset::unsettled(far, settled, moved, side, start));
@@ -2748,12 +2753,18 @@ fn side(
             })
         }
         Some("to_offset_surface") => match termination_far(termination) {
-            Some(far) => offset_end::placed_side(termination, ctx, travel, start, far).map(
-                |(point, offset, settled)| match CurvedOffset::unsettled(
-                    far, settled, true, side, start,
-                ) {
-                    Some(place) => Side::ToCurvedObject(point, Some(offset), place),
-                    None => Side::ToObject(point, Some(offset)),
+            Some(far) => offset_end::placed_side(termination, ctx, travel, start, far).and_then(
+                |(point, offset, settled)| {
+                    if !CurvedOffset::states(far, settled, true, side, start) {
+                        let (point, offset) = offset_end::side(termination, ctx, travel)?;
+                        return Ok(Side::ToObject(point, Some(offset)));
+                    }
+                    Ok(
+                        match CurvedOffset::unsettled(far, settled, true, side, start) {
+                            Some(place) => Side::ToCurvedObject(point, Some(offset), place),
+                            None => Side::ToObject(point, Some(offset)),
+                        },
+                    )
                 },
             ),
             None => offset_end::side(termination, ctx, travel)
@@ -2879,11 +2890,9 @@ enum CurvedOffset {
 }
 
 impl CurvedOffset {
-    /// The stated place of an end, unless the geometry settles it. `moved`: an offset moves the
-    /// face. A drafted `side` sweeps another area at each height, along lines of other directions.
+    /// The stated place of an end, unless the geometry settles it or the end [`states`] none.
     ///
-    /// The source also says "nearest" of a plain end at an object. Where no volume is known, no
-    /// result can prove that place, so such an end is treated as one that states none.
+    /// [`states`]: Self::states
     fn unsettled(
         far: bool,
         settled: place::Settled,
@@ -2891,16 +2900,41 @@ impl CurvedOffset {
         side: &Value,
         start: &place::Start,
     ) -> Option<Self> {
-        let straight = number(side.get("draft")).is_none_or(|draft| draft == 0.0);
-        if straight && (settled.once || (settled.covered && !moved)) {
-            return None;
-        }
-        let volume = if straight {
+        let volume = Self::volume(settled, side, start);
+        (!Self::settles(settled, moved, side) && (far || volume > 0.0))
+            .then_some(Self::Place { far, volume })
+    }
+
+    /// Whether an end that states a place is treated as one. The source also says "nearest" of a
+    /// plain end at an object. Where neither the geometry nor a volume can prove that place, the
+    /// end is written as one that states none, at the same picked point.
+    fn states(
+        far: bool,
+        settled: place::Settled,
+        moved: bool,
+        side: &Value,
+        start: &place::Start,
+    ) -> bool {
+        far || Self::settles(settled, moved, side) || Self::volume(settled, side, start) > 0.0
+    }
+
+    /// Whether the geometry settles the place. `moved`: an offset moves the face.
+    fn settles(settled: place::Settled, moved: bool, side: &Value) -> bool {
+        Self::straight(side) && (settled.once || (settled.covered && !moved))
+    }
+
+    /// The least volume between the two places, zero where it is not known.
+    fn volume(settled: place::Settled, side: &Value, start: &place::Start) -> f64 {
+        if Self::straight(side) {
             start.volume(settled.apart)
         } else {
             0.0
-        };
-        (far || volume > 0.0).then_some(Self::Place { far, volume })
+        }
+    }
+
+    /// A drafted side sweeps another area at each height, along lines of other directions.
+    fn straight(side: &Value) -> bool {
+        number(side.get("draft")).is_none_or(|draft| draft == 0.0)
     }
 
     fn marker(self) -> Value {
@@ -5522,8 +5556,17 @@ mod place_in_target_tests {
 
     /// The extent along +X, from a triangle at X = `start` between Z = `low` and Z = `low` + 1, to
     /// the face with these edges.
-    fn ended(
-        rows: &[Value],
+    fn ended(rows: &[Value], at: [f64; 2], far: Option<bool>, offset: Option<f64>) -> Value {
+        let input = json!({"feature_input_topologies": [{"id": "input", "input_of": "feature",
+            "faces": ["face"], "edge_geometry": rows}]});
+        let face = json!({"kind": "historical", "value": {"state": "input", "faces": ["face"]}});
+        ended_at(input, &face, at, far, offset)
+    }
+
+    /// [`ended`], at the `face` of a design with these rows.
+    fn ended_at(
+        mut model: Value,
+        face: &Value,
         [start, low]: [f64; 2],
         far: Option<bool>,
         offset: Option<f64>,
@@ -5533,16 +5576,19 @@ mod place_in_target_tests {
                 "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
         };
         let high = low + 1.0;
-        let model = json!({
-            "sketches": [{"id": "sketch", "placement": {"kind": "resolved", "frame": {
+        let uses: Vec<Value> = ["a", "b", "c"]
+            .map(|id| json!({"entity": id, "sense": "forward"}))
+            .into();
+        model["sketches"] = json!([{"id": "sketch", "profiles": [uses],
+            "placement": {"kind": "resolved", "frame": {
                 "origin": xyz([start - 2.0, 0.0, 0.0]), "u_axis": xyz([0.0, 1.0, 0.0]),
-                "normal": xyz([1.0, 0.0, 0.0])}}}],
-            "sketch_entities": [line("a", [0.0, low], [1.0, low]),
-                line("b", [1.0, low], [1.0, high]), line("c", [1.0, high], [0.0, low])],
-            "feature_input_topologies": [{"id": "input", "input_of": "feature",
-                "faces": ["face"], "edge_geometry": rows}]});
-        let mut termination = json!({"kind": "to_face", "face": {"kind": "historical",
-            "value": {"state": "input", "faces": ["face"]}}});
+                "normal": xyz([1.0, 0.0, 0.0])}}}]);
+        model["sketch_entities"] = json!([
+            line("a", [0.0, low], [1.0, low]),
+            line("b", [1.0, low], [1.0, high]),
+            line("c", [1.0, high], [0.0, low])
+        ]);
+        let mut termination = json!({"kind": "to_face", "face": face});
         if let Some(far) = far {
             termination["far"] = json!(far);
         }
@@ -5555,6 +5601,7 @@ mod place_in_target_tests {
             "start": {"kind": "offset_profile_plane", "offset": 2.0}});
         let mut ctx = Context::testing(&model);
         ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+        ctx.named_bodies = vec![("body".into(), "Body".into())];
         let normal = [1.0, 0.0, 0.0];
         let start = place::Start::of(&definition, "sketch", &ctx, normal, true);
         let feature = json!({"id": "feature"});
@@ -5602,26 +5649,93 @@ mod place_in_target_tests {
         }
     }
 
-    /// A whole cone about Z, of radius 5 at Z = 0 and 3 at Z = 8.
-    fn cone() -> Vec<Value> {
-        let rim = |edge: &str, radius: f64, z: f64| {
-            let start = [radius, 0.0, z];
-            row(edge, start, start, [-radius, 0.0, z], [0.0, 1.0, 0.0])
+    #[test]
+    fn the_nearest_place_without_a_known_volume_keeps_the_picked_half() {
+        let model = json!({"feature_input_topologies": [{"id": "input", "input_of": "feature",
+            "faces": ["face"], "edge_geometry": cylinder()}]});
+        let feature = json!({"id": "feature"});
+        let before = place::Start::around([-9.0, 0.0, 4.0]);
+        let thin = place::Start::thin_around([-9.0, 0.0, 4.0]);
+        let ends = |far: Option<bool>, draft: f64, start: &place::Start| {
+            let mut termination = json!({"kind": "to_face", "face": {"kind": "historical",
+                "value": {"state": "input", "faces": ["face"]}}});
+            if let Some(far) = far {
+                termination["far"] = json!(far);
+            }
+            let side = json!({"termination": termination, "draft": draft});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            let along = [1.0, 0.0, 0.0];
+            match super::side(&feature, Some(&side), &mut ctx, along, along, start).unwrap() {
+                Side::ToObject(point, _) => (point[0], false),
+                Side::ToCurvedObject(point, ..) => (point[0], true),
+                _ => panic!("not an end at a face"),
+            }
         };
-        let (low, high) = ([5.0, 0.0, 0.0], [3.0, 0.0, 8.0]);
-        let way = unit([-2.0, 0.0, 8.0]).unwrap();
-        let seam = row("seam", low, high, [4.0, 0.0, 4.0], way);
-        vec![rim("low", 5.0, 0.0), rim("high", 3.0, 8.0), seam]
+        assert_eq!(ends(Some(false), 0.0, &before), (-5.0, false));
+        for (draft, start) in [
+            (0.1, &before),
+            (0.0, &thin),
+            (0.0, &place::Start::default()),
+        ] {
+            assert_eq!(ends(None, draft, start), (5.0, false));
+            assert_eq!(ends(Some(false), draft, start), (5.0, false));
+            assert_eq!(ends(Some(true), draft, start), (5.0, true));
+        }
+    }
+
+    /// A design whose body has a whole cone about Z, of radius 5 at Z = 0 and 9 at Z = 8.
+    fn cone() -> Value {
+        let mut model = json!({
+            "bodies": [{"id": "body"}],
+            "regions": [{"id": "region", "body": "body", "shells": ["shell"]}],
+            "faces": [{"id": "f", "shell": "shell", "surface": "s", "sense": "forward",
+                "loops": {"loops": ["l0", "l1"]}}],
+            "surfaces": [{"id": "s", "geometry": {"kind": "solved", "value": {"kind": "cone",
+                "origin": xyz([0.0; 3]), "axis": xyz([0.0, 0.0, 1.0]),
+                "ref_direction": xyz([1.0, 0.0, 0.0]), "radius": 5.0, "ratio": 1.0,
+                "half_angle": 0.5_f64.atan()}}}],
+        });
+        let mut add = |arena: &str, row: Value| {
+            let rows = model.as_object_mut().unwrap().entry(arena);
+            rows.or_insert(json!([])).as_array_mut().unwrap().push(row);
+        };
+        for (k, z, radius, sense) in [(0, 0.0, 5.0, "forward"), (1, 8.0, 9.0, "reversed")] {
+            let id = |of: &str| format!("{of}{k}");
+            add(
+                "curves",
+                json!({"id": id("k"), "geometry": {"kind": "solved", "value": {
+                "kind": "circle", "center": xyz([0.0, 0.0, z]), "axis": xyz([0.0, 0.0, 1.0]),
+                "ref_direction": xyz([1.0, 0.0, 0.0]), "radius": radius}}}),
+            );
+            add(
+                "edges",
+                json!({"id": id("e"), "carrier": {"curve": id("k"),
+                "param_range": [0.0, std::f64::consts::TAU]}}),
+            );
+            add(
+                "coedges",
+                json!({"id": id("c"), "edge": id("e"), "owner_loop": id("l"),
+                "radial_next": id("c"), "sense": sense, "pcurves": []}),
+            );
+            add(
+                "loops",
+                json!({"id": id("l"), "face": "f", "boundary": {"kind": "ring",
+                "coedges": [id("c")], "vertex_uses": []}}),
+            );
+        }
+        model
     }
 
     #[test]
     fn the_nearest_place_changes_nothing_where_no_volume_can_prove_it() {
+        let face = json!({"kind": "faces", "value": ["f"]});
         for offset in [None, Some(2.0)] {
-            let plain = ended(&cone(), [-9.0, 1.0], None, offset);
+            let end = |far| ended_at(cone(), &face, [-12.0, 1.0], far, offset);
+            let plain = end(None);
             assert!(plain.get("to").is_some(), "{plain}");
-            assert_eq!(ended(&cone(), [-9.0, 1.0], Some(false), offset), plain);
-            let far = ended(&cone(), [-9.0, 1.0], Some(true), offset);
-            assert_eq!(far[CURVED_OFFSET]["place"], "farthest");
+            assert_eq!(end(Some(false)), plain);
+            assert_eq!(end(Some(true))[CURVED_OFFSET]["place"], "farthest");
         }
         // A thin wall, a surface, a text, and a draft leave the volume unknown on any face.
         let apart = place::Settled {
@@ -5653,8 +5767,10 @@ mod place_in_target_tests {
         // Met once, the end has no place to prove, and the offset keeps its own reason.
         assert_eq!(kind(-3.0, Some(false), 2.0), "distance");
         assert!(place_refusal(&json!("distance")).is_none());
-        // Moved in by 3 mm, the end surface lies ahead of that start and is met twice.
-        assert_eq!(kind(-3.0, Some(false), -3.0)["place"], "nearest");
+        // Moved in by 3 mm, the end surface lies ahead of that start and is met twice. How much
+        // lies between isn't known, so only the farthest place waits.
+        assert_eq!(kind(-3.0, Some(true), -3.0)["place"], "farthest");
+        assert_eq!(kind(-3.0, Some(false), -3.0), "distance");
         assert_eq!(kind(0.0, Some(false), -3.0), "distance");
     }
 

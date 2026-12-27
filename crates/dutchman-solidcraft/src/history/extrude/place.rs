@@ -104,6 +104,14 @@ impl Start {
             area: 0.04,
         }
     }
+
+    /// [`Self::around`] for a text or a thin wall, whose points are known, but not its area.
+    pub(super) fn thin_around(center: V3) -> Self {
+        Self {
+            samples: Self::around(center).samples,
+            ..Self::default()
+        }
+    }
 }
 
 /// What the geometry says about a stated place.
