@@ -90,12 +90,27 @@ fn picks(selection: Option<&Value>) -> Option<Vec<(&str, bool)>> {
     if selection
         .as_object()?
         .keys()
-        .any(|key| !matches!(key.as_str(), "at" | "picks"))
-        || selection.get("at") != Some(&json!({"kind":"input"}))
+        .any(|key| !matches!(key.as_str(), "at" | "picks" | "native"))
         || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
     {
         return None;
     }
+    let at = selection.get("at")?;
+    let pinned = match kind(at)? {
+        "input" | "current" if at.as_object()?.len() == 1 => None,
+        "pinned" if at.as_object()?.len() == 2 => {
+            let position = payload(at);
+            if kind(position) != Some("after")
+                || position.as_object()?.len() != 2
+                || position.pointer("/value/kind")?.as_str()? != "feature"
+                || position.get("value")?.as_object()?.len() != 2
+            {
+                return None;
+            }
+            Some(position.pointer("/value/value")?.as_str()?)
+        }
+        _ => return None,
+    };
     selection
         .pointer("/picks/value")?
         .as_array()
@@ -111,9 +126,13 @@ fn picks(selection: Option<&Value>) -> Option<Vec<(&str, bool)>> {
                 return None;
             }
             let target = pick.get("target")?;
+            if target.as_object()?.len() != 2 {
+                return None;
+            }
             (kind(target) == Some("feature_result"))
                 .then(|| payload(target).as_str())
                 .flatten()
+                .filter(|step| pinned.is_none_or(|pinned| pinned == *step))
                 .map(|step| {
                     let resolved = pick
                         .get("resolved")
@@ -369,6 +388,12 @@ impl Walk<'_, '_> {
         let malformed = "its Boolean operands are not named by their steps";
         let target = picks(value.get("target")).ok_or(malformed)?;
         let tools = picks(value.get("tools")).ok_or(malformed)?;
+        if target.iter().chain(&tools).any(|(_, resolved)| *resolved) {
+            return Err(
+                "mixing resolved bodies with step-only Boolean operands is not supported yet"
+                    .into(),
+            );
+        }
         // A cut has one base and it comes first. A join or an intersection has equal
         // operands, which a source may list on either side.
         if op == "cut" && target.len() != 1 {
@@ -401,6 +426,12 @@ impl Walk<'_, '_> {
         let made = self.stated(id).len();
         if op == "join" && made > 1 {
             return self.apart(id, &operands, made, used || motion.is_some());
+        }
+        if made > 1 {
+            return Err(format!(
+                "“{}” is {made} separate bodies in the source; a multi-body {op} result is not supported yet",
+                self.name(id)
+            ));
         }
         let first = if op == "cut" {
             0
@@ -449,7 +480,30 @@ impl Walk<'_, '_> {
                 "target":generated([&body]),
                 "tools":generated(tools.iter().map(|tool| &tool.body))}}})
         };
-        let operation = if stay.is_empty() {
+        let operation = if op == "intersect" {
+            // Combine intersects the target with the UNION of its tools. Common
+            // and MultiCommon instead require the intersection of every operand.
+            let mut intersections: Vec<_> = go
+                .iter()
+                .map(|tool| (*tool, false))
+                .chain(stay.iter().map(|tool| (*tool, true)))
+                .collect();
+            let (last, keep) = intersections
+                .pop()
+                .ok_or("it names no intersection tools")?;
+            for (index, (tool, keep)) in intersections.into_iter().enumerate() {
+                let step = format!("{id}/intersection/{index}");
+                before.push(Extra {
+                    id: step.clone(),
+                    name: format!("{} (operand {})", self.name(id), index + 1),
+                    operation: combined(&[tool], keep),
+                    dependencies: vec![body.feature.clone(), tool.body.feature.clone()],
+                    outputs: Vec::new(),
+                });
+                dependencies.insert(step);
+            }
+            combined(&[last], keep)
+        } else if stay.is_empty() {
             combined(&go, false)
         } else {
             if !go.is_empty() {
@@ -744,7 +798,7 @@ fn rotation([x, y, z]: [[f64; 3]; 3]) -> Option<([f64; 3], f64)> {
     };
     let sine = i.hypot(j).hypot(k);
     let angle = 2.0 * sine.atan2(w);
-    (angle > 1e-12).then(|| ([i / sine, j / sine, k / sine], angle))
+    (angle > 1e-12).then_some(([i / sine, j / sine, k / sine], angle))
 }
 
 /// Writes the rows of one Boolean in timeline order.

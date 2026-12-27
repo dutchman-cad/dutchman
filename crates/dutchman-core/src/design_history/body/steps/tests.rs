@@ -142,6 +142,35 @@ fn two_fused_cylinders_are_cut_from_a_box() {
 }
 
 #[test]
+fn freecad_current_and_pinned_operands_follow_their_named_results() {
+    for pinned in [false, true] {
+        let mut cut = boolean(3, "Cut", "cut", &[1], &[2]);
+        for (selection, producer) in [("target", 1), ("tools", 2)] {
+            let selection = &mut cut["definition"]["operation"]["value"][selection];
+            selection["native"] = json!(["source property provenance"]);
+            selection["at"] = if pinned {
+                json!({"kind": "pinned", "value": {"kind": "after",
+                    "value": {"kind": "feature", "value": id(producer)}}})
+            } else {
+                json!({"kind": "current"})
+            };
+        }
+        let steps = follow(&[solid(1, "Block"), solid(2, "Tool"), cut.clone()], &[]);
+        assert_eq!(
+            rows(&steps, 3),
+            [(id(3), combined("cut", false, own(1), &[own(2)]))]
+        );
+        if pinned {
+            // A pin to some other step is not a witness of this result.
+            let at = &mut cut["definition"]["operation"]["value"]["target"]["at"];
+            at["value"]["value"]["value"] = json!(id(2));
+            let steps = follow(&[solid(1, "Block"), solid(2, "Tool"), cut], &[]);
+            assert!(steps.combines.is_empty());
+        }
+    }
+}
+
+#[test]
 fn a_fusion_or_a_common_takes_all_its_operands() {
     for op in ["join", "intersect"] {
         for (target, tools) in [
@@ -158,10 +187,18 @@ fn a_fusion_or_a_common_takes_all_its_operands() {
                 ],
                 &[],
             );
-            assert_eq!(
-                rows(&steps, 4),
-                [(id(4), combined(op, false, own(1), &[own(2), own(3)]))]
-            );
+            let expected = if op == "intersect" {
+                vec![
+                    (
+                        format!("{}/intersection/0", id(4)),
+                        combined(op, false, own(1), &[own(2)]),
+                    ),
+                    (id(4), combined(op, false, own(1), &[own(3)])),
+                ]
+            } else {
+                vec![(id(4), combined(op, false, own(1), &[own(2), own(3)]))]
+            };
+            assert_eq!(rows(&steps, 4), expected);
         }
     }
 }
@@ -599,6 +636,30 @@ fn a_boolean_with_resolved_bodies_keeps_its_own_path() {
     assert!(named(&plan).is_empty());
     let steps = follow_design(&design, &[]);
     assert!(steps.combines.is_empty() && steps.results.is_empty());
+}
+
+#[test]
+fn mixed_resolved_and_step_only_operands_are_not_guessed() {
+    let mut cut = boolean(3, "Cut", "cut", &[1], &[2]);
+    cut["definition"]["operation"]["value"]["target"]["picks"]["value"][0]["resolved"] =
+        json!([{"kind": "body", "value": "resolved-base"}]);
+    let steps = follow(&[solid(1, "Block"), solid(2, "Tool"), cut], &[]);
+    assert!(reason(&steps, 3).contains("mixing resolved bodies with step-only"));
+}
+
+#[test]
+fn several_cut_or_common_results_are_refused_by_name() {
+    for op in ["cut", "intersect"] {
+        let steps = follow(
+            &[
+                solid(1, "Block"),
+                solid(2, "Tool"),
+                boolean(3, "Two pieces", op, &[1], &[2]),
+            ],
+            &[(3, &["one", "two"])],
+        );
+        assert!(reason(&steps, 3).contains("“Two pieces” is 2 separate bodies"));
+    }
 }
 
 #[test]

@@ -313,13 +313,19 @@ Missing, ambiguous, and forward identities remain refused; native expressions
 are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
 
 A combine whose pick is a bare `feature_result`, with no resolved body, follows the step
-instead (`design_history/body/steps.rs`). The operand must be one earlier, active step of
+instead (`design_history/body/steps.rs`). Input and current selections, and a selection pinned
+to the end of the very step it names, are supported; native provenance does not identify
+an operand. The operand must be one earlier, active step of
 the same owner that makes one solid, or a combine followed the same way; anything else is
 refused by the object's name. One combine is written as these rows, each only when needed:
 a copy of a base that must stay (`<id>/copy`), a combine that uses up the tools nothing else
 needs (`<id>/tools`), the combine itself, and a move for its own placement
-(`<id>/placement`). A join the source keeps as separate solids has no combine, and
-`design-history/join-of-separate-solids` (Info) says so. A `native` pick is not followed.
+(`<id>/placement`). Common and MultiCommon use one Combine per tool, because SolidCraft
+intersects a target with the union of its tools. A join the source keeps as separate solids
+has no combine, and
+`design-history/join-of-separate-solids` (Info) says so. Mixed touching and separate groups,
+multiple cut or intersection results, and selections mixing resolved and step-only operands
+are refused by name. Fully resolved Booleans keep their existing path. A `native` pick is not followed.
 
 FreeCAD construction binders retain their helper role when the typed operation
 uses its `fcstd:` qualified source kind. Only the two known ShapeBinder and
