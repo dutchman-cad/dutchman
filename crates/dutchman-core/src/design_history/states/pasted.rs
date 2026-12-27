@@ -170,14 +170,15 @@ impl StateIndex<'_> {
     }
 
     /// Reads the states around the paste `feature`. `sources` are the bodies it states as copied,
-    /// or, for a `cut`, as moved, and `picked` is how many it picks, resolved or not.
+    /// or, for a `cut`, as moved, and `picked` is how many it picks, resolved or not. A cut that
+    /// states none (`None`) moved the bodies that the states show gone.
     /// A slice of one part (`sliced`) holds only copies that the whole design proved to lie in
     /// one component. Its own states name no owners, so they are not asked for any, nor whether
     /// another component's body in the same coordinates could be the source.
     pub(in crate::design_history) fn paste(
         &self,
         feature: &str,
-        sources: Result<Vec<String>, String>,
+        sources: Option<Result<Vec<String>, String>>,
         picked: Option<usize>,
         cut: bool,
         sliced: bool,
@@ -208,6 +209,7 @@ impl StateIndex<'_> {
         let stored =
             (!cut && !sliced && self.shows_copies(feature, picked, &touched, owner.as_deref()))
                 .then(|| touched.made.clone());
+        let sources = sources.unwrap_or_else(|| Ok(touched.gone.clone()));
         Paste {
             owner,
             stored,

@@ -4333,6 +4333,44 @@ fn a_cut_body_never_stays_beside_its_paste() {
 }
 
 #[test]
+fn the_states_name_the_body_that_a_cut_moves_without_saying_which() {
+    use crate::design_history::{kept_copy, KeptCopy};
+    let source = ("source", 20.0, Some(SCOPE));
+    let other = ("other", 60.0, Some(SCOPE));
+    let elsewhere = ("pasted", 5.0, Some(OTHER));
+    // cadmpeg states that a body was moved, and only the body it ends as.
+    let mut cut = cut_of(None);
+    cut["value"]["origin"] = json!({"kind": "base"});
+    cut["value"]["native_options"] = json!({"f3d:moved_body_suffixes": {"kind": "list", "value": [
+        {"kind": "integer", "value": {"kind": "literal", "value": 7}}]}});
+    let project = |after: Held| {
+        let (row, messages) = project_paste(cut.clone(), Some(&[source, other]), after);
+        let kept = match kept_copy(PASTE, &cut, &row) {
+            Some(KeptCopy::Stored(bodies)) => bodies,
+            _ => Vec::new(),
+        };
+        (kept, messages)
+    };
+    let (kept, messages) = project(&[other, elsewhere]);
+    assert_eq!(kept, ["synthetic:pasted:body#0"], "{messages}");
+    for (after, reason) in [
+        // No body went.
+        (&[source, other, elsewhere][..], "one distinct body"),
+        // Two went, and one came.
+        (&[elsewhere][..], "1 new bodies where it pastes 2"),
+        // It went to no other component.
+        (
+            &[other, ("pasted", 20.0, Some(SCOPE))][..],
+            "takes a body out of its component",
+        ),
+    ] {
+        let (kept, messages) = project(after);
+        assert!(kept.is_empty(), "{kept:?}");
+        assert!(messages.contains(reason), "{messages}");
+    }
+}
+
+#[test]
 fn a_copy_is_compared_by_its_surfaces_and_not_by_its_corners_alone() {
     let source = ("source", 20.0, None);
     let project = |edit: fn(&mut Value)| {
