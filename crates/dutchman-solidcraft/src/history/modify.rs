@@ -1368,9 +1368,16 @@ fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<St
     let value = value?;
     let state = value.get("state")?;
     let row = ctx.whole(ctx.row("feature_input_topologies", state.as_str()?)?);
-    let owners = row.get("face_owners")?.as_array()?;
+    let owner = owning_body(&row, value.get("faces")?.as_array()?)?;
+    let picked = json!({"kind": "historical", "value": {"state": state, "bodies": [owner]}});
+    body_by_id(source, &picked, ctx)
+}
+
+/// The one body that holds every one of `faces` in the input `state`.
+fn owning_body<'s>(state: &'s Value, faces: &[Value]) -> Option<&'s Value> {
+    let owners = state.get("face_owners")?.as_array()?;
     let mut owner: Option<&Value> = None;
-    for face in value.get("faces")?.as_array()? {
+    for face in faces {
         let mut found = owners.iter().filter(|row| row.get("face") == Some(face));
         let (Some(row), None) = (found.next(), found.next()) else {
             return None;
@@ -1381,8 +1388,51 @@ fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<St
         }
         owner = Some(body);
     }
-    let picked = json!({"kind": "historical", "value": {"state": state, "bodies": [owner?]}});
-    body_by_id(source, &picked, ctx)
+    owner
+}
+
+/// The written name of the body that the faces of `selection` are on: the only name there is, or
+/// among several the one whose body holds every one of the faces in the step's own input state.
+/// `written` holds the features written before the step. `None` when nothing proves it.
+pub(super) fn picked_body(
+    source: &Value,
+    selection: &Value,
+    written: &[Value],
+    ctx: &Context,
+) -> Option<String> {
+    let names = ctx.named_bodies.iter().map(|(_, name)| name);
+    let mut live: std::collections::BTreeSet<&String> = names
+        .chain(ctx.generated_bodies.iter().map(|(_, name)| name))
+        .collect();
+    let first = live.pop_first()?;
+    if live.is_empty() {
+        return Some(first.clone());
+    }
+    let faces = match selection.get("kind").and_then(Value::as_str)? {
+        "faces" => selection.get("value"),
+        "historical" | "resolved" => selection.pointer("/value/faces"),
+        _ => None,
+    }?
+    .as_array()?;
+    let state = match selection.pointer("/value/state").and_then(Value::as_str) {
+        Some(id) => ctx
+            .row("feature_input_topologies", id)
+            .filter(|state| state.get("input_of") == source.get("id"))?,
+        None => {
+            let mut states = ctx.implicit_input_states(source);
+            states.next().filter(|_| states.next().is_none())?
+        }
+    };
+    let state = ctx.whole(state);
+    let owner = owning_body(&state, faces)?;
+    let held = state.get("bodies")?.as_array()?;
+    // SolidCraft would take the first body of a name that two have.
+    let shared = |name: &String| {
+        ctx.named_bodies
+            .iter()
+            .any(|(id, known)| known == name && ctx.body_name_shared(id, name))
+    };
+    held_body_name(source, &state, held, owner, written, ctx).filter(|name| !shared(name))
 }
 
 /// Whether the source states that a split keeps every piece.
