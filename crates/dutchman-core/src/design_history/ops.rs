@@ -3420,8 +3420,6 @@ fn refuse_blend_stated(
 
 const CHAMFER_MEASURE: &str =
     "its chamfer distances are measured in a way that is not supported yet";
-const CHAMFER_ANGLE: &str =
-    "a chamfer with a distance and an angle other than 45 degrees is not supported yet for Onshape";
 
 /// Whether a reference selection identifies no face at all: its picks are unread, or each
 /// is the source's own record, with no face target, resolved face or witness.
@@ -3630,15 +3628,6 @@ fn blend(
                 }
                 _ => return Err("its blend dimension law is not supported yet".into()),
             };
-            // Which setback the angle gives where an Onshape chamfer offsets the faces is
-            // proven for equal setbacks only.
-            if feature.starts_with("onshape:")
-                && row.get("measure").is_some()
-                && super::json::kind(&dimension) == Some("distance_angle")
-                && direction_matters(&dimension, binder)?
-            {
-                return Err(CHAMFER_ANGLE.to_owned());
-            }
             if let Some(value) = side {
                 if !differ {
                     flip = Some(value.clone());
@@ -5392,25 +5381,25 @@ mod blend_tests {
     }
 
     #[test]
-    fn an_onshape_chamfer_that_offsets_its_faces_takes_an_angle_only_at_45_degrees() {
+    fn an_onshape_chamfer_that_offsets_its_faces_keeps_its_angle_and_its_side() {
         let binder = Binder::new(&Value::Null);
-        let run = |feature: &str, degrees: f64| {
-            let operation = json!({"sets":[{
-                "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
-                "size":{"kind":"distance_angle","value":{
-                    "distance":{"kind":"literal","value":0.4},
-                    "angle":{"kind":"literal","value":degrees.to_radians()}}},
-                "measure":{"kind":"offset_faces"}}]});
-            blend("chamfer", &operation, feature, &[], false, &binder)
-        };
-        let (row, _) = run("onshape:model:feature#2", 45.0).unwrap();
-        assert_eq!(row["value"]["groups"][0]["measure"], "offset_faces");
-        for degrees in [30.0, 45.001, 60.0] {
-            assert_eq!(
-                run("onshape:model:feature#2", degrees).unwrap_err(),
-                CHAMFER_ANGLE
-            );
-            assert!(run("test:design:feature#2", degrees).is_ok());
+        for degrees in [30.0, 45.0, 60.0] {
+            for flip in [false, true] {
+                let operation = json!({"sets":[{
+                    "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+                    "size":{"kind":"distance_angle","value":{
+                        "distance":{"kind":"literal","value":0.4},
+                        "angle":{"kind":"literal","value":f64::to_radians(degrees)}}},
+                    "flip":{"kind":"literal","value":flip},
+                    "measure":{"kind":"offset_faces"}}]});
+                let feature = "onshape:model:feature#2";
+                let (row, _) = blend("chamfer", &operation, feature, &[], false, &binder).unwrap();
+                let group = &row["value"]["groups"][0];
+                assert_eq!(group["measure"], "offset_faces");
+                assert_eq!(group["spec"]["distance"], 0.4);
+                assert_eq!(group["spec"]["angle"], f64::to_radians(degrees));
+                assert_eq!(row["value"]["flip_direction"], flip);
+            }
         }
     }
 
