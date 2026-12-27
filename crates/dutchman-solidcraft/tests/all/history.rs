@@ -16644,7 +16644,7 @@ fn solidcraft_replays_walls_that_meet_with_the_stated_gap() {
         let model = onshape_corner_flange(position, radius, gap, 1.5);
         let dir = tempfile::tempdir().unwrap();
         let design = dir.path().join("corner.sc");
-        std::fs::write(&design, written(&model).0).unwrap();
+        std::fs::write(&design, live_design(&model).0).unwrap();
         let built = sheet_measurements(&cli, &design, &dir.path().join("corner.json"));
         // The bends start this far inside the edges, and the walls' inner faces stand a radius
         // further out. Each bend is as long as the flat sheet, each wall runs a radius less the
@@ -49396,7 +49396,7 @@ fn a_hidden_history_with_a_frozen_step_does_not_stand_in_for_a_missing_body() {
         .unwrap();
     assert_eq!(
         step.status,
-        dutchman_core::FeatureStatus::Blocked,
+        dutchman_core::FeatureStatus::Frozen,
         "{step:?}"
     );
     let missing: Vec<_> = report.missing_geometry().collect();
@@ -49451,8 +49451,11 @@ fn a_custom_feature_first_stands_as_a_fixed_body_with_later_steps_editable() {
             ("import", "Unsupported step"),
             ("sketch", "Base sketch"),
             ("extrude", "Join"),
+            ("import", "Original geometry (imported)"),
         ]
     );
+    // Kept to compare with; suppressed, so the body does not show twice.
+    assert_eq!(document["features"][3]["suppressed"], true);
     let frozen = losses_coded(&report, "history/frozen-step");
     assert_eq!(frozen.len(), 1, "{report:?}");
     assert_eq!(frozen[0].subject, "feature \"Unsupported step\"");
