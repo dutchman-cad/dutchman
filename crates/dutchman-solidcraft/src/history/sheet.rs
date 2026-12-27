@@ -1,6 +1,8 @@
 //! Sheet-metal base and contour flanges, and edge flanges on proven input-state edges. Hems are refused
 //! with the reason SolidCraft cannot express them.
 
+use std::collections::BTreeMap;
+
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
@@ -1497,6 +1499,7 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
         tear_corner: false,
         corner_relief: None,
         name: String::new(),
+        wanted: None,
     };
     rule.name = rule.full_name();
     let name = ctx.add_sheet_rule(rule);
@@ -3359,6 +3362,8 @@ pub(super) struct SheetRule {
     /// where the center lines of the two bends cross in the flat sheet.
     pub(super) corner_relief: Option<(CornerRelief, f64)>,
     pub(super) name: String,
+    /// The name it would have, where another rule already has that one with other values.
+    pub(super) wanted: Option<String>,
 }
 
 impl SheetRule {
@@ -3474,9 +3479,13 @@ pub(super) fn free_rule_name(rule: &Value, known: &[Value]) -> (String, bool) {
 /// Moves the sheet rules of a part to `design`, the rules of the parts before it. The parts of
 /// a design find a rule by its name alone, so a rule whose name another part gave to other
 /// values gets a name of its own, and the steps of `features` that use it follow. A rule that
-/// `design` already has is shared.
-pub(crate) fn share_rules(rules: Vec<Value>, features: &mut [Value], design: &mut Vec<Value>) {
-    let mut renamed = std::collections::BTreeMap::new();
+/// `design` already has is shared. Returns the new name of each renamed rule by its old one.
+pub(crate) fn share_rules(
+    rules: Vec<Value>,
+    features: &mut [Value],
+    design: &mut Vec<Value>,
+) -> BTreeMap<String, String> {
+    let mut renamed = BTreeMap::new();
     for mut rule in rules {
         let Some(old) = rule_name(&rule).map(str::to_owned) else {
             continue;
@@ -3500,6 +3509,15 @@ pub(crate) fn share_rules(rules: Vec<Value>, features: &mut [Value], design: &mu
             *used = json!(name);
         }
     }
+    renamed
+}
+
+/// What the report calls the sheet rules.
+pub(crate) const RULES: &str = "sheet rules";
+
+/// The report's sentence for a rule that `share_rules` or a part's own rules renamed.
+pub(crate) fn renamed_rule(old: &str, new: &str) -> String {
+    format!("rule \"{old}\" is named \"{new}\": another sheet uses that name with other values")
 }
 
 /// A SolidCraft sheet rule of `thickness` mm, named after it, with SolidCraft's own defaults
@@ -3531,8 +3549,6 @@ pub(super) fn rule(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use super::super::sketch::{Curve, Mapped, Shape};
     use super::*;
 
@@ -4014,11 +4030,28 @@ mod tests {
         let mut numbered = three.clone();
         numbered["name"] = json!("Sheet (2)");
         let mut features = [json!({"rule": "Sheet"}), json!({"rule": "Sheet (2)"})];
-        share_rules(vec![two.clone(), numbered], &mut features, &mut design);
+        let renamed = share_rules(vec![two.clone(), numbered], &mut features, &mut design);
+        assert_eq!(renamed["Sheet"], "Sheet (2)");
+        assert_eq!(renamed["Sheet (2)"], "Sheet (2) (2)");
         assert_eq!(features[0]["rule"], "Sheet (2)");
         assert_eq!(features[1]["rule"], "Sheet (2) (2)");
         assert_eq!(design[1]["thickness"], "2.5 mm");
         assert_eq!(design[2]["bend_radius"], "4 mm");
+    }
+
+    #[test]
+    fn a_numbered_name_that_is_taken_is_passed_over() {
+        let [one, two, three, ..] = &rules_of_one_name()[..] else {
+            unreachable!()
+        };
+        let mut numbered = three.clone();
+        numbered["name"] = json!("Sheet (2)");
+        let mut design = vec![one.clone(), numbered.clone()];
+        let mut features = [json!({"rule": "Sheet"})];
+        share_rules(vec![two.clone()], &mut features, &mut design);
+        assert_eq!(features[0]["rule"], "Sheet (3)");
+        assert_eq!(design[1], numbered);
+        assert_eq!(design[2]["thickness"], "2.5 mm");
     }
 
     #[test]
@@ -4035,12 +4068,16 @@ mod tests {
             gap: None,
             tear_corner: false,
             name: "Sheet 2 mm".to_owned(),
+            wanted: None,
         };
         assert_eq!(ctx.add_sheet_rule(made(None)), "Sheet 2 mm");
         assert_eq!(ctx.add_sheet_rule(made(Some(1.0))), "Sheet 2 mm (2)");
         assert_eq!(ctx.add_sheet_rule(made(Some(1.0))), "Sheet 2 mm (2)");
         assert_eq!(ctx.sheet_rule(2.0), "Sheet 2 mm");
         assert_eq!(ctx.sheet_rules.len(), 2);
+        // The report names the rule that got another name.
+        assert_eq!(ctx.sheet_rules[0].wanted, None);
+        assert_eq!(ctx.sheet_rules[1].wanted.as_deref(), Some("Sheet 2 mm"));
     }
 
     #[test]

@@ -95,7 +95,7 @@ pub(crate) use revolve::open::{
     contains as revolved_region_contains, is_region as is_revolved_region,
     needs_result as region_needs_result,
 };
-pub(crate) use sheet::share_rules as share_sheet_rules;
+pub(crate) use sheet::{renamed_rule, share_rules, RULES as SHEET_RULES};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -2695,6 +2695,7 @@ impl<'a> Context<'a> {
             tear_corner: false,
             corner_relief: None,
             name,
+            wanted: None,
         })
     }
 
@@ -2709,7 +2710,9 @@ impl<'a> Context<'a> {
             .collect();
         let (name, new) = sheet::free_rule_name(&rule.value(), &known);
         if new {
-            rule.name.clone_from(&name);
+            if name != rule.name {
+                rule.wanted = Some(std::mem::replace(&mut rule.name, name.clone()));
+            }
             self.sheet_rules.push(rule);
         }
         name
@@ -4915,6 +4918,12 @@ fn map_into(
     history.hides_absorbed = hides_absorbed_sketches(model);
     history.looks = std::mem::take(&mut ctx.looks);
     history.default_bodies = std::mem::take(&mut ctx.default_bodies);
+    for rule in &ctx.sheet_rules {
+        if let Some(wanted) = &rule.wanted {
+            let note = sheet::renamed_rule(wanted, &rule.name);
+            report.push(Severity::Info, sheet::RULES, note);
+        }
+    }
     history.sheet_rules = ctx
         .sheet_rules
         .iter()

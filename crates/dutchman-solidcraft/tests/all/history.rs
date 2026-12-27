@@ -15923,6 +15923,39 @@ fn a_base_flange_becomes_a_solidcraft_sheet_under_a_rule_of_its_thickness() {
     );
 }
 
+/// An assembly of one sheet part per name, each of its own flange, relief width and gap.
+fn assembly_of_sheets(sheets: &[(&str, Value, f64, f64)]) -> Model {
+    let mut model = assembly_of_histories();
+    let assembly = model.assembly.as_mut().unwrap();
+    let placed = assembly.placements[0].clone();
+    assembly.placements = (0..sheets.len())
+        .map(|part| dutchman_core::Placement {
+            part,
+            ..placed.clone()
+        })
+        .collect();
+    assembly.parts = sheets
+        .iter()
+        .map(|(name, flange, relief, gap)| Model {
+            name: (*name).to_owned(),
+            source_file: Some(format!("{name}.ipt")),
+            ..flanged_cube_of(flange, &[("BendReliefWidth", *relief), ("GapSize", *gap)])
+        })
+        .collect::<Vec<_>>()
+        .into();
+    model
+}
+
+/// The report's notes about sheet rules.
+fn sheet_rule_notes(report: &Report) -> Vec<&str> {
+    report
+        .losses()
+        .iter()
+        .filter(|loss| loss.subject == "sheet rules")
+        .map(|loss| loss.detail.as_str())
+        .collect()
+}
+
 /// Two parts, each bent by its own rule, in one assembly. Whatever value differs, each part
 /// keeps its own.
 #[test]
@@ -15960,21 +15993,26 @@ fn two_sheet_parts_of_an_assembly_keep_the_values_of_their_own_rules() {
         ),
         ("gap", bend.clone(), 1.0, 2.5, "Sheet 10 mm R3 K0.4 (2)"),
     ] {
-        let mut model = assembly_of_histories();
-        let parts = [(&bend, 1.0, 2.0), (&change, relief, gap)]
-            .into_iter()
-            .zip(["First", "Second"])
-            .map(|((flange, relief, gap), name)| Model {
-                name: name.to_owned(),
-                source_file: Some(format!("{name}.ipt")),
-                ..flanged_cube_of(flange, &[("BendReliefWidth", relief), ("GapSize", gap)])
-            })
-            .collect::<Vec<_>>();
-        model.assembly.as_mut().unwrap().parts = parts.into();
-        let (document, _) = convert(
+        let model = assembly_of_sheets(&[
+            ("First", bend.clone(), 1.0, 2.0),
+            ("Second", change, relief, gap),
+        ]);
+        let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
         );
+        let notes = sheet_rule_notes(&report);
+        if second.ends_with("(2)") {
+            assert_eq!(notes.len(), 1, "{what}: {notes:?}");
+            assert!(
+                notes[0].contains(
+                    "Second.ipt: rule \"Sheet 10 mm R3 K0.4\" is named \"Sheet 10 mm R3 K0.4 (2)\""
+                ),
+                "{notes:?}"
+            );
+        } else {
+            assert!(notes.is_empty(), "{what}: {notes:?}");
+        }
         let used: Vec<&str> = document["features"]
             .as_array()
             .unwrap()
@@ -15994,6 +16032,57 @@ fn two_sheet_parts_of_an_assembly_keep_the_values_of_their_own_rules() {
         for key in ["thickness", "bend_radius", "k_factor"] {
             assert_eq!(first[key] == second[key], key != what, "{what}: {key}");
         }
+    }
+}
+
+/// The numbers follow the order of the parts, the same way every time.
+#[test]
+fn sheet_rules_of_one_name_are_numbered_in_the_order_of_the_parts() {
+    let _integration_test = crate::parallel_test();
+    let flange = json!({"profile": whole_sketch(), "thickness": 10.0, "side": "forward",
+        "bend_radius": 3.0, "neutral_factor": 0.4});
+    let sheets: Vec<_> = [
+        ("A", 5.0),
+        ("B", 1.0),
+        ("C", 4.0),
+        ("D", 1.0),
+        ("E", 2.0),
+        ("F", 5.0),
+        ("G", 3.0),
+    ]
+    .into_iter()
+    .map(|(name, gap)| (name, flange.clone(), 1.0, gap))
+    .collect();
+    let model = assembly_of_sheets(&sheets);
+    for _ in 0..5 {
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let rules: Vec<_> = document["sheet"]["rules"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rule| {
+                let name = rule["name"].as_str().unwrap();
+                (name.to_owned(), rule["gap"].as_str().unwrap().to_owned())
+            })
+            .collect();
+        let expected = [
+            ("Sheet 10 mm R3 K0.4", "5 mm"),
+            ("Sheet 10 mm R3 K0.4 (2)", "1 mm"),
+            ("Sheet 10 mm R3 K0.4 (3)", "4 mm"),
+            ("Sheet 10 mm R3 K0.4 (4)", "2 mm"),
+            ("Sheet 10 mm R3 K0.4 (5)", "3 mm"),
+        ]
+        .map(|(name, gap)| (name.to_owned(), gap.to_owned()));
+        assert_eq!(rules, expected);
+        let renamed: Vec<_> = sheet_rule_notes(&report)
+            .iter()
+            .filter_map(|note| note.split_once(".ipt: "))
+            .map(|(part, _)| part)
+            .collect();
+        assert_eq!(renamed, ["B", "C", "D", "E", "G"]);
     }
 }
 

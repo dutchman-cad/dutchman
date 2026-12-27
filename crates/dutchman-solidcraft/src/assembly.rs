@@ -2581,11 +2581,15 @@ impl Builder<'_> {
         self.next_id = history.next_id;
         // No replay compares an assembly part's names, so its numbers stay.
         history::drop_names(&mut history.features);
-        history::share_sheet_rules(
+        let renamed = history::share_rules(
             std::mem::take(&mut history.sheet_rules),
             &mut history.features,
             &mut self.sheet_rules,
         );
+        for (old, new) in renamed {
+            let note = format!("{file}: {}", history::renamed_rule(&old, &new));
+            self.report.push(Severity::Info, history::SHEET_RULES, note);
+        }
         debug_assert_eq!(
             history::order::forward(&history.features),
             None,
