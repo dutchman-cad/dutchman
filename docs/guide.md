@@ -260,7 +260,7 @@ Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tan
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
 [docs list](../README.md#docs) has everything else.
 
-The current release is v0.6.2. See the [v0.6.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.2) and the
+See the [release notes of the current version](https://github.com/dutchman-cad/dutchman/releases/latest) and the
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
@@ -278,9 +278,9 @@ If one part alone is too large, simplify it in the source application and conver
 - **Windows:** the [per-user installer](install.md#windows-the-installer) adds the app to Start
   and the commands to your user PATH without administrator rights, and updates itself. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
   then `scoop install dutchman-cad/dutchman`.
-- **Linux:** [x86_64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-x86_64.AppImage) or [ARM64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-aarch64.AppImage), with [install instructions](install.md#linux-the-appimage).
-- **Arch Linux (x86_64):** Download the [v0.6.2 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-bin-0.6.2-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.6.2-x86_64.pkg.tar.zst`.
-- **SolidCraft plugin:** Install from the SolidCraft Workshop, which picks a compatible build. For SolidCraft 0.55 or newer, download [dutchman-plugin-0.6.2.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2.zip) (also named `dutchman-plugin.zip`) and use **Install plugin...** in SolidCraft. For SolidCraft 0.52 to 0.54, use [dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip) and update it by hand; see [the plugin guide](solidcraft-plugin.md).
+- **Linux:** [x86_64 AppImage](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64.AppImage) or [ARM64 AppImage](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64.AppImage), with [install instructions](install.md#linux-the-appimage).
+- **Arch Linux (x86_64):** Download the `.pkg.tar.zst` file from the [current release](https://github.com/dutchman-cad/dutchman/releases/latest) and install it with `sudo pacman -U` and the file's name.
+- **SolidCraft plugin:** Install from the SolidCraft Workshop, which picks a compatible build. For SolidCraft 0.55 or newer, download [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip) and use **Install plugin...** in SolidCraft. For SolidCraft 0.52 to 0.54, use the file ending in `-solidcraft-0.52-0.54.zip` from the [current release](https://github.com/dutchman-cad/dutchman/releases/latest) and update it by hand; see [the plugin guide](solidcraft-plugin.md).
 - **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
