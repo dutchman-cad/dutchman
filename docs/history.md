@@ -630,7 +630,11 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. A chamfer that states how its distances are measured is refused.
+cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
+offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
+the faces, unless the faces meet at a right angle. It maps with equal or unequal distances where
+the right angle is proven as for a 45-degree chamfer above, and is refused otherwise. An Onshape
+chamfer with a distance and an angle maps only at 45 degrees. Any other stated measure is refused.
 Inventor and Solid Edge chamfers
 that state a reference face map when both faces of each picked edge are planes the stored input
 topology proves and the reference face is exactly one of them: the first distance goes on the
