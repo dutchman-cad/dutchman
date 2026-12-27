@@ -1644,6 +1644,10 @@ imported source. Exceptions must name each part and document the reason and trac
 issue in the gate matrix's `unplaced_allowances` map; unmatched legacy loss
 explanations also need an explicit allowance key. There are no default exceptions.
 
+When the file doesn't show where an inserted design stands, its parts are left out. Each part is named
+in the report and counted in `completeness.left_out`. A part without a name is listed with the name of
+the inserted design.
+
 SolidCraft 0.52 and newer can retain symmetric and two-sided extrude drafts.
 Symmetric distance is the total thickness: a distance the Fusion file states per side is
 doubled, and one it states as the total is kept. Two-sided extrudes keep each side's

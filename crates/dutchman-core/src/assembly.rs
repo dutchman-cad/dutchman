@@ -1355,6 +1355,78 @@ fn leave_out_unresolved_references(
     left_out
 }
 
+/// The parts of inserted Fusion designs that the reader omits because it could not read where
+/// the design inserts them. The model holds no occurrence for them, so only the reader's losses
+/// state them: one for each part of an omitted design the archive holds, and one for each
+/// insertion whose design is unknown too.
+fn omitted_insertions(report: &mut Report) -> Vec<LeftOut> {
+    let mut stated = 0usize;
+    let mut unknown = 0usize;
+    let mut parts: Vec<(Option<String>, String)> = Vec::new();
+    for loss in report.losses() {
+        // A design read from its own file counts its own; its losses carry its name here.
+        if loss.code.as_deref() != Some(loss.subject.as_str()) {
+            continue;
+        }
+        match loss.code.as_deref() {
+            // The second one is placed, at an assumed place.
+            Some("f3d/xref.occurrence-unplaced" | "f3d/xref.placement-identity-assumed") => {
+                stated += 1;
+            }
+            Some("f3d/xref.occurrence-unplaced-part") => {
+                let (design, name) = loss
+                    .detail
+                    .split_once(": part \"")
+                    .unwrap_or((loss.detail.as_str(), ""));
+                // The design that holds the part comes last when designs insert designs.
+                let design = design
+                    .rsplit_once(": xref ")
+                    .map(|(_, inner)| inner)
+                    .or_else(|| design.strip_prefix("xref "));
+                let name = name
+                    .rsplit_once("\" is omitted because")
+                    .map(|(name, _)| name.to_owned())
+                    .filter(|name| !name.trim().is_empty());
+                let subject = match (&name, design) {
+                    (Some(name), _) => format!("part \"{name}\""),
+                    (None, Some(design)) => {
+                        format!("a part without a name in the inserted design \"{design}\"")
+                    }
+                    (None, None) => "a part without a name".to_owned(),
+                };
+                parts.push((name, subject));
+            }
+            Some("f3d/xref.placement-undecoded")
+                if loss
+                    .detail
+                    .contains("external occurrence an unresolved target ") =>
+            {
+                unknown += 1;
+            }
+            _ => {}
+        }
+    }
+    // The reader states the unread placement of such a design a second time, without its target.
+    parts.extend(vec![
+        (None, "an inserted design".to_owned());
+        unknown.saturating_sub(stated)
+    ]);
+    let mut left_out = Vec::new();
+    for (name, subject) in parts {
+        let reason = format!(
+            "{subject} is left out because the place where the design inserts it could not be read"
+        );
+        leave_out(
+            report,
+            &mut left_out,
+            (&subject, &name, None),
+            Stage::Map,
+            reason,
+        );
+    }
+    left_out
+}
+
 /// A decoder may retain a sketch selection beside a fallback historical face.
 /// Restore that resolved selection before slicing so its sketch comes along too.
 fn restore_sketch_profiles(document: &mut Value, sketches: &BTreeMap<String, usize>) {
@@ -1453,6 +1525,7 @@ fn local_components_in_document(
         external,
         report,
     ));
+    unstated.extend(omitted_insertions(report));
     let remaining: BTreeSet<&str> = document
         .pointer("/model/occurrences")
         .and_then(Value::as_array)
@@ -8748,6 +8821,73 @@ mod tests {
                 "1 part couldn't be placed (its position in the archive couldn't be read)."
             );
         }
+    }
+
+    #[test]
+    fn parts_of_an_omitted_insertion_are_named_as_left_out() {
+        const DESIGN: &str = "f3d/xref.occurrence-unplaced";
+        const PART: &str = "f3d/xref.occurrence-unplaced-part";
+        const UNREAD: &str = "f3d/xref.placement-undecoded";
+        const ASSUMED: &str = "f3d/xref.placement-identity-assumed";
+        let unread = |carrier: u32| {
+            format!("external occurrence an unresolved target has typed placement carrier Some({carrier}) for roles [] that did not close under its generation grammar")
+        };
+        let part = |name: &str| {
+            format!("xref Pins: part \"{name}\" is omitted because the placement of its design did not decode")
+        };
+        let design = "xref f3d:xref:reference#0: member pins.f3d stays native because its occurrence placement did not decode; its occurrence and member subtree are omitted";
+        let assumed = "xref f3d:xref:reference#1: member clip.f3d occurrence placement did not decode; it was placed at the identity without proof";
+        // One omitted design with two parts, one of them twice, and one design at an assumed
+        // place. Their unread placements are the first two of four, so two more insertions are
+        // missing without a name.
+        let mut report = Report::default();
+        for (code, detail) in [
+            (UNREAD, unread(7)),
+            (UNREAD, unread(8)),
+            (UNREAD, unread(9)),
+            (UNREAD, unread(10)),
+            (DESIGN, design.to_owned()),
+            (ASSUMED, assumed.to_owned()),
+            (PART, part("Pin")),
+            (PART, part("Pin")),
+            (PART, part("Clip \\\"A\\\"")),
+            (PART, part("")),
+            (PART, format!("xref Frame: {}", part(""))),
+        ] {
+            report.push_coded(Severity::Degraded, code, code, &detail);
+        }
+        // A design read from its own file has already counted this one.
+        report.push_coded(Severity::Degraded, "Other.f3d: xref", UNREAD, unread(1));
+        let (assembly, _) = local_components_with_threads(
+            &with_components(true),
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::Smart,
+            &mut report,
+        )
+        .unwrap()
+        .unwrap();
+        let counts = assembly.completeness();
+        assert!(!counts.is_complete());
+        assert_eq!(counts.placed, 2);
+        assert_eq!(counts.placements(), 9);
+        let named = |name: &str| {
+            counts
+                .left_out
+                .iter()
+                .filter(|group| group.reason.starts_with(name))
+                .map(|group| group.count)
+                .sum::<u64>()
+        };
+        assert_eq!(named("part \"Pin\" "), 2);
+        assert_eq!(named("part \"Clip "), 1);
+        let nameless = "a part without a name in the inserted design \"Pins\" is left out";
+        assert_eq!(named(nameless), 2);
+        assert!(!counts
+            .left_out
+            .iter()
+            .any(|group| group.reason.contains("part \"\"")));
+        assert_eq!(named("an inserted design "), 2);
     }
 
     #[test]
