@@ -10,9 +10,9 @@ use cadmpeg_ir::transform::Transform;
 use serde_json::Value;
 
 use super::motion::{covers, positions_of, POINTS};
-use super::{bodies, body_records, StateIndex};
+use super::{bodies, body_records, StateIndex, StoredState};
 
-/// How far two numbers of one curve or surface may differ, in millimetres or as a share of one.
+/// How far two numbers of one curve or surface may differ, in millimeters or as a share of one.
 const SAME: f64 = 1e-6;
 
 /// What a paste of bodies did, as the stored states prove it.
@@ -32,7 +32,8 @@ pub(in crate::design_history) struct Paste {
 }
 
 /// The bodies that only one of the two states around a step holds, each with the component that
-/// owns it, or `None` where the reader only assumed that component.
+/// owns it, or `None` where the reader only assumed that component. A body whose faces go on in
+/// one other body only changed its identity, and neither of the two is among them.
 pub(crate) type ListChange = BTreeMap<String, Option<String>>;
 
 /// A body that a step took out of the design.
@@ -56,6 +57,26 @@ impl StateIndex<'_> {
         for (held, other, state) in [(&before, &after, &first), (&after, &before, &last)] {
             for id in held.keys().filter(|id| !other.contains_key(*id)) {
                 found.insert(id.clone(), self.owner_in(&state.state, id));
+            }
+        }
+        // Which bodies of the other state hold a face of `body`.
+        type Names = BTreeMap<String, Option<String>>;
+        let shares = |body: &str, state: &StoredState, held: &Names, others: &StoredState| {
+            let faces = state.faces(body);
+            held.keys()
+                .filter(|id| !faces.is_disjoint(&others.faces(id)))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for gone in before.keys().filter(|id| !after.contains_key(*id)) {
+            let heirs = shares(gone, &first, &after, &last);
+            let [heir] = heirs.as_slice() else { continue };
+            // A split, a union, and a move to another component are changes.
+            if found.get(heir) == found.get(gone)
+                && shares(heir, &last, &before, &first) == std::slice::from_ref(gone)
+            {
+                found.remove(gone);
+                found.remove(heir);
             }
         }
         (!found.is_empty()).then_some(found)

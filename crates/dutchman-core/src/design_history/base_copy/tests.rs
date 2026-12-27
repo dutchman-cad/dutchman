@@ -124,14 +124,19 @@ fn a_copy_of_another_body_reads_no_other_timeline() {
         "features": [
             {"id": "source", "definition": {"operation": {"kind": "extrude", "value": {}}}},
             {"id": BASE, "definition": {"operation": copy}}]});
-    let order = crate::design_history::timeline::order(&design).unwrap();
-    assert!(!order.refusals.contains_key("source"));
+    // Whether the copy is refused for reading the first timeline.
+    let reads_it = |design: &Value| {
+        let order = crate::design_history::timeline::order(design).unwrap();
+        assert!(!order.refusals.contains_key("source"));
+        order
+            .refusals
+            .get(BASE)
+            .is_some_and(|why| why.contains("another root's result"))
+    };
+    assert!(!reads_it(&design));
     // Any other copy of another timeline's result is still a dependency between them.
     design["features"][1]["definition"]["operation"]["value"]["reversed"] = json!(true);
-    let error = crate::design_history::timeline::order(&design)
-        .err()
-        .unwrap();
-    assert!(error.contains("another root's result"), "{error}");
+    assert!(reads_it(&design));
 }
 
 #[test]

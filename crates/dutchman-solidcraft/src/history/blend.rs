@@ -1760,7 +1760,7 @@ fn stored_inputs(
             return Err(INPUT_SOURCE.to_owned());
         } else {
             return Err(
-                "blends on curved input edges other than circular arcs, ellipses and splines are not supported yet"
+                "blends on curved input edges other than circular arcs, ellipses, and splines are not supported yet"
                     .to_owned(),
             );
         };
@@ -6575,7 +6575,7 @@ mod tests {
             // A curve that is neither a line nor a circular arc.
             (
                 |sample| sample["interior"] = json!({"x": 4.0, "y": 1.0, "z": 1.0}),
-                "blends on curved input edges other than circular arcs, ellipses and splines are not supported yet",
+                "blends on curved input edges other than circular arcs, ellipses, and splines are not supported yet",
             ),
         ];
         let read = |model: &Value| {
