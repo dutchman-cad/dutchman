@@ -4316,15 +4316,17 @@ fn a_body_that_only_changes_its_id_is_no_change_of_a_pasted_component() {
     let source = |owner| ("source", 20.0, owner);
     let pasted = |owner| ("pasted", 20.0, owner);
     let (here, there) = (Some(SCOPE), Some(OTHER));
-    for (after, split, stops) in [
-        (&[source(here)][..], false, false),
-        (&[source(here), pasted(there)][..], false, false),
+    for (after, faces, stops) in [
+        (&[source(here)][..], "same", false),
+        (&[source(here), pasted(there)][..], "same", false),
         // It moved to another component as well.
-        (&[source(there)][..], false, true),
+        (&[source(there)][..], "same", true),
         // Another body was made beside it.
-        (&[source(here), pasted(here)][..], false, true),
+        (&[source(here), pasted(here)][..], "same", true),
         // Its faces go on in two bodies.
-        (&[source(here), pasted(here)][..], true, true),
+        (&[source(here), pasted(here)][..], "split", true),
+        // It was cut or joined as well, so one of its faces is another.
+        (&[source(here)][..], "changed", true),
     ] {
         let (_, messages) = project_paste_with(
             native("f3d:CopyPaste"),
@@ -4338,7 +4340,15 @@ fn a_body_that_only_changes_its_id_is_no_change_of_a_pasted_component() {
                     .to_string()
                     .replace(SOURCE, "synthetic:new:body#0");
                 states[1] = serde_json::from_str(&renamed).unwrap();
-                if split {
+                if faces == "changed" {
+                    let rows = states[1].pointer("/content/delta/records/faces").unwrap();
+                    let face = rows[0]["id"].to_string();
+                    let changed = states[1]
+                        .to_string()
+                        .replace(&face, "\"synthetic:cut:face#0\"");
+                    states[1] = serde_json::from_str(&changed).unwrap();
+                }
+                if faces == "split" {
                     let faces = states[1].pointer_mut("/content/delta/records/faces");
                     let faces = faces.unwrap().as_array_mut().unwrap();
                     let made = faces
@@ -4354,7 +4364,7 @@ fn a_body_that_only_changes_its_id_is_no_change_of_a_pasted_component() {
             },
         );
         let refused = messages.contains("a pasted component that changes the design's bodies");
-        assert_eq!(refused, stops, "{after:?} {split}: {messages}");
+        assert_eq!(refused, stops, "{after:?} {faces}: {messages}");
     }
 }
 
