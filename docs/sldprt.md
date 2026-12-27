@@ -50,6 +50,14 @@ unit. These parameters remain readable in editable history. Declared units keep
 the existing display behavior, and composite or unsupported quantities still
 fall back with a named reason.
 
+Fillet and chamfer edge picks can resolve from the names of their adjacent faces
+in the feature's stored input state, including picks with named end faces.
+A unique adjacent-face match is sufficient. When several edges match, end-face
+names narrow the choice; absent end names and a narrowing that removes every
+candidate are ignored. Remaining ambiguity or pick endpoints that lie elsewhere
+keeps the feature from rebuilding and is reported. Stored exact names and
+resolved input-edge identities take precedence.
+
 ## Parts (`.sldprt`)
 
 If a part ends early or its storage header cannot be read, Dutchman says the file
@@ -102,6 +110,11 @@ Shells map a resolved thickness and inward or outward direction with faces from 
 own historical input topology and one earlier named target body. Native selections,
 final-body faces, unsupported offset modes, and unresolved historical boundaries remain
 specific blockers. The selected input faces must exist before shelling removes them.
+
+Revolves and sweeps with unread Boolean targets stay editable only when exactly one
+stored input state holds exactly one body before the step. Named targets can be omitted
+when they name every input body. The same proof applies to lofts and solid primitives.
+Ambiguous inputs, pinned targets, current targets, and native selection records remain refused.
 
 A through-all extrusion cut needs an earlier named body. Features replay in neutral
 ordinal order even when stored in a different order. When no earlier producer supplies a

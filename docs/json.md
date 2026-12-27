@@ -155,8 +155,11 @@ MCP input arguments remain local paths. There are no schema or field changes.
 ## Saved desktop and watch reports
 
 The desktop app saves each converted file's full `dutchman.convert/1` report as
-`<stem>.report.json` beside its design. Failed files save `<stem>.failed.json` in the
-output folder. Watch mode uses the same names and schema. These are the same per-file
+`<stem>.report.json` beside its design, including a design that was written but is
+incomplete (`ok: false` with `reason`). Runs without written output save
+`<stem>.failed.json` in the output folder. Readers still accept older incomplete reports
+named `.failed.json`; choosing a design checks `.report.json` first, then `.failed.json`.
+Watch mode uses the same names and schema. These are the same per-file
 reports as CLI `convert --json`, including local paths, names, and detailed losses; keep
 them local. They are not anonymous reports.
 
@@ -287,7 +290,7 @@ Batch path plans have no decoded feature estimates, so each planned root design
 contributes one unit (reported in millionths for fractional assembly work).
 For `convert-all`, the batch total also includes skipped files and planning failures,
 which count as completed when discovery finishes. The final `job.done` and `job.total`
-therefore equal the sum of the report's `converted`, `failed`, and `skipped` counts.
+therefore equal the sum of the report's `converted`, `incomplete`, `failed`, and `skipped` counts.
 Partial conversions count once, under the same outcome as in the final report.
 
 `running` is an additive, nullable object. Older workers may omit it; consumers should
@@ -372,7 +375,7 @@ report schemas and field names are unchanged.
 |---|---|
 | 0 | The design was converted with no unplaced parts and no missing geometry (`convert`) or read (`inspect`, `contents`). Other losses do not change this. `diagnose --narrow`, `--same-failure`, and `--make-report` say what their codes mean in their own schemas below. |
 | 1 | It could not be: unsupported or unreadable input, no geometry, or an output that could not be written. Partial outputs use code 3. With `--json`, the report has `"ok": false`. |
-| 3 | Partial conversion with unplaced parts, parts without separate files, or missing geometry; an output was produced and `verification.status` is `partial`. |
+| 3 | Partial conversion with missing linked parts, unplaced parts, parts without separate files, or missing geometry. Missing linked parts alone preserve the per-file JSON values. A batch returns 3 when linked parts are missing and no file failed. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
 Disk-full failures while saving a design return code 1. A log write failure
@@ -1111,6 +1114,14 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `losses[].subject` | string | Affected feature or component. | For every loss. |
 | `losses[].summary` | string | Plain display summary. | For every loss. |
 | `losses[].upstream` | string or null | Upstream owner. | For every loss. |
+| `open_surfaces` | array of objects | Source sheet bodies written beside solid geometry, grouped once per part. | Only for parts holding both kinds. |
+| `open_surfaces[]` | object | One part's informational surface note. | For each affected part. |
+| `open_surfaces[].code` | string | Stable code `geometry/source-open-surfaces`. | For each affected part. |
+| `open_surfaces[].part` | string | Part name, with the part-file prefix when available. | For each affected part. |
+| `open_surfaces[].count` | unsigned integer | Number of source sheet bodies, independent of placement count. | For each affected part. |
+| `open_surfaces[].names` | array of strings | Source surface body names, or stable body identities when unnamed. | For each affected part. |
+| `open_surfaces[].classification` | string | `source_body_kind`: classification uses the effective source model's `BodyKind::Sheet`. | For each affected part. |
+| `open_surfaces[].message` | string | Same named, counted explanation as the text report's Info note. | For each affected part. |
 | `missing_geometry` | object | Faces or bodies of the source that the written design lacks; see [Missing geometry](#missing-geometry). | When the result lacks source geometry. |
 | `missing_geometry.message` | string | What is missing, in words. | With `missing_geometry`. |
 | `missing_geometry.parts` | array of objects | What is missing from each part. | With `missing_geometry`. |
@@ -1394,7 +1405,7 @@ Files beyond the 10,000-file cap receive failure reports. Split larger batches i
 separate folders of at most 10,000 files and run each folder separately.
 
 ```json
-{"schema": "dutchman.convert-all/1", "ok": false, "converted": 1, "failed": 1, "skipped": 1,
+{"schema": "dutchman.convert-all/1", "ok": false, "converted": 1, "incomplete": 0, "failed": 1, "skipped": 1,
  "skipped_by_extension": {"txt": 1}, "skipped_revisions": [], "resumed": 0,
  "results": [ {"schema": "dutchman.convert/1", "ok": true, "input": {"path": "part.f3d", "format": "fusion_archive"}, "output": {"path": "part.sc", "format": "solidcraft/23"}, "elapsed_ms": 412},
               {"schema": "dutchman.convert/1", "ok": false, "input": {"path": "empty.f3d", "format": "fusion_archive"}, "error": {"stage": "map", "message": "The design has no solids or surfaces to convert."}, "elapsed_ms": 96} ]}
@@ -1424,8 +1435,34 @@ counts older numbered saves and files in the folders searched that are not in a 
 converted and not reported one by one, and `skipped_by_extension` counts them by extension
 (lower case; `none`, or `other` for one that is not 1–8 letters and digits). `resumed` counts
 the files whose reports came from `--journal` rather than a new conversion. `ok` is `true` only
-when no conversions failed, including when there was nothing to convert. The exit
-code is then 0, else 1; skipped files do not count as failures.
+when no conversions failed, including when there was nothing to convert.
+
+`incomplete` is an added unsigned count of written designs with missing linked parts that
+still have per-file `ok: true`. They do not count in `converted` or `failed`. Each result
+keeps its existing `ok`, verification status, `missing_linked_components`, and
+`completeness` values. This includes native archive contents and project ZIP members.
+The text line says `incomplete` and gives the missing-part count and known names.
+For two complete files and one assembly missing a linked part, `converted` is `2`,
+`incomplete` is `1`, `failed` is `0`, and batch `ok` stays `true`.
+The CLI exits `3` when `incomplete` is positive and no file failed, or `0` when both
+counts are zero. A failed file keeps the usual failure exit code (`1`, or `2` for a
+memory-budget refusal), even when another file is incomplete. Skipped files do not count
+as failures. Results with per-file `ok: false` keep counting under `failed`.
+
+With `--journal`, unchanged incomplete reports are reused without changing their values
+or converting the files again; they still count under `incomplete`. Each journal line
+keeps `sources` beside the unchanged per-file `report`: `project` and `also` record the
+search options, `roots` records search folders, and `files` maps used linked paths to
+`[size_bytes, modified_seconds, modified_nanoseconds]` (time since the Unix epoch).
+`missing` records filenames not found.
+`unknown` marks dependencies we cannot identify or check. A changed or removed linked
+file, a missing filename appearing in the search folders, or changed search options
+converts only the affected assemblies again. Unrelated files do not affect reuse.
+Missing names share a lazy folder index for the run, with the part finder's name rules
+and search limits. Unknown names, unreadable folders, or a search limit prevent reuse.
+ZIP members use the original archive's path, size, and modification time, together with
+the member path, rather than the temporary extraction path. Older journal records without
+this tracking are converted again.
 
 When explicitly named files share an output name, the first keeps that name and
 later inputs get `-2`, `-3`, and so on before the extension. For example,
@@ -1729,7 +1766,7 @@ per completed attempt. There is no enclosing array or final batch report. Each o
 | Field | Meaning |
 |---|---|
 | `schema` | `"dutchman.watch-event/1"` |
-| `event` | `"converted"`, `"failed"` or `"skipped"` |
+| `event` | `"converted"`, `"failed"`, or `"skipped"` |
 | `path` | Input path relative to the inbox, using platform path separators |
 | `elapsed_ms` | Milliseconds spent converting and publishing this result |
 | `message` | Empty on success; the error or skip reason otherwise |
@@ -1743,7 +1780,10 @@ For example:
 
 An existing unrelated destination produces `skipped`; its nested report describes the
 staged conversion, while `event` describes publication. Successful reports name the final
-output path and are also saved as `<stem>.report.json`; failed reports are saved as
+output path and are also saved as `<stem>.report.json`. Incomplete written designs and
+their reports are published under those same names. Plain watch output says `incomplete`;
+for compatibility, its JSON event follows the nested report's `ok` (`converted` or `failed`),
+and that report explains the written output and missing items. Reports without written output are saved as
 `<stem>.failed.json`, always under the output folder. Reports include `elapsed_ms`.
 Ignored files, unsettled uploads, and previously recorded hashes emit no event.
 The private `.dutchman-watch.json` state has schema `dutchman.watch-state/1`, an `inbox`
@@ -1872,9 +1912,11 @@ Live diagnostics are opt-in on CLI `convert`, `convert-all`, and `watch`, MCP `c
 and `convert_all`, and the desktop app. See [locations and sharing](troubleshooting.md#diagnostic-logs-for-unfinished-runs).
 `--diagnostics-default` creates a unique UTC timestamp file in the platform's diagnostic
 folder, retaining 50 logs, including legacy time-only names. Automatic names include the
-Dutchman version and `running`, then change to `converted`, `failed`, or `stopped` after all
+Dutchman version and `running`, then change to `converted`, `incomplete`, `failed`, or `stopped` after all
 writers close. A crash or rename failure leaves `running`; a rename failure never changes
-the conversion result. `--diagnostics PATH` appends to an explicit file without retention
+the conversion result. Written but incomplete designs use `_incomplete.jsonl`; a run
+with any failure without output uses `_failed.jsonl`. Older `_failed.jsonl` logs remain
+available in the app's log review and copy controls. `--diagnostics PATH` appends to an explicit file without retention
 or renaming. Reusing an older version's log gives an advisory version notice.
 MCP uses `diagnostics_default: true` or `diagnostics: "/absolute/path/run.jsonl"`.
 
@@ -1893,6 +1935,11 @@ conversion's start. A batch/watch log interleaves conversions; group by `file` a
 | `member_classified` | `member` (the same salted id as member rows); `ms` (total preparation duration); `nested_scan_ms` (member expansion and nested scanning); `layers_ms` (layer classification and merging); `metadata_ms` (reference metadata extraction). All durations are milliseconds. |
 | `phase` | `phase` (fixed category); `event`: `start` or `finish`; `ms` (0 at start, elapsed duration at finish); `bytes` (source container length, not inflated bytes). |
 | `end` | `error` (anonymous failure facts, or null on success); `ok` (boolean); `stage` last reached; `losses` (code-to-count object); `repeated_losses` (total extra occurrences of identical losses); `member_decodes` (member-id-to-start-count object); `redecoded` (sum of starts after each member's first start). |
+
+For an incomplete written design, `end.error` takes its categories from `reason`, with
+`kind: "incomplete"` and an added `code`: `parts_without_files`, `missing_geometry`,
+`unplaced_parts`, or `missing_linked_components` (unknown codes become `other`). It never
+includes the reason's message or names. Existing failure fields are unchanged.
 
 `end.error` contains `stage` (failure stage, or null if unavailable), `kind` (fixed error
 category, or `other`), `findings` (cadmpeg check-code counts), and `curve_kinds` (counts of
@@ -2725,8 +2772,9 @@ reports. Flattened verification always gives Geometry only.
 First reason uses the failure message, otherwise the first `blocked` or
 `left_out` feature reason, excluding downstream notes (including “after the
 first” and “follows … blocker”), then the verification reason or first loss.
-When both success and failure sidecars name the same input, the newest sidecar
-wins; equal timestamps choose the last report in path order. Other duplicate
+When `.report.json` and `.failed.json` sidecars name the same input, the newest sidecar
+wins, including older incomplete reports saved as `.failed.json`; equal timestamps
+choose the last report in path order. Other duplicate
 input paths follow the same rule. Unreadable or unrecognized reports stop the
 export with an error. Reads skip symbolic links and are bounded to 32 directory
 levels, 100,000 entries, 10,000 reports, 64 MiB per report, and 256 MiB in total.
@@ -3194,6 +3242,11 @@ vertex). Each sampled input edge gains `ends_vertices`, the vertex ids at its `s
 `variable fillets` and carry `history/fillet-construction-unresolved`. No report schema
 version changes.
 
+Sampled input edges also carry `ends_faces`, an object with `start` and `end`
+arrays of face ids incident to each end vertex. These include faces reached
+through other edges at that vertex and support bounded edge names with named
+ends. This is additive projected-history data; report schemas are unchanged.
+
 `history.features[].fillet_order_evidence` is optional for two-offset fillets:
 `schema convention` identifies order established by CADIR's forward-loop or first-face-set
 convention; `none` means it was not established. Absent when that proof was not attempted.
@@ -3250,6 +3303,28 @@ the CLI option for byte, time, feature count, and decoder resource budget stops.
 Byte and feature observations can be lower bounds after an early stop. Decoder
 resource diagnostics are retained, including fixed limits that CLI options
 cannot raise. No fields or reason codes change.
+
+### Open surfaces beside solids
+
+`open_surfaces` lists sheet bodies written beside a part's solid geometry. The matching
+`Info` note in `losses` uses code `geometry/source-open-surfaces` and stage `write`.
+The text report names the part, the surface count, and every surface body. Repeated
+placements name the part once. This is a note about retained geometry: it does not change
+`ok`, verification, or the exit code, and it does not remove or reposition any body.
+Parts containing only sheets keep their existing wording and do not gain this note.
+
+`classification: "source_body_kind"` means the effective source model, after existing
+source-marked hidden/suppressed filtering, identifies the surfaces as `BodyKind::Sheet`.
+Bodies without faces are not counted. Names fall back to stable body identities when the
+source supplies none. Generic bodies whose kind is undecided keep today's reporting;
+Dutchman does not infer a sheet from its size, appearance, or lack of volume, or claim that
+it was intentional.
+
+A source `Solid` that is written or opens as an open surface is a separate fault. It keeps
+`geometry/solid-written-open` and/or `missing_geometry.parts[].open_solids`; it is never
+counted here. SolidCraft's opened-body measurements still decide whether solids survived
+intact, as described below. The new field is additive within `dutchman.convert/1` and each
+successful `dutchman.convert-all/1` result.
 
 ### Missing geometry
 

@@ -19231,75 +19231,110 @@ fn blends_select_symmetric_edges_by_their_own_input_geometry() {
     }
 }
 
+/// A synthetic block's vertical edge, named only by its side and end faces in
+/// a captured input evaluation. The pick has neither a stored edge name nor a resolved id.
+fn bounded_input_blend(kind: &str, dimension: Value) -> Model {
+    let mut model = input_blend(kind, dimension, false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let features = wire["design"]["features"].as_array().unwrap();
+    let blend_id = features.last().unwrap()["id"].clone();
+    let previous = features.iter().rev().nth(1).unwrap()["id"].clone();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let position = json!({"kind":"after","value":{"kind":"feature","value":previous}});
+    let mut records = serde_json::to_value(&model.ir.geometry).unwrap();
+    // Retain coverage for carriers whose ranges are inferred from their vertices.
+    for edge in records["edges"].as_array_mut().unwrap() {
+        edge["carrier"] = json!({"curve":edge["carrier"]["curve"]});
+    }
+    let names: Vec<_> = records["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            json!([{"kind":"face","value":f["id"]},{"name":{"kind":"generated","value":{
+            "kind":"face","feature":previous,"role":{"kind":"side"},
+            "generator":{"kind":"sketch_entity","value":format!("test:sketch:entity#{i}")}}}}])
+        })
+        .collect();
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:input:evaluation#0","scope":scope,"status":"current",
+        "of":{"kind":"state","value":position},
+        "content":{"base":{"kind":"current","value":position},"delta":{
+            "records":records,"removed":[],"names":names,"owners":{},"members":{},
+            "instance_bodies":[],"poses":[]}}}]);
+    wire["design"]["scopes"][0]["current"] = json!([{"at":position,
+        "bodies":records["bodies"].as_array().unwrap().iter().map(|b|b["id"].clone()).collect::<Vec<_>>(),
+        "poses":[],"status":"current"}]);
+    let sampled = dutchman_core::ir_wire::from_value(wire.clone()).unwrap();
+    let projected = dutchman_core::ir_wire::to_value(&sampled).unwrap();
+    let input = projected["model"]["feature_input_topologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|input| input["input_of"] == blend_id)
+        .unwrap();
+    let sample = input["edge_geometry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sample| {
+            ["start", "end"]
+                .iter()
+                .all(|at| sample[at]["x"] == 0. && sample[at]["y"] == 0.)
+        })
+        .unwrap();
+    let beside = sample["faces"].as_array().unwrap();
+    assert_eq!(beside.len(), 2);
+    let face_name =
+        |id: &Value| names.iter().find(|row| row[0]["value"] == *id).unwrap()[1]["name"].clone();
+    let ends: Vec<_> = ["start", "end"]
+        .iter()
+        .flat_map(|at| {
+            sample["ends_faces"][at]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|id| !beside.contains(id))
+                .map(face_name)
+        })
+        .collect();
+    assert_eq!(ends.len(), 2);
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"entity","value":{"kind":"bounded","value":{
+            "faces":beside.iter().map(face_name).collect::<Vec<_>>(),"ends":ends}}}}]}});
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == blend_id)
+        .unwrap();
+    let operation = &mut feature["definition"]["operation"]["value"];
+    if operation.get("sets").is_some() {
+        operation["sets"][0]["edges"] = selection;
+    } else {
+        operation["groups"][0]["edges"] = selection;
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let projected = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let blend = projected["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["id"] == blend_id)
+        .unwrap();
+    let edges = &blend["definition"]["value"]["value"]["groups"][0]["edges"];
+    assert_eq!(edges["kind"], "historical", "{blend}");
+    assert_eq!(edges["value"]["edges"], json!([sample["edge"]]));
+    model
+}
+
 /// Match already-sampled input edges, rather than asking replay to resolve names.
 #[cfg(unix)]
 #[test]
 fn bounded_blends_sample_current_base_deltas_before_replay_matching() {
     for (kind, dimension) in blend_cases() {
-        let mut model = input_blend(kind, dimension, false);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
-        let features = wire["design"]["features"].as_array().unwrap();
-        let blend_id = features.last().unwrap()["id"].clone();
-        let previous = features.iter().rev().nth(1).unwrap()["id"].clone();
-        let scope = wire["design"]["scopes"][0]["definition"].clone();
-        let position = json!({"kind":"after","value":{"kind":"feature","value":previous}});
-        let mut records = serde_json::to_value(&model.ir.geometry).unwrap();
-        for edge in records["edges"].as_array_mut().unwrap() {
-            edge["carrier"] = json!({"curve":edge["carrier"]["curve"]});
-        }
-        let edge = records["edges"][0]["id"].clone();
-        let names: Vec<_> = records["faces"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .enumerate()
-            .map(|(i, f)| {
-                json!([{"kind":"face","value":f["id"]},{"name":{"kind":"generated","value":{
-                "kind":"face","feature":previous,"role":{"kind":"side"},
-                "generator":{"kind":"sketch_entity","value":format!("test:sketch:entity#{i}")}}}}])
-            })
-            .collect();
-        wire["design"]["evaluations"] = json!([{
-            "id":"test:input:evaluation#0","scope":scope,"status":"current",
-            "of":{"kind":"state","value":position},
-            "content":{"base":{"kind":"current","value":position},"delta":{
-                "records":records,"removed":[],"names":names,"owners":{},"members":{},
-                "instance_bodies":[],"poses":[]}}}]);
-        wire["design"]["scopes"][0]["current"] = json!([{"at":position,
-            "bodies":records["bodies"].as_array().unwrap().iter().map(|b|b["id"].clone()).collect::<Vec<_>>(),
-            "poses":[],"status":"current"}]);
-        let face = |i: usize| names[i][1]["name"].clone();
-        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
-            "target":{"kind":"entity","value":{"kind":"bounded","value":{
-                "faces":[face(0),face(1)],"ends":[face(2),face(3)]}}},
-            "resolved":[{"kind":"edge","value":edge}]}]}});
-        let feature = wire["design"]["features"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|f| f["id"] == blend_id)
-            .unwrap();
-        // Legacy test builders may use groups; replace only their edge operand.
-        let operation = &mut feature["definition"]["operation"]["value"];
-        if operation.get("sets").is_some() {
-            operation["sets"][0]["edges"] = selection;
-        } else {
-            operation["groups"][0]["edges"] = selection;
-        }
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
-        let projected = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let projected_blend = projected["model"]["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|f| f["id"] == blend_id)
-            .unwrap();
-        assert_eq!(
-            projected_blend["definition"]["value"]["value"]["groups"][0]["edges"]["kind"],
-            "historical"
-        );
-        let input = &projected["model"]["feature_input_topologies"][0];
-        assert!(!input["edge_geometry"].as_array().unwrap().is_empty());
+        let model = bounded_input_blend(kind, dimension);
         let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 0);
         let (document, report) = convert(&model, &replaying(&cli.path));
         assert!(
@@ -19311,6 +19346,23 @@ fn bounded_blends_sample_current_base_deltas_before_replay_matching() {
             "{report:?}"
         );
     }
+}
+
+#[test]
+fn bounded_edge_with_named_ends_rebuilds_a_rounded_block_at_its_arithmetic_volume() {
+    let _integration_test = crate::parallel_test();
+    let model = bounded_input_blend("fillet", json!({"kind":"constant","radius":1.0}));
+    let Some(cli) = solidcraft() else { return };
+    let (bytes, report) = written_with(&model, &replaying(&cli));
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{report:?}"
+    );
+    let got = volumes(&cli, &bytes);
+    assert_eq!(got.len(), 1);
+    // A 10 mm edge loses a 1 mm square less a quarter disc from its section.
+    let expected = 1000.0 - 10.0 * (1.0 - std::f64::consts::FRAC_PI_4);
+    assert!((got[0] - expected).abs() < 0.05, "{got:?} vs {expected}");
 }
 
 #[test]
@@ -25514,6 +25566,122 @@ fn design_only_revolves_state_a_full_and_a_partial_turn() {
             "{}",
             history_line(&report)
         );
+    }
+}
+
+/// A round-number shaft and a groove, stated directly as design records. The stored input
+/// supplies body membership; the source cube is only the existing fallback-geometry fixture.
+fn shaft_with_unread_target_cut(family: &str) -> Model {
+    let shaft = design_feature(1, "Shaft", design_revolve(1, std::f64::consts::TAU));
+    let boolean = json!({"kind":"apply","op":{"kind":"cut"},"targets":{
+        "kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}});
+    let mut cut = design_revolve(2, std::f64::consts::TAU);
+    cut["value"]["output"]["boolean"] = boolean.clone();
+    let mut features = vec![shaft];
+    let mut sketches = vec![(1, 1), (2, 2)];
+    if family == "sweep" {
+        let mut section = cut["value"]["profile"].clone();
+        section["kind"] = json!("profile");
+        cut = json!({"kind":"sweep","value":{
+            "section":section,"path":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"sketch","value":"se:design:sketch#3"}}]}},
+            "controls":{},"guides":[],"limits":{},
+            "output":{"body":{"kind":"solid"},"boolean":boolean},
+            "native_options":{},"source_settings":{}}});
+        features.push(design_feature(
+            3,
+            "Path",
+            json!({"kind":"sketch","value":"se:design:sketch#3"}),
+        ));
+        sketches.push((3, 3));
+    }
+    features.push(design_feature(2, "Groove", cut));
+    let mut model = design_cube(features, &sketches, None);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let corners = [[8.0, 4.0], [12.0, 4.0], [12.0, 6.0], [8.0, 6.0]];
+    let mut edge = 0;
+    for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+        if entity["sketch"] == "se:design:sketch#2" {
+            let [u, v] = corners[edge];
+            entity["definition"]["value"]["value"]["start"] = json!({"u":u,"v":v});
+            let [u, v] = corners[(edge + 1) % 4];
+            entity["definition"]["value"]["value"]["end"] = json!({"u":u,"v":v});
+            edge += 1;
+        }
+    }
+    if family == "sweep" {
+        wire["design"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|entity| {
+                entity["sketch"] != "se:design:sketch#3"
+                    || entity["id"] == "se:design:sketch-entity#30"
+            });
+        for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap() {
+            if entity["sketch"] == "se:design:sketch#3" {
+                entity["definition"]["value"]["value"] = json!({
+                    "start":{"u":0.0,"v":0.0},"end":{"u":24.0,"v":0.0}});
+            }
+        }
+        for sketch in wire["design"]["sketches"].as_array_mut().unwrap() {
+            if sketch["id"] == "se:design:sketch#2" {
+                sketch["plane"]["resolved"]["origin"]["z"] = json!(-12.0);
+            } else if sketch["id"] == "se:design:sketch#3" {
+                sketch["plane"]["resolved"] = json!({
+                    "origin":{"x":8.0,"y":4.0,"z":-12.0},
+                    "x_axis":{"x":0.0,"y":0.0,"z":1.0},
+                    "y_axis":{"x":0.0,"y":1.0,"z":0.0},
+                    "z_axis":{"x":-1.0,"y":0.0,"z":0.0}});
+            }
+        }
+    }
+    // The groove's input is the state its previous step left.
+    let previous = if family == "sweep" {
+        "se:design:feature#3"
+    } else {
+        "se:design:feature#1"
+    };
+    let records = serde_json::to_value(&model.ir.geometry).unwrap();
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#groove-input","scope":"se:design:product-definition#1",
+        "status":"current","of":{"kind":"state","value":{"kind":"after",
+            "value":{"kind":"feature","value":previous}}},
+        "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],
+            "names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn a_shaft_keeps_its_unread_target_revolve_or_sweep_cut() {
+    let _integration_test = crate::parallel_test();
+    for family in ["revolve", "sweep"] {
+        let model = shaft_with_unread_target_cut(family);
+        let (document, report) = projected(model.clone());
+        let features = document["features"].as_array().unwrap();
+        let shaft = features.iter().find(|f| f["name"] == "Shaft").unwrap();
+        let groove = features.iter().find(|f| f["name"] == "Groove").unwrap();
+        assert_eq!(shaft["type"], "revolve");
+        assert_eq!(shaft["operation"], "new_body");
+        assert_eq!(groove["type"], family);
+        assert_eq!(groove["operation"], "cut");
+        assert!(groove.get("targets").is_none());
+        let total = if family == "sweep" { 5 } else { 4 };
+        assert!(
+            history_line(&report).starts_with(&format!("{total} of {total} features rebuilt")),
+            "{}",
+            history_line(&report)
+        );
+        if let Some(cli) = solidcraft() {
+            let actual = volumes(&cli, &written(&model).0);
+            assert_eq!(actual.len(), 1);
+            let shaft_volume = 1_000.0 * std::f64::consts::PI;
+            assert!(actual[0] > 0.0 && actual[0] < shaft_volume);
+            if family == "revolve" {
+                let expected = 928.0 * std::f64::consts::PI;
+                assert!((actual[0] - expected).abs() / expected < 1e-3, "{actual:?}");
+            }
+        }
     }
 }
 
