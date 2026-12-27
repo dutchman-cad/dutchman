@@ -565,7 +565,7 @@ struct Part {
 /// volumes don't add up.
 fn together(bodies: &[&MeasuredBody]) -> Option<MeasuredBody> {
     let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
-    let (mut volume, mut volume_error) = (0.0, 0.0);
+    let (mut volume, mut volume_error, mut volume_computing) = (0.0, 0.0, 0.0);
     let mut parts: Vec<Part> = Vec::new();
     for body in bodies {
         let bounds = exact_box(body.bounds.as_ref()?)?;
@@ -586,6 +586,7 @@ fn together(bodies: &[&MeasuredBody]) -> Option<MeasuredBody> {
         }
         volume += measured.0;
         volume_error += measured.1.max(0.0);
+        volume_computing += body.volume_computing.max(0.0);
         parts.push(Part {
             bounds,
             volume: measured,
@@ -619,6 +620,7 @@ fn together(bodies: &[&MeasuredBody]) -> Option<MeasuredBody> {
         faces: None,
         volume: Some((volume, volume_error)),
         centroid: Some((center, center_error)),
+        volume_computing,
         pieces: bodies.iter().map(|body| body.pieces).sum(),
         as_it_ends: false,
     })

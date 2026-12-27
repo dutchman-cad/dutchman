@@ -1071,7 +1071,7 @@ fn read_loops(read: &Uses) -> Result<Result<Loops, String>, String> {
 ///
 /// `joined` says that the source lists the uses of a boundary in the order they join, as one
 /// closed walk. A whole closed curve among them is then walked once around from the point where
-/// it meets its neighbours (see [`read_turns`]).
+/// it meets its neighbors (see [`read_turns`]).
 pub(super) fn region_loops(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
