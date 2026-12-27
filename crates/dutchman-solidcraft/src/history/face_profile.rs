@@ -3758,7 +3758,11 @@ fn with_whole_circles(edges: &[Edge]) -> Vec<Edge> {
         let mut turn = edge_sweep(first).abs();
         let mut pieces = Vec::new();
         while !close(at, from) && pieces.len() < CIRCLE_PIECES {
-            let next = left.iter().enumerate().find_map(|(k, edge)| {
+            let mut touching = left.iter().enumerate().filter(|(_, edge)| {
+                matches!(edge, Edge::Arc { start, end, .. }
+                    if close(*start, at) || close(*end, at))
+            });
+            let next = touching.find_map(|(k, edge)| {
                 let (start, end) = ends(edge).filter(|_| !pieces.contains(&k))?;
                 close(start, at).then_some((k, end, edge_sweep(edge).abs()))
             });
@@ -6072,6 +6076,18 @@ mod tests {
                 .collect()
         };
         assert!(bounds(&ring(quarters([0, 1, 2, 3])), &named));
+        // SolidCraft may split the same circle too, at other points.
+        let half = |from: f64| ReplayedEdge {
+            mid: at(8.0, from + TAU / 4.0),
+            end: at(8.0, from + TAU / 2.0),
+            start: at(8.0, from),
+            length: TAU * 4.0,
+            ..whole(8.0)
+        };
+        let split = [half(0.4), half(0.4 + TAU / 2.0), whole(5.0)];
+        let split: Vec<&ReplayedEdge> = split.iter().collect();
+        assert!(bounds(&ring(quarters([0, 1, 2, 3])), &split));
+        assert!(!bounds(&ring(quarters([0, 1, 2, 3])), &split[1..]));
         // The order and the direction the pieces are stored in don't matter.
         let mut mixed = quarters([2, 0, 3, 1]);
         mixed[1] = arc(8.0, quarter, 0.0);
