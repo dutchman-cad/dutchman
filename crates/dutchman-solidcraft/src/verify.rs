@@ -896,7 +896,7 @@ impl VersionGate {
             Self::HistoricalProfileRecovery => SolidCraftVersion::V0_52_0,
             Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
             Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
-            Self::PathSquareCoil => SolidCraftVersion::V0_63_0,
+            Self::PathSquareCoil => SolidCraftVersion::V0_64_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
@@ -1054,9 +1054,10 @@ impl SolidCraftVersion {
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 
+    /// First release targeted for a coil sketch kept square to its path.
+    pub const V0_64_0: Self = Self([0, 64, 0]);
     /// The default target when design-layer history was mapped: negative revolve angles, corner
     /// joins and blend edges named by generated faces start here.
-    pub const V0_63_0: Self = Self([0, 63, 0]);
     pub const V0_60_0: Self = Self([0, 60, 0]);
 
     /// First release whose CLI eval path can be avoided with a measured inspection.

@@ -97,7 +97,7 @@ pub(crate) fn map(
         });
         // A section can be axial or perpendicular to the path tangent. The latter
         // is kept as it is, or carried by axial_sketch into the equivalent axial ellipse for
-        // a target below SolidCraft 0.63.
+        // a target below SolidCraft 0.64.
         let rel: V3 = std::array::from_fn(|i| {
             center.get(i).copied().unwrap_or(0.0) - base.get(i).copied().unwrap_or(0.0)
         });
@@ -210,7 +210,7 @@ pub(crate) fn map(
 
 /// The sketch the coil takes its profile from. A sketch on a plane through the coil's axis is
 /// kept. So is one square to the helix at its start, tilted by the lead angle, from SolidCraft
-/// 0.63 on: the coil's ends lie in the sketch's plane, so only that sketch gives the source's
+/// 0.64 on: the coil's ends lie in the sketch's plane, so only that sketch gives the source's
 /// ends. Any other sketch on a plane across the axis, and a square one for an older SolidCraft,
 /// is moved to a plane through the axis, and the coil's ends with it. The profile is carried
 /// into the axial plane through its points along the helix's tangent there. A helical sweep
@@ -939,9 +939,9 @@ mod path_tests {
             ctx.sketches.insert("section".into(), tilted);
             definition["construction"]["left_handed"] = json!(left);
             let mut preceding = [json!({"id":1,"name":"Section"})];
-            // Targets from SolidCraft 0.63 on get the sketch as it is, older ones upright.
+            // Targets from SolidCraft 0.64 on get the sketch as it is, older ones upright.
             for (target, kept) in [
-                (crate::SolidCraftVersion::V0_63_0, true),
+                (crate::SolidCraftVersion::V0_64_0, true),
                 (crate::SolidCraftVersion::V0_54_1, false),
             ] {
                 ctx.target_version = target;
