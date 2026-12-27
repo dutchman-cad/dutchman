@@ -593,6 +593,10 @@ layout lines through hole centers without splitting the circular holes during re
 another active consumer needs the whole sketch or a different selection form, those lines
 stay solid.
 
+A feature that picks every loop of a sketch takes the whole sketch when its other curves bound
+nothing. When another feature takes a region between other lines, outside those loops, the
+picked loops are listed instead, so the first feature doesn't take that region too.
+
 When a complete-loop extrusion needs a region that solid curves it does not use subdivide
 (those lines, or a notch drawn from the loop's edge that another feature's region keeps
 solid), it uses an editable profile copy of the sketch. The copy retains its points, curves,

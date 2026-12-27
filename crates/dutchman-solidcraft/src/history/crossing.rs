@@ -167,9 +167,9 @@ pub(super) fn shares_an_edge(
         })
 }
 
-/// The source curves that bound a trimmed profile region some feature selects from `sketch`.
-pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTreeSet<String> {
-    fn walk(value: &Value, sketch: &str, found: &mut BTreeSet<String>, depth: usize) {
+/// The trimmed profile regions that features select from `sketch`.
+fn trimmed_regions<'a>(sketch: &Value, features: &'a [Value]) -> Vec<&'a Value> {
+    fn walk<'a>(value: &'a Value, sketch: &str, found: &mut Vec<&'a Value>, depth: usize) {
         if depth > 32 {
             return;
         }
@@ -178,34 +178,16 @@ pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTree
                 if fields.get("kind").and_then(Value::as_str) == Some("sketch_regions")
                     && value.pointer("/value/sketch").and_then(Value::as_str) == Some(sketch)
                 {
-                    for region in value
-                        .pointer("/value/regions")
-                        .and_then(Value::as_array)
-                        .into_iter()
-                        .flatten()
-                        .filter(|region| {
-                            region.get("kind").and_then(Value::as_str) == Some("trimmed")
-                        })
-                    {
-                        let rings = region
-                            .get("outer_boundary")
+                    found.extend(
+                        value
+                            .pointer("/value/regions")
+                            .and_then(Value::as_array)
                             .into_iter()
-                            .chain(
-                                region
-                                    .get("hole_boundaries")
-                                    .and_then(Value::as_array)
-                                    .into_iter()
-                                    .flatten(),
-                            )
-                            .filter_map(Value::as_array);
-                        for ring in rings {
-                            found.extend(
-                                ring.iter()
-                                    .filter_map(|use_| use_.get("entity")?.as_str())
-                                    .map(str::to_owned),
-                            );
-                        }
-                    }
+                            .flatten()
+                            .filter(|region| {
+                                region.get("kind").and_then(Value::as_str) == Some("trimmed")
+                            }),
+                    );
                     return;
                 }
                 for child in fields.values() {
@@ -220,13 +202,59 @@ pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTree
             _ => {}
         }
     }
-    let mut found = BTreeSet::new();
+    let mut found = Vec::new();
     if let Some(id) = sketch.get("id").and_then(Value::as_str) {
         for feature in features {
             walk(super::operation(feature), id, &mut found, 0);
         }
     }
     found
+}
+
+/// The source curves that bound a trimmed profile region some feature selects from `sketch`.
+pub(super) fn trimmed_region_curves(sketch: &Value, features: &[Value]) -> BTreeSet<String> {
+    trimmed_regions(sketch, features)
+        .into_iter()
+        .flat_map(|region| {
+            region.get("outer_boundary").into_iter().chain(
+                region
+                    .get("hole_boundaries")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            )
+        })
+        .filter_map(Value::as_array)
+        .flatten()
+        .filter_map(|use_| use_.get("entity")?.as_str())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Whether a trimmed region that some feature selects from `sketch` reaches outside all loops of
+/// its profile table. The curves of such a region stay solid ([`demoted`]), so the sketch has
+/// more regions than its loops hold. A region or loop that cannot be followed doesn't count.
+pub(super) fn region_beside_loops(sketch: &Value, entities: &[&Value], features: &[Value]) -> bool {
+    let regions = trimmed_regions(sketch, features);
+    if regions.is_empty() {
+        return false;
+    }
+    let Some(polygons) = loops(sketch)
+        .into_iter()
+        .map(|members| polygon(members, entities))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return false;
+    };
+    let polygons: Vec<&[P2]> = polygons.iter().map(Vec::as_slice).collect();
+    regions
+        .iter()
+        .filter_map(|region| region.get("outer_boundary")?.as_array())
+        .filter_map(|ring| {
+            sampled_trimmed_rings(&[ring.as_slice()], entities, false, &[Rim::Plain], false)
+        })
+        .flat_map(|(rings, _)| rings)
+        .any(|ring| interior_point(&ring, &polygons, 0.0).is_some())
 }
 
 /// The curves that the sketch's consumers (every feature naming it) select whole-loop regions
