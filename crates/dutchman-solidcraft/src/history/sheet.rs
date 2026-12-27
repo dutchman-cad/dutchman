@@ -1851,6 +1851,15 @@ fn set_corner(
     let missing = "its base sheet's rule is not known";
     let uses =
         |feature: &Value, rule: &str| feature.get("rule").and_then(Value::as_str) == Some(rule);
+    let sheets = preceding.iter().filter(|f| {
+        matches!(
+            f.get("type").and_then(Value::as_str),
+            Some("sheet_base" | "sheet_contour")
+        )
+    });
+    if sheets.count() > 1 {
+        return Err("its part has more than one sheet, and which of them its corner belongs to is not read yet".to_owned());
+    }
     let base = preceding
         .iter()
         .position(|f| f.get("type").and_then(Value::as_str) == Some("sheet_base"))
@@ -4561,6 +4570,31 @@ mod stacked_tests {
         assert_eq!(features[2]["rule"], rules[0]["name"]);
         assert_eq!(features[1]["rule"], rules[1]["name"]);
         assert_ne!(rules[1]["gap"], "Thickness");
+    }
+
+    #[test]
+    fn a_corner_beside_a_second_sheet_changes_neither_rule() {
+        let model = inputs(&[&[FRONT, RIGHT]]);
+        for second in ["sheet_base", "sheet_contour"] {
+            for first in [true, false] {
+                let mut ctx = Context::testing(&model);
+                let mut features = sheet(&mut ctx);
+                let rule = ctx.sheet_rule_of(2.0, Some(5.0), Some(0.4));
+                let other = json!({"id": 9, "type": second, "sketch": 1, "rule": rule});
+                features.insert(if first { features.len() } else { 1 }, other);
+                let rules = |ctx: &Context| -> Vec<Value> {
+                    ctx.sheet_rules.iter().map(SheetRule::value).collect()
+                };
+                let before = (features.clone(), rules(&ctx));
+                let corner = CornerCut {
+                    gap: 0.6,
+                    relief: None,
+                };
+                let why = set_corner(&corner, &mut ctx, &mut features).unwrap_err();
+                assert!(why.contains("more than one sheet"), "{why}");
+                assert_eq!((features, rules(&ctx)), before);
+            }
+        }
     }
 
     #[test]
