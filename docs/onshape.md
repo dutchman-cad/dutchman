@@ -14,12 +14,9 @@ chamfers, holes, and Derived inserts with the Booleans on them; it does not supp
 A feature with a named missing-evidence diagnostic stops editable replay at that feature;
 earlier features remain editable. An unscoped diagnostic alone does not stop history.
 Malformed containers and resource limits do not trigger the legacy reader.
-From the codec's history, only sketches, variables, helices, extrudes, revolves, fillets,
-chamfers, holes, and Derived inserts with the Booleans on them are converted. Extrudes end
-blind or through all, and a start offset is blind. Other steps, such as sheet metal, sweeps,
-added planes, steps on picked faces, patterns, mirrors, splits, lofts, and custom features,
-and thin walls, other ends, and settings the legacy reader refuses, are not supported yet.
-History stops at such a step, and the report names it (`onshape/history.step-not-supported`).
+Thin walls are not supported yet: the history stops at such a step, and the report names it
+(`onshape/history.step-not-supported`). Every other step is converted where the codec states it
+completely; the table under "Editable history" lists the steps and their limits.
 An **Assembly** bundle keeps its subassemblies, whatever rollback evidence it states. The legacy
 reader reads an assembly only when the codec refuses the bundle; it places every part at its
 position in the whole assembly, without subassemblies.

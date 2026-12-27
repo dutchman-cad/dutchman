@@ -881,19 +881,36 @@ fn projected_row(bytes: &[u8], name: &str) -> (Value, bool) {
 }
 
 #[test]
-fn a_variable_fillet_is_refused_for_its_setting() {
-    for (smooth, refusal) in [
-        (
-            false,
-            "this Onshape step has a setting that is not supported yet",
-        ),
-        (true, "isVariable is not supported yet"),
-    ] {
-        let (row, _) = projected_row(&variable_fillet(smooth, |_| {}), "Corner round");
+fn a_variable_fillet_keeps_its_radius_at_each_end_and_its_law() {
+    for (smooth, law) in [(false, "linear"), (true, "smooth")] {
+        let (row, noted) = projected_row(&variable_fillet(smooth, |_| {}), "Corner round");
+        assert!(!noted, "{row}");
         let definition = &row["definition"]["value"];
-        assert_eq!(definition["kind"], "native", "{row}");
-        let reason = definition["value"]["projection_reason"].as_str().unwrap();
-        assert!(reason.contains(refusal), "{row}");
+        assert_eq!(definition["kind"], "fillet", "{row}");
+        let groups = definition["value"]["groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["radius"]["kind"], "variable");
+        let stations = &groups[0]["radius"]["stations"];
+        assert_eq!(stations["law"]["kind"], law);
+        assert!(
+            stations["chain_start"]["vertex"]
+                .as_str()
+                .is_some_and(|vertex| vertex.ends_with("low")),
+            "{stations}"
+        );
+        let ends: Vec<_> = stations["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|point| {
+                assert_eq!(point["at"]["value"]["along"], json!({"kind": "chain"}));
+                (
+                    point["at"]["value"]["fraction"].as_f64().unwrap(),
+                    point["value"].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(ends, [(0.0, 0.5), (1.0, 1.5)]);
     }
 }
 
@@ -1162,33 +1179,7 @@ fn an_extrude_ends_on_a_flat_face_whose_rim_is_a_whole_circle() {
 }
 
 #[test]
-fn a_step_that_is_not_converted_from_onshape_is_refused_in_cadmpegs_history() {
-    let cases = [
-        ("sweep", None, "sweeps from Onshape"),
-        ("cPlane", None, "planes added in Onshape"),
-        ("sheetMetalStart", None, "sheet metal from Onshape"),
-        ("shell", None, "picked Onshape faces"),
-        (
-            "fillet",
-            Some(("filletType", "FACE")),
-            "fillets on picked Onshape faces",
-        ),
-        (
-            "extrude",
-            Some(("bodyType", "THIN")),
-            "thin walls from Onshape",
-        ),
-        (
-            "extrude",
-            Some(("endBound", "UP_TO_NEXT")),
-            "ends at the next face",
-        ),
-        (
-            "hole",
-            Some(("style", "UNKNOWN")),
-            "this Onshape hole style",
-        ),
-    ];
+fn a_thin_wall_from_onshape_is_refused_in_cadmpegs_history() {
     let refused = |bytes: &[u8]| {
         let mut report = Report::default();
         let model = dutchman_core::read_onshape_codec(
@@ -1209,21 +1200,16 @@ fn a_step_that_is_not_converted_from_onshape_is_refused_in_cadmpegs_history() {
         )
     };
     assert!(refused(&plate("MODEL")).0.is_empty());
-    for (kind, parameter, reason) in cases {
-        let bytes = changed(&plate("MODEL"), |path, value| {
-            if path.ends_with("/features.json") {
-                let feature = &mut value["features"][1];
-                feature["featureType"] = json!(kind);
-                if let Some((id, setting)) = parameter {
-                    let rows = feature["parameters"].as_array_mut().unwrap();
-                    rows.retain(|row| row["parameterId"] != id);
-                    rows.push(json!({"parameterId": id, "value": setting}));
-                }
-            }
-        });
-        let (details, features) = refused(&bytes);
-        assert_eq!(details.len(), 1, "{kind}: {details:?}");
-        assert!(details[0].contains(reason), "{kind}: {details:?}");
-        assert!(features.contains(reason), "{kind}: {features}");
-    }
+    let bytes = changed(&plate("MODEL"), |path, value| {
+        if path.ends_with("/features.json") {
+            let rows = value["features"][1]["parameters"].as_array_mut().unwrap();
+            rows.retain(|row| row["parameterId"] != "bodyType");
+            rows.push(json!({"parameterId": "bodyType", "value": "THIN"}));
+        }
+    });
+    let reason = "thin walls from Onshape";
+    let (details, features) = refused(&bytes);
+    assert_eq!(details.len(), 1, "{details:?}");
+    assert!(details[0].contains(reason), "{details:?}");
+    assert!(features.contains(reason), "{features}");
 }
