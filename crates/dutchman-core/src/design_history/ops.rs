@@ -2832,14 +2832,6 @@ fn extrude_of(
         } else {
             span
         };
-        // Whether an Onshape end runs past its face's bounds is not read.
-        if feature.starts_with("onshape:") {
-            for limit in ["start", "end"].into_iter().filter_map(|key| span.get(key)) {
-                if payload(limit).get("extend").is_some() {
-                    refuse_stated(payload(limit), &["target", "offset"], &[])?;
-                }
-            }
-        }
         // Such an end is a plane at a stored place; the step says so.
         let stored_plane = std::cell::Cell::new(false);
         let (mut extent, against) = extent::extrude_between(
