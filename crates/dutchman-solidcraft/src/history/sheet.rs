@@ -1883,15 +1883,29 @@ fn set_corner(
     rule.gap = Some(corner.gap);
     rule.corner_relief = corner.relief;
     rule.name = rule.full_name();
-    let name = rule.name.clone();
-    let shared = preceding.iter().filter(|f| uses(f, &old)).count() > 1;
-    if !ctx.sheet_rules.iter().any(|known| known.name == name) {
-        if shared {
-            ctx.sheet_rules.push(rule);
-        } else if let Some(own) = ctx.sheet_rules.get_mut(slot) {
-            *own = rule;
+    rule.wanted = None;
+    let name = if preceding.iter().filter(|f| uses(f, &old)).count() > 1 {
+        ctx.add_sheet_rule(rule)
+    } else {
+        // Only this sheet uses the old rule, so the new one takes its place.
+        let others: Vec<Value> = ctx
+            .sheet_rules
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != slot)
+            .map(|(_, known)| known.value())
+            .collect();
+        let (name, new) = free_rule_name(&rule.value(), &others);
+        if new {
+            if name != rule.name {
+                rule.wanted = Some(std::mem::replace(&mut rule.name, name.clone()));
+            }
+            if let Some(own) = ctx.sheet_rules.get_mut(slot) {
+                *own = rule;
+            }
         }
-    }
+        name
+    };
     if let Some(sheet) = preceding.get_mut(base).and_then(Value::as_object_mut) {
         sheet.insert("rule".to_owned(), json!(name));
     }
@@ -4067,6 +4081,7 @@ mod tests {
             relief_depth: None,
             gap: None,
             tear_corner: false,
+            corner_relief: None,
             name: "Sheet 2 mm".to_owned(),
             wanted: None,
         };
@@ -4776,6 +4791,47 @@ mod stacked_tests {
         assert_eq!(features[2]["rule"], rules[0]["name"]);
         assert_eq!(features[1]["rule"], rules[1]["name"]);
         assert_ne!(rules[1]["gap"], "Thickness");
+    }
+
+    #[test]
+    fn a_corner_never_takes_a_rule_of_its_name_with_other_values() {
+        let model = inputs(&[&[FRONT, RIGHT]]);
+        let corner = CornerCut {
+            gap: 0.6,
+            relief: None,
+        };
+        let mut ctx = Context::testing(&model);
+        let mut features = sheet(&mut ctx);
+        set_corner(&corner, &mut ctx, &mut features).unwrap();
+        let wanted = features[1]["rule"].as_str().unwrap().to_owned();
+        for shared in [false, true] {
+            let mut ctx = Context::testing(&model);
+            let mut features = sheet(&mut ctx);
+            let old = features[1]["rule"].clone();
+            if shared {
+                features.push(json!({"id": 9, "type": "sketch", "rule": old}));
+            }
+            let mut other = ctx.sheet_rules[0].clone();
+            other.name = wanted.clone();
+            other.gap = Some(corner.gap);
+            other.relief_width = Some(7.0);
+            let kept = other.value();
+            ctx.add_sheet_rule(other);
+            set_corner(&corner, &mut ctx, &mut features).unwrap();
+            let name = features[1]["rule"].as_str().unwrap();
+            assert_eq!(name, format!("{wanted} (2)"));
+            let rules: Vec<Value> = ctx.sheet_rules.iter().map(SheetRule::value).collect();
+            assert_eq!(rules.len(), if shared { 3 } else { 2 });
+            assert!(rules.contains(&kept));
+            let own = rules.iter().find(|rule| rule["name"] == name).unwrap();
+            assert_ne!(own["relief_width"], "7 mm");
+            let own = ctx.sheet_rules.iter().find(|rule| rule.name == name);
+            assert_eq!(own.unwrap().wanted.as_deref(), Some(wanted.as_str()));
+            if shared {
+                assert_eq!(features.last().unwrap()["rule"], old);
+                assert!(rules.iter().any(|rule| rule["name"] == old));
+            }
+        }
     }
 
     #[test]
