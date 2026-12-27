@@ -1,6 +1,7 @@
 //! Rigid body motion uses only CADIR's resolved transform and earlier body identities.
 //! SolidCraft rotates about the world origin, then translates. Fold an explicit
 //! CADIR pivot into the translation as t + p - R p.
+//! A scale about a stated point is SolidCraft's own Scale feature.
 
 use serde_json::{json, Value};
 
@@ -54,6 +55,9 @@ pub(super) fn map(
     }) {
         return Err("its moved body is available only in the final geometry; moving it without a captured pre-move body is not supported yet".into());
     }
+    if let Some(scale) = definition.get("scale") {
+        return scaled(feature, scale, &bodies, ctx);
+    }
     let mut translation = v3(definition.get("translation"))
         .ok_or("its body translation is not resolved; unresolved point-to-point motion is not supported yet")?;
     let mut rotation_fields = None;
@@ -102,6 +106,37 @@ pub(super) fn map(
     if let (Some((axis, angle)), Some(fields)) = (rotation_fields, out.as_object_mut()) {
         fields.insert("rotate_axis".into(), json!(axis));
         fields.insert("angle".into(), json!(format!("{angle} rad")));
+    }
+    Ok(out)
+}
+
+/// The Scale of `bodies` about a fixed point, by one factor or by one for each axis.
+fn scaled(
+    feature: &Value,
+    scale: &Value,
+    bodies: &[String],
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    let origin = v3(scale.get("origin")).ok_or("the point it scales about is not resolved")?;
+    let factors = scale
+        .get("factors")
+        .and_then(Value::as_array)
+        .map(|list| list.iter().map(|n| number(Some(n))).collect::<Vec<_>>());
+    let Some([Some(x), Some(y), Some(z)]) = factors.as_deref() else {
+        return Err("its scale factors are not resolved".into());
+    };
+    // The limits SolidCraft itself sets.
+    if ![x, y, z].iter().all(|n| (1e-9..1e6).contains(*n)) {
+        return Err("its scale factor is too small or too large for SolidCraft".into());
+    }
+    let id = ctx.id();
+    let mut out = json!({
+        "id": id, "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Scale{id}")),
+        "type": "scale", "suppressed": false, "bodies": bodies, "origin": origin,
+        "factor": x.to_string(),
+    });
+    if let Some(fields) = out.as_object_mut().filter(|_| x != y || x != z) {
+        fields.insert("factors".into(), json!([x, y, z].map(f64::to_string)));
     }
     Ok(out)
 }
@@ -174,6 +209,36 @@ mod tests {
         assert!(map(&json!({}), &duplicated, &mut ctx, &[])
             .unwrap_err()
             .contains("twice"));
+    }
+
+    #[test]
+    fn a_scale_keeps_its_fixed_point_and_its_factors() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("body".into(), "Block".into()));
+        let mut scale = |factors: Value| {
+            let definition = json!({"bodies": {"kind": "bodies", "value": ["body"]},
+                "scale": {"origin": {"x": 1.5, "y": 0.0, "z": -2.0}, "factors": factors}});
+            map(&json!({"name": "Scale1"}), &definition, &mut ctx, &[])
+        };
+        let even = scale(json!([2.0, 2.0, 2.0])).unwrap();
+        assert_eq!(even["type"], "scale");
+        assert_eq!(even["name"], "Scale1");
+        assert_eq!(even["bodies"], json!(["Block"]));
+        assert_eq!(even["origin"], json!([1.5, 0.0, -2.0]));
+        assert_eq!(even["factor"], "2");
+        assert_eq!(even.get("factors"), None);
+        let uneven = scale(json!([1.0, 0.5, 1.25])).unwrap();
+        assert_eq!(uneven["factors"], json!(["1", "0.5", "1.25"]));
+        for factors in [
+            json!([1.0, 0.0, 1.0]),
+            json!([1.0, -1.0, 1.0]),
+            json!([1e7, 1.0, 1.0]),
+            json!([1.0, 1.0]),
+            json!([1.0, null, 1.0]),
+        ] {
+            assert!(scale(factors).unwrap_err().contains("scale factor"));
+        }
     }
 
     #[test]
