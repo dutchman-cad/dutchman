@@ -1,0 +1,412 @@
+//! A third look at a body whose measures and surfaces match: whether its faces are where the
+//! original's are. A raised and a recessed shape of one size that trade places can keep the
+//! volume, the area, the center, and the area on every plane and cylinder.
+//!
+//! The lists of faces already say it for most bodies: each face of the original has one of the
+//! same surface, area, and center in the replay. A face without such a partner may only be split
+//! another way, so it is no difference yet. SolidCraft then says on which side of it each body has
+//! material, and only the opposite of what the original has there counts.
+use super::surfaces::Face;
+use super::*;
+use serde_json::json;
+
+/// The most faces of one body to ask for. Unexamined faces stay undecided.
+const MAX_ASKED: usize = 210;
+
+/// The most points one command takes.
+const POINTS: usize = 256;
+
+/// The evaluator's command limit, including bodies imported as several pieces.
+const MAX_COMMANDS: usize = 4096;
+
+/// How far from a face its material is asked for, as a multiple of how far a matching body's
+/// surface may lie from the original's.
+const CLEAR: f64 = 3.0;
+
+/// The points asked for on each side of a face: five at one depth, and one twice as deep.
+const SIDE: usize = 6;
+
+type Point = [f64; 3];
+
+/// A face of the original that has no partner in the replay.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Alone {
+    /// A point on it.
+    point: Point,
+    area: f64,
+}
+
+/// A body whose faces are to be looked at.
+#[derive(Debug)]
+pub(super) struct Body {
+    /// The body or its pieces, in the original and in the replay.
+    pub names: (Vec<String>, Vec<String>),
+    pub alone: Vec<Alone>,
+    /// How far (mm) a matching surface may lie from the original's.
+    pub allowed: f64,
+}
+
+/// What looking at a body's faces showed.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Places {
+    Same,
+    /// What the original has, and what the replay has there.
+    Differ(String, String),
+    /// How many faces without a partner nothing could be said of.
+    Open(usize, &'static str),
+}
+
+fn add(a: Point, by: f64, b: Point) -> Point {
+    let [x, y, z] = a;
+    let [u, v, w] = b;
+    [x + by * u, y + by * v, z + by * w]
+}
+
+fn cross(a: Point, b: Point) -> Point {
+    let [x, y, z] = a;
+    let [u, v, w] = b;
+    [y * w - z * v, z * u - x * w, x * v - y * u]
+}
+
+fn unit(a: Point) -> Option<Point> {
+    let length = a.iter().map(|v| v * v).sum::<f64>().sqrt();
+    (length.is_finite() && length > 0.5).then(|| a.map(|v| v / length))
+}
+
+/// The faces of `source` without one in `written` of the same surface, area, and center, each
+/// used once. An absent center leaves the comparison undecided.
+pub(super) fn alone(
+    source: &[Face],
+    written: &[Face],
+    relative: f64,
+    least_area: f64,
+    allowed: f64,
+) -> Option<Vec<Alone>> {
+    let centers =
+        |faces: &[Face]| -> Option<Vec<Point>> { faces.iter().map(|face| face.centroid).collect() };
+    let (from, to) = (centers(source)?, centers(written)?);
+    let mut free: Vec<(Point, &Face, bool)> = to
+        .into_iter()
+        .zip(written)
+        .map(|(center, face)| (center, face, true))
+        .collect();
+    free.sort_by(|([a, ..], ..), ([b, ..], ..)| a.total_cmp(b));
+    let mut alone = Vec::new();
+    for (center, face) in from.into_iter().zip(source) {
+        let [x, ..] = center;
+        let first = free.partition_point(|([other, ..], ..)| *other < x - allowed);
+        let near = free
+            .iter_mut()
+            .skip(first)
+            .take_while(|([other, ..], ..)| *other <= x + allowed)
+            .filter(|(_, _, unused)| *unused)
+            .filter(|(other, ..)| center_distance(&center, other) <= allowed)
+            .filter(|(_, other, _)| {
+                let limit = (relative * face.area.max(other.area)).max(least_area);
+                (face.area - other.area).abs() <= limit && face.may_be(other)
+            })
+            .min_by(|(a, ..), (b, ..)| {
+                center_distance(&center, a).total_cmp(&center_distance(&center, b))
+            });
+        match near {
+            Some((_, _, unused)) => *unused = false,
+            None => alone.push(Alone {
+                point: face.point,
+                area: face.area,
+            }),
+        }
+    }
+    Some(alone)
+}
+
+/// Where a point is, as SolidCraft says it of one body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum At {
+    Inside,
+    Outside,
+    /// On a face, with the direction out of the material.
+    On(Point),
+}
+
+/// Asks where the points of each entry are in the bodies it names, in one SolidCraft run. A
+/// point in one of several pieces is in the body; one on a piece's face is on it, unless another
+/// piece holds it. An unanswered or unreadable query leaves the comparison undecided.
+fn classes(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    allowance: Allowance,
+    design: &[u8],
+    asked: &[(&[String], Vec<Point>)],
+    label: &str,
+) -> Result<Vec<Vec<At>>, &'static str> {
+    let script: Vec<Value> = asked
+        .iter()
+        .flat_map(|(names, points)| {
+            names.iter().flat_map(move |name| {
+                points.chunks(POINTS).map(move |points| {
+                    json!({"command": "inspect.classify_points",
+                        "params": {"body": name, "points": points}})
+                })
+            })
+        })
+        .take(MAX_COMMANDS + 1)
+        .collect();
+    if script.len() > MAX_COMMANDS {
+        return Err("the point comparison needs more than 4,096 commands");
+    }
+    if script.is_empty() {
+        return Ok(asked.iter().map(|_| Vec::new()).collect());
+    }
+    let failed = "SolidCraft could not classify points; the command may not be supported yet";
+    let results = cli
+        .run(
+            design,
+            &script,
+            allowance.left().ok_or(surfaces::OUT_OF_TIME)?,
+            label,
+        )
+        .map_err(|_| failed)?;
+    if results.len() != script.len() {
+        return Err(failed);
+    }
+    let mut results = results.iter().zip(&script);
+    let one = |row: &Value| -> Option<At> {
+        if row.get("error").is_some_and(|error| !error.is_null()) {
+            return None;
+        }
+        match row.get("class")?.as_str()? {
+            "inside" => Some(At::Inside),
+            "outside" => Some(At::Outside),
+            "on" => {
+                let normal = row.get("normal")?.as_array()?;
+                let [x, y, z] = normal.as_slice() else {
+                    return None;
+                };
+                unit([x.as_f64()?, y.as_f64()?, z.as_f64()?]).map(At::On)
+            }
+            _ => None,
+        }
+    };
+    asked
+        .iter()
+        .map(|(names, points)| {
+            let mut whole = vec![At::Outside; points.len()];
+            for _ in *names {
+                for part in whole.chunks_mut(POINTS) {
+                    let (result, command) = results.next()?;
+                    if result.get("body") != command.pointer("/params/body")
+                        || result.get("error").is_some_and(|error| !error.is_null())
+                        || result.get("evaluation_failed").is_some()
+                    {
+                        return None;
+                    }
+                    let rows = result.get("results")?.as_array()?;
+                    if rows.len() != part.len() {
+                        return None;
+                    }
+                    for (at, row) in part.iter_mut().zip(rows) {
+                        *at = match (*at, one(row)?) {
+                            (At::Inside, _) | (_, At::Inside) => At::Inside,
+                            (At::Outside, new) => new,
+                            (on, _) => on,
+                        };
+                    }
+                }
+            }
+            Some(whole)
+        })
+        .collect::<Option<Vec<_>>>()
+        .ok_or(failed)
+}
+
+/// The points to ask for beside `point`, on the side `normal` leads to and then on the other.
+fn beside(point: Point, normal: Point, clear: f64) -> Vec<Point> {
+    // The axis the normal is least along gives a direction well across it.
+    let least = (0..3)
+        .min_by(|a, b| {
+            let size = |at: &usize| normal.get(*at).copied().unwrap_or(0.0).abs();
+            size(a).total_cmp(&size(b))
+        })
+        .unwrap_or(0);
+    let axis: Point = std::array::from_fn(|at| if at == least { 1.0 } else { 0.0 });
+    let across = cross(normal, axis);
+    let across = {
+        let length = across.iter().map(|v| v * v).sum::<f64>().sqrt();
+        across.map(|v| v / length)
+    };
+    let other = cross(normal, across);
+    [1.0, -1.0]
+        .into_iter()
+        .flat_map(|side| {
+            let middle = add(point, side * clear, normal);
+            [
+                middle,
+                add(middle, clear, across),
+                add(middle, -clear, across),
+                add(middle, clear, other),
+                add(middle, -clear, other),
+                add(point, 2.0 * side * clear, normal),
+            ]
+        })
+        .collect()
+}
+
+/// What the replay has at a face of the original, from the classes of the points [`beside`] it
+/// gives. `None` when the original isn't clear on both sides as far as the points reach, such as
+/// at a thin wall or near an edge: a small shift could then answer otherwise.
+fn told(source: &[At], written: &[At]) -> Option<Option<&'static str>> {
+    let (out, within) = source.split_at_checked(SIDE)?;
+    let all = |side: &[At], at: At| side.iter().all(|one| *one == at);
+    if !(within.len() == SIDE && all(out, At::Outside) && all(within, At::Inside)) {
+        return None;
+    }
+    let (out, within) = written.split_at_checked(SIDE)?;
+    let (out, within) = (out.get(..SIDE - 1)?, within.get(..SIDE - 1)?);
+    if all(within, At::Outside) {
+        Some(Some("no material there"))
+    } else if all(out, At::Inside) {
+        Some(Some("material on both sides of it"))
+    } else if all(within, At::Inside) && all(out, At::Outside) {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+/// Looks at the faces without a partner of every body, in three SolidCraft runs for all of them:
+/// which way each face looks, and what each design has on its two sides.
+pub(super) fn check(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    allowance: Allowance,
+    designs: (&[u8], &[u8]),
+    bodies: &[Body],
+) -> Vec<Places> {
+    bodies
+        .chunks(BATCH)
+        .flat_map(|bodies| batch(cli, allowance, designs, bodies))
+        .collect()
+}
+
+fn batch(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    allowance: Allowance,
+    (history, original): (&[u8], &[u8]),
+    bodies: &[Body],
+) -> Vec<Places> {
+    let undecided = |why| {
+        bodies
+            .iter()
+            .map(|body| {
+                if body.alone.is_empty() {
+                    Places::Same
+                } else {
+                    Places::Open(body.alone.len(), why)
+                }
+            })
+            .collect()
+    };
+    if bodies.iter().all(|body| body.alone.is_empty()) {
+        return undecided("");
+    }
+    if allowance.left().is_none() {
+        return undecided(surfaces::OUT_OF_TIME);
+    }
+    let looked = |body: &Body| {
+        body.alone
+            .iter()
+            .take(MAX_ASKED)
+            .copied()
+            .collect::<Vec<_>>()
+    };
+    let on: Vec<(&[String], Vec<Point>)> = bodies
+        .iter()
+        .map(|body| {
+            let points = looked(body).iter().map(|face| face.point).collect();
+            (body.names.0.as_slice(), points)
+        })
+        .collect();
+    let sides = match classes(cli, allowance, original, &on, "original-sides") {
+        Ok(sides) => sides,
+        Err(why) => return undecided(why),
+    };
+    // Each body's faces that SolidCraft finds the direction of, with the points beside them.
+    let faces: Vec<(Vec<Alone>, Vec<Point>)> = bodies
+        .iter()
+        .zip(sides)
+        .map(|(body, sides)| {
+            let faces = looked(body).into_iter().zip(sides);
+            let (faces, points): (Vec<_>, Vec<_>) = faces
+                .filter_map(|(face, at)| match at {
+                    At::On(normal) => {
+                        Some((face, beside(face.point, normal, CLEAR * body.allowed)))
+                    }
+                    At::Inside | At::Outside => None,
+                })
+                .unzip();
+            (faces, points.into_iter().flatten().collect())
+        })
+        .collect();
+    let ask = |design: &[u8], written: bool, label: &str| {
+        let asked: Vec<(&[String], Vec<Point>)> = bodies
+            .iter()
+            .zip(&faces)
+            .map(|(body, (_, points))| {
+                let names = if written {
+                    &body.names.1
+                } else {
+                    &body.names.0
+                };
+                (names.as_slice(), points.clone())
+            })
+            .collect();
+        classes(cli, allowance, design, &asked, label)
+    };
+    let source = match ask(original, false, "original-material") {
+        Ok(source) => source,
+        Err(why) => return undecided(why),
+    };
+    let written = match ask(history, true, "history-material") {
+        Ok(written) => written,
+        Err(why) => return undecided(why),
+    };
+    bodies
+        .iter()
+        .zip(&faces)
+        .zip(source.iter().zip(&written))
+        .map(|((body, (faces, _)), (source, written))| {
+            let mut decided = 0;
+            for ((face, source), written) in faces
+                .iter()
+                .zip(source.chunks(2 * SIDE))
+                .zip(written.chunks(2 * SIDE))
+            {
+                match told(source, written) {
+                    None => {}
+                    Some(None) => decided += 1,
+                    Some(Some(has)) => {
+                        let [x, y, z] = face.point;
+                        return Places::Differ(
+                            format!("a face of {:.3} mm² at ({x:.3}, {y:.3}, {z:.3})", face.area),
+                            format!("has {has}"),
+                        );
+                    }
+                }
+            }
+            let remaining = body.alone.len().saturating_sub(decided);
+            if remaining == 0 {
+                Places::Same
+            } else {
+                Places::Open(
+                    remaining,
+                    if body.alone.len() > MAX_ASKED {
+                        "only the first 210 faces without partners were sampled"
+                    } else {
+                        "material on both sides of every face could not be confirmed"
+                    },
+                )
+            }
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

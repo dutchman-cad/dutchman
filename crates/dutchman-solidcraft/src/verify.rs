@@ -8,6 +8,7 @@ use crate::SolidCraftEvaluator;
 pub(crate) mod checkpoints;
 mod evidence;
 pub(crate) mod finished;
+mod places;
 mod regions;
 pub(crate) mod sizes;
 pub(crate) mod states;
@@ -1821,7 +1822,7 @@ fn compare_measurements(
             let designs = (history, original);
             let allowance = Allowance::new(timeout);
             match surfaces::check(cli, allowance, designs, &expected, &replayed, evidence) {
-                Some(why) => Outcome::Differs(why),
+                Some(why) => Outcome::Differs(format!("\"{part}\": {why}")),
                 None => {
                     sizes::check(cli, allowance, history, &expected, &replayed, evidence);
                     outcome

@@ -1543,6 +1543,25 @@ matching counts alone still do not establish surface equivalence. Closure must m
 that are open in both. Manifoldness is `not_checked` because the evaluator exposes no explicit
 manifold result; closure and counts do not establish it.
 
+Each body's `checks.surfaces` also compares the total area on each supporting plane,
+cylinder, cone, sphere, and torus. Its `status` is `pass`, `fail`, `not_checked` with
+`body` and `reason`, or `not_confirmed` with `body` and a possible unmatched `surface`.
+For solid bodies whose supporting surfaces agree, faces are paired by surface, area,
+and area centroid. A face without a partner may have been split differently, so this
+alone never fails the check. Dutchman asks `inspect.classify_points` for the material
+on both sides of such source faces. A failure requires five opposite replay answers
+on one side and clear source answers on both sides, including points twice as deep.
+Sampling uses three times the existing box position allowance as its depth and lateral
+spacing. Open bodies skip material classification, because they have no inside.
+
+If material classification is unavailable or inconclusive, `checks.surfaces` remains
+`not_confirmed` with `body`, `reason`, and `faces_without_partner` (the remaining
+unresolved source faces). Missing face centroids give `not_checked` with a reason.
+Neither outcome rejects the history or calls it verified. At most 210 unmatched faces
+per body are sampled, in batches of 32 bodies and at most 256 points per command;
+unexamined faces stay unconfirmed. Classification shares the existing surface-check
+deadline and each run is limited to 4,096 commands, including imported body pieces.
+
 `parameters` lists source parameter ids, mapped `name`, canonical `unit` (`mm`, `deg`,
 empty for scalars, or null), declared replay `written_unit` (or null), and a `check`.
 Both numeric values use the canonical `unit`, even when the declared replay unit differs.

@@ -343,8 +343,12 @@ const KINDS: [&str; 4] = ["cylinder", "cone", "sphere", "torus"];
 
 /// One face as SolidCraft lists it.
 #[derive(Clone, Debug)]
-struct Face {
-    area: f64,
+pub(super) struct Face {
+    pub(super) area: f64,
+    /// A point on it.
+    pub(super) point: [f64; 3],
+    /// The center of its area, when SolidCraft gives it.
+    pub(super) centroid: Option<[f64; 3]>,
     /// Its surface, when SolidCraft gives its place and size.
     shape: Option<Shape>,
     /// Its kind, when it is one of [`KINDS`].
@@ -366,11 +370,26 @@ impl Face {
             }),
             (None, _) => Shape::round(row, face.point),
         };
+        let centroid = row.get("centroid").and_then(Value::as_array);
+        let centroid = centroid.and_then(|center| match center.as_slice() {
+            [x, y, z] => Some([x.as_f64()?, y.as_f64()?, z.as_f64()?]),
+            _ => None,
+        });
         Some(Self {
             area: face.area,
+            point: face.point,
+            centroid: centroid.filter(|center| center.iter().all(|v| v.is_finite())),
             shape,
             kind: KINDS.into_iter().find(|kind| named == Some(*kind)),
         })
+    }
+
+    /// Whether nothing says that it lies on another surface than `other`.
+    pub(super) fn may_be(&self, other: &Self) -> bool {
+        match (&self.shape, &other.shape) {
+            (Some(one), Some(other)) => one.same(other),
+            _ => true,
+        }
     }
 
     /// Whether it may hold any surface at all: neither a plane, a cylinder, nor a known kind.
@@ -679,9 +698,15 @@ fn called(eval: &Eval, index: Option<&Value>) -> String {
         })
 }
 
+/// Body `index` of `eval` as measured, when it encloses a volume.
+fn solid<'a>(eval: &'a Eval, index: Option<&Value>) -> Option<&'a Measured> {
+    let index = usize::try_from(index?.as_u64()?).ok()?;
+    eval.bodies.get(index).filter(|body| body.is_solid())
+}
+
 /// Adds a `surfaces` check to every body pair of `evidence`, and says how the first that differs
-/// does. A pair whose surfaces can't be compared is `not_checked` with the reason, which leaves
-/// the history not confirmed.
+/// does. The faces of a solid pair whose surfaces agree are then looked at by [`places`]. A pair
+/// whose surfaces can't be compared is `not_checked` with the reason, leaving it not confirmed.
 pub(super) fn check(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     allowance: Allowance,
@@ -713,7 +738,12 @@ pub(super) fn check(
                 json!({"status": "not_checked", "body": called,
                     "reason": "the body has no name, or another has the same"}),
             )),
-            Some(both) => pairs.push((at, called, both, relative)),
+            Some(both) => {
+                let allowed = solid(source, body.get("source_index"))
+                    .zip(solid(written, body.get("written_index")))
+                    .map(|(source, written)| position_allowed(source, written));
+                pairs.push((at, called, both, relative, allowed));
+            }
         }
     }
     let mut first = None;
@@ -721,15 +751,17 @@ pub(super) fn check(
         let (history, original) = designs;
         let all: Vec<&str> = pairs
             .iter()
-            .flat_map(|(_, _, (names, _), _)| names.iter().map(String::as_str))
+            .flat_map(|(_, _, (names, _), ..)| names.iter().map(String::as_str))
             .collect();
         let mut want = faces(cli, allowance, original, &all, "original-faces").into_iter();
         let all: Vec<&str> = pairs
             .iter()
-            .flat_map(|(_, _, (_, names), _)| names.iter().map(String::as_str))
+            .flat_map(|(_, _, (_, names), ..)| names.iter().map(String::as_str))
             .collect();
         let mut got = faces(cli, allowance, history, &all, "history-faces").into_iter();
-        for (at, body, (source_names, written_names), relative) in &pairs {
+        let mut placed = Vec::new();
+        let mut looked_at = Vec::new();
+        for (at, body, (source_names, written_names), relative, allowed) in &pairs {
             let want = together(source_names, &mut want);
             let got = together(written_names, &mut got);
             let check = match (want, got) {
@@ -746,13 +778,67 @@ pub(super) fn check(
                         }
                         json!({"status": "fail", "source": source, "written": written})
                     }
-                    Surfaces::Open(surface) => {
-                        json!({"status": "not_confirmed", "body": body, "surface": surface})
+                    agree => {
+                        let mut check = match agree {
+                            Surfaces::Open(surface) => json!({"status": "not_confirmed",
+                                "body": body, "surface": surface}),
+                            _ => json!({"status": "pass"}),
+                        };
+                        if let Some(allowed) = *allowed {
+                            let least = SURFACE_AREA.0;
+                            match places::alone(&want, &got, *relative, least, allowed) {
+                                Some(alone) => {
+                                    looked_at.push((checks.len(), body));
+                                    placed.push(places::Body {
+                                        names: (source_names.clone(), written_names.clone()),
+                                        alone,
+                                        allowed,
+                                    });
+                                }
+                                None => {
+                                    if let Some(check) = check.as_object_mut() {
+                                        check.insert("status".to_owned(), json!("not_checked"));
+                                        check.insert("body".to_owned(), json!(body));
+                                        check.insert(
+                                            "reason".to_owned(),
+                                            json!("SolidCraft did not give every face's centroid"),
+                                        );
+                                    }
+                                }
+                            }
+                        }
+                        check
                     }
-                    Surfaces::Same => json!({"status": "pass"}),
                 },
             };
             checks.push((*at, check));
+        }
+        let found = places::check(cli, allowance, designs, &placed);
+        for ((slot, body), found) in looked_at.into_iter().zip(found) {
+            let Some((_, check)) = checks.get_mut(slot) else {
+                continue;
+            };
+            match found {
+                places::Places::Differ(source, written) => {
+                    if first.is_none() {
+                        first = Some(format!(
+                            "body \"{body}\" has material in a different place: the original has {source}, the replay \
+                             {written}"
+                        ));
+                    }
+                    *check = json!({"status": "fail", "body": body,
+                        "source": source, "written": written});
+                }
+                places::Places::Same => {}
+                places::Places::Open(faces, reason) => {
+                    if let Some(check) = check.as_object_mut() {
+                        check.insert("status".to_owned(), json!("not_confirmed"));
+                        check.insert("body".to_owned(), json!(body));
+                        check.insert("reason".to_owned(), json!(reason));
+                        check.insert("faces_without_partner".to_owned(), json!(faces));
+                    }
+                }
+            }
         }
     }
     for (at, check) in checks {
@@ -773,7 +859,13 @@ mod tests {
     use super::*;
 
     fn face(shape: Option<Shape>, kind: Option<&'static str>, area: f64) -> Face {
-        Face { area, shape, kind }
+        Face {
+            area,
+            point: [0.0; 3],
+            centroid: None,
+            shape,
+            kind,
+        }
     }
 
     fn plane(z: f64, up: f64, area: f64) -> Face {
@@ -1097,11 +1189,13 @@ mod tests {
     }
 
     fn flat(z: f64, area: f64) -> Value {
-        json!({"name": "flat", "area": area, "point": [1.0, 2.0, z], "plane_normal": [0.0, 0.0, 1.0]})
+        json!({"name": "flat", "area": area, "point": [1.0, 2.0, z],
+            "centroid": [1.0, 2.0, z], "plane_normal": [0.0, 0.0, 1.0]})
     }
 
     fn hole(radius: f64, x: f64, area: f64) -> Value {
         json!({"name": "hole", "area": area, "point": [x + radius, 40.0, 5.0],
+            "centroid": [x, 40.0, 5.0],
             "cylinder": {"origin": [x, 40.0, 0.0], "axis": [0.0, 0.0, 1.0], "radius": radius}})
     }
 
@@ -1284,11 +1378,13 @@ mod tests {
             for x in [start, start + 10.0] {
                 faces.push(
                     json!({"name": "side", "area": 100.0, "point": [x, 5.0, 5.0],
+                    "centroid": [x, 5.0, 5.0],
                     "plane_normal": [1.0, 0.0, 0.0]}),
                 );
             }
             for y in [0.0, 10.0] {
                 faces.push(json!({"name": "end", "area": 100.0, "point": [5.0, y, 5.0],
+                    "centroid": [5.0, y, 5.0],
                     "plane_normal": [0.0, 1.0, 0.0]}));
             }
             faces.extend(hole.map(hole_at));

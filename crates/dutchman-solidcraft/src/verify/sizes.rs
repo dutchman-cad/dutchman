@@ -245,6 +245,12 @@ pub(crate) fn note(entry: &Value) -> Note {
         )));
     }
     if let Some(check) = with("not_confirmed") {
+        if let Some(reason) = check.get("reason").and_then(Value::as_str) {
+            return Some(Err(format!(
+                "not confirmed: on body {}, {reason}",
+                said(check, "body")
+            )));
+        }
         return Some(Err(format!(
             "not confirmed: on body {}, {} may lie in a free-form face",
             said(check, "body"),
