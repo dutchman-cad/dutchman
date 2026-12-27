@@ -1,0 +1,295 @@
+' Dutchman SolidWorks rebuild macro. Run it from Tools > Macro > Run.
+' It opens a new part and rebuilds 2 features from the converted design's history.
+Option Explicit
+
+Dim swApp As Object
+Dim Part As Object
+Dim Made(0 To 1) As Object
+Dim Segs() As Object
+Dim Pts() As Object
+Dim InputDims As Boolean
+Dim WantX() As Double
+Dim WantY() As Double
+Dim Rhs As String
+Dim Dropped As Long
+
+Private Sub Fail(ByVal What As String)
+    MsgBox "Dutchman's rebuild stopped: " & What & ". The features before it are kept.", vbExclamation
+    End
+End Sub
+
+Private Sub StartPart()
+    Set swApp = Application.SldWorks
+    Set Part = swApp.NewPart
+    If Part Is Nothing Then Fail "SolidWorks did not open a new part; set a default part template in the system options"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.DisplayWhenAdded = False
+End Sub
+
+Private Sub FinishPart()
+    Part.SketchManager.AddToDB = False
+    Part.SketchManager.DisplayWhenAdded = True
+    Part.ClearSelection2 True
+    Part.ViewZoomtofit2
+End Sub
+
+' The part template's first reference plane, which is its Front plane (normal +Z).
+Private Function FrontPlane() As Object
+    Dim Feat As Object
+    Set Feat = Part.FirstFeature
+    Do While Not Feat Is Nothing
+        If Feat.GetTypeName2 = "RefPlane" Then
+            Set FrontPlane = Feat
+            Exit Function
+        End If
+        Set Feat = Feat.GetNextFeature
+    Loop
+    Fail "the new part has no reference plane to sketch on"
+End Function
+
+Private Sub OpenSketch()
+    Part.ClearSelection2 True
+    If Not FrontPlane().Select2(False, 0) Then Fail "the Front plane could not be selected"
+    Part.SketchManager.InsertSketch True
+End Sub
+
+Private Function CloseSketch(ByVal Title As String) As Object
+    Part.SketchManager.InsertSketch True
+    Dim Feat As Object
+    Set Feat = Part.FeatureByPositionReverse(0)
+    If Feat Is Nothing Then Fail "sketch " & Title & " was not created"
+    Feat.Name = Title
+    Set CloseSketch = Feat
+End Function
+
+Private Sub Placed(ByVal Seg As Object, ByVal Construction As Boolean)
+    If Seg Is Nothing Then Fail "a sketch curve could not be drawn"
+    If Construction Then Seg.ConstructionGeometry = True
+End Sub
+
+Private Sub AddLine(ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateLine(X1, Y1, 0, X2, Y2, 0), Construction
+End Sub
+
+Private Sub AddCircle(ByVal XC As Double, ByVal YC As Double, ByVal R As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateCircleByRadius(XC, YC, 0, R), Construction
+End Sub
+
+' A counterclockwise arc from the first point to the second around the center.
+Private Sub AddArc(ByVal XC As Double, ByVal YC As Double, ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateArc(XC, YC, 0, X1, Y1, 0, X2, Y2, 0, 1), Construction
+End Sub
+
+' A blind extrusion of every closed region of the sketch.
+Private Function Extrude(ByVal Sketch As Object, ByVal Title As String, ByVal Depth As Double, ByVal Reverse As Boolean, ByVal Merge As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureExtrusion2(True, False, Reverse, 0, 0, Depth, 0, False, False, False, False, 0, 0, False, False, False, False, Merge, True, True, 0, 0, False)
+    If Feat Is Nothing Then Fail "extrusion " & Title & " could not be created"
+    Feat.Name = Title
+    Set Extrude = Feat
+End Function
+
+Private Function LineSeg(ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean) As Object
+    Dim Seg As Object
+    Set Seg = Part.SketchManager.CreateLine(X1, Y1, 0, X2, Y2, 0)
+    Placed Seg, Construction
+    Set LineSeg = Seg
+End Function
+
+Private Function CircleSeg(ByVal XC As Double, ByVal YC As Double, ByVal R As Double, ByVal Construction As Boolean) As Object
+    Dim Seg As Object
+    Set Seg = Part.SketchManager.CreateCircleByRadius(XC, YC, 0, R)
+    Placed Seg, Construction
+    Set CircleSeg = Seg
+End Function
+
+Private Function ArcSeg(ByVal XC As Double, ByVal YC As Double, ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean) As Object
+    Dim Seg As Object
+    Set Seg = Part.SketchManager.CreateArc(XC, YC, 0, X1, Y1, 0, X2, Y2, 0, 1)
+    Placed Seg, Construction
+    Set ArcSeg = Seg
+End Function
+
+' Where the points are before any relation: the design's own positions.
+Private Sub StartRelations()
+    Part.SketchManager.AddToDB = False
+    InputDims = swApp.GetUserPreferenceToggle(10)
+    swApp.SetUserPreferenceToggle 10, False
+    ReDim WantX(0 To UBound(Pts))
+    ReDim WantY(0 To UBound(Pts))
+    On Error Resume Next
+    Dim I As Long
+    For I = 0 To UBound(Pts)
+        WantX(I) = Pts(I).X
+        WantY(I) = Pts(I).Y
+    Next I
+End Sub
+
+Private Function Moved() As Boolean
+    On Error Resume Next
+    Dim I As Long
+    Dim X As Double
+    Dim Y As Double
+    For I = 0 To UBound(Pts)
+        X = WantX(I)
+        Y = WantY(I)
+        X = Pts(I).X
+        Y = Pts(I).Y
+        If Abs(X - WantX(I)) + Abs(Y - WantY(I)) > 0.000001 Then Moved = True
+    Next I
+End Function
+
+Private Sub EndRelations()
+    Part.ClearSelection2 True
+    swApp.SetUserPreferenceToggle 10, InputDims
+    Part.SketchManager.AddToDB = True
+End Sub
+
+' A relation between sketch entities. One that is refused, or that moves the sketch, is
+' undone and counted. Unverified: that one EditUndo2 takes back one relation.
+Private Sub Relate(ByVal Kind As String, ByVal A As Object, ByVal B As Object, ByVal C As Object)
+    On Error Resume Next
+    Part.ClearSelection2 True
+    Dim Ok As Boolean
+    Ok = A.Select4(False, Nothing)
+    If Not B Is Nothing Then Ok = B.Select4(True, Nothing) And Ok
+    If Not C Is Nothing Then Ok = C.Select4(True, Nothing) And Ok
+    If Ok Then
+        Err.Clear
+        Part.SketchAddConstraints Kind
+        If Err.Number <> 0 Then
+            Dropped = Dropped + 1
+        ElseIf Moved() Then
+            Part.ClearSelection2 True
+            Part.EditUndo2 1
+            Dropped = Dropped + 1
+        End If
+    Else
+        Dropped = Dropped + 1
+    End If
+    Part.ClearSelection2 True
+End Sub
+
+' A dimension (Form 1 horizontal, 2 vertical, 0 as placed) set to the value it has in the
+' design: Value, or Other when SolidWorks measures the other form, such as a diameter for a
+' radius. Link drives it from the global variables.
+Private Sub SizeSketch(ByVal Form As Long, ByVal A As Object, ByVal B As Object, ByVal X As Double, ByVal Y As Double, ByVal Z As Double, ByVal Value As Double, ByVal Other As Double, ByVal Link As String)
+    On Error Resume Next
+    Part.ClearSelection2 True
+    Dim Ok As Boolean
+    Ok = A.Select4(False, Nothing)
+    If Not B Is Nothing Then Ok = B.Select4(True, Nothing) And Ok
+    Dim Shown As Object
+    If Ok Then
+        If Form = 1 Then
+            Set Shown = Part.AddHorizontalDimension2(X, Y, Z)
+        ElseIf Form = 2 Then
+            Set Shown = Part.AddVerticalDimension2(X, Y, Z)
+        Else
+            Set Shown = Part.AddDimension2(X, Y, Z)
+        End If
+    End If
+    If Shown Is Nothing Then
+        Dropped = Dropped + 1
+        Exit Sub
+    End If
+    Dim Size As Object
+    Set Size = Shown.GetDimension2(0)
+    Dim Chosen As Double
+    Chosen = Value
+    If Abs(Size.SystemValue - Other) < Abs(Size.SystemValue - Value) Then Chosen = Other
+    Size.SystemValue = Chosen
+    If Moved() Then
+        ' The dimension and its value are one or two steps back.
+        Dim Undone As Long
+        For Undone = 1 To 2
+            Part.ClearSelection2 True
+            Part.EditUndo2 1
+            If Not Moved() Then Exit For
+        Next Undone
+        Dropped = Dropped + 1
+        Exit Sub
+    End If
+    If Link = "" Then Exit Sub
+    Dim Side As String
+    If Abs(Chosen - Value) <= 0.000000001 Then
+        Side = Link
+    ElseIf Abs(Chosen - 2 * Value) <= 0.000000001 Then
+        Side = "2 * (" & Link & ")"
+    ElseIf Abs(2 * Chosen - Value) <= 0.000000001 Then
+        Side = "(" & Link & ") / 2"
+    End If
+    If Side <> "" Then AddGlobal Chr(34) & Size.FullName & Chr(34) & " = " & Side
+End Sub
+
+Private Sub AddGlobal(ByVal Equation As String)
+    Dim Manager As Object
+    Set Manager = Part.GetEquationMgr()
+    If Manager.Add2(Manager.GetCount(), Equation, True) < 0 Then Dropped = Dropped + 1
+End Sub
+
+' Links a feature's first dimension (an extrusion's depth) to its expression.
+Private Sub LinkDepth(ByVal Feat As Object, ByVal Link As String)
+    Dim Shown As Object
+    Set Shown = Feat.GetFirstDisplayDimension()
+    If Shown Is Nothing Then
+        Dropped = Dropped + 1
+        Exit Sub
+    End If
+    AddGlobal Chr(34) & Shown.GetDimension2(0).FullName & Chr(34) & " = " & Link
+End Sub
+
+Private Sub ReportDropped()
+    If Dropped > 0 Then MsgBox Dropped & " sketch relations, dimensions, or equations could not be added.", vbInformation
+End Sub
+
+Private Sub Globals()
+    Rhs = """W"" = 20mm"
+    AddGlobal Rhs
+End Sub
+
+Sub main()
+    StartPart
+    Globals
+    Feature1
+    Feature2
+    FinishPart
+    ReportDropped
+End Sub
+
+Private Sub Feature1()
+    Dim Title As String
+    OpenSketch
+    ReDim Segs(0 To 3)
+    ReDim Pts(0 To 3)
+    Set Segs(0) = LineSeg(0, 0, 0.02, 0, False)
+    Set Segs(1) = LineSeg(0.02, 0, 0.02, 0.01, False)
+    Set Segs(2) = LineSeg(0.02, 0.01, 0, 0.01, False)
+    Set Segs(3) = LineSeg(0, 0.01, 0, 0, False)
+    Set Pts(0) = Segs(0).GetStartPoint2
+    Set Pts(1) = Segs(0).GetEndPoint2
+    Set Pts(2) = Segs(1).GetEndPoint2
+    Set Pts(3) = Segs(2).GetEndPoint2
+    StartRelations
+    Relate "sgMERGEPOINTS", Pts(1), Segs(1).GetStartPoint2, Nothing
+    Relate "sgMERGEPOINTS", Pts(2), Segs(2).GetStartPoint2, Nothing
+    Relate "sgMERGEPOINTS", Pts(3), Segs(3).GetStartPoint2, Nothing
+    Relate "sgMERGEPOINTS", Pts(0), Segs(3).GetEndPoint2, Nothing
+    Relate "sgHORIZONTAL2D", Segs(0), Nothing, Nothing
+    Relate "sgVERTICAL2D", Segs(1), Nothing, Nothing
+    Rhs = """W"""
+    SizeSketch 0, Segs(0), Nothing, 0.01, 0.004, 0, 0.02, 0.02, Rhs
+    EndRelations
+    Title = "Plate sketch"
+    Set Made(0) = CloseSketch(Title)
+End Sub
+
+Private Sub Feature2()
+    Dim Title As String
+    Title = "Plate"
+    Set Made(1) = Extrude(Made(0), Title, 0.005, False, False)
+    Rhs = """W"" / 4"
+    LinkDepth Made(1), Rhs
+End Sub
