@@ -5984,11 +5984,12 @@ impl SolidCraftWriter {
         // over the whole assembly.
         let totals: Vec<usize> = placed.iter().map(|placed| placed.total).collect();
         let mut surfaces_not_compared = None;
-        let short = missing::surface_shortage(&parts, &totals, opened).unwrap_or_else(|why| {
-            // Parts in doubt are each compared by themselves.
-            surfaces_not_compared = (!doubt).then(|| why.to_owned());
-            None
-        });
+        let short =
+            missing::surface_shortage(&parts, &totals, opened, report).unwrap_or_else(|why| {
+                // Parts in doubt are each compared by themselves.
+                surfaces_not_compared = (!doubt).then(|| why.to_owned());
+                None
+            });
         let surfaces = short
             .as_ref()
             .map_or_else(|| vec![false; parts.len()], |short| short.parts.clone());

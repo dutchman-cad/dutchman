@@ -433,6 +433,10 @@ fn loss_subject(loss: &cadmpeg_ir::report::loss::LossNote) -> Vec<String> {
     if let Some(subject) = tests::stated_subject(loss) {
         return vec![subject];
     }
+    typed_loss_subject(loss)
+}
+
+pub(crate) fn typed_loss_subject(loss: &cadmpeg_ir::report::loss::LossNote) -> Vec<String> {
     let Ok(value) = serde_json::to_value(loss) else {
         return Vec::new();
     };
@@ -705,6 +709,15 @@ fn restate_with_limit(
         );
     }
     report.extend_from_cadmpeg_export(&plan.report().losses);
+    report.record_step_face_losses(
+        crate::missing::record(model),
+        plan.report()
+            .losses
+            .iter()
+            .filter(|loss| crate::missing::writer::omits_face(&loss.code.to_string()))
+            .cloned()
+            .collect(),
+    );
     let reduced = plan
         .report()
         .losses

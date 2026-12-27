@@ -313,6 +313,9 @@ pub struct Report {
     completeness: Option<Completeness>,
     /// Parts whose written geometry lacks something the source has, one entry per part.
     missing_geometry: Vec<MissingGeometry>,
+    /// STEP writer evidence, scoped to its source part. Kept through opening checks and report
+    /// appends; not serialized, and not replaced by a later missing-geometry verdict.
+    step_face_losses: Vec<(MissingGeometry, Vec<LossNote>)>,
     /// Bodies whose edges lie off their faces; see [`Report::record_edge_gaps`].
     pub(crate) edge_gaps: Vec<crate::EdgeGap>,
     /// Steps SolidCraft can't rebuild; see [`Report::record_failed_steps`].
@@ -1699,6 +1702,8 @@ impl Report {
 
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
+        self.step_face_losses
+            .extend(other.step_face_losses.iter().cloned());
         self.missing_parts
             .extend(other.missing_parts.iter().cloned());
         self.missing_geometry
@@ -1766,6 +1771,8 @@ impl Report {
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
+        self.step_face_losses
+            .extend(other.step_face_losses.iter().cloned());
         self.missing_parts
             .extend(other.missing_parts.iter().cloned());
         self.released_meshes
@@ -1969,6 +1976,24 @@ impl Report {
         .flatten()
         .collect();
         Some(said.join(" "))
+    }
+
+    /// Keeps the STEP writer's face-loss evidence for one source part, independently of its
+    /// later missing-geometry verdict. Replanning the same part replaces its earlier evidence.
+    pub fn record_step_face_losses(&mut self, part: MissingGeometry, losses: Vec<LossNote>) {
+        self.step_face_losses
+            .retain(|(known, _)| !known.same_part(&part));
+        self.step_face_losses.push((part, losses));
+    }
+
+    /// The STEP writer's own face losses for this part, before display wording and assembly
+    /// prefixes. `None` means it has not been restated in this report.
+    pub fn step_face_losses(&self, part: &MissingGeometry) -> Option<&[LossNote]> {
+        self.step_face_losses
+            .iter()
+            .rev()
+            .find(|(known, _)| known.same_part(part))
+            .map(|(_, losses)| losses.as_slice())
     }
 
     /// Records what a part's written geometry lacks. A later record of the same part replaces

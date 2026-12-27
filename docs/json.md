@@ -3714,7 +3714,11 @@ The opened result decides. Faces that SolidCraft merges or splits are not missin
 solid is closed and, where the source states a volume, has that volume. A surface body can't
 close, so the surface bodies are compared on their own: together they may open with fewer faces
 only by as many as can be merged, that is, neighboring faces on one surface that share an edge.
-When that is all that is wrong, `faces_missing` counts the surface faces gone beyond that. When
+Surface faces the STEP writer recorded as left out always count in `faces_missing`, before
+merging explains any remaining shortage. Each face counts once, even when several writer losses
+name it or it was already counted as unread. In assemblies, each placement counts its part's
+omitted faces. This uses the existing missing-geometry report and partial exit code 3.
+When that is all that is wrong, `faces_missing` counts the surface faces gone beyond merging. When
 they can't be compared, the loss `geometry/faces-not-compared` says so. In an assembly, the faces
 of all placed surfaces are first compared together; when too many are gone, the parts with
 surface bodies are opened one by one, within the time of the opening check, and each is reported

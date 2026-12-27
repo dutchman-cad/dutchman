@@ -2315,18 +2315,21 @@ we say so: "5 of 27 faces are missing from "Cover"; it opens as an open surface,
 The result is partial, and the command line exits with code 3. The same holds when a solid
 opens as an open surface, or when SolidCraft can't measure a volume for it.
 
-With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
-we couldn't read. Faces that SolidCraft merges are not missing, even when the file states another
-volume, which can be from before its last edit. A flat-sided cavity less than
+With SolidCraft installed, we check the opened design. Without it, we go by the faces and edges
+we couldn't read and the surface faces the STEP writer left out. Faces that SolidCraft merges
+are not missing, even when the file states another volume, which can be from before its last
+edit. A flat-sided cavity less than
 0.001 mm across, which SolidCraft leaves out, isn't either.
 
 A solid shows that nothing else is gone by closing. A surface body can't, so we compare the
 faces of the surface bodies on their own, and count how many neighboring faces lie on one
 surface and can be merged. When more faces than that are gone, the rest are reported as
-missing. When we can't compare them, a note says so. In an assembly we count the surface faces
-of all placed parts together first, and open the parts with surfaces one by one only when too
+missing. A surface face the STEP writer recorded as left out is always missing, even when other
+faces could merge. We count each omitted face once, including when several losses name it.
+When we can't compare the remaining faces, a note says so. In an assembly we count the surface
+faces of all placed parts together first, and open the parts with surfaces one by one only when too
 few are there. If each of those is whole on its own, we report that the assembly has too few
-surface faces, so you can check it.
+surface faces, so you can check it. An omitted face counts once for every placement of its part.
 
 Many files also keep a preview of the part for the screen. With SolidCraft installed, we compare
 the result with it, since we can miss a whole body without noticing. When the preview is clearly
