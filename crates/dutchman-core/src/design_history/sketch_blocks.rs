@@ -199,9 +199,11 @@ pub(super) fn expand(
     let moved =
         angle.sin().abs() > 1e-12 || angle.cos() < 0.0 || scale != 1.0 || tx != 0.0 || ty != 0.0;
     // The sketch's origin and axes, and model geometry, stay where they are when a block moves.
+    // A block nested in this one moves with it, so its constraints are checked too.
+    let members = nested_blocks(sketches, block);
     if moved
         && rows(design, "sketch_constraints")
-            .filter(|r| text(r, "sketch") == Some(block))
+            .filter(|r| text(r, "sketch").is_some_and(|sketch| members.contains(sketch)))
             .filter_map(|r| r.get("relation"))
             .any(|relation| {
                 // An angle to an axis is measured from its direction, which a half turn reverses.
@@ -290,6 +292,10 @@ pub(super) fn expand(
                     )
                 )
             {
+                continue;
+            }
+            // A point on the sketch's origin: a placement that moves it off was refused above.
+            if on_origin(definition) {
                 continue;
             }
             return Err(format!(
@@ -452,6 +458,41 @@ fn moves_off(value: &Value, angle: f64, tx: f64, ty: f64) -> bool {
         },
         _ => false,
     }
+}
+
+/// Whether a projected constraint holds a point to the sketch's origin.
+fn on_origin(definition: &Value) -> bool {
+    kind(definition) == Some("point_coordinate_values")
+        && definition
+            .get("values")
+            .and_then(Value::as_array)
+            .is_some_and(|values| {
+                values.len() == 2 && values.iter().all(|value| value.as_f64() == Some(0.0))
+            })
+}
+
+/// A block definition and every definition nested in it, each once.
+fn nested_blocks<'a>(sketches: &Sketches<'a>, block: &'a str) -> BTreeSet<&'a str> {
+    let mut found = BTreeSet::new();
+    let mut open = vec![block];
+    while let Some(block) = open.pop() {
+        if found.insert(block) {
+            open.extend(
+                sketches
+                    .entities
+                    .get(block)
+                    .into_iter()
+                    .flatten()
+                    .filter(|entity| is_instance(entity))
+                    .filter_map(|entity| {
+                        entity
+                            .pointer("/definition/value/form/value/block")
+                            .and_then(Value::as_str)
+                    }),
+            );
+        }
+    }
+    found
 }
 
 /// Whether a relation has an operand that doesn't move with the block: an axis or the origin of
@@ -744,6 +785,72 @@ mod tests {
             match built {
                 Ok(_) => assert!(holds, "{operand} {angle} {u} {v}"),
                 Err(why) => assert!(!holds && why.contains("moves it off"), "{operand}: {why}"),
+            }
+        }
+    }
+
+    #[test]
+    fn a_point_on_the_origin_stays_on_it_through_a_turned_block() {
+        let mut design = design();
+        design["sketch_entities"][1]["definition"]["value"]["value"] = json!({"u":0.0,"v":0.0});
+        design["sketch_entities"].as_array_mut().unwrap().push(
+            json!({"id":"p","sketch":"block","construction":true,"definition":{"kind":"free",
+                "value":{"kind":"point","value":{"u":0.0,"v":0.0}}}}),
+        );
+        design["sketch_constraints"][0]["relation"] = json!({"kind":"coincident","value":{
+            "a":{"kind":"entity","value":"p"},"b":{"kind":"frame","value":"origin"}}});
+        let (_, entities, _) = Sketches::new(&design).build("host").unwrap();
+        let point = entities
+            .iter()
+            .find(|row| row["id"].as_str().unwrap().ends_with(":p"))
+            .unwrap();
+        assert_eq!(point["geometry"]["position"], json!({"u":0.0,"v":0.0}));
+        let constraints = super::super::constraints(&design, &[json!({"id":"host"})]);
+        assert_eq!(
+            constraints[0]["definition"],
+            json!({"kind":"point_coordinate_values",
+                "point":{"kind":"entity","value":point["id"]},"values":[0.0,0.0]})
+        );
+    }
+
+    #[test]
+    fn a_nested_blocks_tie_to_the_origin_is_checked_against_the_outer_placement() {
+        let distance = json!({"kind":"distance","value":{"a":{"kind":"frame","value":"origin"},
+            "b":{"kind":"entity","value":"a"},"value":{"kind":"parameter","value":"d"}}});
+        let concentric = json!({"kind":"concentric","value":{"a":{"kind":"entity","value":"a"},
+            "b":{"kind":"frame","value":"origin"}}});
+        for (relation, u, holds) in [
+            (&distance, 0.0, true),
+            (&distance, 10.0, false),
+            (&concentric, 0.0, true),
+            (&concentric, 10.0, false),
+        ] {
+            let mut design = design();
+            // The parameter states no number.
+            design["parameters"] = json!([{"id":"d"}]);
+            design["sketches"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"outer","plane":{"kind":"block"}}));
+            design["sketch_constraints"][0]["relation"] = relation.clone();
+            let entities = design["sketch_entities"].as_array_mut().unwrap();
+            let form = &mut entities[0]["definition"]["value"]["form"]["value"];
+            form["angle"]["value"] = json!(0.0);
+            form["scale"]["value"] = json!(1.0);
+            entities[1]["definition"]["value"]["value"] = json!({"u":0.0,"v":0.0});
+            // The host places the outer block, which places the inner one where it is drawn.
+            let mut outer = [entities[0].clone(), entities[1].clone()];
+            outer[0]["id"] = json!("nested");
+            outer[0]["sketch"] = json!("outer");
+            outer[1]["id"] = json!("nested-insertion");
+            outer[1]["sketch"] = json!("outer");
+            outer[1]["roles"][0]["of"] = json!("nested");
+            entities.extend(outer);
+            entities[0]["definition"]["value"]["form"]["value"]["block"] = json!("outer");
+            entities[1]["definition"]["value"]["value"]["u"] = json!(u);
+            match Sketches::new(&design).build("host") {
+                Ok(_) => assert!(holds, "{relation} {u}"),
+                Err(why) => assert!(!holds && why.contains("moves it off"), "{relation}: {why}"),
             }
         }
     }

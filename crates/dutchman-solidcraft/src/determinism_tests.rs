@@ -60,9 +60,13 @@ fn complete_design_bytes_do_not_depend_on_evaluator_speed() {
 #[test]
 fn verification_limits_keep_the_design_and_do_not_poison_the_next_conversion() {
     let model = historical_profiles::tests::model();
-    for reason in [
-        "SolidCraft timed out",
-        "History check stopped: the computer was running low on memory",
+    // A host's words for running out of time are replaced: they can name a file.
+    for (reason, said) in [
+        ("SolidCraft timed out", "SolidCraft ran out of time after "),
+        (
+            "History check stopped: the computer was running low on memory",
+            "History check stopped: the computer was running low on memory",
+        ),
     ] {
         let host = Arc::new(Host {
             delay: Duration::ZERO,
@@ -78,7 +82,7 @@ fn verification_limits_keep_the_design_and_do_not_poison_the_next_conversion() {
             assert!(report.verification_checks().last().unwrap()["reason"]
                 .as_str()
                 .unwrap()
-                .contains(reason));
+                .contains(said));
             let previous = bytes.clone();
             bytes.clear();
             host.stop.store(false, Ordering::Relaxed);

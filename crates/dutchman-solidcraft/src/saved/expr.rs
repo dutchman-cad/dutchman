@@ -470,7 +470,7 @@ fn fraction(chars: &[char], mut i: usize, in_call: bool) -> Option<(f64, usize)>
         Some('e' | 'E') => at(end + 1).is_some_and(|c| c.is_ascii_digit() || c == '-' || c == '+'),
         _ => false,
     };
-    (numerator < denominator && !continues).then(|| (numerator / denominator, end))
+    (numerator < denominator && !continues).then_some((numerator / denominator, end))
 }
 
 /// Whether `text` is just a number, with or without a unit. SolidCraft reads such a feature
