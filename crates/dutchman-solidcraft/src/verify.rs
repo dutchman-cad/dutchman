@@ -774,6 +774,8 @@ pub enum VersionGate {
     ScopedBodies,
     /// Blends selected by a proven closed circular path.
     ClosedCircleBlend,
+    /// Closed circle carriers stated by incident surfaces or whole untrimmed curves.
+    StoredCircleBlend,
     /// Complete spatial hole entries represented by an editable location sketch.
     SpatialHoleLocations,
     /// Sketch-point holes that keep a stated direction leaving the material (`single`, `flip`).
@@ -833,6 +835,7 @@ impl VersionGate {
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
+            Self::StoredCircleBlend => SolidCraftVersion::V0_69_0,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
             Self::CornerJoin => SolidCraftVersion::V0_60_0,
             Self::HollowCoil => SolidCraftVersion::V0_60_0,
@@ -6296,6 +6299,12 @@ mod cli_tests {
 
 #[cfg(test)]
 mod version_tests {
+    #[test]
+    fn stored_circle_carriers_start_at_the_tested_release() {
+        assert!(!super::VersionGate::StoredCircleBlend.supported("0.68.0".parse().unwrap()));
+        assert!(super::VersionGate::StoredCircleBlend.supported("0.69.0".parse().unwrap()));
+    }
+
     use super::*;
 
     #[test]

@@ -26,6 +26,7 @@ use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+mod circle;
 pub mod measures;
 mod qualified;
 
@@ -1174,9 +1175,20 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     let text = |row: &Value, key: &str| row.get(key).and_then(Value::as_str).map(str::to_owned);
     // The faces each edge borders.
     let mut edge_faces: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    let mut closed_rings = BTreeSet::new();
+    let mut unproven_adjacency = BTreeSet::new();
+    let partial: Vec<&str> = faces
+        .iter()
+        .filter(|(_, row)| {
+            row.pointer("/loops/kind")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.starts_with("partial"))
+        })
+        .map(|(&face, _)| face)
+        .collect();
     for (&face, row) in &faces {
         let loop_ids: Vec<&Value> = match row.get("loops") {
-            Some(set) if set.get("kind").and_then(Value::as_str) == Some("classified") => {
+            Some(set) if set.get("outer").is_some() => {
                 let mut ids = vec![set.get("outer")?];
                 ids.extend(set.get("inner")?.as_array()?);
                 ids
@@ -1186,8 +1198,21 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         };
         for id in loop_ids {
             let ring = loops.get(id.as_str()?)?;
-            for coedge in ring.pointer("/boundary/coedges")?.as_array()? {
-                let edge = text(coedges.get(coedge.as_str()?)?, "edge")?;
+            let boundary = ring.pointer("/boundary/coedges")?.as_array()?;
+            for coedge in boundary {
+                let coedge = coedges.get(coedge.as_str()?)?;
+                let edge = text(coedge, "edge")?;
+                if ring.get("face").and_then(Value::as_str) != Some(face)
+                    || coedge.get("owner_loop") != Some(id)
+                    || ring.pointer("/boundary/kind").and_then(Value::as_str) != Some("ring")
+                {
+                    unproven_adjacency.insert(edge.clone());
+                }
+                if boundary.len() == 1
+                    && ring.pointer("/boundary/kind").and_then(Value::as_str) == Some("ring")
+                {
+                    closed_rings.insert(edge.clone());
+                }
                 edge_faces.entry(edge).or_default().push(face);
             }
         }
@@ -1233,7 +1258,26 @@ fn sample_input(state: &StoredState) -> Option<Value> {
             .iter()
             .all(|body| placement(body) == placement(edge_body));
         match same_placement
-            .then(|| crate::input_edges::sample(&geometry_ir, edge, edge_body))
+            .then(|| {
+                crate::input_edges::sample(&geometry_ir, edge, edge_body).or_else(|| {
+                    if !closed_rings.contains(edge) || unproven_adjacency.contains(edge) {
+                        return None;
+                    }
+                    let [a, b] = beside.as_slice() else {
+                        return None;
+                    };
+                    if a == b || owner(a) != Some(edge_body) || owner(b) != Some(edge_body) {
+                        return None;
+                    }
+                    let surface = |face: &str| {
+                        let id = faces.get(face)?.get("surface")?.as_str()?;
+                        let geometry = surfaces.get(id)?.get("geometry")?;
+                        (geometry.get("kind")?.as_str()? == "solved")
+                            .then(|| geometry.get("value"))?
+                    };
+                    circle::sample(&geometry_ir, edge, edge_body, [surface(a)?, surface(b)?])
+                })
+            })
             .flatten()
         {
             Some(mut sample) => {
@@ -1278,7 +1322,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     Some(json!({
         "bodies": bodies.keys().collect::<Vec<_>>(),
         "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
-        "face_geometry": face_geometry, "face_owners": owners,
+        "face_geometry": face_geometry, "face_owners": owners, "partial_faces": partial,
         "body_writers": [], "vertices": [],
     }))
 }
