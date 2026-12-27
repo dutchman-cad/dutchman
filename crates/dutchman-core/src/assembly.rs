@@ -5939,6 +5939,8 @@ fn slice(
         for id in unprojected {
             keep.insert(id, ());
         }
+        // Sketches put where the components are now, with the component each belongs to.
+        let mut unshown: Vec<(&str, Option<String>)> = Vec::new();
         for sketch in used.iter().map(String::as_str) {
             let why = |reason: &str| {
                 format!(
@@ -6018,14 +6020,15 @@ fn slice(
                     .collect::<Vec<_>>()
             };
             // The stored results of the part's own steps say where the sketch was when they used it.
-            if let (None, Some(here), Some(there), Some(index)) = (proven, here, there, state_index)
-            {
-                let results = keep
-                    .keys()
-                    .filter(|id| rows.get(**id).is_some_and(|entry| owned(entry.row)))
-                    .filter_map(|id| index.borrowed.get(*id))
-                    .filter(|result| result.sketch == sketch);
-                match sketch_instance::shown(results, &compose(&inverse(&here), &there)) {
+            let results: Vec<&profile_frame::Evidence> = keep
+                .keys()
+                .filter(|id| rows.get(**id).is_some_and(|entry| owned(entry.row)))
+                .filter_map(|id| state_index?.borrowed.get(*id))
+                .filter(|result| result.sketch == sketch)
+                .collect();
+            if let (None, Some(here), Some(there)) = (proven, here, there) {
+                let now = compose(&inverse(&here), &there);
+                match sketch_instance::shown(results.iter().copied(), &now) {
                     sketch_instance::Shown::At(by) => proven = Some(by),
                     sketch_instance::Shown::Apart => {
                         taken.left_out.insert(sketch.to_owned(), why(apart));
@@ -6034,6 +6037,11 @@ fn slice(
                     sketch_instance::Shown::Nothing => {}
                 }
             }
+            let by_places = match (here, there) {
+                (_, None) => Some(within.map_or(IDENTITY, |within| inverse(&within))),
+                (Some(here), Some(there)) => Some(compose(&inverse(&here), &there)),
+                (None, Some(_)) => None,
+            };
             let movement = match (here, there) {
                 _ if proven.is_some() => proven,
                 (_, None) => Some(within.map_or(IDENTITY, |within| inverse(&within))),
@@ -6069,6 +6077,14 @@ fn slice(
                 continue;
             };
             carried.insert(sketch.to_owned(), movement);
+            // Placed where the components are now, and no stored result shows it there.
+            if !same
+                && proven.is_none()
+                && !results.iter().any(|result| result.fits(&movement))
+                && by_places.is_some_and(|by| poses::close(&by, &movement))
+            {
+                unshown.push((sketch, owners.first().cloned().flatten()));
+            }
             // Dimensions that need nothing else of the sketch's component come along.
             if !same
                 && model
@@ -6206,6 +6222,37 @@ fn slice(
                 .unwrap_or("a step")
                 .to_owned()
         };
+        for (sketch, there) in &unshown {
+            let here = match frame_of {
+                HistoryOwner::Definition(id) => Some(id),
+                HistoryOwner::Root | HistoryOwner::Unknown => None,
+            };
+            let Some(builder) = binders.get(*sketch).and_then(|ids| ids.iter().next()) else {
+                continue;
+            };
+            let users = keep.keys().copied().filter(|id| {
+                rows.get(*id).is_some_and(|entry| {
+                    entry.arena == "features"
+                        && (owned(entry.row) || adopted(entry.row))
+                        && sketch_instance::names(entry.row, sketch)
+                })
+            });
+            for step in users {
+                if lookup.met_since(
+                    &histories,
+                    tree(),
+                    (step, builder),
+                    [here, there.as_deref()],
+                ) {
+                    taken.unsure.entry(step.to_owned()).or_insert_with(|| {
+                        format!(
+                            "{name}: {} uses a sketch of another component at the place it has now; a later step can have moved the components, so check where the step is",
+                            shown_name(step)
+                        )
+                    });
+                }
+            }
+        }
         // The planes, axes and points of other components, moved the same way. Nothing of how
         // they were made comes along.
         for (datum, step) in &datums {
@@ -10536,6 +10583,39 @@ mod tests {
             let (model, resolved) = up_to_a_plane(false, &json!(there), later, true);
             assert_eq!(limit_of(&model), Ok(resolved), "{later}");
             assert!(!unsure_of_a_plane(&model), "{later}");
+        }
+    }
+
+    #[test]
+    fn a_sketch_of_another_component_is_named_when_a_later_step_can_have_moved_it() {
+        use crate::design_history::tests as design;
+        // Block pads a sketch that the other component draws. No stored state shows the step.
+        for there in [0.0, 30.0] {
+            for (captured, unsure) in [(None, false), (Some(0), false), (Some(1), true)] {
+                let pad = design::extrude(3, Some(design::blind(3.0)), design::new_body());
+                let mut features = vec![design::feature(1, "Pad", pad)];
+                if let Some(at) = captured {
+                    let position = design::feature(5, "Position", design::native("f3d:Position"));
+                    features.insert(at, position);
+                }
+                features.push(design::feature(
+                    2,
+                    "Layout",
+                    json!({"kind": "sketch", "value": design::sketch_id(3)}),
+                ));
+                let model = component_histories(
+                    design::scopes(features, vec![design::square_sketch(3, 2)], &[&[2]]),
+                    "other",
+                    false,
+                    0,
+                );
+                let mut place = IDENTITY;
+                place[0][3] = there;
+                let model = placed_at(model, &[json!(IDENTITY), json!(place)]);
+                let (wire, _) = block_of(&model);
+                assert!(row_of(&wire["design"]["features"], &design::feature_id(1)).is_some());
+                assert_eq!(unsure_of_a_plane(&model), unsure, "{there} {captured:?}");
+            }
         }
     }
 
