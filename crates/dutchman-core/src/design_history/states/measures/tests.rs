@@ -313,6 +313,12 @@ fn a_loss_that_cannot_be_read_makes_every_state_unknown() {
     }
 }
 
+/// The Remove of a component, as cadmpeg names it.
+const REMOVE: &str = "f3d:D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
+
+/// A Mirror Component, as cadmpeg names it.
+const MIRROR: &str = "f3d:71BBEDD5-81F8-4585-816B-05908C207204";
+
 const PART_BODY: &str = "synthetic:other:body#0";
 
 /// A design with the cube at its root and a second one in a component of its own, and the
@@ -417,6 +423,9 @@ fn occurrences_that_move_later_leave_the_bodies_of_a_component_alone() {
         "f3d:CopyPaste",
         "f3d:NewComponent",
         "f3d:Position",
+        REMOVE,
+        "f3d:d3dc9613-9714-4dbe-99c4-0a76db3327f1",
+        MIRROR,
     ] {
         let (whole, part) = component(native(kind), &[3]);
         let step = states(&whole, &[POSES])
@@ -583,6 +592,29 @@ fn after_a_step_without_a_state_only_bodies_the_design_ends_with_are_compared() 
     // Without the loss, the missing state is one the reader had no doubt about.
     let clean = states(&part, &[]).after(&part, &feature_id(3)).unwrap();
     assert_eq!(clean.bodies.len(), 2);
+}
+
+#[test]
+fn a_component_remove_without_a_state_takes_nothing_from_the_steps_before_it() {
+    let extrude = |sketch| extrude(sketch, Some(blind(2.0)), new_body());
+    let part = model(design_of(
+        [extrude(1), native(REMOVE), extrude(3)],
+        |cube, _| {
+            vec![
+                state(3, &moved(cube, "synthetic:second:", 100.0), &current()),
+                state(1, &moved(cube, "synthetic:third:", 200.0), &after(3)),
+            ]
+        },
+    ));
+    let two = feature_id(2);
+    let text = format!("the state after feature {two} is not stated: its scope tail is not read. The item is taken to commit no history state, and the states of the other items are their own stored states.");
+    let unread = states(&part, &[("history.state-unread", &text)]);
+    let first = unread.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(first.bodies.len(), 3);
+    assert!(first.counted && first.complete);
+    // The Remove may have changed a body, so the step after it is not sure.
+    let last = unread.after(&part, &feature_id(3)).unwrap();
+    assert!(!last.counted);
 }
 
 #[test]

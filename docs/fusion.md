@@ -1751,6 +1751,10 @@ no body's shape. Dutchman reports such a step as not needed, and it doesn't coun
 stored states, so the difference can still belong to the one step that builds something there.
 A cut or copy of bodies is a different kind of step and is not treated this way.
 
+The removal of a component gives no body to another component, so it leaves no doubt which component
+the bodies of the earlier steps belong to. That doesn't show that it changes no body. Between two
+stored states it counts as a step that may have.
+
 A box, cylinder, cone, sphere, or torus can also go to a part that sits elsewhere or is placed
 several times. Every face of the one body it made must then lie exactly where the step's own
 position puts it. A cone that ends in a point states no direction this way and isn't given to
