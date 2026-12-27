@@ -141,15 +141,21 @@ impl CliEvaluator {
             .is_some_and(|store| crate::import_store::all_taken(store, design))
     }
 
-    /// Whether this SolidCraft answers a measured inspection.
-    fn inspects(&self) -> bool {
+    /// The plain answer of `run`, when this SolidCraft answers no measured inspection.
+    fn uninspected(
+        &self,
+        run: &Self,
+        design: &[u8],
+        timeout: Duration,
+        label: &str,
+    ) -> Option<Result<Value, String>> {
         if !self
             .cached_version()
             .is_some_and(|version| version >= crate::SolidCraftVersion::V0_53_0)
         {
-            return false;
+            return Some(run.evaluate(design, timeout, label));
         }
-        true
+        None
     }
 }
 
@@ -195,8 +201,8 @@ impl SolidCraftEvaluator for CliEvaluator {
     }
 
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
-        if !self.inspects() {
-            return self.evaluate(design, timeout, label);
+        if let Some(answer) = self.uninspected(self, design, timeout, label) {
+            return answer;
         }
         measure_within(
             self,
@@ -218,8 +224,8 @@ impl SolidCraftEvaluator for CliEvaluator {
             unstored: true,
             own_store: None,
         };
-        if !self.inspects() {
-            return fresh.evaluate(design, timeout, label);
+        if let Some(answer) = self.uninspected(&fresh, design, timeout, label) {
+            return answer;
         }
         // Whether it opens doesn't depend on sizes, which an open body has none of.
         let usable = crate::verify::opened_evaluation;
