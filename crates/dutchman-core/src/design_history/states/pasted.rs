@@ -408,7 +408,7 @@ fn apart([ax, ay, az]: &[f64; 3], [bx, by, bz]: &[f64; 3]) -> f64 {
 /// Whether three of `points` lie clearly off one line, so that no motion but none at all keeps
 /// them where they are.
 fn span_a_plane(points: &[[f64; 3]]) -> bool {
-    /// In millimetres, far above [`SAME`].
+    /// In millimeters, far above [`SAME`].
     const CLEAR: f64 = 0.01;
     let Some(first) = points.first() else {
         return false;
