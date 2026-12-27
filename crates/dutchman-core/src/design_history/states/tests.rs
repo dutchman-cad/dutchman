@@ -3628,11 +3628,16 @@ fn the_bodies_each_step_changes_are_found_from_states_composed_at_most_twice() {
         assert!(done.composed.len() > super::KEPT_STATES, "{stored:?}");
         // Once for what each step made, and once for where a sketch of another part lies.
         assert!(done.composed.values().all(|n| *n <= 2), "{stored:?}");
-        assert_eq!(
-            *expected.get_or_insert_with(|| reasons.clone()),
-            reasons,
-            "{stored:?}"
-        );
+        assert_eq!(reasons.len(), steps.len(), "{stored:?}");
+        // A state stored whole is no difference around one step, so it shows less than a state
+        // stored as a change. Both orders of changes show the same.
+        if stored != Stored::Whole {
+            assert_eq!(
+                *expected.get_or_insert_with(|| reasons.clone()),
+                reasons,
+                "{stored:?}"
+            );
+        }
     }
 }
 
@@ -4460,6 +4465,53 @@ fn a_pasted_component_stops_the_history_only_when_it_changes_its_own_component()
         // Under its own kind the writer leaves the step out; under another it stops.
         let own = row["definition"]["value"]["value"]["kind"] == "f3d:CopyPaste";
         assert_eq!(own, !stops, "{row}");
+    }
+}
+
+#[test]
+fn a_body_that_only_changes_its_id_is_no_change_of_a_pasted_component() {
+    let source = |owner| ("source", 20.0, owner);
+    let pasted = |owner| ("pasted", 20.0, owner);
+    let (here, there) = (Some(SCOPE), Some(OTHER));
+    for (after, split, stops) in [
+        (&[source(here)][..], false, false),
+        (&[source(here), pasted(there)][..], false, false),
+        // It moved to another component as well.
+        (&[source(there)][..], false, true),
+        // Another body was made beside it.
+        (&[source(here), pasted(here)][..], false, true),
+        // Its faces go on in two bodies.
+        (&[source(here), pasted(here)][..], true, true),
+    ] {
+        let (_, messages) = project_paste_with(
+            native("f3d:CopyPaste"),
+            Some(&[source(here)]),
+            after,
+            &[],
+            |wire| {
+                // The body keeps its faces under a new id.
+                let states = wire["design"]["evaluations"].as_array_mut().unwrap();
+                let renamed = states[1]
+                    .to_string()
+                    .replace(SOURCE, "synthetic:new:body#0");
+                states[1] = serde_json::from_str(&renamed).unwrap();
+                if split {
+                    let faces = states[1].pointer_mut("/content/delta/records/faces");
+                    let faces = faces.unwrap().as_array_mut().unwrap();
+                    let made = faces
+                        .iter()
+                        .find(|face| face["id"].as_str().unwrap().contains(":pasted:"))
+                        .unwrap()["shell"]
+                        .clone();
+                    let kept = faces
+                        .iter_mut()
+                        .find(|face| face["id"].as_str().unwrap().contains(":source:"));
+                    kept.unwrap()["shell"] = made;
+                }
+            },
+        );
+        let refused = messages.contains("a pasted component that changes the design's bodies");
+        assert_eq!(refused, stops, "{after:?} {split}: {messages}");
     }
 }
 

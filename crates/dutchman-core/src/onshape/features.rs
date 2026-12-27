@@ -795,6 +795,144 @@ pub(super) fn dropped_by_codec(feature: &Value) -> Option<&'static str> {
     }
 }
 
+/// Why a step of cadmpeg's history is not converted, from the step as the source states it.
+/// These are steps that Dutchman's own reader does not convert.
+pub(super) fn not_converted(feature: &Value) -> Option<&'static str> {
+    // A custom feature is refused whatever its feature type.
+    if feature
+        .get("namespace")
+        .and_then(Value::as_str)
+        .is_some_and(|namespace| !namespace.is_empty())
+    {
+        return Some("custom Onshape features are not supported yet");
+    }
+    let Ok(kind) = text(feature, "featureType") else {
+        return Some("this Onshape step is not supported yet");
+    };
+    let on = |key| enabled(feature, key) != Ok(false);
+    let ends_next = |key| value(feature, key) == Some("UP_TO_NEXT");
+    match kind {
+        kind if kind.starts_with("sheetMetal") => {
+            return Some("sheet metal from Onshape is not supported yet");
+        }
+        "sweep" => return Some("sweeps from Onshape are not supported yet"),
+        "cPlane" => return Some("planes added in Onshape are not supported yet"),
+        "shell" | "draft" | "thicken" | "offsetSurface" | "moveFace" | "deleteFace"
+        | "replaceFace" | "modifyFillet" => {
+            return Some("steps on picked Onshape faces are not supported yet");
+        }
+        "fillet" if value(feature, "filletType").is_some_and(|form| form != "EDGE") => {
+            return Some("fillets on picked Onshape faces are not supported yet");
+        }
+        "newSketch" | "assignVariable" | "helix" | "booleanBodies" | "derived"
+        | "importDerived" | "extrude" | "revolve" | "fillet" | "chamfer" | "hole" => {}
+        _ => return Some("this Onshape step is not supported yet"),
+    }
+    if value(feature, "bodyType") == Some("THIN") {
+        return Some("thin walls from Onshape are not supported yet");
+    }
+    if ends_next("endBound") || (on("hasSecondDirection") && ends_next("secondDirectionBound")) {
+        return Some("an Onshape step that ends at the next face is not supported yet");
+    }
+    let other = |key, read| value(feature, key).is_some_and(|choice| choice != read);
+    match kind {
+        "extrude" => {
+            if !matches!(value(feature, "endBound"), Some("BLIND" | "THROUGH_ALL")) {
+                return Some("this Onshape extrude end is not supported yet");
+            }
+            let symmetric = on("symmetric");
+            if symmetric && value(feature, "endBound") != Some("BLIND") {
+                return Some("a symmetric Onshape extrude with this end is not supported yet");
+            }
+            if on("startOffset")
+                && (symmetric || value(feature, "startOffsetBound") != Some("BLIND"))
+            {
+                return Some("this Onshape extrude start offset is not supported yet");
+            }
+        }
+        "fillet" => {
+            if enabled(feature, "allowEdgeOverflow") == Ok(false)
+                && parameter(feature, "allowEdgeOverflow").is_ok()
+            {
+                return Some("an Onshape fillet that keeps edges is not supported yet");
+            }
+            if other("blendControlType", "RADIUS") {
+                return Some("this Onshape fillet control is not supported yet");
+            }
+        }
+        "chamfer" if other("chamferMethod", "FACE_OFFSET") => {
+            return Some("this Onshape chamfer method is not supported yet");
+        }
+        "hole" => {
+            if let Some(reason) = hole_not_converted(feature) {
+                return Some(reason);
+            }
+        }
+        _ => {}
+    }
+    check_options(feature)
+        .is_err()
+        .then_some("this Onshape step has a setting that is not supported yet")
+}
+
+/// The hole settings that [`map`] and [`hole`] refuse from the record alone.
+fn hole_not_converted(feature: &Value) -> Option<&'static str> {
+    let on = |key| enabled(feature, key) != Ok(false);
+    if [
+        "hasSecondDirection",
+        "hasDraft",
+        "hasSecondDirectionDraft",
+        "hasOffset",
+        "isVariable",
+        "isPartial",
+        "allowEdgeOverflow",
+        "symmetric",
+        "oppositeDirection",
+    ]
+    .into_iter()
+    .any(on)
+    {
+        return Some("this Onshape hole has a setting that is not supported yet");
+    }
+    if value(feature, "startStyle") == Some("PLANE") {
+        return Some("an Onshape hole that starts at a plane is not supported yet");
+    }
+    let tables = rows(feature, "parameters").ok()?.iter().any(|p| {
+        p.get("parameterId")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.starts_with("standard") && id != "standardTappedOrClearance")
+    });
+    if tables {
+        return Some("this Onshape hole standard table is not supported yet");
+    }
+    let standard = parameter(feature, "standardTappedOrClearance")
+        .ok()
+        .and_then(|p| p.get("value"))
+        .filter(|v| !v.is_null())
+        .map(|v| v.get("type").and_then(Value::as_str));
+    let tapped = match standard {
+        None | Some(Some("Clearance")) => false,
+        Some(Some("Tapped")) => true,
+        Some(_) => return Some("this Onshape hole standard type is not supported yet"),
+    };
+    if on("isTapped") && !tapped {
+        return Some("a tapped Onshape hole without a thread standard is not supported yet");
+    }
+    if !matches!(
+        value(feature, "style"),
+        Some("SIMPLE" | "C_BORE" | "C_SINK")
+    ) {
+        return Some("this Onshape hole style is not supported yet");
+    }
+    if !matches!(
+        value(feature, "endStyle"),
+        Some("THROUGH" | "THROUGH_ALL" | "BLIND")
+    ) {
+        return Some("this Onshape hole end is not supported yet");
+    }
+    None
+}
+
 pub(super) fn map(
     feature: &Value,
     ordinal: usize,

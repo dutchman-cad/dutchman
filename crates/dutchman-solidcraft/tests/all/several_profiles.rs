@@ -58,6 +58,29 @@ fn block(cube: &Value, index: usize, rect: Rect) -> Value {
         .replace("synthetic:cube:", &format!("synthetic:block{index}:"));
     let mut geometry: Value = serde_json::from_str(&text).unwrap();
     place(&mut geometry, rect);
+    // Each edge is a line from its first vertex, so its range ends at its new length.
+    let corner = |vertex: &Value| {
+        let row = |arena: &str, id: &Value| {
+            let rows = geometry[arena].as_array().unwrap();
+            rows.iter().find(|row| row["id"] == *id).unwrap().clone()
+        };
+        let point = row("points", &row("vertices", vertex)["point"]);
+        ["x", "y", "z"].map(|axis| point["position"][axis].as_f64().unwrap())
+    };
+    let lengths: Vec<f64> = geometry["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| {
+            let (start, end) = (corner(&edge["ends"]["start"]), corner(&edge["ends"]["end"]));
+            // The edges run along the axes.
+            (0..3).map(|axis| (end[axis] - start[axis]).abs()).sum()
+        })
+        .collect();
+    let edges = geometry["edges"].as_array_mut().unwrap();
+    for (edge, length) in edges.iter_mut().zip(lengths) {
+        edge["carrier"]["param_range"] = json!([0.0, length]);
+    }
     geometry
 }
 

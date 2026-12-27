@@ -2351,12 +2351,9 @@ fn assert_face_sketch_refused(model: &dutchman_core::Model, report: &dutchman_co
         "native"
     );
     assert!(model.source_step.is_some());
-    assert!(report
-        .losses()
-        .iter()
-        .any(|loss| loss.detail.contains("Sketch")
-            && loss.code.as_deref() == Some("onshape/history.not-supported")
-            && loss.detail.contains("kept the final STEP geometry")));
+    assert!(report.losses().iter().any(|loss| loss.subject == "Sketch"
+        && loss.code.as_deref() == Some("onshape/history.not-supported")
+        && loss.detail.contains("kept the final STEP geometry")));
 }
 
 /// Answers each endpoint from the fixtures, so a document of any size can be fetched.
@@ -3717,13 +3714,14 @@ fn a_linked_part_whose_sketches_are_refused_is_listed_in_the_bundle_errors() {
             "configuration=Size%3Dbig".to_owned()
         )
     );
-    assert_eq!(report.notes, vec!["The solved sketches of 1 part from other Onshape documents could not be fetched; the bundle manifest lists why under errors."]);
+    // The mock's own linked part states no version, so it is listed without its geometry.
+    assert_eq!(report.notes, vec!["1 part or subassembly from another Onshape document (for example standard content) is listed in the bundle without its geometry.", "The solved sketches of 1 part from other Onshape documents could not be fetched; the bundle manifest lists why under errors."]);
     let mut zip = open_bundle(&dir);
-    assert!(zip.by_name("external/0/export.step").is_ok());
-    assert!(zip.by_name("external/0/sketches.json").is_err());
+    assert!(zip.by_name("external/1/export.step").is_ok());
+    assert!(zip.by_name("external/1/sketches.json").is_err());
     let manifest = zip_value(&mut zip, "manifest.json");
-    assert_eq!(manifest["external"][0]["fetched"], "external/0");
-    assert_eq!(manifest["errors"][0]["member"], "external/0/sketches.json");
+    assert_eq!(manifest["external"][1]["fetched"], "external/1");
+    assert_eq!(manifest["errors"][0]["member"], "external/1/sketches.json");
 }
 
 /// A mock with a virtual clock: each call takes 50 ms, and a sleep moves the clock on.
