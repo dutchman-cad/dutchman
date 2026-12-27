@@ -5895,6 +5895,7 @@ fn slice(
         // The sketches the axes of revolves are unread lines of. A step doesn't need the sketch of an axis
         // it states solved, so the part can lack one, and then nothing moved the axis.
         let mut axes: Vec<(&str, String)> = Vec::new();
+        let mut turns = false;
         for id in keep.keys().filter(|id| !placed.contains_key(*id)) {
             if !rows.get(*id).is_some_and(|entry| {
                 entry.arena == "features" && (owned(entry.row) || adopted(entry.row))
@@ -5909,6 +5910,7 @@ fn slice(
             }) else {
                 continue;
             };
+            turns = true;
             let definition =
                 serde_json::to_value(&feature.definition).map_err(|err| err.to_string())?;
             axes.extend(
@@ -5916,6 +5918,23 @@ fn slice(
                     .into_iter()
                     .map(|sketch| (*id, sketch)),
             );
+        }
+        if turns {
+            let others: BTreeSet<String> = model
+                .ir
+                .design
+                .features
+                .iter()
+                .filter_map(|feature| rows.get(feature.id.as_str()))
+                .filter(|entry| !owned(entry.row))
+                .filter_map(|entry| feature_owner(entry.row))
+                .collect();
+            taken.apart = others.iter().any(|owner| {
+                !here
+                    .zip(world(owner))
+                    .or_else(|| Some((inside(owner)?, IDENTITY)))
+                    .is_some_and(|(here, there)| poses::close(&here, &there))
+            });
         }
         for id in unprojected {
             keep.insert(id, ());
@@ -6745,6 +6764,8 @@ struct Taken {
     bodies: BTreeSet<String>,
     /// Why a revolve stops whose axis is a line of a sketch that isn't in the part, by id.
     unplaced_axes: BTreeMap<String, &'static str>,
+    /// Whether another component with steps doesn't stand where the part does.
+    apart: bool,
     /// The solved planes of other components that move into the part, by the step that uses them.
     planes: BTreeMap<String, Vec<(solved_plane::Use, Placement3x4)>>,
     /// Why a step stops that uses a solved plane of another component, by id.
@@ -6791,6 +6812,7 @@ fn typed_part(
             carried,
             in_place: &taken.in_place,
             own: &own,
+            apart: taken.apart,
         },
     )?;
     history_slice::refuse(&mut ir.design, &unplaced)?;

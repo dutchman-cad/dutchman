@@ -18,7 +18,8 @@ use super::profile_frame::{moved, named, turned};
 use crate::placement::{Placement3x4, IDENTITY};
 
 /// Why a step stops whose axis can be in the coordinates of either component.
-pub(super) const UNCERTAIN: &str = "it uses a sketch of another component, and the design doesn't state which component's coordinates its axis is in";
+pub(super) const UNCERTAIN: &str =
+    "the design doesn't state which component's coordinates its axis is in";
 
 /// Why a step stops whose axis lies in a sketch the part doesn't hold.
 pub(super) const LACKING: &str = "its axis is a line of another component's sketch, and that sketch couldn't be brought into this part";
@@ -58,6 +59,8 @@ pub(super) struct Sketches<'a> {
     pub in_place: &'a BTreeSet<String>,
     /// Whether an edge or face belongs to the part.
     pub own: &'a dyn Fn(&str) -> bool,
+    /// Whether another component of the design doesn't stand where the part does.
+    pub apart: bool,
 }
 
 /// Moves the axis of every revolve in `slice` with the sketch it lies in. Returns the steps whose
@@ -75,7 +78,7 @@ pub(super) fn follow(
         .map(|(sketch, by)| (sketch.as_str(), by))
         .collect();
     let mut refused = BTreeMap::new();
-    if away.is_empty() {
+    if away.is_empty() && !sketches.apart {
         return Ok(refused);
     }
     let held: BTreeSet<&str> = slice.sketches.iter().map(|row| row.id.as_str()).collect();
@@ -188,7 +191,12 @@ fn place<'a>(
         .chain(lines.iter().map(by))
         .any(|by| by.is_some())
     {
-        return Ok(None);
+        let unread = lines.is_empty() || lines.iter().any(|line| matches!(line, Home::Unknown));
+        return if unread && !on_profile_line(operation, source, sketch_of) {
+            Err(UNCERTAIN)
+        } else {
+            Ok(None)
+        };
     }
     if in_place {
         // The faces show the profile and the axis where they are stated, and one has moved.
@@ -217,6 +225,41 @@ fn place<'a>(
         by: line.copied().unwrap_or(IDENTITY),
         turned_round,
     }))
+}
+
+/// Whether the stated axis runs along a line of the sketch the profile takes its curves from: it is
+/// then in the coordinates of that sketch. The origin axes show nothing, as those of every
+/// component read the same.
+fn on_profile_line(operation: &Value, source: &Design, sketch_of: &BTreeMap<&str, &str>) -> bool {
+    let along = || {
+        let axis = operation.get("axis")?;
+        let configured = axis.get("resolved_in").and_then(Value::as_object);
+        if configured.is_some_and(|lines| !lines.is_empty()) {
+            return None;
+        }
+        let resolved = axis.get("resolved")?;
+        let origin = field(resolved, "origin")?;
+        let direction = unit(field(resolved, "direction")?)?;
+        let on = |point: [f64; 2], frame: &Frame| {
+            let off = cross(minus(frame.at(point), origin), direction);
+            dot(off, off).sqrt() <= NEAR
+        };
+        let sketch = outline(operation.get("profile")?, sketch_of)?.sketch;
+        let frame = Frame::of(source, sketch)?;
+        // The axis can be a construction line too.
+        let mut drawn = source
+            .sketch_entities
+            .iter()
+            .filter(|entity| entity.sketch.as_str() == sketch)
+            .filter_map(|entity| serde_json::to_value(entity).ok())
+            .filter_map(|row| {
+                let definition = row.get("definition")?;
+                let line = solved_curve(definition)?.get("kind")?.as_str()? == "line";
+                curve_points(definition).filter(|_| line)
+            });
+        Some(drawn.any(|ends| !ends.is_empty() && ends.iter().all(|end| on(*end, &frame))))
+    };
+    along().unwrap_or(false)
 }
 
 /// Whether a part turn has to go about its axis the other way once its profile has moved by
@@ -271,15 +314,18 @@ fn side(origin: Vector, axis: Vector, normal: Vector, points: &[Vector]) -> Opti
     found
 }
 
-/// The normal of the sketch the profile takes its curves from, and the ends of those lines and
-/// arcs and the centers of the circles, as the source states them. `None` unless the curves are
+/// What a profile takes from the one sketch it lies in.
+struct Outline<'a> {
+    sketch: &'a str,
+    curves: BTreeSet<String>,
+    /// Whether the profile is the whole sketch.
+    whole: bool,
+}
+
+/// The sketch the profile takes its curves from, with those curves. `None` unless the curves are
 /// known and in one sketch.
-fn profile_points(
-    profile: &Value,
-    source: &Design,
-    sketch_of: &BTreeMap<&str, &str>,
-) -> Option<(Vector, Vec<Vector>)> {
-    let mut wanted = BTreeSet::new();
+fn outline<'a>(profile: &'a Value, sketch_of: &BTreeMap<&str, &'a str>) -> Option<Outline<'a>> {
+    let mut curves = BTreeSet::new();
     let mut sketches = BTreeSet::new();
     let mut whole = false;
     for pick in picks(profile) {
@@ -292,55 +338,100 @@ fn profile_points(
             }
             "sketch_region" => {
                 sketches.insert(value.get("sketch")?.as_str()?);
-                named(value.get("region")?, &mut wanted);
+                named(value.get("region")?, &mut curves);
             }
             "sketch_entity" => {
                 let curve = value.as_str()?;
                 sketches.insert(sketch_of.get(curve).copied()?);
-                wanted.insert(curve.to_owned());
+                curves.insert(curve.to_owned());
             }
             _ => return None,
         }
     }
-    let id = sketches.pop_first().filter(|_| sketches.is_empty())?;
-    let sketch = source.sketches.iter().find(|row| row.id.as_str() == id)?;
-    let plane = serde_json::to_value(&sketch.plane).ok()?;
-    let frame = plane.get("resolved")?;
-    let origin = field(frame, "origin")?;
-    let x = unit(field(frame, "x_axis")?)?;
-    let y = unit(field(frame, "y_axis")?)?;
-    let [[ox, oy, oz], [xx, xy, xz], [yx, yy, yz]] = [origin, x, y];
-    let at = |[u, v]: [f64; 2]| {
+    let sketch = sketches.pop_first().filter(|_| sketches.is_empty())?;
+    Some(Outline {
+        sketch,
+        curves,
+        whole,
+    })
+}
+
+/// The frame of a sketch, as the source states it.
+struct Frame {
+    origin: Vector,
+    x: Vector,
+    y: Vector,
+}
+
+impl Frame {
+    fn of(source: &Design, sketch: &str) -> Option<Self> {
+        let sketch = source
+            .sketches
+            .iter()
+            .find(|row| row.id.as_str() == sketch)?;
+        let plane = serde_json::to_value(&sketch.plane).ok()?;
+        let frame = plane.get("resolved")?;
+        Some(Self {
+            origin: field(frame, "origin")?,
+            x: unit(field(frame, "x_axis")?)?,
+            y: unit(field(frame, "y_axis")?)?,
+        })
+    }
+
+    fn at(&self, [u, v]: [f64; 2]) -> Vector {
+        let [ox, oy, oz] = self.origin;
+        let [xx, xy, xz] = self.x;
+        let [yx, yy, yz] = self.y;
         [
             ox + u * xx + v * yx,
             oy + u * xy + v * yy,
             oz + u * xz + v * yz,
         ]
-    };
+    }
+}
+
+/// The normal of the sketch the profile takes its curves from, and the ends of those lines and
+/// arcs and the centers of the circles, as the source states them. `None` unless the curves are
+/// known and in one sketch.
+fn profile_points(
+    profile: &Value,
+    source: &Design,
+    sketch_of: &BTreeMap<&str, &str>,
+) -> Option<(Vector, Vec<Vector>)> {
+    let outline = outline(profile, sketch_of)?;
+    let frame = Frame::of(source, outline.sketch)?;
     let mut points = Vec::new();
     for entity in &source.sketch_entities {
-        if entity.sketch.as_str() != id || !(whole || wanted.contains(entity.id.as_str())) {
+        if entity.sketch.as_str() != outline.sketch
+            || !(outline.whole || outline.curves.contains(entity.id.as_str()))
+        {
             continue;
         }
         // No profile uses construction geometry. Point entities, such as the ends of its lines,
         // give no points below.
-        if whole && entity.construction == Some(true) {
+        if outline.whole && entity.construction == Some(true) {
             continue;
         }
         let row = serde_json::to_value(entity).ok()?;
-        points.extend(curve_points(row.get("definition")?)?.into_iter().map(at));
+        let ends = curve_points(row.get("definition")?)?;
+        points.extend(ends.into_iter().map(|point| frame.at(point)));
     }
-    Some((unit(cross(x, y))?, points))
+    Some((unit(cross(frame.x, frame.y))?, points))
+}
+
+/// The geometry of a sketch curve, as solved.
+fn solved_curve(definition: &Value) -> Option<&Value> {
+    let stated = definition.get("value")?;
+    match definition.get("kind")?.as_str()? {
+        "free" => Some(stated),
+        _ => stated.get("solved"),
+    }
 }
 
 /// The points of a sketch curve that show the side of an axis it lies on. None for a curve of
 /// another kind, and `None` for one that can't be read.
 fn curve_points(definition: &Value) -> Option<Vec<[f64; 2]>> {
-    let stated = definition.get("value")?;
-    let geometry = match definition.get("kind")?.as_str()? {
-        "free" => stated,
-        _ => stated.get("solved")?,
-    };
+    let geometry = solved_curve(definition)?;
     let value = geometry.get("value")?;
     let at = |key: &str| {
         let point = value.get(key)?;
@@ -587,6 +678,16 @@ mod tests {
         carried: &[(u32, Placement3x4)],
         shown: bool,
     ) -> Result<(Vector, Vector), &'static str> {
+        followed_beside(source, carried, shown, false)
+    }
+
+    /// [`followed`], with whether another component stands elsewhere.
+    fn followed_beside(
+        source: &Design,
+        carried: &[(u32, Placement3x4)],
+        shown: bool,
+        apart: bool,
+    ) -> Result<(Vector, Vector), &'static str> {
         let carried = carried
             .iter()
             .map(|(n, by)| (design::sketch_id(*n), *by))
@@ -600,6 +701,7 @@ mod tests {
             carried: &carried,
             in_place: &in_place,
             own: &|entity| entity == "ours",
+            apart,
         };
         let refused = follow(&mut slice, source, &sketches).unwrap();
         if let Some(why) = refused.values().next() {
@@ -754,6 +856,30 @@ mod tests {
             let source = revolve(pick, std::f64::consts::TAU);
             assert_eq!(followed(&source, &[(1, SHIFTED)], false), Err(UNCERTAIN));
         }
+    }
+
+    #[test]
+    fn an_unread_axis_beside_a_component_elsewhere_stops_unless_the_profile_draws_it() {
+        let edge = picked(&json!({"kind": "native", "value": {}}));
+        for pick in [None, Some(edge)] {
+            // Sketch 1 draws a side along x = 0.
+            let drawn = revolve(pick, std::f64::consts::TAU);
+            assert_eq!(followed_beside(&drawn, &[], false, true), Ok(STATED));
+            let mut wire = serde_json::to_value(&drawn).unwrap();
+            wire["features"][0]["definition"]["operation"]["value"]["axis"]["resolved"]["origin"]
+                ["x"] = json!(-5.0);
+            let away: Design = serde_json::from_value(wire).unwrap();
+            for carried in [&[][..], &[(2, SHIFTED)]] {
+                let stopped = followed_beside(&away, carried, false, true);
+                assert_eq!(stopped, Err(UNCERTAIN));
+            }
+            // Every component stands where the part does.
+            let alone = followed_beside(&away, &[], false, false);
+            assert_eq!(alone, Ok(([-5.0, 0.0, 0.0], [0.0, 1.0, 0.0])));
+        }
+        let origin = picked(&json!({"kind": "principal", "value": {"entity": "y_axis"}}));
+        let known = revolve(Some(origin), std::f64::consts::TAU);
+        assert_eq!(followed_beside(&known, &[], false, true), Ok(STATED));
     }
 
     #[test]
