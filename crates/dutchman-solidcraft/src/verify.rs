@@ -3279,6 +3279,9 @@ pub(crate) struct Opened {
     pub open_faces: Option<u64>,
     /// The bodies with faces that SolidCraft measured and calls open.
     pub open_surfaces: u64,
+    /// The names of the bodies without a finite, positive volume, and whether SolidCraft calls
+    /// each open. It says neither of a body it can't measure.
+    pub without_volume: Vec<(String, bool)>,
     /// The valid volumes together, in cubic millimeters.
     pub volume: f64,
     /// The sides of the box around all bodies, in millimeters; `None` when SolidCraft gives no
@@ -3343,7 +3346,14 @@ impl Opened {
                 .collect(),
             ..Self::default()
         };
-        for body in &eval.bodies {
+        for (index, body) in eval.bodies.iter().enumerate() {
+            let name = || {
+                let name = eval
+                    .raw
+                    .get("bodies")
+                    .and_then(|bodies| bodies.get(index)?.get("name"));
+                name.and_then(Value::as_str).unwrap_or_default().to_owned()
+            };
             opened.bodies = opened.bodies.saturating_add(1);
             let extent = body
                 .bounds
@@ -3360,7 +3370,10 @@ impl Opened {
                 opened.solids.push(Solid::of(body));
             } else if body.closed == Some(true) {
                 opened.closed_without_volume = opened.closed_without_volume.saturating_add(1);
+                opened.without_volume.push((name(), false));
             } else {
+                let open = body.closed == Some(false) && !body.unmeasured;
+                opened.without_volume.push((name(), open));
                 opened.open_faces = opened
                     .open_faces
                     .zip(body.faces)

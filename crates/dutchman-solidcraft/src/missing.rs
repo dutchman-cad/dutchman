@@ -1024,11 +1024,12 @@ pub(crate) fn left_out(part: &Model, report: &mut Report) {
 }
 
 /// Whether an assembly's parts need a look one by one: something is known to be missing, or
-/// the opened design has a body without a volume that is not one of its `sheets`, or fewer
-/// bodies than its distinct `parts` hold, or a part's display mesh shows more than was read.
+/// the opened design has a body without a volume that is not one of its placed surface bodies,
+/// or fewer solids than are placed, or fewer bodies than its distinct `parts` hold, or a part's
+/// display mesh shows more than was read. `placed` says how often each part is written.
 pub(crate) fn parts_in_doubt(
     parts: &[&Model],
-    sheets: usize,
+    placed: &[usize],
     opened: &Opened,
     report: &Report,
 ) -> bool {
@@ -1036,11 +1037,133 @@ pub(crate) fn parts_in_doubt(
         let expected = crate::expected_bodies(part);
         total.saturating_add(expected.solids.saturating_add(expected.sheets) as u64)
     });
+    let held = PlacedBodies::of(parts, placed);
     report.missing_geometry().next().is_some()
         || opened.omitted
-        || opened.bodies.saturating_sub(opened.with_volume) > sheets as u64
+        || opened.bodies.saturating_sub(opened.with_volume) > held.sheets
+        || opened.with_volume < held.solids
         || opened.bodies < bodies
         || parts.iter().any(|part| crate::preview::in_doubt(part))
+}
+
+/// The bodies with faces that an assembly's parts bring into it, each as often as it is placed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PlacedBodies {
+    pub solids: u64,
+    pub sheets: u64,
+}
+
+impl PlacedBodies {
+    pub(crate) fn of(parts: &[&Model], placed: &[usize]) -> Self {
+        parts
+            .iter()
+            .zip(placed)
+            .filter(|(_, &times)| times > 0)
+            .fold(Self::default(), |held, (part, &times)| {
+                let source = Source::of(part);
+                let sheets = source.bodies.saturating_sub(source.solids);
+                let all = |each: u64| each.saturating_mul(times as u64);
+                Self {
+                    solids: held.solids.saturating_add(all(source.solids)),
+                    sheets: held.sheets.saturating_add(all(sheets)),
+                }
+            })
+    }
+}
+
+/// Whether one of the bodies that open without a volume has the name of a solid of `part`. The
+/// name in the assembly can have the part's name in front.
+pub(crate) fn holds_unproven_solid(part: &Model, opened: &Opened) -> bool {
+    let names = part
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| body.kind == BodyKind::Solid)
+        .filter_map(|body| body.name.as_deref())
+        .chain(std::iter::once(part.name.as_str()));
+    let names: HashSet<&str> = names.filter(|name| !name.is_empty()).collect();
+    opened
+        .without_volume
+        .iter()
+        .any(|(found, _)| names.iter().any(|name| found.contains(name)))
+}
+
+/// Records the solids that the opened assembly has fewer than are placed in it, where the parts
+/// opened by themselves don't account for them: each was whole there, or there was no time left
+/// to open it. A closed body of the source that opens as anything else never goes unsaid.
+pub(crate) fn solids_only_in_assembly(
+    name: &str,
+    parts: &[&Model],
+    placed: &[usize],
+    opened: &Opened,
+    report: &mut Report,
+) {
+    let held = PlacedBodies::of(parts, placed);
+    let said = parts
+        .iter()
+        .zip(placed)
+        .fold(0u64, |total, (part, &times)| {
+            let record = record(part);
+            let lost = report
+                .missing_geometry()
+                .find(|known| known.same_part(&record))
+                .map_or(0, |known| {
+                    known
+                        .open_solids
+                        .saturating_add(known.no_volume)
+                        .saturating_add(known.bodies_missing)
+                });
+            total.saturating_add(lost.saturating_mul(times as u64))
+        });
+    let lost = held
+        .solids
+        .saturating_sub(opened.with_volume)
+        .saturating_sub(said);
+    if lost == 0 {
+        return;
+    }
+    let surfaces: HashSet<&str> = parts
+        .iter()
+        .flat_map(|part| &part.ir.geometry.bodies)
+        .filter(|body| body.kind != BodyKind::Solid)
+        .filter_map(|body| body.name.as_deref())
+        .collect();
+    let suspects: Vec<&(String, bool)> = opened
+        .without_volume
+        .iter()
+        .filter(|(found, _)| !surfaces.contains(found.as_str()))
+        .collect();
+    let missing = held
+        .solids
+        .saturating_add(held.sheets)
+        .saturating_sub(opened.bodies)
+        .min(lost);
+    // As many suspects as solids are lost: they are the ones, so each is said by its name.
+    if missing == 0 && suspects.len() as u64 == lost {
+        for (body, open) in suspects {
+            report.record_missing_geometry(MissingGeometry {
+                name: body.clone(),
+                solids: 1,
+                bodies: 1,
+                open_solids: u64::from(*open),
+                no_volume: u64::from(!*open),
+                ..MissingGeometry::default()
+            });
+        }
+        return;
+    }
+    let shown = lost.saturating_sub(missing);
+    let open = shown.min(opened.open_surfaces.saturating_sub(held.sheets));
+    report.record_missing_geometry(MissingGeometry {
+        name: name.to_owned(),
+        solids: held.solids,
+        bodies: held.solids.saturating_add(held.sheets),
+        bodies_missing: missing,
+        open_solids: open,
+        no_volume: shown.saturating_sub(open),
+        ..MissingGeometry::default()
+    });
 }
 
 /// `lost_sheet_faces` is what [`lost_sheet_faces`] found; a matching volume of the solids says
@@ -2520,7 +2643,7 @@ mod tests {
             .target_version(Some(crate::SolidCraftVersion::default()))
             .opening_timeout(budget);
         let mut report = Report::default();
-        writer.check_parts(assembly, Some(found), &mut report, Some(&cli));
+        writer.check_parts("Machine", assembly, Some(found), &mut report, Some(&cli));
         let notes = report
             .losses()
             .iter()
@@ -2691,7 +2814,7 @@ mod tests {
                 .opening_timeout(MINUTE);
             let mut report = Report::default();
             let whole = whole_assembly(0, 2, Some(10));
-            writer.check_parts(&assembly, Some(&whole), &mut report, Some(&cli));
+            writer.check_parts("Machine", &assembly, Some(&whole), &mut report, Some(&cli));
             assert_eq!(*host.0.lock().unwrap(), 2, "{file:?}");
             assert_eq!(
                 report.missing_geometry_message().as_deref(),
@@ -2709,6 +2832,77 @@ mod tests {
             .filter(|loss| loss.code.as_deref() == Some(ASSEMBLY_FACES_MISSING))
             .map(|loss| (loss.severity, loss.detail.clone()))
             .collect()
+    }
+
+    /// What is said of a surface body placed once beside a block placed twice, of which `solids`
+    /// open with a volume. `without_volume` are the other opened bodies: the name, and whether
+    /// SolidCraft calls it open. Also how many parts were opened by themselves.
+    fn blocks_opening_as(
+        solids: u64,
+        without_volume: &[(&str, bool)],
+        alone: (u64, bool),
+        budget: std::time::Duration,
+    ) -> (Option<String>, usize) {
+        let mut block = cube_as(BodyKind::Solid);
+        block.name = "Block".to_owned();
+        let assembly = assembly_of(vec![(cube_as(BodyKind::Sheet), 1), (block, 2)]);
+        let open = without_volume.iter().filter(|(_, open)| *open).count() as u64;
+        let found = Opened {
+            without_volume: without_volume
+                .iter()
+                .map(|(name, open)| ((*name).to_owned(), *open))
+                .collect(),
+            open_surfaces: open,
+            ..whole_assembly(solids, without_volume.len() as u64, Some(6 * open))
+        };
+        let (report, _, opened) = parts_opening(&assembly, &found, budget, alone);
+        assert_eq!(
+            report.incomplete_message(),
+            report.missing_geometry_message()
+        );
+        (report.missing_geometry_message(), opened)
+    }
+
+    #[test]
+    fn a_whole_assembly_of_solids_and_surfaces_opens_no_part() {
+        assert_eq!(
+            blocks_opening_as(2, &[("Skin", true)], (6, true), MINUTE),
+            (None, 0)
+        );
+    }
+
+    #[test]
+    fn a_solid_that_opens_without_a_volume_is_not_taken_for_a_surface_that_is_not_there() {
+        // One body without a volume, as many as there are surfaces: it is the block all the same.
+        let (said, opened) = blocks_opening_as(1, &[("Block", false)], (6, true), MINUTE);
+        assert!(opened > 0);
+        assert_eq!(
+            said.as_deref(),
+            Some("SolidCraft can't measure a volume for \"Block\", so it isn't a complete solid.")
+        );
+        let (said, _) = blocks_opening_as(1, &[("Block", true)], (6, false), MINUTE);
+        assert_eq!(
+            said.as_deref(),
+            Some("\"Block\" opens as an open surface, not a solid.")
+        );
+    }
+
+    #[test]
+    fn a_lost_solid_is_said_when_no_time_is_left_to_open_its_part() {
+        let none = std::time::Duration::ZERO;
+        let (said, opened) = blocks_opening_as(1, &[("Block", true)], (6, true), none);
+        assert_eq!(opened, 0);
+        assert_eq!(
+            said.as_deref(),
+            Some("\"Block\" opens as an open surface, not a solid.")
+        );
+        // Without a name that fits, the assembly says it.
+        let (said, _) =
+            blocks_opening_as(1, &[("Body 1", true), ("Body 2", true)], (6, true), none);
+        assert_eq!(
+            said.as_deref(),
+            Some("1 of 2 solids in \"Machine\" opens as an open surface.")
+        );
     }
 
     #[test]

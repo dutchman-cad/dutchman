@@ -3724,7 +3724,10 @@ of all placed surfaces are first compared together; when too many are gone, the 
 surface bodies are opened one by one, within the time of the opening check, and each is reported
 by its own count. When every one of them is whole on its own, the `Degraded` loss
 `geometry/assembly-faces-missing` says how many surface faces the assembly lacks; where closed
-bodies may hold them, `geometry/faces-not-compared` says that instead. Solids and parts that
+bodies may hold them, `geometry/faces-not-compared` says that instead. The closed
+bodies are counted the same way: when fewer of them open with a volume than the assembly places,
+the parts are opened one by one, and what they don't account for is reported by the body's name,
+or for the assembly as a whole, with exit code 3. Solids and parts that
 are left out by name count in `message` and are listed under `losses`; a part file that was not
 found does not make the result partial.
 

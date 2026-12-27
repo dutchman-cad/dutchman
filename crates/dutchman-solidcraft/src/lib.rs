@@ -5915,6 +5915,7 @@ impl SolidCraftWriter {
     /// once at most, within the time of the opening check.
     fn check_parts(
         &self,
+        name: &str,
         assembly: &dutchman_core::Assembly,
         opened: Option<&verify::Opened>,
         report: &mut Report,
@@ -5959,7 +5960,8 @@ impl SolidCraftWriter {
                 count.copied().unwrap_or_default()
             })
             .collect();
-        let doubt = missing::parts_in_doubt(&parts, placed_sheets(assembly, 0), opened, report);
+        let totals: Vec<usize> = placed.iter().map(|placed| placed.total).collect();
+        let doubt = missing::parts_in_doubt(&parts, &totals, opened, report);
         let mut settled = if doubt {
             vec![false; parts.len()]
         } else {
@@ -5982,7 +5984,6 @@ impl SolidCraftWriter {
         }
         // Surface bodies don't show by closing that they are whole: their faces are counted
         // over the whole assembly.
-        let totals: Vec<usize> = placed.iter().map(|placed| placed.total).collect();
         let mut surfaces_not_compared = None;
         let short =
             missing::surface_shortage(&parts, &totals, opened, report).unwrap_or_else(|why| {
@@ -6008,7 +6009,10 @@ impl SolidCraftWriter {
             })
             .collect();
         // What is only compared comes after what still has to be checked for missing geometry.
-        checks.sort_by_key(|check| check.0);
+        // A part whose solid may be the one that opens without a volume comes first: the time can
+        // run out before all are opened.
+        checks
+            .sort_by_cached_key(|check| (check.0, !missing::holds_unproven_solid(check.1, opened)));
         let started = dutchman_core::time::Instant::now();
         let budget = self
             .part_check_timeout
@@ -6120,6 +6124,7 @@ impl SolidCraftWriter {
                 Err(_) => uncompared.add(&part.name, "it could not be written by itself"),
             }
         }
+        missing::solids_only_in_assembly(name, &parts, &totals, opened, report);
         // After every part was judged: a part's record replaces one of the same name and counts.
         for (part, source, mirrored, opened) in &alone {
             if let Some(why) = shape::compare_part(part, opened, source, *mirrored, report) {
@@ -6327,7 +6332,13 @@ impl SolidCraftWriter {
                 final_evaluator.as_ref(),
                 checking,
             );
-            self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
+            self.check_parts(
+                &model.name,
+                assembly,
+                opened.as_ref(),
+                report,
+                final_evaluator.as_ref(),
+            );
             let bytes = self.with_thumbnail(bytes, report);
             if let Some(p) = progress {
                 // Keep the root design outstanding through final checks and output writing.
