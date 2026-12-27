@@ -52792,8 +52792,9 @@ fn a_partial_history_is_never_said_to_be_verified() {
 /// A 20 x 10 x 5 block, with its end plane at x = 20 moved to x = 23. A tangential part
 /// of the motion leaves the same plane, so it must not shear the other walls.
 fn shifted_block_end(tangent: f64) -> Model {
-    let motion = json!({"kind": "translate", "direction": {"x": 3.0, "y": 0.0, "z": tangent},
-        "distance": 3.0_f64.hypot(tangent)});
+    let distance = 3.0_f64.hypot(tangent);
+    let direction = json!({"x": 3.0 / distance, "y": 0.0, "z": tangent / distance});
+    let motion = json!({"kind": "translate", "direction": direction, "distance": distance});
     let mut wire = face_wire_with_history(true, |definition| {
         *definition = json!({"kind": "move_face", "value": {"faces": {"kind": "historical",
             "value": {"state": "test:face:feature-input#3", "faces": ["test:face:historical-face#target"],
