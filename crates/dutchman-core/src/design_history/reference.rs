@@ -11,7 +11,7 @@ const BUDGET: usize = 256 << 20;
 
 pub(super) fn references(
     ir: &CadIr,
-    features: &BTreeMap<String, Value>,
+    features: &BTreeMap<String, &Value>,
 ) -> BTreeMap<String, Result<String, String>> {
     let mut budget = BUDGET;
     features
@@ -188,7 +188,11 @@ mod tests {
             .unwrap();
         let id = feature.id.to_string();
         let value = serde_json::to_value(feature).unwrap();
-        (model.ir, id, value["definition"]["operation"].clone())
+        (
+            model.ir.into_inner(),
+            id,
+            value["definition"]["operation"].clone(),
+        )
     }
 
     #[test]
@@ -198,6 +202,12 @@ mod tests {
         assert_eq!(first, payload(&ir, &id, &op).unwrap());
         let reference: Value = serde_json::from_str(&first).unwrap();
         assert_eq!(reference["bodies"][0]["name"], "Tool");
+        assert!(
+            reference["ir"]["design"]["sketch_entities"]
+                .as_array()
+                .is_some_and(|rows| !rows.is_empty()),
+            "captured sketches must retain their geometry"
+        );
         assert_eq!(
             reference["ir"]["model"]["features"]
                 .as_array()
@@ -254,13 +264,9 @@ mod tests {
         let mut second_op = op.clone();
         second_op["value"]["source_settings"]["onshape:body_bindings"]["value"][0]["value"][0]
             ["value"]["value"] = json!("second-tool");
-        let features = BTreeMap::from([
-            (id, json!({"definition":{"operation":op}})),
-            (
-                second_id.clone(),
-                json!({"definition":{"operation":second_op}}),
-            ),
-        ]);
+        let first_row = json!({"definition":{"operation":op}});
+        let second_row = json!({"definition":{"operation":second_op}});
+        let features = BTreeMap::from([(id, &first_row), (second_id.clone(), &second_row)]);
         let projected = references(&ir, &features);
         assert_eq!(projected.len(), 2);
         let second: Value =

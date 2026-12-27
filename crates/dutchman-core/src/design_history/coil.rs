@@ -1,7 +1,7 @@
 //! Coils, which the design states as a helical sweep of a section given by size, projected
 //! for the existing coil mapper.
 use super::json::{kind, payload, vector, xyz};
-use super::{parameters::Binder, Plan};
+use super::{boolean_scope, parameters::Binder, Plan};
 use serde_json::{json, Value};
 
 pub(super) fn project(
@@ -44,7 +44,7 @@ pub(super) fn project(
     };
     // The start is the frame's x axis, turned about the helix axis by the stated angle.
     let angle = match start.get("angle") {
-        Some(angle) => binder.number(angle)?,
+        Some(angle) => binder.angle(angle)?,
         None => 0.0,
     };
     let across = [
@@ -64,7 +64,8 @@ pub(super) fn project(
         Some("helix") => {
             if let Some(stated) = payload(shape).get("taper") {
                 taper = match kind(stated) {
-                    Some("angle" | "growth") => binder.number(payload(stated))?,
+                    Some("angle") => binder.angle(payload(stated))?,
+                    Some("growth") => binder.number(payload(stated))?,
                     _ => return Err(
                         "a tapered coil is not mapped yet: SolidCraft's coil has no taper option"
                             .into(),
@@ -78,7 +79,10 @@ pub(super) fn project(
                 payload(law)
                     .get(key)
                     .ok_or_else(|| format!("its {key} is not stated"))
-                    .and_then(|value| binder.number(value))
+                    .and_then(|value| match key {
+                        "turns" => binder.plain(value),
+                        _ => binder.number(value),
+                    })
             };
             match kind(law) {
                 Some("pitch_height") => json!({"kind": "height_pitch",
@@ -150,7 +154,13 @@ pub(super) fn project(
     {
         return Err("this coil result form is not supported yet".into());
     }
-    let result = match super::ops::extrude_op(output, feature, plan)? {
+    // A list that names some input bodies stays with the coil. Every other form, and a list that
+    // does not resolve, is read as an extrusion's is.
+    let (op, targets) = match boolean_scope::named(output, feature, plan) {
+        Ok(Some(scope)) => scope,
+        _ => (super::ops::coil_op(output, feature, plan)?, None),
+    };
+    let result = match op {
         "new_body" => json!({"kind": "new_body"}),
         "join" | "cut" | "intersect" if profile.get("inner_diameter").is_some() => {
             return Err(
@@ -163,15 +173,14 @@ pub(super) fn project(
         op @ ("join" | "cut" | "intersect") => json!({"kind": "boolean", "operation": op}),
         _ => return Err("its result is not stated".into()),
     };
-    Ok((
-        json!({"kind": "coil", "value": {"construction": {
+    let mut row = json!({"construction": {
             "placement": {"kind": "explicit", "origin": xyz(origin), "axis": xyz(axis),
                 "radial": xyz(radial)},
             "diameter": diameter, "extent": extent, "section": profile,
             "section_placement": section_placement, "clockwise": clockwise, "taper": taper},
-            "result": result}}),
-        Vec::new(),
-    ))
+            "result": result});
+    boolean_scope::insert(&mut row, targets);
+    Ok((json!({"kind": "coil", "value": row}), Vec::new()))
 }
 
 #[cfg(test)]
