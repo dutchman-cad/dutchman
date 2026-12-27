@@ -149,16 +149,6 @@ fn together(mut a: Value, b: &Value) -> Value {
     a
 }
 
-/// The design's split step.
-fn split_step(wire: &mut Value) -> &mut Value {
-    wire["design"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|f| f["id"] == "f3d:model:feature#4")
-        .unwrap()
-}
-
 /// A 20 × 10 × 5 block, a tool sketch, and its saved, exact two-body result.
 fn model(curves: Vec<Value>, core_ring: &[[f64; 2]], ellipse: bool, hook: bool) -> Model {
     let base = cube_split_in_one_step(true, false, [-1., 11.], "off");

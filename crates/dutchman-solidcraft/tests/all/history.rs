@@ -52834,6 +52834,16 @@ fn cube_split_in_one_step(lines: bool, second_tool: bool, reach: [f64; 2], exten
     }
 }
 
+/// The design's split step.
+fn split_step(wire: &mut Value) -> &mut Value {
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == "f3d:model:feature#4")
+        .unwrap()
+}
+
 /// The X of the origin a stored surface states.
 fn origin_x(row: &mut Value) -> Option<&mut Value> {
     let fields = row.as_object_mut()?;
@@ -52963,18 +52973,17 @@ fn separate_lines_without_extension_convert_alone_and_with_a_plane() {
                 .iter_mut()
                 .find(|f| f["id"] == "f3d:model:feature#3")
                 .unwrap()["definition"] = definition;
+            // The view that the sketch is added at does not carry a split.
+            let mut operation = split_step(&mut wire)["definition"]["operation"].clone();
+            let states = wire["design"]["evaluations"].clone();
             let edited = common::legacy::from_str(&wire.to_string()).unwrap();
             let mut wire = unshared_value(&edited).unwrap();
-            let split = wire["design"]["features"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|f| f["id"] == "f3d:model:feature#4")
-                .unwrap();
-            let mode = &mut split["definition"]["operation"]["value"]["mode"];
+            let mode = &mut operation["value"]["mode"];
             mode["method"] = json!({"kind":"project","value":{"kind":"sketch_normal"}});
             mode["tools"]["tools"]["picks"]["value"][0]["target"] =
                 json!({"kind":"sketch_entity","value":"f3d:model:sketch-entity#91"});
+            split_step(&mut wire)["definition"]["operation"] = operation;
+            wire["design"]["evaluations"] = states;
             Model {
                 ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
                 ..planes
