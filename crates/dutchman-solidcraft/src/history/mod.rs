@@ -4685,10 +4685,11 @@ fn map_into(
                         stored_body_faces(feature, &ctx, &mut centers);
                         history.stored_bodies.insert(id, centers);
                     }
-                    // An outside cut and a face proof compare a result before the whole history
-                    // is known. Every other step is compared later.
+                    // An outside cut, a face move, and a face proof compare a result before the
+                    // whole history is known. Every other step is compared later.
                     let early = emitted.get(extrude::OUTSIDE_RESULT).is_some()
                         || emitted.get(extrude::CURVED_OFFSET_RESULT).is_some()
+                        || move_face::compares_result(emitted)
                         || ctx
                             .blends
                             .iter()
@@ -6119,7 +6120,9 @@ fn prove_blend_inputs(
                 history.late_joins.insert(id, pending.subject.clone());
             }
         }
-        if admitted && !waits {
+        let moves_faces = history.features.get(at).is_some_and(move_face::moves_faces);
+        // A face that was not found already refuses its step, with the better reason.
+        if admitted && !waits && (!moves_faces || first.is_none()) {
             if let Some(final_state) = shape_result.or(hole_result) {
                 let id = history
                     .features
@@ -6181,6 +6184,8 @@ fn prove_blend_inputs(
                         }
                         Ok(infer::Fit::Unknown) | Err(_) => Some(refusal.to_owned()),
                     }
+                } else if moves_faces {
+                    move_face::unconfirmed(fit)
                 } else {
                     match fit {
                     Ok(infer::Fit::Matches(_)) => None,

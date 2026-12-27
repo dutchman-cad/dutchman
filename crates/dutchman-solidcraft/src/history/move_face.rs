@@ -1,19 +1,26 @@
-//! Planar faces moved along their normal, as SolidCraft's offset-face feature.
+//! Faces moved along their normal, as SolidCraft's offset-face feature, or shifted and turned, as
+//! its transform-face feature.
 //!
 //! CADIR gives the faces as faces of the feature's own input topology, known by the geometry of
 //! the edges around them ([`super::face_profile`]). SolidCraft picks a face by a point on it, on
 //! the body as it rebuilds it before the feature, so each face is written as a point inside it.
-//! Its offset is a distance along the outward normal, which is the motion CADIR calls an offset.
+//! Its offset is a distance along the outward normal, which is the motion CADIR calls an offset:
+//! a positive one makes a boss larger and a hole smaller.
 //! For current targets, the unique earlier named body in this part scopes the pick so an
 //! overlapping local face in another part cannot capture it. Ambiguous ownership is refused.
 //! SolidCraft 0.52 adds translation and rotation of one proven planar or whole cylindrical face.
+//!
+//! Offsets of round or free-form faces, shifts of several faces, and shifts of a cone
+//! ([`face_profile::moved`]) also have their result compared with the body the source has after the
+//! step. Without a match the step is refused.
 
 use std::collections::BTreeSet;
 
 use serde_json::{json, Map, Value};
 
-use super::sketch::{number, unit, v3};
-use super::{face_profile, name, Context};
+use super::sketch::{dot, number, unit, v3, V3};
+use super::{extrude, face_profile, infer, name, Context};
+use crate::VersionGate;
 
 const TRANSLATE_REFUSAL: &str = "translating faces along a direction is not supported yet; only a move along the face normal is";
 const ROTATE_REFUSAL: &str = "rotating faces is not supported yet";
@@ -33,14 +40,196 @@ enum Owner {
     /// One body of several that no earlier step names.
     Unnamed,
 }
+/// The refusal of a shift when the replay does not have one of its faces.
+const SHIFT_UNPROVEN: &str = "a face it moves is not found with its whole boundary on the body SolidCraft rebuilds before it, so the move is not written";
 
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    if VersionGate::SeveralFaceMoves.supported(ctx.target_version)
+        && (shifts_several(definition) || shifts_cone(feature, definition, ctx))
+    {
+        return shift_each(feature, definition, ctx);
+    }
     let refusal = match definition.pointer("/motion/kind").and_then(Value::as_str) {
-        Some("translate") => Some(TRANSLATE_REFUSAL),
+        Some("translate") if !says_why(definition, ctx) => Some(TRANSLATE_REFUSAL),
         Some("rotate") => Some(ROTATE_REFUSAL),
         _ => None,
     };
     map_motion(feature, definition, ctx).map_err(|reason| refusal.map_or(reason, str::to_owned))
+}
+
+/// Whether the step shifts faces of its own input topology.
+fn shifts(definition: &Value) -> bool {
+    let text = |at: &str| definition.pointer(at).and_then(Value::as_str);
+    text("/motion/kind") == Some("translate") && text("/faces/kind") == Some("historical")
+}
+
+/// Whether a refused shift gives its own reason. Older targets keep the one for every shift.
+fn says_why(definition: &Value, ctx: &Context) -> bool {
+    VersionGate::SeveralFaceMoves.supported(ctx.target_version) && shifts(definition)
+}
+
+/// Whether the step shifts one face that the source states as a cone.
+fn shifts_cone(feature: &Value, definition: &Value, ctx: &Context) -> bool {
+    shifts(definition)
+        && super::faces::historical_surface(ctx, feature, definition.pointer("/faces/value"))
+            == Some("cone")
+}
+
+/// Every edge around `face` in the input of `feature`, by the states the source stores.
+fn edges_around(feature: &Value, ctx: &Context, face: &str) -> Option<BTreeSet<String>> {
+    let id = feature.get("id").and_then(Value::as_str)?;
+    ctx.states()?.input_face_edges(id, face)
+}
+
+/// Whether the step shifts two or more faces of its own input topology.
+fn shifts_several(definition: &Value) -> bool {
+    shifts(definition)
+        && definition
+            .pointer("/faces/value/faces")
+            .and_then(Value::as_array)
+            .is_some_and(|faces| faces.len() > 1)
+}
+
+/// Whether a written feature moves faces of a body.
+pub(super) fn moves_faces(feature: &Value) -> bool {
+    matches!(
+        feature.get("type").and_then(Value::as_str),
+        Some("offset_face" | "transform_face")
+    )
+}
+
+/// Whether a written face move still waits for the comparison of its result.
+pub(super) fn compares_result(feature: &Value) -> bool {
+    moves_faces(feature) && feature.get(extrude::SPLIT_RESULT).is_some()
+}
+
+/// Why a face move is refused after `fit`, the comparison of its result with the body the source
+/// has after it; `None` when they match.
+pub(super) fn unconfirmed(fit: Result<infer::Fit, String>) -> Option<String> {
+    match fit {
+        Ok(infer::Fit::Matches(_)) => None,
+        Ok(infer::Fit::Exhausted(why)) => Some(why),
+        Ok(infer::Fit::Differs(why)) => Some(format!(
+            "the body its moved faces give differs from the source's: {why}"
+        )),
+        Ok(infer::Fit::Unknown) => Some(
+            "its moved faces need a comparison with the source's body, which is unavailable"
+                .to_owned(),
+        ),
+        Err(why) => Some(format!(
+            "its moved faces are not confirmed by the body the source has after it: {why}"
+        )),
+    }
+}
+
+/// Keeps `row`, the last feature written for the step, only if its result matches the source's.
+/// Goes after the proofs of the step's faces, since the comparison runs with the last proof.
+fn compare_result(row: &mut Map<String, Value>, ctx: &mut Context) {
+    row.insert(extrude::SPLIT_RESULT.to_owned(), json!(true));
+    row.insert(extrude::SHAPE_RESULT.to_owned(), json!(true));
+    ctx.blends.push(extrude::result_only());
+    ctx.topological_replay_required = true;
+}
+
+/// How far, in millimeters along each axis, a `translate` motion goes.
+fn translation(motion: &Value) -> Result<V3, String> {
+    let direction = v3(motion.get("direction"))
+        .and_then(unit)
+        .ok_or("the direction its faces move is not resolved")?;
+    let distance =
+        number(motion.get("distance")).ok_or("the distance its faces move is not resolved")?;
+    let translate = direction.map(|v| v * distance);
+    if translate.iter().any(|v| !v.is_finite()) {
+        return Err("its face translation exceeds finite coordinates".into());
+    }
+    Ok(translate)
+}
+
+/// Translating a plane changes only its normal coordinate. Dropping the tangential part
+/// prevents a face transform from shearing the walls beside a planar face. Curved faces keep
+/// the full translation, and their result comparison decides whether the move is supported.
+fn planar_translation(feature: &Value, value: &Value, ctx: &Context, translate: V3) -> V3 {
+    if !VersionGate::SeveralFaceMoves.supported(ctx.target_version) {
+        return translate;
+    }
+    match face_profile::planar_normal(feature, value, ctx) {
+        Ok(normal) => normal.map(|v| {
+            let shifted = v * dot(normal, translate);
+            if shifted == 0.0 {
+                0.0
+            } else {
+                shifted
+            }
+        }),
+        Err(_) => translate,
+    }
+}
+
+/// The fields of a transform-face feature that moves nothing yet.
+fn at_rest() -> Map<String, Value> {
+    let mut fields = Map::new();
+    fields.insert("translate".into(), json!(["0 mm", "0 mm", "0 mm"]));
+    fields.insert("rotate_axis".into(), json!([0.0, 0.0, 1.0]));
+    fields.insert("origin".into(), json!([0.0, 0.0, 0.0]));
+    fields.insert("angle".into(), json!("0 rad"));
+    fields
+}
+
+/// Shifts faces that are apart from each other, each with a transform-face feature of its own.
+fn shift_each(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let motion = definition
+        .get("motion")
+        .ok_or("the motion of its faces is not given")?;
+    let selection = definition.get("faces").ok_or("its faces are not given")?;
+    let translate = translation(motion)?;
+    let value = selection.get("value").unwrap_or(&Value::Null);
+    let edges_of = |face: &str| edges_around(feature, ctx, face);
+    let faces = face_profile::moved::separate(feature, value, &edges_of, ctx)?;
+    let count = faces.len();
+    let mut last = None;
+    for (at, face) in faces.into_iter().enumerate() {
+        let proofs = ctx.blends.len();
+        let body = match owner_body(feature, selection, ctx)? {
+            Owner::Named(owner) => Some(owner),
+            Owner::Only => Some(only_live_body(ctx).ok_or(UNNAMED)?),
+            Owner::Unnamed => {
+                face_profile::carried::queue_owner(feature, &face.one, UNNAMED, ctx)?;
+                None
+            }
+        };
+        if !face.cone {
+            face_profile::transform_proof(feature, &face.one, ctx, SHIFT_UNPROVEN)?;
+        }
+        let id = ctx.id();
+        let base = name(feature)
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("MoveFace{id}"));
+        let mut row = at_rest();
+        let translate = planar_translation(feature, &face.one, ctx, translate);
+        row.insert(
+            "translate".into(),
+            json!(translate.map(|v| format!("{v} mm"))),
+        );
+        row.insert("id".into(), json!(id));
+        row.insert("type".into(), json!("transform_face"));
+        row.insert("suppressed".into(), json!(false));
+        row.insert("face".into(), json!(face.point));
+        row.insert("body".into(), json!(body));
+        let place = at.saturating_add(1);
+        if place < count {
+            row.insert("name".into(), json!(format!("{base} (face {place})")));
+            // The face is found on the body as the shifts before this one leave it.
+            let queued = ctx.blends.len();
+            extrude::prove_next_extra(ctx, proofs..queued);
+            ctx.extra.push(Value::Object(row));
+        } else {
+            row.insert("name".into(), json!(base));
+            last = Some(row);
+        }
+    }
+    let mut last = last.ok_or("its face selection is empty")?;
+    compare_result(&mut last, ctx);
+    Ok(Value::Object(last))
 }
 
 fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
@@ -49,7 +238,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
         .ok_or("the motion of its faces is not given")?;
     let kind = motion.get("kind").and_then(Value::as_str);
     let affine = matches!(kind, Some("translate" | "rotate"))
-        && crate::VersionGate::TransformFace.supported(ctx.target_version);
+        && VersionGate::TransformFace.supported(ctx.target_version);
     let distance = match motion.get("kind").and_then(Value::as_str) {
         Some("offset") => {
             number(motion.get("distance")).ok_or("the distance its faces move is not resolved")?
@@ -66,6 +255,8 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
     } else {
         Owner::Only
     };
+    let mut proofs = Vec::new();
+    let mut compared = false;
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("carrier_face") => {
             // Its points and body are those of the faces found on the rebuilt body.
@@ -84,11 +275,21 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             let value = selection.get("value").unwrap_or(&Value::Null);
             face_profile::transform_points(feature, value, ctx)?
         }
-        Some("historical") => face_profile::offset_planar_points(
-            feature,
-            selection.get("value").unwrap_or(&Value::Null),
-            ctx,
-        )?,
+        Some("historical") if !VersionGate::SeveralFaceMoves.supported(ctx.target_version) => {
+            face_profile::offset_planar_points(
+                feature,
+                selection.get("value").unwrap_or(&Value::Null),
+                ctx,
+            )?
+        }
+        Some("historical") => {
+            let value = selection.get("value").unwrap_or(&Value::Null);
+            let edges_of = |face: &str| edges_around(feature, ctx, face);
+            let found = face_profile::moved::offset(feature, value, &edges_of, ctx)?;
+            proofs = found.proofs;
+            compared = found.compared;
+            found.points
+        }
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("face", found))
         }
@@ -115,7 +316,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
                 )?;
                 None
             }
-            Owner::Only => Some(only_live(ctx).ok_or("its offset face target is not a unique earlier named body; selecting among several input bodies is not supported yet")?),
+            Owner::Only => Some(only_live_body(ctx).ok_or("its offset face target is not a unique earlier named body; selecting among several input bodies is not supported yet")?),
         }
     } else {
         None
@@ -135,21 +336,19 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             [] if carried => [0.0; 3],
             _ => return Err("transforming several faces is not supported yet".into()),
         };
-        let mut fields = Map::new();
-        fields.insert("translate".into(), json!(["0 mm", "0 mm", "0 mm"]));
-        fields.insert("rotate_axis".into(), json!([0.0, 0.0, 1.0]));
-        fields.insert("origin".into(), json!([0.0, 0.0, 0.0]));
-        fields.insert("angle".into(), json!("0 rad"));
+        let mut fields = at_rest();
         if kind == Some("translate") {
-            let direction = v3(motion.get("direction"))
-                .and_then(unit)
-                .ok_or("the direction its faces move is not resolved")?;
-            let distance = number(motion.get("distance"))
-                .ok_or("the distance its faces move is not resolved")?;
-            let translate = direction.map(|v| v * distance);
-            if translate.iter().any(|v| !v.is_finite()) {
-                return Err("its face translation exceeds finite coordinates".into());
-            }
+            let translate = translation(motion)?;
+            let translate = if carried {
+                translate
+            } else {
+                planar_translation(
+                    feature,
+                    selection.get("value").unwrap_or(&Value::Null),
+                    ctx,
+                    translate,
+                )
+            };
             fields.insert(
                 "translate".into(),
                 json!(translate.map(|v| format!("{v} mm"))),
@@ -166,15 +365,18 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             fields.insert("angle".into(), json!(format!("{angle} rad")));
         }
         if !carried {
+            let unproven = if kind == Some("rotate") {
+                ROTATE_REFUSAL
+            } else if says_why(definition, ctx) {
+                SHIFT_UNPROVEN
+            } else {
+                TRANSLATE_REFUSAL
+            };
             face_profile::transform_proof(
                 feature,
                 selection.get("value").unwrap_or(&Value::Null),
                 ctx,
-                if kind == Some("rotate") {
-                    ROTATE_REFUSAL
-                } else {
-                    TRANSLATE_REFUSAL
-                },
+                unproven,
             )?;
         }
         let id = ctx.id();
@@ -207,11 +409,19 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             .map(str::to_owned)
             .unwrap_or_else(|| format!("MoveFace{id}"))),
     );
+    if compared {
+        for proof in proofs {
+            let mut pending = extrude::result_only();
+            pending.face = Some(proof);
+            ctx.blends.push(pending);
+        }
+        compare_result(&mut out, ctx);
+    }
     Ok(Value::Object(out))
 }
 
 /// The one live written body, when earlier steps name exactly one.
-fn only_live(ctx: &Context) -> Option<String> {
+fn only_live_body(ctx: &Context) -> Option<String> {
     // Import and historical source IDs can name the same live written body.
     // Keep those aliases for identity resolution, but count each body once.
     let live: BTreeSet<_> = ctx
@@ -248,7 +458,7 @@ pub(super) fn picked_body(
     match owner_body(feature, selection, ctx)? {
         Owner::Named(name) => return Ok(Some(name)),
         Owner::Only => {
-            if let Some(name) = only_live(ctx) {
+            if let Some(name) = only_live_body(ctx) {
                 return Ok(Some(name));
             }
             if ctx.named_bodies.is_empty() && ctx.generated_bodies.is_empty() && one_body(ctx) {
@@ -484,6 +694,517 @@ mod tests {
                 map(&json!({}), &definition, &mut ctx),
                 Err("the motion of its faces is not resolved".to_owned())
             );
+        }
+    }
+
+    use crate::history::{prove_blends, History, Mapping, ResultCheck};
+    use crate::verify::{Replay, ReplayedCylinder, ReplayedEdge, ReplayedFace};
+    use dutchman_core::{FeatureOutcome, FeatureStatus, InferredAgainst, Report};
+    use std::collections::BTreeMap;
+
+    fn xyz(p: V3) -> Value {
+        json!({"x": p[0], "y": p[1], "z": p[2]})
+    }
+
+    /// The edges of a square top 10 mm wide from `x` at the height `z`, each beside its own side.
+    fn top(face: &str, x: f64, z: f64) -> Vec<(String, V3, V3)> {
+        let corners = [
+            [x, 0.0, z],
+            [x + 10.0, 0.0, z],
+            [x + 10.0, 10.0, z],
+            [x, 10.0, z],
+        ];
+        (0..4)
+            .map(|k| {
+                (
+                    format!("{face}|{face}{k}"),
+                    corners[k],
+                    corners[(k + 1) % 4],
+                )
+            })
+            .collect()
+    }
+
+    /// The input of a step on the tops `a` and `b` of two blocks, both 10 mm high.
+    fn two_tops() -> Value {
+        two_squares([("a", 0.0, 10.0), ("b", 20.0, 10.0)], "plane")
+    }
+
+    /// The input of a step on the faces `a` and `b`, each a square from its x at its height, on
+    /// surfaces of `kind`.
+    fn two_squares(squares: [(&str, f64, f64); 2], kind: &str) -> Value {
+        let edges: Vec<Value> = squares
+            .into_iter()
+            .flat_map(|(face, x, z)| top(face, x, z))
+            .map(|(name, start, end)| {
+                let faces: Vec<&str> = name.split('|').collect();
+                let middle: V3 = std::array::from_fn(|k| (start[k] + end[k]) / 2.0);
+                let along: V3 = std::array::from_fn(|k| (end[k] - start[k]) / 10.0);
+                json!({"edge": faces[1], "faces": faces, "start": xyz(start), "end": xyz(end),
+                    "interior": xyz(middle), "tangent": xyz(along)})
+            })
+            .collect();
+        let plane = json!({"kind": kind});
+        json!({"feature_input_topologies": [{"id": "s", "input_of": "step",
+            "faces": ["a", "b"], "edge_geometry": edges, "face_geometry": [
+                {"face": "a", "surface": plane}, {"face": "b", "surface": plane}]}]})
+    }
+
+    /// The blocks as SolidCraft rebuilds them, with their tops at these heights.
+    fn rebuilt_tops(a: f64, b: f64) -> Replay {
+        let mut edges = Vec::new();
+        let mut faces = Vec::new();
+        for (face, x, z) in [("a", 0.0, a), ("b", 20.0, b)] {
+            edges.extend(
+                top(face, x, z)
+                    .into_iter()
+                    .map(|(name, start, end)| ReplayedEdge {
+                        start,
+                        end,
+                        mid: std::array::from_fn(|k| (start[k] + end[k]) / 2.0),
+                        length: 10.0,
+                        name,
+                        index: None,
+                        circle: None,
+                    }),
+            );
+            faces.push(ReplayedFace {
+                name: face.to_owned(),
+                area: 100.0,
+                normal: Some([0.0, 0.0, 1.0]),
+                cylinder: None,
+                point: [x, 0.0, z],
+            });
+        }
+        Replay {
+            bodies: vec![("Body 1".to_owned(), edges)],
+            faces: vec![faces],
+        }
+    }
+
+    /// The input of a step on the wall of a hole of radius 4 through a plate 10 mm thick.
+    fn hole() -> Value {
+        let rims: Vec<Value> = [0.0, 10.0]
+            .into_iter()
+            .map(|z| {
+                json!({"edge": format!("rim{z}"), "faces": ["wall", format!("side{z}")],
+                    "start": xyz([4.0, 0.0, z]), "end": xyz([4.0, 0.0, z]),
+                    "interior": xyz([-4.0, 0.0, z]), "tangent": xyz([0.0, -1.0, 0.0])})
+            })
+            .collect();
+        json!({"feature_input_topologies": [{"id": "s", "input_of": "step",
+            "faces": ["wall"], "edge_geometry": rims,
+            "face_geometry": [{"face": "wall", "surface": {"kind": "cylinder"}}]}]})
+    }
+
+    fn rebuilt_hole(radius: f64) -> Replay {
+        let edges = [0.0, 10.0]
+            .into_iter()
+            .map(|z| ReplayedEdge {
+                start: [radius, 0.0, z],
+                end: [radius, 0.0, z],
+                mid: [-radius, 0.0, z],
+                length: std::f64::consts::TAU * radius,
+                name: format!("wall|side{z}"),
+                index: None,
+                circle: None,
+            })
+            .collect();
+        Replay {
+            bodies: vec![("Body 1".to_owned(), edges)],
+            faces: vec![vec![ReplayedFace {
+                name: "wall".to_owned(),
+                area: std::f64::consts::TAU * radius * 10.0,
+                normal: None,
+                cylinder: Some(ReplayedCylinder {
+                    origin: [0.0; 3],
+                    axis: [0.0, 0.0, 1.0],
+                    radius,
+                }),
+                point: [radius, 0.0, 5.0],
+            }]],
+        }
+    }
+
+    fn picked(faces: &[&str], motion: Value) -> Value {
+        json!({"faces": {"kind": "historical", "value": {"state": "s", "faces": faces}},
+            "motion": motion})
+    }
+
+    fn shift() -> Value {
+        json!({"kind": "translate", "direction": xyz([0.0, 0.0, 1.0]), "distance": 2.0})
+    }
+
+    fn mapped<'a>(
+        model: &'a Value,
+        definition: &Value,
+        target: &str,
+    ) -> (Context<'a>, Result<Value, String>) {
+        let mut ctx = Context::testing(model);
+        ctx.target_version = target.parse().unwrap();
+        ctx.named_bodies.push(("body".into(), "Body 1".into()));
+        let row = map(&json!({"id": "step", "name": "Step"}), definition, &mut ctx);
+        (ctx, row)
+    }
+
+    /// Maps `definition` after a block and proves it: `before` gives the body as it stands after
+    /// the feature with an id, and `fit` what the comparison of the result finds. Returns the
+    /// written features, or the reason the history stops at the step.
+    fn written(
+        model: &Value,
+        definition: &Value,
+        before: impl Fn(u64) -> Replay,
+        fit: Result<infer::Fit, String>,
+    ) -> Result<Vec<Value>, String> {
+        const BLOCK: u64 = 1000;
+        let (mut ctx, row) = mapped(model, definition, "0.69.0");
+        let row = row?;
+        let step = row["id"].as_u64().unwrap();
+        let mut features = vec![json!({"id": BLOCK, "name": "Block", "type": "extrude"})];
+        features.append(&mut ctx.extra);
+        features.push(row);
+        let main = features.len() - 1;
+        let mut blends = std::mem::take(&mut ctx.blends);
+        for pending in &mut blends {
+            pending.feature = pending.extra.map_or(main, |extra| extra + 1);
+            pending.outcome = 1;
+        }
+        let sources: BTreeMap<u64, usize> = features
+            .iter()
+            .enumerate()
+            .map(|(at, row)| (row["id"].as_u64().unwrap(), at.min(1)))
+            .collect();
+        let outcome = |kind: &str| FeatureOutcome {
+            body_unchecked: false,
+            source_id: None,
+            selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
+            output: Default::default(),
+            name: None,
+            kind: kind.to_owned(),
+            status: FeatureStatus::Mapped,
+            reason: None,
+            ordinal: None,
+            variant: None,
+            profile_unverified: false,
+            reapplied: false,
+            final_body: false,
+            inferred: None,
+            stated: None,
+        };
+        let mut mapping = Mapping {
+            withdrawn: Vec::new(),
+            notes: Report::default(),
+            result: Ok(History {
+                features,
+                sources,
+                blends,
+                next_id: 1001,
+                ..History::default()
+            }),
+            features: vec![outcome("extrude"), outcome("move_face")],
+            references: History::default(),
+            keep_sketches: true,
+        };
+        let mut compared = Vec::new();
+        prove_blends(
+            &mut mapping,
+            |_, after, _| Ok(after.iter().map(|id| Ok(before(*id))).collect()),
+            |_, _| infer::Fit::Unknown,
+            |_, id, last, check| {
+                compared.push((id, last, check));
+                fit.clone()
+            },
+            |_, _, _| Ok(infer::Fit::Unknown),
+            |_, _| Err("no emboss in this history".to_owned()),
+        );
+        let history = mapping.result.unwrap();
+        if let Some(reason) = mapping.features[1].reason.clone() {
+            assert_eq!(history.features.len(), 1, "{:?}", history.features);
+            return Err(reason);
+        }
+        // One comparison, after the whole step.
+        assert_eq!(compared, [(step, true, ResultCheck::Shape)]);
+        for row in &history.features {
+            let fields = row.as_object().unwrap();
+            assert!(fields.keys().all(|key| !key.starts_with('_')), "{row}");
+        }
+        Ok(history.features)
+    }
+
+    fn matches() -> Result<infer::Fit, String> {
+        Ok(infer::Fit::Matches(infer::Measure {
+            against: InferredAgainst::StoredBodies,
+            deviation: None,
+        }))
+    }
+
+    #[test]
+    fn a_hole_wall_moves_along_its_outward_normal_when_the_result_matches() {
+        // The normal of the wall points at the axis, so 1 mm along it leaves a radius of 3.
+        let smaller = picked(&["wall"], json!({"kind": "offset", "distance": 1.0}));
+        let features = written(&hole(), &smaller, |_| rebuilt_hole(4.0), matches()).unwrap();
+        let step = &features[1];
+        assert_eq!(step["type"], "offset_face");
+        assert_eq!(step["distance"], "1 mm");
+        assert_eq!(step["body"], "Body 1");
+        let at: V3 = serde_json::from_value(step["faces"][0].clone()).unwrap();
+        assert!((at[0].hypot(at[1]) - 4.0).abs() < 1e-9 && (at[2] - 5.0).abs() < 1e-9);
+        let larger = picked(&["wall"], json!({"kind": "offset", "distance": -1.0}));
+        let features = written(&hole(), &larger, |_| rebuilt_hole(4.0), matches()).unwrap();
+        assert_eq!(features[1]["distance"], "-1 mm");
+    }
+
+    #[test]
+    fn a_round_offset_without_its_wall_or_a_matching_result_is_refused() {
+        let step = picked(&["wall"], json!({"kind": "offset", "distance": 1.0}));
+        let reason = written(&hole(), &step, |_| rebuilt_hole(4.5), matches()).unwrap_err();
+        assert!(!reason.contains("moved faces"), "{reason}");
+        for (fit, expected) in [
+            (
+                Ok(infer::Fit::Differs("too small".to_owned())),
+                "differs from the source's: too small",
+            ),
+            (Ok(infer::Fit::Unknown), "unavailable"),
+            (Err("nothing stored".to_owned()), "nothing stored"),
+        ] {
+            let reason = written(&hole(), &step, |_| rebuilt_hole(4.0), fit).unwrap_err();
+            assert!(
+                reason.contains("moved faces") && reason.contains(expected),
+                "{reason}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_wall_without_a_stated_surface_needs_a_cylinder_in_the_replay() {
+        let mut model = hole();
+        model["feature_input_topologies"][0]["face_geometry"] = json!([]);
+        let step = picked(&["wall"], json!({"kind": "offset", "distance": 1.0}));
+        let features = written(&model, &step, |_| rebuilt_hole(4.0), matches()).unwrap();
+        assert_eq!(features[1]["type"], "offset_face");
+        // Two equal circles also bound a barrel, which SolidCraft gives as no cylinder.
+        let barrel = |_: u64| {
+            let mut replay = rebuilt_hole(4.0);
+            replay.faces[0][0].cylinder = None;
+            replay
+        };
+        assert!(written(&model, &step, barrel, matches()).is_err());
+        let (_, row) = mapped(&model, &step, "0.68.0");
+        assert!(row.unwrap_err().contains("not planar"));
+    }
+
+    #[test]
+    fn two_opposite_flat_faces_are_offset_in_one_step() {
+        // The top and the bottom of one block. Both move out of it by the one distance.
+        let model = two_squares([("a", 0.0, 10.0), ("b", 0.0, 0.0)], "plane");
+        let step = picked(&["a", "b"], json!({"kind": "offset", "distance": 2.0}));
+        let (ctx, row) = mapped(&model, &step, "0.69.0");
+        let row = row.unwrap();
+        assert_eq!(row["type"], "offset_face");
+        assert_eq!(row["distance"], "2 mm");
+        let points: Vec<V3> = serde_json::from_value(row["faces"].clone()).unwrap();
+        let heights: Vec<f64> = points.iter().map(|point| point[2]).collect();
+        assert_eq!(heights, [10.0, 0.0]);
+        // Flat faces are written as before, without a comparison.
+        assert!(ctx.extra.is_empty() && ctx.blends.is_empty());
+        assert!(!compares_result(&row));
+    }
+
+    #[test]
+    fn free_form_faces_with_flat_edges_are_offset_only_when_the_result_matches() {
+        let model = two_squares([("a", 0.0, 10.0), ("b", 20.0, 10.0)], "nurbs");
+        let step = picked(&["a", "b"], json!({"kind": "offset", "distance": 2.0}));
+        let before = |_: u64| rebuilt_tops(10.0, 10.0);
+        let features = written(&model, &step, before, matches()).unwrap();
+        assert_eq!(features[1]["faces"].as_array().unwrap().len(), 2);
+        let bulged = Ok(infer::Fit::Differs("a face bulges".to_owned()));
+        let reason = written(&model, &step, before, bulged).unwrap_err();
+        assert!(reason.contains("a face bulges"), "{reason}");
+    }
+
+    #[test]
+    fn two_separate_faces_are_shifted_one_after_the_other() {
+        let step = picked(&["a", "b"], shift());
+        // The second top is looked for on the body with the first one already 2 mm higher.
+        let before = |id: u64| rebuilt_tops(if id == 1000 { 10.0 } else { 12.0 }, 10.0);
+        let features = written(&two_tops(), &step, before, matches()).unwrap();
+        let [_, first, second] = features.as_slice() else {
+            panic!("{features:?}");
+        };
+        assert_eq!(first["name"], "Step (face 1)");
+        assert_eq!(second["name"], "Step");
+        for (row, from) in [(first, 0.0), (second, 20.0)] {
+            assert_eq!(row["type"], "transform_face");
+            assert_eq!(row["body"], "Body 1");
+            assert_eq!(row["translate"], json!(["0 mm", "0 mm", "2 mm"]));
+            assert_eq!(row["angle"], "0 rad");
+            let at: V3 = serde_json::from_value(row["face"].clone()).unwrap();
+            assert!(at[0] > from && at[0] < from + 10.0 && (at[2] - 10.0).abs() < 1e-9);
+        }
+        // A top that is not there, and a result that is not the source's.
+        let gone = written(&two_tops(), &step, |_| rebuilt_tops(10.0, 11.0), matches());
+        assert!(gone.unwrap_err().contains(SHIFT_UNPROVEN));
+        let other = written(
+            &two_tops(),
+            &step,
+            before,
+            Ok(infer::Fit::Differs("2 mm off".to_owned())),
+        );
+        assert!(other.unwrap_err().contains("2 mm off"));
+    }
+
+    #[test]
+    fn a_shift_of_neighbors_or_of_two_bodies_names_the_reason() {
+        let mut model = two_tops();
+        // The tops now border one common side.
+        let state = &mut model["feature_input_topologies"][0];
+        state["edge_geometry"][1]["faces"][1] = json!("between");
+        state["edge_geometry"][7]["faces"][1] = json!("between");
+        let step = picked(&["a", "b"], shift());
+        let (_, row) = mapped(&model, &step, "0.69.0");
+        let reason = row.unwrap_err();
+        assert!(
+            reason.contains("picked faces 1 and 2 of 2 border the same face"),
+            "{reason}"
+        );
+        let mut model = two_tops();
+        let state = &mut model["feature_input_topologies"][0];
+        state["bodies"] = json!(["one", "two"]);
+        state["face_owners"] = json!([{"face": "a", "body": "one"}, {"face": "b", "body": "two"}]);
+        for motion in [shift(), json!({"kind": "offset", "distance": 2.0})] {
+            let (_, row) = mapped(&model, &picked(&["a", "b"], motion), "0.69.0");
+            let reason = row.unwrap_err();
+            assert!(reason.contains("belong to several bodies"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn turns_of_several_faces_and_older_targets_keep_their_refusal() {
+        let model = two_tops();
+        let turn = json!({"kind": "rotate", "axis_origin": xyz([0.0; 3]),
+            "axis_dir": xyz([0.0, 0.0, 1.0]), "angle": 0.1});
+        for (motion, target, expected) in [
+            (turn, "0.69.0", ROTATE_REFUSAL),
+            (shift(), "0.68.0", TRANSLATE_REFUSAL),
+        ] {
+            let (_, row) = mapped(&model, &picked(&["a", "b"], motion), target);
+            assert_eq!(row, Err(expected.to_owned()));
+        }
+    }
+
+    #[test]
+    fn a_shifted_cone_needs_every_edge_around_it() {
+        // The same rows as the hole, with a cone stated and a narrower top.
+        let mut model = hole();
+        let state = &mut model["feature_input_topologies"][0];
+        state["face_geometry"][0]["surface"] = json!({"kind": "cone",
+            "origin": xyz([0.0; 3]), "axis": xyz([0.0, 0.0, 1.0])});
+        for (key, x) in [("start", 3.0), ("end", 3.0), ("interior", -3.0)] {
+            state["edge_geometry"][1][key]["x"] = json!(x);
+        }
+        let step = picked(&["wall"], shift());
+        let (_, row) = mapped(&model, &step, "0.69.0");
+        let reason = row.unwrap_err();
+        assert!(
+            reason.contains("the file doesn't list every edge around it"),
+            "{reason}"
+        );
+        let (_, row) = mapped(&model, &step, "0.68.0");
+        assert_eq!(row, Err(TRANSLATE_REFUSAL.to_owned()));
+    }
+
+    #[test]
+    fn a_refused_shift_of_one_face_says_why_on_a_new_target() {
+        // A quarter of a cylinder of radius 5, 10 mm high, between two straight sides.
+        let half = 5.0 * std::f64::consts::FRAC_1_SQRT_2;
+        let along = std::f64::consts::FRAC_1_SQRT_2;
+        let mut rows: Vec<Value> = [0.0, 10.0]
+            .into_iter()
+            .map(|z| {
+                json!({"edge": format!("arc{z}"), "faces": ["wall", format!("cap{z}")],
+                    "start": xyz([5.0, 0.0, z]), "interior": xyz([half, half, z]),
+                    "end": xyz([0.0, 5.0, z]), "tangent": xyz([-along, along, 0.0])})
+            })
+            .collect();
+        for (side, x, y) in [("s", 5.0, 0.0), ("t", 0.0, 5.0)] {
+            rows.push(json!({"edge": side, "faces": ["wall", side],
+                "start": xyz([x, y, 0.0]), "interior": xyz([x, y, 5.0]),
+                "end": xyz([x, y, 10.0]), "tangent": xyz([0.0, 0.0, 1.0])}));
+        }
+        let mut model = hole();
+        model["feature_input_topologies"][0]["edge_geometry"] = json!(rows);
+        let step = picked(&["wall"], shift());
+        for (target, expected) in [
+            ("0.68.0", TRANSLATE_REFUSAL),
+            (
+                "0.69.0",
+                "transforming part of a cylinder is not supported yet",
+            ),
+        ] {
+            let (_, row) = mapped(&model, &step, target);
+            assert_eq!(row, Err(expected.to_owned()));
+        }
+        // A flat face that the rebuilt body has 1 mm lower.
+        let flat = two_tops();
+        let (ctx, row) = mapped(&flat, &picked(&["a"], shift()), "0.69.0");
+        assert!(row.is_ok());
+        let proof = ctx.blends[0].face.as_ref().unwrap();
+        assert_eq!(proof.transform_refusal, Some(SHIFT_UNPROVEN));
+        assert!(face_profile::prove_for_outcome(proof, &rebuilt_tops(9.0, 10.0), None).is_err());
+    }
+
+    #[test]
+    fn one_shifted_face_is_still_written_as_before() {
+        let model = two_tops();
+        let (ctx, row) = mapped(&model, &picked(&["b"], shift()), "0.69.0");
+        let row = row.unwrap();
+        assert_eq!(row["type"], "transform_face");
+        assert!(row
+            .as_object()
+            .unwrap()
+            .keys()
+            .all(|key| !key.starts_with('_')));
+        assert!(ctx.extra.is_empty() && !ctx.topological_replay_required);
+        assert_eq!(ctx.blends.len(), 1);
+    }
+    #[test]
+    fn a_free_form_offset_is_never_emitted_without_a_result_comparison() {
+        let model = two_squares([("a", 0.0, 10.0), ("b", 20.0, 10.0)], "nurbs");
+        let step = picked(&["a"], json!({"kind": "offset", "distance": 1.0}));
+        let (_, row) = mapped(&model, &step, "0.68.0");
+        let reason = row.unwrap_err();
+        assert!(
+            reason.contains("free-form") && reason.contains("comparison"),
+            "{reason}"
+        );
+        let reason = written(
+            &model,
+            &step,
+            |_| rebuilt_tops(10.0, 10.0),
+            Ok(infer::Fit::Unknown),
+        )
+        .unwrap_err();
+        assert!(reason.contains("unavailable"), "{reason}");
+    }
+    #[test]
+    fn an_oblique_shift_changes_only_the_coordinate_normal_to_a_plane() {
+        let model = two_tops();
+        let motion = json!({"kind": "translate", "direction": xyz([3.0, 0.0, 2.0]),
+            "distance": 13.0_f64.sqrt()});
+        for faces in [vec!["a"], vec!["a", "b"]] {
+            let (ctx, row) = mapped(&model, &picked(&faces, motion.clone()), "0.69.0");
+            let row = row.unwrap();
+            for row in ctx.extra.iter().chain(std::iter::once(&row)) {
+                let moved = row["translate"].as_array().unwrap();
+                let values: Vec<f64> = moved
+                    .iter()
+                    .map(|v| v.as_str().unwrap().trim_end_matches(" mm").parse().unwrap())
+                    .collect();
+                assert!(values[0].abs() < 1e-9 && values[1].abs() < 1e-9);
+                assert!((values[2] - 2.0).abs() < 1e-9);
+            }
         }
     }
 }
