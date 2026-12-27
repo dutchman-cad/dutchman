@@ -610,6 +610,11 @@ Lines from the examples above, in plain words:
 file cannot be found is reported as `Dropped: <part>: its part is not in a separate file
 Dutchman can find`, and the rest of the assembly still converts.
 
+Joint mapping notes use the source's browser name when it has one, such as
+`joint "Latch pivot": it joins a component of another design`. Unnamed joints keep
+their one-based number (`joint 1`). Duplicate names also include that number, such as
+`joint "Latch pivot" (joint 2)`, so you can tell the joints apart.
+
 The first part of a subject such as `f3d/material.not-transferred` is a stable code from
 cadmpeg; in `--json` it is the `code` field, which scripts can match on.
 
@@ -2096,6 +2101,7 @@ Defaults below apply before you make a choice. See also the [desktop guide](desk
 | `onshape_assembly_step` | Uses the assembly STEP export route for Onshape; off by default. |
 | `onshape_keys_saved` | Remembers whether Onshape credentials have been stored; false by default. This marker contains no keys. |
 | `report_ids` | Remembers report identifiers associated with report consent; empty by default. |
+| `fusion_exporter_dismissed` | Remembers the Dutchman version whose Fusion exporter suggestion you dismissed; null by default. A different version offers it again. |
 | `dismissed_unfinished` | Remembers the unfinished conversion notice you dismissed; absent by default. |
 | `update` | Groups the remembered update and header-link choices below. |
 | `update.automatic` | Checks for updates automatically; on by default. |
@@ -2180,8 +2186,11 @@ opens as an open surface, or when SolidCraft can't measure a volume for it.
 With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
 we couldn't read. Faces that SolidCraft merges are not missing.
 
-A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
-code. The result line then starts with "incomplete" and names the part.
+A part file that an assembly refers to, but that wasn't supplied, also returns exit code 3
+when output is written. The result line starts with "incomplete" and names the part.
+This includes missing linked or inserted Fusion designs. The JSON fields stay unchanged:
+missing linked parts alone keep `ok: true` and the existing verification status. Read
+`missing_linked_components` and `completeness.left_out` for the omissions.
 
 ### SolidCraft discovery on Linux
 

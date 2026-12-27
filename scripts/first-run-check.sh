@@ -72,6 +72,19 @@ except Exception:
     print("FAILED - -")
 PY
 )
+  # This assembly links to a file that isn't there. A result that says it is incomplete, names
+  # what is missing, and still writes the design is right; other fixtures must convert completely.
+  if [[ $name == product_assembly.FCStd && $code -eq 3 ]] && "$py" -I - "$work/$name.json" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1]))
+files = [row.get("file") for row in (report.get("completeness") or {}).get("left_out", [])]
+sys.exit(0 if "external_component.FCStd" in files else 1)
+PY
+  then
+    code=0
+    ok=ok
+    mode="$mode, incomplete as expected"
+  fi
   if [[ $code -ne 0 || $ok != ok || ! -s $out ]]; then
     ok=FAILED
     failed=1
