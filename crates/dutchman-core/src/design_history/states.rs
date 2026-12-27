@@ -1965,7 +1965,8 @@ impl<'a> StateIndex<'a> {
         if crate::assembly::is_slice(&self.ir.design) {
             // The states of one part's slice name no owners, and hold bodies of other parts that
             // its steps name or change. A body is surely the part's own when the part ends with
-            // it, or when the whole design showed it before the part was cut out.
+            // it and no step may have brought it there later, or when the whole design showed it
+            // before the part was cut out.
             let ends: BTreeSet<&str> = self
                 .ir
                 .geometry
@@ -1978,7 +1979,9 @@ impl<'a> StateIndex<'a> {
                 .iter()
                 .chain(change.results.iter().map(|(id, _)| id));
             let shown = crate::assembly::own_patterns::recorded(self.ir, feature);
-            return if ids.all(|id| ends.contains(id.as_str()) || shown.contains(id)) {
+            return if ids.all(|id| {
+                shown.contains(id) || ends.contains(id.as_str()) && !self.given_later(feature, id)
+            }) {
                 Ok(())
             } else {
                 Err(ELSEWHERE.into())
