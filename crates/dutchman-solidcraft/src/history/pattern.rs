@@ -953,6 +953,34 @@ fn symmetric(direction: &Value) -> bool {
     direction.get("symmetric").and_then(Value::as_bool) == Some(true)
 }
 
+/// A pattern that runs equally far both ways along one line, as one centered direction. Its two
+/// directions name every place many times over (100 by 100 copies for 199 places), and
+/// SolidCraft would build each of them. `None` for any other pattern.
+fn one_line(pattern: &Value) -> Option<Value> {
+    let second = pattern.get("second")?;
+    let count = pattern.get("count")?.as_u64().filter(|count| *count > 1)?;
+    let same =
+        |field: &str| pattern.get(field).is_some() && pattern.get(field) == second.get(field);
+    let there = v3(pattern.get("direction")).and_then(unit)?;
+    let back = v3(second.get("direction")).and_then(unit)?;
+    // Far closer than any two places of a pattern of this many copies lie to each other.
+    let opposite = there.iter().zip(back).all(|(a, b)| (a + b).abs() <= 1e-12);
+    if !opposite
+        || !same("count")
+        || !same("spacing")
+        || symmetric(pattern)
+        || symmetric(second)
+        || skipped(pattern, &[count, count]) != Ok(None)
+    {
+        return None;
+    }
+    Some(
+        json!({"kind": "linear", "direction": pattern.get("direction"),
+        "spacing": pattern.get("spacing"), "symmetric": true,
+        "count": count.checked_mul(2)?.checked_sub(1)?}),
+    )
+}
+
 /// The SolidCraft pattern layout for a CADIR pattern transform.
 fn layout(pattern: Option<&Value>) -> Result<Value, String> {
     let pattern = pattern.ok_or("it has no layout")?;
@@ -962,6 +990,9 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
             Err(format!("cadmpeg does not decode its {} pattern layout yet", form.replace('_', " ")))
         }
         Some("linear") => {
+            if let Some(line) = one_line(pattern) {
+                return layout(Some(&line));
+            }
             let dir = v3(pattern.get("direction"))
                 .and_then(unit)
                 .ok_or("its direction is not resolved")?;
@@ -1801,6 +1832,45 @@ mod tests {
                 assert!(why.contains("a new body from several sketches"), "{why}");
             }
         }
+    }
+
+    #[test]
+    fn a_pattern_both_ways_along_one_line_builds_each_place_once() {
+        let both = json!({"kind": "linear", "direction": {"x": 2.0, "y": 0.0, "z": 0.0},
+            "spacing": 10.0, "count": 4, "symmetric": false, "omitted_instances": [],
+            "second": {"direction": {"x": -1.0, "y": 0.0, "z": 0.0}, "spacing": 10.0,
+                "count": 4, "symmetric": false}});
+        // Three places on each side of the original.
+        assert_eq!(
+            layout(Some(&both)).unwrap(),
+            json!({"type": "rectangular", "dir1": [1.0, 0.0, 0.0], "count1": "7",
+                   "spacing1": "10 mm", "alignment": "center"})
+        );
+        // Every other pattern keeps its two directions.
+        for (field, value) in [
+            ("direction", json!({"x": 1.0, "y": 0.0, "z": 0.0})),
+            ("direction", json!({"x": -1.0, "y": 0.001, "z": 0.0})),
+            ("count", json!(3)),
+            ("spacing", json!(5.0)),
+            ("symmetric", json!(true)),
+        ] {
+            let mut other = both.clone();
+            other["second"][field] = value;
+            let written = layout(Some(&other)).unwrap();
+            assert!(written.get("dir2").is_some(), "{field}: {written}");
+            assert_eq!(written["count1"], "4", "{field}");
+        }
+        let mut skipping = both.clone();
+        skipping["omitted_instances"] = json!([[1, 1]]);
+        assert_eq!(
+            layout(Some(&skipping)).unwrap()["skip"],
+            json!([[[0, 1, 1]]])
+        );
+        // More places than SolidCraft takes stay refused.
+        let mut long = both;
+        long["count"] = json!(9_000);
+        long["second"]["count"] = json!(9_000);
+        assert!(layout(Some(&long)).is_err());
     }
 
     #[test]

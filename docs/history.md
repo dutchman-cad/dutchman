@@ -984,6 +984,8 @@ spacing, progressive scaling, face seeds, and unresolved body or path references
 stop editable body-building history with a specific reason. This CADIR version has no solid-pattern symmetry
 or extent fields, so Dutchman cannot recover those settings independently of the decoded
 spacing and locations.
+A pattern with the same count and spacing in two opposite directions is written as one centered
+direction: its two directions name most places many times, and each place is built once.
 
 SolidCraft drops the spaces before and after an imported body's name. Dutchman writes body names
 without them, adds a number such as `Rib (2)` when another body has that name, and uses the
