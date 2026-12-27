@@ -215,8 +215,14 @@ them when cleared or when the app closes. Converted outputs stay in your output 
 
 ## Ask your assistant about a saved desktop result
 
-A desktop conversion saves `<stem>.report.json` beside its design (`.failed.json` for a
-failure), using the CLI's full per-file JSON schema. These reports contain private local
+A desktop conversion saves `<stem>.report.json` beside its design, including an incomplete
+design. `.failed.json` is used when no output was written. Older `.failed.json` reports still
+open through the design or the report itself. The app says the design was written and names
+what is missing. When items are missing and SolidCraft has not opened the design, the result
+says once: "SolidCraft hasn't opened this design yet, so more can be missing than listed here."
+A complete design without feature history keeps the "Geometry without history" outcome;
+missing history alone does not make a design incomplete.
+The saved report uses the CLI's full per-file JSON schema. These reports contain private local
 paths. A converted card with losses (and a failed card) has **Ask your AI about this file**: it
 copies a short prompt, shown under the button too, naming the original, the design, the saved
 report and the run's log. Paste it into an assistant with local file and command access.
@@ -877,7 +883,7 @@ planned designs: "Job: file 1 of 1 · design 2 of 5", including the file count f
 single input. Under the Part bar, the step reads "Building history: 0 s" without
 repeating the part name. Single-part cards retain their existing step wording.
 CLI `convert-all` progress includes skipped files and planning failures as completed
-inputs, so its final file count matches the converted, failed, and skipped summary.
+inputs, so its final file count matches the converted, incomplete, failed, and skipped summary.
 The job bar weights source features when
 available, with one unit for a design without a feature count.
 
@@ -928,12 +934,19 @@ For ordinary folder runs, both text and `--json` output use the same exit codes:
 
 | Outcome | Exit code |
 | --- | --- |
-| All designs converted | `0` |
+| All designs converted completely | `0` |
+| Linked parts are missing, and no design failed | `3` |
 | Some designs failed | `1` |
 | All designs failed | `1` |
 | Nothing to convert (empty folder or only skipped files) | `0` |
 
 Skipped files do not count as failures. A memory-budget refusal uses exit code `2`.
+Written designs with missing linked parts count as `incomplete`, separately from `converted`
+and `failed`. Their lines name the missing parts and their count, including inside archives
+and project ZIPs. Two complete files and one assembly missing a linked part give
+`2 converted, 1 incomplete, 0 failed`; the exit code is `3`. If any file fails, the usual
+failure exit code takes priority. The per-file JSON values stay unchanged.
+
 When explicitly named files share an output name, the first keeps that name and
 later inputs get `-2`, `-3`, and so on before the extension. For example,
 `first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
@@ -976,8 +989,12 @@ one file. A quoted pattern such as `'designs/*.step'` is treated as a literal
 input path.
 
 Ctrl+C keeps finished outputs and removes pending output writes. With `--journal FILE`,
-run the same command again with the same journal path to resume. Without a journal,
-repeating the command converts finished files again.
+run the same command again with the same journal path to resume. An unchanged incomplete
+file is reused and still counts as incomplete. A missing part appearing in the search
+folders, a changed or removed linked file, or changed search options converts only the
+affected assemblies again. Unrelated files do not affect reuse. If we cannot check a
+dependency, we convert the assembly again. This also applies to project ZIP members.
+Without a journal, repeating the command converts finished files again.
 
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
@@ -1408,7 +1425,7 @@ The result is incomplete, with `verification.status` set to `partial`. Output is
 still written; JSON `ok` is `false` and the CLI returns exit code 3
 when parts are unplaced. That report has no `error`; its `reason` object (`stage`, `kind`,
 `code: "unplaced_parts"`, `message`, such as “47 of 49 parts placed: 2 parts couldn't be
-placed …”) says why, in batch results and in `failed.json`. This also covers single designs whose local components
+placed …”) says why, in batch results and in `<stem>.report.json`. This also covers single designs whose local components
 remain flattened because their occurrence positions could not be read. A replay
 against the same flattened source cannot prove their positions. Geometry and
 fallback transforms are unchanged. Decoded bodies without a written component
@@ -1672,6 +1689,8 @@ with no summary rows. Each file has its relative input path, output path,
 outcome (Full history, Partial N of M, Geometry only, or Failed), and first reason. Partial counts use
 rebuilt features and features needing rebuilding, with older mapped/total counts
 as a fallback. These local summaries include names and paths.
+Saved results include both `.report.json` and older `.failed.json` reports. When reports
+name the same input, the newest report wins, regardless of its name or outcome.
 
 The CSV is UTF-8 without a byte order mark (BOM), uses comma delimiters and
 CRLF line endings, and begins with a build identity line before the column header.
@@ -2221,3 +2240,10 @@ When STEP writes a solid as an open sheet, the conversion report names the affec
 and records `geometry/solid-written-open`. The part can still come out complete, for example
 when its steps are rebuilt. If it opens incomplete in SolidCraft, export STEP from the source
 application and convert that instead.
+
+When a part contains solid geometry and separate open surfaces, the report names each
+surface and its count once per part, even when an assembly places that part repeatedly.
+These surfaces stay in the design, and the note does not change the exit code or placement.
+The source identifies them as sheet bodies; the note does not judge whether they were
+intentional. A solid that opens as a surface is reported separately as a geometry fault.
+A part containing only surfaces keeps its existing report wording.

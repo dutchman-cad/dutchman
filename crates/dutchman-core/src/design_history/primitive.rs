@@ -164,6 +164,8 @@ pub(super) struct Piece {
 /// tube. FreeCAD, whose files are where these pieces come from, builds both that way.
 pub(super) fn piece(
     value: &Value,
+    feature: &str,
+    plan: &super::Plan,
     sketch: &str,
     name: &str,
     binder: &Binder<'_>,
@@ -185,7 +187,11 @@ pub(super) fn piece(
     // their own parameters.
     binder.take();
     let Frame { origin, x, z, .. } = frame(value)?;
-    let op = super::ops::required_op(value.get("output").ok_or("its result is malformed")?)?;
+    let op = super::ops::input_op(
+        value.get("output").ok_or("its result is malformed")?,
+        feature,
+        plan,
+    )?;
     let positive = |stated: Option<&Value>, what: &str| {
         radial(
             stated
@@ -322,7 +328,12 @@ fn torus_section(
     ])
 }
 
-pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<String>), String> {
+pub(super) fn project(
+    value: &Value,
+    feature: &str,
+    plan: &super::Plan,
+    binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
     super::ops::refuse_stated(value, KEYS, &[])?;
     let Frame { origin, x, y, z } = frame(value)?;
     let placement: Vec<_> = (0..3)
@@ -337,7 +348,11 @@ pub(super) fn project(value: &Value, binder: &Binder<'_>) -> Result<(Value, Vec<
             .and_then(|v| binder.number(v))
     };
     let radial = |v: &Value| radial(v, binder);
-    let op = super::ops::required_op(value.get("output").ok_or("its result is malformed")?)?;
+    let op = super::ops::input_op(
+        value.get("output").ok_or("its result is malformed")?,
+        feature,
+        plan,
+    )?;
     let row = match label {
         "sphere" | "torus" => {
             if bounds(label, body, binder)?.is_some() {

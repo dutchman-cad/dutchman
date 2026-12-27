@@ -15,3 +15,5 @@ mod freecad_input_errors;
 mod freecad_omissions;
 
 mod freecad_booleans;
+
+mod source_shape;
