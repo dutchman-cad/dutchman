@@ -219,7 +219,7 @@ pub(crate) struct History {
     /// shows it (SolidWorks, Inventor, Solid Edge, FreeCAD, Alibre and Creo do).
     pub(crate) hides_absorbed: bool,
     /// Names of the bodies the history builds that the source hides (a Fusion body with its
-    /// eye off). Imported bodies stay hidden through their STEP's INVISIBILITY; a body the
+    /// eye off), and of the construction bodies imported beside its steps; a body the
     /// history rebuilds has no STEP of its own, so the writer lists it in
     /// `visibility.hidden_bodies` instead.
     pub(crate) hidden_bodies: Vec<String>,
@@ -1714,6 +1714,30 @@ impl History {
         self.features
             .iter()
             .any(|feature| feature.get("id").and_then(Value::as_u64) == Some(id))
+    }
+
+    /// Every body name the history states: those its steps give, use, color or hide.
+    fn known_bodies(&self) -> BTreeSet<String> {
+        let given = self
+            .features
+            .iter()
+            .filter_map(|feature| feature.get("body_names").and_then(Value::as_array))
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(str::to_owned);
+        let used =
+            self.features.iter().flat_map(order::references).filter_map(
+                |reference| match reference {
+                    order::Reference::Body(name) => Some(name.to_owned()),
+                    _ => None,
+                },
+            );
+        given
+            .chain(used)
+            .chain(self.looks.keys().cloned())
+            .chain(self.hidden_bodies.iter().cloned())
+            .chain(self.replayed_bodies.iter().flatten().cloned())
+            .collect()
     }
 
     fn replace_body_name(&mut self, old: &str, new: &str) {

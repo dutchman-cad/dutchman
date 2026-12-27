@@ -128,6 +128,10 @@ pub const FORMAT: &str = "solidcraft/23";
 
 /// The report subject of the lines that say what became of the history.
 const HISTORY: &str = "history";
+/// The code of a note that a body is shown, though the original hides it.
+pub(crate) const CODE_BODY_SHOWN: &str = "history/body-shown";
+/// The code of a note that a body is hidden, though the original shows it.
+pub(crate) const CODE_BODY_HIDDEN: &str = "history/body-hidden";
 
 /// The report subject of what SolidCraft shows of the written geometry.
 const GEOMETRY: &str = "geometry";
@@ -3918,7 +3922,7 @@ impl SolidCraftWriter {
                 if matches!(retried, verify::Outcome::Matches) {
                     *history = kept;
                     report.append(second);
-                    report.push(Severity::Info, HISTORY, note);
+                    report.append(note);
                     return Ok(retried);
                 }
             }

@@ -145,6 +145,16 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/body-shown",
+        "A body that the original hides is shown in the converted design; hide it in SolidCraft if you don't want to see it.",
+        Shown::Yes,
+    ),
+    coded(
+        "history/body-hidden",
+        "A body that the original shows is hidden in the converted design; show it in SolidCraft if you need it.",
+        Shown::Yes,
+    ),
+    coded(
         "history/modeled-thread-retained",
         "A modeled thread was kept in the shape but is not an editable thread feature yet.",
         Shown::Yes,

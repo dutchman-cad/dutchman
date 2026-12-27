@@ -2091,10 +2091,11 @@ pub(super) fn finished_bodies(feature: &Value) -> impl Iterator<Item = &str> {
 }
 
 /// `history` with the construction bodies of `model` that no base feature holds added as one
-/// Import of their own, and what to say of them. They are hidden through their STEP's
-/// INVISIBILITY. `None` when there are none, when the timeline is rolled back (an Import after
-/// the bar would not be built), and when they cannot be written.
-pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(History, String)> {
+/// Import of their own, and what to say of them. SolidCraft shows an imported body whatever its
+/// STEP text says of it, so the design hides each by its name. `None` when there are none, when
+/// the timeline is rolled back (an Import after the bar would not be built), and when they
+/// cannot be written.
+pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(History, Report)> {
     if history.marker.is_some() {
         return None;
     }
@@ -2131,7 +2132,8 @@ pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(His
     let mut kept = history.clone();
     let id = kept.next_id;
     kept.next_id = id.checked_add(1)?;
-    kept.features.push(json!({
+    let names = construction_names(&kept, &part, &text);
+    let mut feature = json!({
         "id": id,
         "name": name,
         "type": "import",
@@ -2140,17 +2142,76 @@ pub(crate) fn with_construction(history: &History, model: &Model) -> Option<(His
         "step": "",
         BODIES: ids,
         STEP: text,
-    }));
+    });
+    if let (false, Some(fields)) = (names.is_empty(), feature.as_object_mut()) {
+        fields.insert("body_names".to_owned(), json!(names));
+    }
+    kept.features.push(feature);
     let (bodies, them) = if ids.len() == 1 {
         ("construction body", "it")
     } else {
         ("construction bodies", "them")
     };
-    let note = format!(
-        "no step builds {} {bodies}; the history holds {them} as hidden imported shape",
-        ids.len()
-    );
+    let count = ids.len();
+    let mut note = Report::default();
+    if names.is_empty() {
+        note.push_coded(
+            Severity::Degraded,
+            crate::HISTORY,
+            crate::CODE_BODY_SHOWN,
+            format!(
+                "no step builds {count} {bodies}; the history holds {them} as imported shape, \
+                 shown, though the original hides {them}"
+            ),
+        );
+    } else {
+        note.push(
+            Severity::Info,
+            crate::HISTORY,
+            format!(
+                "no step builds {count} {bodies}; the history holds {them} as hidden imported shape"
+            ),
+        );
+    }
+    kept.hidden_bodies.extend(names);
     Some((kept, note))
+}
+
+/// A name for each body that the STEP `text` of `part` holds, in its order: the source's own
+/// where it states one, and none that `history` or SolidCraft gives another body, which would
+/// then be hidden too. Empty when the order of the bodies cannot be proven.
+fn construction_names(history: &History, part: &Model, text: &str) -> Vec<String> {
+    let Ok(imported) = super::imported_restated(part, text, &mut Report::default(), true) else {
+        return Vec::new();
+    };
+    let mut taken = history.known_bodies();
+    imported
+        .features
+        .first()
+        .and_then(|feature| feature.get("body_names"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|stated| {
+            // SolidCraft calls a body that no step names "Body N".
+            let numbered = stated
+                .strip_prefix("Body")
+                .is_some_and(|rest| rest.trim().is_empty() || rest.trim().parse::<u64>().is_ok());
+            let base = if numbered || imported.default_bodies.contains_key(stated) {
+                "Construction body"
+            } else {
+                stated
+            };
+            let mut name = base.to_owned();
+            let mut n = 2;
+            while !taken.insert(name.clone()) {
+                name = format!("{base} ({n})");
+                n += 1;
+            }
+            name
+        })
+        .collect()
 }
 
 /// Restates the bodies of each base feature in `history` as STEP, from `model`, the design
