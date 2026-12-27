@@ -4271,19 +4271,6 @@ pub(super) fn blend_edges(
     if kind(selection) == Some("historical") {
         return Ok(selection.clone());
     }
-    // A picked Onshape face is refused even where its edges come stated.
-    if feature.starts_with("onshape:")
-        && selection
-            .pointer("/picks/value/terms")
-            .and_then(Value::as_array)
-            .is_some_and(|terms| {
-                terms
-                    .iter()
-                    .any(|term| term.pointer("/rule/kind").and_then(Value::as_str) == Some("of"))
-            })
-    {
-        return Err("a fillet or chamfer on a picked Onshape face is not supported yet".into());
-    }
     if !matches!(
         selection.pointer("/at/kind").and_then(Value::as_str),
         Some("input" | "pinned")
@@ -4296,7 +4283,7 @@ pub(super) fn blend_edges(
     // FreeCAD can ask for every edge of its base shape, or pick a face for all of its edges.
     let freecad = feature.starts_with("fcstd:");
     let every_edge = freecad.then(|| every_edge_of(selection)).flatten();
-    let face_rule = if freecad || feature.starts_with("onshape:") {
+    let face_rule = if freecad {
         None
     } else {
         super::face_edges::face_rule(selection).transpose()?
@@ -5310,18 +5297,6 @@ mod blend_tests {
             blend_edges(&selection, "blend", &[state]).unwrap()["value"]["edges"],
             json!(["a", "b"])
         );
-    }
-
-    #[test]
-    fn a_picked_onshape_face_gives_a_blend_no_edges() {
-        for resolved in [Value::Null, json!([{"target": {"kind": "native"}}])] {
-            let selection = json!({"at": {"kind": "input"}, "picks": {"kind": "rule", "value": {
-                "terms": [{"rule": {"kind": "of", "value": {"kind": "edge"}},
-                    "seeds": [{"target": {"kind": "native"}}]}],
-                "resolved": resolved}}});
-            let reason = blend_edges(&selection, "onshape:model:feature#round", &[]).unwrap_err();
-            assert!(reason.contains("picked Onshape face"), "{reason}");
-        }
     }
 
     #[test]
