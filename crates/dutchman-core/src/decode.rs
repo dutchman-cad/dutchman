@@ -888,35 +888,55 @@ fn decode_onshape(
         &mut refusal,
     );
     let reason = match routed {
-        Ok(model) if crate::onshape::is_assembly(bytes) => {
-            // Below design depth nothing is built from the model.
-            if depth != DecodeDepth::Design {
-                return Ok(model);
-            }
-            return onshape_assembly(
-                format,
-                codec_id,
-                path,
-                bytes,
-                policy,
-                planning,
-                model,
-                &original_report,
-                report,
-                progress,
-            );
-        }
         Ok(model) => {
+            // Partial rollback boundaries cannot establish historical producer identity.
+            // Keep the established reader until the codec can state that evidence.
+            let incomplete = report.losses().iter().any(|loss| {
+                matches!(
+                    loss.code.as_deref(),
+                    Some("onshape/history.evaluation-boundary-partial")
+                        | Some("onshape/history.not-supported")
+                )
+            });
+            // A region read past a curve that no stored file holds is a guess.
+            let guessed = report.losses().iter().any(|loss| {
+                loss.code.as_deref() == Some("onshape/sketch.region-missing-entity-assumed")
+            });
+            if !incomplete && !guessed && crate::onshape::is_assembly(bytes) {
+                // Below design depth nothing is built from the model.
+                if depth != DecodeDepth::Design {
+                    return Ok(model);
+                }
+                return onshape_assembly(
+                    format,
+                    codec_id,
+                    path,
+                    bytes,
+                    policy,
+                    planning,
+                    model,
+                    &original_report,
+                    report,
+                    progress,
+                );
+            }
             // Some options are left out of cadmpeg's history without refusing their step.
             let arena = DecodeArena::new();
             let (ctx, _) =
                 DecodeContext::from_root_bytes(bytes, &arena, &policy).map_err(onshape_failure)?;
             let dropped = crate::onshape::option_dropped_by_codec(&ctx, bytes);
             ctx.finish_session().map_err(onshape_failure)?;
-            let Some(option) = dropped? else {
+            let dropped = dropped?;
+            if !incomplete && !guessed && dropped.is_none() {
                 return Ok(model);
+            }
+            let why = match dropped {
+                Some(option) => format!("cadmpeg's history leaves out the option {option}"),
+                None if !incomplete => {
+                    "a sketch region names a curve that no stored file holds".to_owned()
+                }
+                None => "cadmpeg's history does not state complete rollback evidence".to_owned(),
             };
-            let reason = format!("leaves out the option {option}");
             // The file states no rollback position: that holds whichever reader is used. The
             // codec's other history findings are about its own reading, which is not used here.
             let history_losses: Vec<_> = report
@@ -930,7 +950,7 @@ fn decode_onshape(
                 Stage::Decode,
                 Severity::Info,
                 "history",
-                format!("cadmpeg's history {reason}; the Part Studio history is read by Dutchman's own Onshape reader instead"),
+                format!("{why}; the Part Studio history is read by Dutchman's own Onshape reader instead"),
             );
             let mut fallback = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
             for loss in history_losses {
@@ -950,7 +970,10 @@ fn decode_onshape(
             }
             // Keep typed source history for inspection and diagnosis. The native
             // Onshape namespace remains authoritative for conversion's history view.
-            fallback.ir.design = model.ir.into_inner().design;
+            // An assembly's parts keep the history their own reader gave them.
+            if fallback.assembly.is_none() {
+                fallback.ir.design = model.ir.into_inner().design;
+            }
             return Ok(fallback);
         }
         Err(error) => match refusal {
@@ -1103,6 +1126,61 @@ fn refuse_left_out_options(
     ir: &mut cadmpeg_ir::CadIr,
     steps: &[crate::onshape::shared::LeftOutOption],
 ) -> Result<(), Error> {
+    let steps: Vec<_> = steps
+        .iter()
+        .map(|step| RefusedStep {
+            feature: &step.feature,
+            name: Some(&step.step),
+            reason: format!(
+                "cadmpeg's history leaves out its option {}, which is not supported yet",
+                step.option
+            ),
+        })
+        .collect();
+    refuse_named_steps(ir, &steps)
+}
+
+/// The one gate on cadmpeg's Onshape history: every step the source states that is not
+/// converted is refused here, whatever cadmpeg read of it, and named in the report.
+#[cfg(feature = "onshape")]
+fn refuse_unsupported_steps(
+    bytes: &[u8],
+    ir: &mut cadmpeg_ir::CadIr,
+    report: &mut Report,
+) -> Result<(), Error> {
+    let found = crate::onshape::shared::unsupported_steps(bytes)?;
+    let steps: Vec<_> = found
+        .iter()
+        .map(|step| RefusedStep {
+            feature: &step.feature,
+            name: step.own.then_some(step.step.as_str()),
+            reason: step.reason.to_owned(),
+        })
+        .collect();
+    refuse_named_steps(ir, &steps)?;
+    for step in &found {
+        report.push_coded_at(
+            Stage::Decode,
+            Severity::Degraded,
+            format!("step \"{}\"", step.step),
+            "onshape/history.step-not-supported",
+            format!("step \"{}\" is not converted: {}", step.step, step.reason),
+        );
+    }
+    Ok(())
+}
+
+/// A step of the design layer to refuse, as its source names it.
+#[cfg(feature = "onshape")]
+struct RefusedStep<'a> {
+    feature: &'a str,
+    /// Finds the step where no row carries its feature id.
+    name: Option<&'a str>,
+    reason: String,
+}
+
+#[cfg(feature = "onshape")]
+fn refuse_named_steps(ir: &mut cadmpeg_ir::CadIr, steps: &[RefusedStep<'_>]) -> Result<(), Error> {
     if steps.is_empty() {
         return Ok(());
     }
@@ -1113,35 +1191,35 @@ fn refuse_left_out_options(
     };
     for step in steps {
         // The id names one step. A display name can name several, or none when it is empty.
-        let key = cadmpeg_ir::ids::IdentityKey::encode_key_text(&step.feature).to_string();
+        let key = cadmpeg_ir::ids::IdentityKey::encode_key_text(step.feature).to_string();
         let same = |row: &serde_json::Value| {
             let text = |key: &str| row.get(key).and_then(serde_json::Value::as_str);
             text("id").is_some_and(|id| crate::design_history::names_step(id, &key))
-                || text("native_ref") == Some(step.feature.as_str())
+                || text("native_ref") == Some(step.feature)
         };
         let known = rows.iter().any(same);
-        let reason = format!(
-            "cadmpeg's history leaves out its option {}, which is not supported yet",
-            step.option
-        );
         for row in rows.iter_mut() {
             let name = row.get("name").and_then(serde_json::Value::as_str);
             let meant = if known {
                 same(row)
             } else {
-                name == Some(step.step.as_str())
+                step.name.is_some() && name == step.name
             };
             if !meant {
                 continue;
             }
+            let stated =
+                serde_json::json!({"kind":"text","value":{"kind":"literal","value":&step.reason}});
             if let Some(settings) = row
                 .pointer_mut("/definition/operation/value/source_settings")
                 .and_then(serde_json::Value::as_object_mut)
             {
-                settings.insert(
-                    "dutchman:projection_refusal".into(),
-                    serde_json::json!({"kind":"text","value":{"kind":"literal","value":&reason}}),
-                );
+                settings.insert("dutchman:projection_refusal".into(), stated);
+            } else if let Some(operation) = row.pointer_mut("/definition/operation") {
+                // An operation with nowhere to hold the reason becomes a native step.
+                *operation = serde_json::json!({"kind":"native","value":{
+                    "kind":"dutchman:validation-refused","native_options":{},
+                    "source_settings":{"dutchman:validation_reason":stated}}});
             }
         }
     }
@@ -1403,6 +1481,7 @@ fn decode_native(
     })?;
     let (mut ir, decode_report, fidelity) = decoded.into_parts();
     crate::design_history::omitted::record(&mut ir, &decode_report.losses);
+    crate::design_history::unread_skips::record(&mut ir, &decode_report.losses);
     if let Some(planning) = planning {
         planning.check_features(ir.design.features.len())?;
     }
@@ -1503,6 +1582,8 @@ fn decode_native(
     }));
     if format == Format::OnshapeBundle {
         preserve_onshape_refusals(&mut ir, report)?;
+        #[cfg(feature = "onshape")]
+        refuse_unsupported_steps(bytes, &mut ir, report)?;
     }
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);

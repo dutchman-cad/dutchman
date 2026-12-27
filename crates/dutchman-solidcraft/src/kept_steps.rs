@@ -9,6 +9,9 @@
 //!
 //! A replay that makes fewer bodies than the original keeps every step when each body it makes
 //! is one of the original's: nothing in the history is wrong about the bodies it has.
+//!
+//! Where the source stores body states but none of them settles the steps, the last steps are
+//! given up one by one ([`Difference`]). That shows which steps can stay, and confirms none.
 use super::*;
 use crate::verify::finished::{self, Body};
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,6 +30,80 @@ pub(crate) struct Kept {
     pub(crate) dropped: BTreeSet<usize>,
     /// The rows that stay, each with a body that was compared.
     pub(crate) compared: history::Confirmed,
+}
+
+/// The most evaluations that [`Difference`] takes: the original, the whole history, and each
+/// shorter one the check of a partial history tries.
+const DIFFERENCE_LAUNCHES: usize = 18;
+
+/// A whole history whose final shape differs from the original, though nothing names the step.
+/// Both sides are measured once, for every shorter history that is held against them.
+#[derive(Debug)]
+pub(crate) struct Difference {
+    whole: Vec<Body>,
+    original: Vec<Body>,
+    work: work::Budget,
+}
+
+impl Difference {
+    /// `None` when a side can't be measured, or `history` makes more or fewer bodies than the
+    /// original: then what it lacks is not known.
+    pub(crate) fn measure(
+        writer: &SolidCraftWriter,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+    ) -> Option<Self> {
+        if history.timeline_marker().is_some() {
+            return None;
+        }
+        let work = work::Budget::new(DIFFERENCE_LAUNCHES, "comparison with the finished bodies");
+        let sides = {
+            let cli = writer.selected_evaluator(&writer.verification).ok()?;
+            let cli = evaluator::Counted {
+                evaluator: cli.as_ref(),
+                work: &work,
+            };
+            let measure = |live| writer.unnamed_bodies(&cli, model, history, step, live).ok();
+            (measure(Live::History)?, measure(Live::Original)?)
+        };
+        let (whole, original) = sides;
+        (whole.len() == original.len()).then_some(Self {
+            whole,
+            original,
+            work,
+        })
+    }
+
+    /// Whether `history`, the whole one without its last steps, can stay: the steps given up left
+    /// each of its bodies as it was, so they only added bodies, and each is a finished one of the
+    /// original, no two the same one.
+    ///
+    /// That confirms no step. A body can stand where its equal twin belongs, and a later step can
+    /// have cut away what an earlier one got wrong.
+    pub(crate) fn spares(
+        &self,
+        writer: &SolidCraftWriter,
+        model: &Model,
+        history: &history::History,
+        step: &str,
+    ) -> bool {
+        let Ok(cli) = writer.selected_evaluator(&writer.verification) else {
+            return false;
+        };
+        let cli = evaluator::Counted {
+            evaluator: cli.as_ref(),
+            work: &self.work,
+        };
+        let Ok(left) = writer.unnamed_bodies(&cli, model, history, step, Live::History) else {
+            return false;
+        };
+        !left.is_empty()
+            && left
+                .iter()
+                .all(|body| self.whole.iter().any(|after| body.unchanged(after)))
+            && finished::all_match(&left, &self.original).is_ok()
+    }
 }
 
 /// One earlier step: its source row and the names of the bodies it makes, changes, or uses up.
@@ -172,6 +249,31 @@ impl SolidCraftWriter {
         step: &str,
         live: Live,
     ) -> Result<Vec<Body>, String> {
+        self.live_bodies(cli, model, history, step, live, live != Live::Original)
+    }
+
+    /// [`Self::finished_bodies`], for bodies told apart by their place: nothing says that
+    /// SolidCraft gives the copies of a mirror names of their own.
+    fn unnamed_bodies(
+        &self,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        live: Live,
+    ) -> Result<Vec<Body>, String> {
+        self.live_bodies(cli, model, history, step, live, false)
+    }
+
+    fn live_bodies(
+        &self,
+        cli: &(impl SolidCraftEvaluator + ?Sized),
+        model: &Model,
+        history: &history::History,
+        step: &str,
+        live: Live,
+        by_name: bool,
+    ) -> Result<Vec<Body>, String> {
         if let Some(why) = self.memory_refusal() {
             return Err(why);
         }
@@ -180,7 +282,7 @@ impl SolidCraftWriter {
             .map_err(|_| "the steps could not be prepared for the comparison".to_owned())?;
         let rebuilt = live != Live::Original;
         let label = if rebuilt { "prefix" } else { "original" };
-        finished::bodies(cli, self.timeout, label, &design, rebuilt)
+        finished::bodies(cli, self.timeout, label, &design, by_name)
     }
 
     /// Whether the whole `history` rebuilds only some of the original's bodies, and each of them
