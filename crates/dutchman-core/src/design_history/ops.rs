@@ -4036,7 +4036,7 @@ fn one_edge_start(
         point
             .pointer("/at/value/along")
             .filter(|along| kind(along) == Some("edge"))
-            .and_then(|along| blend_picks(payload(along)).ok())
+            .and_then(|along| blend_picks(along).ok())
             .is_some_and(|along| matches!(along.as_slice(), [other] if other == pick))
     };
     if points.is_empty() || !points.iter().all(along_pick) {
@@ -5683,7 +5683,8 @@ mod blend_tests {
             "witness":{"point":xyz(5.),"direction":xyz(-1.),"endpoints":[xyz(10.),xyz(0.)]}});
         let edges = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[
             {"rule":{"kind":"explicit"},"seeds":[pick.clone()],"propagation":{"kind":"off"}}]}}});
-        let along = json!({"kind":"edge","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}}});
+        let along =
+            json!({"kind":"edge","at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
         let station = |fraction: f64, radius: f64| {
             json!({"at":{"kind":"parameter","value":{"along":along.clone(),
                 "fraction":{"kind":"literal","value":fraction}}},
