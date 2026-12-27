@@ -760,3 +760,12 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+
+The mirrored-carrier regressions in `dutchman-solidcraft/src/placements.rs` construct
+planes, conics, rational spline curves, bilinear spline surfaces and sampled carriers
+with generic dimensions in code. They re-express the existing synthetic cube under
+nested placements and check its signed volume and centroid by oriented tetrahedra.
+The assembly replay reuses `core_design_product.FCStd` above, selecting its `Cut`
+body: the public 30 × 20 × 10 mm box with an R4 through hole at (15, 10).
+No new native fixture or generated file is added.
