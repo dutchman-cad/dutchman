@@ -1,4 +1,4 @@
-//! Tests of the measures of stored states, on synthetic CADIR with a Fusion source.
+//! Tests of the measures of stored states, on synthetic CADIR with a Fusion or SolidWorks source.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
@@ -707,10 +707,93 @@ fn stale_ambiguous_and_broken_states_are_unknown() {
 }
 
 #[test]
-fn only_fusion_states_are_measured() {
+fn the_states_of_other_formats_are_not_measured() {
     let mut part = model(chain());
     part.ir.source = None;
     assert_eq!(states(&part, &[]).after(&part, &feature_id(3)), None);
+}
+
+/// `ir` as a part read from a SolidWorks file.
+fn solidworks(ir: CadIr) -> Model {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solidworks_cube.sldprt");
+    let read = crate::read(Format::SolidWorksPart, &path, &mut Report::default()).unwrap();
+    let mut part = model(ir);
+    part.ir.source = read.ir.source;
+    part
+}
+
+/// Which of the three states of `part` are evidence when cadmpeg reports `losses`.
+fn sound(part: &Model, losses: &[(&str, &str)]) -> [bool; 3] {
+    let mut report = Report::default();
+    for (code, text) in losses {
+        report.push_coded(Severity::Degraded, *code, code, *text);
+    }
+    let states = DesignStates::new(part, report.losses(), true);
+    [1, 2, 3].map(|n| states.after(part, &feature_id(n)).is_some())
+}
+
+#[test]
+fn solidworks_states_are_measured_as_whole_models() {
+    let part = solidworks(chain());
+    let states = DesignStates::new(&part, &[], true);
+    assert!(!states.fusion());
+    let first = states.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(ids(&first), [CUBE, "synthetic:second:body#0"]);
+    assert!(first.counted && first.complete && !first.may_be_short);
+    assert!(first.bodies.iter().all(|body| body.volume.is_some()));
+    assert_eq!(ids(&states.after(&part, &feature_id(3)).unwrap()), [CUBE]);
+}
+
+#[test]
+fn a_pattern_in_solidworks_has_one_state() {
+    let unread = json!({"kind": "unresolved", "value": {
+        "family": "pattern", "native_options": {}, "source_settings": {}}});
+    let part = solidworks(design_of(
+        [
+            extrude(1, Some(blind(5.0)), new_body()),
+            extrude(2, Some(blind(2.0)), cut()),
+            unread,
+        ],
+        |_, nothing| vec![state(3, nothing, &current())],
+    ));
+    let step = DesignStates::new(&part, &[], true)
+        .after(&part, &feature_id(3))
+        .unwrap();
+    assert!(!step.may_be_short);
+}
+
+#[test]
+fn a_solidworks_state_read_in_part_is_unknown_and_the_others_stay() {
+    let part = solidworks(chain());
+    let gave_up = |n: u32| {
+        format!("Evaluation test:design:evaluation#{n} (PMARK 7): a face could not be read.")
+    };
+    let code = "sldprt/geometry.synthetic-loss";
+    assert_eq!(sound(&part, &[]), [true; 3]);
+    assert_eq!(sound(&part, &[(code, &gave_up(1))]), [false, true, true]);
+    // The state after the second feature changes nothing of the third's, so the same face is
+    // missing there. The one before it holds other geometry, read by itself.
+    assert_eq!(sound(&part, &[(code, &gave_up(3))]), [true, false, false]);
+    // A loss of another state, or of the design as it ends, is about none of them.
+    assert_eq!(sound(&part, &[(code, &gave_up(33))]), [true; 3]);
+    assert_eq!(
+        sound(&part, &[(code, "a face could not be read.")]),
+        [true; 3]
+    );
+}
+
+#[test]
+fn guessed_or_outdated_solidworks_states_are_unknown() {
+    let part = solidworks(chain());
+    let guessed = "sldprt/history.rollback-mark-class-inferred";
+    assert_eq!(sound(&part, &[(guessed, "Synthetic.")]), [false; 3]);
+    // A state the file has and cadmpeg could not read is missing by itself.
+    let unread = "sldprt/history.states-unread";
+    assert_eq!(sound(&part, &[(unread, "Synthetic.")]), [true; 3]);
+    let mut wire = crate::ir_wire::to_value(&chain()).unwrap();
+    wire["design"]["scopes"][0]["current"][0]["status"] = json!("stale");
+    let part = solidworks(crate::ir_wire::from_value(wire).unwrap());
+    assert_eq!(sound(&part, &[]), [false; 3]);
 }
 
 #[test]

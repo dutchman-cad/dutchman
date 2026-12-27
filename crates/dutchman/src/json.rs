@@ -1362,6 +1362,9 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
             if let (true, Some(fields)) = (feature.body_unchecked, row.as_object_mut()) {
                 fields.insert("body_unchecked".to_owned(), json!(true));
             }
+            if let (Some(check), Some(fields)) = (feature.stored_body, row.as_object_mut()) {
+                fields.insert("stored_body".to_owned(), json!(check.name()));
+            }
             if let (true, Some(fields)) = (feature.reapplied, row.as_object_mut()) {
                 fields.insert("reapplied".to_owned(), json!(true));
             }
@@ -2261,6 +2264,7 @@ mod tests {
         mapped.selected_face_ids = vec!["face-1".into()];
         mapped.profile_unverified = true;
         mapped.body_unchecked = true;
+        mapped.stored_body = Some(dutchman_core::StoredBodyCheck::NotCompared);
         mapped.reapplied = true;
         mapped.final_body = true;
         mapped.inferred = Some(Inferred {
@@ -2780,6 +2784,7 @@ mod tests {
                 variant: Some("fillet, 1 radius group".to_owned()),
                 profile_unverified: false,
                 body_unchecked: false,
+                stored_body: None,
                 reapplied: false,
                 final_body: false,
                 inferred: None,
@@ -3124,6 +3129,7 @@ mod tests {
             variant: None,
             profile_unverified: false,
             body_unchecked: false,
+            stored_body: None,
             reapplied: false,
             final_body: false,
             inferred: None,
@@ -3445,6 +3451,7 @@ mod compact_loss_tests {
                     variant: None,
                     profile_unverified: false,
                     body_unchecked: false,
+                    stored_body: None,
                     reapplied: false,
                     final_body: false,
                     inferred: None,
@@ -3733,6 +3740,7 @@ mod output_link_tests {
                     variant: None,
                     profile_unverified: false,
                     body_unchecked: false,
+                    stored_body: None,
                     reapplied: false,
                     final_body: false,
                     inferred: None,

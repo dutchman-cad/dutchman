@@ -1,13 +1,14 @@
-//! Plain measures of the bodies a Fusion design stores after each feature: their boxes, face
-//! counts and volumes, for a writer that compares its own replay with the source step by step.
+//! Plain measures of the bodies a Fusion or SolidWorks design stores after each feature: their
+//! boxes, face counts and volumes, for a writer that compares its own replay with the source step
+//! by step.
 //!
 //! A state describes the whole design, so a component's part reads the design it was sliced from
 //! and keeps the bodies its own definition owns. Everything is in the space of the owner's own
 //! records, with each body's transform applied: occurrence placements and the state's poses move
 //! no body here.
 //!
-//! Only Fusion's states are measured. What other formats store at a step has not been compared
-//! with their files yet.
+//! Only the states of these two formats are measured. What others store at a step has not been
+//! compared with their files yet.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::OnceLock;
@@ -27,6 +28,7 @@ use cadmpeg_measure::{MeasureInput, MeasureOptions, Measurer, Selection, WorkPro
 use serde_json::Value;
 
 use super::qualified::{history_of, Assumed, At as AssumedAt, Qualifiers};
+use super::solidworks::Unsound;
 use super::StateIndex;
 use crate::{Loss, Model};
 
@@ -103,8 +105,16 @@ pub struct StoredStep {
 pub struct DesignStates<'a> {
     design: &'a Model,
     qualifiers: Qualifiers,
+    unsound: Unsound,
     limits: Limits,
     measured: OnceLock<Measured>,
+}
+
+/// What tells the states that are evidence from those cadmpeg filled in or read in part.
+#[derive(Clone, Copy)]
+enum Evidence<'q> {
+    Fusion(&'q Qualifiers),
+    SolidWorks(&'q Unsound),
 }
 
 /// Everything measured, as plain values.
@@ -154,9 +164,19 @@ impl<'a> DesignStates<'a> {
         Self {
             design,
             qualifiers: Qualifiers::read(losses, &design.ir, &design.name, top),
+            unsound: Unsound::read(losses),
             limits: LIMITS,
             measured: OnceLock::new(),
         }
+    }
+
+    /// Whether these are the states of a Fusion design.
+    pub fn fusion(&self) -> bool {
+        self.source() == Some("f3d")
+    }
+
+    fn source(&self) -> Option<&str> {
+        self.design.ir.source.as_ref().map(|source| source.format())
     }
 
     /// The bodies of `part` the source stores after `feature`. `part` is the design or a slice
@@ -216,16 +236,17 @@ impl<'a> DesignStates<'a> {
     fn measured(&self) -> &Measured {
         self.measured.get_or_init(|| {
             let ir = &self.design.ir;
-            let fusion = ir
-                .source
-                .as_ref()
-                .is_some_and(|source| source.format() == "f3d");
-            if !fusion || ir.fragment || ir.design.evaluations.is_empty() {
+            let evidence = match self.source() {
+                Some("f3d") => Evidence::Fusion(&self.qualifiers),
+                Some("sldprt") => Evidence::SolidWorks(&self.unsound),
+                _ => return Measured::default(),
+            };
+            if ir.fragment || ir.design.evaluations.is_empty() {
                 return Measured::default();
             }
             // Measuring is third-party code on file-controlled geometry, as decoding is.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                measure_all(ir, &self.qualifiers, self.limits)
+                measure_all(ir, evidence, self.limits)
             }))
             .unwrap_or_default()
         })
@@ -268,10 +289,10 @@ struct At<'a> {
     ends: BTreeSet<String>,
 }
 
-/// Measures every stored state of `ir`, from the last step back. Fusion states each state as a
+/// Measures every stored state of `ir`, from the last step back. cadmpeg states each state as a
 /// change of the next later one, so each is one change away from the state just resolved, and
 /// only the bodies the change touches need measuring.
-fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
+fn measure_all(ir: &CadIr, evidence: Evidence<'_>, limits: Limits) -> Measured {
     let index = StateIndex::new(ir);
     let mut steps: Vec<(usize, &str, &Evaluation)> = index
         .outputs
@@ -351,7 +372,11 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 .get(body.id.as_str())
                 .is_some_and(|(scope, birth)| scope == evaluation.scope.as_str() && *birth > rank)
         });
-        if !early {
+        let sound = match evidence {
+            Evidence::Fusion(_) => true,
+            Evidence::SolidWorks(unsound) => unsound.sound(&index, evaluation),
+        };
+        if !early && sound {
             let left_out: BTreeSet<&str> = state
                 .instance_bodies()
                 .values()
@@ -369,7 +394,10 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                             matches!(content.base, StateBase::Current(_))
                                 && content.delta == StateDelta::default()
                         }),
-                        owners_unsure: qualifiers.owners_unsure,
+                        owners_unsure: match evidence {
+                            Evidence::Fusion(qualifiers) => qualifiers.owners_unsure,
+                            Evidence::SolidWorks(_) => false,
+                        },
                         may_be_short: false,
                         bodies,
                     },
@@ -383,6 +411,9 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             ends,
         });
     }
+    let Evidence::Fusion(qualifiers) = evidence else {
+        return out;
+    };
     // Last, because a loss may name any body some state holds.
     let mut timelines = BTreeMap::new();
     out.steps.retain(|feature, step| {
@@ -399,7 +430,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
     out
 }
 
-/// What the timeline of a scope itself says about its states.
+/// What the timeline of a Fusion scope itself says about its states.
 #[derive(Debug, Default)]
 struct Timeline {
     ranks: BTreeMap<String, usize>,

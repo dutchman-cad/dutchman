@@ -1,5 +1,5 @@
-//! The bodies a Fusion design stores after each step of a history, for the check that compares
-//! the replay with them step by step.
+//! The bodies a Fusion or SolidWorks design stores after each step of a history, for the check
+//! that compares the replay with them step by step.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -53,7 +53,15 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
         .collect();
     let steps = steps(history);
     let mut found = BTreeMap::new();
-    for (_, row) in &steps {
+    let mut written = history.features.iter();
+    let mut imported: BTreeSet<&str> = BTreeSet::new();
+    for (id, row) in &steps {
+        for feature in written.by_ref() {
+            imported.extend(base::finished_bodies(feature));
+            if feature.get("id").and_then(Value::as_u64) == Some(*id) {
+                break;
+            }
+        }
         let Some(outcome) = features.get(*row) else {
             continue;
         };
@@ -63,6 +71,15 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
         let Some(mut step) = stored.after(part, source) else {
             continue;
         };
+        // The replay already holds a finished body that the source makes later, out of others it
+        // has here. Those others are in no replay, which is no difference. Fusion's states of an
+        // import are only used once they hold all it brought in.
+        let early = imported
+            .iter()
+            .any(|body| !step.bodies.iter().any(|stored| stored.id == *body));
+        if early && !stored.fusion() {
+            continue;
+        }
         let stated = step.bodies.len();
         step.bodies
             .retain(|body| body.as_it_ends || !finished.contains(&body.id));
@@ -257,6 +274,7 @@ mod tests {
                 variant: None,
                 profile_unverified: false,
                 body_unchecked: false,
+                stored_body: None,
                 reapplied: false,
                 final_body: false,
                 inferred: None,

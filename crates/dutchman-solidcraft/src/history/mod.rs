@@ -52,7 +52,7 @@ pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use dutchman_core::{FeatureOutcome, FeatureStatus, Model, Report, Severity};
+use dutchman_core::{FeatureOutcome, FeatureStatus, Model, Report, Severity, StoredBodyCheck};
 use serde_json::{json, Value};
 
 /// Accepted document versions. In-memory models use cadmpeg's current v11 serializer;
@@ -2323,6 +2323,7 @@ fn map_into(
             variant: variant(feature),
             profile_unverified: false,
             body_unchecked: false,
+            stored_body: None,
             reapplied: false,
             final_body: false,
             inferred: None,
@@ -3761,6 +3762,26 @@ pub(crate) fn mark_unchecked(mapping: &mut Mapping, confirmed: &Confirmed) -> us
         count += usize::from(feature.body_unchecked);
     }
     count
+}
+
+/// Says on each kept source row that builds or edits a body whether that body is `equal` to the
+/// one the source stores after it, or was not compared.
+pub(crate) fn mark_compared(mapping: &mut Mapping, equal: &Confirmed) {
+    let Ok(history) = &mapping.result else {
+        return;
+    };
+    for (_, row) in stored_states::steps(history) {
+        let Some(feature) = mapping.features.get_mut(row) else {
+            continue;
+        };
+        if feature.status == FeatureStatus::Mapped {
+            feature.stored_body = Some(if equal.contains(&row) {
+                StoredBodyCheck::Equal
+            } else {
+                StoredBodyCheck::NotCompared
+            });
+        }
+    }
 }
 
 /// Keeps the prefix before a failed source feature, plus independently placed sketches.
@@ -5300,6 +5321,7 @@ mod tests {
                 variant: None,
                 profile_unverified: false,
                 body_unchecked: false,
+                stored_body: None,
                 reapplied: false,
                 final_body: false,
                 inferred: None,
@@ -5344,6 +5366,7 @@ mod tests {
             variant: None,
             profile_unverified: false,
             body_unchecked: false,
+            stored_body: None,
             reapplied: false,
             final_body: false,
             inferred: None,
@@ -6808,6 +6831,7 @@ mod tests {
             variant: None,
             profile_unverified: false,
             body_unchecked: false,
+            stored_body: None,
             reapplied: false,
             final_body,
             inferred: None,

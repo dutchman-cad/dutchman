@@ -250,8 +250,16 @@ fn conflict(want: &MeasuredBody, got: &Replayed) -> Option<Conflict> {
         .map_or(0.0, |bounds| box_miss(bounds, got.bounds));
     let conflict = |why: String| Some(Conflict { miss, why });
     if !within(miss, allowance(got.bounds)) {
-        let why =
+        let mut why =
             format!("a retained body's box is {miss:.1} mm off the source's at the same point");
+        // Only where the source's box is known closely is it a value to look up.
+        if let Some(bounds) = want.bounds.as_ref().and_then(exact_box) {
+            why.push_str(&format!(
+                " (it runs {}, the source's {})",
+                corners(got.bounds),
+                corners(bounds)
+            ));
+        }
         return conflict(why);
     }
     if let Some((volume, error)) = want.volume {
@@ -276,6 +284,12 @@ fn conflict(want: &MeasuredBody, got: &Replayed) -> Option<Conflict> {
         }
     }
     None
+}
+
+/// A box for a reason: from its lowest to its highest corner.
+fn corners((low, high): Corners) -> String {
+    let point = |[x, y, z]: [f64; 3]| format!("({x:.3}, {y:.3}, {z:.3})");
+    format!("from {} to {} mm", point(low), point(high))
 }
 
 /// How far two volumes of one shape may differ. SolidCraft's mesh misses at most its area times
@@ -548,6 +562,23 @@ mod tests {
         let mut taller = got;
         taller.bounds = ([0.0, 0.0, -5.0], [10.0, 10.0, 15.0]);
         assert!(why(against(&[want], &[taller])).contains("box is 5.0 mm off"));
+    }
+
+    #[test]
+    fn bodies_in_another_order_are_the_same_bodies() {
+        let (first, second, third) = (cube_at(0.0), cube_at(20.0), cube_at(40.0));
+        let stored = [first.0, second.0, third.0];
+        assert_eq!(against(&stored, &[third.1, first.1, second.1]), SHAPE);
+        // One that differs is found wherever it stands, with both volumes.
+        let mut lighter = second.1;
+        lighter.volume = 500.0;
+        for replayed in [[third.1, first.1, lighter], [lighter, third.1, first.1]] {
+            let why = why(against(&stored, &replayed));
+            assert!(
+                why.contains("volume is 500.000000 mm³, the source's 1000.000000 mm³"),
+                "{why}"
+            );
+        }
     }
 
     #[test]

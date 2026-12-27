@@ -740,6 +740,9 @@ pub struct FeatureOutcome {
     /// It mapped and builds or edits a body, but the history stops later and nothing confirmed
     /// the kept bodies against the source's at that point: it could sit in the wrong place.
     pub body_unchecked: bool,
+    /// What comparing the step with the bodies the source stores right after it found. Only in a
+    /// history that stops part way, and only for a feature that builds or edits a body.
+    pub stored_body: Option<StoredBodyCheck>,
     /// It mapped, but re-applies to a base body that already holds its result (the body as
     /// the design ends), so editing it may not change the shape: kept, not rebuilt.
     pub reapplied: bool,
@@ -875,6 +878,29 @@ pub enum InferredAgainst {
     OriginalShape,
     /// The bodies the source stores right after the feature: where each one is.
     StoredBodies,
+}
+
+/// What comparing the bodies after a step with the ones the source stores there found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoredBodyCheck {
+    /// They are the same in place and shape.
+    Equal,
+    /// They were not compared, or not closely enough to call them the same: the source stores
+    /// none there, or one of them can't be measured.
+    NotCompared,
+    /// They differ, so the history stops at this step or before it.
+    Differs,
+}
+
+impl StoredBodyCheck {
+    /// Its name in the JSON report.
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Equal => "equal",
+            Self::NotCompared => "not_compared",
+            Self::Differs => "differs",
+        }
+    }
 }
 
 /// Whether a source feature mapped.
