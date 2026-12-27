@@ -5655,9 +5655,7 @@ mod place_in_target_tests {
             "faces": ["face"], "edge_geometry": cylinder()}]});
         let feature = json!({"id": "feature"});
         let before = place::Start::around([-9.0, 0.0, 4.0]);
-        // The points of a text or a thin wall are known, but not its area.
-        let mut thin = place::Start::around([-9.0, 0.0, 4.0]);
-        (thin.hull, thin.area) = (Vec::new(), 0.0);
+        let thin = place::Start::thin_around([-9.0, 0.0, 4.0]);
         let ends = |far: Option<bool>, draft: f64, start: &place::Start| {
             let mut termination = json!({"kind": "to_face", "face": {"kind": "historical",
                 "value": {"state": "input", "faces": ["face"]}}});
