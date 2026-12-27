@@ -64,8 +64,12 @@ studio, part binding, or stored placement cannot be used; other instances contin
 `onshape/assembly.mates-not-supported` counts the mates that become no joint; their parts
 keep their saved positions. The `joints` losses name each one, and each limit left out.
 In an assembly, `onshape/history.option-not-supported` names a Part Studio step whose option the
-codec's history leaves out; that studio's history stops at the step. No report fields or schema
-versions change.
+codec's history leaves out; that studio's history stops at the step.
+`onshape/history.step-not-supported` names a step of the codec's history that Dutchman does not
+convert from Onshape, with the reason; the history stops at that step.
+`onshape/sketch.region-missing-entity-assumed` is the codec's note that it read a sketch region past
+a curve no stored file holds. Dutchman does not take that reading: its own reader reads the Part
+Studio instead and leaves the region unresolved. No report fields or schema versions change.
 
 Onshape bundles add the format identifier `onshape_bundle` and extension
 `onshape-bundle` to the existing format fields and listings. Existing report
@@ -98,13 +102,9 @@ Captured studio responses are checked against their own manifest microversion, i
 of the root studio. Fetch a new bundle when the reported reference evidence is missing.
 
 An active custom FeatureScript feature uses that same Degraded loss code, with a message
-naming the feature. When the bundle stores the complete body right after it, its `history` row
-has status `frozen`, a Degraded `history/frozen-step` loss names it as well, and later features
-can be `mapped`. A Degraded `history/cut-off-by-custom-feature` loss then names, in `subject`,
-each earlier feature whose body the fixed body replaces. Otherwise the row is `blocked`, its
-`reason` says whether the stored state is missing or incomplete, later body-building rows are
-blocked too, and the final STEP shape is preserved. Suppressed custom features are left out
-without this loss. No report schema or field changes.
+naming the feature. Custom features are not supported yet: its `history` row is `blocked`,
+later body-building rows are blocked too, and the original shape is preserved. Suppressed
+custom features are left out without this loss. No report schema or field changes.
 `onshape/extrude.thin-not-supported` is a Degraded loss at stage `map` for
 thin construction with missing or contradictory domain, input-body scope, thickness,
 side or direction values. Proven controls emit a typed design feature.
@@ -3611,6 +3611,9 @@ complete.
 SolidCraft measures how far a body's edges lie from its faces' surfaces when it reads imported
 geometry. The surfaces may be slightly wrong where they do, although every face is there.
 `edge_gaps` states the measured distance; the tolerance the source file states plays no part.
+SolidCraft up to 0.70 states the tolerance it gave such an edge instead. Below 0.5 mm that is three
+times the distance. From 0.5 mm it can be as little as 1.5 times the distance, so `edge_gaps` then
+has the largest distance the tolerance allows.
 
 | Largest distance | Result |
 | --- | --- |
@@ -3692,8 +3695,15 @@ A loss may have a null code when only a human-readable explanation is available.
 | `camtools/tool.not-represented` | The tool cannot be represented and is omitted from the library. |
 | `camtools/tool.note` | Additional information about a converted tool. |
 | `camtools/tool.renamed` | A duplicate tool name receives a unique name. |
-| `history/cut-off-by-custom-feature` | An earlier feature stays editable, but a custom feature's fixed body replaces what it built, so editing it no longer changes the shape after that. |
+| `history/cut-off-by-custom-feature` | Not emitted yet, because custom features are not supported. |
 | `history/frozen-step` | A feature that can't be rebuilt is kept as the body the file stores right after it; later features build on that body. |
+| `history/adjust-pattern-imported` | A pattern that recomputes each copy (Fusion's Adjust) is kept as its stored result, because equal copies aren't proven; later features build on those bodies. |
+| `history/blend-listed-edges` | SolidCraft couldn't continue a fillet or chamfer along the tangent edges next to its picks, so it runs on the listed edges only. |
+| `history/sheet-side-from-body` | The side of its sketch on which a flat sheet lies comes from the saved body, because the file doesn't state it. |
+| `history/visiting-step-left-out` | A step of another component changes this part and is left out of its editable history. |
+| `history/visiting-step-unmatched` | Steps of other components that change this part are left out, because the history with them couldn't be shown to match the original bodies. |
+| `onshape/history.parameter-not-projected` | A setting of an Onshape feature isn't read; the feature isn't rebuilt from it. |
+| `onshape/split.consumed-tool-retained` | An Onshape split uses up its tool, but the reader still lists the tool as a body. |
 | `history/omitted-solid` | A feature that makes a solid left out of the design (for example, one whose void can't be written as a closed shell) is left out of editable history. |
 | `history/point-end-fixed` | An extrude that ends at a point in the source ends at a fixed distance in the design, and no longer follows the point. |
 | `history/faceless-body-left-out` | Stored geometry with no solid or surface is left out of editable history; a later step that uses it stops. A stored mesh or subdivision cage, or a body whose faces were not read, still stops the history. |
