@@ -1,3 +1,3 @@
 ### Assemblies
 
-- Keep mirrored component copies whose surfaces and curves have their own placements, including FreeCAD parts with holes. Preserve their trim boundaries and edge ranges.
+- FreeCAD: a mirrored copy of a part whose surfaces have their own placement, such as a part with holes, is now written. Before, the copy was left out with a reason.

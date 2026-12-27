@@ -580,6 +580,29 @@ fn reflect_pcurves(part: &mut Model) -> Result<(), Error> {
     Ok(())
 }
 
+fn drop_pcurves(part: &mut Model) {
+    let m = &mut part.ir.geometry;
+    m.pcurves.clear();
+    for coedge in &mut m.coedges {
+        coedge.pcurves.clear();
+    }
+    for boundary in &mut m.loops {
+        if let LoopBoundary::Vertex { pcurves, .. } = &mut boundary.boundary {
+            pcurves.clear();
+        }
+        if boundary.coedges().is_empty() {
+            continue;
+        }
+        let mut uses = boundary.anchored_vertex_uses().to_vec();
+        for vertex in &mut uses {
+            vertex.pcurves.clear();
+        }
+        let ring = boundary.coedges().to_vec();
+        // The ring is the one it had, so it is accepted as it was.
+        let _ = boundary.replace_ring(ring, uses);
+    }
+}
+
 fn reverse_pcurve_uses(uses: &mut [PcurveUse]) -> Result<(), Error> {
     for usage in uses {
         usage.parameter_range = usage
@@ -597,9 +620,12 @@ fn reverse_pcurve_uses(uses: &mut [PcurveUse]) -> Result<(), Error> {
 /// Mirrors the part across the YZ plane in its own carriers: points, curves and surfaces are
 /// rebuilt from mirrored parameters (no carrier holds a reflecting transform, which STEP
 /// readers refuse), and loops and faces are reoriented so every solid keeps outward faces
-/// and positive volume. Parameter-space trims follow their surface's mirrored chart.
+/// and positive volume. Parameter-space trims follow their surface's mirrored chart. When one
+/// of them can't, the part is mirrored without any: the 3D edges carry the shape.
 fn reflect(part: &mut Model) -> Result<(), Error> {
-    reflect_pcurves(part)?;
+    if reflect_pcurves(part).is_err() {
+        drop_pcurves(part);
+    }
     for position in &mut part.ir.geometry.points {
         position.set_position(
             FinitePoint3::new(flip(position.position().get()))
@@ -1295,6 +1321,40 @@ mod tests {
                 close([uv.u, uv.v, 0.0], [0.1 + 0.3 * t, 0.2 + 0.4 * t, 0.0]);
             }
         }
+    }
+
+    #[test]
+    fn a_trim_that_cannot_follow_its_surface_does_not_stop_the_mirror() {
+        use cadmpeg_ir::geometry::pcurve::{LinePcurve, Pcurve};
+        use cadmpeg_ir::math::Point2;
+        let original = crate::testing::cube();
+        let mut model = original.clone();
+        let m = &mut model.ir.geometry;
+        let usage = PcurveUse {
+            pcurve: serde_json::from_value(serde_json::json!("test:model:pcurve#1")).unwrap(),
+            isoparametric: Some(false),
+            parameter_range: None,
+        };
+        m.coedges[0].pcurves = vec![usage.clone()];
+        let mut metadata = PcurveMetadata::default();
+        if let PcurveMetadata::General { form } = &mut metadata {
+            form.support_surface =
+                Some(serde_json::from_value(serde_json::json!("test:model:surface#none")).unwrap());
+        }
+        m.pcurves.push(Pcurve {
+            id: usage.pcurve,
+            geometry: PcurveGeometry::Line(
+                LinePcurve::try_new(Point2::new(0.0, 0.0), Point2::new(1.0, 0.0)).unwrap(),
+            ),
+            metadata,
+        });
+        assert!(reflect_pcurves(&mut model.clone()).is_err());
+        reflect(&mut model).unwrap();
+        let mut plain = original;
+        drop_pcurves(&mut plain);
+        reflect(&mut plain).unwrap();
+        assert_eq!(model.ir.geometry, plain.ir.geometry);
+        assert!((signed_volume(&model) - 1000.0).abs() < 1e-8);
     }
 
     #[test]
