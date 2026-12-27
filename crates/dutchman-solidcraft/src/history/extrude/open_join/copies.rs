@@ -167,3 +167,31 @@ fn places(pattern: &Value) -> Option<Vec<Move>> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// The writer builds a pattern both ways along one line as one centered direction. The
+    /// copies read here for a later join must stand on the same places.
+    #[test]
+    fn copies_both_ways_along_one_line_stand_on_the_places_of_the_centered_line() {
+        let both = json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+            "spacing": 10.0, "count": 4, "symmetric": false, "omitted_instances": [],
+            "second": {"direction": {"x": -1.0, "y": 0.0, "z": 0.0}, "spacing": 10.0,
+                "count": 4, "symmetric": false}});
+        let mut at: Vec<i64> = places(&both)
+            .unwrap()
+            .iter()
+            .map(|place| place.point([0.0; 3]))
+            .inspect(|point| assert_eq!([point[1], point[2]], [0.0, 0.0]))
+            .map(|point| point[0].round() as i64)
+            .collect();
+        at.sort_unstable();
+        at.dedup();
+        // Seven places, with the original in the middle.
+        assert_eq!(at, [-30, -20, -10, 0, 10, 20, 30]);
+    }
+}
