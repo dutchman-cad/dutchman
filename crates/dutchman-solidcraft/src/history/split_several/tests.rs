@@ -376,10 +376,7 @@ fn a_chain_with_a_construction_curve_or_a_gap_stops_the_split() {
 
 /// The sketch curves `drawn` (start, end, and kind) on the plane Y = 5, with U along X and V along
 /// Z, and the splitting tools that pick them.
-fn sketched<'a>(
-    model: &'a Value,
-    drawn: &[(P2, P2, &'static str)],
-) -> (Context<'a>, Vec<Value>) {
+fn sketched<'a>(model: &'a Value, drawn: &[(P2, P2, &'static str)]) -> (Context<'a>, Vec<Value>) {
     let mut ctx = Context::testing(model);
     let (mut points, mut shapes, mut tools) = (Vec::new(), BTreeMap::new(), Vec::new());
     for (index, (start, end, kind)) in drawn.iter().enumerate() {
@@ -468,10 +465,13 @@ fn separate_lines_without_extension_have_to_reach_past_the_body() {
 #[test]
 fn a_box_that_leaves_out_a_stored_piece_does_not_prove_line_reach() {
     let model = json!({});
-    let (ctx, tools) = sketched(&model, &[
-        ([10.0, -5.0], [10.0, 15.0], "line"),
-        ([20.0, 15.0], [20.0, -5.0], "line"),
-    ]);
+    let (ctx, tools) = sketched(
+        &model,
+        &[
+            ([10.0, -5.0], [10.0, 15.0], "line"),
+            ([20.0, 15.0], [20.0, -5.0], "line"),
+        ],
+    );
     let pieces = [block("outside", [0.0; 3], [30.0, 20.0, 15.0])];
     let why = reach_past(&tools, Some(ANGLE_ROOM), &pieces, &ctx).unwrap_err();
     assert!(why.contains("size of the body"), "{why}");

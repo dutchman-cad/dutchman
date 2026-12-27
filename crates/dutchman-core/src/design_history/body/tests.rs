@@ -192,7 +192,7 @@ fn a_body_split_by_sketch_curves_names_its_tool() {
         json!({"target":{"kind":"sketch_entity","value":id},
         "native":{"codec":"f3d","value":{"kind":"integers","value":[4]}}})
     };
-    let why = normalize(
+    let row = normalize(
         &json!({"kind":"split","value":{"native_options":{},"source_settings":{},
         "mode":{"kind":"by_tools",
             "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
@@ -205,8 +205,13 @@ fn a_body_split_by_sketch_curves_names_its_tool() {
             "method":{"kind":"project","value":{"kind":"sketch_normal"}},
             "kept":{"kind":"all","value":{"form":"bodies"}}}}}),
     )
-    .unwrap_err();
-    assert!(why.contains("by sketch curves"), "{why}");
+    .unwrap();
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"several","value":[
+            {"kind":"sketch_curve","value":{"curve":"test:sketch:line#1"}},
+            {"kind":"sketch_curve","value":{"curve":"test:sketch:line#2"}}]})
+    );
 }
 
 #[test]
@@ -3067,10 +3072,13 @@ fn several_splitting_planes_are_earlier_datums_of_the_same_component() {
     assert!(why.contains("another component"), "{why}");
 }
 
-
 #[test]
 fn planes_and_curves_together_keep_the_extension_off_setting() {
-    let row = normalize(&split_by_picks(json!([plane_pick("b"), curve_pick("one")]), "off")).unwrap();
+    let row = normalize(&split_by_picks(
+        json!([plane_pick("b"), curve_pick("one")]),
+        "off",
+    ))
+    .unwrap();
     assert_eq!(row["value"]["extend"], false);
     assert_eq!(row["value"]["tool"]["value"].as_array().unwrap().len(), 2);
 }

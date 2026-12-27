@@ -1741,7 +1741,11 @@ pub(super) fn split(
 
 /// The plane of a splitting tool given as a plane, as a point on it and its unit normal: an
 /// earlier datum feature, or an origin plane by its own frame. `what` names it in reasons.
-pub(super) fn plane_tool(tool: &Value, ctx: &Context, what: &str) -> Result<([f64; 3], [f64; 3]), String> {
+pub(super) fn plane_tool(
+    tool: &Value,
+    ctx: &Context,
+    what: &str,
+) -> Result<([f64; 3], [f64; 3]), String> {
     let frame = match tool.pointer("/value/frame") {
         Some(frame) => frame.clone(),
         None => tool

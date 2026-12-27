@@ -52922,7 +52922,6 @@ fn a_body_split_by_a_line_that_is_not_extended_is_cut_as_it_is_drawn() {
     );
 }
 
-
 #[test]
 fn separate_lines_without_extension_convert_alone_and_with_a_plane() {
     let _integration_test = crate::parallel_test();
@@ -52932,33 +52931,69 @@ fn separate_lines_without_extension_convert_alone_and_with_a_plane() {
             let planes = cube_split_in_one_step(false, true, [-1.0, 11.0], "off");
             let drawn = unshared_value(&lines.ir).unwrap();
             let mut wire = unshared_value(&planes.ir).unwrap();
-            let tool = drawn["model"]["sketches"].as_array().unwrap().iter()
-                .find(|s| s["id"] == TOOL_SKETCH).unwrap().clone();
+            let tool = drawn["model"]["sketches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == TOOL_SKETCH)
+                .unwrap()
+                .clone();
             wire["model"]["sketches"].as_array_mut().unwrap().push(tool);
-            wire["model"]["sketch_entities"].as_array_mut().unwrap().extend(
-                drawn["model"]["sketch_entities"].as_array().unwrap().iter()
-                    .filter(|c| c["sketch"] == TOOL_SKETCH).cloned());
-            let definition = drawn["model"]["features"].as_array().unwrap().iter()
-                .find(|f| f["id"] == "f3d:model:feature#3").unwrap()["definition"].clone();
-            wire["model"]["features"].as_array_mut().unwrap().iter_mut()
-                .find(|f| f["id"] == "f3d:model:feature#3").unwrap()["definition"] = definition;
+            wire["model"]["sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .extend(
+                    drawn["model"]["sketch_entities"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|c| c["sketch"] == TOOL_SKETCH)
+                        .cloned(),
+                );
+            let definition = drawn["model"]["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["id"] == "f3d:model:feature#3")
+                .unwrap()["definition"]
+                .clone();
+            wire["model"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|f| f["id"] == "f3d:model:feature#3")
+                .unwrap()["definition"] = definition;
             let edited = common::legacy::from_str(&wire.to_string()).unwrap();
             let mut wire = unshared_value(&edited).unwrap();
-            let split = wire["design"]["features"].as_array_mut().unwrap().iter_mut()
-                .find(|f| f["id"] == "f3d:model:feature#4").unwrap();
+            let split = wire["design"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|f| f["id"] == "f3d:model:feature#4")
+                .unwrap();
             let mode = &mut split["definition"]["operation"]["value"]["mode"];
             mode["method"] = json!({"kind":"project","value":{"kind":"sketch_normal"}});
             mode["tools"]["tools"]["picks"]["value"][0]["target"] =
                 json!({"kind":"sketch_entity","value":"f3d:model:sketch-entity#91"});
-            Model { ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(), ..planes }
+            Model {
+                ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+                ..planes
+            }
         } else {
             lines
         };
         let (document, report) = convert(&model, &cut_writer());
-        let splits: Vec<_> = document["features"].as_array().unwrap().iter()
-            .filter(|f| f["type"] == "split").collect();
+        let splits: Vec<_> = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "split")
+            .collect();
         assert_eq!(splits.len(), 2, "{report:?}");
-        assert!(splits.iter().all(|f| f.get("sketch").is_none()), "{splits:?}");
+        assert!(
+            splits.iter().all(|f| f.get("sketch").is_none()),
+            "{splits:?}"
+        );
         assert_volumes(&model, &[300.0, 300.0, 400.0]);
     }
 }

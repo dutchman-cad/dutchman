@@ -159,9 +159,11 @@ fn reach_past(
 ) -> Result<(), String> {
     let room = room.filter(|(low, high)| {
         pieces.iter().flat_map(|piece| &piece.vertices).all(|at| {
-            at.iter().zip(low.iter().zip(high)).all(|(at, (low, high))| {
-                (*low - super::sketch::GAP..=*high + super::sketch::GAP).contains(at)
-            })
+            at.iter()
+                .zip(low.iter().zip(high))
+                .all(|(at, (low, high))| {
+                    (*low - super::sketch::GAP..=*high + super::sketch::GAP).contains(at)
+                })
         })
     });
     let curves = tools
