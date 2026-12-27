@@ -761,6 +761,12 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
 
+The mirrored-placement checks in `crates/dutchman-solidcraft/tests/all/assembly.rs`
+build an invented L plate with a square blind hole entirely in code. The boundary
+uses planar faces and straight edges; the optional history extrudes the L and cuts
+the blind hole. Product definitions and placements are synthetic CADIR records.
+No native CAD file, external design, or additional fixture is used.
+
 ### Open surfaces beside a solid
 
 `../support/open_surfaces.rs` generates synthetic STEP in memory from round coordinates:
