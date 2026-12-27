@@ -5,7 +5,7 @@ use crate::update::package::replace;
 use crate::update::package::{download, verify};
 use crate::updates::say;
 use serde::Deserialize;
-use std::{collections::BTreeMap, io::Read, path::Path};
+use std::{collections::BTreeMap, path::Path};
 
 const RELEASES: &str = "https://github.com/dutchman-cad/dutchman-electronics/releases";
 const LIMIT: u64 = 256 << 20;
@@ -37,24 +37,12 @@ fn version(v: &str) -> Option<(u64, u64, u64)> {
     );
     parts.next().is_none().then_some(result)
 }
+#[cfg(test)]
 fn target(os: &str, arch: &str, env: &str) -> Option<&'static str> {
-    match (os, arch, env) {
-        ("windows", "x86_64", "msvc") => Some("x86_64-pc-windows-msvc"),
-        ("macos", "x86_64" | "aarch64", _) => Some("macos-universal"),
-        ("linux", "x86_64", "gnu") => Some("x86_64-unknown-linux-gnu"),
-        ("linux", "aarch64", "gnu") => Some("aarch64-unknown-linux-gnu"),
-        _ => None,
-    }
+    dutchman_core::module_package::target(os, arch, env)
 }
 pub(crate) fn platform() -> Option<&'static str> {
-    let env = if cfg!(target_env = "gnu") {
-        "gnu"
-    } else if cfg!(target_env = "msvc") {
-        "msvc"
-    } else {
-        ""
-    };
-    target(std::env::consts::OS, std::env::consts::ARCH, env)
+    dutchman_core::module_package::platform()
 }
 impl Manifest {
     pub(crate) fn newer(&self, current: &str) -> Result<bool, String> {
@@ -150,79 +138,19 @@ fn downloaded_info(path: &Path) -> Result<dutchman_core::module::Info, String> {
         .map_err(|_| say(Text::ModuleUpdateDownloadedNotRunnable, &[]))
 }
 fn extract(archive: &Path, expected: &str, zip: bool) -> Result<Vec<u8>, String> {
-    let file = std::fs::File::open(archive).map_err(|e| e.to_string())?;
-    if zip {
-        let mut zip = zip::ZipArchive::new(file).map_err(|e| e.to_string())?;
-        if zip.len() > 1024 {
-            return Err(say(Text::ModuleUpdateArchiveTooManyEntries, &[]));
+    use dutchman_core::module_package::{extract, ArchiveError};
+    extract(archive, expected, zip, false, LIMIT).map_err(|error| match error {
+        ArchiveError::TooManyEntries => say(Text::ModuleUpdateArchiveTooManyEntries, &[]),
+        ArchiveError::TooLarge => say(Text::ModuleUpdateArchiveTooLarge, &[]),
+        ArchiveError::HeaderUnreadable | ArchiveError::ExtraEntries => {
+            say(Text::ModuleUpdateArchiveUnreadable, &[])
         }
-        let entry = zip.by_name(expected).map_err(|e| e.to_string())?;
-        if !entry.is_file() {
-            return Err(say(Text::ModuleUpdateProgramMissing, &[]));
-        }
-        let mut bytes = Vec::new();
-        entry
-            .take(LIMIT + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|e| e.to_string())?;
-        if bytes.len() as u64 > LIMIT {
-            return Err(say(Text::ModuleUpdateProgramTooLarge, &[]));
-        }
-        return Ok(bytes);
-    }
-    // Read bounded tar records, never unpack paths or links onto disk.
-    let mut tar = flate2::read::GzDecoder::new(file).take(LIMIT + 1);
-    let mut total = 0u64;
-    for _ in 0..1024 {
-        let mut header = [0u8; 512];
-        tar.read_exact(&mut header).map_err(|e| e.to_string())?;
-        total = total
-            .checked_add(512)
-            .filter(|n| *n <= LIMIT)
-            .ok_or_else(|| say(Text::ModuleUpdateArchiveTooLarge, &[]))?;
-        if header.iter().all(|b| *b == 0) {
-            return Err(say(Text::ModuleUpdateProgramMissing, &[]));
-        }
-        let field = |start, end| {
-            header
-                .get(start..end)
-                .ok_or_else(|| say(Text::ModuleUpdateArchiveUnreadable, &[]))
-        };
-        let name = std::str::from_utf8(field(0, 100)?)
-            .map_err(|e| e.to_string())?
-            .trim_end_matches('\0');
-        let size = u64::from_str_radix(
-            std::str::from_utf8(field(124, 136)?)
-                .map_err(|e| e.to_string())?
-                .trim_matches(['\0', ' ']),
-            8,
-        )
-        .map_err(|e| e.to_string())?;
-        let padded = size
-            .checked_add(511)
-            .map(|n| n / 512 * 512)
-            .ok_or_else(|| say(Text::ModuleUpdateArchiveTooLarge, &[]))?;
-        total = total
-            .checked_add(padded)
-            .filter(|n| *n <= LIMIT)
-            .ok_or_else(|| say(Text::ModuleUpdateArchiveTooLarge, &[]))?;
-        if name == expected {
-            if !matches!(header.get(156), Some(0 | b'0')) {
-                return Err(say(Text::ModuleUpdateProgramNotRegular, &[]));
-            }
-            let mut bytes = Vec::new();
-            tar.take(size)
-                .read_to_end(&mut bytes)
-                .map_err(|e| e.to_string())?;
-            if bytes.len() as u64 != size {
-                return Err(say(Text::ModuleUpdateDownloadEndedEarly, &[]));
-            }
-            return Ok(bytes);
-        }
-        std::io::copy(&mut tar.by_ref().take(padded), &mut std::io::sink())
-            .map_err(|e| e.to_string())?;
-    }
-    Err(say(Text::ModuleUpdateArchiveTooManyEntries, &[]))
+        ArchiveError::Unreadable(why) => why,
+        ArchiveError::ProgramMissing => say(Text::ModuleUpdateProgramMissing, &[]),
+        ArchiveError::ProgramTooLarge => say(Text::ModuleUpdateProgramTooLarge, &[]),
+        ArchiveError::NotRegular => say(Text::ModuleUpdateProgramNotRegular, &[]),
+        ArchiveError::EndedEarly => say(Text::ModuleUpdateDownloadEndedEarly, &[]),
+    })
 }
 fn install(m: &Manifest, folder: &Path) -> Result<(), String> {
     if !m.newer(current().as_ref().map_or("", Installed::version))? {

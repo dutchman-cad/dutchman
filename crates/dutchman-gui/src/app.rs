@@ -46,6 +46,9 @@ pub fn sync_helper_program(app: &Path, search: Option<&std::ffi::OsStr>) -> Opti
     candidates.into_iter().find(|path| path.is_file())
 }
 
+/// A product name, the same in every language.
+const FUSION_NAME: &str = "Fusion";
+
 /// Launches through the helper's single-instance entry point.
 fn activate_sync(
     app: &Path,
@@ -1161,6 +1164,16 @@ impl App {
         outcomes: Vec<(dutchman::addins::Program, crate::addins_panel::Outcome)>,
     ) {
         self.updater.addins = crate::addins_panel::Panel::preview(states, running, outcomes);
+        self.updater.combined.locale = crate::i18n::current_locale();
+        self.updater.open_settings_for_test();
+    }
+
+    /// Opens Settings with the Community modules section open on invented modules in a fixed
+    /// state (UI tests and screenshots only). Nothing is read, fetched, or installed.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_modules(&mut self, scene: crate::modules_panel::Scene) {
+        self.updater.modules = crate::modules_panel::Panel::preview(scene);
         self.updater.combined.locale = crate::i18n::current_locale();
         self.updater.open_settings_for_test();
     }
@@ -2838,17 +2851,27 @@ impl App {
                     self.batch_report_finished = self.inputs.iter().any(|path| path.is_dir())
                         && self.rows.iter().any(|row| row.report.is_some());
                     if let Some(path) = self.diagnostic_path.clone() {
-                        let failed = self.row_logs.iter().any(|(index, log)| {
-                            log == &path
-                                && self
-                                    .rows
-                                    .get(*index)
-                                    .is_some_and(|r| r.status != Status::Converted)
-                        });
+                        // The worst result of the files in this log; a file without a report
+                        // has failed.
+                        let results = |wanted: &str| {
+                            self.row_logs.iter().any(|(index, log)| {
+                                log == &path
+                                    && self.rows.get(*index).is_some_and(|row| {
+                                        row.status != Status::Converted
+                                            && row
+                                                .report
+                                                .as_ref()
+                                                .map_or("failed", dutchman::diagnostics::log_result)
+                                                == wanted
+                                    })
+                            })
+                        };
                         let result = if self.diagnostic_stopped {
                             "stopped"
-                        } else if failed {
+                        } else if results("failed") {
                             "failed"
+                        } else if results("incomplete") {
+                            "incomplete"
                         } else {
                             "converted"
                         };
@@ -4999,6 +5022,8 @@ impl App {
                 dutchman::OutputFormat::Solidworks => {
                     crate::i18n::current_text(crate::i18n::Text::SolidWorksMacroNotSupportedYet)
                 }
+                // Not offered in the list below while the writer is off.
+                dutchman::OutputFormat::Fusion => FUSION_NAME,
             })
             .show_ui(ui, |ui| {
                 ui.selectable_value(
@@ -9562,7 +9587,12 @@ mod tests {
 
     #[test]
     fn run_log_completion_renames_only_its_rows_and_marks_stopped() {
-        for stopped in [false, true] {
+        let incomplete = json!({"ok": false, "reason": {"kind": "incomplete"}});
+        for (stopped, report, ending) in [
+            (false, json!({"ok": false}), "_failed.jsonl"),
+            (false, incomplete.clone(), "_incomplete.jsonl"),
+            (true, incomplete, "_stopped.jsonl"),
+        ] {
             let dir = tempfile::tempdir().unwrap();
             let running = dir
                 .path()
@@ -9583,7 +9613,7 @@ mod tests {
                         input: PathBuf::from("synthetic.f3d"),
                         output: None,
                         status: Status::Failed,
-                        report: Some(json!({"ok": false})),
+                        report: Some(report.clone()),
                         progress: None,
                         job: None,
                         size: None,
@@ -9614,11 +9644,7 @@ mod tests {
             let card = app.consent.card.as_ref().unwrap();
             assert_eq!(card.log.as_ref(), Some(finished));
             assert!(card.log_ready);
-            assert!(finished.to_str().unwrap().ends_with(if stopped {
-                "_stopped.jsonl"
-            } else {
-                "_failed.jsonl"
-            }));
+            assert!(finished.to_str().unwrap().ends_with(ending), "{finished:?}");
             assert!(!running.exists());
         }
     }
