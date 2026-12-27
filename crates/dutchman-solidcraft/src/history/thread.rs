@@ -3,6 +3,7 @@
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
 
+use super::modify::Picked;
 use super::sketch::{dot, number, unit, v3, V3};
 use super::{describe, name, Context};
 
@@ -114,10 +115,21 @@ pub(super) fn map(
         definition.get("face").ok_or("its thread face is missing")?,
     )?;
     let historical = definition.pointer("/face/kind").and_then(Value::as_str) == Some("historical");
-    let body = face_body(feature, definition, written, ctx);
-    if historical && body.is_none() {
-        return Err("its historical thread needs one earlier named body".to_owned());
-    }
+    let body = match face_body(feature, definition, written, ctx) {
+        Picked::On(name) => Some(name),
+        // The pick is left to its point: the one named body is not the one it is on.
+        Picked::Unnamed => None,
+        Picked::NoName if historical => {
+            return Err("its historical thread needs one earlier named body".to_owned())
+        }
+        Picked::Unproven if historical => {
+            return Err(
+                "the file does not show which of the earlier bodies holds its thread face"
+                    .to_owned(),
+            )
+        }
+        Picked::NoName | Picked::Unproven => None,
+    };
     let nominal = definition
         .get("designation")
         .and_then(Value::as_str)
@@ -749,17 +761,13 @@ fn band_point(ctx: &Context, face: &Value, geometry: &Value) -> Option<(V3, f64,
 }
 
 /// The earlier body the thread's face is on, to scope a pick to it (SolidCraft 0.45 and later);
-/// none when nothing proves it or the target does not scope picks.
-fn face_body(
-    feature: &Value,
-    definition: &Value,
-    written: &[Value],
-    ctx: &Context,
-) -> Option<String> {
+/// no name when the target does not scope picks.
+fn face_body(feature: &Value, definition: &Value, written: &[Value], ctx: &Context) -> Picked {
     if ctx.target_version < crate::SolidCraftVersion::V0_45_0 {
-        return None;
+        return Picked::NoName;
     }
-    super::modify::picked_body(feature, definition.get("face")?, written, ctx)
+    let face = definition.get("face").unwrap_or(&Value::Null);
+    super::modify::picked_body(feature, face, written, ctx)
 }
 
 /// The radius the thread's face had just before the thread, from the thread's input state: the
@@ -1640,7 +1648,62 @@ mod tests {
         // Nothing says which body holds the face.
         model["feature_input_topologies"][0]["face_owners"] = json!([]);
         let why = run(&model).unwrap_err();
-        assert!(why.contains("needs one earlier named body"), "{why}");
+        assert!(why.contains("which of the earlier bodies holds"), "{why}");
+    }
+
+    #[test]
+    fn a_historical_thread_is_refused_when_two_consumed_bodies_share_the_name() {
+        let mut model = model();
+        let surface = model["surfaces"][0]["geometry"]["value"].clone();
+        model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+            "bodies": ["held:1", "held:2", "held:3"], "faces": ["old"],
+            "face_owners": [{"face": "old", "body": "held:1"}],
+            "face_geometry": [{"face": "old", "surface": surface, "reversed": false}]}]);
+        // The slot of the final body names it; the consumed bodies have only their own ids.
+        model["features"] = json!([{"id": "block", "ordinal": 1, "outputs": ["final1"],
+            "source_properties": {"affected_bodies": "1"}}]);
+        let mut d = definition();
+        d["face"] = json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+        let feature = json!({"id": "thread", "ordinal": 4});
+        let run = |second: &str| {
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies
+                .push(("final1".to_owned(), "Box".to_owned()));
+            for (id, name) in [("held:2", second), ("held:3", "Pin")] {
+                ctx.generated_bodies
+                    .push(((format!("made:{id}"), id.to_owned()), name.to_owned()));
+            }
+            map(&feature, &d, &mut ctx, &mut Report::default())
+        };
+        assert_eq!(run("Lid").unwrap()["body"], "Box");
+        let why = run("Box").unwrap_err();
+        assert!(why.contains("which of the earlier bodies holds"), "{why}");
+    }
+
+    #[test]
+    fn a_historical_thread_on_a_body_without_a_name_is_not_put_on_the_only_named_one() {
+        let mut model = model();
+        let surface = model["surfaces"][0]["geometry"]["value"].clone();
+        model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+            "bodies": ["seed", "copy"], "faces": ["old"],
+            "face_owners": [{"face": "old", "body": "copy"}],
+            "face_geometry": [{"face": "old", "surface": surface, "reversed": false}]}]);
+        let mut d = definition();
+        d["face"] = json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+        let feature = json!({"id": "thread"});
+        let run = |model: &Value| {
+            let mut ctx = Context::testing(model);
+            ctx.unnamed_bodies = true;
+            ctx.generated_bodies
+                .push((("made".to_owned(), "seed".to_owned()), "Seed".to_owned()));
+            map(&feature, &d, &mut ctx, &mut Report::default()).unwrap()
+        };
+        assert!(run(&model).get("body").is_none());
+        // Without a sign that another body holds the face, the thread stays on the named one.
+        model["feature_input_topologies"][0]["face_owners"][0]["body"] = json!("seed");
+        assert_eq!(run(&model)["body"], "Seed");
+        model["feature_input_topologies"][0]["face_owners"] = json!([]);
+        assert_eq!(run(&model)["body"], "Seed");
     }
 
     #[test]
@@ -1669,7 +1732,7 @@ mod tests {
         };
         assert_eq!(run(["Lid", "Box", "Lid"]).unwrap()["body"], "Box");
         let why = run(["Box", "Box", "Pin"]).unwrap_err();
-        assert!(why.contains("needs one earlier named body"), "{why}");
+        assert!(why.contains("which of the earlier bodies holds"), "{why}");
     }
 
     fn input_witness_thread() -> (Value, Value) {
@@ -1809,6 +1872,44 @@ mod tests {
         model["feature_input_topologies"][0]["face_geometry"][0]["surface"]["radius"] = json!(5.0);
         let (_, ctx, _) = run(&model, &feature, &d, "0.54.1");
         assert!(ctx.extra.is_empty());
+    }
+
+    #[test]
+    fn the_size_of_a_thread_among_several_bodies_is_set_on_the_one_that_holds_its_face() {
+        let mut model = model();
+        let mut surface = model["surfaces"][0]["geometry"]["value"].clone();
+        surface["radius"] = json!(3.9625);
+        model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+            "bodies": ["seed", "copy"], "faces": ["f"],
+            "face_owners": [{"face": "f", "body": "copy"}],
+            "face_geometry": [{"face": "f", "surface": surface, "reversed": false}]}]);
+        // The final face has the class size already; only the input state has the old one.
+        model["surfaces"][0]["geometry"]["value"]["radius"] = json!(3.933);
+        for curve in model["curves"].as_array_mut().unwrap() {
+            curve["geometry"]["value"]["radius"] = json!(3.933);
+        }
+        let mut d = definition();
+        d["designation"] = json!("M8x1.25");
+        d["diameter"] = json!(8.0);
+        d["pitch"] = json!(1.25);
+        d["major_diameter"] = json!(7.866);
+        for face in [
+            json!({"kind": "historical", "value": {"state": "state", "faces": ["f"]}}),
+            json!({"kind": "faces", "value": ["f"]}),
+        ] {
+            d["face"] = face;
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.54.1".parse().unwrap();
+            for (id, name) in [("seed", "Seed"), ("copy", "Copy")] {
+                ctx.generated_bodies
+                    .push(((format!("made:{id}"), id.to_owned()), name.to_owned()));
+            }
+            let feature = json!({"id": "thread"});
+            map(&feature, &d, &mut ctx, &mut Report::default()).unwrap();
+            assert_eq!(ctx.extra.len(), 1);
+            assert_eq!(ctx.extra[0]["type"], "offset_face");
+            assert_eq!(ctx.extra[0]["body"], "Copy");
+        }
     }
 
     #[test]
