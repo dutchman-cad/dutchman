@@ -220,7 +220,8 @@ final imported shape and reports `the source states no result after this feature
 the source records the face at the opposite end of an identical profile, the extrusion
 starts from the end that the next feature's face or the final shape confirms. Unavailable
 checks and measured mismatches also keep the final imported shape. Surface checks cover up
-to eight bodies; larger states remain refused.
+to 32 bodies after an earlier extrusion, and one body after the last feature that builds;
+larger states remain refused.
 
 Assembly visibility reports count source-hidden placements separately from retained
 editable history. An Info `visibility` note, `N editable-history component placements
@@ -819,7 +820,8 @@ available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
+thickness and inward or outward direction, and an earlier named body: the only one, or the one
+that holds all the removed faces in the model right before the shell. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling.
 

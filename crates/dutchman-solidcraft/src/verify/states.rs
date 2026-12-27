@@ -33,6 +33,15 @@ pub(crate) enum Agreement {
     /// no other body, the source's list is complete, and each agrees closely in its volume and
     /// center of mass as well, and in its face count where both are known. A box alone says nothing about a pocket's depth or place.
     Matches { shape: bool },
+    /// Nothing conflicts, but one replayed body holds several of the stored ones, and only those
+    /// taken together agree with it. That confirms neither this step nor a later one: an error
+    /// that moves material between the bodies hardly shows.
+    Together {
+        /// How many it holds.
+        why: String,
+        /// What tells the two apart when the bodies are counted.
+        apart: String,
+    },
     /// What tells the two apart.
     Differs(String),
 }
@@ -40,7 +49,10 @@ pub(crate) enum Agreement {
 impl Agreement {
     /// Whether anything was compared and nothing conflicts.
     fn agrees(&self) -> bool {
-        matches!(self, Self::Compatible | Self::Matches { .. })
+        matches!(
+            self,
+            Self::Compatible | Self::Matches { .. } | Self::Together { .. }
+        )
     }
 }
 
@@ -100,8 +112,9 @@ pub(crate) fn cut(
 }
 
 /// Compares some of `count` steps, each at the price of one `launch`, of which there are
-/// `budget`: from the last step back while they agree. Once one differs for certain, the steps
-/// before it are halved instead, to find the last one that agrees. `short`: see [`standing`].
+/// `budget`: from the last step back while they agree. Once one differs for certain, or agrees
+/// only with several bodies taken together, the steps before it are halved instead, to find the last
+/// one that agrees by itself: the history may have to stop there. `short`: see [`standing`].
 pub(crate) fn search(
     count: usize,
     budget: usize,
@@ -112,9 +125,13 @@ pub(crate) fn search(
     let mut end = None;
     for at in (0..count).rev().take(budget) {
         let agreement = launch(at);
-        let differs = matches!(agreement, Agreement::Differs(_)) && !short(at);
+        let ends = match agreement {
+            Agreement::Differs(_) => !short(at),
+            Agreement::Together { .. } => true,
+            _ => false,
+        };
         found.push((at, agreement));
-        if differs {
+        if ends {
             end = Some(at);
             break;
         }
@@ -125,7 +142,7 @@ pub(crate) fn search(
         let agreement = launch(middle);
         // A step that says nothing is left behind like one that differs: only a step that
         // agrees lets the history go on past it.
-        if agreement.agrees() {
+        if agreement.agrees() && !matches!(agreement, Agreement::Together { .. }) {
             from = middle.saturating_add(1);
         } else {
             to = middle;
@@ -198,8 +215,8 @@ pub(crate) fn exact_box(stored: &StoredBox) -> Option<Corners> {
     (gap <= allowance(stored.outer)).then_some(stored.outer)
 }
 
-/// Whether a stored volume is known well enough to confirm a shape: its own error is within
-/// what two volumes of one shape may differ by. A looser one can still refute.
+/// Whether a stored volume is known well enough to decide how a step is written: its whole error
+/// is within what two volumes of one shape may differ by. A looser one can still refute.
 pub(crate) fn exact_volume((volume, error): (f64, f64)) -> bool {
     within(error, VOLUME_TOLERANCE * volume.abs())
 }
@@ -300,6 +317,10 @@ fn position_allowance(size: f64) -> f64 {
     (crate::tolerances::POSITION_DIAGONAL_RELATIVE * size).max(crate::tolerances::POSITION_MIN_MM)
 }
 
+/// How much of a stored volume the file may leave open for it still to confirm a shape. On small
+/// and thin bodies the tolerances Fusion states come to between 1e-4 and 3.4e-4.
+const OPEN_VOLUME: f64 = 1e-3;
+
 /// Whether the two agree in every measure of their shape, all of them known closely enough.
 fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     let faces = match (want.faces, got.faces) {
@@ -307,10 +328,14 @@ fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
         _ => true,
     };
     // The mesh's own allowance is right to refute with. On a thin part it is larger than a hole,
-    // so only measures that agree as closely as those of a whole replay confirm.
+    // so only measures that agree as closely as those of a whole replay confirm. The shape is
+    // compared as it is stored: what the file leaves open about it only has to stay small, so
+    // that a badly closed body confirms nothing.
     let volume = want.volume.is_some_and(|(volume, error)| {
         let most = VOLUME_TOLERANCE * volume.abs().max(got.volume.abs());
-        exact_volume((volume, error)) && within((volume - got.volume).abs(), most)
+        within(want.volume_computing, most)
+            && within(error, OPEN_VOLUME * volume.abs())
+            && within((volume - got.volume).abs(), most)
     });
     // A stored center that is known only loosely can refute, not confirm.
     let center = match (want.centroid, got.centroid) {
@@ -382,12 +407,16 @@ fn equal_solids(want: &[Replayed], got: &[Replayed]) -> bool {
 /// list can leave bodies out, so a replay with more is no difference. One with fewer is, unless
 /// the number of stored bodies is no evidence. A stored body of several pieces can be several
 /// bodies in the replay, since STEP brings each piece in by itself, so no difference is certain
-/// with one.
+/// with one. A state that may be short of its last changes excuses a difference already, so there
+/// the bodies are only counted, and never taken together.
 pub(crate) fn compare(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     match compare_whole(stored, replayed) {
-        Agreement::Differs(_) if stored.bodies.iter().any(|body| body.pieces > 1) => {
+        Agreement::Differs(_) | Agreement::Together { .. }
+            if stored.bodies.iter().any(|body| body.pieces > 1) =>
+        {
             Agreement::Unknown
         }
+        Agreement::Together { apart, .. } if stored.may_be_short => Agreement::Differs(apart),
         agreement => agreement,
     }
 }
@@ -402,11 +431,22 @@ fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
         if !stored.counted {
             return Agreement::Unknown;
         }
-        return Agreement::Differs(format!(
+        let apart = format!(
             "the retained features give {} where the source has {} at the same point",
             count(replayed.len()),
             count(bodies.len())
-        ));
+        );
+        return match held_together(bodies, replayed) {
+            Some(held) => Agreement::Together {
+                why: format!(
+                    "one rebuilt body holds {} separate bodies of the source, which agree with it \
+                     only taken together",
+                    held.bodies.len()
+                ),
+                apart,
+            },
+            None => Agreement::Differs(apart),
+        };
     }
     let fits: Vec<Vec<usize>> = bodies
         .iter()
@@ -454,6 +494,147 @@ fn compare_whole(stored: &StoredStep, replayed: &[Replayed]) -> Agreement {
     Agreement::Matches { shape }
 }
 
+/// Several stored bodies that one replayed body holds.
+struct Held<'a> {
+    bodies: Vec<&'a MeasuredBody>,
+    /// Their measures taken together.
+    whole: MeasuredBody,
+    got: &'a Replayed,
+}
+
+/// The several of `bodies` that one body of `replayed` holds, when each other one has a replayed
+/// body of its own. A join in SolidCraft keeps what it adds in the body it joins, also where the
+/// two don't touch; Fusion stores a body for each. `None` unless every box is known, and the
+/// volumes and centers of mass of those held together too, on both sides, and all of that agrees.
+/// A body with a replayed one of its own is compared as ever: a volume or a center not known there
+/// is no conflict.
+fn held_together<'a>(bodies: &'a [MeasuredBody], replayed: &'a [Replayed]) -> Option<Held<'a>> {
+    // A body without an exact box would fit anywhere.
+    let known = |body: &MeasuredBody| {
+        body.bounds
+            .as_ref()
+            .is_some_and(|bounds| exact_box(bounds).is_some())
+    };
+    if !bodies.iter().all(known) {
+        return None;
+    }
+    let mut taken: Vec<Option<usize>> = vec![None; replayed.len()];
+    let fits: Vec<Vec<usize>> = bodies
+        .iter()
+        .map(|want| {
+            replayed
+                .iter()
+                .enumerate()
+                .filter(|(_, got)| conflict(want, got).is_none())
+                .map(|(slot, _)| slot)
+                .collect()
+        })
+        .collect();
+    let mut rest = Vec::new();
+    for (index, want) in bodies.iter().enumerate() {
+        if !place(index, &fits, &mut taken, &mut vec![false; replayed.len()]) {
+            rest.push(want);
+        }
+    }
+    let mut free = taken
+        .iter()
+        .zip(replayed)
+        .filter(|(holder, _)| holder.is_none())
+        .map(|(_, got)| got);
+    let (Some(got), None) = (free.next(), free.next()) else {
+        return None;
+    };
+    got.centroid?;
+    let whole = together(&rest)?;
+    conflict(&whole, got).is_none().then_some(Held {
+        bodies: rest,
+        whole,
+        got,
+    })
+}
+
+/// The measures of one of several bodies, each volume and center with its error.
+struct Part {
+    bounds: Corners,
+    volume: (f64, f64),
+    center: ([f64; 3], f64),
+}
+
+/// Several separate bodies measured as one. `None` for fewer than two, when a measure of one isn't
+/// known closely, or when two of their boxes overlap: the bodies then may as well, and their
+/// volumes don't add up.
+fn together(bodies: &[&MeasuredBody]) -> Option<MeasuredBody> {
+    let (mut low, mut high) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    let (mut volume, mut volume_error, mut volume_computing) = (0.0, 0.0, 0.0);
+    let mut parts: Vec<Part> = Vec::new();
+    for body in bodies {
+        let bounds = exact_box(body.bounds.as_ref()?)?;
+        if parts.iter().any(|other| overlap(other.bounds, bounds)) {
+            return None;
+        }
+        let measured = body
+            .volume
+            .filter(|measured| measured.0 > 0.0 && exact_volume(*measured))?;
+        let (center, center_error) = body
+            .centroid
+            .filter(|(_, error)| within(*error, position_allowance(diagonal(bounds))))?;
+        for (side, at) in low.iter_mut().zip(bounds.0) {
+            *side = side.min(at);
+        }
+        for (side, at) in high.iter_mut().zip(bounds.1) {
+            *side = side.max(at);
+        }
+        volume += measured.0;
+        volume_error += measured.1.max(0.0);
+        volume_computing += body.volume_computing.max(0.0);
+        parts.push(Part {
+            bounds,
+            volume: measured,
+            center: (center, center_error.max(0.0)),
+        });
+    }
+    if parts.len() < 2 || !volume.is_finite() {
+        return None;
+    }
+    let mut center = [0.0; 3];
+    for part in &parts {
+        for (sum, at) in center.iter_mut().zip(part.center.0) {
+            *sum += at * part.volume.0 / volume;
+        }
+    }
+    // Each body moves the common center by its share of the volume, and by what its own volume
+    // may be off, at its distance from there.
+    let center_error: f64 = parts
+        .iter()
+        .map(|part| {
+            let ((own, error), (at, at_error)) = (part.volume, part.center);
+            (own * at_error + error.max(0.0) * super::center_distance(&at, &center)) / volume
+        })
+        .sum();
+    Some(MeasuredBody {
+        id: String::new(),
+        bounds: Some(StoredBox {
+            outer: (low, high),
+            inner: Some((low, high)),
+        }),
+        faces: None,
+        volume: Some((volume, volume_error)),
+        centroid: Some((center, center_error)),
+        volume_computing,
+        pieces: bodies.iter().map(|body| body.pieces).sum(),
+        as_it_ends: false,
+    })
+}
+
+/// Whether two boxes share more than a side.
+fn overlap(a: Corners, b: Corners) -> bool {
+    let most = crate::tolerances::POSITION_MIN_MM;
+    a.0.iter()
+        .zip(a.1)
+        .zip(b.0.iter().zip(b.1))
+        .all(|((a_low, a_high), (b_low, b_high))| a_high.min(b_high) - a_low.max(*b_low) > most)
+}
+
 /// The bodies on both sides of a step: the ones the source stores and the ones the replay has.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Side<'a> {
@@ -468,13 +649,25 @@ pub(crate) fn idle(before: Side<'_>, after: Side<'_>) -> Option<(f64, f64)> {
     if !unchanged(before.replayed, after.replayed) {
         return None;
     }
+    // A replayed body that holds several stored ones shows a change of one in its whole volume.
+    let held = (before.stored.bodies.len() > before.replayed.len())
+        .then(|| held_together(&before.stored.bodies, before.replayed))
+        .flatten();
+    let nearer =
+        |got: &Replayed, old: f64, new: f64| (got.volume - old).abs() < (got.volume - new).abs();
     changed(before.stored, after.stored)
         .find(|(was, old, new)| {
             // The replay has to hold the body as it was. One it holds as the step leaves it
             // already has the change, from an earlier feature.
-            before.replayed.iter().any(|got| {
-                conflict(was, got).is_none() && (got.volume - old).abs() < (got.volume - new).abs()
-            })
+            before
+                .replayed
+                .iter()
+                .any(|got| conflict(was, got).is_none() && nearer(got, *old, *new))
+                || held.as_ref().is_some_and(|held| {
+                    let whole = held.whole.volume.map(|(volume, _)| volume);
+                    held.bodies.iter().any(|body| body.id == was.id)
+                        && whole.is_some_and(|whole| nearer(held.got, whole, whole - old + new))
+                })
         })
         .map(|(_, old, new)| (old, new))
 }
@@ -586,6 +779,7 @@ mod tests {
         let bounds = ([x, 0.0, 0.0], [x + 10.0, 10.0, 10.0]);
         (
             MeasuredBody {
+                volume_computing: 0.0,
                 id: format!("synthetic:body#{x}"),
                 bounds: Some(StoredBox {
                     outer: bounds,
@@ -656,6 +850,7 @@ mod tests {
     fn an_unmeasured_stored_body_is_counted_but_never_a_match() {
         let (want, got) = cube_at(0.0);
         let unmeasured = MeasuredBody {
+            volume_computing: 0.0,
             id: "synthetic:body#unmeasured".to_owned(),
             bounds: None,
             faces: None,
@@ -775,6 +970,176 @@ mod tests {
     }
 
     #[test]
+    fn one_body_that_holds_several_stored_ones_agrees_with_them_together() {
+        // The cubes at 0 and 50 mm, kept in one body by a join.
+        let (first, one) = cube_at(0.0);
+        let (second, _) = cube_at(50.0);
+        let joined = Replayed {
+            bounds: ([0.0; 3], [60.0, 10.0, 10.0]),
+            faces: Some(12),
+            volume: 2000.0,
+            area: Some(1200.0),
+            centroid: Some([30.0, 5.0, 5.0]),
+        };
+        let stored = [first.clone(), second.clone()];
+        let together = |stored: &[MeasuredBody], replayed: &[Replayed]| {
+            let agreement = against(stored, replayed);
+            assert!(!proves_holes(
+                &StoredStep {
+                    bodies: stored.to_vec(),
+                    counted: true,
+                    complete: true,
+                    may_be_short: false,
+                },
+                replayed
+            ));
+            matches!(agreement, Agreement::Together { ref why, ref apart }
+                if why.contains("holds 2 separate") && apart.contains("where the source has"))
+        };
+        assert!(together(&stored, &[joined]));
+        // Beside a body of its own, in any order.
+        let (third, alone) = cube_at(200.0);
+        let three = [third.clone(), first.clone(), second.clone()];
+        assert!(together(&three, &[joined, alone]));
+        assert!(together(&three, &[alone, joined]));
+        // Not when that one differs, nor when two bodies each hold several.
+        let (_, elsewhere) = cube_at(300.0);
+        why(against(&three, &[joined, elsewhere]));
+
+        let differs = |got: Replayed| {
+            let why = why(against(&stored, &[got]));
+            assert!(
+                why.contains("1 body where the source has 2 bodies"),
+                "{why}"
+            );
+        };
+        differs(Replayed {
+            volume: 1900.0,
+            ..joined
+        });
+        // The same box and volume, but the second cube's material is nearer the first.
+        differs(Replayed {
+            centroid: Some([25.0, 5.0, 5.0]),
+            ..joined
+        });
+        differs(Replayed {
+            bounds: ([0.0; 3], [60.0, 10.0, 14.0]),
+            ..joined
+        });
+        differs(Replayed {
+            centroid: None,
+            ..joined
+        });
+        differs(one);
+    }
+
+    #[test]
+    fn several_stored_bodies_need_every_measure_and_room_of_their_own() {
+        let (first, _) = cube_at(0.0);
+        let (second, _) = cube_at(50.0);
+        let joined = Replayed {
+            bounds: ([0.0; 3], [60.0, 10.0, 10.0]),
+            faces: Some(12),
+            volume: 2000.0,
+            area: Some(1200.0),
+            centroid: Some([30.0, 5.0, 5.0]),
+        };
+        let with = |change: fn(&mut MeasuredBody)| {
+            let mut second = second.clone();
+            change(&mut second);
+            against(&[first.clone(), second], &[joined])
+        };
+        assert!(matches!(with(|_| {}), Agreement::Together { .. }));
+        why(with(|body| body.bounds = None));
+        why(with(|body| body.volume = None));
+        why(with(|body| body.centroid = None));
+        // Known, but not closely.
+        why(with(|body| body.volume = Some((1000.0, 100.0))));
+        why(with(|body| body.centroid = Some(([55.0, 5.0, 5.0], 5.0))));
+        why(with(|body| {
+            if let Some(bounds) = &mut body.bounds {
+                bounds.inner = None;
+            }
+        }));
+        // Two bodies that share half their room: the volumes add up to more than there is, also
+        // when the replay weighs as much.
+        let (near, _) = cube_at(5.0);
+        let doubled = Replayed {
+            bounds: ([0.0; 3], [15.0, 10.0, 10.0]),
+            centroid: Some([7.5, 5.0, 5.0]),
+            ..joined
+        };
+        why(against(&[first.clone(), near], &[doubled]));
+        // Two that only touch are separate.
+        let (beside, _) = cube_at(10.0);
+        let touching = Replayed {
+            bounds: ([0.0; 3], [20.0, 10.0, 10.0]),
+            centroid: Some([10.0, 5.0, 5.0]),
+            ..joined
+        };
+        assert!(matches!(
+            against(&[first, beside], &[touching]),
+            Agreement::Together { .. }
+        ));
+    }
+
+    #[test]
+    fn bodies_are_only_counted_where_the_state_is_no_firm_evidence() {
+        let (first, _) = cube_at(0.0);
+        let (second, _) = cube_at(50.0);
+        let joined = Replayed {
+            bounds: ([0.0; 3], [60.0, 10.0, 10.0]),
+            faces: Some(12),
+            volume: 2000.0,
+            area: Some(1200.0),
+            centroid: Some([30.0, 5.0, 5.0]),
+        };
+        let mut step = StoredStep {
+            bodies: vec![first, second],
+            counted: true,
+            complete: true,
+            may_be_short: false,
+        };
+        assert!(matches!(
+            compare(&step, &[joined]),
+            Agreement::Together { .. }
+        ));
+        // A pattern whose stored state can lack its last changes: the difference is excused.
+        step.may_be_short = true;
+        assert!(why(compare(&step, &[joined])).contains("1 body where the source has 2 bodies"));
+        // One stored body of two pieces makes the number of bodies no evidence at all.
+        for may_be_short in [false, true] {
+            step.may_be_short = may_be_short;
+            if let Some(body) = step.bodies.last_mut() {
+                body.pieces = 2;
+            }
+            assert_eq!(compare(&step, &[joined]), Agreement::Unknown);
+        }
+    }
+
+    #[test]
+    fn a_step_compared_together_lets_the_history_go_on() {
+        let together = Agreement::Together {
+            why: "two".to_owned(),
+            apart: "1 of 2".to_owned(),
+        };
+        let steps = |last: Agreement| [SHAPE, together.clone(), last];
+        assert_eq!(cut(&steps(SHAPE), |_| false, |_| false), None);
+        // What follows is compared as ever, and stops the history after that step.
+        assert_eq!(
+            cut(
+                &steps(Agreement::Differs("wrong".to_owned())),
+                |_| false,
+                |_| false
+            ),
+            Some(Cut {
+                before: 2,
+                differs: 2
+            })
+        );
+    }
+
+    #[test]
     fn material_a_fillet_deletes_inside_the_box_differs_by_volume() {
         let (mut want, mut got) = cube_at(0.0);
         // Free-form faces, so the counts can't tell; the box is unchanged.
@@ -824,13 +1189,41 @@ mod tests {
     }
 
     #[test]
+    fn a_little_that_the_file_leaves_open_does_not_keep_a_shape_from_being_confirmed() {
+        // A 0.6 x 0.6 x 6 mm pin: moving its faces by 5e-5 mm changes the volume by 3e-4 of it.
+        let (mut want, mut got) = cube_at(0.0);
+        let bounds = ([0.0; 3], [0.6, 0.6, 6.0]);
+        want.bounds = Some(StoredBox {
+            outer: bounds,
+            inner: Some(bounds),
+        });
+        want.volume = Some((2.16, 7e-4));
+        want.centroid = Some(([0.3, 0.3, 3.0], 8e-4));
+        (got.bounds, got.volume, got.area) = (bounds, 2.16, Some(15.12));
+        got.centroid = Some([0.3, 0.3, 3.0]);
+        assert_eq!(against(std::slice::from_ref(&want), &[got]), SHAPE);
+        // The volumes still have to agree to 1e-4, inside that margin too.
+        let mut other = got;
+        other.volume = 2.1604;
+        assert_eq!(against(std::slice::from_ref(&want), &[other]), PLACE);
+        // One that was not computed closely, or that the file leaves too open, confirms nothing.
+        let mut loose = want.clone();
+        loose.volume_computing = 7e-4;
+        assert_eq!(against(&[loose], &[got]), PLACE);
+        want.volume = Some((2.16, 0.003));
+        assert_eq!(against(&[want], &[got]), PLACE);
+    }
+
+    #[test]
     fn a_volume_with_a_large_error_refutes_but_never_confirms() {
         let (mut want, mut got) = cube_at(0.0);
         want.faces = None;
         want.volume = Some((1000.0, 100.0));
         // Close enough for its error, which is far above 1e-4 of the volume.
-        got.volume = 950.0;
-        assert_eq!(against(std::slice::from_ref(&want), &[got]), PLACE);
+        for volume in [950.0, 1000.0] {
+            got.volume = volume;
+            assert_eq!(against(std::slice::from_ref(&want), &[got]), PLACE);
+        }
         got.volume = 500.0;
         assert!(why(against(&[want], &[got])).contains("volume is 500.000000"));
         assert!(exact_volume((1000.0, 0.1)) && !exact_volume((1000.0, 0.2)));
@@ -872,6 +1265,37 @@ mod tests {
         let mut failed = cube.clone();
         failed["error"] = serde_json::json!("nonpositive mass or volume");
         assert!(bodies(serde_json::json!([cube, failed])).is_none());
+    }
+
+    #[test]
+    fn a_step_that_changes_nothing_shows_in_a_body_that_holds_several() {
+        let (first, _) = cube_at(0.0);
+        let (second, _) = cube_at(50.0);
+        let joined = Replayed {
+            bounds: ([0.0; 3], [60.0, 10.0, 10.0]),
+            faces: Some(12),
+            volume: 2000.0,
+            area: Some(1200.0),
+            centroid: Some([30.0, 5.0, 5.0]),
+        };
+        // Far too small a change for the allowances of a volume.
+        let mut cut = first.clone();
+        cut.volume = Some((999.99, 0.001));
+        let before = [first.clone(), second.clone()];
+        let idle = |after: &[MeasuredBody], replayed: [&[Replayed]; 2]| {
+            idle_between([&before, after], replayed, false)
+        };
+        let after = [cut.clone(), second];
+        assert_eq!(idle(&after, [&[joined], &[joined]]), Some((1000.0, 999.99)));
+        // Also where the step leaves one body, and the replay lacks the change.
+        assert_eq!(idle(&[cut], [&[joined], &[joined]]), Some((1000.0, 999.99)));
+        // The replay had the change before, or makes it now.
+        let done = Replayed {
+            volume: 1999.99,
+            ..joined
+        };
+        assert_eq!(idle(&after, [&[done], &[done]]), None);
+        assert_eq!(idle(&after, [&[joined], &[done]]), None);
     }
 
     /// [`idle`] for a step that takes `stored` and `replayed` from their first to their second.
@@ -1049,6 +1473,32 @@ mod tests {
                 steps[at] = agreement;
             }
             assert_eq!(cut_of(&steps, &[]), Some((wrong, wrong)));
+        }
+    }
+
+    #[test]
+    fn a_search_finds_the_last_step_before_bodies_taken_together() {
+        let together = || Agreement::Together {
+            why: "two".to_owned(),
+            apart: "1 of 2".to_owned(),
+        };
+        // A join whose pieces stay apart from there to the end, or for the last steps but two.
+        for (first, connected) in [(4, 40), (30, 40), (0, 40), (4, 38)] {
+            let launch = |at: usize| {
+                if (first..connected).contains(&at) {
+                    together()
+                } else {
+                    SHAPE
+                }
+            };
+            let found = search(40, 16, |_| false, launch);
+            assert!(found.len() <= 16);
+            let last = found
+                .iter()
+                .filter(|(at, agreement)| *at < connected && *agreement == SHAPE)
+                .map(|(at, _)| at + 1)
+                .max();
+            assert_eq!(last.unwrap_or(0), first);
         }
     }
 

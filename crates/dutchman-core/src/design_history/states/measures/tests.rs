@@ -187,6 +187,24 @@ fn chain() -> CadIr {
 }
 
 #[test]
+fn what_a_file_leaves_open_is_told_from_how_closely_a_volume_was_computed() {
+    let errors = |linear: f64| {
+        let mut ir = chain();
+        ir.tolerances = cadmpeg_ir::units::Tolerances::new(linear, 1e-6).unwrap();
+        let part = model(ir);
+        let step = states(&part, &[]).after(&part, &feature_id(3)).unwrap();
+        let body = &step.bodies[0];
+        let (volume, error) = body.volume.unwrap();
+        (error / volume, body.volume_computing / volume)
+    };
+    let (close, computed) = errors(1e-6);
+    assert!(close < 1e-4 && computed < 1e-4, "{close} {computed}");
+    // A wide tolerance opens the volume and leaves the computation as it was.
+    let (open, computed) = errors(0.01);
+    assert!(open > 1e-3 && computed < 1e-6, "{open} {computed}");
+}
+
+#[test]
 fn a_chain_of_changes_is_measured_as_whole_states() {
     let part = model(chain());
     let states = states(&part, &[]);
@@ -226,6 +244,76 @@ fn a_body_a_later_step_changes_is_measured_again_and_not_as_it_ends() {
     assert!(last.bodies[0].as_it_ends && !first.bodies[0].as_it_ends);
     // No state after the second feature is stored: unknown, not "no bodies".
     assert_eq!(states.after(&part, &feature_id(2)), None);
+}
+
+/// `geometry` with a construction for the curve `made`, as a part of the curve `source`.
+fn construct(geometry: &mut Value, made: &str, source: &str) {
+    let arenas = geometry.as_object_mut().unwrap();
+    let rows = arenas.entry("procedural_curves").or_insert(json!([]));
+    rows.as_array_mut().unwrap().push(
+        json!({"id": format!("{made}:construction"), "curve": made, "definition": {
+        "kind": "subset", "source": source, "parameter_range": [0.0, 1.0], "sense": true}}),
+    );
+}
+
+/// Adds the curves `ids` to `geometry`, each as the first curve is. No edge lies on them.
+fn loose_curves(geometry: &mut Value, ids: &[&str]) {
+    let rows = geometry["curves"].as_array_mut().unwrap();
+    for id in ids {
+        let mut row = rows[0].clone();
+        row["id"] = json!(id);
+        rows.push(row);
+    }
+}
+
+#[test]
+fn a_changed_support_of_a_construction_changes_only_its_own_body() {
+    let cube = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    let other = moved(&cube, "synthetic:second:", 100.0);
+    let curve = |geometry: &Value| geometry["edges"][0]["carrier"]["curve"].clone();
+    let (ours, theirs) = (curve(&cube), curve(&other));
+    let (ours, theirs) = (ours.as_str().unwrap(), theirs.as_str().unwrap());
+    let mut all = both(&cube, &other);
+    let loose = [
+        "test:model:curve#near",
+        "test:model:curve#far",
+        "test:model:curve#shared",
+        "test:model:curve#free",
+    ];
+    loose_curves(&mut all, &loose);
+    // An edge's curve is part of a curve that is itself part of another, and that one of the
+    // first again. Both bodies reach the shared one.
+    construct(&mut all, ours, "test:model:curve#near");
+    construct(&mut all, "test:model:curve#near", "test:model:curve#far");
+    construct(&mut all, "test:model:curve#far", "test:model:curve#near");
+    construct(&mut all, theirs, "test:model:curve#shared");
+    let edge = cube["edges"][1]["carrier"]["curve"].as_str().unwrap();
+    construct(&mut all, edge, "test:model:curve#shared");
+    let records: cadmpeg_ir::document::Topology = serde_json::from_value(all).unwrap();
+    let held = super::holders(&records);
+    assert_eq!(held.get("test:model:curve#near"), Some(&Some(CUBE)));
+    assert_eq!(held.get("test:model:curve#far"), Some(&Some(CUBE)));
+    assert_eq!(
+        held.get("test:model:curve#far:construction"),
+        Some(&Some(CUBE))
+    );
+    assert_eq!(held.get("test:model:curve#shared"), Some(&None));
+    assert_eq!(held.get("test:model:curve#free"), None);
+    // The bodies a change of one curve alone touches.
+    let touched = |id: &str| {
+        let mut delta = super::StateDelta::default();
+        delta.records.curves = records
+            .curves
+            .iter()
+            .filter(|curve| curve.id.as_str() == id)
+            .cloned()
+            .collect();
+        super::touched(&delta, &[&held])
+            .map(|bodies| bodies.into_iter().map(str::to_owned).collect::<Vec<_>>())
+    };
+    assert_eq!(touched("test:model:curve#far"), Some(vec![CUBE.to_owned()]));
+    assert_eq!(touched("test:model:curve#shared"), None);
+    assert_eq!(touched("test:model:curve#free"), None);
 }
 
 #[test]
@@ -312,6 +400,12 @@ fn a_loss_that_cannot_be_read_makes_every_state_unknown() {
         assert_eq!(states.after(&part, &feature_id(n)), None);
     }
 }
+
+/// The Remove of a component, as cadmpeg names it.
+const REMOVE: &str = "f3d:D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
+
+/// A Mirror Component, as cadmpeg names it.
+const MIRROR: &str = "f3d:71BBEDD5-81F8-4585-816B-05908C207204";
 
 const PART_BODY: &str = "synthetic:other:body#0";
 
@@ -417,6 +511,9 @@ fn occurrences_that_move_later_leave_the_bodies_of_a_component_alone() {
         "f3d:CopyPaste",
         "f3d:NewComponent",
         "f3d:Position",
+        REMOVE,
+        "f3d:d3dc9613-9714-4dbe-99c4-0a76db3327f1",
+        MIRROR,
     ] {
         let (whole, part) = component(native(kind), &[3]);
         let step = states(&whole, &[POSES])
@@ -583,6 +680,29 @@ fn after_a_step_without_a_state_only_bodies_the_design_ends_with_are_compared() 
     // Without the loss, the missing state is one the reader had no doubt about.
     let clean = states(&part, &[]).after(&part, &feature_id(3)).unwrap();
     assert_eq!(clean.bodies.len(), 2);
+}
+
+#[test]
+fn a_component_remove_without_a_state_takes_nothing_from_the_steps_before_it() {
+    let extrude = |sketch| extrude(sketch, Some(blind(2.0)), new_body());
+    let part = model(design_of(
+        [extrude(1), native(REMOVE), extrude(3)],
+        |cube, _| {
+            vec![
+                state(3, &moved(cube, "synthetic:second:", 100.0), &current()),
+                state(1, &moved(cube, "synthetic:third:", 200.0), &after(3)),
+            ]
+        },
+    ));
+    let two = feature_id(2);
+    let text = format!("the state after feature {two} is not stated: its scope tail is not read. The item is taken to commit no history state, and the states of the other items are their own stored states.");
+    let unread = states(&part, &[("history.state-unread", &text)]);
+    let first = unread.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(first.bodies.len(), 3);
+    assert!(first.counted && first.complete);
+    // The Remove may have changed a body, so the step after it is not sure.
+    let last = unread.after(&part, &feature_id(3)).unwrap();
+    assert!(!last.counted);
 }
 
 #[test]
