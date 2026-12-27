@@ -106,7 +106,7 @@ specific blockers. The selected input faces must exist before shelling removes t
 Revolves and sweeps with unread Boolean targets stay editable only when exactly one
 stored input state holds exactly one body before the step. Named targets can be omitted
 when they name every input body. The same proof applies to lofts and solid primitives.
-Ambiguous inputs, pinned or current targets, and native selection records remain refused.
+Ambiguous inputs, pinned targets, current targets, and native selection records remain refused.
 
 A through-all extrusion cut needs an earlier named body. Features replay in neutral
 ordinal order even when stored in a different order. When no earlier producer supplies a
