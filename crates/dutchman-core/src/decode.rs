@@ -904,34 +904,25 @@ fn decode_onshape(
         &mut refusal,
     );
     let reason = match routed {
-        Ok(model) => {
-            // Partial rollback boundaries cannot establish historical producer identity.
-            // Keep the established reader until the codec can state that evidence.
-            let incomplete = report.losses().iter().any(|loss| {
-                matches!(
-                    loss.code.as_deref(),
-                    Some("onshape/history.evaluation-boundary-partial")
-                        | Some("onshape/history.not-supported")
-                )
-            });
-            if !incomplete && crate::onshape::is_assembly(bytes) {
-                // Below design depth nothing is built from the model.
-                if depth != DecodeDepth::Design {
-                    return Ok(model);
-                }
-                return onshape_assembly(
-                    format,
-                    codec_id,
-                    path,
-                    bytes,
-                    policy,
-                    planning,
-                    model,
-                    &original_report,
-                    report,
-                    progress,
-                );
+        Ok(model) if crate::onshape::is_assembly(bytes) => {
+            // Below design depth nothing is built from the model.
+            if depth != DecodeDepth::Design {
+                return Ok(model);
             }
+            return onshape_assembly(
+                format,
+                codec_id,
+                path,
+                bytes,
+                policy,
+                planning,
+                model,
+                &original_report,
+                report,
+                progress,
+            );
+        }
+        Ok(model) => {
             // Some options are left out of cadmpeg's history without refusing their step.
             let arena = DecodeArena::new();
             let (ctx, _) =
@@ -941,13 +932,10 @@ fn decode_onshape(
             let dropped = dropped?;
             // The steps of a list that does not read cannot be checked.
             let unread = crate::onshape::shared::feature_list_unread(bytes)?;
-            if !incomplete && dropped.is_none() && !unread {
-                return Ok(model);
-            }
             let why = match dropped {
                 Some(option) => format!("cadmpeg's history leaves out the option {option}"),
                 None if unread => "a feature list cannot be read".to_owned(),
-                None => "cadmpeg's history does not state complete rollback evidence".to_owned(),
+                None => return Ok(model),
             };
             // The file states no rollback position: that holds whichever reader is used. The
             // codec's other history findings are about its own reading, which is not used here.
@@ -982,10 +970,7 @@ fn decode_onshape(
             }
             // Keep typed source history for inspection and diagnosis. The native
             // Onshape namespace remains authoritative for conversion's history view.
-            // An assembly's parts keep the history their own reader gave them.
-            if fallback.assembly.is_none() {
-                fallback.ir.design = model.ir.into_inner().design;
-            }
+            fallback.ir.design = model.ir.into_inner().design;
             return Ok(fallback);
         }
         Err(error) => match refusal {

@@ -192,7 +192,7 @@ fn a_refused_feature_stays_a_native_row_in_the_design_layer() {
 }
 
 #[test]
-fn incomplete_history_keeps_typed_source_and_the_established_conversion_view() {
+fn incomplete_history_keeps_the_codec_conversion_view() {
     let bytes = fixture("unsupported");
     let mut codec_report = Report::default();
     let codec = dutchman_core::read_onshape_codec(
@@ -204,7 +204,7 @@ fn incomplete_history_keeps_typed_source_and_the_established_conversion_view() {
     let (model, _) = read(&bytes);
     let model = model.unwrap();
     assert_eq!(model.ir.design, codec.ir.design);
-    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(read_by_codec(&model));
     assert!(cadmpeg_ir::validate_neutral(&model.ir).unwrap().is_ok());
 }
 
@@ -519,36 +519,44 @@ fn sub_and_leaf(model: &Model) -> (usize, usize) {
     (sub, 1 - sub)
 }
 
-/// Stored states after a step leave cadmpeg's rollback evidence incomplete, so the in-tree reader
-/// reads the assembly: every part at its position in the whole assembly, without subassemblies.
+/// Stored states after a step leave cadmpeg's rollback evidence incomplete, which is no reason
+/// to lose the subassemblies or a history.
 #[test]
-fn an_assembly_with_stored_states_places_every_part_in_one_list() {
-    let (model, report) = read(&with_subassembly(&assembly_of(
-        &fixture("plate-fillet"),
-        false,
-    )));
+fn an_assembly_with_stored_states_keeps_its_subassemblies() {
+    let studio = fixture("plate-fillet");
+    let (single, _) = read(&studio);
+    let single = single.unwrap();
+    let (model, report) = read(&with_subassembly(&assembly_of(&studio, false)));
     let model = model.unwrap();
-    assert!(
-        report.losses().iter().any(|loss| loss
-            .detail
-            .contains("does not state complete rollback evidence")),
-        "{:?}",
-        report.losses()
-    );
+    assert!(in_tree_note(&report).is_none(), "{:?}", report.losses());
+    let (sub, leaf) = sub_and_leaf(&model);
     let assembly = model.assembly.as_ref().unwrap();
-    assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
-    assert!(assembly.parts.iter().all(|part| part.assembly.is_none()));
-    let origin = |index: usize| {
-        let [x, y, z] = assembly.placements[index].transform;
-        [x[3], y[3], z[3]]
+    let inner = assembly.parts[assembly.placements[sub].part]
+        .assembly
+        .as_ref()
+        .unwrap();
+    assert_eq!(inner.placements.len(), 2, "{:?}", report.losses());
+    let world = |index: usize| {
+        dutchman_core::placement::compose(
+            &assembly.placements[sub].transform,
+            &inner.placements[index].transform,
+        )
     };
-    for (index, expected) in [[0., 0., 0.], [40., 20., 3.], [-10., 0., 0.]]
-        .into_iter()
-        .enumerate()
-    {
-        for (actual, expected) in origin(index).into_iter().zip(expected) {
-            assert!((actual - expected).abs() < 1e-9, "{:?}", origin(index));
+    for (transform, expected) in [
+        (world(0), [0., 0., 0.]),
+        (world(1), [40., 20., 3.]),
+        (assembly.placements[leaf].transform, [-10., 0., 0.]),
+    ] {
+        for (row, expected) in transform.iter().zip(expected) {
+            assert!((row[3] - expected).abs() < 1e-9, "{transform:?}");
         }
+    }
+    for part in [
+        &inner.parts[inner.placements[0].part],
+        &assembly.parts[assembly.placements[leaf].part],
+    ] {
+        assert_eq!(design_kinds(part), design_kinds(&single));
+        assert_eq!(part.source_step, single.source_step);
     }
 }
 
@@ -744,7 +752,7 @@ fn assembly_subassembly_placements_keep_saved_world_positions() {
 }
 
 #[test]
-fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
+fn onshape_partial_boundary_keeps_codec_history_and_reasons_once() {
     let bytes = fixture("plate-fillet");
     let path = std::path::Path::new("synthetic.onshape-bundle");
     let mut codec_report = Report::default();
@@ -758,15 +766,14 @@ fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
         .any(|loss| { loss.code.as_deref() == Some("onshape/history.rollback-unread") }));
     let (result, report) = read(&bytes);
     let model = result.unwrap();
-    assert!(model.ir.native.namespace("onshape").is_some());
-    assert!(report.losses().iter().any(|loss| loss
-        .detail
-        .contains("does not state complete rollback evidence")));
-    for loss in codec_report
-        .losses()
-        .iter()
-        .filter(|loss| loss.code.as_deref() == Some("onshape/history.rollback-unread"))
-    {
+    assert!(!model.ir.design.features.is_empty());
+    assert!(read_by_codec(&model));
+    assert!(in_tree_note(&report).is_none());
+    for loss in codec_report.losses().iter().filter(|loss| {
+        loss.code.as_deref().is_some_and(|code| {
+            code.starts_with("onshape/history.") && code != "onshape/history.not-supported"
+        })
+    }) {
         assert_eq!(
             report
                 .losses()
@@ -782,8 +789,12 @@ fn onshape_partial_boundary_fallback_keeps_the_missing_rollback_reason_once() {
 
 /// The features a conversion maps, by name: the model rows of the JSON view.
 fn mapped_features(model: &Model) -> Vec<String> {
-    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let mut rows = wire["model"]["features"].as_array().unwrap().clone();
+    let mut report = Report::default();
+    let Some((projection, _)) = dutchman_core::design_history::project(&model.ir, &mut report)
+    else {
+        return Vec::new();
+    };
+    let mut rows = projection["features"].as_array().unwrap().clone();
     rows.sort_by_key(|row| row["ordinal"].as_u64());
     rows.iter()
         .map(|row| row["name"].as_str().unwrap().to_owned())
@@ -791,11 +802,11 @@ fn mapped_features(model: &Model) -> Vec<String> {
 }
 
 #[test]
-fn a_cut_history_stops_there_when_dutchmans_own_onshape_reader_made_it() {
+fn a_cut_history_stops_there_on_the_codec_route() {
     use dutchman_core::parts;
     let (result, _) = read(&fixture("plate-fillet"));
     let model = result.unwrap();
-    assert!(model.ir.native.namespace("onshape").is_some());
+    assert!(read_by_codec(&model));
     let whole = mapped_features(&model);
     assert_eq!(whole.len(), 3, "{whole:?}");
     assert_eq!(parts::history_length(&model), whole.len());

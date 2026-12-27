@@ -7,12 +7,10 @@ The legacy reader also reads a Part Studio bundle whose history states an option
 leaves out of a step that changes its shape: a flat-pattern extrude, smooth fillet corners, or a revolve end
 that isn’t blind. The codec’s typed source history remains available for diagnosis and inspection
 while the legacy history drives conversion.
-The legacy reader also reads a bundle whose history doesn't state complete rollback evidence or
-has an operand the codec doesn't support yet. A bundle with stored rollback bodies, as
-`dutchman onshape fetch` makes them, is one of these. The legacy reader reads sketches,
-variables, extrudes, revolves, fillets, chamfers, holes, and Derived inserts with the Booleans
-on them; other steps, such as splits, lofts, patterns, mirrors, and custom features, are not
-supported yet from such a bundle.
+It also reads a Part Studio bundle with a feature list that can't be read.
+A Part Studio bundle with incomplete rollback evidence or unsupported history operands keeps the
+codec's history. The legacy reader reads sketches, variables, extrudes, revolves, fillets,
+chamfers, holes, and Derived inserts with the Booleans on them; it does not support other steps.
 A feature with a named missing-evidence diagnostic stops editable replay at that feature;
 earlier features remain editable. An unscoped diagnostic alone does not stop history.
 Malformed containers and resource limits do not trigger the legacy reader.
@@ -22,8 +20,8 @@ blind or through all, and a start offset is blind. Other steps, such as sheet me
 added planes, steps on picked faces, patterns, mirrors, splits, lofts, and custom features,
 and thin walls, other ends, and settings the legacy reader refuses, are not supported yet.
 History stops at such a step, and the report names it (`onshape/history.step-not-supported`).
-An **Assembly** bundle that states complete rollback evidence keeps its subassemblies. Otherwise,
-and when the codec refuses the bundle, the legacy reader reads it and places every part at its
+An **Assembly** bundle keeps its subassemblies, whatever rollback evidence it states. The legacy
+reader reads an assembly only when the codec refuses the bundle; it places every part at its
 position in the whole assembly, without subassemblies.
 The report names each Part Studio of an assembly by its own name.
 In an assembly, a step with such an option is not dropped to the legacy reader: history stops at
@@ -36,7 +34,7 @@ a reason that names it.
 
 Use a **Part Studio** tab link to capture editable construction history, or open an
 existing `.onshape-bundle` to convert it offline. Bundles fetched from **Assembly** links
-convert with each instance at its saved position; see
+convert with their subassemblies and each instance at its saved position; see
 [mates](#assembly-mates).
 
 In the desktop app, choose **Connect Onshape** (or **Onshape connected ✓**), then
