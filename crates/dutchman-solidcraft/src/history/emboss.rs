@@ -168,8 +168,9 @@ mod tests {
 
     /// A boundary edge of the face: its ends, a point between them, and its tangent there.
     fn edge(n: usize, start: [f64; 3], end: [f64; 3], mid: [f64; 3], tangent: [f64; 3]) -> Value {
-        json!({"edge": format!("edge{n}"), "start": start, "end": end, "interior": mid,
-            "tangent": tangent, "faces": ["face"]})
+        let xyz = |[x, y, z]: [f64; 3]| json!({"x": x, "y": y, "z": z});
+        json!({"edge": format!("edge{n}"), "start": xyz(start), "end": xyz(end),
+            "interior": xyz(mid), "tangent": xyz(tangent), "faces": ["face"]})
     }
 
     /// The top of a 40 x 30 plate, 5 thick.
@@ -209,6 +210,14 @@ mod tests {
     }
 
     fn model(surface: &str, edges: Vec<Value>) -> Value {
+        let mut stated = json!({"kind": surface});
+        if surface == "cylinder" {
+            // The reader states a cylinder with its axis and radius, which place the pick on
+            // a wall that has no seam.
+            stated = json!({"kind": surface, "radius": 10.0,
+                "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "axis": {"x": 0.0, "y": 0.0, "z": 1.0}});
+        }
         json!({
             "sketches": [{"id": "mark"}],
             "sketch_entities": [{"id": "ring", "sketch": "mark", "construction": false,
@@ -216,7 +225,7 @@ mod tests {
             "feature_input_topologies": [{"id": "state", "input_of": "emboss",
                 "faces": ["face"], "bodies": ["body"],
                 "face_owners": [{"face": "face", "body": "body"}],
-                "face_geometry": [{"face": "face", "surface": {"kind": surface}}],
+                "face_geometry": [{"face": "face", "surface": stated}],
                 "edge_geometry": edges}],
         })
     }

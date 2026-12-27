@@ -670,10 +670,16 @@ fn a_split_tool_face_is_taken_only_where_its_cached_surface_agrees() {
         row["value"]["tool"]["value"]["value"]["faces"],
         json!(["test:model:face#tool"])
     );
-    // Another plane, or a face the input state does not hold, leaves the tool's place open.
+    // Where the input does not hold the recorded face, the one face on the cached plane is it.
+    let (row, _) = picking("extended", plane(15.0), "test:model:face#gone").unwrap();
+    assert_eq!(
+        row["value"]["tool"]["value"]["value"]["faces"],
+        json!(["test:model:face#tool"])
+    );
+    // A plane no input face lies on leaves the tool's place open, whatever face is recorded.
     for (surface, face) in [
         (plane(16.0), "test:model:face#tool"),
-        (plane(15.0), "test:model:face#gone"),
+        (plane(16.0), "test:model:face#gone"),
     ] {
         let why = picking("extended", surface.clone(), face).unwrap_err();
         assert!(why.contains("\"Extend Splitting Tool\" on"), "{why}");
@@ -2558,14 +2564,17 @@ fn a_split_that_states_its_method_still_keeps_every_piece() {
     let operation = json!({"kind":"split","value":{"native_options":{},"source_settings":{},
         "mode":{"kind":"by_tools","targets":native_picks("body", &["test:model:body#1"]),
             "tools":{"kind":"geometry","tools":{"at":{"kind":"input"},"picks":{"kind":"named",
-                "value":[{"target":{"kind":"feature_result","value":"plane"}}]}},
+                "value":[{"target":{"kind":"feature_result","value":"test:design:feature#plane"}}]}},
                 "extend":{"kind":"off"}},
             "method":{"kind":"intersect"}}}});
     assert!(!leaves_result_unstated(payload(&operation)));
     assert!(!projects_a_sketch(payload(&operation)));
     let row = normalize(&operation).unwrap();
     assert!(row["value"].get("kept").is_none());
-    assert_eq!(row["value"]["tool"]["value"]["plane"], "plane");
+    assert_eq!(
+        row["value"]["tool"]["value"]["plane"],
+        "test:design:feature#plane"
+    );
 }
 
 #[test]

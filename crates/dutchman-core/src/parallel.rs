@@ -227,7 +227,6 @@ mod tests {
 
     /// cadmpeg reads the variable once per process, so each case runs in one of its own.
     #[test]
-    #[allow(clippy::disallowed_methods)]
     fn cadmpeg_keeps_to_the_reader_thread_limit() {
         const CASE: &str = "DUTCHMAN_TEST_READER_THREADS";
         if let Ok(expected) = std::env::var(CASE) {
@@ -238,6 +237,7 @@ mod tests {
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
         let limit = READER_THREADS.min(cpus).to_string();
         for (set, expected) in [(None, limit.as_str()), (Some("3"), "3")] {
+            #[allow(clippy::disallowed_methods)]
             // visible: a test runs its own binary again, from the console running the tests.
             let mut child = std::process::Command::new(std::env::current_exe().unwrap());
             child

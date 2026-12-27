@@ -13,7 +13,7 @@ fn document() -> Value {
     let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
     json!({"design":{
         "scopes":[{"definition":"part","roots":["t"]}],
-        "containers":[{"kind":"ordered","value":{"id":"t","members":[
+        "containers":[{"kind":"ordered","value":{"id":"t","kind":"timeline","members":[
             {"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}],
         "features":[{"id":"sw","name":"Sweep","suppressed":false,
             "definition":{"operation":{"kind":"sweep","value":{
