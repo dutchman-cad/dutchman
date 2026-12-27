@@ -260,6 +260,12 @@ three affected parts and counts the rest; JSON lists all of them under
 count as one part with several placements. If referenced files are also missing, the
 message says both. Suppressed components and their children do not count.
 
+A flexible part has a shape that the assembly solves for one placement, and the part's own file
+does not hold it. Such a placement comes over with the shape of the part's file. The report names
+the component under `missing_geometry` with `flexible_part: true`, and the conversion returns exit
+code 3. A flexible sub-assembly is something else: its parts keep their shape, and only their
+placements are solved.
+
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
 The file's root component stays around its placed parts, including when CADIR stores

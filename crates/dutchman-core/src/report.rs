@@ -642,8 +642,11 @@ pub struct MissingGeometry {
     /// The source shows another object here, once or as several copies, and none of it is in
     /// the design.
     pub missing_copies: Option<MissingCopies>,
-    /// With [`Self::missing_copies`]: the component definitions (CADIR product definition ids)
-    /// it belongs to. Empty when it is in none, and for what a linked file lacks.
+    /// The part is flexible: the assembly gives it a shape that its own file does not have, and
+    /// it has the shape of that file.
+    pub flexible_part: bool,
+    /// With [`Self::missing_copies`] or [`Self::flexible_part`]: the component definitions
+    /// (CADIR product definition ids) it belongs to. Empty when it is in none, and for what a linked file lacks.
     pub held_in: Vec<String>,
 }
 
@@ -784,6 +787,7 @@ impl MissingGeometry {
             && self.volumes.is_empty()
             && self.balls.is_none()
             && self.missing_copies.is_none()
+            && !self.flexible_part
             && !self.first_feature_only
     }
 
@@ -794,9 +798,11 @@ impl MissingGeometry {
             (Some(one), Some(another)) => one == another,
             _ => true,
         };
-        // An empty part that opens as it was written says nothing of the copies it lacks.
+        // An empty part that opens as it was written says nothing of the copies it lacks, and
+        // one with the shape of its file says nothing of the shape it has in the assembly.
         same_file
             && self.missing_copies.is_some() == other.missing_copies.is_some()
+            && self.flexible_part == other.flexible_part
             && (self.own_name(), self.faces, self.solids, self.bodies)
                 == (other.own_name(), other.faces, other.solids, other.bodies)
     }
@@ -844,6 +850,18 @@ impl MissingGeometry {
         // The part is named once, in the first clause.
         let mut said: Vec<String> = Vec::new();
         said.extend(self.missing_copies.map(|copies| copies.words(&name)));
+        if self.flexible_part {
+            said.push(if self.name.trim().is_empty() {
+                "a part of the assembly is flexible and has the shape of its own file here, not \
+                 the shape the assembly gives it, which is not supported yet"
+                    .to_owned()
+            } else {
+                format!(
+                    "{name} is a flexible part and has the shape of its own file here, not the \
+                     shape the assembly gives it, which is not supported yet"
+                )
+            });
+        }
         if self.bodies_missing > 0 {
             let which = self.named_bodies();
             said.push(if self.bodies == 0 {
@@ -1986,19 +2004,24 @@ impl Report {
         self.refresh_check();
     }
 
-    /// Drops the missing copies that `keep` refuses, with the loss that names each: they are in
-    /// a part that is not converted.
+    /// Drops the missing copies and flexible parts that `keep` refuses, with the loss that names
+    /// each: they are in a part that is not converted.
     pub(crate) fn keep_missing_copies(&mut self, keep: impl Fn(&MissingGeometry) -> bool) {
         let mut dropped = std::collections::BTreeSet::new();
         self.missing_geometry.retain(|missing| {
-            let stays = missing.missing_copies.is_none() || keep(missing);
+            let stays =
+                (missing.missing_copies.is_none() && !missing.flexible_part) || keep(missing);
             if !stays {
                 dropped.insert(missing.name.clone());
             }
             stays
         });
-        self.losses.retain(|loss| {
-            loss.code.as_deref() != Some(SHAPE_MISSING) || !dropped.contains(&loss.subject)
+        self.losses.retain(|loss| match loss.code.as_deref() {
+            Some(SHAPE_MISSING) => !dropped.contains(&loss.subject),
+            Some(crate::flexible_parts::NOT_TRANSFERRED) => !dropped
+                .iter()
+                .any(|name| !name.is_empty() && loss.detail.contains(&format!("`{name}`"))),
+            _ => true,
         });
         self.refresh_check();
     }

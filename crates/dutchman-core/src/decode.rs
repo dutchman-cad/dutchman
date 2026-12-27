@@ -1600,6 +1600,7 @@ fn decode_native(
     }
     crate::cam_note::record(&ir, report);
     crate::removed_note::record(&ir, report);
+    crate::flexible_parts::record(&ir, &decode_report.losses, report);
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
     edrawings_note(format, report);

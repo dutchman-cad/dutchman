@@ -24,6 +24,7 @@ pub mod camtools;
 mod companion;
 pub mod contents;
 mod decode;
+mod flexible_parts;
 mod removed_note;
 #[doc(hidden)]
 pub use decode::check_design;
