@@ -898,7 +898,11 @@ fn decode_onshape(
                         | Some("onshape/history.not-supported")
                 )
             });
-            if !incomplete && crate::onshape::is_assembly(bytes) {
+            // A region read past a curve that no stored file holds is a guess.
+            let guessed = report.losses().iter().any(|loss| {
+                loss.code.as_deref() == Some("onshape/sketch.region-missing-entity-assumed")
+            });
+            if !incomplete && !guessed && crate::onshape::is_assembly(bytes) {
                 // Below design depth nothing is built from the model.
                 if depth != DecodeDepth::Design {
                     return Ok(model);
@@ -923,11 +927,14 @@ fn decode_onshape(
             let dropped = crate::onshape::option_dropped_by_codec(&ctx, bytes);
             ctx.finish_session().map_err(onshape_failure)?;
             let dropped = dropped?;
-            if !incomplete && dropped.is_none() {
+            if !incomplete && !guessed && dropped.is_none() {
                 return Ok(model);
             }
             let why = match dropped {
                 Some(option) => format!("cadmpeg's history leaves out the option {option}"),
+                None if !incomplete => {
+                    "a sketch region names a curve that no stored file holds".to_owned()
+                }
                 None => "cadmpeg's history does not state complete rollback evidence".to_owned(),
             };
             // The file states no rollback position: that holds whichever reader is used. The

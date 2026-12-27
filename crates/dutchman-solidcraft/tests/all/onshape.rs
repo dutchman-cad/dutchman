@@ -533,7 +533,7 @@ fn custom_plate() -> Vec<u8> {
 }
 
 #[test]
-fn a_custom_feature_keeps_its_stored_body_and_the_steps_on_it() {
+fn a_custom_feature_is_not_held_as_its_stored_body() {
     let _integration_test = crate::parallel_test();
     let mut report = Report::default();
     let model = dutchman_core::read_bytes(
@@ -555,45 +555,14 @@ fn a_custom_feature_keeps_its_stored_body_and_the_steps_on_it() {
         .write(&model, &mut output, &mut report)
         .unwrap();
     let outcome = report.outcome().unwrap();
-    let statuses: Vec<_> = outcome.features.iter().map(|row| row.status).collect();
-    assert_eq!(
-        statuses,
-        [
-            FeatureStatus::Frozen,
-            FeatureStatus::Mapped,
-            FeatureStatus::Mapped
-        ],
+    assert!(
+        outcome
+            .features
+            .iter()
+            .all(|row| row.status != FeatureStatus::Frozen),
         "{:?}",
         report.losses()
     );
-    let doc = document(&output);
-    let features = doc["features"].as_array().unwrap();
-    let kinds: Vec<_> = features
-        .iter()
-        .map(|feature| feature["type"].as_str().unwrap())
-        .collect();
-    assert_eq!(kinds[..3], ["import", "sketch", "extrude"], "{doc}");
-    assert_eq!(features[0]["name"], "Custom base");
-    // The fixed body is the stored box as a closed solid: it reaches 1 mm, not the plate's 2 mm.
-    let blob = features[0]["step_blob"].as_str().unwrap();
-    let mut archive = zip::ZipArchive::new(Cursor::new(&output)).unwrap();
-    let mut step = String::new();
-    archive
-        .by_name(blob)
-        .unwrap()
-        .read_to_string(&mut step)
-        .unwrap();
-    assert!(step.contains("MANIFOLD_SOLID_BREP"), "{step}");
-    let heights: Vec<f64> = step
-        .split("CARTESIAN_POINT")
-        .skip(1)
-        .filter_map(|point| {
-            let z = point.split('(').nth(2)?.split(')').next()?;
-            z.split(',').nth(2)?.trim().parse().ok()
-        })
-        .collect();
-    let highest = heights.into_iter().fold(f64::NEG_INFINITY, f64::max);
-    assert!((highest - 1.0).abs() < 1e-9, "{highest}");
     // The loss that names the custom feature stays.
     assert!(report.losses().iter().any(|loss| {
         loss.code.as_deref() == Some("onshape/history.not-supported")

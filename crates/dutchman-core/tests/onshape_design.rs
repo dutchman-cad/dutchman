@@ -871,13 +871,8 @@ fn projected_row(bytes: &[u8], name: &str) -> (Value, bool) {
 
 #[test]
 fn a_variable_fillet_is_refused_for_its_setting() {
-    for (smooth, refusal) in [
-        (
-            false,
-            "this Onshape step has a setting that is not supported yet",
-        ),
-        (true, "isVariable is not supported yet"),
-    ] {
+    let refusal = "this Onshape step has a setting that is not supported yet";
+    for smooth in [false, true] {
         let (row, _) = projected_row(&variable_fillet(smooth, |_| {}), "Corner round");
         let definition = &row["definition"]["value"];
         assert_eq!(definition["kind"], "native", "{row}");

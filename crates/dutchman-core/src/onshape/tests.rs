@@ -305,7 +305,7 @@ fn ambiguous_region_queries_get_specific_losses_and_keep_the_sketch() {
             replace_query(query, &value);
         });
         let (wire, report) = read(&bytes);
-        assert_eq!(kinds(&wire), ["sketch", "native"]);
+        assert_eq!(kinds(&wire), ["sketch", "native"], "{case}");
         assert!(
             report
                 .losses()
