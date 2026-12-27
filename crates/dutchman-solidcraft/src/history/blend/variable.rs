@@ -175,6 +175,8 @@ impl RadiusLaw {
             .iter()
             .find(|state| state.get("id").and_then(Value::as_str) == Some(state_id))
             .ok_or(UNRESOLVED_START)?;
+        let state = ctx.whole(state);
+        let state: &Value = &state;
         let samples = state
             .get("edge_geometry")
             .and_then(Value::as_array)

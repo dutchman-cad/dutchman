@@ -16,7 +16,7 @@ use super::{name, Context};
 
 /// How far apart (mm) the ends of two path curves may be and still meet, as SolidCraft joins
 /// the curves of a path.
-const MEET: f64 = 1e-3;
+pub(super) const MEET: f64 = 1e-3;
 
 /// The most curves one path is searched for its free ends.
 const MAX_CURVES: usize = 2048;
@@ -91,7 +91,7 @@ impl Section {
 }
 
 /// The two ends of every curve of `path`, in model space.
-fn ends(path: &Value, ctx: &Context) -> Result<Vec<[End; 2]>, String> {
+pub(super) fn ends(path: &Value, ctx: &Context) -> Result<Vec<[End; 2]>, String> {
     let closed = || {
         "a circular section along a closed path is not mapped yet: the source does not state \
          where the section starts"
