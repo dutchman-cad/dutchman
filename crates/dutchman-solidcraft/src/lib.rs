@@ -1283,7 +1283,7 @@ impl SolidCraftWriter {
         if time.is_zero() {
             return spent();
         }
-        let started = std::time::Instant::now();
+        let started = dutchman_core::time::Instant::now();
         let mut writer = self.clone();
         writer.timeout = self.timeout.min(time);
         let fit = if final_state {
