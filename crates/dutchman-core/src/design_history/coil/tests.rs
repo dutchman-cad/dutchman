@@ -88,3 +88,32 @@ fn a_hollow_coil_changes_no_earlier_body() {
         );
     }
 }
+
+#[test]
+fn a_coil_turns_the_way_its_bound_hand_resolves_to() {
+    let section = json!({"kind": "circle", "value": {"diameter": literal(2.0)}});
+    let turned = |hand: Value, value: Value| {
+        let mut operation = coil(&section, &json!({"kind": "new_body"}));
+        operation["helix"]["hand"] = hand;
+        let design = json!({
+            "scopes": [{"definition": "part", "roots": ["root"]}],
+            "containers": [{"kind": "ordered", "value": {"id": "root", "kind": "timeline",
+                "members": [{"kind": "feature", "value": "coil"}]}}],
+            "parameters": [{"id": "hand", "name": "Hand", "kind": {"kind": "text"},
+                "value": value}],
+            "features": [{"id": "coil"}]});
+        let plan = Plan::new(&design).unwrap();
+        project(&operation, "coil", &plan, &Binder::new(&design)).map(|(row, _)| row)
+    };
+    let bound = json!({"kind": "parameter", "value": "hand"});
+    for hand in ["left", "right"] {
+        let stated = json!({"kind": "literal", "value": hand});
+        let text = json!({"kind": "text", "value": hand});
+        assert_eq!(
+            turned(bound.clone(), text).unwrap(),
+            turned(stated, json!(null)).unwrap()
+        );
+    }
+    let unread = turned(bound, json!(null)).unwrap_err();
+    assert_eq!(unread, "its turning sense is not stated");
+}

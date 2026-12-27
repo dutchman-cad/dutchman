@@ -114,8 +114,9 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
     }
     Ok((row, rows, constraints))
 }
-/// How far (mm) a stated point may lie from the end of its line.
-const END_TOLERANCE: f64 = 1e-6;
+/// How far (mm) a stated point may lie from the end of its line: the length tolerance that Fusion
+/// files state, 1e-6 cm.
+const END_TOLERANCE: f64 = 1e-5;
 /// The most comparisons of a dimension with a line in one sketch.
 const MAX_END_COMPARISONS: usize = 10_000_000;
 
