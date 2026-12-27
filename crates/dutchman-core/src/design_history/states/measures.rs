@@ -20,6 +20,7 @@ use cadmpeg_ir::design::feature::{Feature, FeatureOperation, OperationFamily};
 use cadmpeg_ir::design::refs::RecordRef;
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
+use cadmpeg_ir::schema::EntitySchema;
 use cadmpeg_ir::topology::BodyKind;
 use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::CadIr;
@@ -77,6 +78,9 @@ pub struct MeasuredBody {
     pub volume: Option<(f64, f64)>,
     /// The center of mass of a solid and the error stated for it, in millimeters.
     pub centroid: Option<([f64; 3], f64)>,
+    /// The part of the volume's error that comes from computing it. The rest is what the file
+    /// leaves open: the tolerances it declares, and gaps and offsets between its faces and edges.
+    pub volume_computing: f64,
     /// The number of separate pieces the body has.
     pub pieces: usize,
     /// The design ends with this body exactly as it is here: no later step changes it.
@@ -589,6 +593,18 @@ pub(crate) const OCCURRENCE_ITEMS: [&str; 8] = [
     "f3d:CutPaste",
 ];
 
+/// The type of the Remove of a component, which cadmpeg gives as the kind of the item.
+const COMPONENT_REMOVE: &str = "D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
+
+/// Whether a native timeline item of this kind is the Remove of a component. It takes one
+/// occurrence away and gives no body to another component. That is no proof that it left every
+/// body as it was: cadmpeg can find a state for it that no other step accounts for. So it is none
+/// of [`OCCURRENCE_ITEMS`].
+fn removes_component(kind: &str) -> bool {
+    kind.strip_prefix("f3d:")
+        .is_some_and(|kind| kind.eq_ignore_ascii_case(COMPONENT_REMOVE))
+}
+
 /// The kinds of a native item that change or copy bodies where they are.
 const BODY_ITEMS: [&str; 4] = [
     "f3d:Align",
@@ -621,6 +637,16 @@ fn only_occurrences(operation: &FeatureOperation) -> bool {
     }
 }
 
+/// The type of a Mirror Component, which cadmpeg gives as the kind of the item.
+const COMPONENT_MIRROR: &str = "71BBEDD5-81F8-4585-816B-05908C207204";
+
+/// Whether a native timeline item of this kind is a Mirror Component. It makes a mirrored component
+/// with bodies of its own, and gives no existing body to another one.
+fn mirrors_component(kind: &str) -> bool {
+    kind.strip_prefix("f3d:")
+        .is_some_and(|kind| kind.eq_ignore_ascii_case(COMPONENT_MIRROR))
+}
+
 /// Whether an operation may move an existing body to another component. Such an item stores no
 /// state of its own, and cadmpeg then gives the body its final owner at every earlier step
 /// without saying so. Only native items can: a body-to-component item, or one whose kind isn't
@@ -628,7 +654,10 @@ fn only_occurrences(operation: &FeatureOperation) -> bool {
 pub(super) fn gives_bodies(operation: &FeatureOperation) -> bool {
     match operation {
         FeatureOperation::Native { kind, .. } => {
-            !OCCURRENCE_ITEMS.contains(&kind.as_str()) && !BODY_ITEMS.contains(&kind.as_str())
+            !OCCURRENCE_ITEMS.contains(&kind.as_str())
+                && !BODY_ITEMS.contains(&kind.as_str())
+                && !removes_component(kind.as_str())
+                && !mirrors_component(kind.as_str())
         }
         _ => false,
     }
@@ -895,7 +924,89 @@ fn holders(records: &Topology) -> Holders<'_> {
             hold(&mut held, made.as_str(), curve.id.as_str());
         }
     }
+    hold_supports(records, &mut held);
     held
+}
+
+/// Gives the surfaces and curves a construction is made from, such as the two sides of a fillet,
+/// to the body that holds the construction, and so on through the constructions of those. No face
+/// or edge need lie on them. One that several bodies reach is shared.
+fn hold_supports<'t>(records: &'t Topology, held: &mut Holders<'t>) {
+    if records.procedural_surfaces.is_empty() && records.procedural_curves.is_empty() {
+        return;
+    }
+    // Each surface and curve a construction can name, and the construction it has itself.
+    let mut carriers: HashMap<&'t str, (&'t str, Option<&'t str>)> = HashMap::new();
+    for surface in &records.surfaces {
+        let made = surface.geometry.procedural_construction();
+        let id = surface.id.as_str();
+        carriers.insert(id, (id, made.map(|made| made.as_str())));
+    }
+    for curve in &records.curves {
+        let made = curve.geometry.procedural_construction();
+        let id = curve.id.as_str();
+        carriers.insert(id, (id, made.map(|made| made.as_str())));
+    }
+    for pcurve in &records.pcurves {
+        let id = pcurve.id.as_str();
+        carriers.insert(id, (id, None));
+    }
+    let mut named: HashMap<&'t str, Vec<&'t str>> = HashMap::new();
+    // What can't be read stays held by nothing, and then any body may have changed.
+    if name_carriers(&records.procedural_surfaces, &carriers, &mut named).is_none()
+        || name_carriers(&records.procedural_curves, &carriers, &mut named).is_none()
+    {
+        return;
+    }
+    // Each record goes from no holder to one, and from one to several, and never back. So the
+    // walk ends, also where constructions name each other in a circle.
+    let mut queue: Vec<&'t str> = named.keys().copied().collect();
+    while let Some(construction) = queue.pop() {
+        let Some(body) = held.get(construction).copied() else {
+            continue;
+        };
+        for carrier in named.get(construction).into_iter().flatten().copied() {
+            if !claim(held, carrier, body) {
+                continue;
+            }
+            let made = carriers.get(carrier).and_then(|(_, made)| *made);
+            if let Some(made) = made.filter(|made| claim(held, made, body)) {
+                queue.push(made);
+            }
+        }
+    }
+}
+
+/// Notes the surfaces and curves each construction of `rows` names. `None` when one can't be read.
+fn name_carriers<'t, T: EntitySchema>(
+    rows: &'t [T],
+    carriers: &HashMap<&'t str, (&'t str, Option<&'t str>)>,
+    named: &mut HashMap<&'t str, Vec<&'t str>>,
+) -> Option<()> {
+    let arena = DecodeArena::new();
+    let policy = crate::decode::policy();
+    let ctx = DecodeContext::for_loaded_input(&arena, &policy, 0).ok()?;
+    for row in rows {
+        let targets = named.entry(row.identity()).or_default();
+        row.visit_references(&ctx, &mut |target| {
+            targets.extend(carriers.get(target).map(|(id, _)| *id));
+            Ok(())
+        })
+        .ok()?;
+    }
+    Some(())
+}
+
+/// Gives `id` to `body` too, or to several bodies when `body` is `None`. Whether that changed who
+/// holds it.
+fn claim<'t>(held: &mut Holders<'t>, id: &'t str, body: Option<&'t str>) -> bool {
+    let now = match held.get(id) {
+        None => body,
+        Some(before) if *before == body || before.is_none() => return false,
+        Some(_) => None,
+    };
+    held.insert(id, now);
+    true
 }
 
 /// The bodies `delta` changes, going by who holds its records before and after. `None` when a
@@ -977,6 +1088,7 @@ fn measure(ir: &CadIr, records: Topology) -> Vec<MeasuredBody> {
                 faces: faces.get(id).copied().filter(|_| known),
                 volume: row.volume.filter(|_| solid),
                 centroid: row.centroid.filter(|_| solid),
+                volume_computing: row.volume_computing,
                 pieces: pieces.get(id).copied().unwrap_or(0),
                 as_it_ends: false,
             }
@@ -990,6 +1102,7 @@ struct Row {
     bounds: Option<StoredBox>,
     volume: Option<(f64, f64)>,
     centroid: Option<([f64; 3], f64)>,
+    volume_computing: f64,
 }
 
 fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
@@ -1036,12 +1149,18 @@ fn passed(document: &CadIr) -> Option<BTreeMap<String, Row>> {
                         )
                     });
                 let bounds = stored_box(row.bbox());
+                let volume_computing = row
+                    .volume()
+                    .as_ref()
+                    .and_then(Quantity::measured)
+                    .map_or(f64::INFINITY, |volume| volume.numeric_error().get());
                 (
                     row.body().clone(),
                     Row {
                         bounds,
                         volume,
                         centroid,
+                        volume_computing,
                     },
                 )
             })
