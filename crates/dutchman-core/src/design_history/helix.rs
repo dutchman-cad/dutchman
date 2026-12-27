@@ -220,13 +220,6 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
-    if feature.starts_with("onshape:")
-        && operation
-            .pointer("/helix/start")
-            .is_some_and(super::ops::stated)
-    {
-        return Err("an explicit helix start is not supported yet for Onshape".into());
-    }
     // A coil is a helical sweep of a section the source states by size.
     if operation.get("section").and_then(kind) == Some("generated") {
         return super::coil::project(operation, feature, plan, binder);
