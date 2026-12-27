@@ -4418,6 +4418,31 @@ fn a_body_that_only_changes_its_id_is_no_change_of_a_pasted_component() {
 }
 
 #[test]
+fn an_assumed_owner_does_not_show_that_a_renamed_body_stayed() {
+    let made = "synthetic:new:body#0";
+    let ir = history(|earlier, _| {
+        let held = |n: u32, body: &str| {
+            let mut row = state(n, n, &placed_copy(earlier, "source", 20.0));
+            row["content"]["delta"]["owners"][SOURCE] = json!(SCOPE);
+            serde_json::from_str(&row.to_string().replace(SOURCE, body)).unwrap()
+        };
+        vec![held(1, SOURCE), held(2, made)]
+    });
+    let mut index = super::StateIndex::new(&ir);
+    assert_eq!(index.list_change(&feature_id(2)), None);
+    let mut report = crate::Report::default();
+    report.push_coded(
+        crate::Severity::Info,
+        "history",
+        "f3d/assembly.component-body-owner-unresolved",
+        format!("scope {SCOPE}: 1 solved body binding has no owner."),
+    );
+    index.doubt(super::Doubts::read(report.losses()));
+    let change = index.list_change(&feature_id(2)).unwrap();
+    assert_eq!(change.into_keys().collect::<Vec<_>>(), [made, SOURCE]);
+}
+
+#[test]
 fn the_pieces_of_a_body_are_what_the_next_state_adds() {
     let body = "synthetic:earlier:body#0";
     let pieces = |ir: &CadIr| super::StateIndex::new(ir).pieces_of(&feature_id(2), body);
