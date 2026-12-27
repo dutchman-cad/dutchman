@@ -6,19 +6,49 @@
 use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
-/// An immutable snapshot of the document as the wire shows it.
+/// An immutable snapshot of the document as the wire shows it. One made by [`ReadView::new`]
+/// has the design rows only.
 pub struct ReadView {
     document: Value,
+    whole: bool,
 }
 
 /// One explicit layer of the document. Rows retain their wire shape and arena order.
 #[derive(Clone, Copy)]
 pub(crate) struct Layer<'a> {
     value: Option<&'a Value>,
+    left_out: LeftOut,
+}
+
+/// What a layer lacks because its view was made without it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LeftOut {
+    Nothing,
+    /// The records that the evaluations store: their rows say only what they evaluate.
+    StoredStates,
+    Everything,
+}
+
+impl LeftOut {
+    /// A debug build panics here, so that a test shows a reader that takes rows which were left
+    /// out for rows the document doesn't have.
+    fn assert_has(self, arena: Option<&str>) {
+        let asked_for_it = match self {
+            Self::Nothing => false,
+            Self::StoredStates => arena.is_none_or(|arena| arena == "evaluations"),
+            Self::Everything => true,
+        };
+        debug_assert!(
+            !asked_for_it,
+            "ReadView::new leaves this out: {}",
+            arena.unwrap_or("every arena of a layer")
+        );
+    }
 }
 
 impl<'a> Layer<'a> {
     pub(crate) fn arenas(self) -> impl Iterator<Item = &'a [Value]> {
+        self.left_out.assert_has(None);
         self.value
             .and_then(Value::as_object)
             .into_iter()
@@ -29,6 +59,7 @@ impl<'a> Layer<'a> {
 
     /// An absent arena is empty; a scalar or map is not interpreted as an arena.
     pub(crate) fn rows(self, arena: &str) -> &'a [Value] {
+        self.left_out.assert_has(Some(arena));
         self.value
             .and_then(|value| value.get(arena))
             .and_then(Value::as_array)
@@ -72,30 +103,40 @@ pub struct Scope<'a> {
 impl ReadView {
     #[cfg(test)]
     pub fn from_test_document(document: Value) -> Self {
-        Self { document }
+        Self {
+            document,
+            whole: true,
+        }
     }
 
     /// A view of an already written document.
     pub(crate) fn from_document(document: Value) -> Self {
-        Self { document }
+        Self {
+            document,
+            whole: true,
+        }
     }
 
+    /// The document this view reads.
     pub(crate) fn document(&self) -> &Value {
+        debug_assert!(self.whole, "ReadView::new has the design rows only");
         &self.document
     }
 
+    /// The document, handed back.
     pub(crate) fn into_document(self) -> Value {
+        debug_assert!(self.whole, "ReadView::new has the design rows only");
         self.document
     }
 
+    /// A view of the design rows of `ir`, for the readers of its steps and parameters. They use
+    /// neither the model nor the geometry of the stored states, and as JSON those can take more
+    /// memory than all the rest of a conversion.
     pub(crate) fn new(ir: &CadIr) -> Result<Self, serde_json::Error> {
+        let design = crate::design_history::history_design(ir)?;
         Ok(Self {
-            // Scope readers use the typed model and design arenas only. Projecting
-            // model history here serialized geometry and resolved every feature again.
-            document: serde_json::json!({
-                "model": serde_json::to_value(&ir.model)?,
-                "design": serde_json::to_value(&ir.design)?,
-            }),
+            document: serde_json::json!({ "design": design }),
+            whole: false,
         })
     }
 
@@ -114,9 +155,24 @@ impl ReadView {
             .is_some()
     }
 
+    /// The rows of one arena of a format's native namespace.
+    pub(crate) fn native_rows(&self, format: &str, arena: &str) -> &[Value] {
+        self.document
+            .get("native")
+            .and_then(|native| native.get(format))
+            .and_then(|namespace| namespace.get(arena))
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice)
+    }
+
     fn layer(&self, name: &str) -> Layer<'_> {
         Layer {
             value: self.document.get(name),
+            left_out: match name {
+                _ if self.whole => LeftOut::Nothing,
+                "design" => LeftOut::StoredStates,
+                _ => LeftOut::Everything,
+            },
         }
     }
 

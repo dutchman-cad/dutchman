@@ -7,14 +7,17 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{ExitStatus, Stdio};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use serde_json::Value;
 
+use crate::module_process::{
+    clip, detail, lossy, run, status_words, MAX_OUTPUT_BYTES, MAX_STDOUT_BYTES,
+};
 use crate::package::read_package;
 use crate::{Error, Format, Model, Report, Severity, Stage};
 
@@ -143,15 +146,8 @@ pub const ELECTRONICS_URL: &str = "https://github.com/dutchman-cad/dutchman-elec
 /// `info` listing decides.
 pub const FALLBACK_EXTENSIONS: &[&str] = &["PcbDoc"];
 
-/// The most a module may write into its output folder.
-const MAX_OUTPUT_BYTES: u64 = 4 << 30;
-/// The most files a module may write into its output folder.
-const MAX_OUTPUT_FILES: u64 = 100_000;
-/// The most of a module's output on stdout or stderr Dutchman keeps.
-const MAX_STDOUT_BYTES: u64 = 16 << 20;
-const MAX_STDERR_BYTES: u64 = 64 << 10;
-/// The longest part of a module's own message shown in an error.
-const MAX_MESSAGE_CHARS: usize = 2000;
+/// How the electronics module is named in messages.
+const LABEL: &str = "electronics module";
 
 /// What bounds one run of a module.
 #[derive(Clone, Debug)]
@@ -1260,134 +1256,12 @@ pub fn read_board_layers_with(
     read_package(out, &bytes, report)
 }
 
-/// Fails when the folder holds more than `limit` bytes or too many files.
 fn measure(dir: &Path, limit: u64) -> Result<(), String> {
-    let (mut bytes, mut files) = (0u64, 0u64);
-    let mut pending = vec![dir.to_path_buf()];
-    while let Some(folder) = pending.pop() {
-        let Ok(entries) = std::fs::read_dir(&folder) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let Ok(meta) = entry.metadata() else { continue };
-            files += 1;
-            if meta.is_dir() {
-                pending.push(entry.path());
-            } else {
-                bytes = bytes.saturating_add(meta.len());
-            }
-            if bytes > limit || files > MAX_OUTPUT_FILES {
-                return Err(format!(
-                    "the electronics module wrote more than Dutchman accepts ({} GiB or {MAX_OUTPUT_FILES} files), so the file was not read",
-                    limit >> 30
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-struct Run {
-    status: Option<ExitStatus>,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-    timed_out: bool,
-}
-
-fn drain(mut pipe: impl Read + Send + 'static, keep: u64) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut kept = Vec::new();
-        let _ = (&mut pipe).take(keep).read_to_end(&mut kept);
-        // Read the rest so the module never blocks on a full pipe.
-        let _ = std::io::copy(&mut pipe, &mut std::io::sink());
-        kept
-    })
-}
-
-/// Runs `program` to do `purpose`, keeping a bounded part of its output, and stops it at
-/// `timeout`.
-fn run(program: &Path, args: &[&OsStr], timeout: Duration, purpose: &str) -> std::io::Result<Run> {
-    let mut command = crate::background_command(program);
-    command
-        .args(args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    let mut child = crate::activity::spawn(&mut command, purpose)?;
-    let stdout = child.stdout.take().map(|p| drain(p, MAX_STDOUT_BYTES));
-    let stderr = child.stderr.take().map(|p| drain(p, MAX_STDERR_BYTES));
-    let deadline = Instant::now() + timeout;
-    let mut timed_out = false;
-    let status = loop {
-        if let Some(status) = child.try_wait()? {
-            break Some(status);
-        }
-        if Instant::now() >= deadline {
-            timed_out = true;
-            let _ = child.kill();
-            let _ = child.wait();
-            break None;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    };
-    // After a timeout a child of the module may still hold the pipes: leave the readers behind.
-    let collect = |handle: Option<std::thread::JoinHandle<Vec<u8>>>| {
-        if timed_out {
-            return Vec::new();
-        }
-        handle.and_then(|h| h.join().ok()).unwrap_or_default()
-    };
-    Ok(Run {
-        status,
-        stdout: collect(stdout),
-        stderr: collect(stderr),
-        timed_out,
-    })
+    crate::module_process::measure(dir, limit, LABEL)
 }
 
 fn cannot_start(program: &Path, err: &std::io::Error) -> String {
-    format!(
-        "the electronics module at {} could not be started: {err}",
-        program.display()
-    )
-}
-
-fn status_words(status: Option<ExitStatus>) -> String {
-    match status {
-        Some(status) => match status.code() {
-            Some(code) => format!("exit status {code}"),
-            None => "stopped by a signal".to_owned(),
-        },
-        None => "no exit status".to_owned(),
-    }
-}
-
-fn detail(run: &Run) -> String {
-    let stderr = lossy(&run.stderr);
-    let stderr = stderr.trim();
-    let how = if run.timed_out {
-        "it timed out".to_owned()
-    } else {
-        status_words(run.status)
-    };
-    if stderr.is_empty() {
-        format!(" ({how})")
-    } else {
-        format!(" ({how}): {}", clip(stderr))
-    }
-}
-
-fn lossy(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
-}
-
-fn clip(text: &str) -> String {
-    let text = text.trim();
-    if text.chars().count() <= MAX_MESSAGE_CHARS {
-        return text.to_owned();
-    }
-    let kept: String = text.chars().take(MAX_MESSAGE_CHARS).collect();
-    format!("{kept}...")
+    crate::module_process::cannot_start(program, err, LABEL)
 }
 
 /// Plain description of the contents listed by the electronics module.

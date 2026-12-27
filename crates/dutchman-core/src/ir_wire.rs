@@ -13,14 +13,46 @@ use serde_json::Value;
 
 /// `ir` as a JSON document.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    to_value_with_report(ir, &mut crate::Report::default())
+}
+
+/// `ir` as JSON, recording projection diagnostics in conversion order.
+///
+/// # Errors
+/// Returns an error if the document cannot be serialized.
+pub fn to_value_with_report(
+    ir: &CadIr,
+    report: &mut crate::Report,
+) -> Result<Value, serde_json::Error> {
+    let rows = crate::design_history::project(ir, report).map(|(rows, _)| rows);
+    with_rows(ir, rows)
+}
+
+/// [`to_value`] for a model: it uses the history rows kept with the document, when there are.
+///
+/// # Errors
+/// Returns an error if the document cannot be serialized.
+pub fn model_to_value(ir: &crate::ModelIr) -> Result<Value, serde_json::Error> {
+    let history = ir.history();
+    let rows = match std::sync::Arc::try_unwrap(history) {
+        Ok(own) => own.into_rows(),
+        Err(shared) => shared.rows().cloned(),
+    };
+    with_rows(ir, rows)
+}
+
+/// `ir` as JSON with `rows` as its projected history: those `design_history::project` gives for
+/// this document. With `None` the history arenas are left out of the view.
+///
+/// # Errors
+/// Returns an error if the document cannot be serialized.
+pub fn with_rows(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::Error> {
     let mut document = serde_json::to_value(ir)?;
-    if let Some((rows, _)) = crate::design_history::project(ir, &mut crate::Report::default()) {
-        if let (Some(model), Value::Object(rows)) = (
-            document.get_mut("model").and_then(Value::as_object_mut),
-            rows,
-        ) {
-            model.extend(rows);
-        }
+    if let (Some(model), Some(Value::Object(rows))) = (
+        document.get_mut("model").and_then(Value::as_object_mut),
+        rows,
+    ) {
+        model.extend(rows);
     }
     parameter_history(ir, &mut document);
     onshape_history(&mut document);
@@ -37,12 +69,34 @@ pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
 /// Parameter rows use the same complete scope read as the parameter list and binder.
 /// Angles in the model-history view are radians; the public list uses degrees.
 fn parameter_history(ir: &CadIr, document: &mut Value) {
-    use crate::contents::ParameterAmount;
-    use serde_json::json;
-
     if ir.design.parameters.is_empty() {
         return;
     }
+    // Read from the document built so far: ReadView::new would serialize it again. The view
+    // borrows nothing, so the document is lent to it instead of copied.
+    let view = crate::ir_read::ReadView::from_document(std::mem::take(document));
+    let rows = parameter_rows(ir, &view);
+    *document = view.into_document();
+    if let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) {
+        model.insert("parameters".to_owned(), Value::Array(rows));
+    }
+}
+
+/// The parameter rows the JSON view of `ir` states, or `None` when it states none.
+pub(crate) fn parameters(ir: &CadIr) -> Result<Option<Vec<Value>>, serde_json::Error> {
+    if ir.design.parameters.is_empty() {
+        return Ok(None);
+    }
+    // The parameter reader reads the design layer only, and none of its stored states.
+    let design = crate::design_history::history_design(ir)?;
+    let view = crate::ir_read::ReadView::from_document(serde_json::json!({ "design": design }));
+    Ok(Some(parameter_rows(ir, &view)))
+}
+
+fn parameter_rows(ir: &CadIr, view: &crate::ir_read::ReadView) -> Vec<Value> {
+    use crate::contents::ParameterAmount;
+    use serde_json::json;
+
     let positions: std::collections::BTreeMap<String, u64> = ir
         .design
         .parameters
@@ -55,13 +109,10 @@ fn parameter_history(ir: &CadIr, document: &mut Value) {
             ))
         })
         .collect();
-    // Read from the document built so far: ReadView::new would call to_value again.
-    // The view takes the document and gives it back, as a copy would hold the geometry twice.
-    let view = crate::ir_read::ReadView::from_document(std::mem::take(document));
-    let mut parameters = crate::design_history::parameters_in(&view);
+    let mut parameters = crate::design_history::parameters_in(view);
     parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
     let mut ordinals = std::collections::BTreeMap::new();
-    let rows: Vec<Value> = parameters
+    parameters
         .into_iter()
         .map(|parameter| {
             let next = ordinals.entry(parameter.owner.clone()).or_insert(0_u64);
@@ -89,11 +140,7 @@ fn parameter_history(ir: &CadIr, document: &mut Value) {
             }
             row
         })
-        .collect();
-    *document = view.into_document();
-    if let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) {
-        model.insert("parameters".to_owned(), Value::Array(rows));
-    }
+        .collect()
 }
 
 /// The history arenas of the Onshape bundle reader. It builds its own model-history rows from
@@ -162,8 +209,9 @@ fn design_joints(document: &mut Value) -> Vec<Value> {
     // Each definition is read once: a reading already covers all of its scopes.
     let mut read_already = std::collections::BTreeSet::new();
     use crate::ir_read::Fallback;
+    // The document is lent to the view, not copied.
     let view = crate::ir_read::ReadView::from_document(std::mem::take(document));
-    let joints = scopes
+    let rows = scopes
         .iter()
         .filter(|definition| read_already.insert(definition.as_str()))
         .flat_map(|definition| {
@@ -180,7 +228,7 @@ fn design_joints(document: &mut Value) -> Vec<Value> {
         })
         .collect();
     *document = view.into_document();
-    joints
+    rows
 }
 
 /// [`to_value`], as text.
@@ -236,6 +284,7 @@ pub fn from_value(mut value: Value) -> Result<CadIr, String> {
     }
     if let Some(model) = value.get_mut("model").and_then(Value::as_object_mut) {
         for projected in HISTORY_ARENAS.into_iter().chain([
+            crate::state_parts::ARENA,
             "assembly_joints",
             "spatial_sketches",
             "spatial_sketch_entities",
