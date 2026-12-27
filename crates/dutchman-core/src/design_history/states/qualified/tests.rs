@@ -353,15 +353,22 @@ fn only_an_assumed_owner_puts_the_component_of_a_body_in_doubt() {
     );
     // The shapes of the states are as sure as before.
     assert!(assumed.is_empty());
-    assert!(assumed.owner_assumed("test:model:body#1"));
-    assert!(!assumed.owner_assumed("test:model:body#2"));
+    assert!(assumed.owner_assumed(&feature_id(1), "test:model:body#1"));
+    assert!(!assumed.owner_assumed(&feature_id(1), "test:model:body#2"));
     // A loss that only counts bodies can mean any of them.
-    let counted = read(
-        "f3d/assembly.component-body-owner-unresolved",
-        "2 solved body binding(s) have no unique admitted Body-container component owner.",
-    );
-    assert!(counted.is_empty() && counted.owner_assumed("test:model:body#2"));
+    let code = "f3d/assembly.component-body-owner-unresolved";
+    let text = "2 solved body binding(s) have no unique admitted Body-container component owner.";
+    let counted = read(code, text);
+    let body = "test:model:body#2";
+    let own = "f3d:design:feature#1";
+    let inserted = "f3d:Bracket/1@design:feature#1";
+    assert!(counted.is_empty() && counted.owner_assumed(own, body));
+    assert!(!counted.owner_assumed(inserted, body));
+    // The same in a design merged into this one is about the steps of that one.
+    let other = read(code, &format!("xref Bracket: {text}"));
+    assert!(!other.owner_assumed(own, body));
+    assert!(other.owner_assumed(inserted, body));
     let mut both = Doubts::default();
     both.add(counted);
-    assert!(both.owner_assumed("test:model:body#2"));
+    assert!(both.owner_assumed(own, body));
 }

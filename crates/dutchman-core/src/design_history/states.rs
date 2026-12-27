@@ -200,6 +200,8 @@ pub struct Rewritten {
     pub replaced: Vec<String>,
     /// The changed bodies and the new ones, as the step leaves them, each with its name.
     pub results: Vec<(String, Option<String>)>,
+    /// The edges of the replaced bodies before the step, each with its body.
+    pub edges: BTreeMap<String, String>,
     /// Everything the state after the step holds.
     pub records: Topology,
 }
@@ -1625,7 +1627,7 @@ impl<'a> StateIndex<'a> {
         [false, true].into_iter().any(|after| {
             // The current geometry itself is no assumption, and a side that is not stored
             // gives no comparison.
-            let Ok((state, true)) = self.step_state_from(place, after) else {
+            let Ok((state, Some(_))) = self.step_state_from(place, after) else {
                 return false;
             };
             body_records(state.records()).is_none_or(|held| {
@@ -1635,17 +1637,50 @@ impl<'a> StateIndex<'a> {
         })
     }
 
+    /// Whether a state beside the step at `place` is one the reader inferred, or may be another
+    /// than the one stored there. Only for readings that a wrong state would turn into a wrong
+    /// step: [`Self::rests_on_assumed`] asks less.
+    fn rests_on_unproven(&self, feature: &str, place: &Place<'a>) -> bool {
+        let unproven = self.doubts.unproven(feature);
+        if unproven.all {
+            return true;
+        }
+        let scopes = &self.ir.design.scopes;
+        let holds = |scope: &DesignScope, timeline: &String| {
+            scope.roots.iter().any(|root| root.as_str() == timeline)
+        };
+        // One that no scope has can be any.
+        if unproven.timelines.iter().any(|timeline| {
+            holds(place.scope, timeline) || !scopes.iter().any(|scope| holds(scope, timeline))
+        }) {
+            return true;
+        }
+        let rank = |position: &Position| self.outputs.positions.get(position).copied();
+        let after = |step: &String| rank(&self.outputs.places.get(step)?.after);
+        let here = rank(&place.after);
+        if unproven
+            .short
+            .iter()
+            .any(|step| after(step).is_none_or(|short| here.is_none_or(|here| here >= short)))
+        {
+            return true;
+        }
+        !unproven.inferred.is_empty()
+            && [false, true].into_iter().any(|side| {
+                let Ok((_, Some(at))) = self.step_state_from(place, side) else {
+                    return false;
+                };
+                let at = rank(&at);
+                unproven
+                    .inferred
+                    .iter()
+                    .any(|step| after(step).is_some_and(|inferred| Some(inferred) == at))
+            })
+    }
+
     /// What a step did to the bodies of its input, read from the stored states on each side.
     pub(super) fn touched_bodies(&self, feature: &str) -> Result<Touched, String> {
-        let missing = "its input or output state is missing";
-        let place = self.outputs.places.get(feature).ok_or(missing)?;
-        if self.evaluations.any_stale(place.scope) {
-            return Err("a stored state of its component is not current".into());
-        }
-        let input = self.step_state(place, false)?;
-        let output = self.step_state(place, true)?;
-        let old = body_records(input.records()).ok_or(missing)?;
-        let new = body_records(output.records()).ok_or(missing)?;
+        let [old, new] = self.bodies_around(feature)?;
         Ok(Touched {
             changed: old
                 .iter()
@@ -1666,19 +1701,34 @@ impl<'a> StateIndex<'a> {
         })
     }
 
+    /// The records of each body right before `feature` and right after it.
+    fn bodies_around(&self, feature: &str) -> Result<[BodyRecords; 2], String> {
+        let missing = "its input or output state is missing";
+        let place = self.outputs.places.get(feature).ok_or(missing)?;
+        if self.evaluations.any_stale(place.scope) {
+            return Err("a stored state of its component is not current".into());
+        }
+        let input = self.step_state(place, false)?;
+        let output = self.step_state(place, true)?;
+        Ok([
+            body_records(input.records()).ok_or(missing)?,
+            body_records(output.records()).ok_or(missing)?,
+        ])
+    }
+
     /// The state just before a step, or just after it. Only steps that never change a body
     /// may lie between the step and the state read.
     fn step_state(&self, place: &Place<'a>, after: bool) -> Result<Rc<ResolvedState>, String> {
         self.step_state_from(place, after).map(|(state, _)| state)
     }
 
-    /// [`Self::step_state`], with whether a stored evaluation gives it. Otherwise it is the
-    /// current geometry.
+    /// [`Self::step_state`], with the position whose stored evaluation gives it. Without one it
+    /// is the current geometry.
     fn step_state_from(
         &self,
         place: &Place<'a>,
         after: bool,
-    ) -> Result<(Rc<ResolvedState>, bool), String> {
+    ) -> Result<(Rc<ResolvedState>, Option<Position>), String> {
         let missing = || "its input or output state is missing".to_owned();
         let side = if after { "output" } else { "input" };
         let scope = place.scope;
@@ -1690,7 +1740,7 @@ impl<'a> StateIndex<'a> {
             if self.evaluations.at(scope, at).is_some() {
                 return self
                     .sole_current_state(scope, at, side)
-                    .map(|stored| (stored.state.clone(), true));
+                    .map(|stored| (stored.state.clone(), Some(at.clone())));
             }
             if let [current] = scope.current.as_slice() {
                 if after && current.at == *at && current.status == EvaluationStatus::Current {
@@ -1704,7 +1754,7 @@ impl<'a> StateIndex<'a> {
                     {
                         return Err(format!("its {side} state leaves bodies out"));
                     }
-                    return Ok((Rc::new(state), false));
+                    return Ok((Rc::new(state), None));
                 }
             }
             let (_, neighbour) = self
@@ -1780,12 +1830,18 @@ impl<'a> StateIndex<'a> {
 
     /// The bodies `feature` changes and what it leaves in their place, from the states on each
     /// side of it. After the last step of a design that is the finished geometry. Saved wires are
-    /// no bodies of the model and are left out.
+    /// no bodies of the model and are left out, and so is a body that only got another name or
+    /// color.
     pub fn rewritten(&self, feature: &str) -> Result<Rewritten, String> {
         let missing = "its input or output state is missing";
         let place = self.outputs.places.get(feature).ok_or(missing)?;
         if self.rests_on_assumed(feature) {
             return Err("a body in the stored states around it is only assumed there".into());
+        }
+        if self.rests_on_unproven(feature, place) {
+            return Err(
+                "the file does not show for certain which stored states stand around it".into(),
+            );
         }
         let before = self.step_state(place, false)?;
         let records = self.step_state(place, true)?.records().clone();
@@ -1799,42 +1855,66 @@ impl<'a> StateIndex<'a> {
                 "the states around it hold too many bodies, faces, or edges to compare".into(),
             );
         }
-        let touched = self.touched_bodies(feature)?;
+        let [old, new] = self.bodies_around(feature)?;
         let wires_before = hole_change::wires(before.records());
         let wires_after = hole_change::wires(&records);
-        let mut held = touched.held;
-        held.retain(|id| !wires_before.contains(id));
-        let left: BTreeSet<String> = touched
-            .changed
+        let reshaped = |id: &String, shape: &BTreeMap<String, Value>| {
+            new.get(id).is_none_or(|after| !same_shape(shape, after))
+        };
+        let replaced: Vec<String> = old
             .iter()
-            .cloned()
-            .chain(touched.made)
-            .filter(|id| !wires_after.contains(id))
+            .filter(|(id, shape)| !wires_before.contains(*id) && reshaped(id, shape))
+            .map(|(id, _)| id.clone())
             .collect();
+        let left: BTreeSet<&str> = new
+            .iter()
+            .filter(|(id, shape)| {
+                !wires_after.contains(*id)
+                    && old.get(*id).is_none_or(|before| !same_shape(before, shape))
+            })
+            .map(|(id, _)| id.as_str())
+            .collect();
+        let known: BTreeSet<&str> = before
+            .records()
+            .edges
+            .iter()
+            .map(|edge| edge.id.as_str())
+            .collect();
+        let mut edges = BTreeMap::new();
+        for body in &replaced {
+            let held = old.get(body).into_iter().flat_map(BTreeMap::keys);
+            for edge in held.filter(|id| known.contains(id.as_str())) {
+                edges.insert(edge.clone(), body.clone());
+            }
+        }
         let results = records
             .bodies
             .iter()
             .filter(|body| left.contains(body.id.as_str()))
             .map(|body| (body.id.as_str().to_owned(), body.name.clone()))
             .collect();
+        let held = old
+            .keys()
+            .filter(|id| !wires_before.contains(*id))
+            .cloned()
+            .collect();
         Ok(Rewritten {
-            replaced: touched
-                .changed
-                .into_iter()
-                .chain(touched.gone)
-                .filter(|id| !wires_before.contains(id))
-                .collect(),
             held,
+            replaced,
             results,
+            edges,
             records,
         })
     }
 
-    /// The component that owns `body` in `state`, unless the reader only assumed it. Where a state
-    /// says nothing of the owner, CADIR gives the definition that lists the body, or else the
-    /// scope's own, so every body of a state has one.
-    fn owner_in(&self, state: &ResolvedState, body: &str) -> Option<String> {
-        if self.doubts.owner_assumed(body) {
+    /// The component that owns `body` in `state`, one beside `feature`, unless the reader only
+    /// assumed it or a later step may have given the body to it. Where a state says nothing of
+    /// the owner, CADIR gives the definition that lists the body, or else the scope's own, so
+    /// every body of a state has one. In a design of one component there is no other.
+    fn owner_in(&self, feature: &str, state: &ResolvedState, body: &str) -> Option<String> {
+        if self.ir.model.product_definitions.len() > 1
+            && (self.doubts.owner_assumed(feature, body) || self.given_later(feature, body))
+        {
             return None;
         }
         state
@@ -1842,6 +1922,39 @@ impl<'a> StateIndex<'a> {
             .iter()
             .find(|(id, _)| id.as_str() == body)
             .map(|(_, owner)| owner.as_str().to_owned())
+    }
+
+    /// Whether a step after `feature` may give `body` to another component. The states name the
+    /// last owner of a body at every step before such a one, and nothing says so. A body that is
+    /// gone right before that step is not one it moves.
+    fn given_later(&self, feature: &str, body: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return true;
+        };
+        let rank = |place: &Place<'_>| self.outputs.positions.get(&place.after).copied();
+        let here = rank(place);
+        self.ir.design.features.iter().any(|step| {
+            if !measures::gives_bodies(&step.definition.operation) {
+                return false;
+            }
+            let Some(later) = self.outputs.places.get(step.id.as_str()) else {
+                return false;
+            };
+            let configuration = later.scope.active_configuration.as_ref();
+            if later.scope.definition != place.scope.definition
+                || rank(later) <= here
+                || self
+                    .ir
+                    .is_stateless(&step.id, configuration)
+                    .unwrap_or(false)
+            {
+                return false;
+            }
+            self.step_state(later, false).map_or(true, |state| {
+                let mut held = state.records().bodies.iter();
+                held.any(|row| row.id.as_str() == body)
+            })
+        })
     }
 
     /// Checks that every body of `change`, which `feature` made, is one of the component whose
@@ -1887,7 +2000,7 @@ impl<'a> StateIndex<'a> {
                 .collect();
             if ids.into_iter().any(|id| {
                 of_instances.contains(id.as_str())
-                    || self.owner_in(&state, id).as_deref() != Some(scope)
+                    || self.owner_in(feature, &state, id).as_deref() != Some(scope)
             }) {
                 return Err(ELSEWHERE.into());
             }
@@ -3038,10 +3151,31 @@ fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> O
     Some((evaluation.id.as_str().to_owned(), named, state))
 }
 
+/// Whether two readings of one body have the same shape: the same records, whatever name, color,
+/// visibility and source object they carry.
+fn same_shape(one: &BTreeMap<String, Value>, other: &BTreeMap<String, Value>) -> bool {
+    fn bare(row: &Value) -> Value {
+        let mut row = row.clone();
+        if let Some(fields) = row.as_object_mut() {
+            for key in ["name", "color", "visible", "source_object"] {
+                fields.remove(key);
+            }
+        }
+        row
+    }
+    one.len() == other.len()
+        && one.iter().zip(other).all(|((id, row), (other_id, other))| {
+            id == other_id && (row == other || bare(row) == bare(other))
+        })
+}
+
+/// The records of each body of a state, by their ids.
+type BodyRecords = BTreeMap<String, BTreeMap<String, Value>>;
+
 /// Compare complete reachable topology, including edits that retain face identities.
 /// Parent links supply the downward ownership edges; typed identity references supply
 /// geometry and boundary dependencies. Shared carriers are included in both bodies.
-fn body_records(topology: &Topology) -> Option<BTreeMap<String, BTreeMap<String, Value>>> {
+fn body_records(topology: &Topology) -> Option<BodyRecords> {
     let wire = serde_json::to_value(topology).ok()?;
     let rows: BTreeMap<&str, &Value> = wire
         .as_object()?
