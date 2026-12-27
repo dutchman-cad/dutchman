@@ -379,7 +379,10 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
                 && loss.code.as_deref() == Some(dutchman_core::design_history::CODE_FEATURE)
         })
         .unwrap();
-    assert!(loss.detail.contains("the source states only its own kind"));
+    // The reader says why the step has no recipe.
+    assert!(loss
+        .detail
+        .contains("custom FeatureScript feature Custom shape is not supported yet"));
     assert_eq!(loss.severity, dutchman_core::Severity::Degraded);
     // With no proven input edge the reader keeps the fillet as a native step.
     assert_eq!(outcome.features[3].kind, "native");
@@ -1937,7 +1940,7 @@ fn derived_boolean_requires_captured_results() {
         report.losses().iter().any(|loss| loss.subject == "Cut"
             && loss
                 .detail
-                .contains("a native body reference is not supported yet")),
+                .contains("a named combine body has no unique earlier stored result")),
         "{report:?}"
     );
 }

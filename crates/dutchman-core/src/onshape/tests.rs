@@ -2370,12 +2370,13 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
             },
         )
     };
+    // The step stops here whatever the reader makes of the wall, so this program names it.
     let thin_loss = |result: &super::review::ResultModel| {
-        result
-            .report()
-            .losses()
-            .iter()
-            .any(|l| l.code.as_deref() == Some("onshape/extrude.thin-not-supported"))
+        result.report().losses().iter().any(|l| {
+            l.code.as_deref() == Some("onshape/history.step-not-supported")
+                && l.detail
+                    .contains("thin walls from Onshape are not supported yet")
+        })
     };
     for scope in ["absent-body", "body"] {
         let result = super::review::decode(&with_second_body(scope));
