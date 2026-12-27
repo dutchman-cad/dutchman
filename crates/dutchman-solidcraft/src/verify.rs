@@ -3501,9 +3501,7 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
         }
         // Placement evidence remains useful even when one evaluator omits bounds.
         // Requiring the complete tuple silently accepted translated rebuilt bodies.
-        let (minimum, share) = POSITION_BOX_ALLOWANCE;
-        let size = got.size.zip(want.size).map_or(0.0, |(a, b)| a.max(b));
-        let allowed = (share * size).max(minimum);
+        let allowed = position_allowed(got, want);
         if let (Some(at), Some(to)) = (got.center, want.center) {
             let shift = center_distance(&at, &to);
             if !within(shift, allowed) {
@@ -3513,12 +3511,7 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
             }
         }
         if let (Some((min_a, max_a)), Some((min_b, max_b))) = (got.bounds, want.bounds) {
-            let difference = min_a
-                .iter()
-                .chain(&max_a)
-                .zip(min_b.iter().chain(&max_b))
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0, f64::max);
+            let difference = box_difference(&(min_a, max_a), &(min_b, max_b));
             if !within(difference, allowed) {
                 return Outcome::Differs(format!(
                     "a body's box differs from the original's by {difference:.3} mm"
@@ -3591,8 +3584,10 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
 ///
 /// An unmeasured body reads as zero volume with no box, which an open sheet's measures would
 /// match, so the measured bodies pair with each other first: each body of the side that has fewer
-/// takes the nearest on the other. An unmeasured body then takes a measured one left over, or
-/// another unmeasured one.
+/// takes the nearest on the other. Bodies can share a center, as a core and the ring around it
+/// do, and then its rounding says nothing: of those as near as a match may be, the one with the
+/// same box, and then with the nearest volume, is taken. An unmeasured body then takes a measured
+/// one left over, or another unmeasured one.
 fn pair_bodies(replayed: &[Measured], expected: &[Measured]) -> Vec<(usize, usize)> {
     let split = |bodies: &[Measured]| -> (Vec<usize>, Vec<usize>) {
         (0..bodies.len()).partition(|&at| bodies.get(at).is_some_and(|body| !body.unmeasured))
@@ -3609,22 +3604,36 @@ fn pair_bodies(replayed: &[Measured], expected: &[Measured]) -> Vec<(usize, usiz
     for at in fewer {
         let rank = |other: usize| {
             few.get(at).zip(many.get(other)).map(|(one, other)| {
-                (
-                    one.is_solid() != other.is_solid(),
-                    one.center
-                        .zip(other.center)
-                        .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b)),
+                let allowed = position_allowed(one, other);
+                let beyond = |by: f64| if within(by, allowed) { 0.0 } else { by };
+                let apart = one
+                    .center
+                    .zip(other.center)
+                    .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b));
+                let boxes = one
+                    .bounds
+                    .zip(other.bounds)
+                    .map_or(f64::INFINITY, |(a, b)| box_difference(&a, &b));
+                let nearness = [
+                    beyond(apart),
+                    beyond(boxes),
                     (one.volume - other.volume).abs(),
-                )
+                    apart,
+                ];
+                (one.is_solid() != other.is_solid(), nearness)
             })
         };
         let nearest = others.iter().enumerate().min_by(|(_, a), (_, b)| {
             rank(**a)
                 .zip(rank(**b))
                 .map_or(std::cmp::Ordering::Equal, |(a, b)| {
-                    a.0.cmp(&b.0)
-                        .then(a.1.total_cmp(&b.1))
-                        .then(a.2.total_cmp(&b.2))
+                    a.0.cmp(&b.0).then_with(|| {
+                        a.1.iter()
+                            .zip(&b.1)
+                            .map(|(a, b)| a.total_cmp(b))
+                            .find(|order| order.is_ne())
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
                 })
         });
         if let Some((slot, _)) = nearest {
@@ -3652,6 +3661,23 @@ fn center_distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
         .map(|(a, b)| (a - b).powi(2))
         .sum::<f64>()
         .sqrt()
+}
+
+/// The most a corner of one box lies from that of the other along an axis.
+fn box_difference(a: &([f64; 3], [f64; 3]), b: &([f64; 3], [f64; 3])) -> f64 {
+    let corners = |(min, max): &([f64; 3], [f64; 3])| min.iter().chain(max).copied().collect();
+    let (a, b): (Vec<f64>, Vec<f64>) = (corners(a), corners(b));
+    a.iter()
+        .zip(&b)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f64::max)
+}
+
+/// How far (mm) the centers and the boxes of two bodies of one shape may lie apart.
+fn position_allowed(a: &Measured, b: &Measured) -> f64 {
+    let (minimum, share) = POSITION_BOX_ALLOWANCE;
+    let size = a.size.zip(b.size).map_or(0.0, |(a, b)| a.max(b));
+    (share * size).max(minimum)
 }
 
 /// Whether `difference` is no more than `limit`; not when either is not a number.
@@ -5778,6 +5804,36 @@ mod tests {
             pair_bodies(&[sheet(0.0)], &[sheet(50.0), sheet(0.0)]),
             [(0, 1)]
         );
+    }
+
+    #[test]
+    fn bodies_with_one_center_pair_by_their_box_and_volume() {
+        let ring = boxed([0.0; 3], [20.0, 10.0, 5.0]);
+        let core = boxed([7.0, 3.0, 0.0], [13.0, 7.0, 5.0]);
+        let nudged = |body: &Measured, by: f64| Measured {
+            center: body.center.map(|[x, y, z]| [x + by, y, z]),
+            ..body.clone()
+        };
+        // The rounding of the centers favors the wrong pairs.
+        let replayed = [nudged(&ring, 1e-13), nudged(&core, 2e-13)];
+        let expected = [nudged(&core, 1e-13), nudged(&ring, 2e-13)];
+        assert_eq!(pair_bodies(&replayed, &expected), [(1, 0), (0, 1)]);
+        assert_eq!(match_bodies(&replayed, &expected), Outcome::Matches);
+        // A tube has the box of the rod it was cut from.
+        let tube = Measured {
+            volume: ring.volume / 2.0,
+            ..ring.clone()
+        };
+        assert_eq!(
+            pair_bodies(
+                &[tube.clone(), nudged(&ring, 1e-13)],
+                &[nudged(&ring, 2e-13), tube]
+            ),
+            [(1, 0), (0, 1)]
+        );
+        // Farther apart than a match may be, the nearest center still decides.
+        let far = nudged(&core, 5.0);
+        assert_eq!(pair_bodies(&[far, ring.clone()], &[ring]), [(1, 0)]);
     }
 
     #[test]
