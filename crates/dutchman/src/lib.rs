@@ -330,7 +330,7 @@ pub struct ConvertOptions {
     #[arg(verbatim_doc_comment)]
     pub no_clobber: bool,
     /// Seconds the check of the saved design may take before it is reported as not confirmed.
-    /// The checks made while the design is built always have 120 seconds.
+    /// The checks made while the design is built have no time limit, so that every computer writes the same design.
     #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::verify_timeout, long, value_name = "SECONDS", default_value_t = DEFAULT_TIMEOUT.as_secs())]
     #[arg(verbatim_doc_comment)]
     pub verify_timeout: u64,
