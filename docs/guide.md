@@ -256,7 +256,7 @@ Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tan
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
 [docs list](../README.md#docs) has everything else.
 
-The current release is v0.6.2. See the [v0.6.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.2) and the
+See the [release notes of the current version](https://github.com/dutchman-cad/dutchman/releases/latest) and the
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
@@ -274,9 +274,9 @@ If one part alone is too large, simplify it in the source application and conver
 - **Windows:** the [per-user installer](install.md#windows-the-installer) adds the app to Start
   and the commands to your user PATH without administrator rights, and updates itself. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
   then `scoop install dutchman-cad/dutchman`.
-- **Linux:** [x86_64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-x86_64.AppImage) or [ARM64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-aarch64.AppImage), with [install instructions](install.md#linux-the-appimage).
-- **Arch Linux (x86_64):** Download the [v0.6.2 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-bin-0.6.2-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.6.2-x86_64.pkg.tar.zst`.
-- **SolidCraft plugin:** Install from the SolidCraft Workshop, which picks a compatible build. For SolidCraft 0.55 or newer, download [dutchman-plugin-0.6.2.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2.zip) (also named `dutchman-plugin.zip`) and use **Install plugin...** in SolidCraft. For SolidCraft 0.52 to 0.54, use [dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip) and update it by hand; see [the plugin guide](solidcraft-plugin.md).
+- **Linux:** [x86_64 AppImage](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64.AppImage) or [ARM64 AppImage](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64.AppImage), with [install instructions](install.md#linux-the-appimage).
+- **Arch Linux (x86_64):** Download the `.pkg.tar.zst` file from the [current release](https://github.com/dutchman-cad/dutchman/releases/latest) and install it with `sudo pacman -U` and the file's name.
+- **SolidCraft plugin:** Install from the SolidCraft Workshop, which picks a compatible build. For SolidCraft 0.55 or newer, download [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip) and use **Install plugin...** in SolidCraft. For SolidCraft 0.52 to 0.54, use the file ending in `-solidcraft-0.52-0.54.zip` from the [current release](https://github.com/dutchman-cad/dutchman/releases/latest) and update it by hand; see [the plugin guide](solidcraft-plugin.md).
 - **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
@@ -334,19 +334,17 @@ Save the input with its original extension and choose an output file such as `cu
 
 ```text
 SolidWorks .sldprt: reads geometry
+Estimate: under 0.1 GB (its history can need much more), conversion under a minute; SolidCraft check duration cannot be estimated
+Target SolidCraft 0.69 (found 0.73.0; checked with that version, not with 0.69)
 converted  solidworks_cube.sldprt -> cube.sc (geometry without history)
-dutchman: Degraded: sldprt/source.dialect-unverified: the document carries no swSolidWorks swVersion declaration, so no declared identity was verified. …
-dutchman: Degraded: sldprt/config.inferred-without-native: 1 configuration state is inferred from geometry partitions without native configuration definitions.
-dutchman: Info: step/design.parametric-records-omitted: 1 parametric/design record was not represented in STEP: configuration=1
-dutchman: Info: history: flattened: the design carries no feature history
-dutchman: (notes are summarized in plain words, repeated ones grouped and long ones shortened; --verbose prints every note in full)
-Want to help Dutchman read SolidWorks better? If you have SolidWorks, you can make a few small test files from short recipes: https://dutchmancad.xyz/fixtures/ or type /volunteer in our Discord (https://discord.gg/yTcseBEdeu).
+dutchman: Info: orientation: Stood up: the format convention says this design is Y-up
+Developer details (26)
 ```
 
-The synthetic SolidWorks cube lacks native version and configuration metadata, so those
-warnings are expected for this sample. The internal records omitted from STEP do not change
-its shape (`--verbose` lists them): the written geometry should be one 10 mm cube (1,000 mm³). The sample has no
-editable feature history. Check the result in SolidCraft as [below](#open-the-result-in-solidcraft).
+The third line depends on the SolidCraft you have installed. **Developer details** counts the
+technical notes this short report leaves out; `--verbose` prints them. The written geometry is
+one 10 mm cube (1,000 mm³). The sample has no editable feature history. Check the result in
+SolidCraft as [below](#open-the-result-in-solidcraft).
 
 The exit code is 0, and the first line, on stdout, says what was written where: here the
 geometry, as this file has no feature history (else `editable history, verified in SolidCraft`
@@ -385,17 +383,15 @@ dutchman convert --json generated_unit_cube.f3d cube.sc
 {"history":{"features":[],"mapped":0,"total":0},
  "input":{"format":"fusion_archive","format_name":"Fusion archive (.f3d)","path":"generated_unit_cube.f3d"},
  "losses":[
-  {"code":"f3d/material.not-transferred","level":"Degraded","message":"Materials and appearances were not carried over.","subject":"f3d/material.not-transferred"},
-  {"code":"step/attribute.source-record-not-written","level":"Info","message":"7 source attribute records were not written to STEP","subject":"step/attribute.source-record-not-written"},
-  {"code":"step/native.source-record-omitted","level":"Info","message":"45 source-native records were not represented in STEP","subject":"step/native.source-record-omitted"},
-  {"code":null,"level":"Info","message":"flattened: the design carries no feature history","subject":"history"}],
+  {"code":"f3d/material.not-transferred","level":"Degraded","message":"Materials and appearances were not carried over.","shown_by_default":true,"stage":"decode","subject":"f3d/material.not-transferred"},
+  {"code":"step/attribute.source-record-not-written","level":"Info","message":"7 source attribute records were not written to STEP","shown_by_default":false,"stage":"write","subject":"step/attribute.source-record-not-written"}],
  "mode":"import","ok":true,
  "output":{"format":"solidcraft/23","path":"cube.sc"},
  "schema":"dutchman.convert/1",
  "verification":{"reason":"the design carries no feature history","status":"not_applicable"}}
 ```
 
-(Printed on one line; wrapped here.)
+(Printed on one line; wrapped here, with some fields and notes left out.)
 
 SolidWorks parts convert in their saved configuration when its body membership is known.
 An Info note counts bodies left out from other configurations and names the saved configuration.
