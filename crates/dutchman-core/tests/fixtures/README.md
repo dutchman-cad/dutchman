@@ -760,3 +760,12 @@ The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs
 `seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
 private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
 and dimensions are invented in code; no additional native file is stored.
+
+### Open surfaces beside a solid
+
+`../support/open_surfaces.rs` generates synthetic STEP in memory from round coordinates:
+a 10 mm box and separate 20 x 20 mm square sheets starting at x = 30 mm. It constructs
+shared box edges, outward face loops, one closed solid shell, and separate open sheet
+shells. No CAD file or geometry from an example or private design is copied. The core,
+CLI, and SolidCraft tests use this generator for source-kind reporting and repeated,
+translated, and rotated assembly placements.
