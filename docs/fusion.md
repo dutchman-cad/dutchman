@@ -1846,7 +1846,7 @@ changes, are not used. A body that the states do not show to be this component's
 later step may have moved it to this component, stops the history there; in a part of an assembly, so does one the part does not end with. A rectangular pattern with
 only its original slot keeps the native pattern because it makes no adjusted copies.
 A pattern or mirror is written as its stored result in the same way, whatever it computes, when
-SolidCraft can't repeat what it repeats: a step imported as its stored result, a step all of whose
+SolidCraft can't repeat what it repeats: a pattern imported as its stored result, a step all of whose
 bodies such a pattern replaced, or a pattern of one of these. Other patterns using identical
 compute keep their existing output.
 

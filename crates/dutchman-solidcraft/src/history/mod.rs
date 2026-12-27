@@ -1797,8 +1797,8 @@ pub(crate) struct Context<'a> {
     pattern_features: BTreeMap<String, Vec<String>>,
     /// Source ids of hollow coils, each written as an outer coil and a cut along it.
     hollow_coils: BTreeSet<String>,
-    /// For each pattern written as its stored result, the names of the bodies that replaced.
-    stored_patterns: Vec<Vec<String>>,
+    /// The patterns written as their stored results.
+    stored_patterns: Vec<pattern::StoredPattern>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
     native_loft_replay_required: bool,

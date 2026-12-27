@@ -40,12 +40,21 @@ pub(super) fn adjust_is_identity(definition: &Value) -> bool {
     })
 }
 
+/// A pattern written as an Import of its stored result ([`super::base::adjusted_pattern`]).
+#[derive(Clone, Debug)]
+pub(super) struct StoredPattern {
+    /// The id of the Import.
+    pub(super) import: u64,
+    /// The bodies it replaced, each by its id in the source and the name it had until then.
+    pub(super) replaced: Vec<(String, String)>,
+}
+
 /// Most patterns of patterns that [`repeats_a_stored_result`] follows.
 const MAX_NESTED: usize = 32;
 
-/// Whether the pattern `definition` repeats a step SolidCraft can't repeat: one written as an
-/// Import of its stored result, a step all of whose bodies such a result replaced
-/// ([`super::base::adjusted_pattern`]), or a pattern of one of them. SolidCraft copies a step on
+/// Whether the pattern `definition` repeats a step SolidCraft can't repeat: a pattern written as
+/// its stored result ([`StoredPattern`]), a step all of whose bodies such a result replaced, or a
+/// pattern of one of them. Other imported steps are left to [`map`], as before. SolidCraft copies a step on
 /// the bodies that are still there, so one of them is enough for it. `preceding` holds the
 /// features written before the pattern.
 pub(super) fn repeats_a_stored_result(
@@ -80,7 +89,12 @@ fn not_repeatable(name: &str, ctx: &Context, preceding: &[Value], nested: usize)
     let Some((row, before)) = preceding.get(..=at).and_then(<[Value]>::split_last) else {
         return false;
     };
-    if row.get("type").and_then(Value::as_str) == Some("import") {
+    let id = row.get("id").and_then(Value::as_u64);
+    if ctx
+        .stored_patterns
+        .iter()
+        .any(|stored| Some(stored.import) == id)
+    {
         return true;
     }
     let listed = |key: &str| row.get(key).and_then(Value::as_array).into_iter().flatten();
@@ -90,7 +104,7 @@ fn not_repeatable(name: &str, ctx: &Context, preceding: &[Value], nested: usize)
         .chain(row.get("body"))
         .filter_map(Value::as_str)
         .collect();
-    if !bodies.is_empty() && bodies.iter().all(|body| was_replaced(body, ctx)) {
+    if !bodies.is_empty() && bodies.iter().all(|body| was_replaced(body, id, ctx)) {
         return true;
     }
     nested.checked_sub(1).is_some_and(|nested| {
@@ -100,15 +114,23 @@ fn not_repeatable(name: &str, ctx: &Context, preceding: &[Value], nested: usize)
     })
 }
 
-/// Whether a stored result replaced the body `name`, and no body that has the name now is known to
-/// be the same one: the only body a result replaced is the one that takes its name again.
-fn was_replaced(name: &str, ctx: &Context) -> bool {
-    let named = ctx.named_bodies.iter().map(|(_, name)| name);
-    let mut live = named.chain(ctx.generated_bodies.iter().map(|(_, name)| name));
-    let known = live.any(|live| live == name);
+/// Whether a stored result replaced the body `name` after the written feature with the id `row`
+/// used it, and that same body does not have the name now. A name alone is no proof: another body
+/// can have taken it.
+fn was_replaced(name: &str, row: Option<u64>, ctx: &Context) -> bool {
+    let lives = |id: &str| {
+        let named = ctx.named_bodies.iter();
+        let made = ctx.generated_bodies.iter();
+        named
+            .map(|(known, name)| (known, name))
+            .chain(made.map(|((_, local), name)| (local, name)))
+            .any(|(known, live)| known == id && live == name)
+    };
     ctx.stored_patterns
         .iter()
-        .any(|names| names.iter().any(|gone| gone == name) && !(known && names.len() == 1))
+        .filter(|stored| row.is_none_or(|row| row < stored.import))
+        .flat_map(|stored| &stored.replaced)
+        .any(|(id, gone)| gone == name && !lives(id))
 }
 
 /// Maps a pattern feature whose operation is `definition`.
@@ -1051,13 +1073,13 @@ mod tests {
             ctx.feature_names.insert(name.into(), name.into());
         }
         let written = [
-            json!({"name": "Cut", "type": "extrude", "targets": ["Base"]}),
-            json!({"name": "Both", "type": "extrude", "targets": ["Base", "Lid"]}),
-            json!({"name": "Row", "type": "pattern", "features": ["Cut"]}),
-            json!({"name": "Rows", "type": "mirror", "features": ["Row"]}),
-            json!({"name": "Grid", "type": "import", "body_names": ["Body"]}),
-            json!({"name": "Slot", "type": "extrude", "targets": ["Body"]}),
-            json!({"name": "Seven", "type": "pattern", "features": ["Seven"]}),
+            json!({"id": 1, "name": "Cut", "type": "extrude", "targets": ["Base"]}),
+            json!({"id": 2, "name": "Both", "type": "extrude", "targets": ["Base", "Lid"]}),
+            json!({"id": 3, "name": "Row", "type": "pattern", "features": ["Cut"]}),
+            json!({"id": 4, "name": "Rows", "type": "mirror", "features": ["Row"]}),
+            json!({"id": 5, "name": "Grid", "type": "import", "body_names": ["Body"]}),
+            json!({"id": 6, "name": "Slot", "type": "extrude", "targets": ["Body"]}),
+            json!({"id": 7, "name": "Seven", "type": "pattern", "features": ["Seven"]}),
         ];
         let found = |ctx: &Context| -> Vec<&str> {
             let of = |id: &str| json!({"seeds": [{"kind": "feature", "value": id}]});
@@ -1066,21 +1088,38 @@ mod tests {
                 .filter(|name| repeats_a_stored_result(&of(name), ctx, &written))
                 .collect()
         };
-        assert_eq!(found(&ctx), ["Grid"]);
-        ctx.stored_patterns.push(vec!["Base".into()]);
+        let stored = |import: u64, bodies: &[(&str, &str)]| StoredPattern {
+            import,
+            replaced: bodies
+                .iter()
+                .map(|(id, name)| ((*id).to_owned(), (*name).to_owned()))
+                .collect(),
+        };
+        // An imported step that is no stored pattern, such as a base feature, is no reason.
+        assert!(found(&ctx).is_empty());
+        ctx.stored_patterns.push(stored(5, &[("body", "Base")]));
         assert_eq!(found(&ctx), ["Cut", "Row", "Rows", "Grid"]);
         // Several features written for one step count together.
         ctx.pattern_features
             .insert("Slot".into(), vec!["Slot".into(), "Cut".into()]);
         assert_eq!(found(&ctx), ["Cut", "Slot", "Row", "Rows", "Grid"]);
         ctx.pattern_features.clear();
+        // Another body has the name now.
+        ctx.named_bodies.push(("other".into(), "Base".into()));
+        assert_eq!(found(&ctx), ["Cut", "Row", "Rows", "Grid"]);
         // The body the result brought back has the name again.
-        ctx.named_bodies.push(("body".into(), "Base".into()));
+        ctx.named_bodies = vec![("body".into(), "Base".into())];
         assert_eq!(found(&ctx), ["Grid"]);
-        // Of two bodies the names can have changed places.
-        ctx.stored_patterns = vec![vec!["Base".into(), "Lid".into()]];
+        // So do both of two bodies, or they changed places.
+        ctx.stored_patterns = vec![stored(5, &[("body", "Base"), ("lid", "Lid")])];
         ctx.named_bodies.push(("lid".into(), "Lid".into()));
+        assert_eq!(found(&ctx), ["Grid"]);
+        ctx.named_bodies = vec![("lid".into(), "Base".into()), ("body".into(), "Lid".into())];
         assert_eq!(found(&ctx), ["Cut", "Both", "Row", "Rows", "Grid"]);
+        // A step after the import used the body that had the name by then.
+        ctx.stored_patterns = vec![stored(5, &[("old", "Body")])];
+        ctx.named_bodies = vec![("new".into(), "Body".into())];
+        assert_eq!(found(&ctx), ["Grid"]);
         let bodies = json!({"seeds": [{"kind": "bodies", "value": {"bodies": ["Cut"]}}]});
         assert!(!repeats_a_stored_result(&bodies, &ctx, &written));
     }

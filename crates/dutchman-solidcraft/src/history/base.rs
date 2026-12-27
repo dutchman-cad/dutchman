@@ -1742,11 +1742,14 @@ pub(super) fn adjusted_pattern(feature: &Value, ctx: &mut Context) -> Result<Val
             .push(json!({"id": id, "name": format!("{title} input"),
             "type": "remove", "suppressed": false, "bodies": names}));
     }
-    ctx.stored_patterns.push(names.clone());
     ctx.named_bodies.retain(|(_, name)| !names.contains(name));
     ctx.generated_bodies
         .retain(|(_, name)| !names.contains(name));
     let id = ctx.id();
+    ctx.stored_patterns.push(super::pattern::StoredPattern {
+        import: id,
+        replaced: change.replaced.into_iter().zip(names).collect(),
+    });
     let mut known = Vec::with_capacity(order.len());
     for position in order {
         let (body, stated) = change
@@ -2036,7 +2039,11 @@ mod tests {
         let mut ctx = Context::testing(&model);
         ctx.set_source(&source);
         ctx.named_bodies.extend(names.clone());
-        ctx.stored_patterns.push(vec!["Old".into()]);
+        ctx.stored_patterns
+            .push(super::super::pattern::StoredPattern {
+                import: 2,
+                replaced: vec![("old".into(), "Old".into())],
+            });
         ctx.feature_names.insert("cut".into(), "Cut".into());
         let mut written = vec![json!({"id": 1, "name": "Cut", "type": "extrude",
             "operation": "cut", "targets": ["Old"]})];
@@ -2052,7 +2059,10 @@ mod tests {
         };
         assert_eq!(mapped["type"], "import");
         assert_eq!(ctx.extra[0]["bodies"], json!(["Seed body"]));
-        assert_eq!(ctx.stored_patterns, [["Old"], ["Seed body"]]);
+        let last = &ctx.stored_patterns[1];
+        assert_eq!(mapped["id"], json!(last.import));
+        let seed = "synthetic:cube:body#0".to_owned();
+        assert_eq!(last.replaced, [(seed, "Seed body".to_owned())]);
         let code = "history/adjust-pattern-imported";
         assert!(report
             .losses()
