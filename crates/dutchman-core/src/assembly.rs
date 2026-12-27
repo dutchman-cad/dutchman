@@ -9902,6 +9902,43 @@ mod tests {
     }
 
     #[test]
+    fn a_step_from_above_ends_at_a_face_only_where_the_file_states_its_place() {
+        use crate::design_history::tests::{self as design, xyz};
+        let surface = json!({"kind": "plane", "origin": xyz([0.0, 0.0, 1.0]),
+            "normal": xyz([0.0, 0.0, 1.0]), "u_axis": xyz([1.0, 0.0, 0.0])});
+        let ends = |options: Value| {
+            let span = json!({"kind": "between", "start": {"kind": "at_origin"},
+                "end": {"kind": "to_geometry", "value": {"target": face_in(1, &surface)}}});
+            let mut cut = design::extrude(2, Some(span), design::cut());
+            cut["value"]["native_options"] = options;
+            // The step belongs to the design's own top component, which has no body.
+            // It stands where the part does, so it joins the part's own steps.
+            let (part, declined) = with_a_visiting_step(vec![(2, cut)], TOP, &[IDENTITY], 1, true);
+            assert!(declined.is_empty(), "{declined:?}");
+            let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+            let id = design::feature_id(2);
+            let row = row_of(&wire["model"]["features"], &id).unwrap();
+            let plane = row.pointer("/definition/value/value/extent/side/termination/plane");
+            plane.cloned().ok_or_else(|| {
+                let stated = row_of(&wire["design"]["features"], &id).unwrap();
+                format!(
+                    "{row} {}",
+                    stated["definition"]["operation"]["value"]["source_settings"]
+                )
+            })
+        };
+        let frame = json!({"kind": "frame", "value": {"origin": xyz([0.0, 0.0, 2.0]),
+            "x_axis": xyz([1.0, 0.0, 0.0]), "y_axis": xyz([0.0, 1.0, 0.0]),
+            "z_axis": xyz([0.0, 0.0, 1.0])}});
+        let plane = ends(json!({"f3d:Side1TargetPlacement": frame})).unwrap();
+        assert_plane(&plane, [0.0, 0.0, 3.0], [0.0, 0.0, 1.0]);
+        // Without a stated place, nothing says where the face is for a step of another component.
+        assert!(ends(json!({})).is_err());
+        let both = json!({"f3d:Side1TargetPlacement": frame, "f3d:Side2TargetPlacement": frame});
+        assert!(ends(both).is_err());
+    }
+
+    #[test]
     fn a_step_stops_when_the_place_stated_for_its_end_belongs_to_a_face_that_names_none() {
         use crate::design_history::tests::xyz;
         // It starts at a face of Layout. Its end lies in another copy of Block, for which cadmpeg
