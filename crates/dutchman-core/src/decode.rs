@@ -271,7 +271,7 @@ fn incomplete_input(format: Format, cause: impl std::fmt::Display) -> Error {
         _ => {}
     }
     Error::Decode(format!(
-        "This file may be incomplete or not a {} file. Re-export it from {} or re-copy it, then try again. Details: {cause}",
+        "{MAY_BE_INCOMPLETE} or not a {} file. Re-export it from {} or re-copy it, then try again. Details: {cause}",
         format.name(),
         format.family()
     ))
@@ -357,9 +357,27 @@ fn explain_cut_short(
                 crate::fusion_archive::cut_short_message(),
             ))
         }
+        // The archive opens to its end, so the advice to copy or export it again leads nowhere.
+        Err(Error::Decode(message))
+            if matches!(format, Format::FusionArchive | Format::FusionMultiDocument)
+                && message.starts_with(MAY_BE_INCOMPLETE)
+                && crate::fusion_archive::opens(original) =>
+        {
+            let details = message
+                .split_once("Details: ")
+                .map_or("", |(_, cause)| cause);
+            Err(Error::Decode(format!(
+                "This Fusion file isn't cut short, but it holds something we can't read yet, so \
+                 exporting it again is unlikely to help. Please report it with the file's \
+                 anonymous report: {FILE_DID_NOT_CONVERT}. Details: {details}"
+            )))
+        }
         other => other,
     }
 }
+
+/// How the general advice for a file that can't be read starts.
+const MAY_BE_INCOMPLETE: &str = "This file may be incomplete";
 
 /// A Fusion archive whose end is missing, rebuilt from the members that are whole.
 fn recover_fusion_archive(
@@ -4864,7 +4882,7 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
     }
     if recovery {
         Error::Decode(format!(
-            "This file may be incomplete or not a {} file; download or copy it again, \
+            "{MAY_BE_INCOMPLETE} or not a {} file; download or copy it again, \
              check its extension, or re-export it from {}. If the original opens in {}, report it with the file's \
              anonymous report: {FILE_DID_NOT_CONVERT}. Details: {cause}",
             format.name(),
@@ -5420,6 +5438,29 @@ mod tests {
             error.to_string(),
             "cannot read this design: not implemented yet: a new container version"
         );
+    }
+
+    #[test]
+    fn a_whole_fusion_archive_is_not_called_incomplete() {
+        let cause = "component 7 has conflicting context ids";
+        let failure = || {
+            Err(decode_failure(
+                Format::FusionArchive,
+                CodecError::Malformed(cause.into()).into(),
+            ))
+        };
+        let whole = crate::zip_limits::declared_directory(0, 0);
+        let said = explain_cut_short(Format::FusionArchive, &whole, failure())
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("isn't cut short"), "{said}");
+        assert!(!said.contains("may be incomplete"), "{said}");
+        assert!(said.ends_with(&format!("Details: {cause}")), "{said}");
+        // Without a readable directory the general advice stays.
+        let said = explain_cut_short(Format::FusionArchive, b"no zip", failure())
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("may be incomplete"), "{said}");
     }
 
     #[test]

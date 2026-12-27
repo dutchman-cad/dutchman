@@ -9,7 +9,9 @@
 use std::io::{Cursor, Read};
 
 /// The most directory or recovery members inspected in a Fusion archive.
-const MAX_MEMBERS: usize = 10_000;
+///
+/// A large assembly holds well over 10,000. The directory's own size is bounded beside this.
+const MAX_MEMBERS: usize = 65_535;
 /// Bound the directory rebuilt from local headers, including their names.
 const MAX_DIRECTORY_BYTES: usize = 16 << 20;
 
@@ -46,9 +48,12 @@ pub(crate) fn opens(bytes: &[u8]) -> bool {
     open(bytes).is_ok()
 }
 
-/// Whether the bytes begin like a zip archive but do not open as one: a file cut off early.
+/// Whether the bytes begin like a zip archive but have no readable directory at their end: a file
+/// cut off early. An archive with more members than are read is not cut off.
 pub(crate) fn cut_short(bytes: &[u8]) -> bool {
-    !bytes.is_empty() && (bytes.starts_with(&LOCAL) || LOCAL.starts_with(bytes)) && !opens(bytes)
+    !bytes.is_empty()
+        && (bytes.starts_with(&LOCAL) || LOCAL.starts_with(bytes))
+        && matches!(open(bytes), Err(crate::zip_limits::Refusal::Unreadable))
 }
 
 /// What to tell someone whose file was cut off before any whole part could be kept.
@@ -399,6 +404,26 @@ mod tests {
         assert!(!cut_short(b""));
         assert!(!cut_short(b"not a zip at all"));
         assert!(cut_short_message().contains("incomplete"));
+    }
+
+    #[test]
+    fn an_archive_with_many_members_is_whole() {
+        let names: Vec<String> = (0..10_474)
+            .map(|at| format!("Breps.BlobParts/{at}"))
+            .collect();
+        let members: Vec<(&str, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), &[7_u8][..]))
+            .collect();
+        let whole = archive(&members);
+        assert!(opens(&whole));
+        assert!(!cut_short(&whole));
+        assert!(recover(&whole).is_none());
+        // More than are read is a limit, not a file that was cut off.
+        let mut beyond = LOCAL.to_vec();
+        beyond.extend(crate::zip_limits::declared_directory(1, (16 << 20) + 1));
+        assert!(!opens(&beyond));
+        assert!(!cut_short(&beyond));
     }
 
     #[test]
