@@ -1869,6 +1869,7 @@ pub(crate) fn compare_recorded(
         solids,
         sheets: 0,
         single_body_regions: 0,
+        uncounted: false,
     };
     let mut problems = volume_problems(&expected.volumes(), bodies(solids));
     problems.extend(volume_problems(
@@ -3217,6 +3218,9 @@ pub(crate) struct Expected {
     /// Solids written as open surfaces because SolidCraft showed nothing of them as solids;
     /// the report already says so, and they are still counted in `solids`.
     pub surfaced: usize,
+    /// Whether the solids weren't counted, as in an assembly, so the number of bodies can't be
+    /// compared: `sheets` alone is not what the design holds.
+    pub uncounted: bool,
 }
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
@@ -3401,7 +3405,7 @@ fn shown(eval: &Eval, expected: Expected) -> Shown {
     let mut problems: Vec<String> = eval.errors.clone();
     problems.extend(volume_problems(&eval.volumes(), expected));
     let wanted = expected.solids.saturating_add(expected.sheets);
-    if wanted > 0 && eval.bodies.len() != wanted {
+    if !expected.uncounted && wanted > 0 && eval.bodies.len() != wanted {
         problems.push(format!(
             "SolidCraft shows {} bodies, but the decoded source requires {wanted}; \
              check the imported geometry before using it",
@@ -6237,6 +6241,16 @@ mod tests {
         );
         // Zero means the source count is unknown.
         assert_eq!(shown(&eval, Expected::default()), Shown::Whole);
+        // An assembly states its placed surfaces but not its solids: their number is no
+        // measure of what it shows. A part of surfaces alone states all it holds.
+        let surfaces = |uncounted| Expected {
+            sheets: 1,
+            uncounted,
+            ..Expected::default()
+        };
+        assert_eq!(shown(&eval, surfaces(true)), Shown::Whole);
+        assert!(matches!(shown(&eval, surfaces(false)),
+            Shown::Short(why) if why.contains("shows 2 bodies") && why.contains("requires 1")));
     }
 
     #[test]
