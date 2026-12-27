@@ -171,7 +171,7 @@ impl StateIndex<'_> {
 
     /// Reads the states around the paste `feature`. `sources` are the bodies it states as copied,
     /// or, for a `cut`, as moved, and `picked` is how many it picks, resolved or not. A cut that
-    /// states none (`None`) moved the bodies that the states show gone.
+    /// states none (`None`) moved the bodies that the states show gone ([`Self::moved_away`]).
     /// A slice of one part (`sliced`) holds only copies that the whole design proved to lie in
     /// one component. Its own states name no owners, so they are not asked for any, nor whether
     /// another component's body in the same coordinates could be the source.
@@ -209,13 +209,26 @@ impl StateIndex<'_> {
         let stored =
             (!cut && !sliced && self.shows_copies(feature, picked, &touched, owner.as_deref()))
                 .then(|| touched.made.clone());
-        let sources = sources.unwrap_or_else(|| Ok(touched.gone.clone()));
+        let sources = sources.unwrap_or_else(|| self.moved_away(feature, &touched));
         Paste {
             owner,
             stored,
             shown: sources
                 .and_then(|sources| self.shows_paste(feature, &sources, touched, cut, sliced)),
         }
+    }
+
+    /// The bodies that `feature`, a cut that doesn't say which it moves, took away: as many as it
+    /// made. The part each leaves is stopped for the bodies of [`Self::taken_by`], so no other
+    /// one counts here: it would be in both parts.
+    fn moved_away(&self, feature: &str, touched: &super::Touched) -> Result<Vec<String>, String> {
+        let gone: BTreeSet<&String> = touched.gone.iter().collect();
+        let taken = self.taken_by(feature);
+        let taken: BTreeSet<&String> = taken.iter().map(|taken| &taken.body).collect();
+        if gone.is_empty() || gone != taken || gone.len() != touched.made.len() {
+            return Err("it does not say which bodies it moves, and the stored states do not show them for certain, which is not supported yet".into());
+        }
+        Ok(touched.gone.clone())
     }
 
     /// Whether the bodies `touched` lists as made are the copies `feature` pasted, as many as the

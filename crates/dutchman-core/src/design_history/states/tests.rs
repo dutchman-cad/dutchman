@@ -4355,9 +4355,9 @@ fn the_states_name_the_body_that_a_cut_moves_without_saying_which() {
     assert_eq!(kept, ["synthetic:pasted:body#0"], "{messages}");
     for (after, reason) in [
         // No body went.
-        (&[source, other, elsewhere][..], "one distinct body"),
+        (&[source, other, elsewhere][..], "not say which bodies"),
         // Two went, and one came.
-        (&[elsewhere][..], "1 new bodies where it pastes 2"),
+        (&[elsewhere][..], "not say which bodies"),
         // It went to no other component.
         (
             &[other, ("pasted", 20.0, Some(SCOPE))][..],
@@ -4368,6 +4368,34 @@ fn the_states_name_the_body_that_a_cut_moves_without_saying_which() {
         assert!(kept.is_empty(), "{kept:?}");
         assert!(messages.contains(reason), "{messages}");
     }
+
+    // A body whose faces go on in the pasted one is not seen to leave its own part.
+    let (row, messages) = project_paste_with(
+        cut.clone(),
+        Some(&[source, other]),
+        &[other, elsewhere],
+        &[],
+        |wire| {
+            let text = wire.to_string();
+            let same = text.replace("synthetic:pasted:face#", "synthetic:source:face#");
+            *wire = serde_json::from_str(&same).unwrap();
+        },
+    );
+    assert!(
+        !matches!(kept_copy(PASTE, &cut, &row), Some(KeptCopy::Stored(_))),
+        "{messages}"
+    );
+    assert!(messages.contains("not say which bodies"), "{messages}");
+
+    // Two bodies moved together.
+    let mut both = cut.clone();
+    both["value"]["bodies"] = json!(["synthetic:pasted:body#0", "synthetic:beside:body#0"]);
+    let after = [elsewhere, ("beside", 45.0, Some(OTHER))];
+    let (row, messages) = project_paste(both.clone(), Some(&[source, other]), &after);
+    let Some(KeptCopy::Stored(bodies)) = kept_copy(PASTE, &both, &row) else {
+        panic!("{messages}");
+    };
+    assert_eq!(bodies.len(), 2, "{messages}");
 }
 
 #[test]
