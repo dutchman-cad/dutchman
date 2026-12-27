@@ -1731,8 +1731,10 @@ We keep the 0.18.2 floor and every writer gate.
 No command we write changed.
 
 A variable-radius fillet set whose source states its chain start becomes a SolidCraft variable
-fillet (0.60 or newer). A set that picks one edge and places its stations along that edge, as an
-Onshape variable fillet does, starts where the edge itself starts. One edge of the chain is
+fillet (0.60 or newer). A set that picks one edge and places its stations along that edge starts
+where the edge itself starts. An Onshape variable fillet stops the history: Onshape rounds each
+cross-section with the radius it has there, and SolidCraft rolls a ball whose radius changes, so
+the shapes differ. One edge of the chain is
 written, with `radius` at the stated start, `radius2` at the other end, `start` at the start
 vertex, and `mid` for the stations between, at positions from 0 to 1 along the whole chain. A
 smooth radius law sets `smooth`; a linear law leaves it out. One end radius may be 0, where the
