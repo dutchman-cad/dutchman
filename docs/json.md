@@ -66,8 +66,10 @@ keep their saved positions. The `joints` losses name each one, and each limit le
 In an assembly, `onshape/history.option-not-supported` names a Part Studio step whose option the
 codec's history leaves out; that studio's history stops at the step.
 `onshape/history.step-not-supported` names a step of the codec's history that Dutchman does not
-convert from Onshape, with the reason; the history stops at that step. No report fields or schema
-versions change.
+convert from Onshape, with the reason; the history stops at that step.
+`onshape/sketch.region-missing-entity-assumed` is the codec's note that it read a sketch region past
+a curve no stored file holds. Dutchman does not take that reading: its own reader reads the Part
+Studio instead and leaves the region unresolved. No report fields or schema versions change.
 
 Onshape bundles add the format identifier `onshape_bundle` and extension
 `onshape-bundle` to the existing format fields and listings. Existing report
@@ -100,13 +102,9 @@ Captured studio responses are checked against their own manifest microversion, i
 of the root studio. Fetch a new bundle when the reported reference evidence is missing.
 
 An active custom FeatureScript feature uses that same Degraded loss code, with a message
-naming the feature. When the bundle stores the complete body right after it, its `history` row
-has status `frozen`, a Degraded `history/frozen-step` loss names it as well, and later features
-can be `mapped`. A Degraded `history/cut-off-by-custom-feature` loss then names, in `subject`,
-each earlier feature whose body the fixed body replaces. Otherwise the row is `blocked`, its
-`reason` says whether the stored state is missing or incomplete, later body-building rows are
-blocked too, and the final STEP shape is preserved. Suppressed custom features are left out
-without this loss. No report schema or field changes.
+naming the feature. Custom features are not supported yet: its `history` row is `blocked`,
+later body-building rows are blocked too, and the original shape is preserved. Suppressed
+custom features are left out without this loss. No report schema or field changes.
 `onshape/extrude.thin-not-supported` is a Degraded loss at stage `map` for
 thin construction with missing or contradictory domain, input-body scope, thickness,
 side or direction values. Proven controls emit a typed design feature.
@@ -3697,7 +3695,7 @@ A loss may have a null code when only a human-readable explanation is available.
 | `camtools/tool.not-represented` | The tool cannot be represented and is omitted from the library. |
 | `camtools/tool.note` | Additional information about a converted tool. |
 | `camtools/tool.renamed` | A duplicate tool name receives a unique name. |
-| `history/cut-off-by-custom-feature` | An earlier feature stays editable, but a custom feature's fixed body replaces what it built, so editing it no longer changes the shape after that. |
+| `history/cut-off-by-custom-feature` | Not emitted yet, because custom features are not supported. |
 | `history/frozen-step` | A feature that can't be rebuilt is kept as the body the file stores right after it; later features build on that body. |
 | `history/adjust-pattern-imported` | A pattern that recomputes each copy (Fusion's Adjust) is kept as its stored result, because equal copies aren't proven; later features build on those bodies. |
 | `history/blend-listed-edges` | SolidCraft couldn't continue a fillet or chamfer along the tangent edges next to its picks, so it runs on the listed edges only. |

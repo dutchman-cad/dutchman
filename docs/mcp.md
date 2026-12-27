@@ -190,10 +190,7 @@ Default-plane frames and explicit sketch-region boundaries can be resolved from
 compressed REST query records; deterministic IDs alone are insufficient. The same
 history counts and source-geometry checks apply.
 Custom FeatureScript features report `onshape/history.not-supported`, naming the feature.
-When the bundle stores the complete body right after one, its row is `frozen`, later features
-can map onto that fixed body, and `history/cut-off-by-custom-feature` names each earlier
-feature the body replaces. Otherwise the row is `blocked`, its reason says whether the state is
-missing or incomplete, and the final STEP shape is retained.
+They are not supported yet: the row is `blocked` and the original shape is retained.
 
 Local CLI and desktop progress can name the current timeline feature, such as
 “Feature 29 of 37 · Extrude 1”, and explain when measurement takes longer.
