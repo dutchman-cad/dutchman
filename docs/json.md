@@ -607,7 +607,8 @@ followed by the measured difference or `the source states no result after this f
 the source records the face at the opposite end of an identical profile, the extrusion
 starts from the end that the next feature's face or the final shape confirms. Unavailable
 checks and measured mismatches also keep the final imported shape. Surface checks cover up
-to eight bodies; larger states remain refused.
+to 32 bodies after an earlier extrusion, and one body after the last feature that builds;
+larger states remain refused.
 
 A mapped Split can emit an extra Import for its consumed history body; `history.features`
 still has one outcome per source feature. Unsupported splitting faces name the missing input
