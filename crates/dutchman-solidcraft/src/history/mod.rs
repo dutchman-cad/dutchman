@@ -957,6 +957,24 @@ impl History {
         self.features.iter().all(keeps_bodies)
     }
 
+    /// The name, or else the type, of the first unsuppressed step that can leave a solid or a
+    /// surface. A mesh import leaves neither.
+    pub(crate) fn first_solid_step(&self) -> Option<&str> {
+        self.features
+            .iter()
+            .find(|feature| {
+                feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                    && feature.get("type").and_then(Value::as_str) != Some("mesh_import")
+                    && !keeps_bodies(feature)
+            })
+            .and_then(|feature| {
+                feature
+                    .get("name")
+                    .or_else(|| feature.get("type"))
+                    .and_then(Value::as_str)
+            })
+    }
+
     /// What the source features after this history's last body-building feature can do to its
     /// extent, when none of them can build beyond it: `Some(true)` when they only remove
     /// material, `Some(false)` when some round edges. `None` when a later feature may build,
@@ -1781,6 +1799,9 @@ pub(crate) struct Context<'a> {
     native_loft_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
+    /// The bodies written as imports that no later step has changed, by written name, with the
+    /// records each was written from.
+    imported: BTreeMap<String, std::rc::Rc<cadmpeg_ir::document::Topology>>,
     /// Ids of bodies an earlier step removed.
     removed_bodies: std::collections::BTreeSet<String>,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
@@ -1962,6 +1983,7 @@ impl<'a> Context<'a> {
             topological_replay_required: false,
             native_loft_replay_required: false,
             named_bodies: Vec::new(),
+            imported: BTreeMap::new(),
             removed_bodies: std::collections::BTreeSet::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
@@ -2695,11 +2717,18 @@ fn map_checked_until(
     mapping
 }
 
+/// Whether a custom Onshape feature's stored body stands in for it. Not supported yet: the
+/// history stops at such a step.
+const HOLDS_CUSTOM_FEATURES: bool = false;
+
 /// The ids of the source steps that are custom Onshape features: programmed by a user, so the
 /// source gives no construction for them. Only the reader's own loss says so, and it names the
 /// step. A name shared with a step that did not get that loss names none.
 fn custom_features(model: &Model, losses: &[dutchman_core::Loss]) -> BTreeSet<String> {
     use cadmpeg_ir::design::feature::FeatureOperation;
+    if !HOLDS_CUSTOM_FEATURES {
+        return BTreeSet::new();
+    }
     let mut said: BTreeMap<&str, usize> = BTreeMap::new();
     for loss in losses {
         if loss.code.as_deref() != Some("onshape/history.not-supported") {
@@ -2993,8 +3022,8 @@ pub(crate) const DESIGN_ONLY_UNMAPPED: &str = "CADIR v11 design-only history is 
 /// rollback bar leaves out, from the design's ordered timeline container. `None` when no
 /// timeline is rolled back, or the bar sits at the end or at a member that is no row of
 /// `features`.
-fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
-    let containers = ctx.design.get("containers")?.as_array()?;
+fn rollback_position(containers: Option<&Value>, features: &[&Value]) -> Option<usize> {
+    let containers = containers?.as_array()?;
     let ordered = |container: &Value| -> Option<Value> {
         (container.get("kind")?.as_str()? == "ordered").then(|| container.get("value").cloned())?
     };
@@ -3030,6 +3059,66 @@ fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
                 .iter()
                 .position(|feature| feature.get("id").and_then(Value::as_str) == Some(id.as_str()))
         })
+}
+
+/// The ids of the features the source's rollback bar leaves out: those the projected history
+/// marks rolled back that lie at or past the position of the timeline marker.
+pub(crate) fn rolled_back_features(model: &Model) -> BTreeSet<String> {
+    let Ok(containers) = serde_json::to_value(&model.ir.design.containers) else {
+        return BTreeSet::new();
+    };
+    // Projecting reads the whole history, so only a rolled-back timeline asks for it.
+    let stated = containers
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|container| {
+            container
+                .pointer("/value/rollback/kind")
+                .and_then(Value::as_str)
+                == Some("before")
+        });
+    if !stated {
+        return BTreeSet::new();
+    }
+    let rows = model.ir.feature_rows();
+    let mut features: Vec<&Value> = rows.iter().collect();
+    features.sort_by_key(|feature| feature.get("ordinal").and_then(Value::as_u64));
+    let Some(bar) = rollback_position(Some(&containers), &features) else {
+        return BTreeSet::new();
+    };
+    features
+        .iter()
+        .skip(bar)
+        .filter(|feature| {
+            feature
+                .pointer("/source_properties/rolled_back")
+                .and_then(Value::as_str)
+                == Some("true")
+        })
+        .filter_map(|feature| feature.get("id")?.as_str().map(str::to_owned))
+        .collect()
+}
+
+/// The meshes the unsuppressed mesh import steps name, once for each time they are named.
+pub(crate) fn mesh_step_sources(model: &Model) -> Vec<String> {
+    model
+        .ir
+        .feature_rows()
+        .iter()
+        .filter(|feature| {
+            operation_kind(feature) == Some("mesh_import")
+                && feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+        })
+        .flat_map(|feature| {
+            operation(feature)
+                .pointer("/tessellations/value")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| id.as_str().map(str::to_owned))
+        })
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3147,7 +3236,7 @@ fn map_into(
     let cut = source_losses
         .iter()
         .any(|loss| loss.code.as_deref() == Some(dutchman_core::HISTORY_CUT));
-    let rollback = rollback_position(&ctx, &features);
+    let rollback = rollback_position(ctx.design.get("containers"), &features);
     // What the source's body holds is built by the features before the rollback bar; the ones
     // after it are mapped as history but never count as the last builder.
     let live = rollback.unwrap_or(features.len());
@@ -3859,6 +3948,15 @@ fn map_into(
                              the saved body's flat faces show it",
                         );
                     }
+                }
+                // A step that may change a body leaves its imported records behind.
+                if frozen.is_some()
+                    || !matches!(
+                        mapped.get("type").and_then(Value::as_str),
+                        Some("import" | "sketch")
+                    )
+                {
+                    ctx.imported.clear();
                 }
                 history.features.push(mapped);
                 if operation(feature).get("both_sides").is_some() {
@@ -4942,7 +5040,10 @@ fn prove_blend_inputs(
     // Face extrudes on an imported base before the last feature that builds, with no source
     // result after them: each is judged with the last one's check.
     let mut deferred: Vec<(usize, String)> = Vec::new();
+    // The source blend with an edge that only its body told from another body's.
+    let mut doubled = None;
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
+        let mut by_body = doubled == Some(pending.outcome);
         if name_embosses(
             history,
             &mut mapping.features,
@@ -4999,7 +5100,7 @@ fn prove_blend_inputs(
                     step = step.saturating_add(1);
                     match at {
                     Some(Ok(before)) => match &pending.face {
-                        None => blend::prove(pending, &before.bodies, &before.faces).map_err(|reason| {
+                        None => blend::prove_group(pending, &before.bodies, &before.faces, &mut by_body).map_err(|reason| {
                             let source = marker.and_then(|id| history.sources.get(&id)).and_then(|row| row.checked_add(1));
                             blend::at_rebuilt_feature(reason, source)
                         }).and_then(
@@ -5052,7 +5153,9 @@ fn prove_blend_inputs(
                                 };
                                 Ok(Proven::Bodies {
                                     added,
-                                    changed: flipped || unfilled,
+                                    // Without its body, the replays so far may have blended
+                                    // the other body's edge.
+                                    changed: flipped || unfilled || by_body,
                                 })
                             },
                         ),
@@ -5119,9 +5222,15 @@ fn prove_blend_inputs(
                 .and_then(|face| face.transform_refusal)
                 .map_or_else(|| reason.clone(), |what| format!("{what}: {reason}"))
         });
+        if by_body {
+            doubled = Some(pending.outcome);
+        }
         // A last blend whose edges the proof cannot pin down: measure the nearby rebuilt edges.
+        // Not beside another body's edge in the same place, which would be the nearest.
         let proven = match proven {
-            Err(reason) if pending.face.is_none() && reason.starts_with(blend::UNPROVEN) => {
+            Err(reason)
+                if pending.face.is_none() && !by_body && reason.starts_with(blend::UNPROVEN) =>
+            {
                 let at = pending.feature.saturating_add(inserted);
                 let bodies = replayed
                     .as_ref()
@@ -10524,6 +10633,110 @@ mod tests {
         assert!(history.stop.is_none());
         assert_eq!(history.features[1]["edges"], json!([[5.0, 0.0, 10.0]]));
         assert_eq!(history.features[2]["edges"], json!([[5.0, 10.0, 10.0]]));
+    }
+
+    /// A plate and its copy in one place, and a fillet of two groups on the copy: a line, then an
+    /// arc. `shortens` is whether the first group takes a part of the arc of the body it is on.
+    fn two_groups_on_a_copy(shortens: bool) -> Mapping {
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let line = blend::Input::testing(
+            "Copy",
+            ([5.0, -10.0, 0.0], [5.0, 0.0, 0.0]),
+            [5.0, -5.0, 0.0],
+            [0.0, 1.0, 0.0],
+            10.0,
+            true,
+        );
+        let arc = blend::Input::testing(
+            "Copy",
+            ([5.0, 0.0, 0.0], [0.0, 5.0, 0.0]),
+            [5.0 * h, 5.0 * h, 0.0],
+            [-h, h, 0.0],
+            2.5 * std::f64::consts::PI,
+            false,
+        );
+        let mut mapping = witness_blends(0);
+        let history = mapping.result.as_mut().unwrap();
+        history.sources = BTreeMap::from([(1, 0), (2, 1), (3, 1)]);
+        for (pending, edge) in history.blends.iter_mut().zip([line, arc]) {
+            pending.outcome = 1;
+            pending.carriers.clear();
+            pending.edges = vec![edge];
+        }
+        history.blends[1].trimmed = true;
+
+        let edge = |start, mid, end, length| crate::verify::ReplayedEdge {
+            start,
+            end,
+            mid,
+            length,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let replay = |history: &History, after: &[u64], _: bool| -> Replayed {
+            // SolidCraft is not told the body before the proof, and takes the first one.
+            let on = history.features[1]["body"].as_str().unwrap_or("Plate");
+            let body = |name: &str, after: u64| {
+                let line = edge([5.0, -10.0, 0.0], [5.0, -5.0, 0.0], [5.0, 0.0, 0.0], 10.0);
+                let at = |angle: f64| [5.0 * angle.cos(), 5.0 * angle.sin(), 0.0];
+                let turn = std::f64::consts::FRAC_PI_2;
+                let from = if shortens && after == 2 && name == on {
+                    0.4
+                } else {
+                    0.0
+                };
+                let arc = edge(
+                    at(from),
+                    at((from + turn) / 2.0),
+                    [0.0, 5.0, 0.0],
+                    5.0 * (turn - from) - 1e-4,
+                );
+                (name.to_owned(), vec![line, arc])
+            };
+            Ok(after
+                .iter()
+                .map(|id| {
+                    Ok(crate::verify::Replay {
+                        bodies: vec![body("Plate", *id), body("Copy", *id)],
+                        faces: Vec::new(),
+                    })
+                })
+                .collect())
+        };
+        prove_blends(
+            &mut mapping,
+            replay,
+            |_, _| panic!("an edge of the other body is no candidate"),
+            |_, _, _, _| Ok(infer::Fit::Unknown),
+            |_, _, _| Ok(infer::Fit::Unknown),
+            |_, _| Err(String::new()),
+        );
+        mapping
+    }
+
+    #[test]
+    fn the_groups_of_a_fillet_on_a_copy_stay_on_the_copy() {
+        let mapping = two_groups_on_a_copy(false);
+        assert_eq!(
+            mapping.features[1].status,
+            FeatureStatus::Mapped,
+            "{:?}",
+            mapping.features[1].reason
+        );
+        let history = mapping.result.unwrap();
+        assert_eq!(history.features[1]["body"], "Copy");
+        assert_eq!(history.features[2]["body"], "Copy");
+
+        // The first group shortens the copy's arc. The plate's is still whole, and not picked.
+        let mapping = two_groups_on_a_copy(true);
+        assert_eq!(mapping.features[1].status, FeatureStatus::Blocked);
+        let reason = mapping.features[1].reason.as_deref().unwrap();
+        assert!(
+            reason.contains("no rebuilt edge passes through it"),
+            "{reason}"
+        );
+        assert_eq!(mapping.result.unwrap().features.len(), 1);
     }
 
     #[test]

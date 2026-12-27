@@ -753,7 +753,7 @@ mod tests {
         assert_eq!(cuts.len(), 2);
         for cut in cuts {
             assert_eq!(
-                [&cut["distance"], &cut["distance2"]],
+                [&cut["extent"]["distance"], &cut["extent"]["distance2"]],
                 ["4 mm", "4 mm"],
                 "{cut}"
             );

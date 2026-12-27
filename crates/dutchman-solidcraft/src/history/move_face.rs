@@ -21,6 +21,9 @@ const ROTATE_REFUSAL: &str = "rotating faces is not supported yet";
 const UNNAMED: &str =
     "its faces' owner body is not one body an earlier feature named; this is not supported yet";
 
+const OFF_BODY: &str = "a face it moves is not on the imported body it moves it on, so that body \
+     is not stored as this step took it; this is not supported yet";
+
 /// The body whose faces move.
 #[derive(Debug, PartialEq, Eq)]
 enum Owner {
@@ -147,6 +150,15 @@ fn map_motion(
     } else {
         None
     };
+    // SolidCraft finds each face by its point, on the body as the design holds it. An
+    // imported body can be checked here; a point off it would fail the rebuild.
+    if !affine {
+        if let Some(records) = body.as_deref().and_then(|name| ctx.imported.get(name)) {
+            if !super::faces::hold_points(records, &points) {
+                return Err(OFF_BODY.to_owned());
+            }
+        }
+    }
     if affine {
         let points = if !points.is_empty() {
             points

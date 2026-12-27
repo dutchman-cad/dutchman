@@ -64,6 +64,7 @@ enum Read<'r> {
     Result(usize, &'r Evaluation),
     Flats(usize),
     Hole(usize),
+    Wires(usize),
     Moved(usize),
     MayHoldBodies(usize),
     Step(usize),
@@ -124,6 +125,9 @@ pub(super) fn read(
             // After the hole's own input row, which says whether the states are asked.
             let visit = index.input_visit(id).max(index.step_visit(id));
             holes.push((visit, Read::Hole(at)));
+        } else if plan.names_boolean_targets(id) {
+            // After its own input row, which says how many bodies the state holds.
+            holes.push((visit.max(index.input_visit(id)), Read::Wires(at)));
         }
         if operation(plan, id).and_then(kind) == Some("transform_bodies") {
             // After the move's own input row, which says whether its picks are in it.
@@ -199,7 +203,7 @@ pub(super) fn read(
     let mut touched_bodies = BTreeMap::new();
     let mut hole_targets = BTreeMap::new();
     let mut hole_changes = BTreeMap::new();
-    let mut hole_wires = BTreeMap::new();
+    let mut input_wires = BTreeMap::new();
     let mut seed_solids = BTreeMap::new();
     let mut made_flats = BTreeMap::new();
     let mut entities = BTreeMap::new();
@@ -304,7 +308,20 @@ pub(super) fn read(
                     hole_targets.insert(id.clone(), index.unique_hole_target(id));
                 }
                 if !wires.is_empty() {
-                    hole_wires.insert(id.clone(), wires);
+                    input_wires.insert(id.clone(), wires);
+                }
+            }
+            Read::Wires(at) => {
+                let several = inputs
+                    .get(&at)
+                    .and_then(|state| state.get("bodies"))
+                    .and_then(Value::as_array)
+                    .is_some_and(|bodies| bodies.len() > 1);
+                if let Some(id) = members.get(at).filter(|_| several) {
+                    let wires = index.input_wires(id);
+                    if !wires.is_empty() {
+                        input_wires.insert(id.clone(), wires);
+                    }
                 }
             }
             Read::Moved(at) => {
@@ -456,7 +473,7 @@ pub(super) fn read(
     plan.touched_bodies = touched_bodies;
     plan.hole_targets = hole_targets;
     plan.hole_changes = hole_changes;
-    plan.hole_wires = hole_wires;
+    plan.input_wires = input_wires;
     plan.seed_solids = seed_solids;
     plan.made_flats = made_flats;
     plan.target_producers = target_producers;
@@ -533,6 +550,15 @@ fn reads_bodies_only(plan: &Plan<'_>, id: &str) -> bool {
     })
 }
 
+/// Whether the operation splits whole bodies by a plane, and says so: a split that doesn't state
+/// what its pieces are may be one of faces.
+fn splits_bodies_by_a_plane(operation: &Value) -> bool {
+    let stated = |path: &str| operation.pointer(path).and_then(Value::as_str);
+    kind(operation) == Some("split")
+        && stated("/value/mode/kept/value/form") == Some("bodies")
+        && stated("/value/mode/tools/kind") == Some("plane")
+}
+
 /// The input state of `id` when it holds no body: that proves that nothing precedes the feature.
 fn empty_input(index: &StateIndex<'_>, id: &str) -> Option<Value> {
     index.input_bodies(id).filter(|state| {
@@ -559,11 +585,17 @@ fn input(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> Option<Value> {
         .input_topology(id)
         .or_else(|| {
             operation(plan, id)
+                .filter(|operation| {
+                    matches!(
+                        kind(operation),
+                        Some("pattern" | "transform_bodies" | "delete_bodies")
+                    ) || splits_bodies_by_a_plane(operation)
+                })
                 .and_then(kind)
-                .filter(|kind| matches!(*kind, "pattern" | "transform_bodies" | "delete_bodies"))
                 .and_then(|kind| {
-                    // A move of whole bodies needs none of their faces or edges.
-                    if kind == "transform_bodies" {
+                    // A move of whole bodies, or a split of them by a plane, needs none of
+                    // their faces or edges.
+                    if matches!(kind, "transform_bodies" | "split") {
                         index.moved_input(id)
                     } else {
                         index.input_bodies(id)
@@ -761,4 +793,27 @@ fn result_row(id: &str, bodies: &[String], sample: Option<Value>) -> Option<Valu
     }
     (!members.is_empty())
         .then(|| json!({"id":format!("design-result:{id}"),"output_of":id,"members":members}))
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::splits_bodies_by_a_plane;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_split_into_bodies_by_a_plane_needs_no_faces() {
+        let split = |form, tool: &str| {
+            json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+                "tools":{"kind":tool},"kept":{"kind":"all","value":form}}}})
+        };
+        let bodies = json!({"form":"bodies"});
+        assert!(splits_bodies_by_a_plane(&split(bodies.clone(), "plane")));
+        assert!(!splits_bodies_by_a_plane(&split(bodies, "geometry")));
+        // Pieces that are faces, or that the source doesn't state.
+        assert!(!splits_bodies_by_a_plane(&split(
+            json!({"form":"faces"}),
+            "plane"
+        )));
+        assert!(!splits_bodies_by_a_plane(&split(json!({}), "plane")));
+    }
 }
