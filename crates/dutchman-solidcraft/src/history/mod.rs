@@ -1353,7 +1353,39 @@ pub(crate) fn imported_restated(
         .collect();
     let names = faces::import_names(&mut ctx, &ids, Some(step));
     let face_looks = faces::looks(&mut ctx, report);
-    let hidden_bodies = hidden_bodies(&ctx, &Default::default()).0;
+    let (hidden_bodies, _) = hidden_bodies(&ctx, &Default::default());
+    // SolidCraft hides a body by its name: one the import gives no name of its own stays shown.
+    let shown = model
+        .ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| {
+            body.visible == Some(false)
+                && !matches!(body.kind, cadmpeg_ir::topology::BodyKind::Wire)
+                && !ctx.unwritten_bodies.contains(body.id.as_str())
+                && !ctx
+                    .named_bodies
+                    .iter()
+                    .any(|(id, name)| id == body.id.as_str() && hidden_bodies.contains(name))
+        })
+        .count();
+    if shown > 0 {
+        report.push_coded(
+            Severity::Degraded,
+            model.source_file.as_deref().unwrap_or(&model.name),
+            crate::CODE_BODY_SHOWN,
+            format!(
+                "{} hidden and could not be told apart by name in the import: hide {} by hand",
+                crate::count(
+                    shown,
+                    "body is shown that the source keeps",
+                    "bodies are shown that the source keeps"
+                ),
+                if shown == 1 { "it" } else { "them" },
+            ),
+        );
+    }
     Ok(History {
         features: if names.is_empty() {
             Vec::new()

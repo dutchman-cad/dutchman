@@ -378,7 +378,8 @@ for another reason: a revolve that ends at a plane isn't supported yet.
 the original ones at their place and are shown, though the original hides them.
 `history/body-hidden` says the same of bodies that are hidden, though the original shows them.
 Neither changes the check's result. `history/body-shown` also counts construction bodies that no
-step builds and that could not be hidden.
+step builds and that could not be hidden, and, with the part as subject, hidden bodies of an
+imported part that have no name of their own there.
 `history/names-left-out` (Info) counts the stored names of faces, edges, and corners that mention a
 step the state they belong to doesn't contain. Only those names are left out; a step that picks one
 of them by that name is not converted.

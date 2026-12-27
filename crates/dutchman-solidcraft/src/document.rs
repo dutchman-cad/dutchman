@@ -900,6 +900,36 @@ mod history_tests {
     }
 
     #[test]
+    fn a_hidden_body_the_import_cannot_name_is_reported_as_shown() {
+        let mut model = crate::testing::cube();
+        model.ir.geometry.bodies[0].visible = Some(false);
+        for step in ["no shape", ""] {
+            let mut report = Report::default();
+            let looks =
+                crate::history::imported_restated(&model, step, &mut report, false).unwrap();
+            assert!(looks.hidden_bodies.is_empty());
+            let named = report
+                .losses()
+                .iter()
+                .filter(|loss| {
+                    loss.code.as_deref() == Some(crate::CODE_BODY_SHOWN)
+                        && loss
+                            .detail
+                            .starts_with("1 body is shown that the source keeps")
+                })
+                .count();
+            assert_eq!(named, 1);
+        }
+        let mut report = Report::default();
+        let step = crate::step::restate(&model, &mut report).unwrap();
+        crate::history::imported_restated(&model, &step, &mut report, false).unwrap();
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("the source keeps hidden")));
+    }
+
+    #[test]
     fn imports_and_partial_originals_keep_hidden_bodies() {
         let model = crate::testing::cube();
         let looks = History {
