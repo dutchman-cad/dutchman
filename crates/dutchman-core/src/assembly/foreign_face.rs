@@ -81,6 +81,22 @@ pub(super) fn limits(definition: &Value) -> Vec<Limit> {
         .collect()
 }
 
+/// The one face of another component that the extrude `definition` starts or ends at, when it ends
+/// there and the file states where that component was at the pick. Otherwise none.
+pub(super) fn stated_end(definition: &Value) -> Vec<Limit> {
+    let options = definition.pointer("/operation/value/native_options");
+    let stated = END_PLACEMENTS
+        .iter()
+        .filter(|key| options.is_some_and(|options| options.get(**key).is_some()))
+        .count();
+    let limits = limits(definition);
+    if stated == 1 && matches!(limits.as_slice(), [limit] if !limit.start) {
+        limits
+    } else {
+        Vec::new()
+    }
+}
+
 /// A face an extrude starts or ends at, of its own component or of another one.
 pub(super) struct Face<'a> {
     /// Where the step's definition states the selection.
