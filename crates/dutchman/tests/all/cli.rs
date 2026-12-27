@@ -3813,10 +3813,7 @@ fn an_estimate_above_free_memory_does_not_refuse() {
     let input = dir.path().join("synthetic.step");
     let output = dir.path().join("never-written.sc");
     // Sparse metadata is enough for the estimator; no design bytes are read or allocated.
-    std::fs::File::create(&input)
-        .unwrap()
-        .set_len(available.saturating_add(2_000_000_000))
-        .unwrap();
+    crate::sparse_file(&input, available.saturating_add(2_000_000_000));
     let out = dutchman(&[
         "convert",
         input.to_str().unwrap(),

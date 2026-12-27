@@ -504,10 +504,7 @@ fn a_dry_run_reports_the_estimate_and_conversion_does_not_refuse_on_it() {
     };
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("synthetic.step");
-    std::fs::File::create(&input)
-        .unwrap()
-        .set_len(available.saturating_add(2_000_000_000))
-        .unwrap();
+    crate::sparse_file(&input, available.saturating_add(2_000_000_000));
     let output = dir.path().join("never-written.solidcraft");
     let mut client = Client::start();
     let preview = client.call(
