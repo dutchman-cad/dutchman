@@ -4756,7 +4756,8 @@ fn map_into(
                 let assumed = unlisted
                     .or(start)
                     .or_else(|| assumed_turn(feature))
-                    .or_else(|| base::assumed_loop_holes(feature, source_losses));
+                    .or_else(|| base::assumed_loop_holes(feature, source_losses))
+                    .or_else(|| base::assumed_start(feature, ctx.design, source_losses));
                 if let Some(why) = assumed.filter(|_| !imported_body) {
                     history.unconfirmed.insert(id);
                     history.assumed.insert(id, why);

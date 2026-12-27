@@ -44002,6 +44002,124 @@ fn split_planar_start_faces_use_the_stated_plane() {
     }
 }
 
+#[test]
+fn an_assumed_start_stays_only_where_the_shape_confirms_it() {
+    let _integration_test = crate::parallel_test();
+    let own = "f3d:model:feature#13:f3d%3AA/B.dat5:Step1:extrude";
+    let other = "f3d:model:feature#13:f3d%3AA/B.dat5:Step2:extrude";
+    let host = |height, faces| {
+        SolidCraftWriter::new().evaluator(std::sync::Arc::new(SweptBox {
+            swept: height,
+            faces,
+        }))
+    };
+    let unchecked = || SolidCraftWriter::new().verification(Verification::Off);
+    for (start, writer, refusal) in [
+        ("face", host(10.0, None), None),
+        ("face", host(12.0, None), Some("replay differs")),
+        ("face", host(10.0, Some("timed out")), Some("starting face")),
+        ("face", unchecked(), Some("starting face")),
+        ("constructed", host(10.0, None), None),
+        ("constructed", host(12.0, None), Some("replay differs")),
+        (
+            "constructed",
+            host(10.0, Some("timed out")),
+            Some("starting face"),
+        ),
+        ("constructed", unchecked(), Some("starting face")),
+        // This start explicitly picks face 7. Only the suppressed step picks face 40.
+        ("numbered", unchecked(), None),
+        ("independent", unchecked(), None),
+    ] {
+        let base = split_start_plane(false, 1);
+        let mut wire = unshared_value(&base.ir).unwrap();
+        wire["model"]["features"][2]["definition"]["value"]["value"]["op"] = json!("join");
+        let mut suppressed = wire["model"]["features"][2].clone();
+        suppressed["id"] = json!(other);
+        suppressed["ordinal"] = json!(3);
+        suppressed["suppressed"] = json!(true);
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(suppressed);
+        let text = wire.to_string().replace("f3d:model:feature#3", own);
+        let text = if start == "numbered" {
+            text.replace("test:split:face#left", "f3d:brep:entity#7")
+        } else {
+            text
+        };
+        let ir = common::legacy::from_str(&text).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        if matches!(start, "constructed" | "independent") {
+            let feature = wire["design"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|feature| feature["id"] == own)
+                .unwrap();
+            let inputs = if start == "constructed" {
+                json!([{"role":{"subject":"whole", "relation":{"kind":"coincident"}},
+                    "reference":{"kind":"picks", "value":{"at":{"kind":"input"},
+                        "picks":{"kind":"named", "value":[{
+                            "target":{"kind":"native", "value":{}},
+                            "resolved":[{"kind":"edge", "value":"synthetic:edge#1"}]}]}}}}])
+            } else {
+                json!([])
+            };
+            feature["definition"]["operation"]["value"]["origin"] = json!({
+                "kind":"plane", "value":{"inputs":inputs, "after":[],
+                    "resolved":{"origin":{"x":0.0,"y":0.0,"z":11.0},
+                        "normal":{"x":0.0,"y":0.0,"z":1.0},
+                        "x_axis":{"x":1.0,"y":0.0,"z":0.0}}}});
+        }
+        let suppressed = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["id"] == other)
+            .unwrap();
+        suppressed["definition"]["operation"]["value"]["profile"] = json!({
+            "at":{"kind":"input"}, "picks":{"kind":"named", "value":[{
+                "target":{"kind":"native", "value":{}},
+                "native":{"codec":"f3d", "value":{"kind":"integers", "value":[9]}},
+                "resolved":[{"kind":"face", "value":"f3d:brep:entity#40"}]}]}});
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+            ..base
+        };
+        let mut decoded = Report::default();
+        decoded.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.face-recipe-prior-feature-assumed",
+            "Face operand f3d:A/B.dat:design-face-operand#9 selects preceding face 40 by a boundary.",
+        );
+        let (document, report) = convert_reporting(&model, &writer, decoded);
+        let step = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .find(|feature| feature.name.as_deref() == Some("Face extent"))
+            .unwrap();
+        assert_eq!(
+            step.status == dutchman_core::FeatureStatus::Mapped,
+            refusal.is_none(),
+            "{start}: {step:?}"
+        );
+        let live = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|feature| feature["name"] == "Face extent" && feature["suppressed"] != true);
+        assert_eq!(live, refusal.is_none(), "{report:?}");
+        if let Some(refusal) = refusal {
+            let why = step.reason.as_deref().unwrap();
+            assert!(why.contains(refusal), "{why}");
+        }
+    }
+}
+
 /// Both initial cubes occupy the swept region, so losing scope changes both volumes.
 fn targeted_sweep(operation: &str) -> Model {
     let base = scoped_extrude("join");

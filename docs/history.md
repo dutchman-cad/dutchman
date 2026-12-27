@@ -1317,6 +1317,13 @@ a pattern of a later extrude, the history stops there and the reason names both 
 
 ### Steps before an assumed one
 
+An extrude whose starting face the decoder may have assumed stays only when the finished shape
+or the stored state right after that step confirms its result, with the comparisons above.
+Matching a start to an input face's geometry alone does not confirm the choice. Another step
+picking the face named in the loss does not excuse a start that no longer records its face
+number. A start that explicitly picks a different face keeps its mapping when the loss can be
+attributed to another step.
+
 Some steps rest on an assumption: a whole sketch with several profiles, or a region or starting face
 inferred by measurement. When the finished shape differs from the original and the file stores no
 body states, the history can stop before the first such step. The error can also lie before it, so
