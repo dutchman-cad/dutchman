@@ -2701,15 +2701,12 @@ fn extrude_of(
                 sketch,
                 origin: sketches.origin(sketch)?,
                 normal: sketches.normal(sketch)?,
+                reversed,
             })
         });
     let frame = plane.as_ref().map(|plane| (plane.origin, plane.normal));
     // A plane stated only by what it lies on gets its position first.
-    let placed = if feature.starts_with("onshape:") {
-        None
-    } else {
-        extent::place_planes(operation, plane, feature, plan)?
-    };
+    let placed = extent::place_planes(operation, plane, binder, feature, plan)?;
     let operation = placed.as_ref().unwrap_or(operation);
     let fixed = extent::fix_ends(operation, frame, reversed, binder, |selection| {
         extent::faces(Some(selection), feature, plan)
