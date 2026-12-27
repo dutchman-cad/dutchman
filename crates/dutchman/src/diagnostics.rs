@@ -447,6 +447,7 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
                 | "parts_without_files"
                 | "missing_geometry"
                 | "wrong_bodies"
+                | "misplaced_parts"
                 | "edges_off_faces"
                 | "differs_from_script"
                 | "steps_do_not_rebuild"

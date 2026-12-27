@@ -1910,13 +1910,14 @@ fn only_edges_off_faces(result: &Value) -> bool {
         && report::unplaced_message(result).is_none()
 }
 
-/// Whether a native result is partial only because steps don't rebuild or bodies of the finished
-/// assembly differ. The design keeps its history and the report names those steps and bodies, so
-/// a STEP export doesn't replace it.
+/// Whether a native result is partial only because steps don't rebuild, or bodies of the finished
+/// assembly differ or stand in another place. The design keeps its history and the report names
+/// those steps, bodies, and parts, so a STEP export doesn't replace it.
 fn only_failed_steps_or_wrong_bodies(result: &Value) -> bool {
     result.pointer("/error/message").is_none()
         && (report::failed_step_message(result).is_some()
             || report::wrong_body_message(result).is_some()
+            || report::misplaced_part_message(result).is_some()
             || report::script_difference_message(result).is_some())
         && report::missing_geometry_message(result).is_none()
         && report::unplaced_message(result).is_none()
@@ -3381,7 +3382,12 @@ mod tests {
             .iter()
             .find(|job| job.fallback.is_some())
             .unwrap();
-        for field in ["wrong_bodies", "failed_steps", "script_differences"] {
+        for field in [
+            "wrong_bodies",
+            "misplaced_parts",
+            "failed_steps",
+            "script_differences",
+        ] {
             let mut result = json!({"ok": false, "history": {"rebuilt": 3, "total": 4}});
             result[field] = json!({"message": "Something differs."});
             let kept = with_fallback(job, result.clone(), |_| {

@@ -322,6 +322,8 @@ pub struct Report {
     pub(crate) failed_steps: Vec<crate::FailedStep>,
     /// Bodies that are not the original ones; see [`Report::record_wrong_bodies`].
     pub(crate) wrong_bodies: Vec<String>,
+    /// Parts that do not stand where the file says; see [`Report::record_misplaced_parts`].
+    pub(crate) misplaced_parts: Vec<String>,
     /// See [`Report::record_opens_empty`].
     pub(crate) opens_empty: bool,
     /// What a script says that the design does not have; see
@@ -1621,6 +1623,7 @@ impl Report {
     pub(crate) fn forget_part_positions(&mut self) {
         self.part_positions = None;
         self.placement_assumptions.clear();
+        self.misplaced_parts.clear();
         self.losses.retain(|loss| loss.subject != "part positions");
     }
     /// Records a part placed by an assumption, by the names the design gives it.
@@ -1730,6 +1733,8 @@ impl Report {
         self.edge_gaps.extend(other.edge_gaps.iter().cloned());
         self.failed_steps.extend(other.failed_steps.iter().cloned());
         self.wrong_bodies.extend(other.wrong_bodies.iter().cloned());
+        self.misplaced_parts
+            .extend(other.misplaced_parts.iter().cloned());
         self.opens_empty |= other.opens_empty;
         self.script_differences
             .extend(other.script_differences.iter().cloned());
@@ -1818,6 +1823,8 @@ impl Report {
         // That one member opens empty says nothing of the whole design, so only the geometry it
         // lacks is said, under its name.
         self.wrong_bodies.extend(other.wrong_bodies.iter().cloned());
+        self.misplaced_parts
+            .extend(other.misplaced_parts.iter().cloned());
         self.script_differences
             .extend(other.script_differences.iter().cloned());
         for step in &other.failed_steps {
@@ -1965,6 +1972,7 @@ impl Report {
             .as_ref()
             .and_then(Completeness::parts_without_files_message);
         let bodies = self.wrong_body_message();
+        let places = self.misplaced_part_message();
         let edges = self.edge_gap_message();
         let steps = self.failed_step_message();
         let script = self.script_difference_message();
@@ -1973,6 +1981,7 @@ impl Report {
             && copies.is_none()
             && geometry.is_none()
             && bodies.is_none()
+            && places.is_none()
             && edges.is_none()
             && steps.is_none()
             && script.is_none()
@@ -1988,6 +1997,7 @@ impl Report {
             copies,
             geometry,
             bodies,
+            places,
             edges,
             steps,
             script,

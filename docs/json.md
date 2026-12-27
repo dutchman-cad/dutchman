@@ -1249,6 +1249,10 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `wrong_bodies.message` | string | How many bodies differ, and what to do. | With `wrong_bodies`. |
 | `wrong_bodies.count` | integer | Bodies of the original without a match, and bodies too many. | With `wrong_bodies`. |
 | `wrong_bodies.names` | array of strings | The names of those bodies, at most 100. | With `wrong_bodies`. |
+| `misplaced_parts` | object | Parts are not where the file says they are; see [Parts in another place](#parts-in-another-place). | When a Fusion design states a part's place and the part is written at another. |
+| `misplaced_parts.message` | string | How many parts, the first three, and what to do. | With `misplaced_parts`. |
+| `misplaced_parts.count` | integer | Parts that stand in another place. | With `misplaced_parts`. |
+| `misplaced_parts.names` | array of strings | The names of those parts, at most 100. | With `misplaced_parts`. |
 | `script_differences` | object | The design is not the shape its OpenSCAD script describes; see [Designs that differ from their script](#designs-that-differ-from-their-script). | When a statement of the script is left out or built another way. |
 | `script_differences.message` | string | How many places differ, the first three, and what to do. | With `script_differences`. |
 | `script_differences.count` | integer | Statements left out or built another way. | With `script_differences`. |
@@ -2117,7 +2121,7 @@ also add `kind` and, for check failures, `findings` and `curve_kinds`; their exi
 `message` stays private. Other failures use diagnostic kind `other`.
 A design that was written but isn't whole has no error. Its `kind` is then `incomplete`, and `code`
 says why: `missing_linked_components`, `unplaced_parts`, `excluded_pattern_copies`,
-`parts_without_files`, `missing_geometry`, `wrong_bodies`, `edges_off_faces`,
+`parts_without_files`, `missing_geometry`, `wrong_bodies`, `misplaced_parts`, `edges_off_faces`,
 `differs_from_script`, or `steps_do_not_rebuild`. A stopped conversion has kind `timed_out`, `stuck_design`, `canceled`,
 `out_of_memory`, or `worker_exit`, with a `code` when the reason has a fixed one. `code` is left
 out otherwise.
@@ -3847,6 +3851,14 @@ its original geometry. If a body has another volume or place,
 `ok` is `false`, `verification.status` is `partial`, and the exit code is 3. The `reason` code is
 `wrong_bodies` unless geometry or parts are also missing. The file keeps its history, also in a
 folder run with a STEP file of the same name beside it.
+
+### Parts in another place
+
+A Fusion design can state where a part inside an inserted design stands. If the part is written at
+another place, `ok` is `false`, `verification.status` is `partial`, and the exit code is 3. The
+`reason` code is `misplaced_parts` unless geometry, bodies, or parts are also missing or wrong. A
+part whose place is only unconfirmed is listed in `part_positions.assumed`, and the exit code
+doesn't change.
 
 ### Designs that differ from their script
 
