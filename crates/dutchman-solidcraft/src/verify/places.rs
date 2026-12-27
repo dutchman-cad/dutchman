@@ -29,9 +29,10 @@ const SIDE: usize = 6;
 type Point = [f64; 3];
 
 /// A face of the original that has no partner in the replay.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Alone {
-    /// A point on it.
+    name: String,
+    /// A point on it, or right beside it when the face is curved.
     point: Point,
     area: f64,
 }
@@ -111,6 +112,7 @@ pub(super) fn alone(
         match near {
             Some((_, _, unused)) => *unused = false,
             None => alone.push(Alone {
+                name: face.name.clone(),
                 point: face.point,
                 area: face.area,
             }),
@@ -218,6 +220,68 @@ fn classes(
         .ok_or(failed)
 }
 
+/// For each face with a point that isn't on it, the nearest point that is. SolidCraft lists a point
+/// of its display triangles, which on a curved face can lie a little beside the face. One command
+/// for each point, so that one without an answer costs no other. A point on another face doesn't
+/// count. This takes at most half of the time that is left, and without an answer the faces stay
+/// undecided.
+fn nearest(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    allowance: Allowance,
+    design: &[u8],
+    asked: &[(&[String], Alone)],
+) -> Vec<Option<Point>> {
+    let none = || asked.iter().map(|_| None).collect();
+    let script: Vec<Value> = asked
+        .iter()
+        .flat_map(|(names, face)| {
+            names.iter().map(|name| {
+                json!({"command": "inspect.distance_to_body",
+                    "params": {"body": name, "points": [face.point]}})
+            })
+        })
+        .take(MAX_COMMANDS + 1)
+        .collect();
+    let Some(left) = allowance.left() else {
+        return none();
+    };
+    if script.is_empty() || script.len() > MAX_COMMANDS {
+        return none();
+    }
+    let results = match cli.run(design, &script, left / 2, "original-nearest") {
+        Ok(results) if results.len() == script.len() => results,
+        _ => return none(),
+    };
+    let mut results = results.iter().zip(&script);
+    asked
+        .iter()
+        .map(|(names, face)| {
+            results
+                .by_ref()
+                .take(names.len())
+                .filter_map(|(result, command)| {
+                    if result.get("body") != command.pointer("/params/body")
+                        || result.get("error").is_some_and(|error| !error.is_null())
+                    {
+                        return None;
+                    }
+                    let row = result.pointer("/results/0")?;
+                    if row.get("face")?.as_str()? != face.name {
+                        return None;
+                    }
+                    let [x, y, z] = row.get("closest")?.as_array()?.as_slice() else {
+                        return None;
+                    };
+                    let point = [x.as_f64()?, y.as_f64()?, z.as_f64()?];
+                    let far = center_distance(&point, &face.point);
+                    far.is_finite().then_some((far, point))
+                })
+                .min_by(|(a, _), (b, _)| a.total_cmp(b))
+                .map(|(_, point)| point)
+        })
+        .collect()
+}
+
 /// The points to ask for beside `point`, on the side `normal` leads to and then on the other.
 fn beside(point: Point, normal: Point, clear: f64) -> Vec<Point> {
     // The axis the normal is least along gives a direction well across it.
@@ -283,7 +347,8 @@ fn told(source: &[At], written: &[At]) -> Option<Option<&'static str>> {
 }
 
 /// Looks at the faces without a partner of every body, in three SolidCraft runs for all of them:
-/// which way each face looks, and what each design has on its two sides.
+/// which way each face looks, and what each design has on its two sides. Two more runs come first
+/// when a point isn't on its face.
 pub(super) fn check(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     allowance: Allowance,
@@ -294,6 +359,55 @@ pub(super) fn check(
         .chunks(BATCH)
         .flat_map(|bodies| batch(cli, allowance, designs, bodies))
         .collect()
+}
+
+/// Replaces each point that isn't on its face by the nearest one that is, with the direction
+/// there. Points without an answer stay as they are.
+fn move_onto_faces(
+    cli: &(impl SolidCraftEvaluator + ?Sized),
+    allowance: Allowance,
+    original: &[u8],
+    bodies: &[Body],
+    looked: &mut [Vec<Alone>],
+    sides: &mut [Vec<At>],
+) {
+    let mut beside: Vec<(&[String], &mut Alone, &mut At)> = bodies
+        .iter()
+        .zip(looked.iter_mut().zip(sides))
+        .flat_map(|(body, (faces, sides))| {
+            faces
+                .iter_mut()
+                .zip(sides)
+                .map(move |(face, at)| (body.names.0.as_slice(), face, at))
+        })
+        .filter(|(_, _, at)| !matches!(at, At::On(_)))
+        .collect();
+    if beside.is_empty() {
+        return;
+    }
+    let asked: Vec<(&[String], Alone)> = beside
+        .iter()
+        .map(|(names, face, _)| (*names, (**face).clone()))
+        .collect();
+    let points = nearest(cli, allowance, original, &asked);
+    let mut found: Vec<_> = beside
+        .iter_mut()
+        .zip(points)
+        .filter_map(|(face, point)| Some((face, point?)))
+        .collect();
+    let on: Vec<(&[String], Vec<Point>)> = found
+        .iter()
+        .map(|((names, ..), point)| (*names, vec![*point]))
+        .collect();
+    let Ok(now) = classes(cli, allowance, original, &on, "original-sides") else {
+        return;
+    };
+    for (((_, face, at), point), now) in found.iter_mut().zip(now) {
+        if let Some(now @ At::On(_)) = now.first() {
+            face.point = *point;
+            **at = *now;
+        }
+    }
 }
 
 fn batch(
@@ -324,30 +438,34 @@ fn batch(
         body.alone
             .iter()
             .take(MAX_ASKED)
-            .copied()
+            .cloned()
             .collect::<Vec<_>>()
     };
+    let mut looked: Vec<Vec<Alone>> = bodies.iter().map(looked).collect();
     let on: Vec<(&[String], Vec<Point>)> = bodies
         .iter()
-        .map(|body| {
-            let points = looked(body).iter().map(|face| face.point).collect();
+        .zip(&looked)
+        .map(|(body, faces)| {
+            let points = faces.iter().map(|face| face.point).collect();
             (body.names.0.as_slice(), points)
         })
         .collect();
-    let sides = match classes(cli, allowance, original, &on, "original-sides") {
+    let mut sides = match classes(cli, allowance, original, &on, "original-sides") {
         Ok(sides) => sides,
         Err(why) => return undecided(why),
     };
+    move_onto_faces(cli, allowance, original, bodies, &mut looked, &mut sides);
     // Each body's faces that SolidCraft finds the direction of, with the points beside them.
     let faces: Vec<(Vec<Alone>, Vec<Point>)> = bodies
         .iter()
-        .zip(sides)
-        .map(|(body, sides)| {
-            let faces = looked(body).into_iter().zip(sides);
+        .zip(looked.into_iter().zip(sides))
+        .map(|(body, (faces, sides))| {
+            let faces = faces.into_iter().zip(sides);
             let (faces, points): (Vec<_>, Vec<_>) = faces
                 .filter_map(|(face, at)| match at {
                     At::On(normal) => {
-                        Some((face, beside(face.point, normal, CLEAR * body.allowed)))
+                        let points = beside(face.point, normal, CLEAR * body.allowed);
+                        Some((face, points))
                     }
                     At::Inside | At::Outside => None,
                 })

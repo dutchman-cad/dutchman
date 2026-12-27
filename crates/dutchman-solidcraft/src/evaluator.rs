@@ -69,7 +69,8 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
     /// Open the archive and execute ordered engine commands, returning one raw result
     /// per command, including failures. The writer requests timeline.roll_to,
     /// document.inspect, model.edges and model.faces, plus inspect.measure for closed
-    /// circular edge carriers and inspect.classify_points for the check of a rebuilt body.
+    /// circular edge carriers and inspect.classify_points and
+    /// inspect.distance_to_body for the check of a rebuilt body.
     /// State persists within this call only; each call starts from the supplied archive.
     fn run(
         &self,

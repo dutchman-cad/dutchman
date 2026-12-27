@@ -194,6 +194,8 @@ struct Shapes {
     written: Solid,
     exact: bool,
     failure: Option<&'static str>,
+    /// How far (mm) below each cap its listed point is, as on a curved face.
+    sag: f64,
     queries: Mutex<Vec<usize>>,
 }
 
@@ -204,6 +206,7 @@ impl Shapes {
             written,
             exact: true,
             failure: None,
+            sag: 0.0,
             queries: Mutex::default(),
         }
     }
@@ -262,6 +265,13 @@ impl SolidCraftEvaluator for Shapes {
                         if self.failure == Some("centroid") {
                             faces[0].as_object_mut().unwrap().remove("centroid");
                         }
+                        for face in &mut faces {
+                            let z = face["point"][2].as_f64().unwrap();
+                            if z.abs() == DEPTH {
+                                face["name"] = json!("Cap");
+                                face["point"][2] = json!(z - self.sag);
+                            }
+                        }
                         Ok(json!({"body": body, "faces": faces}))
                     }
                     "inspect.classify_points" => {
@@ -300,6 +310,21 @@ impl SolidCraftEvaluator for Shapes {
                                 "error": "classification failed"}));
                         }
                         Ok(json!({"body": body, "results": results}))
+                    }
+                    "inspect.distance_to_body" => {
+                        let points = command["params"]["points"].as_array().unwrap();
+                        let [x, y, z]: Point = serde_json::from_value(points[0].clone()).unwrap();
+                        let face = match self.failure {
+                            Some("nearest") => {
+                                return Ok(json!({"error": "could not measure an exact distance"}));
+                            }
+                            Some("nearest run") => return Err("query failed".to_owned()),
+                            Some("another face") => "Wall",
+                            _ => "Cap",
+                        };
+                        // Every cap looks up, so its material is below it.
+                        Ok(json!({"body": body, "results": [{"distance_mm": -self.sag,
+                            "closest": [x, y, z + self.sag], "face": face}]}))
                     }
                     _ => Err("unexpected command".to_owned()),
                 }
@@ -397,6 +422,32 @@ fn right_designs_need_no_classification_and_differently_split_faces_pass() {
     assert_eq!((outcome, note), (Outcome::Matches, None), "{evidence}");
     assert_eq!(surface(&evidence)["status"], "pass");
     assert!(!shapes.queries.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_listed_point_beside_its_face_is_moved_onto_it() {
+    let source = Solid::checkerboard(false);
+    let split = Solid {
+        split: true,
+        ..source.clone()
+    };
+    let mut shapes = Shapes::new(source.clone(), split);
+    shapes.sag = 0.008;
+    let (outcome, evidence, note) = shapes.compare();
+    assert_eq!((outcome, note), (Outcome::Matches, None), "{evidence}");
+    assert_eq!(surface(&evidence)["status"], "pass");
+    // Without the nearest point, or with one on another face, the faces stay undecided.
+    for failure in ["nearest", "nearest run", "another face"] {
+        shapes.failure = Some(failure);
+        let (outcome, evidence, _) = shapes.compare();
+        assert_eq!(outcome, Outcome::Matches, "{failure}: {evidence}");
+        assert_eq!(surface(&evidence)["status"], "not_confirmed", "{failure}");
+        assert_eq!(surface(&evidence)["faces_without_partner"], 4, "{failure}");
+    }
+    // A shape that trades places is found from such points too.
+    let mut shapes = Shapes::new(source.clone(), source.swapped());
+    shapes.sag = 0.008;
+    fails_with_name(&shapes);
 }
 
 #[test]
@@ -542,6 +593,7 @@ fn face_limit_leaves_unexamined_faces_undecided_and_commands_bound_the_points() 
         ),
         alone: vec![
             Alone {
+                name: "Cap".to_owned(),
                 point: [-24.0, -24.0, DEPTH],
                 area: 16.0,
             };

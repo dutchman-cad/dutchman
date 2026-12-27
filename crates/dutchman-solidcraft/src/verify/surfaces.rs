@@ -344,8 +344,9 @@ const KINDS: [&str; 4] = ["cylinder", "cone", "sphere", "torus"];
 /// One face as SolidCraft lists it.
 #[derive(Clone, Debug)]
 pub(super) struct Face {
+    pub(super) name: String,
     pub(super) area: f64,
-    /// A point on it.
+    /// A point on it, or right beside it when the face is curved.
     pub(super) point: [f64; 3],
     /// The center of its area, when SolidCraft gives it.
     pub(super) centroid: Option<[f64; 3]>,
@@ -376,6 +377,7 @@ impl Face {
             _ => None,
         });
         Some(Self {
+            name: face.name,
             area: face.area,
             point: face.point,
             centroid: centroid.filter(|center| center.iter().all(|v| v.is_finite())),
@@ -860,6 +862,7 @@ mod tests {
 
     fn face(shape: Option<Shape>, kind: Option<&'static str>, area: f64) -> Face {
         Face {
+            name: "Face".to_owned(),
             area,
             point: [0.0; 3],
             centroid: None,

@@ -1549,7 +1549,8 @@ cylinder, cone, sphere, and torus. Its `status` is `pass`, `fail`, `not_checked`
 For solid bodies whose supporting surfaces agree, faces are paired by surface, area,
 and area centroid. A face without a partner may have been split differently, so this
 alone never fails the check. Dutchman asks `inspect.classify_points` for the material
-on both sides of such source faces. A failure requires five opposite replay answers
+on both sides of such source faces. When the point SolidCraft lists for a curved face
+lies beside the face, `inspect.distance_to_body` first gives the nearest point on it. A failure requires five opposite replay answers
 on one side and clear source answers on both sides, including points twice as deep.
 A face is confirmed when both designs change from outside to material at its middle
 and no sampled point contradicts, also near an edge or in a thin wall.
