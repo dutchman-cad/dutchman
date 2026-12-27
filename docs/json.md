@@ -3697,6 +3697,13 @@ A loss may have a null code when only a human-readable explanation is available.
 | `camtools/tool.renamed` | A duplicate tool name receives a unique name. |
 | `history/cut-off-by-custom-feature` | An earlier feature stays editable, but a custom feature's fixed body replaces what it built, so editing it no longer changes the shape after that. |
 | `history/frozen-step` | A feature that can't be rebuilt is kept as the body the file stores right after it; later features build on that body. |
+| `history/adjust-pattern-imported` | A pattern that recomputes each copy (Fusion's Adjust) is kept as its stored result, because equal copies aren't proven; later features build on those bodies. |
+| `history/blend-listed-edges` | SolidCraft couldn't continue a fillet or chamfer along the tangent edges next to its picks, so it runs on the listed edges only. |
+| `history/sheet-side-from-body` | The side of its sketch on which a flat sheet lies comes from the saved body, because the file doesn't state it. |
+| `history/visiting-step-left-out` | A step of another component changes this part and is left out of its editable history. |
+| `history/visiting-step-unmatched` | Steps of other components that change this part are left out, because the history with them couldn't be shown to match the original bodies. |
+| `onshape/history.parameter-not-projected` | A setting of an Onshape feature isn't read; the feature isn't rebuilt from it. |
+| `onshape/split.consumed-tool-retained` | An Onshape split uses up its tool, but the reader still lists the tool as a body. |
 | `history/omitted-solid` | A feature that makes a solid left out of the design (for example, one whose void can't be written as a closed shell) is left out of editable history. |
 | `history/point-end-fixed` | An extrude that ends at a point in the source ends at a fixed distance in the design, and no longer follows the point. |
 | `history/faceless-body-left-out` | Stored geometry with no solid or surface is left out of editable history; a later step that uses it stops. A stored mesh or subdivision cage, or a body whose faces were not read, still stops the history. |
