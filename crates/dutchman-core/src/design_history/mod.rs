@@ -1185,6 +1185,8 @@ impl Plan {
             let label = format!("{} profile", header.name);
             primitive::piece(
                 payload(&normalized),
+                id,
+                self,
                 &format!("{id}/profile"),
                 &label,
                 binder,
