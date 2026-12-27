@@ -509,7 +509,9 @@ review that inferred face in SolidCraft. Replay still compares the result with t
 source checkpoint. Older targets preserve the original geometry with a named
 version reason. Where the design states whether an extrude ends at the nearest or the farthest
 place on a curved face, the extrude is kept when the geometry settles the place, or when the
-volumes of the source's bodies at that step, a later one, or the end match SolidCraft's.
+volumes of the source's bodies at that step, a later one, or the end match SolidCraft's. An end
+stated as the nearest place is also kept where no volume can show the place, as on a cone, a
+torus, or a sphere, because the design states that of a plain end too.
 
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
