@@ -3,10 +3,11 @@
 //! patch splits. Raw counts do not prove surface equivalence or manifoldness.
 use super::*;
 use std::cell::OnceCell;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::saved::driven::{self, Formula, Row};
 use crate::source_params::{DesignParameter, ParameterValue};
+use cadmpeg_ir::design::parameter::ParameterDefinition;
 use dutchman_core::{Model, Report};
 use serde_json::json;
 
@@ -21,8 +22,9 @@ const SPLIT_LINE_NOTE: &str =
     "The position of the split line on the face is not compared; no measurement shows it.";
 
 /// Why a formula passes with a stored value that is not quite the replayed one.
-const DRIVEN_NOTE: &str = "The source evaluated this formula with a driven dimension rounded to \
-ten decimals of its display unit; the replay uses the dimension's full value.";
+const DRIVEN_NOTE: &str = "The source value is what this formula gives with a driven dimension \
+rounded to ten decimals of its display unit; the replay uses the dimension as written, with 12 \
+significant digits.";
 
 fn unavailable(reason: &str) -> Value {
     let mut checks = serde_json::Map::new();
@@ -433,7 +435,7 @@ fn parameters(model: &Model, replayed: Result<Vec<Value>, String>) -> Value {
                     let check = numeric(expected, written, tolerance);
                     if failed(&check) {
                         let formulas = formulas
-                            .get_or_init(|| driven_formulas(&source, &names, &written_rows));
+                            .get_or_init(|| driven_formulas(model, &source, &names, &written_rows));
                         name.and_then(|name| formulas.get(name))
                             .and_then(|formula| rounded_formula(expected?, written?, *formula))
                             .unwrap_or(check)
@@ -451,15 +453,29 @@ fn parameters(model: &Model, replayed: Result<Vec<Value>, String>) -> Value {
     }).collect()
 }
 
-/// The written formulas that name a driven dimension, by written name.
+/// The written formulas of a Fusion design that name a driven dimension, by written name. Other
+/// formats are not known to round such a dimension.
 fn driven_formulas(
+    model: &Model,
     source: &[DesignParameter],
     names: &BTreeMap<String, String>,
     written: &[Value],
 ) -> HashMap<String, Formula> {
+    if model.ir.source.as_ref().map(|source| source.format()) != Some("f3d") {
+        return HashMap::new();
+    }
+    // A parameter the decoder could not read a definition for has no expression either.
+    let stated: HashSet<&str> = model
+        .ir
+        .design
+        .parameters
+        .iter()
+        .filter(|parameter| matches!(parameter.definition, ParameterDefinition::Driven))
+        .map(|parameter| parameter.id.as_str())
+        .collect();
     let driven: HashMap<&str, f64> = source
         .iter()
-        .filter(|parameter| parameter.expression.trim().is_empty())
+        .filter(|parameter| stated.contains(parameter.id.as_str()))
         .filter_map(|parameter| {
             Some((
                 names.get(parameter.id.as_str())?.as_str(),
@@ -483,15 +499,16 @@ fn driven_formulas(
     driven::formulas(&rows)
 }
 
-/// The check of a formula whose stored value is exactly what the formula gives with its driven
-/// dimensions rounded, and whose replayed value is what it gives with them in full. `None` when
-/// either is not so: the difference then has another cause.
+/// The check of a formula whose stored value is what the formula gives with its driven dimensions
+/// rounded, and whose replayed value is what it gives with them as written. `None` when either is
+/// not so: the difference then has another cause.
 fn rounded_formula(source: f64, written: f64, formula: Formula) -> Option<Value> {
     let scale = source.abs().max(1.0);
     let rounding = (formula.displayed - formula.written).abs();
     let serialization = scale * crate::tolerances::PARAMETER_RELATIVE;
     let explained = (source - formula.displayed).abs()
-        <= scale * crate::tolerances::DRIVEN_FORMULA_RELATIVE
+        <= (source.abs() * crate::tolerances::DRIVEN_FORMULA_RELATIVE)
+            .max(crate::tolerances::DRIVEN_FORMULA_MIN)
         && (written - formula.written).abs() <= serialization
         && rounding <= crate::tolerances::DRIVEN_ROUNDING_MAX;
     if !explained {
@@ -938,15 +955,25 @@ mod tests {
     /// A 2 mm driven dimension shown in inches (0.0787401574803... in) and formulas that
     /// name it, each with the value `stored` gives it.
     fn driven_model(stored: &[(&str, &str, f64)]) -> Model {
-        use crate::testing::{cube, design_parameter, designed, Amount};
+        measured_model("f3d", "driven", 2.0, stored)
+    }
+
+    /// The same for a file of `format`, with a dimension of `wide` mm defined as `definition`.
+    fn measured_model(
+        format: &str,
+        definition: &str,
+        wide: f64,
+        stored: &[(&str, &str, f64)],
+    ) -> Model {
+        use crate::testing::{design_parameter, designed, from_format, Amount};
         let mut rows = vec![design_parameter(
             1,
             Some("wide"),
             "",
-            Amount::Length(2.0),
+            Amount::Length(wide),
             None,
         )];
-        rows[0]["definition"] = json!({"kind": "driven"});
+        rows[0]["definition"] = json!({"kind": definition});
         for (key, (name, expression, value)) in (2..).zip(stored) {
             rows.push(design_parameter(
                 key,
@@ -959,7 +986,7 @@ mod tests {
         for row in &mut rows {
             row["unit"][0]["symbol"] = json!("in");
         }
-        designed(cube(), vec![], rows, vec![])
+        designed(from_format(format), vec![], rows, vec![])
     }
 
     fn replayed(values: &[(&str, f64)]) -> Result<Vec<Value>, String> {
@@ -994,6 +1021,43 @@ mod tests {
             assert!(check["tolerance"].as_f64().unwrap() < 3e-10);
         }
         assert!(!failed(&report));
+    }
+
+    #[test]
+    fn only_a_driven_dimension_of_a_fusion_file_is_read_rounded() {
+        for (format, definition, status) in [
+            ("f3d", "driven", "pass"),
+            ("f3d", "unset", "fail"),
+            ("sldprt", "driven", "fail"),
+        ] {
+            let model = measured_model(format, definition, 2.0, &[("same", "wide", SHOWN)]);
+            let report = parameters(&model, replayed(&[("wide", 2.0), ("same", 2.0)]));
+            assert_eq!(report[0]["check"]["status"], "pass", "{report}");
+            assert_eq!(
+                report[1]["check"]["status"], status,
+                "{format} {definition}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_small_difference_of_large_lengths_keeps_their_error() {
+        // The source computes in centimeters: its error is that of the large lengths.
+        let stored = (39.8867502673 * 2.54 - 101.0) * 10.0;
+        let model = measured_model(
+            "f3d",
+            "driven",
+            1_013.123_456_789_123_4,
+            &[("rest", "wide - 1010 mm", stored)],
+        );
+        // The design holds the dimension with 12 significant digits.
+        let replay = replayed(&[
+            ("wide", 1_013.123_456_79),
+            ("rest", 1_013.123_456_79 - 1010.0),
+        ]);
+        let report = parameters(&model, replay);
+        assert_eq!(report[1]["check"]["status"], "pass", "{report}");
+        assert_eq!(report[1]["check"]["note"], DRIVEN_NOTE);
     }
 
     #[test]

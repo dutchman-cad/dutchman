@@ -1,10 +1,11 @@
 //! What formulas over driven dimensions come to in a source that reads such a dimension by its
 //! displayed number.
 //!
-//! Fusion keeps a driven dimension (one with a value and no expression) in full, but a formula
-//! that names it is evaluated with the value rounded to ten decimals of the dimension's display
-//! unit. The stored result of the formula is then up to about 1e-9 mm from what the same formula
-//! gives in SolidCraft, which reads the full value.
+//! In the Fusion files measured so far, a driven dimension (one with a value and no expression)
+//! is stored in full, but a formula that names it has the value it gives with the dimension
+//! rounded to ten decimals of its display unit. For a dimension in inches, the stored result is
+//! then up to about 1e-9 mm from what the same formula gives in SolidCraft, which reads the
+//! dimension as written, with 12 significant digits.
 
 use std::collections::{HashMap, HashSet};
 
