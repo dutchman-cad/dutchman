@@ -120,6 +120,22 @@ fn aggregate(source: Eval) -> Result<Eval, Outcome> {
         if let Some(at) = centroid.filter(|at| at.iter().all(|v| v.is_finite())) {
             body.insert("center_of_mass".to_owned(), json!(at));
         }
+        // The sum is exact when every piece is.
+        if raw
+            .iter()
+            .all(|v| v.get("measured_by").and_then(Value::as_str) == Some("smlib"))
+        {
+            body.insert("measured_by".to_owned(), json!("smlib"));
+        }
+        // SolidCraft knows the pieces, not their sum: faces are asked for by these names.
+        let pieces: Vec<Value> = raw
+            .iter()
+            .map(|v| v.get("name").cloned().unwrap_or(Value::Null))
+            .collect();
+        if let [name @ Value::String(_)] = pieces.as_slice() {
+            body.insert("name".to_owned(), name.clone());
+        }
+        body.insert("pieces".to_owned(), Value::Array(pieces));
     }
     let mut combined = parse(&json!({"bodies": [body]})).map_err(Outcome::Unverified)?;
     combined.errors = source.errors;
