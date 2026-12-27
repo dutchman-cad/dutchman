@@ -1216,6 +1216,22 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// The faces the model holds right before `feature`, or `None` when no stored state says.
+    pub(super) fn faces_before(&self, feature: &str) -> Option<BTreeSet<String>> {
+        let place = self.outputs.places.get(feature)?;
+        if self.held_before(place)?.is_empty() {
+            return Some(BTreeSet::new());
+        }
+        let (_, _, state) = self.bodies_before(place)?;
+        let faces = &state.state.records().faces;
+        Some(
+            faces
+                .iter()
+                .map(|face| face.id.as_str().to_owned())
+                .collect(),
+        )
+    }
+
     /// Whether no step of the scope that can build a body comes before `place`.
     fn opens_history(&self, place: &Place<'_>) -> bool {
         let Some(rank) = self.outputs.positions.get(&place.after) else {

@@ -19,7 +19,7 @@ mod position_skeleton;
 mod position_smart;
 mod primitive_frame;
 pub(crate) mod products;
-mod profile_frame;
+pub(crate) mod profile_frame;
 mod sketch_instance;
 mod slicing;
 mod solidworks;
