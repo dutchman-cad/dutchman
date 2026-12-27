@@ -140,6 +140,23 @@ fn a_stated_place_picks_the_copied_face_on_its_half() {
     assert!(near.0[0] < 0.0 && near.1 < 0.0 && !near.2.once, "{near:?}");
     let far = placed_side(&end, &ctx, travel, &before, true).unwrap();
     assert_eq!((far.0, far.1, far.2.once), (plain, offset, false));
+    // With the leaving half listed last, an end at the nearest place that no volume can prove takes
+    // the same copied face as one that states no place.
+    let mut turned = end.clone();
+    turned["faces"].as_array_mut().unwrap().reverse();
+    for (end, start) in [(&end, &Start::default()), (&turned, &Start::default())] {
+        let expected = side(end, &ctx, travel).unwrap();
+        let mut stated = end.clone();
+        stated["kind"] = json!("to_offset_surface");
+        stated["far"] = json!(false);
+        let stated = json!({"termination": stated});
+        let mut ctx = Context::testing(&model);
+        let got = super::super::side(&json!({}), Some(&stated), &mut ctx, travel, travel, start);
+        let super::super::Side::ToObject(point, offset) = got.unwrap() else {
+            panic!("the end waits for a proof");
+        };
+        assert_eq!((point, offset), (expected.0, Some(expected.1)));
+    }
     // From the axis, both are the one place ahead.
     for far in [true, false] {
         let inside = Start::around([0.0, 0.0, 4.0]);
