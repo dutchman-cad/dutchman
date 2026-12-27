@@ -15856,21 +15856,17 @@ fn a_base_feature_alone_is_verified_against_the_original() {
 /// The example cube's history with its extrude replaced by a sheet-metal base flange of the
 /// same square, `thickness` thick on `side` of the sketch.
 fn flanged_cube(thickness: f64, side: &str) -> Model {
-    flanged_cube_of(
-        &json!({"profile": whole_sketch(), "thickness": thickness, "side": side}),
-        &[],
-    )
+    flanged_cube_of(thickness, side, &[])
 }
 
-/// As `flanged_cube`, from the whole definition of the flange and the lengths the source states
-/// as parameters.
-fn flanged_cube_of(flange: &Value, lengths: &[(&str, f64)]) -> Model {
+/// As `flanged_cube`, with `lengths` the source states as parameters.
+fn flanged_cube_of(thickness: f64, side: &str, lengths: &[(&str, f64)]) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = unshared_value(&model.ir).unwrap();
     for feature in wire["model"]["features"].as_array_mut().unwrap() {
         if feature["definition"]["value"]["kind"] == "extrude" {
             feature["name"] = json!("BaseFlange 1");
-            feature["definition"] = json!({"kind":"operation", "value": {"kind": "sheet_metal_base_flange", "value": flange}});
+            feature["definition"] = json!({"kind":"operation", "value": {"kind": "sheet_metal_base_flange", "value": {"profile": whole_sketch(), "thickness": thickness, "side": side}}});
         }
     }
     for (number, (name, value)) in (3..).zip(lengths) {
@@ -15884,6 +15880,46 @@ fn flanged_cube_of(flange: &Value, lengths: &[(&str, f64)]) -> Model {
             "dependencies": [], "properties": {}}));
     }
     *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+/// What one sheet part of an assembly is bent by, in mm.
+#[derive(Clone, Copy)]
+struct Sheet {
+    thickness: f64,
+    radius: f64,
+    relief: f64,
+    gap: f64,
+}
+
+/// `flanged_cube` under a source rule of the values of `sheet`, whose relief width and gap are
+/// parameters, as in an Inventor part.
+fn sheet_part(name: &str, sheet: Sheet) -> Model {
+    let lengths = [("BendReliefWidth", sheet.relief), ("GapSize", sheet.gap)];
+    let mut model = flanged_cube_of(sheet.thickness, "forward", &lengths);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let literal = |value: f64| json!({"kind": "literal", "value": value});
+    let design = &mut wire["design"];
+    let scope = design["scopes"][0]["definition"].clone();
+    let rule = "test:design:sheet-metal-rule#wall";
+    design["sheet_metal_rules"] = json!([{
+        "id": rule, "scope": scope,
+        "thickness": literal(sheet.thickness),
+        "bend": {"radius": literal(sheet.radius), "radius_side": "inside"},
+        "allowance": {"kind": "k_factor", "value": literal(0.4)},
+        "native_options": {}, "source_settings": {},
+    }]);
+    let wall = design["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter_map(|feature| feature.pointer_mut("/definition/operation/value/kind"))
+        .find(|sheet| sheet["kind"] == "wall")
+        .unwrap();
+    wall["value"]["rule"] = json!(rule);
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model.name = name.to_owned();
+    model.source_file = Some(format!("{name}.ipt"));
     model
 }
 
@@ -15923,8 +15959,8 @@ fn a_base_flange_becomes_a_solidcraft_sheet_under_a_rule_of_its_thickness() {
     );
 }
 
-/// An assembly of one sheet part per name, each of its own flange, relief width and gap.
-fn assembly_of_sheets(sheets: &[(&str, Value, f64, f64)]) -> Model {
+/// An assembly of one sheet part per name.
+fn assembly_of_sheets(sheets: &[(&str, Sheet)]) -> Model {
     let mut model = assembly_of_histories();
     let assembly = model.assembly.as_mut().unwrap();
     let placed = assembly.placements[0].clone();
@@ -15936,11 +15972,7 @@ fn assembly_of_sheets(sheets: &[(&str, Value, f64, f64)]) -> Model {
         .collect();
     assembly.parts = sheets
         .iter()
-        .map(|(name, flange, relief, gap)| Model {
-            name: (*name).to_owned(),
-            source_file: Some(format!("{name}.ipt")),
-            ..flanged_cube_of(flange, &[("BendReliefWidth", *relief), ("GapSize", *gap)])
-        })
+        .map(|(name, sheet)| sheet_part(name, *sheet))
         .collect::<Vec<_>>()
         .into();
     model
@@ -15961,42 +15993,42 @@ fn sheet_rule_notes(report: &Report) -> Vec<&str> {
 #[test]
 fn two_sheet_parts_of_an_assembly_keep_the_values_of_their_own_rules() {
     let _integration_test = crate::parallel_test();
-    let bend = json!({"profile": whole_sketch(), "thickness": 10.0, "side": "forward",
-        "bend_radius": 3.0, "neutral_factor": 0.4});
-    let changed = |key: &str, value: f64| {
-        let mut change = bend.clone();
-        change[key] = json!(value);
-        change
+    let first = Sheet {
+        thickness: 10.0,
+        radius: 3.0,
+        relief: 1.0,
+        gap: 2.0,
     };
-    for (what, change, relief, gap, second) in [
-        ("nothing", bend.clone(), 1.0, 2.0, "Sheet 10 mm R3 K0.4"),
+    let numbered = "Sheet 10 mm R3 K0.4 (2)";
+    for (what, sheet, second) in [
+        ("nothing", first, "Sheet 10 mm R3 K0.4"),
         (
             "thickness",
-            changed("thickness", 8.0),
-            1.0,
-            2.0,
+            Sheet {
+                thickness: 8.0,
+                ..first
+            },
             "Sheet 8 mm R3 K0.4",
         ),
         (
             "bend_radius",
-            changed("bend_radius", 4.0),
-            1.0,
-            2.0,
+            Sheet {
+                radius: 4.0,
+                ..first
+            },
             "Sheet 10 mm R4 K0.4",
         ),
         (
             "relief_width",
-            bend.clone(),
-            1.5,
-            2.0,
-            "Sheet 10 mm R3 K0.4 (2)",
+            Sheet {
+                relief: 1.5,
+                ..first
+            },
+            numbered,
         ),
-        ("gap", bend.clone(), 1.0, 2.5, "Sheet 10 mm R3 K0.4 (2)"),
+        ("gap", Sheet { gap: 2.5, ..first }, numbered),
     ] {
-        let model = assembly_of_sheets(&[
-            ("First", bend.clone(), 1.0, 2.0),
-            ("Second", change, relief, gap),
-        ]);
+        let model = assembly_of_sheets(&[("First", first), ("Second", sheet)]);
         let (document, report) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -16027,8 +16059,12 @@ fn two_sheet_parts_of_an_assembly_keep_the_values_of_their_own_rules() {
         let (first, second) = (rule(used[0]), rule(used[1]));
         assert_eq!(first["relief_width"], "1 mm");
         assert_eq!(first["gap"], "2 mm");
-        assert_eq!(second["relief_width"], format!("{relief} mm"), "{what}");
-        assert_eq!(second["gap"], format!("{gap} mm"), "{what}");
+        assert_eq!(
+            second["relief_width"],
+            format!("{} mm", sheet.relief),
+            "{what}"
+        );
+        assert_eq!(second["gap"], format!("{} mm", sheet.gap), "{what}");
         for key in ["thickness", "bend_radius", "k_factor"] {
             assert_eq!(first[key] == second[key], key != what, "{what}: {key}");
         }
@@ -16039,8 +16075,6 @@ fn two_sheet_parts_of_an_assembly_keep_the_values_of_their_own_rules() {
 #[test]
 fn sheet_rules_of_one_name_are_numbered_in_the_order_of_the_parts() {
     let _integration_test = crate::parallel_test();
-    let flange = json!({"profile": whole_sketch(), "thickness": 10.0, "side": "forward",
-        "bend_radius": 3.0, "neutral_factor": 0.4});
     let sheets: Vec<_> = [
         ("A", 5.0),
         ("B", 1.0),
@@ -16051,7 +16085,15 @@ fn sheet_rules_of_one_name_are_numbered_in_the_order_of_the_parts() {
         ("G", 3.0),
     ]
     .into_iter()
-    .map(|(name, gap)| (name, flange.clone(), 1.0, gap))
+    .map(|(name, gap)| {
+        let sheet = Sheet {
+            thickness: 10.0,
+            radius: 3.0,
+            relief: 1.0,
+            gap,
+        };
+        (name, sheet)
+    })
     .collect();
     let model = assembly_of_sheets(&sheets);
     for _ in 0..5 {
