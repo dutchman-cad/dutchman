@@ -53,6 +53,7 @@ pub mod handover;
 mod helix;
 pub mod hidden;
 mod hole;
+mod hole_controls;
 mod imported;
 mod json;
 pub(crate) mod left_out;
@@ -65,6 +66,7 @@ mod pattern;
 mod pattern_compute;
 mod pick;
 mod picked_face;
+pub(crate) use hole_controls::unstored_control;
 pub(crate) use pattern::restates_note;
 pub(crate) use sweep::unread_control;
 mod plane;
@@ -2629,7 +2631,9 @@ fn unsupported_envelope(feature: &Value) -> Option<String> {
             .and_then(Value::as_str)
             == Some("hole")
     {
-        return Some("the reader assumed missing hole controls; replay of these unstated controls is not supported yet".into());
+        if let Some(reason) = hole_controls::refusal(feature) {
+            return Some(reason);
+        }
     }
 
     // Picks by surface carry no count of their own: a face the reader left out would stay shut.
