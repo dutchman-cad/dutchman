@@ -4675,6 +4675,8 @@ fn mirrored_freecad_part_with_a_hole_replays_closed_at_the_same_volume() {
         ],
         &[[-30.0, 0.0, 0.0], [0.0, 30.0, 0.0]],
     );
+}
+
 #[path = "../../../dutchman-core/tests/support/open_surfaces.rs"]
 mod surface_geometry;
 
