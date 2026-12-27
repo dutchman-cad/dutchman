@@ -251,22 +251,32 @@ fn beside(point: Point, normal: Point, clear: f64) -> Vec<Point> {
 }
 
 /// What the replay has at a face of the original, from the classes of the points [`beside`] it
-/// gives. `None` when the original isn't clear on both sides as far as the points reach, such as
-/// at a thin wall or near an edge: a small shift could then answer otherwise.
+/// gives. `Some(None)` when the replay changes from outside to material there as the original does
+/// and no point says otherwise: a shape raised instead of recessed there can't answer so, and the
+/// face may be near an edge or thin. The opposite needs more: it counts only where the original is
+/// clear on both sides as far as the points reach, because a small shift could else answer so.
 fn told(source: &[At], written: &[At]) -> Option<Option<&'static str>> {
     let (out, within) = source.split_at_checked(SIDE)?;
+    let (new_out, new_within) = written.split_at_checked(SIDE)?;
+    let through = |out: &[At], within: &[At]| {
+        out.first() == Some(&At::Outside) && within.first() == Some(&At::Inside)
+    };
+    let contradicts = source
+        .iter()
+        .zip(written)
+        .any(|pair| matches!(pair, (At::Inside, At::Outside) | (At::Outside, At::Inside)));
+    if through(out, within) && through(new_out, new_within) && !contradicts {
+        return Some(None);
+    }
     let all = |side: &[At], at: At| side.iter().all(|one| *one == at);
     if !(within.len() == SIDE && all(out, At::Outside) && all(within, At::Inside)) {
         return None;
     }
-    let (out, within) = written.split_at_checked(SIDE)?;
-    let (out, within) = (out.get(..SIDE - 1)?, within.get(..SIDE - 1)?);
-    if all(within, At::Outside) {
+    let (new_out, new_within) = (new_out.get(..SIDE - 1)?, new_within.get(..SIDE - 1)?);
+    if all(new_within, At::Outside) {
         Some(Some("no material there"))
-    } else if all(out, At::Inside) {
+    } else if all(new_out, At::Inside) {
         Some(Some("material on both sides of it"))
-    } else if all(within, At::Inside) && all(out, At::Outside) {
-        Some(None)
     } else {
         None
     }

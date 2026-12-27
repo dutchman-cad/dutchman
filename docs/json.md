@@ -1551,6 +1551,8 @@ and area centroid. A face without a partner may have been split differently, so 
 alone never fails the check. Dutchman asks `inspect.classify_points` for the material
 on both sides of such source faces. A failure requires five opposite replay answers
 on one side and clear source answers on both sides, including points twice as deep.
+A face is confirmed when both designs change from outside to material at its middle
+and no sampled point contradicts, also near an edge or in a thin wall.
 Sampling uses three times the existing box position allowance as its depth and lateral
 spacing. Open bodies skip material classification, because they have no inside.
 

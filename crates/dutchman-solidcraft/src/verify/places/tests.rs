@@ -503,6 +503,35 @@ fn only_five_opposite_replay_points_with_deep_source_clearance_prove_a_fault() {
 }
 
 #[test]
+fn a_face_near_an_edge_or_in_a_thin_wall_is_confirmed_by_the_same_answers() {
+    let clear: Vec<At> = [vec![At::Outside; SIDE], vec![At::Inside; SIDE]].concat();
+    let on = At::On([0.0, 0.0, 1.0]);
+    // Beside an edge some points of the inner side are outside, in both designs.
+    let mut edge = clear.clone();
+    edge[SIDE + 1] = At::Outside;
+    // In a thin wall the deepest point is out again on the far side.
+    let mut thin = clear.clone();
+    thin[2 * SIDE - 1] = At::Outside;
+    for same in [&edge, &thin] {
+        assert_eq!(told(same, same), Some(None));
+        let mut close = same.clone();
+        close[SIDE + 2] = on;
+        assert_eq!(told(same, &close), Some(None), "within the allowance");
+        assert_eq!(told(same, &clear), None, "one point says otherwise");
+        // The opposite there proves nothing, and doesn't confirm it either.
+        assert_eq!(told(same, &[At::Outside; 2 * SIDE]), None);
+        assert_eq!(told(same, &[At::Inside; 2 * SIDE]), None);
+    }
+    // The middle of each side has to answer clearly in both designs.
+    for middle in [0, SIDE] {
+        let mut unclear = clear.clone();
+        unclear[middle] = on;
+        assert_eq!(told(&clear, &unclear), None);
+        assert_eq!(told(&unclear, &clear), None);
+    }
+}
+
+#[test]
 fn face_limit_leaves_unexamined_faces_undecided_and_commands_bound_the_points() {
     let source = Solid::checkerboard(false);
     let shapes = Shapes::new(source.clone(), source);
