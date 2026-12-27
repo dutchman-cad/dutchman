@@ -864,8 +864,9 @@ into the part as a plane, so the step no longer follows the other component:
 - The history stops at the step when neither gives a position, when the face isn't flat, or when two
   ends state positions and nothing says which is which. An offset from such a start face isn't
   supported yet.
-- A step of another component than the part's stops as well, unless it was drawn in the part's
-  coordinates and the file states the position for the one face it ends at.
+- A step of another component than the part's stops as well, unless the file states the position
+  for the one face it ends at, and the stored faces show that the step's own sketch lies in the
+  part's coordinates.
 
 cadmpeg can also state such a position, or say that it couldn't confirm one, for a face without
 naming its component: it then lies in another copy of the step's own component. That step used to
