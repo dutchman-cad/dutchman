@@ -2,7 +2,7 @@
 //! to the native-codec rule: STEP decoding remains in cadmpeg, all writer policy is shared.
 
 mod archive;
-mod assembly;
+pub(crate) mod assembly;
 mod derived;
 mod expression;
 mod extent;
@@ -10,6 +10,7 @@ mod features;
 mod intersection;
 mod query;
 mod regions;
+pub(crate) mod shared;
 mod sketch;
 mod solved;
 mod topology;
@@ -19,8 +20,8 @@ use serde_json::{json, Value};
 #[cfg(test)]
 use crate::Format;
 use crate::{Error, Model, Progress, Report, Severity};
-pub(crate) use archive::failure as bundle_failure;
 use archive::Bundle;
+pub(crate) use archive::{failure as bundle_failure, is_assembly};
 
 type Mapping<T> = Result<T, String>;
 const ROWS: usize = 10_000;
@@ -451,6 +452,21 @@ fn admit_history(
     Ok(())
 }
 
+/// The first option stated by a feature that cadmpeg's history would leave out of its step.
+pub(crate) fn option_dropped_by_codec(
+    ctx: &cadmpeg_core::decode::DecodeContext<'_>,
+    bytes: &[u8],
+) -> Result<Option<&'static str>, Error> {
+    let bundle = Bundle::open(ctx, bytes)?;
+    let dropped = bundle
+        .feature_lists()
+        .filter_map(|response| rows(response, "features").ok())
+        .flatten()
+        .filter(|feature| suppression(feature) != Ok(true))
+        .find_map(features::dropped_by_codec);
+    Ok(dropped)
+}
+
 pub(super) fn read(
     ctx: &cadmpeg_core::decode::DecodeContext<'_>,
     path: &std::path::Path,
@@ -586,10 +602,19 @@ fn read_studio(
             &[]
         }
     };
+    // The steps before the rollback bar made the stored bodies. Without a usable position every
+    // step counts; the bundle's first reader names that loss.
+    let live = bundle
+        .json(&format!("{prefix}/features.json"))
+        .ok()
+        .and_then(|response| response.get("rollbackIndex"))
+        .and_then(Value::as_u64)
+        .and_then(|index| usize::try_from(index).ok())
+        .map_or(features.len(), |index| index.min(features.len()));
     let inputs = topology::Inputs::new(bundle, &prefix, mid, features).map_err(Error::Decode)?;
     let step_path = format!("{prefix}/export.step");
     let empty = || Model {
-        ir: cadmpeg_ir::CadIr::empty(),
+        ir: cadmpeg_ir::CadIr::empty().into(),
         fidelity: None,
         name: path
             .file_stem()
@@ -600,6 +625,8 @@ fn read_studio(
         assembly: None,
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
     };
@@ -661,6 +688,7 @@ fn read_studio(
     // Several creators cannot be paired with final STEP bodies by list order.
     let creators: Vec<usize> = features
         .iter()
+        .take(live)
         .enumerate()
         .filter(|(_, feature)| {
             matches!(
@@ -1065,6 +1093,11 @@ fn read_studio(
             })
             .cloned()
             .collect();
+        if ordinal >= live {
+            if let Some(properties) = source_properties.as_object_mut() {
+                properties.insert("rolled_back".into(), json!("true"));
+            }
+        }
         let mut row = json!({"id": feature_id, "ordinal": ordinal, "name": name, "dependencies": dependencies, "source_properties": source_properties, "source_content": [], "outputs": outputs, "definition": definition});
         if let (Ok(suppressed), Some(row)) = (suppressed, row.as_object_mut()) {
             row.insert("suppressed".into(), json!(suppressed));
