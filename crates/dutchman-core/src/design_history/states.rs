@@ -1970,7 +1970,8 @@ impl<'a> StateIndex<'a> {
         let results: Vec<&String> = change.results.iter().map(|(id, _)| id).collect();
         if crate::assembly::is_slice(&self.ir.design) {
             // The states of one part's slice name no owners, and hold bodies of other parts that
-            // its steps name or change. Only a body the part ends with is surely its own.
+            // its steps name or change. Only a body the part ends with is surely its own, and no
+            // step may have brought it there later.
             let ends: BTreeSet<&str> = self
                 .ir
                 .geometry
@@ -1982,7 +1983,7 @@ impl<'a> StateIndex<'a> {
                 .replaced
                 .iter()
                 .chain(results)
-                .all(|id| ends.contains(id.as_str()))
+                .all(|id| ends.contains(id.as_str()) && !self.given_later(feature, id))
             {
                 Ok(())
             } else {
