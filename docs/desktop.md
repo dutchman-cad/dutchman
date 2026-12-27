@@ -229,7 +229,9 @@ Pressing Convert starts the conversion at once; there is no memory dialog. The e
 file row and box comes from the file's size and can be far off either way, so it never
 refuses or delays a conversion. Dutchman measures memory while it converts and stops with a
 clear message if the computer really runs out. When the estimate was above free memory, the
-result card's **memory** Info note says so. **Stop** starts no further file and ends the
+result card's **memory** Info note says so. On x86-64 Linux, memory a finished step no longer
+needs goes back to the computer while the conversion runs; other systems use their own memory
+management. **Stop** starts no further file and ends the
 isolated converter and its children promptly; it reads **Stopping…** until then, and that file shows
 **Not started**. Preset descriptions appear on hover or keyboard
 focus in the preset selector. The **Convert and check history even if memory is low** control
@@ -437,7 +439,7 @@ the other cards linked to their original run.
 
 Log names include UTC date and time, Dutchman version, and result, for example
 `2026-11-02_163710_dutchman-0.2.6_failed.jsonl`. A live or crashed run keeps `running`;
-completed runs use `converted`, `failed`, or `stopped`. **Open diagnostics folder** opens the
+completed runs use `converted`, `incomplete` (a design was written, but not whole), `failed`, or `stopped`. **Open diagnostics folder** opens the
 folder containing the newest 50 logs, including older time-only names.
 
 **Review and send report** names this run's log automatically and lets you show or copy it.
@@ -678,6 +680,55 @@ The Electronics module is checked automatically under the same **Check for updat
 automatically** switch as Dutchman. Module replacements go to your modules folder, preserving
 the included copy. Downloads are verified before replacement. Errors appear in Settings.
 
+### Community modules
+
+**Settings > Community modules** is a section that stays closed until you open it. Opening it
+(or pressing a button in it) is the only thing that fetches the [list of community
+modules](modules.md#community-modules). It starts closed on every run, whatever it was when you
+last closed the app, and nothing is fetched when Settings opens. The saved copy of the list is
+only read from disk, and only when you open the section. It uses the same code as `dutchman module list`,
+`install`, and `remove`, so the two always agree.
+
+The section starts with one line: these are programs other people made, each can do anything you
+can do on this computer, and we don't maintain them. A search field narrows the list by name,
+author, description, or a file type it reads or writes. Each module shows its name, author,
+standing (**Official**, **Community**, or **Unverified**), version, what it reads and writes, its
+description, a link to its repository, and one of:
+
+- **Install** for a module you don't have.
+- **Update**, with **Remove**, for one you installed that has a newer version on the list.
+- **Remove** for one you installed.
+- The reason there is no button: it needs a different version of Dutchman, there is no download
+  for this computer yet, it was withdrawn, or only the saved copy of the list is available (an
+  install needs the current list, as on the command line).
+
+Installed modules that aren't on the list come after the list; one of them that we installed has
+**Remove**. An installed module the list withdrew gets a warning that names it above the list
+and its reason on its row, and can only be removed.
+When the list shown is the saved copy, the section says how old it is and why. With
+`DUTCHMAN_NO_DOWNLOADS` set it says downloads are turned off and shows the saved copy, **Check
+again** is off, and nothing can be installed or updated.
+
+**Install** and **Update** first check the module against the current list, then open a question
+with the same facts and warning the command line prints: who made it, its repository, license,
+standing, what it reads and writes, the download size, and that it is a full program that can do
+anything you can do on this computer, that we don't maintain it, and that we haven't done a
+security review. Nothing is downloaded until you agree. The question starts with the focus on
+**Cancel**, so Enter and Escape both leave things as they are, and the focus goes back to the
+button that opened it (or to its row when that button is gone). **Remove** asks once too. The
+download size is shown in MB.
+
+Getting the list, installing, and removing run in the background, one at a time; the window keeps
+working and a second click does nothing until the first piece of work is done. Closing Settings
+or the app in the middle leaves no half-installed module: a program is checked, and then put in
+place in one step. A failed install says why and keeps what you had.
+
+A program in your modules folder that Dutchman didn't install, or that changed since, has no
+button. Replacing or removing it needs `--force`, which the app doesn't offer, so the row names
+the command instead. To replace one, run `dutchman module install NAME --force`. To remove one,
+run `dutchman module remove NAME --force`. An update to an installed module needs
+`--force` on the command line when we didn't install it. The Electronics module keeps its own updater, in **Updates**.
+
 ## Privacy
 
 The first time the app starts it asks whether to send daily conversion counts: formats and
@@ -891,7 +942,7 @@ The GUI screenshot workflow covers the Dutchman Sync first-screen explanation an
 post-conversion offer in English and German at 1280×800, in Day and Night themes.
 Its artifacts include side-by-side language comparisons for checking text fit.
 
-Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.73. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.69 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. The newest known release is 0.73. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](guide.md#with-a-solidcraft-older-than-069). In the desktop app, choose **Match installed SolidCraft (0.69 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
 
 Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
 (**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.

@@ -18,17 +18,20 @@ The implementation lives in these places:
 |---|---|
 | Companion executable discovery and direct `dutchman electronics ...` dispatch | `dutchman-launcher` (`find_tool`, `module_candidates`, `exec`) |
 | Electronics selection, cached info, detection, bounded subprocess reads and option negotiation | `dutchman-core/src/module.rs` |
+| The bounded subprocess runner both kinds of module use | `dutchman-core/src/module_process.rs` |
+| Finding, listing, asking, and running modules that write | `dutchman-core/src/module_host.rs` |
 | STEP models, placements, overlays, and package limits | `dutchman-core/src/package.rs`, then the existing SolidCraft writer |
 | Conversion and format listings | `dutchman` and `dutchman-core` format/tool-library paths |
 | Per-user module updates | `dutchman-gui/src/module_update.rs` and `updates/sources/electronics.rs` |
 | Bundled release pin | `packaging/electronics.lock` and `scripts/fetch-electronics.sh` |
 
-This is an Electronics client, not a general plug-in registry. Dutchman does not run
-`info` on every `dutchman-*` program: companion tools such as Print are not modules.
-Adding another module still requires explicit discovery, routing, and listing work.
-The launcher has no shared `run_capture` contract; the bounded module runner is currently
-private to the core. Generalising it remains a separate step, with cross-platform timeout,
-output-cap, stdin, and exit-status tests before migrating callers.
+Reading is an Electronics client, not a general plug-in registry: no other module reads files
+yet, and Dutchman does not run `info` on every `dutchman-*` program, since companion tools such
+as Print are not modules. Modules that **write** another program's files are the second kind,
+described in [Modules that write](#modules-that-write). They are found by name in the per-user
+modules folder, or by a path, and are run with the same bounded runner as Electronics, with a few
+more limits. Listing a writing module among the formats `dutchman formats` shows is not supported
+yet.
 
 The small compatibility step here checks explicit `info` schema and name fields before
 caching a reply. `schema` must be `dutchman.module-info/1` and `name` must be
@@ -102,6 +105,78 @@ The conversion then goes on like any other: Results card, report, `--json`.
 - **Limits.** `read` is stopped after 10 minutes (at least 330 seconds for a tscircuit file); the module may leave at most 4 GiB and
   100,000 files in its folder, and Dutchman keeps at most 16 MiB of its output on stdout and
   64 KiB on stderr. The package itself is limited as described below.
+
+## Community modules
+
+Other people make modules too. The **list of community modules** is one public file on GitHub,
+`https://raw.githubusercontent.com/dutchman-cad/modules/main/index.json`, with one entry per
+module. There is no website. Three commands read it:
+
+```sh
+dutchman module list [--json]
+dutchman module install NAME [--yes] [--force]
+dutchman module remove NAME [--force]
+```
+
+**A module is a full program made by someone else.** It runs with all of your rights: it can do
+anything you can do on this computer, there is no sandbox, we do not maintain it, and we have not
+done a security review of it. Install only modules whose author you trust.
+
+`list` shows every module on the list with its version, author, standing (`official`,
+`community`, or `unverified`), the extensions it reads and writes, whether you have it, and
+whether a newer version is listed. Then it shows the modules you have that are not on the list,
+and a warning, with the reason given, for each one you have that was withdrawn. When there is no
+connection, it shows the copy of the list saved last time and says how old it is.
+
+`list` starts none of your modules. It knows the version of a module from the record made when you
+installed it. For a program you put there yourself, or one that changed since, it shows the name and
+says that the version is not known.
+
+`install` shows who made the module, its repository, license, standing, and version, and the
+warning above, then asks (the answer is no unless you type `y`). Without a terminal it needs
+`--yes`; `--yes` still prints the warning. Then it:
+
+1. downloads the file into a temporary folder inside your modules folder;
+2. checks its size and SHA-256 against the list before it opens anything;
+3. takes out only the one program (a `.zip` or `.tar.gz` must hold exactly that program, named
+   `dutchman-NAME` (`dutchman-NAME.exe` for Windows), and nothing else; no folders, links, or other
+   files, also not the hidden `._` files macOS adds or a `./` before the name);
+4. runs the program once to ask `info`, and checks its name, version, and interface against the
+   list;
+5. moves it into your modules folder in one step. If anything fails, the old version stays.
+
+**What the checksum proves:** the list and the download come from two places. The checksum is in the
+list, where it was set when the entry was merged, and the file comes from the author's own releases.
+A match means you got the file the entry was made for, and that nobody has swapped it since. It
+doesn't say who really made the file, or that it is safe.
+
+It refuses a module that was withdrawn, has no download for this computer, or uses a module
+interface this Dutchman does not. Installing a name again updates it; the same or an older
+version says so and changes nothing. A program of the same name that we did not install (or that
+changed since we installed it) is not replaced without `--force`. What we installed is recorded
+in `modules-installed.json` in your modules folder (`dutchman.modules-installed/1`: name,
+version, SHA-256 of the program, repository, and time).
+
+`remove` removes only a program we recorded and whose SHA-256 still matches; otherwise it says
+why and needs `--force`. It never removes the Electronics module (it has its own updater), never
+follows a link, and never touches anything outside your modules folder.
+
+The desktop app does the same from **Settings > Community modules** (see
+[The desktop app](desktop.md#community-modules)): the same list, the same checks, and the same
+warning in a question before **Install** or **Update**, which you answer before anything is
+downloaded. It offers no `--force`; for a program of the same name that we did not install, the
+row names the command to run.
+
+The list is untrusted input. Dutchman refuses a list over 4 MiB or with more than 2,000 modules,
+leaves out an entry that breaks the format (with a note) and keeps the rest, leaves out both of
+two entries with one name, and refuses text with control characters. A download must be an
+`https` release file of the entry's own repository. The format is
+[dutchman.module-list-1.schema.json](schemas/dutchman.module-list-1.schema.json); how to get a
+module listed, and what we check before we list it, is in the list's own README (its starting
+content is `packaging/module-list/` in the Dutchman repository). The list and the saved copy
+are fetched only when you run these commands; see [Privacy](privacy.md). Set
+`DUTCHMAN_NO_DOWNLOADS=1` to turn the downloads off: `list` then shows the saved copy, and
+`install` is refused.
 
 ## tscircuit boards
 
@@ -289,3 +364,148 @@ For board artwork, we pass each explicit mapping as a separate
 `layer` read option; older modules refuse mappings with an update message.
 We use `layers <file> [--board NAME] --json` for the
 `dutchman.module-layers/1` list. Format-specific refusals are shown to the user.
+
+## Modules that write
+
+A module can also write a design as a file of another program, such as a part file with its
+feature history. It receives the folder that `dutchman module export` writes (see
+[The history a module gets](module-history.md)), and writes one file. Dutchman checks that file
+before it puts it where the person asked.
+
+Try one on a design with `module write`:
+
+```sh
+dutchman module write part.FCStd --with summary
+dutchman module write part.FCStd --with ./target/debug/dutchman-summary --out part.txt --json
+```
+
+`--with` takes a module's name, or a path (anything with a `/` or `\` in it) for an author
+trying a build. [`examples/module-summary`](../examples/module-summary/README.md) is a small module
+that writes a text summary, made to be copied.
+
+### Names and where Dutchman looks
+
+A module's program is `dutchman-<name>` (`.exe` on Windows). The name has 1 to 40 characters:
+lowercase letters, digits, and hyphens, starting with a letter and not ending in a hyphen. Names
+Dutchman already uses cannot be module names: its own tools (`electronics`, `print`, `printers`,
+`pilot`, `fixtures`, `mcp`, `web`, `serve`, `sync`, `gui`, and so on) and its commands (`convert`,
+`formats`, `module`, `help`, and so on).
+
+- **A name** is looked up in the per-user modules folder (see above), then beside the Dutchman
+  program, then on `PATH`. The person named it, so any of these is fine.
+- **A path** is used as it is.
+- **Listing**: Dutchman starts programs on its own only in the per-user modules folder, and only
+  regular files named `dutchman-<valid name>`, at most 200, sorted by name. Anything else in that
+  folder is left alone. It never runs `info` on a program anywhere else, because that program might
+  start a server.
+
+### `info --json`
+
+```json
+{
+  "schema": "dutchman.module-info/1",
+  "name": "workpiece",
+  "display_name": "Workpiece",
+  "version": "0.3.0",
+  "interface": 1,
+  "extensions": [],
+  "writes": ["wpc"],
+  "author": "A. Person",
+  "homepage": "https://example.com/workpiece"
+}
+```
+
+Dutchman is strict about these, and says what to fix:
+
+- `schema` must be `dutchman.module-info/1`, `name` must be the name in the program's file name,
+  and `version` must be a [SemVer](https://semver.org) version.
+- `interface` must be 1. A module with a higher number needs a newer Dutchman, and one with a lower
+  number needs an update of its own.
+- `extensions` (what it reads) and `writes` (what it writes) are optional lists. Each entry is 1 to
+  16 characters of `a-z`, `0-9`, and `.`, shown in lowercase without a leading dot, and a list has
+  at most 64. A module may not claim `sc` or `solidcraft`: Dutchman writes those itself.
+- `display_name`, `author`, and `homepage` are optional text for people. `homepage` must start with
+  `https://` or `http://`.
+- The reply is at most 1 MiB and must arrive within 15 seconds. Dutchman remembers a good answer per
+  program file (path, modification time, and size), and asks again about a failure.
+
+### `write <folder> --out <file> --json`
+
+Dutchman runs `dutchman-<name> write <folder> --out <file> --json`, where `<folder>` holds
+`manifest.json`, `history.json`, and `shape.step`, and `<file>` is a path in a temporary folder
+that only this module run uses. The file has the name and extension the person asked for. Dutchman
+refuses a name whose extension is not in `writes` before it starts the module.
+
+The module writes that one file and prints one JSON object on its standard output. On success:
+
+```json
+{
+  "schema": "dutchman.module-written/1",
+  "ok": true,
+  "history": "partly",
+  "steps": [
+    {"id": "s1", "outcome": "mapped"},
+    {"id": "s2", "outcome": "frozen", "reason": "The result is kept as imported geometry."},
+    {"id": "s3", "outcome": "dropped", "reason": "Lofts are not supported yet."}
+  ],
+  "notes": [{"severity": "Degraded", "message": "Fillet sizes were rounded to 0.01 mm."}]
+}
+```
+
+or, when it could not write:
+
+```json
+{"ok": false, "message": "This design has no body to write."}
+```
+
+A non-zero exit status is an error too. Dutchman shows the module's `message` when it has one, and
+otherwise what it wrote on standard error.
+
+| Field | Meaning |
+|---|---|
+| `history` | `kept` (all of the history is in the file), `partly`, or `none` (the file holds the shape only). Required. |
+| `steps[].id` | A step id from `history.json`. |
+| `steps[].outcome` | `mapped` (the step is a step in the file), `frozen` (the step's result is in the file as imported geometry), or `dropped` (it is not in the file). |
+| `steps[].reason` | Why, shown to the person. At most 500 characters. |
+| `notes` | `{"severity": "Info" or "Degraded" or "Dropped", "message"}`, at most 1,000 of them, each at most 1,000 characters. |
+
+Dutchman checks the reply against the history it handed over, and ignores fields it does not know:
+
+- An id that is not in `history.json` is ignored, with a note.
+- A step the module does not mention gets the outcome `not_reported`.
+- An id that appears twice keeps its first answer, with a note.
+- An entry with no id, or with an outcome other than the three above, is ignored, with a note.
+- A note with a severity other than the three above is kept as `Degraded`.
+
+### What Dutchman checks about the file
+
+The module writes into a temporary folder. When it has finished, Dutchman requires exactly one
+entry there: a regular file with the asked name, not a link or a folder, not empty, and no larger
+than the limit. Only then does it move the file to the output through the same atomic write as
+every other file it makes, and it replaces an existing file only when the person asked
+(`--force`). When anything fails, the output is as it was and nothing is left behind.
+
+### Limits
+
+| Limit | Value |
+|---|---|
+| Time for `write` | 10 minutes; the module is stopped at the end. |
+| Time for `info` | 15 seconds. |
+| Files the module leaves while it runs | 4 GiB and 100,000 files, measured about every 250 milliseconds, and also at the end. A module over the limit is stopped. |
+| The reply on standard output | 16 MiB for `write`, 1 MiB for `info`. A longer reply is an error, not a cut one: the module is stopped. |
+
+### What the module gets
+
+Its standard input is empty. Its working folder is its own temporary folder, which Dutchman removes
+afterwards. Environment variables whose names contain `TOKEN`, `SECRET`, `PASSWORD`, `PASSWD`,
+`CREDENTIAL`, `API_KEY`, or `ACCESS_KEY` (in any case) are not passed on, so a key in your
+environment does not reach a module by accident. The rest (`PATH`, `HOME`, `TEMP`, `SystemRoot`, and
+so on) is.
+
+### What is not checked
+
+A module is a full program with your rights, not a sandbox. It can read your files, use the
+network, and start other programs, whatever the limits above. They stop a module that misbehaves,
+not one that is hostile. Install modules you trust. Dutchman does not check that the file a module
+writes is a good file of its kind, or that its `mapped` steps are what it says. For `frozen`
+and `dropped` steps it shows the module's reason as the module gave it.
