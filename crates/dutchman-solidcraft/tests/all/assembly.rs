@@ -37,6 +37,8 @@ fn placed_twice() -> Model {
         source_file: Some("pair.iam".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -48,7 +50,7 @@ fn placed_twice() -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![part.clone()],
+            parts: vec![part.clone()].into(),
             placements: vec![
                 Placement {
                     unproven: false,
@@ -221,7 +223,7 @@ fn each_parts_history_is_reported() {
     part.name = "Ball".to_owned();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     let (bytes, report) = written(&model);
@@ -260,7 +262,7 @@ fn folders_keep_mapped_history_and_its_suppressed_original() {
     let mut part = assembly.parts[0].clone();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     let (bytes, _) = written(&model);
@@ -291,7 +293,7 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
     let mut part = assembly.parts[0].clone();
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     wire["model"]["features"] = serde_json::json!([{"id": "f3d:model:feature#1", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []}]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part);
     assembly.placements[1].part = 1;
     for target in [
@@ -423,7 +425,7 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
                 }
             }
         }
-        empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         empty.name = "Spacer".to_owned();
         assembly.parts.push(empty);
         assembly.placements[1].part = 1;
@@ -472,9 +474,9 @@ fn a_part_with_no_bodies_is_an_empty_component_its_joints_still_join() {
     assert!(report.losses().iter().any(|loss| {
         loss.subject == "part 2"
             && loss.severity == dutchman_core::Severity::Degraded
-            && loss
-                .detail
-                .starts_with("placed as an empty component: it has no bodies")
+            && loss.detail.starts_with(
+                "placed as an empty component: \"Spacer\": no bodies were found for it",
+            )
     }));
     let completeness = report.completeness().unwrap();
     assert_eq!(completeness.placed, 1);
@@ -498,12 +500,12 @@ fn empty_leaf_numbers_include_holders_and_are_stable_across_workers() {
             }
         }
     }
-    empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *empty.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     empty.name = "Synthetic empty leaf".into();
     let mut holder = empty.clone();
     holder.name = "Synthetic holder".into();
     holder.assembly = Some(Assembly {
-        parts: vec![empty],
+        parts: vec![empty].into(),
         ..top.clone()
     });
     top.parts.push(holder);
@@ -562,6 +564,34 @@ fn an_assembly_that_places_no_parts_is_written_as_an_empty_design() {
             "the assembly places no parts".to_owned()
         ))
     );
+}
+
+#[test]
+fn an_assembly_with_every_part_left_out_is_refused_instead_of_written_empty() {
+    let mut model = placed_twice();
+    if let Some(assembly) = &mut model.assembly {
+        assembly.parts.clear();
+        assembly.placements.clear();
+        assembly.left_out = ["lid", "base"]
+            .map(|name| dutchman_core::LeftOut {
+                part_without_file: None,
+                name: Some(name.to_owned()),
+                file: None,
+                reason: "no body matches the part".to_owned(),
+                stage: dutchman_core::Stage::Map,
+            })
+            .to_vec();
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let refused =
+        "none of the assembly's parts could be found or read (2: no body matches the part)";
+    assert!(writer.convertible(&model).unwrap_err().ends_with(refused));
+    let mut bytes = Vec::new();
+    let error = writer
+        .write(&model, &mut bytes, &mut Report::default())
+        .unwrap_err();
+    assert!(error.to_string().ends_with(refused), "{error}");
+    assert!(bytes.is_empty());
 }
 
 #[test]
@@ -688,6 +718,8 @@ fn nested() -> Model {
         source_file: Some("top.iam".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -699,7 +731,7 @@ fn nested() -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![pair, cube.clone()],
+            parts: vec![pair, cube.clone()].into(),
             placements: vec![
                 Placement {
                     unproven: false,
@@ -801,7 +833,7 @@ fn solidcraft_composes_nested_placements() {
     );
 }
 
-fn evaluate(cli: &Path, design: &[u8]) -> Vec<Value> {
+pub(crate) fn evaluate(cli: &Path, design: &[u8]) -> Vec<Value> {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("design.solidcraft");
     let output = dir.path().join("eval.json");
@@ -816,6 +848,43 @@ fn evaluate(cli: &Path, design: &[u8]) -> Vec<Value> {
     assert!(status.success());
     let result: Value = serde_json::from_str(&std::fs::read_to_string(output).unwrap()).unwrap();
     result["bodies"].as_array().unwrap().clone()
+}
+
+/// The name of each body SolidCraft lists for `design`, and whether it shows the body.
+pub(crate) fn listed(cli: &Path, design: &[u8]) -> Vec<(String, bool)> {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("design.solidcraft");
+    let script = dir.path().join("inspect.json");
+    let output = dir.path().join("inspect.out.json");
+    std::fs::write(&input, design).unwrap();
+    std::fs::write(
+        &script,
+        r#"[{"command": "document.inspect", "params": {}}]"#,
+    )
+    .unwrap();
+    let status = std::process::Command::new(cli)
+        .arg("run")
+        .arg(&script)
+        .arg("--in")
+        .arg(&input)
+        .arg("--results")
+        .arg("--json-out")
+        .arg(&output)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let results: Value = serde_json::from_slice(&std::fs::read(output).unwrap()).unwrap();
+    results[0]["bodies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|body| {
+            (
+                body["name"].as_str().unwrap().to_owned(),
+                body["visible"].as_bool().unwrap(),
+            )
+        })
+        .collect()
 }
 
 /// A design (CADIR built here from the synthetic cube) whose component owns the cube and is
@@ -868,7 +937,7 @@ fn with_components(nested: bool) -> Model {
         serde_json::json!([placed(0, "block", 0.0), placed(1, "block", 30.0)])
     };
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         name: "blocks".to_owned(),
         ..part
     };
@@ -921,7 +990,7 @@ fn with_sketches() -> Model {
     wire["model"]["parameters"] =
         serde_json::json!([parameter(1, "span", 20.0), parameter(2, "spare", 5.0)]);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     }
 }
@@ -1057,7 +1126,7 @@ fn with_owned_sketch() -> Model {
         .unwrap()
         .sort_by_key(|row| row["definition"].as_str().unwrap().to_owned());
     let mut model = Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
         ..model
     };
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -1127,7 +1196,7 @@ fn with_sketch_of_a_component_without_bodies() -> Model {
     definitions[1]["sketches"] = serde_json::json!([ids[0]]);
     definitions.push(serde_json::json!({"id": "f3d:model:component#ghost", "kind": "part", "label": "Ghost", "bodies": [], "sketches": [ids[1]], "bom_properties": {}, "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]}));
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap().into(),
         ..model
     };
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -1336,7 +1405,7 @@ fn jointed() -> Model {
         joint(1, side(Some(0)), side(Some(1))),
         joint(2, side(None), side(Some(9))),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1498,7 +1567,7 @@ fn hinged(kind: Value) -> Model {
             side(Some(1), facing(-10.0))
         ),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1668,6 +1737,37 @@ fn revolute_and_slider_joints_are_written_with_their_motion() {
 }
 
 #[test]
+fn a_slider_is_written_with_its_limits() {
+    let _integration_test = crate::parallel_test();
+    // B stands 4 mm up its axis and may travel from -5 to 20 mm.
+    let mut model = hinged(json!({"kind": "slider", "distance": 4.0}));
+    // It is placed there too: a joint's value is measured where its parts hold it.
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["occurrences"][1]["transform"][2][3] = json!(4.0);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.assembly = dutchman_core::local_assembly(&model).unwrap();
+    let joints = &mut model.assembly.as_mut().unwrap().joints;
+    let dutchman_core::Motion::Slider { distance, limits } = &mut joints[1].motion else {
+        panic!("the second joint is not a slider");
+    };
+    assert_eq!(*distance, 4.0);
+    *limits = Some((-5.0, 20.0));
+    let (bytes, _) = written(&model);
+    let joint = &document(&bytes)["assembly"]["joints"][1];
+    assert_eq!(joint["kind"], "slider");
+    assert_eq!(joint["values"], json!([4.0]));
+    assert_eq!(joint["limits"], json!([[-5.0, 20.0]]));
+    let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+        return;
+    };
+    // SolidCraft opens it and drives it inside its limits: B's floor goes to 10 mm.
+    assert_eq!(
+        driven(&cli, &bytes, "Slider 1", 10.0),
+        [[0.0, 0.0, 0.0, 10.0, 10.0], [30.0, 0.0, 10.0, 40.0, 10.0]]
+    );
+}
+
+#[test]
 fn joint_offsets_keep_the_written_snaps_closed() {
     let _integration_test = crate::parallel_test();
     for (kind, expected_origin, angle) in [
@@ -1694,7 +1794,7 @@ fn joint_offsets_keep_the_written_snaps_closed() {
             // Start off the joint axis so each kind must place the unposed second part.
             wire["model"]["assembly_joints"][1]["operands"]["value"]["connectors"][1]["frame"][1]
                 [3] = json!(4.0);
-            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             model.assembly = dutchman_core::local_assembly(&model).unwrap();
             let (bytes, _) = written(&model);
             let doc = document(&bytes);
@@ -1795,7 +1895,7 @@ fn grounded_hinge() -> Model {
             [0.0, 0.0, 1.0, 7.0],
         ]);
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -1939,7 +2039,7 @@ fn a_joined_part_is_placed_where_its_joint_puts_it_not_where_it_was_stored() {
     let mut model = hinged(serde_json::json!({"kind": "revolute"}));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["occurrences"][1]["transform"][0][3] = serde_json::json!(70.0);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     let placed = &model.assembly.as_ref().unwrap().placements;
     assert_eq!(placed[1].transform[0][3], 30.0, "{placed:?}");
@@ -1997,7 +2097,7 @@ fn a_placement_the_source_hides_is_written_hidden() {
     if let Some(assembly) = &mut outer.assembly {
         let mut inner = model.clone();
         inner.name = "pair".to_owned();
-        assembly.parts = vec![inner];
+        assembly.parts = vec![inner].into();
     }
     let document = document_of(&outer);
     let hidden = document["visibility"]["hidden_occurrences"]
@@ -2061,7 +2161,7 @@ fn flattened_parts_keep_helper_info_once_per_part() {
         {"id": "test:model:feature#helper", "ordinal": 0, "name": "Unused point", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "datum_point", "value": {"position": {"x": 0.0, "y": 0.0, "z": 0.0}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
         {"id": "test:model:feature#later", "ordinal": 1, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}
     ]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model);
     let notes: Vec<_> = report
         .losses()
@@ -2189,7 +2289,7 @@ fn reference_sketch_choice_applies_to_single_parts_and_component_parts() {
     for assembly in [false, true] {
         let model = if assembly {
             let mut model = placed_twice();
-            model.assembly.as_mut().unwrap().parts = vec![part.clone()];
+            model.assembly.as_mut().unwrap().parts = vec![part.clone()].into();
             model
         } else {
             part.clone()
@@ -2281,13 +2381,13 @@ fn mixed_histories() -> Model {
     let mut wire = dutchman_core::ir_wire::to_value(&part.ir).unwrap();
     let sphere = serde_json::json!({"id": "test:model:feature#sphere", "ordinal": 0, "name": "Ball", "suppressed": false, "outputs": [wire["geometry"]["bodies"][0]["id"]], "definition": {"kind": "operation", "value": {"kind": "sphere", "value": {"center": {"x": 5.0, "y": 5.0, "z": 5.0}, "radius": 5.0, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": []});
     wire["model"]["features"] = serde_json::json!([sphere]);
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part.clone());
     wire["model"]["features"]
         .as_array_mut()
         .unwrap()
         .push(serde_json::json!({"id": "test:model:feature#later", "ordinal": 1, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *part.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     assembly.parts.push(part.clone());
     // A restatement failure must retry serially and keep its Dropped note at this position.
     part.ir.geometry.faces.clear();
@@ -2419,7 +2519,7 @@ fn bound_components(mode: &str, stored: bool) -> Model {
     } else {
         json!([])
     };
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -2527,7 +2627,7 @@ fn missing_face_appearance_bindings_are_reported() {
     let mut model = bound_components("uniform", false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["appearance_bindings"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:appearance-binding#missing", "target": {"entity": {"kind": "face", "value": "f3d:brep/component.smb/brep:entity#missing"}}, "appearance": "synthetic:test:appearance#red", "channels": {}}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     let (_, report) = written(&model);
     assert!(
@@ -2698,6 +2798,48 @@ fn component_appearance_bindings_do_not_color_an_unpainted_namesake() {
         "{:?}",
         report.losses()
     );
+}
+
+/// SolidCraft trims the names of imported bodies, so two components whose bodies differ only by
+/// a space need two names, and each look and hidden body must use the one its import states.
+#[test]
+fn components_whose_body_names_differ_by_a_space_keep_their_looks_and_visibility() {
+    let _integration_test = crate::parallel_test();
+    for stored in [false, true] {
+        let mut model = bound_components("body", stored);
+        let assembly = model.assembly.as_mut().unwrap();
+        assembly.parts[0].ir.geometry.bodies[0].name = Some("Rib".to_owned());
+        let mut padded = assembly.parts[0].clone();
+        padded.ir.geometry.bodies[0].name = Some("Rib ".to_owned());
+        padded.ir.geometry.bodies[0].visible = Some(false);
+        assembly.parts.push(padded);
+        assembly.placements[1].part = 1;
+        let (bytes, _) = written(&model);
+        if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
+            let bodies = listed(&cli, &bytes);
+            let shown: Vec<bool> = bodies.iter().map(|(_, visible)| *visible).collect();
+            assert_eq!(shown, [true, false], "{bodies:?}");
+        }
+        let doc = document(&bytes);
+        let names: Vec<&str> = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "import" && f["suppressed"] == false)
+            .map(|f| f["body_names"][0].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 2, "{doc}");
+        assert!(names.iter().all(|name| *name == name.trim()), "{names:?}");
+        assert_eq!(names[0], "Rib");
+        assert_ne!(names[1], "Rib");
+        assert_eq!(doc["visibility"]["hidden_bodies"], json!([names[1]]));
+        for name in &names {
+            assert_eq!(
+                doc["appearances"]["bodies"][name]["color"],
+                json!([255, 0, 0])
+            );
+        }
+    }
 }
 
 fn occurrence_rows(o: &Value) -> dutchman_core::placement::Placement3x4 {
@@ -3159,7 +3301,7 @@ fn composed_written_placements_equal_the_assemblys_world_placements() {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![inner, cube.clone()],
+            parts: vec![inner, cube.clone()].into(),
             placements: [(0, turned), (0, moved), (1, turned)]
                 .into_iter()
                 .map(|(part, transform)| Placement {
@@ -3219,7 +3361,7 @@ fn frame_with_cube_at(name: &str, y: f64) -> Model {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![cube.clone()],
+            parts: vec![cube.clone()].into(),
             placements: vec![Placement {
                 unproven: false,
                 hidden: false,
@@ -3264,7 +3406,7 @@ fn layout_variants_and_a_mirrored_instance_write_at_their_world_placements() {
             stored_placements: Vec::new(),
             identities: Vec::new(),
             definitions: Vec::new(),
-            parts: vec![first, second],
+            parts: vec![first, second].into(),
             placements: [(0, turned), (1, moved), (1, reflected)]
                 .into_iter()
                 .map(|(part, transform)| Placement {
@@ -3343,6 +3485,8 @@ fn holder(
         source_file: Some("repeats.f3d".to_owned()),
         source_step: None,
         configuration_geometry: Default::default(),
+        preview: None,
+        linked_copies: Default::default(),
         merge_bodies: false,
         openscad: None,
         assembly: Some(Assembly {
@@ -3357,7 +3501,7 @@ fn holder(
                 .map(|identity| Some(identity.to_owned()))
                 .collect(),
             definitions: Vec::new(),
-            parts,
+            parts: parts.into(),
             placements,
         }),
         ..cube.clone()
@@ -3545,7 +3689,7 @@ fn bound_components_with_wire(stored: bool) -> Model {
             .unwrap()
             .push(json!(body));
     }
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -3690,7 +3834,7 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
                 .push(json!(body));
         }
         wire["model"]["appearance_bindings"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:binding#unresolved-solid", "target": {"entity": {"kind":"body","value":body}}, "appearance": "synthetic:test:appearance#blue", "channels": {}}));
-        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         model.assembly = dutchman_core::local_assembly(&model).unwrap();
         let part = &model.assembly.as_ref().unwrap().parts[0];
         assert!(
@@ -3759,7 +3903,7 @@ fn a_geometry_free_assembly_keeps_its_empty_occurrences() {
             }
         }
     }
-    model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+    *model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
     model.assembly.as_mut().unwrap().parts[0].ir = model.ir.clone();
     SolidCraftWriter::new().convertible(&model).unwrap();
     let (bytes, report) = written(&model);
@@ -3794,7 +3938,7 @@ fn fusion_placed_mesh(frames: &[[[f64; 4]; 3]]) {
     for placement in frames.iter().rev() {
         let mut parent = placed_twice();
         let assembly = parent.assembly.as_mut().unwrap();
-        assembly.parts = vec![child];
+        assembly.parts = vec![child].into();
         assembly.placements.truncate(1);
         assembly.placements[0].transform = *placement;
         child = parent;
@@ -4049,7 +4193,7 @@ fn mates_between_blocks(mates: &[(&str, Value, Value, Value)]) -> Model {
         "id": "sldprt:model:container#mates", "kind": "timeline", "members": members,
         "folders": [], "rollback": {"kind": "end"}}}]);
     design["features"] = json!(features);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
     model
 }
@@ -4132,4 +4276,255 @@ fn solidcraft_turns_a_part_about_the_hinge_its_mates_make() {
         driven(&cli, &hinge, "Revolute 1", 90.0),
         [[20.0, 10.0, 0.0, 30.0, 20.0], [30.0, 0.0, 0.0, 40.0, 10.0]]
     );
+}
+
+/// The steps of a written design by name, with whether each is suppressed.
+fn suppressed_steps(document: &Value) -> Vec<(String, bool)> {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            (
+                step["name"].as_str().unwrap().to_owned(),
+                step["suppressed"].as_bool().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_part_that_ends_early_keeps_its_later_steps_suppressed_in_an_assembly() {
+    // Fusion's kind of end: the bar of the part's own timeline, before "Boss A".
+    let early = crate::history::rolled_back_history(Some("Boss A"), &[]);
+    let whole = crate::history::rolled_back_history(None, &[]);
+    for early_first in [true, false] {
+        let mut model = placed_twice();
+        let assembly = model.assembly.as_mut().unwrap();
+        assembly.parts = if early_first {
+            vec![early.clone(), whole.clone()].into()
+        } else {
+            vec![whole.clone(), early.clone()].into()
+        };
+        assembly.placements[1].part = 1;
+        let (bytes, report) = written(&model);
+        let document = document(&bytes);
+        // One timeline holds every part, so no marker may end it.
+        assert!(document.get("marker").is_none(), "{document}");
+        let off: Vec<(String, bool)> = suppressed_steps(&document)
+            .into_iter()
+            .filter(|(_, off)| *off)
+            .collect();
+        // Each part's stored shape follows its history suppressed, as in every history design.
+        let (stored, off): (Vec<_>, Vec<_>) = off
+            .into_iter()
+            .partition(|(name, _)| name == "Original geometry (imported)");
+        assert_eq!(stored.len(), 2, "{stored:?}");
+        assert_eq!(off.len(), 2, "{off:?}");
+        assert!(
+            off.iter().all(|(name, _)| name.starts_with("Boss ")),
+            "{off:?}"
+        );
+        // The two steps are neither rebuilt nor lost.
+        let parts = report.parts();
+        let part = &parts[usize::from(!early_first)];
+        assert_eq!(
+            (part.rebuilt, part.needing, part.total),
+            (2, 2, 4),
+            "{part:?}"
+        );
+        let lines = report.losses();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.detail.contains("2 of 2 features rebuilt")),
+            "{lines:?}"
+        );
+        let other = &parts[usize::from(early_first)];
+        assert_eq!((other.rebuilt, other.needing), (4, 4), "{other:?}");
+    }
+}
+
+#[test]
+fn a_freecad_body_alone_opens_at_the_step_the_source_ends_it() {
+    let _integration_test = crate::parallel_test();
+    if !Format::FreeCadDocument.can_convert() {
+        return;
+    }
+    // Body1 ends at 527 mm³ after two pads. In the first file two more pads follow, which would
+    // make it 617 mm³. A design of one body has a timeline of its own, so its marker ends it and
+    // the later steps stay in it, not suppressed. In the second file only a sketch follows: it
+    // changes no shape, so it stays live and no marker is written.
+    for (name, marker, steps) in [
+        (
+            "single_ends_early",
+            Some(4),
+            &[
+                "Body1S0", "Body1F0", "Body1S1", "Body1F1", "Body1S2", "Body1F2", "Body1S3",
+                "Body1F3",
+            ][..],
+        ),
+        (
+            "single_loose_sketch_after",
+            None,
+            &["Body1S0", "Body1F0", "Body1S1", "Body1F1", "Body1S2"],
+        ),
+    ] {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/part-ends")
+            .join(format!("{name}.FCStd"));
+        let model = read(Format::FreeCadDocument, &input, &mut Report::default()).unwrap();
+        let ends_at_its_mark = |doc: &Value| {
+            let written = doc.get("marker").and_then(Value::as_u64);
+            assert_eq!(written, marker, "{name}: {doc}");
+            let found = suppressed_steps(doc);
+            for step in steps {
+                assert!(
+                    found.contains(&((*step).to_owned(), false)),
+                    "{name}: {step}"
+                );
+            }
+        };
+        let unchecked = written(&model).0;
+        ends_at_its_mark(&document(&unchecked));
+        let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        ends_at_its_mark(&document(&bytes));
+        assert_eq!(report.incomplete_message(), None, "{name}");
+        // Without the check nothing else would notice a wrong shape.
+        for (how, design) in [("checked", &bytes), ("unchecked", &unchecked)] {
+            let bodies = evaluate(&cli, design);
+            assert_eq!(bodies.len(), 1, "{name}, {how}: {bodies:?}");
+            let volume = bodies[0]["volume_mm3"].as_f64().unwrap();
+            assert!((volume - 527.0).abs() < 1e-3, "{name}, {how}: {volume}");
+        }
+    }
+}
+
+/// What a part's own check says in [`freecad_parts_that_end_before_their_last_step_open_at_their_end`].
+#[derive(Clone, Copy, PartialEq)]
+enum EndCheck {
+    Verified,
+    /// The history stops and the report says so; the body is the stored shape.
+    Partial,
+}
+
+#[test]
+fn freecad_parts_that_end_before_their_last_step_open_at_their_end() {
+    use EndCheck::{Partial, Verified};
+    let _integration_test = crate::parallel_test();
+    if !Format::FreeCadDocument.can_convert() {
+        return;
+    }
+    // Body1 ends at 527 mm³ after two of its four steps; with all four it has 617 mm³.
+    for (name, volumes, parts) in [
+        (
+            "parts_first_ends_early",
+            &[527.0, 1176.0][..],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
+        (
+            "parts_second_ends_early",
+            &[527.0, 1176.0],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
+        // The first part has two bodies, and the second of them ends early.
+        (
+            "mixed_part_live_then_early",
+            &[527.0, 1176.0],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
+        // The later part places the body that ends early once more.
+        (
+            "later_part_links_the_body",
+            &[527.0, 1176.0],
+            [("Body1", Verified), ("Body0", Verified)],
+        ),
+        // The later part has a binder on a face of the body that ends early.
+        (
+            "later_part_binds_a_face",
+            &[150.0, 527.0],
+            [("Body1", Verified), ("Body2", Verified)],
+        ),
+        // Two fillets past the end, the second on an edge the first one makes. `Body1` ends at
+        // the same volume as `Body0`; with the fillets it has 1170.154 mm³. The first fillet
+        // does not map, which stops the history although it lies past the end.
+        (
+            "fillets_past_the_end",
+            &[1176.0],
+            [("Body1", Partial), ("Body0", Verified)],
+        ),
+    ] {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/part-ends")
+            .join(format!("{name}.FCStd"));
+        let model = read(Format::FreeCadDocument, &input, &mut Report::default()).unwrap();
+        let whole = parts.iter().all(|(_, check)| *check == Verified);
+        let ends_at_its_mark = |doc: &Value| {
+            assert!(doc.get("marker").is_none(), "{name}: {doc}");
+            let steps = suppressed_steps(doc);
+            for step in ["Body1S0", "Body1F0", "Body1S1", "Body1F1"] {
+                assert!(steps.contains(&(step.to_owned(), false)), "{name}: {step}");
+            }
+            for step in ["Body1S2", "Body1F2", "Body1S3", "Body1F3"] {
+                assert!(steps.contains(&(step.to_owned(), true)), "{name}: {step}");
+            }
+        };
+        let unchecked = written(&model).0;
+        if whole {
+            ends_at_its_mark(&document(&unchecked));
+        }
+        let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
+            continue;
+        };
+        let mut bytes = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .write(&model, &mut bytes, &mut report)
+            .unwrap();
+        // No part says "verified" with a wrong volume: every volume is right, and each part says
+        // exactly what is expected of it.
+        // The same holds without the check, where nothing else would notice a wrong shape.
+        for (how, design) in [("checked", &bytes), ("unchecked", &unchecked)] {
+            let mut found: Vec<f64> = evaluate(&cli, design)
+                .iter()
+                .map(|body| body["volume_mm3"].as_f64().unwrap())
+                .collect();
+            found.sort_by(f64::total_cmp);
+            found.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+            assert_eq!(found.len(), volumes.len(), "{name}, {how}: {found:?}");
+            for (found, wanted) in found.iter().zip(volumes) {
+                assert!(
+                    (found - wanted).abs() < 1e-3,
+                    "{name}, {how}: {found} for {wanted}"
+                );
+            }
+        }
+        for (part, expected) in parts {
+            let check = report
+                .parts()
+                .iter()
+                .find(|row| row.name == part)
+                .map(|row| &row.check);
+            let said = match check {
+                Some(dutchman_core::Check::Verified) => Some(Verified),
+                Some(dutchman_core::Check::Partial(_)) => Some(Partial),
+                _ => None,
+            };
+            assert!(said == Some(expected), "{name}: {part}: {check:?}");
+        }
+        if whole {
+            assert!(report.wrong_bodies().is_empty(), "{name}: {report:?}");
+            assert_eq!(report.incomplete_message(), None, "{name}");
+            ends_at_its_mark(&document(&bytes));
+        }
+    }
 }

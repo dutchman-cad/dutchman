@@ -8,6 +8,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::feature::FeatureOperation;
+use cadmpeg_ir::design::parameter::{DesignParameter, ParameterOwner};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Design;
 use cadmpeg_ir::ids::ProductDefinitionId;
@@ -16,13 +18,35 @@ use serde_json::{json, Value};
 
 use crate::placement::Placement3x4;
 
-/// Keep parameter bindings from the design itself even when the projected parameter table
-/// declines a scope. Parameter IDs are opaque: stream paths and member qualifiers remain part
-/// of the identity. Follow parameter expressions too, without copying unrelated parameters.
+/// Keep the parameters of the slice's features, and parameter bindings from the design itself
+/// even when the projected parameter table declines a scope. Parameter IDs are opaque: stream
+/// paths and member qualifiers remain part of the identity. Follow parameter expressions too,
+/// without copying unrelated parameters.
+///
+/// A Fusion parameter goes with the feature that owns it. A slice that holds no component of its
+/// own starts with every parameter, and one whose owner stayed in another component would make
+/// the parameter table decline the whole scope, so it is dropped here unless the slice names it.
+/// One that the slice names becomes a parameter of the scope. One of the slice's own that
+/// nothing names is added only where the parameter table can still be read with it.
 pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), String> {
     if source.parameters.len() > 100_000 {
         return Err("the design has too many parameter records".into());
     }
+    let features: BTreeSet<String> = slice
+        .features
+        .iter()
+        .map(|feature| feature.id.as_str().to_owned())
+        .collect();
+    // Whether the feature that owns a Fusion parameter is in the slice, when one owns it.
+    let held = |parameter: &DesignParameter| match &parameter.owner {
+        Some(ParameterOwner::Feature(owner)) if parameter.id.as_str().starts_with("f3d:") => {
+            Some(features.contains(owner.as_str()))
+        }
+        _ => None,
+    };
+    slice
+        .parameters
+        .retain(|parameter| held(parameter).is_none());
     let parameters: BTreeMap<_, _> = source
         .parameters
         .iter()
@@ -49,17 +73,147 @@ pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), Stri
             _ => {}
         }
     }
+    add_unnamed_owned(&mut kept, source, &parameters, &held)?;
     slice.parameters = source
         .parameters
         .iter()
         .filter(|parameter| kept.contains(parameter.id.as_str()))
         .cloned()
+        .map(|mut parameter| {
+            if held(&parameter) == Some(false) {
+                parameter.owner = None;
+                // Its place among its owner's parameters says nothing among the scope's.
+                parameter.position = None;
+            }
+            parameter
+        })
         .collect();
     Ok(())
 }
 
+/// Adds to `kept` the parameters that the slice's features own and nothing in it names, each
+/// with what it names, where the complete read of the table still succeeds: every row added is
+/// one it can take, owned by a feature in a timeline, at a place no other row has.
+fn add_unnamed_owned(
+    kept: &mut BTreeSet<String>,
+    source: &Design,
+    parameters: &BTreeMap<&str, &DesignParameter>,
+    held: &dyn Fn(&DesignParameter) -> Option<bool>,
+) -> Result<(), String> {
+    let timed: BTreeSet<String> = crate::design_history::histories(source)
+        .into_iter()
+        .flatten()
+        .flat_map(|history| history.members)
+        .collect();
+    // The place of a row among its owner's. A row whose owner stayed outside loses its place.
+    let place = |parameter: &DesignParameter| {
+        let position = parameter
+            .position
+            .filter(|_| held(parameter) != Some(false))?;
+        Some((
+            format!("{:?} {:?}", parameter.scope, parameter.owner),
+            position,
+        ))
+    };
+    let mut places: BTreeSet<_> = kept
+        .iter()
+        .filter_map(|id| place(parameters.get(id.as_str()).copied()?))
+        .collect();
+    for candidate in &source.parameters {
+        if held(candidate) != Some(true) {
+            continue;
+        }
+        let mut pending = vec![candidate.id.as_str().to_owned()];
+        let mut added = BTreeSet::new();
+        let mut added_places = BTreeSet::new();
+        let mut reads = true;
+        while let Some(id) = pending.pop() {
+            if kept.contains(&id) || added.contains(&id) {
+                continue;
+            }
+            let Some(&parameter) = parameters.get(id.as_str()) else {
+                reads = false;
+                break;
+            };
+            let row = serde_json::to_value(parameter).map_err(|err| err.to_string())?;
+            let Some(named) = crate::design_history::readable_parameter(&row) else {
+                reads = false;
+                break;
+            };
+            let untimed = held(parameter) == Some(true)
+                && !matches!(&parameter.owner,
+                    Some(ParameterOwner::Feature(owner)) if timed.contains(owner.as_str()));
+            let taken =
+                place(parameter).is_some_and(|at| places.contains(&at) || !added_places.insert(at));
+            if untimed || taken {
+                reads = false;
+                break;
+            }
+            pending.extend(named);
+            added.insert(id);
+        }
+        if reads {
+            kept.extend(added);
+            places.extend(added_places);
+        }
+    }
+    Ok(())
+}
+
+/// Replaces the recipe of each step in `refused` with a refusal that states why. The step keeps
+/// its identity, name and position, and names nothing the slice may not hold.
+pub(super) fn refuse(
+    slice: &mut Design,
     refused: &BTreeMap<String, impl AsRef<str>>,
+) -> Result<(), String> {
+    for feature in &mut slice.features {
+        let Some(reason) = refused.get(feature.id.as_str()) else {
+            continue;
+        };
+        feature.definition =
+            serde_json::from_value(json!({"operation": {"kind": "native", "value": {
+            "kind": "dutchman:validation-refused", "native_options": {},
+            "source_settings": {"dutchman:validation_reason": {"kind": "text",
                 "value": {"kind": "literal", "value": reason.as_ref()}}}}}}))
+            .map_err(|err| err.to_string())?;
+        feature.placement = None;
+        feature.driven_by = None;
+    }
+    Ok(())
+}
+
+/// Why a step past the end of its body is refused where no bar can leave it out.
+const PAST_END: &str =
+    "the source ends this body before this step, and a later step of the same part builds on";
+
+/// The step the bar of a slice goes before, `None` for the end of its timeline. A part can be made
+/// of a root that ends early beside the main one: its bar goes before the first step past that
+/// end. The steps of `aside` build nothing in a body, so one of them may come after the bar; an
+/// earlier step that reads it still gets it. `Err` names the steps past the end that a bar can't
+/// leave out, because a step that builds comes after them.
+fn bar<'a>(
+    members: &[&'a str],
+    history: &crate::design_history::ScopeHistory,
+    aside: &BTreeSet<String>,
+) -> Result<Option<&'a str>, Vec<&'a str>> {
+    if let Some(id) = members.iter().find(|id| history.rolled_back.contains(**id)) {
+        return Ok(Some(*id));
+    }
+    let mut past = members
+        .iter()
+        .copied()
+        .skip_while(|id| !history.ended.contains(*id));
+    let first = past.next();
+    if past.any(|id| !history.ended.contains(id) && !aside.contains(id)) {
+        return Err(members
+            .iter()
+            .copied()
+            .filter(|id| history.ended.contains(*id) && !aside.contains(*id))
+            .collect());
+    }
+    Ok(first)
+}
+
 /// The identity of the timeline a slice writes.
 const TIMELINE: &str = "dutchman:slice:container#timeline";
 
@@ -137,6 +291,7 @@ pub(super) fn retain(
     let others = histories
         .iter()
         .filter(|history| history.definition != primary.definition);
+    let mut past_end = BTreeMap::new();
     let members: Vec<&str> = written
         .iter()
         .map(String::as_str)
@@ -148,17 +303,25 @@ pub(super) fn retain(
                 .filter(|id| kept.contains(id)),
         )
         .collect();
-    let rollback = members
+    let aside: BTreeSet<String> = slice
+        .features
         .iter()
-        .find(|id| primary.rolled_back.contains(**id))
-        .map_or_else(
-            || json!({"kind": "end"}),
-            |id| json!({"kind": "before", "value": {"kind": "feature", "value": id}}),
-        );
+        .filter(|feature| crate::design_history::builds_no_body(feature))
+        .map(|feature| feature.id.as_str().to_owned())
+        .collect();
+    let bar = bar(&members, primary, &aside).unwrap_or_else(|running| {
+        past_end.extend(running.into_iter().map(|id| (id.to_owned(), PAST_END)));
+        None
+    });
+    let rollback = bar.map_or_else(
+        || json!({"kind": "end"}),
+        |id| json!({"kind": "before", "value": {"kind": "feature", "value": id}}),
+    );
     let timeline = json!({"kind": "ordered", "value": {
         "id": TIMELINE, "kind": "timeline",
         "members": members.iter().map(|id| json!({"kind": "feature", "value": id})).collect::<Vec<_>>(),
         "folders": [], "rollback": rollback}});
+    refuse(slice, &past_end)?;
     let container = serde_json::from_value(timeline).map_err(|err| err.to_string())?;
     let root = serde_json::from_value(json!(TIMELINE)).map_err(|err| err.to_string())?;
     let mut scope: DesignScope = design
@@ -177,7 +340,27 @@ pub(super) fn retain(
     }) {
         scope.active_configuration = None;
     }
-    slice.evaluations = super::stored_states::retain(
+    // An extrude's start or end face can be pinned to the state after a step of another component.
+    // The slice holds that state after its own last step before it, when nothing of its bodies
+    // changed in between, so the pin goes there with it.
+    let own: BTreeSet<&str> = members.iter().copied().collect();
+    let mut pinned = Vec::new();
+    for (at, feature) in slice.features.iter().enumerate() {
+        if matches!(feature.definition.operation, FeatureOperation::Extrude(_)) {
+            let row = serde_json::to_value(feature).map_err(|err| err.to_string())?;
+            let pins = crate::design_history::extrude_face_pins(&row);
+            if pins.iter().any(|pin| !own.contains(pin.as_str())) {
+                pinned.push((at, row, pins));
+            }
+        }
+    }
+    let pins: BTreeSet<String> = pinned
+        .iter()
+        .flat_map(|(_, _, pins)| pins)
+        .filter(|pin| !own.contains(pin.as_str()))
+        .cloned()
+        .collect();
+    let retained = super::stored_states::retain(
         slice,
         bodies,
         source,
@@ -187,8 +370,19 @@ pub(super) fn retain(
             configuration: configuration.as_ref(),
             members: &primary.members,
             container: scope.roots.first().ok_or("the slice has no timeline")?,
+            pins: &pins,
         },
     )?;
+    slice.evaluations = retained.evaluations;
+    for (at, mut row, _) in pinned {
+        if let Some(feature) = slice.features.get_mut(at) {
+            // An extrude can't end on a face as it was after itself, so such a pin stays.
+            let mut same = retained.same.clone();
+            same.retain(|_, step| step.as_str() != feature.id.as_str());
+            crate::design_history::repin_extrude_faces(&mut row, &same);
+            *feature = serde_json::from_value(row).map_err(|err| err.to_string())?;
+        }
+    }
     slice.scopes = vec![scope];
     slice.containers = vec![container];
     let owner = match definition {
@@ -243,4 +437,33 @@ fn move_plane(sketch: &mut Value, by: &Placement3x4) -> Option<()> {
         object.insert(key.to_owned(), value);
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bar_goes_before_the_first_step_past_the_end() {
+        let set = |ids: &[&str]| ids.iter().map(|id| (*id).to_owned()).collect();
+        let history = |ended: &[&str], rolled_back: &[&str]| crate::design_history::ScopeHistory {
+            definition: "part".to_owned(),
+            members: Vec::new(),
+            rolled_back: set(rolled_back),
+            ended: set(ended),
+        };
+        let aside: BTreeSet<String> = set(&["Past sketch", "Outside"]);
+        let early = history(&["Past sketch", "Past pad"], &[]);
+        assert_eq!(bar(&["Pad"], &early, &aside), Ok(None));
+        let ends = ["Pad", "Past sketch", "Past pad"];
+        assert_eq!(bar(&ends, &early, &aside), Ok(Some("Past sketch")));
+        // A sketch outside every body is listed last and builds nothing.
+        let outside = ["Pad", "Past sketch", "Past pad", "Outside"];
+        assert_eq!(bar(&outside, &early, &aside), Ok(Some("Past sketch")));
+        // A step that builds can't be behind the bar, so the ended step may not run either.
+        let live = ["Pad", "Past sketch", "Past pad", "Live pad"];
+        assert_eq!(bar(&live, &early, &aside), Err(vec!["Past pad"]));
+        let main = history(&[], &["Past sketch", "Past pad"]);
+        assert_eq!(bar(&ends, &main, &aside), Ok(Some("Past sketch")));
+    }
 }

@@ -2,6 +2,7 @@
 //! Native records retain both poses; no source bytes are interpreted here.
 
 use super::*;
+use cadmpeg_ir::design::feature::FeatureOperation;
 
 fn stored_frame_fallback(id: &str) -> bool {
     id.starts_with("f3d:") && id.ends_with("/stored-frame-occurrence")
@@ -190,6 +191,9 @@ pub(super) fn select(
             children.entry(parent).or_default().push(id);
         }
     }
+    let pasted = last_pastes(model);
+    let mut unsure = Vec::<&str>::new();
+    let mut contradicted = Vec::<(&str, Pose)>::new();
     let mut derived = BTreeSet::<&str>::new();
     // Holders whose displayed children disagree keep their first placement.
     let mut conflicted = BTreeSet::<&str>::new();
@@ -242,7 +246,19 @@ pub(super) fn select(
         }
         let pose = record
             .and_then(|r| r.get("current_pose"))
-            .filter(|p| !p.is_null());
+            .filter(|p| !p.is_null())
+            .filter(|pose| match age(pose, native, pasted.get(*id)) {
+                Age::BeforePaste => false,
+                Age::Unstated => {
+                    unsure.push(id);
+                    true
+                }
+                Age::Contradicted(last) => {
+                    contradicted.push((id, Pose::Document(member.clone(), last)));
+                    false
+                }
+                Age::Current => true,
+            });
         let Some(pose) = pose else {
             counts.no_current_pose += 1;
             continue;
@@ -270,6 +286,12 @@ pub(super) fn select(
         counts.first_placed = by_id.len() as u64;
         report.record_part_positions(mode, counts);
         note_assumptions(document, mode, &BTreeSet::new(), &BTreeSet::new(), report);
+        unsure.clear();
+        if !contradicted.is_empty() {
+            let mut worlds = BTreeMap::new();
+            unsure.extend(unconfirmed(contradicted, &by_id, &stored, &mut worlds)?);
+        }
+        note_unsure_pastes(document, &by_id, &unsure, report);
         return Ok(BTreeSet::new());
     }
     let mut baseline = BTreeMap::new();
@@ -329,6 +351,7 @@ pub(super) fn select(
     counts.first_placed = (by_id.len() as u64)
         .saturating_sub(counts.displayed)
         .saturating_sub(counts.current);
+    unsure.retain(|id| accepted.contains(*id));
     let mut selected = stored;
     for (id, pose) in current {
         if accepted.contains(id) || display.contains(id) || pinned.contains(id) {
@@ -339,6 +362,8 @@ pub(super) fn select(
     for id in by_id.keys() {
         let _ = world(id, &by_id, &selected, &mut worlds, 0)?;
     }
+    unsure.extend(unconfirmed(contradicted, &by_id, &selected, &mut worlds)?);
+    note_unsure_pastes(document, &by_id, &unsure, report);
     // A local placement that matches the stored one keeps it exactly, so a shared
     // component whose instances keep the same relative placement stays shared.
     let mut settled = BTreeMap::new();
@@ -365,6 +390,129 @@ pub(super) fn select(
     // Pinned holders are placed where they were first placed, so joints check them too.
     display.extend(pinned);
     Ok(display)
+}
+
+/// The step that last cut and pasted an occurrence: the archive member it is stored in, and its
+/// record index there.
+struct Paste {
+    member: Option<String>,
+    record: u64,
+}
+
+/// The archive member an id belongs to: `f3d:<member>@...`; the main design's ids have none.
+fn id_member(id: &str) -> Option<&str> {
+    let rest = id.strip_prefix("f3d:")?;
+    let (file, tail) = rest.split_at(rest.find(['@', ':', '/'])?);
+    tail.starts_with('@').then_some(file)
+}
+
+/// The last cut and paste of each occurrence. The step states where the part went, and that is
+/// the placement stored on the occurrence.
+fn last_pastes(model: &Model) -> BTreeMap<String, Paste> {
+    let mut pastes = BTreeMap::<String, Paste>::new();
+    let inactive = crate::design_history::inactive(&model.ir.design);
+    for feature in &model.ir.design.features {
+        let FeatureOperation::Place(place) = &feature.definition.operation else {
+            continue;
+        };
+        let off = inactive.contains(feature.id.as_str());
+        let Ok(place) = serde_json::to_value(place) else {
+            continue;
+        };
+        let kind = place
+            .pointer("/source_settings/f3d:item_kind/value/value")
+            .and_then(Value::as_str);
+        let id = feature.id.as_str();
+        let record = id.rsplit(':').next().and_then(|tail| tail.parse().ok());
+        let (false, Some("CutPaste"), Some(occurrence), Some(record)) = (
+            off,
+            kind,
+            place.get("occurrence").and_then(Value::as_str),
+            record,
+        ) else {
+            continue;
+        };
+        let paste = Paste {
+            member: id_member(id).map(str::to_owned),
+            record,
+        };
+        let last = pastes
+            .get(occurrence)
+            .is_none_or(|known| known.member != paste.member || known.record < paste.record);
+        if last {
+            pastes.insert(occurrence.to_owned(), paste);
+        }
+    }
+    pastes
+}
+
+/// How a decoded current pose stands to the last cut and paste of its occurrence.
+#[derive(Debug, PartialEq)]
+enum Age {
+    /// The part was not cut and pasted after the pose was made, or it was moved again later and
+    /// the entry of that move states the same pose.
+    Current,
+    /// The part was moved again after the paste, and the entry of that move states this other
+    /// pose, so the pose is where the paste took the part from.
+    Contradicted(Placement3x4),
+    /// The paste is the last operation on the part, so the pose is where it was taken from.
+    BeforePaste,
+    /// The pose was made before the paste, and the file doesn't state the last operation.
+    Unstated,
+}
+
+/// The record of a pose keeps its index when the pose changes, so an old index alone does not
+/// make the pose old: the last operation on the occurrence decides. Record indices grow in the
+/// order the records were made.
+fn age(pose: &Value, native: Option<&str>, paste: Option<&Paste>) -> Age {
+    let (Some(paste), Some(native)) = (paste, native) else {
+        return Age::Current;
+    };
+    let index = |key: &str| pose.get(key).and_then(Value::as_u64);
+    if id_member(native) != paste.member.as_deref()
+        || index("carrier_record_index").is_none_or(|carrier| carrier > paste.record)
+    {
+        return Age::Current;
+    }
+    match index("last_operation_record_index") {
+        Some(last) if last > paste.record => {
+            let stated = |key: &str| native_transform(pose.get(key));
+            let last = pose
+                .get("last_operation_transform")
+                .map(|_| stated("last_operation_transform"));
+            match (last, stated("transform")) {
+                (Some(Ok(last)), Ok(pose)) if close(&last, &pose) => Age::Current,
+                (Some(Ok(last)), _) => Age::Contradicted(last),
+                _ => Age::Unstated,
+            }
+        }
+        Some(_) => Age::BeforePaste,
+        None => Age::Unstated,
+    }
+}
+
+/// The parts whose last move states a pose, in the frame of their document, that is not where
+/// `selected` puts them.
+fn unconfirmed<'a>(
+    contradicted: Vec<(&'a str, Pose)>,
+    rows: &BTreeMap<&str, &Value>,
+    selected: &Selected<'_>,
+    worlds: &mut BTreeMap<String, Placement3x4>,
+) -> Result<Vec<&'a str>, String> {
+    let mut parts = Vec::new();
+    for (id, Pose::Document(member, last)) in contradicted {
+        let insertion = match member {
+            Some(member) => world(&member, rows, selected, worlds, 0)?,
+            None => IDENTITY,
+        };
+        if !close(
+            &compose(&insertion, &last),
+            &world(id, rows, selected, worlds, 0)?,
+        ) {
+            parts.push(id);
+        }
+    }
+    Ok(parts)
 }
 
 /// Placements agree when rotation entries are within 1e-6 and origins within 0.001 mm.
@@ -650,9 +798,100 @@ fn native_transform(value: Option<&Value>) -> Result<Placement3x4, String> {
     Ok(pose)
 }
 
+/// The product definitions of `document` by id.
+fn definitions(document: &Value) -> BTreeMap<&str, &Value> {
+    document
+        .pointer("/model/product_definitions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect()
+}
+
+fn label<'v>(
+    document: &'v Value,
+    definitions: &BTreeMap<&str, &'v Value>,
+    row: &'v Value,
+) -> &'v str {
+    row.get("name")
+        .and_then(Value::as_str)
+        .or_else(|| inserted_design_name(document, row))
+        .or_else(|| {
+            row.pointer("/prototype/definition")
+                .and_then(Value::as_str)
+                .and_then(|id| definitions.get(id))
+                .and_then(|definition| name_of(definition))
+        })
+        .or_else(|| {
+            row.pointer("/prototype/document/path")
+                .and_then(Value::as_str)
+                .map(file_name)
+        })
+        .unwrap_or("unnamed part")
+}
+
+/// The name of the part `row` places after the names of what holds it, outermost first, so copies
+/// of one part can be told apart.
+fn part_path(
+    document: &Value,
+    definitions: &BTreeMap<&str, &Value>,
+    by_id: &BTreeMap<&str, &Value>,
+    row: &Value,
+    report: &mut Report,
+) -> String {
+    let mut path = vec![label(document, definitions, row)];
+    let mut at = row.pointer("/parent/occurrence").and_then(Value::as_str);
+    for _ in 0..MAX_DEPTH {
+        let Some(outer) = at.and_then(|id| by_id.get(id)) else {
+            break;
+        };
+        let name = label(document, definitions, outer);
+        if name != "unnamed part" {
+            path.insert(0, name);
+        }
+        at = outer.pointer("/parent/occurrence").and_then(Value::as_str);
+    }
+    for name in &path {
+        report.saw(name);
+    }
+    path.join(" / ")
+}
+
+/// Names the parts of `unsure`, whose place after their last cut and paste is not settled: the
+/// file does not say whether they were moved again, or it states another place for the last move.
+fn note_unsure_pastes(
+    document: &Value,
+    by_id: &BTreeMap<&str, &Value>,
+    unsure: &[&str],
+    report: &mut Report,
+) {
+    if unsure.is_empty() {
+        return;
+    }
+    let definitions = definitions(document);
+    let mut parts: Vec<String> = unsure
+        .iter()
+        .filter_map(|id| by_id.get(id))
+        .map(|row| part_path(document, &definitions, by_id, row, report))
+        .collect();
+    parts.sort_unstable();
+    report.push_coded(
+        Severity::Degraded,
+        "part positions",
+        "f3d/pasted-part-position-unsure",
+        format!(
+            "these parts were cut and pasted, and the file does not settle where they stood \
+             after that, so they can stand in the wrong place: {}",
+            parts.join(", ")
+        ),
+    );
+}
+
 /// Names the parts whose placement nothing in the file confirms (#512): a part the decoder put
-/// at identity, a part whose later pose was not used, and a part with only its stored pose that
-/// no joint holds. Holders are left out: the parts inside them say the same thing by name.
+/// at identity, a part whose later pose, or that of a component around it, was not used, and a
+/// part with only its stored pose that no joint holds. Holders are left out: the parts inside
+/// them say the same thing by name.
 fn note_assumptions(
     document: &Value,
     mode: crate::PartPositions,
@@ -729,37 +968,52 @@ fn note_assumptions(
         }
         false
     };
-    let definitions: BTreeMap<&str, &Value> = document
-        .pointer("/model/product_definitions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
-        .collect();
-    fn label<'v>(
-        document: &'v Value,
-        definitions: &BTreeMap<&str, &'v Value>,
-        row: &'v Value,
-    ) -> &'v str {
-        row.get("name")
-            .and_then(Value::as_str)
-            .or_else(|| inserted_design_name(document, row))
-            .or_else(|| {
-                row.pointer("/prototype/definition")
-                    .and_then(Value::as_str)
-                    .and_then(|id| definitions.get(id))
-                    .and_then(|definition| name_of(definition))
-            })
-            .or_else(|| {
-                row.pointer("/prototype/document/path")
-                    .and_then(Value::as_str)
-                    .map(file_name)
-            })
-            .unwrap_or("unnamed part")
-    }
+    let definitions = definitions(document);
     let present = |row: &Value, key: &str| row.get(key).is_some_and(|value| !value.is_null());
+    // Whether a component around this one states a later pose that was not used: everything in it
+    // then sits where the component was first placed. A displayed pose settles the place in the
+    // whole design, a current pose only the place within the design file that states it.
+    let inside_unmoved = |id: &str| {
+        let mut within_file = accepted.contains(id);
+        let mut at = id;
+        for _ in 0..=MAX_DEPTH {
+            let Some(parent) = by_id
+                .get(at)
+                .and_then(|row| row.pointer("/parent/occurrence"))
+                .and_then(Value::as_str)
+            else {
+                return false;
+            };
+            if display.contains(parent) {
+                return false;
+            }
+            let record = by_id
+                .get(parent)
+                .and_then(|row| row.get("native_ref"))
+                .and_then(Value::as_str)
+                .and_then(|native| records.get(native));
+            let inserted = record.is_some_and(|(_, external)| *external);
+            if accepted.contains(parent) {
+                within_file = true;
+            } else if (inserted || !within_file)
+                && record.is_some_and(|(record, _)| present(record, "current_pose"))
+            {
+                return true;
+            }
+            // An inserted design sits in another file, whose own poses settle nothing yet.
+            if inserted && !accepted.contains(parent) {
+                within_file = false;
+            }
+            at = parent;
+        }
+        false
+    };
     for (id, row) in &by_id {
-        if holders.contains(id) || accepted.contains(*id) || display.contains(*id) {
+        if holders.contains(id) || display.contains(*id) {
+            continue;
+        }
+        let unmoved = mode != crate::PartPositions::FirstPlaced && inside_unmoved(id);
+        if accepted.contains(*id) && !unmoved {
             continue;
         }
         let record = row
@@ -778,30 +1032,15 @@ fn note_assumptions(
             PlacementAssumption::Identity
         } else if mode == crate::PartPositions::FirstPlaced {
             continue;
-        } else if later {
+        } else if later || unmoved {
             PlacementAssumption::LaterPoseUnused
         } else if held(id) {
             continue;
         } else {
             PlacementAssumption::OnlyStoredPose
         };
-        // Outermost first, so copies of one part can be told apart by what holds them.
-        let mut path = vec![label(document, &definitions, row)];
-        let mut at = row.pointer("/parent/occurrence").and_then(Value::as_str);
-        for _ in 0..MAX_DEPTH {
-            let Some(outer) = at.and_then(|id| by_id.get(id)) else {
-                break;
-            };
-            let name = label(document, &definitions, outer);
-            if name != "unnamed part" {
-                path.insert(0, name);
-            }
-            at = outer.pointer("/parent/occurrence").and_then(Value::as_str);
-        }
-        for name in &path {
-            report.saw(name);
-        }
-        report.assume_placement(path.join(" / "), assumption);
+        let part = part_path(document, &definitions, &by_id, row, report);
+        report.assume_placement(part, assumption);
     }
 }
 
@@ -813,13 +1052,15 @@ mod tests {
 
     fn empty_model() -> Model {
         Model {
-            ir: cadmpeg_ir::CadIr::empty(),
+            ir: cadmpeg_ir::CadIr::empty().into(),
             fidelity: None,
             name: String::new(),
             source_file: None,
             assembly: None,
             source_step: None,
             configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
             merge_bodies: false,
             openscad: None,
         }
@@ -912,6 +1153,36 @@ mod tests {
         let got = assumed(&mut document, crate::PartPositions::LastShown);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].1, "later_pose_unused");
+    }
+
+    #[test]
+    fn parts_inside_a_component_whose_later_pose_was_not_used_are_named() {
+        // The hinge has no later pose of its own, and a joint holds the pin; the door around
+        // them does have one, and it can't be used.
+        let mut document = json!({"model":{"occurrences":[
+            occurrence("door", None, "d", 1.0),
+            occurrence("hinge", Some("door"), "h", 2.0),
+            occurrence("pin", Some("door"), "p", 3.0),
+            occurrence("post", None, "o", 4.0)
+        ],"assembly_joints":[{"operands":{"kind":"two","value":{"connectors":[
+            {"operand":{"container":{"occurrence":"pin"}}},
+            {"operand":{"container":{"occurrence":"post"}}}]}}}]},
+            "native":{"f3d":{"design_component_occurrences":[
+                {"id":"d","current_pose":"not a pose"}
+            ]}}});
+        let got = assumed(&mut document, crate::PartPositions::Smart);
+        assert_eq!(got.len(), 2, "{got:?}");
+        assert!(got.iter().all(|(_, why)| *why == "later_pose_unused"));
+        assert!(assumed(&mut document, crate::PartPositions::FirstPlaced).is_empty());
+
+        // Where the door's later pose is used, its parts moved with it.
+        document["native"]["f3d"]["design_component_occurrences"][0]["current_pose"] =
+            json!({"transform": at(1.5)});
+        let got = assumed(&mut document, crate::PartPositions::LastShown);
+        assert!(
+            got.iter().all(|(_, why)| *why != "later_pose_unused"),
+            "{got:?}"
+        );
     }
 
     #[test]
@@ -1129,6 +1400,175 @@ mod tests {
         assert_eq!(report.part_positions().unwrap().1.first_placed, 1);
     }
 
+    fn place_step(id: &str, kind: &str, off: bool) -> Value {
+        json!({"id": id, "name": kind, "suppressed": {"kind": "literal", "value": off},
+            "definition": {"operation": {"kind": "place", "value": {
+                "occurrence": "f3d:model:occurrence#moved",
+                "placement": {"inputs": [], "after": [{"kind": "fixed", "value": at(30.0)}],
+                    "resolved_in": {}},
+                "base": "parent", "constraints": [], "native_options": {},
+                "source_settings": {"f3d:item_kind":
+                    {"kind": "text", "value": {"kind": "literal", "value": kind}}}}}}})
+    }
+
+    /// Where a part stands whose pose record has index 100 and whose operation table ends with the
+    /// timeline item `last`, with the timeline marker before the first step when `marker` is set,
+    /// and the parts the report is unsure of.
+    fn pasted_part(
+        steps: &[(String, &str, bool)],
+        marker: bool,
+        last: Option<(u64, f64)>,
+    ) -> (f64, usize) {
+        use crate::design_history::tests::design_only;
+        let mut model = empty_model();
+        if !steps.is_empty() {
+            let rows = steps
+                .iter()
+                .map(|(id, kind, off)| place_step(id, kind, *off));
+            let mut wire =
+                crate::ir_wire::to_value(&design_only(rows.collect(), Vec::new(), None)).unwrap();
+            if marker {
+                wire["design"]["containers"][0]["value"]["rollback"] = json!({"kind": "before",
+                    "value": {"kind": "feature", "value": steps[0].0}});
+            }
+            model.ir = crate::ir_wire::from_value(wire).unwrap().into();
+        }
+        let mut pose = json!({"carrier_record_index": 100, "transform": at(4.0)});
+        if let Some((item, x)) = last {
+            pose["last_operation_record_index"] = json!(item);
+            pose["last_operation_transform"] = json!(at(x));
+        }
+        let mut document = json!({"model": {"occurrences": [
+            occurrence("f3d:model:occurrence#moved", None, "f3d:Design1:record#1", 30.0)
+        ]}, "native": {"f3d": {"xref_references": [
+            {"id": "f3d:Design1:record#1", "current_pose": pose}
+        ]}}});
+        let mut report = Report::default();
+        select(
+            &model,
+            &mut document,
+            crate::PartPositions::LastShown,
+            &mut report,
+        )
+        .unwrap();
+        let unsure = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some("f3d/pasted-part-position-unsure"));
+        (
+            transform(&document["model"]["occurrences"][0]).unwrap()[0][3],
+            unsure.count(),
+        )
+    }
+
+    #[test]
+    fn a_part_whose_last_operation_is_a_cut_and_paste_stands_where_the_paste_put_it() {
+        let step = |tail: &str| format!("f3d:model:feature#1:Design1/BulkStream.dat:{tail}");
+        let paste = |tail: &str, off: bool| (step(tail), "CutPaste", off);
+        let (stored, current) = ((30.0, 0), (40.0, 0));
+        // The paste, record 200, is the last entry of the table, or newer than it.
+        assert_eq!(
+            pasted_part(&[paste("CutPaste1:200", false)], false, Some((200, 3.0))),
+            stored
+        );
+        assert_eq!(
+            pasted_part(&[paste("CutPaste1:200", false)], false, Some((150, 3.0))),
+            stored
+        );
+        let twice = [paste("CutPaste1:50", false), paste("CutPaste2:200", false)];
+        assert_eq!(pasted_part(&twice, false, Some((200, 3.0))), stored);
+        // The part was moved after the paste, and the entry of that move states where it went:
+        // to the pose, to the place of the paste, or to neither, which the report tells.
+        let moved = |x| pasted_part(&[paste("CutPaste1:200", false)], false, Some((300, x)));
+        assert_eq!(moved(4.0), current);
+        assert_eq!(moved(3.0), stored);
+        assert_eq!(moved(7.0), (30.0, 1));
+        // The file does not state the last operation: the pose stays, and the report says so.
+        assert_eq!(
+            pasted_part(&[paste("CutPaste1:200", false)], false, None),
+            (40.0, 1)
+        );
+        // The timeline marker stands before the paste.
+        assert_eq!(
+            pasted_part(&[paste("CutPaste1:200", false)], true, Some((200, 3.0))),
+            current
+        );
+        // The pose is newer, the paste is off, or the step is no cut and paste.
+        assert_eq!(
+            pasted_part(&[paste("CutPaste1:50", false)], false, None),
+            current
+        );
+        assert_eq!(
+            pasted_part(&[paste("CutPaste1:200", true)], false, Some((200, 3.0))),
+            current
+        );
+        let insert = [(step("Insert1:200"), "Component Insert", false)];
+        assert_eq!(pasted_part(&insert, false, Some((200, 3.0))), current);
+        // Records of another archive member have indices of their own.
+        let other = "f3d:other.f3d@model:feature#1:CutPaste1:200".to_owned();
+        assert_eq!(
+            pasted_part(&[(other, "CutPaste", false)], false, Some((200, 3.0))),
+            current
+        );
+        assert_eq!(pasted_part(&[], false, Some((200, 3.0))), current);
+    }
+
+    #[test]
+    fn a_pasted_part_is_compared_in_the_frame_of_the_document() {
+        use crate::design_history::tests::design_only;
+        // The container is turned a quarter about z and stands at x = 100, so the part, 30 mm
+        // along the container's x axis, stands at (100, 30).
+        let turned = |x: f64, y: f64| {
+            json!([
+                [0.0, -1.0, 0.0, x],
+                [1.0, 0.0, 0.0, y],
+                [0.0, 0.0, 1.0, 0.0],
+                [0.0, 0.0, 0.0, 1.0]
+            ])
+        };
+        let id = "f3d:model:feature#1:Design1/BulkStream.dat:CutPaste1:200";
+        for (last, unsure) in [
+            (turned(10.0, 3.0), 0),
+            (json!(at(3.0)), 1),
+            (turned(10.0, 4.0), 1),
+        ] {
+            let mut model = empty_model();
+            model.ir =
+                design_only(vec![place_step(id, "CutPaste", false)], Vec::new(), None).into();
+            let mut container = occurrence("container", None, "none", 0.0);
+            container["transform"] = json!([
+                [0.0, -1.0, 0.0, 100.0],
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0]
+            ]);
+            let part = "f3d:model:occurrence#moved";
+            let mut document = json!({"model": {"occurrences": [
+                container, occurrence(part, Some("container"), "f3d:Design1:record#1", 30.0)
+            ]}, "native": {"f3d": {"xref_references": [
+                {"id": "f3d:Design1:record#1", "current_pose": {
+                    "carrier_record_index": 100, "transform": at(50.0),
+                    "last_operation_record_index": 300, "last_operation_transform": last}}
+            ]}}});
+            let mut report = Report::default();
+            select(
+                &model,
+                &mut document,
+                crate::PartPositions::LastShown,
+                &mut report,
+            )
+            .unwrap();
+            assert_eq!(
+                transform(&document["model"]["occurrences"][1]).unwrap(),
+                at(30.0)
+            );
+            let told = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some("f3d/pasted-part-position-unsure"));
+            assert_eq!(told.count(), unsure, "{last}");
+        }
+    }
+
     #[test]
     fn current_world_pose_is_converted_to_local_mm_and_stored_is_available() {
         let document = json!({"model": {"occurrences": [
@@ -1142,13 +1582,15 @@ mod tests {
         let mut current = document.clone();
         select(
             &Model {
-                ir: cadmpeg_ir::CadIr::empty(),
+                ir: cadmpeg_ir::CadIr::empty().into(),
                 fidelity: None,
                 name: String::new(),
                 source_file: None,
                 assembly: None,
                 source_step: None,
                 configuration_geometry: Default::default(),
+                preview: None,
+                linked_copies: Default::default(),
                 merge_bodies: false,
                 openscad: None,
             },
@@ -1164,13 +1606,15 @@ mod tests {
         let mut stored = document;
         select(
             &Model {
-                ir: cadmpeg_ir::CadIr::empty(),
+                ir: cadmpeg_ir::CadIr::empty().into(),
                 fidelity: None,
                 name: String::new(),
                 source_file: None,
                 assembly: None,
                 source_step: None,
                 configuration_geometry: Default::default(),
+                preview: None,
+                linked_copies: Default::default(),
                 merge_bodies: false,
                 openscad: None,
             },

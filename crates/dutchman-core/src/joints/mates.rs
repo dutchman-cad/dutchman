@@ -186,9 +186,10 @@ impl Mate<'_> {
     }
 
     fn left_out(&self, reason: &str) -> Value {
+        // The reason names the mate, which is no joint in the source program.
         left_out(
             self.id,
-            self.name,
+            None,
             &format!("mate \"{}\" is left out: {reason}", self.label()),
         )
     }
