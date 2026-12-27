@@ -133,7 +133,10 @@ pub(super) fn map(
     // diameter, so the resize is proven from those two radii alone.
     let before_thread = from_input_state(definition.get("face").unwrap_or(&Value::Null), ctx);
     let on_rim = picked_on_rim(definition.get("face").unwrap_or(&Value::Null), ctx);
-    let input_resize = (before_thread && ctx.target_version >= crate::SolidCraftVersion::V0_54_1)
+    let input_resize = ((definition.pointer("/face/kind").and_then(Value::as_str)
+        == Some("historical")
+        || input_witness(definition.get("face").unwrap_or(&Value::Null), ctx).is_some())
+        && ctx.target_version >= crate::SolidCraftVersion::V0_54_1)
         .then(|| number(definition.get(target_key)))
         .flatten()
         .map(|diameter| diameter / 2.0)

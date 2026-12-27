@@ -143,8 +143,13 @@ impl CliEvaluator {
 
     /// Whether this SolidCraft answers a measured inspection.
     fn inspects(&self) -> bool {
-        self.cached_version()
+        if !self
+            .cached_version()
             .is_some_and(|version| version >= crate::SolidCraftVersion::V0_53_0)
+        {
+            return false;
+        }
+        true
     }
 }
 
