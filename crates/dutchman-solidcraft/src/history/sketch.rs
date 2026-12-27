@@ -207,6 +207,17 @@ pub(crate) fn map(
             "the datum-plane anchor was replaced by the projected model origin; check the sketch placement before editing",
         );
     }
+    if sketch
+        .pointer("/placement/origin_contradicted")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        report.push(
+            Severity::Degraded,
+            format!("sketch \"{}\"", name(feature).unwrap_or(sketch_id)),
+            "the sketch is placed where its source says it starts, but the faces its features made lie where it would start at the projected model origin; check the sketch placement before editing",
+        );
+    }
     let entities: Vec<&Value> = ctx
         .arena("sketch_entities")
         .iter()

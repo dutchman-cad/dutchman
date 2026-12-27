@@ -1216,6 +1216,51 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// Whether no state that has to be composed to read the ones around `feature` states more
+    /// than `most` faces. Read from the stored differences alone, before anything is composed.
+    pub(super) fn few_faces_around(&self, feature: &str, most: usize) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let earlier = place
+            .input_after
+            .as_ref()
+            .map(|earlier| Position::After(Member::Feature(earlier.clone())));
+        [Some(&place.before), earlier.as_ref(), Some(&place.after)]
+            .into_iter()
+            .flatten()
+            .filter_map(|position| self.evaluations.at(place.scope, position))
+            .all(|evaluation| self.few_faces(evaluation, most))
+    }
+
+    fn few_faces(&self, evaluation: &'a Evaluation, most: usize) -> bool {
+        let mut current = evaluation;
+        for _ in 0..=self.evaluations.ids.len() {
+            let Some(content) = &current.content else {
+                return true;
+            };
+            if content.delta.records.faces.len() > most {
+                return false;
+            }
+            match &content.base {
+                StateBase::Evaluation(base) => match self.evaluations.ids.get(base.as_str()) {
+                    Some(base) => current = *base,
+                    None => return true,
+                },
+                StateBase::Current(_) => return self.ir.geometry.faces.len() <= most,
+                StateBase::Empty => return true,
+            }
+        }
+        true
+    }
+
+    /// The state right after `feature`. `None` when none is stored.
+    pub(super) fn state_after(&self, feature: &str) -> Option<Rc<ResolvedState>> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, _, state) = bodies(self, place.scope, &place.after)?;
+        Some(state.state.clone())
+    }
+
     /// The faces the model holds right before `feature`, or `None` when no stored state says.
     pub(super) fn faces_before(&self, feature: &str) -> Option<BTreeSet<String>> {
         let place = self.outputs.places.get(feature)?;

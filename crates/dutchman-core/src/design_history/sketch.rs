@@ -114,8 +114,8 @@ pub(super) struct Sketches<'a> {
     entity_ids: Ids<'a>,
     /// The numbers of the design's parameters, for a text whose height is bound to one.
     numbers: BTreeMap<&'a str, Option<f64>>,
-    /// The sketches that state no kind of origin and are shown to start at their stored one.
-    pub(super) shown_origins: BTreeSet<String>,
+    /// What the faces their steps made show about where sketches start.
+    pub(super) origins: super::sketch_origin::Origins,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -221,16 +221,19 @@ impl<'a> Sketches<'a> {
             entity_by_id,
             sketch_ids,
             numbers: letters::numbers(design),
-            shown_origins: BTreeSet::new(),
+            origins: super::sketch_origin::Origins::default(),
         }
     }
 
     fn placement(&self, sketch: &Value) -> Value {
         let mut placed = placement(sketch);
         if placed.get("kind").and_then(Value::as_str) == Some("resolved") {
-            if text(sketch, "id").is_some_and(|id| self.shown_origins.contains(id)) {
-                if let Some(fields) = placed.as_object_mut() {
+            if let (Some(id), Some(fields)) = (text(sketch, "id"), placed.as_object_mut()) {
+                if self.origins.shown.contains(id) {
                     fields.insert("origin".to_owned(), json!("stored"));
+                }
+                if self.origins.contradicted.contains(id) {
+                    fields.insert("origin_contradicted".to_owned(), json!(true));
                 }
             }
             return placed;

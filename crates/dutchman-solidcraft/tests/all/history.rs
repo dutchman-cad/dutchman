@@ -3748,6 +3748,112 @@ fn a_sketch_whose_design_states_its_origin_stays_on_it() {
         .any(|loss| loss.detail.contains("anchor was replaced")));
 }
 
+/// [`cut_from_a_construction_plane`] with a boss in place of the pocket, 4 mm up from the plane of
+/// its sketch. The states stored around it show the boss from `y` to `y + 4` along Y.
+fn boss_on_a_construction_plane(y: f64) -> Model {
+    with_design(&cut_from_a_construction_plane(), |wire| {
+        let cube = wire["geometry"].clone();
+        let boss = cube
+            .to_string()
+            .replace("synthetic:cube:", "synthetic:boss:");
+        let mut boss: Value = serde_json::from_str(&boss).unwrap();
+        let moved = |point: &mut Value| {
+            for (key, from) in [("x", 3.0), ("y", y), ("z", 10.0)] {
+                let far = point[key].as_f64().unwrap() > 5.0;
+                point[key] = json!(if far { from + 4.0 } else { from });
+            }
+        };
+        for point in boss["points"].as_array_mut().unwrap() {
+            moved(&mut point["position"]);
+        }
+        for arena in ["curves", "surfaces"] {
+            for row in boss[arena].as_array_mut().unwrap() {
+                moved(&mut row["geometry"]["value"]["origin"]);
+            }
+        }
+        for edge in boss["edges"].as_array_mut().unwrap() {
+            edge["carrier"]["param_range"] = json!([0.0, 4.0]);
+        }
+        let mut both = cube.clone();
+        for (arena, rows) in both.as_object_mut().unwrap() {
+            if let (Some(rows), Some(more)) = (rows.as_array_mut(), boss[arena].as_array()) {
+                rows.extend(more.iter().cloned());
+            }
+        }
+        let design = &mut wire["design"];
+        let extrudes: Vec<usize> = design["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| row["definition"]["operation"]["kind"] == "extrude")
+            .map(|(at, _)| at)
+            .collect();
+        assert_eq!(extrudes.len(), 2);
+        let step = &mut design["features"][extrudes[1]]["definition"]["operation"]["value"];
+        step["direction"] = json!({"kind": "profile_normal"});
+        step["output"]["boolean"] = json!({"kind": "new_body"});
+        let scope = design["scopes"][0]["definition"].clone();
+        let states: Vec<Value> = [(extrudes[0], &cube), (extrudes[1], &both)]
+            .into_iter()
+            .map(|(at, records)| {
+                json!({"id": format!("test:design:evaluation#{at}"), "scope": scope,
+                    "status": "current", "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": design["features"][at]["id"]}}},
+                    "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                        "removed": [], "names": [], "owners": {}, "members": {},
+                        "instance_bodies": [], "poses": []}}})
+            })
+            .collect();
+        design["evaluations"] = json!(states);
+    })
+}
+
+#[test]
+fn the_faces_a_sketch_made_decide_where_it_is_written_or_are_reported() {
+    use cadmpeg_ir::design::ops::sketch::SketchOrigin;
+    let _integration_test = crate::parallel_test();
+    let written = |y: f64, origin: Option<SketchOrigin>| {
+        let mut model = boss_on_a_construction_plane(y);
+        let sketches = &mut model.ir.design.sketches;
+        let sketch = sketches
+            .iter_mut()
+            .find(|sketch| sketch.id.as_str().ends_with("#3"));
+        sketch.unwrap().origin = origin;
+        let writer = SolidCraftWriter::new().verification(Verification::Off);
+        let (document, report) = convert(&model, &writer);
+        let features = document["features"].as_array().unwrap();
+        let sketch = features
+            .iter()
+            .rfind(|feature| feature["type"] == "sketch")
+            .unwrap();
+        let notes: Vec<String> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.detail.contains("projected model origin"))
+            .map(|loss| loss.detail.clone())
+            .collect();
+        (sketch["plane"]["plane"]["origin"].clone(), notes)
+    };
+    let (stored, foot) = (json!([0.0, -150.0, 10.0]), json!([0.0, 0.0, 10.0]));
+    // The square starts 3 mm along Y in the sketch. Its boss stands at the stored origin.
+    assert_eq!(written(-147.0, None), (stored.clone(), Vec::new()));
+    // It stands at the projected one, which the design doesn't state.
+    let (origin, notes) = written(3.0, None);
+    assert_eq!(origin, foot);
+    assert!(notes[0].contains("anchor was replaced"), "{notes:?}");
+    // A stated origin stays. Only faces elsewhere are reported.
+    let stated = Some(SketchOrigin::Stored);
+    assert_eq!(written(-147.0, stated), (stored.clone(), Vec::new()));
+    let (origin, notes) = written(3.0, stated);
+    assert_eq!(origin, stored);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("the faces its features made lie"),
+        "{notes:?}"
+    );
+}
+
 #[test]
 fn solidcraft_cuts_material_with_a_sketch_on_an_offset_construction_plane() {
     let _integration_test = crate::parallel_test();
