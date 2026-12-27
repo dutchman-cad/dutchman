@@ -4,6 +4,7 @@
 //! formats whose rows meant something else are brought up to today's meaning first.
 
 mod container;
+pub(crate) mod driven;
 mod expr;
 #[cfg(not(target_family = "wasm"))]
 mod finished;
