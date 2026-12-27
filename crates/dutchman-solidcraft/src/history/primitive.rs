@@ -448,7 +448,7 @@ fn moved(
     let kind = solid.kind;
     if !crate::VersionGate::MovedPrimitive.supported(ctx.target_version) {
         return Err(format!(
-            "a {kind} turned off the model axes needs SolidCraft 0.63.0 or newer; choose a newer \
+            "a {kind} turned off the model axes needs SolidCraft 0.64.0 or newer; choose a newer \
              target to keep this feature editable"
         ));
     }

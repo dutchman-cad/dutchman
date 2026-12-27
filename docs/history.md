@@ -529,7 +529,7 @@ a torus's in faces that run to the center of its tube. Angles that make no solid
 history, and so does a torus piece that crosses its own axis. A sphere or torus whose source
 states angles that leave it whole stays a sphere or torus.
 
-SolidCraft's box lies along the model axes and its torus lies about Z. On SolidCraft 0.63.0 or
+SolidCraft's box lies along the model axes and its torus lies about Z. On SolidCraft 0.64.0 or
 newer, a box turned off the axes, or a torus about any other axis, becomes two steps: the solid
 at the origin, with its own sizes to edit, and a move that turns and shifts it into place. The
 move keeps the feature's name, and the solid takes the name followed by "(box)" or "(torus)". One

@@ -9831,7 +9831,7 @@ fn upright_cube() -> (Value, Value) {
 fn moving_writer() -> SolidCraftWriter {
     SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_63_0))
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_64_0))
 }
 
 /// The active solid steps. A suppressed import is the backup of the original shape,
@@ -10042,7 +10042,7 @@ fn boxes_and_tori_turned_off_the_model_axes_are_made_upright_and_moved() {
 #[test]
 fn boxes_along_the_axes_and_upright_tori_need_no_move() {
     let _integration_test = crate::parallel_test();
-    for target in ["0.18.2", "0.45.0", "0.62.0", "0.63.0", "0.69.0"] {
+    for target in ["0.18.2", "0.45.0", "0.62.0", "0.64.0", "0.69.0"] {
         let writer = SolidCraftWriter::new()
             .verification(Verification::Off)
             .target_version(Some(target.parse().unwrap()));
@@ -10082,12 +10082,12 @@ fn primitives_solidcraft_cannot_place_flatten_the_history() {
         refused(
             torus([1.0, 0.0, 0.0]),
             target,
-            "a torus turned off the model axes needs SolidCraft 0.63.0 or newer",
+            "a torus turned off the model axes needs SolidCraft 0.64.0 or newer",
         );
         refused(
             diagonal_box([10.0; 3], [0.0; 3]),
             target,
-            "a box turned off the model axes needs SolidCraft 0.63.0 or newer",
+            "a box turned off the model axes needs SolidCraft 0.64.0 or newer",
         );
     }
     // Mirrored: z runs against x cross y. A stretched frame is tested directly in
@@ -10097,7 +10097,7 @@ fn primitives_solidcraft_cannot_place_flatten_the_history() {
             [10.0; 3],
             [[h, -h, 0.0, 0.0], [h, h, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0]],
         ),
-        "0.63.0",
+        "0.64.0",
         "not mapped yet when its frame is mirrored or stretched",
     );
 }
@@ -10317,7 +10317,7 @@ fn solidcraft_puts_turned_boxes_and_tori_where_the_source_has_them() {
     if !dutchman_solidcraft::VersionGate::MovedPrimitive.supported(
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
     ) {
-        eprintln!("skipped: moved primitives need SolidCraft 0.63.0 or newer");
+        eprintln!("skipped: moved primitives need SolidCraft 0.64.0 or newer");
         return;
     }
     let mut cases: Vec<(Model, Turned)> = turned_solids()
@@ -10416,7 +10416,7 @@ fn solidcraft_replays_a_fillet_on_the_stated_edge_of_a_moved_box() {
     let version =
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
     if !dutchman_solidcraft::VersionGate::MovedPrimitive.supported(version) {
-        eprintln!("skipped: moved primitives need SolidCraft 0.63.0 or newer");
+        eprintln!("skipped: moved primitives need SolidCraft 0.64.0 or newer");
         return;
     }
     let model = fillet_on_a_moved_box();
