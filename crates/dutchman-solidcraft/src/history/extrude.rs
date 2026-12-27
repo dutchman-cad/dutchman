@@ -2881,6 +2881,9 @@ enum CurvedOffset {
 impl CurvedOffset {
     /// The stated place of an end, unless the geometry settles it. `moved`: an offset moves the
     /// face. A drafted `side` sweeps another area at each height, along lines of other directions.
+    ///
+    /// The source also says "nearest" of a plain end at an object. Where no volume is known, no
+    /// result can prove that place, so such an end is treated as one that states none.
     fn unsettled(
         far: bool,
         settled: place::Settled,
@@ -2892,14 +2895,12 @@ impl CurvedOffset {
         if straight && (settled.once || (settled.covered && !moved)) {
             return None;
         }
-        Some(Self::Place {
-            far,
-            volume: if straight {
-                start.volume(settled.apart)
-            } else {
-                0.0
-            },
-        })
+        let volume = if straight {
+            start.volume(settled.apart)
+        } else {
+            0.0
+        };
+        (far || volume > 0.0).then_some(Self::Place { far, volume })
     }
 
     fn marker(self) -> Value {
@@ -5587,7 +5588,7 @@ mod place_in_target_tests {
             ([-9.0, 7.5], false, -5.0, Some("nearest")),
             // A profile that starts on the cylinder is on neither side of it.
             ([-4.95, 1.0], true, 5.0, Some("farthest")),
-            ([-4.95, 1.0], false, 5.0, Some("nearest")),
+            ([-4.95, 1.0], false, 5.0, None),
         ] {
             let mut end = ended(&cylinder(), at, Some(far), None);
             let to = end["to"][0].as_f64().unwrap();
@@ -5598,6 +5599,46 @@ mod place_in_target_tests {
             assert!(kind.is_none_or(|kind| place_refusal(&kind).is_some()));
             end["to"] = plain["to"].clone();
             assert_eq!(end, plain);
+        }
+    }
+
+    /// A whole cone about Z, of radius 5 at Z = 0 and 3 at Z = 8.
+    fn cone() -> Vec<Value> {
+        let rim = |edge: &str, radius: f64, z: f64| {
+            let start = [radius, 0.0, z];
+            row(edge, start, start, [-radius, 0.0, z], [0.0, 1.0, 0.0])
+        };
+        let (low, high) = ([5.0, 0.0, 0.0], [3.0, 0.0, 8.0]);
+        let way = unit([-2.0, 0.0, 8.0]).unwrap();
+        let seam = row("seam", low, high, [4.0, 0.0, 4.0], way);
+        vec![rim("low", 5.0, 0.0), rim("high", 3.0, 8.0), seam]
+    }
+
+    #[test]
+    fn the_nearest_place_changes_nothing_where_no_volume_can_prove_it() {
+        for offset in [None, Some(2.0)] {
+            let plain = ended(&cone(), [-9.0, 1.0], None, offset);
+            assert!(plain.get("to").is_some(), "{plain}");
+            assert_eq!(ended(&cone(), [-9.0, 1.0], Some(false), offset), plain);
+            let far = ended(&cone(), [-9.0, 1.0], Some(true), offset);
+            assert_eq!(far[CURVED_OFFSET]["place"], "farthest");
+        }
+        // A thin wall, a surface, a text, and a draft leave the volume unknown on any face.
+        let apart = place::Settled {
+            enters: true,
+            apart: 3.0,
+            ..place::Settled::default()
+        };
+        let known = place::Start::around([0.0; 3]);
+        let (straight, drafted) = (json!({}), json!({"draft": 0.1}));
+        for (start, side, proven) in [
+            (&known, &straight, true),
+            (&known, &drafted, false),
+            (&place::Start::default(), &straight, false),
+        ] {
+            let waits = |far| CurvedOffset::unsettled(far, apart, false, side, start).is_some();
+            assert_eq!(waits(false), proven);
+            assert!(waits(true));
         }
     }
 

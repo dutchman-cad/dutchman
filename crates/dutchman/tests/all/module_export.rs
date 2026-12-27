@@ -1,5 +1,8 @@
 //! `dutchman module export`: the folder a module gets, on public test files.
 
+#![allow(clippy::disallowed_methods)]
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -40,12 +43,10 @@ fn history(name: &str) -> (tempfile::TempDir, Value) {
 }
 
 fn step<'a>(history: &'a Value, name: &str) -> &'a Value {
-    history["steps"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|step| step["name"] == name)
-        .unwrap_or_else(|| panic!("no step {name}: {history}"))
+    let mut steps = history["steps"].as_array().unwrap().iter();
+    let found = steps.find(|step| step["name"] == name);
+    assert!(found.is_some(), "no step {name}: {history}");
+    found.unwrap()
 }
 
 /// Equal, with room for the last digits of a number to differ between systems.

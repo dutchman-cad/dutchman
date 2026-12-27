@@ -826,8 +826,7 @@ mod tests {
         let profile = design::feature(
             1,
             "Profile",
-            json!({"kind": "sketch", "value": {"sketch":
-                {"kind": "planar", "sketch": design::sketch_id(1)}}}),
+            json!({"kind": "sketch", "value": design::sketch_id(1)}),
         );
         let block = design::feature(
             2,
