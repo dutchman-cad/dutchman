@@ -149,10 +149,22 @@ fn together(mut a: Value, b: &Value) -> Value {
     a
 }
 
+/// The design's split step.
+fn split_step(wire: &mut Value) -> &mut Value {
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == "f3d:model:feature#4")
+        .unwrap()
+}
+
 /// A 20 × 10 × 5 block, a tool sketch, and its saved, exact two-body result.
 fn model(curves: Vec<Value>, core_ring: &[[f64; 2]], ellipse: bool, hook: bool) -> Model {
     let base = cube_split_in_one_step(true, false, [-1., 11.], "off");
     let mut wire = unshared_value(&base.ir).unwrap();
+    // The view that the sketch and the extrusion are edited at does not carry a split.
+    let mut operation = split_step(&mut wire)["definition"]["operation"].clone();
     let m = &mut wire["model"];
     m["sketch_constraints"] = json!([]);
     m["sketch_entities"] = json!(RECTANGLE
@@ -233,14 +245,8 @@ fn model(curves: Vec<Value>, core_ring: &[[f64; 2]], ellipse: bool, hook: bool) 
         .iter()
         .map(|c| json!({"target":{"kind":"sketch_entity","value":c["id"]}}))
         .collect();
-    let split = wire["design"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|f| f["id"] == "f3d:model:feature#4")
-        .unwrap();
-    split["definition"]["operation"]["value"]["mode"]["tools"]["tools"]["picks"]["value"] =
-        json!(picks);
+    operation["value"]["mode"]["tools"]["tools"]["picks"]["value"] = json!(picks);
+    split_step(&mut wire)["definition"]["operation"] = operation;
     wire["geometry"] = after;
     Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),

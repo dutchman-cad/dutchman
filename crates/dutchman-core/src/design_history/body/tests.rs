@@ -2934,9 +2934,10 @@ fn curve_pick(id: &str) -> Value {
 
 #[test]
 fn a_body_split_by_several_planes_or_sketch_curves_names_each_tool_in_order() {
+    // A selection holds its members in the order of their identities.
     let planes = json!([
-        plane_pick("test:design:feature#b"),
-        plane_pick("test:design:feature#a")
+        plane_pick("test:design:feature#a"),
+        plane_pick("test:design:feature#b")
     ]);
     // A plane has no end, so the extension does not matter.
     for extend in ["extended", "off"] {
@@ -2951,8 +2952,8 @@ fn a_body_split_by_several_planes_or_sketch_curves_names_each_tool_in_order() {
         assert_eq!(
             row["value"]["tool"],
             json!({"kind":"several","value":[
-                {"kind":"plane","value":{"plane":"test:design:feature#b"}},
-                {"kind":"plane","value":{"plane":"test:design:feature#a"}}]})
+                {"kind":"plane","value":{"plane":"test:design:feature#a"}},
+                {"kind":"plane","value":{"plane":"test:design:feature#b"}}]})
         );
     }
     // One plane is the tool it always was.
