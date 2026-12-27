@@ -9827,20 +9827,24 @@ fn upright_cube() -> (Value, Value) {
     (block([10.0; 3], identity), json!(["synthetic:cube:body#0"]))
 }
 
-/// Writes for the oldest SolidCraft with body moves, without a replay.
+/// Writes for the oldest SolidCraft target for moved primitives, without a replay.
 fn moving_writer() -> SolidCraftWriter {
     SolidCraftWriter::new()
         .verification(Verification::Off)
-        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_45_0))
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_63_0))
 }
 
-/// The steps of a document that are not sketches.
+/// The active solid steps. A suppressed import is the backup of the original shape,
+/// not a step in the rebuilt history.
 fn solid_steps(document: &Value) -> Vec<Value> {
     document["features"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|feature| feature["type"] != "sketch")
+        .filter(|feature| {
+            feature["type"] != "sketch"
+                && !(feature["type"] == "import" && feature["suppressed"] == true)
+        })
         .cloned()
         .collect()
 }
@@ -9881,6 +9885,8 @@ fn turned_solids() -> Vec<Turned> {
     let diagonal = 1.0 / 3.0f64.sqrt();
     let fifth = 1.0 / 5.0f64.sqrt();
     let ring = 2.0 * std::f64::consts::PI.powi(2) * 10.0 * 4.0;
+    let (s20, c20) = 20.0_f64.to_radians().sin_cos();
+    let c30 = 3.0_f64.sqrt() / 2.0;
     vec![
         // 45 degrees about Z.
         Turned {
@@ -9892,6 +9898,28 @@ fn turned_solids() -> Vec<Turned> {
             center: [h, 3.0 * h, 1.5],
             low: [-2.0 * h, 0.0, 0.0],
             high: [4.0 * h, 6.0 * h, 3.0],
+        },
+        // Rx(20°) Rz(30°), applied to a 10 x 20 x 30 box, then shifted by (7, -11, 13).
+        // Its edges are (5√3, 5c, 5s), (-10, 10√3c, 10√3s), (0, -30s, 30c),
+        // where s = sin(20°), c = cos(20°). Sum negative components for the low corner,
+        // positive components for the high corner; their midpoint is the center of mass.
+        // The equivalent turn follows qx(20°) qz(30°), independently of the writer.
+        Turned {
+            solid: block(
+                [10.0, 20.0, 30.0],
+                [
+                    [c30, -0.5, 0.0, 7.0],
+                    [c20 / 2.0, c20 * c30, -s20, -11.0],
+                    [s20 / 2.0, s20 * c30, c20, 13.0],
+                ],
+            ),
+            axis: [0.5438456217879228, -0.14572299516527568, 0.8264361731810674],
+            degrees: 35.927720259662735,
+            translate: ["7 mm", "-11 mm", "13 mm"],
+            volume: 6000.0,
+            center: [6.330127018922193, -5.643093784426521, 30.912420997363036],
+            low: [-3.0, -21.260604299770062, 13.0],
+            high: [15.660254037844386, 9.974416730917019, 48.82484199472607],
         },
         // 60 degrees about (1, 1, 1): the frame's axes are (2, 2, -1), (-1, 2, 2) and
         // (2, -1, 2) thirds, so the edges are (2, 2, -1), (-2, 4, 4) and (6, -3, 6).
@@ -10014,7 +10042,7 @@ fn boxes_and_tori_turned_off_the_model_axes_are_made_upright_and_moved() {
 #[test]
 fn boxes_along_the_axes_and_upright_tori_need_no_move() {
     let _integration_test = crate::parallel_test();
-    for target in ["0.18.2", "0.45.0"] {
+    for target in ["0.18.2", "0.45.0", "0.62.0", "0.63.0", "0.69.0"] {
         let writer = SolidCraftWriter::new()
             .verification(Verification::Off)
             .target_version(Some(target.parse().unwrap()));
@@ -10049,35 +10077,29 @@ fn primitives_solidcraft_cannot_place_flatten_the_history() {
             .iter()
             .all(|step| step["type"] == "import"));
     };
-    // SolidCraft before 0.45 has no body move.
-    for target in ["0.18.2", "0.44.1"] {
+    // Older targets keep the original shape, including the last minor before this gate.
+    for target in ["0.18.2", "0.44.1", "0.62.0"] {
         refused(
             torus([1.0, 0.0, 0.0]),
             target,
-            "a torus turned off the model axes needs SolidCraft 0.45 or newer",
+            "a torus turned off the model axes needs SolidCraft 0.63.0 or newer",
         );
         refused(
             diagonal_box([10.0; 3], [0.0; 3]),
             target,
-            "a box turned off the model axes needs SolidCraft 0.45 or newer",
+            "a box turned off the model axes needs SolidCraft 0.63.0 or newer",
         );
     }
-    for frame in [
-        // Mirrored: z runs against x cross y.
-        [[h, -h, 0.0, 0.0], [h, h, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0]],
-        // Stretched along x.
-        [
-            [2.0 * h, -h, 0.0, 0.0],
-            [2.0 * h, h, 0.0, 0.0],
-            [0.0, 0.0, 1.0, 0.0],
-        ],
-    ] {
-        refused(
-            block([10.0; 3], frame),
-            "0.45.0",
-            "not mapped yet when its frame is mirrored or stretched",
-        );
-    }
+    // Mirrored: z runs against x cross y. A stretched frame is tested directly in
+    // primitive.rs, since resolved design frames must have unit axes.
+    refused(
+        block(
+            [10.0; 3],
+            [[h, -h, 0.0, 0.0], [h, h, 0.0, 0.0], [0.0, 0.0, -1.0, 0.0]],
+        ),
+        "0.63.0",
+        "not mapped yet when its frame is mirrored or stretched",
+    );
 }
 
 #[test]
@@ -10113,6 +10135,58 @@ fn a_turned_box_that_joins_cuts_or_intersects_is_moved_before_it_is_combined() {
             json!(report.outcome().unwrap().features[1].output.ids),
             json!([bar["id"], moved["id"], combined["id"]])
         );
+    }
+}
+
+#[test]
+fn a_first_join_names_its_one_stated_body_for_a_later_turned_box() {
+    let _integration_test = crate::parallel_test();
+    for operation in ["join", "cut", "intersect"] {
+        let (base, outputs) = upright_cube();
+        let model = features_history(&[
+            (applied(base.clone(), "join"), outputs),
+            (applied(diagonal_bar(), operation), json!([])),
+        ]);
+        let (document, report) = convert(&model, &moving_writer());
+        assert!(
+            history_line(&report).contains("2 of 2 features rebuilt"),
+            "{report:?}"
+        );
+        let steps = solid_steps(&document);
+        assert_eq!(steps[0]["operation"], "join");
+        assert_eq!(steps[0]["body_names"], json!(["unit cube"]));
+        assert_eq!(steps.last().unwrap()["target"], "unit cube");
+
+        // Neither no result nor several captured results establishes a single target.
+        // Keep several results as historical bindings: an output with no saved body is
+        // omitted when the fixture is translated to the design layer.
+        for bindings in [
+            None,
+            Some(json!([
+                {"id": "synthetic:history:body#0", "name": "First result"},
+                {"id": "synthetic:history:body#1", "name": "Second result"},
+            ])),
+        ] {
+            let mut model = features_history(&[
+                (applied(base.clone(), "join"), json!([])),
+                (applied(diagonal_bar(), operation), json!([])),
+            ]);
+            if let Some(bindings) = bindings {
+                let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+                wire["model"]["features"][0]["source_properties"]["historical_bodies"] =
+                    json!(bindings.to_string());
+                model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            }
+            let (document, report) = convert(&model, &moving_writer());
+            assert!(
+                history_line(&report)
+                    .contains("unless the history before it makes exactly one body"),
+                "{report:?}"
+            );
+            assert!(solid_steps(&document)
+                .iter()
+                .all(|step| step["type"] != "move"));
+        }
     }
 }
 
@@ -10189,7 +10263,11 @@ fn later_features_follow_a_turned_box() {
         history_line(&report)
     );
     let kinds: Vec<String> = types(&document).into_iter().map(|(kind, _)| kind).collect();
-    assert_eq!(kinds, ["box", "move", "sketch", "extrude"]);
+    assert_eq!(kinds, ["box", "move", "sketch", "extrude", "import"]);
+    assert_eq!(
+        document["features"].as_array().unwrap().last().unwrap()["suppressed"],
+        true
+    );
 
     // A later step that selects the body finds it, named or not in the source's output.
     let model = features_history(&[
@@ -10236,10 +10314,10 @@ fn later_features_follow_a_turned_box() {
 fn solidcraft_puts_turned_boxes_and_tori_where_the_source_has_them() {
     let _integration_test = crate::parallel_test();
     let Some(cli) = solidcraft() else { return };
-    if !dutchman_solidcraft::VersionGate::MoveBody.supported(
+    if !dutchman_solidcraft::VersionGate::MovedPrimitive.supported(
         dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
     ) {
-        eprintln!("skipped: body moves need SolidCraft 0.45 or newer");
+        eprintln!("skipped: moved primitives need SolidCraft 0.63.0 or newer");
         return;
     }
     let mut cases: Vec<(Model, Turned)> = turned_solids()
@@ -10264,30 +10342,110 @@ fn solidcraft_puts_turned_boxes_and_tori_where_the_source_has_them() {
         ("intersect", bar(320.0, [1.0, 1.0, 0.0], [9.0, 9.0, 10.0])),
     ] {
         let tool = (applied(diagonal_bar(), operation), json!([]));
-        cases.push((features_history(&[upright_cube(), tool]), case));
+        for first_operation in ["new_body", "join"] {
+            let (base, outputs) = upright_cube();
+            let first = (applied(base, first_operation), outputs);
+            let model = features_history(&[first, tool.clone()]);
+            let result = evaluated(&cli, &written(&model).0);
+            assert_turned_measurements(&result, &case);
+        }
     }
     cases.push((extrude_joined_to_a_turned_box(), joined()));
     for (model, case) in cases {
         let result = evaluated(&cli, &written(&model).0);
-        let bodies = result["bodies"].as_array().unwrap();
-        assert_eq!(bodies.len(), 1, "{bodies:?}");
-        let body = &bodies[0];
-        // SolidCraft measures curved solids numerically; flat ones are exact.
-        let (relative, near) = if case.solid["kind"] == "torus" {
-            (1e-3, 0.05)
-        } else {
-            (1e-7, 1e-6)
-        };
-        let volume = body["volume_mm3"].as_f64().unwrap();
-        assert!(
-            (volume - case.volume).abs() < relative * case.volume,
-            "{volume} is not {}",
-            case.volume
-        );
-        assert_near(&body["center_of_mass"], case.center, near, "center of mass");
-        assert_near(&body["bbox"]["min"], case.low, near, "lowest corner");
-        assert_near(&body["bbox"]["max"], case.high, near, "highest corner");
+        assert_turned_measurements(&result, &case);
     }
+}
+
+fn assert_turned_measurements(result: &Value, case: &Turned) {
+    let bodies = result["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    let body = &bodies[0];
+    // SolidCraft measures curved solids numerically; flat ones are exact.
+    let (relative, near) = if case.solid["kind"] == "torus" {
+        (1e-3, 0.05)
+    } else {
+        (1e-7, 1e-6)
+    };
+    let volume = body["volume_mm3"].as_f64().unwrap();
+    assert!(
+        (volume - case.volume).abs() < relative * case.volume,
+        "{volume} is not {}",
+        case.volume
+    );
+    assert_near(&body["center_of_mass"], case.center, near, "center of mass");
+    assert_near(&body["bbox"]["min"], case.low, near, "lowest corner");
+    assert_near(&body["bbox"]["max"], case.high, near, "highest corner");
+}
+
+/// A 10 mm box turned 45° about Z and moved to (3, -4, 2), with a 2 mm round on
+/// the vertical edge through that corner. Only the feature's input samples select the edge.
+fn fillet_on_a_moved_box() -> Model {
+    let base = primitive_history(diagonal_box([10.0; 3], [3.0, -4.0, 2.0]));
+    let base = blend_on(
+        base,
+        "fillet",
+        json!({"kind": "constant", "radius": 2.0}),
+        false,
+        0.0,
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let h = std::f64::consts::FRAC_1_SQRT_2;
+    for edge in wire["model"]["feature_input_topologies"][0]["edge_geometry"]
+        .as_array_mut()
+        .unwrap()
+    {
+        for key in ["start", "interior", "end"] {
+            let point = &mut edge[key];
+            let x = point["x"].as_f64().unwrap();
+            let y = point["y"].as_f64().unwrap();
+            let z = point["z"].as_f64().unwrap();
+            *point = json!({"x": 3.0 + h * (x - y), "y": -4.0 + h * (x + y), "z": 2.0 + z});
+        }
+    }
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+#[test]
+fn solidcraft_replays_a_fillet_on_the_stated_edge_of_a_moved_box() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    let version =
+        dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()));
+    if !dutchman_solidcraft::VersionGate::MovedPrimitive.supported(version) {
+        eprintln!("skipped: moved primitives need SolidCraft 0.63.0 or newer");
+        return;
+    }
+    let model = fillet_on_a_moved_box();
+    let writer = replaying(&cli).target_version(Some(version));
+    let (document, report) = convert(&model, &writer);
+    assert!(
+        history_line(&report).contains("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    let steps = solid_steps(&document);
+    assert_eq!(
+        steps
+            .iter()
+            .map(|step| step["type"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["box", "move", "fillet"]
+    );
+    assert_eq!(steps[2]["body"], steps[0]["body_names"][0]);
+    assert_near(&steps[2]["edges"][0], [3.0, -4.0, 7.0], 1e-6, "fillet pick");
+    let (bytes, _) = written_with(&model, &writer);
+    let actual = volumes(&cli, &bytes);
+    // The removed cross-section is a 2 x 2 square minus a quarter circle of radius 2:
+    // (4 - π) mm², along a 10 mm edge. Moving the box preserves its volume.
+    let expected = 1000.0 - 10.0 * (4.0 - std::f64::consts::PI);
+    assert_eq!(actual.len(), 1);
+    assert!(
+        (actual[0] - expected).abs() < expected * 1e-4,
+        "{actual:?} vs {expected}"
+    );
 }
 
 #[test]

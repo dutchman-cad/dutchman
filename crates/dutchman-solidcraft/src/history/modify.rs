@@ -511,11 +511,16 @@ pub(super) fn combine_step(
 /// The name of the one body the steps `preceding` leave, when it is certain: every body they
 /// make is named, and only one name is left.
 pub(super) fn only_body(ctx: &Context, preceding: &[Value]) -> Option<String> {
-    // A join with no body before it makes a body that neither list names.
+    // A first join can name its body only when the file states exactly one result.
     let first = preceding
         .iter()
         .find(|step| step.get("type").and_then(Value::as_str) != Some("sketch"))?;
-    if ctx.unnamed_bodies || first.get("operation").and_then(Value::as_str) == Some("join") {
+    let unnamed_join = first.get("operation").and_then(Value::as_str) == Some("join")
+        && !first
+            .get("body_names")
+            .and_then(Value::as_array)
+            .is_some_and(|names| names.len() == 1);
+    if ctx.unnamed_bodies || unnamed_join {
         return None;
     }
     if ctx

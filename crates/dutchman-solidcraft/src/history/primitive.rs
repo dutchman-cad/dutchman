@@ -330,12 +330,11 @@ fn stated_box(definition: &Value) -> Result<([f64; 3], Placement3x4), String> {
     Ok((size, frame(definition, "box")?))
 }
 
+type BoxBounds = ([f64; 3], [f64; 3]);
+
 /// The minimum corner and the extent along the model axes of a box of `size` in `frame`, or
 /// `None` when the box is turned off them.
-fn along_axes(
-    size: [f64; 3],
-    frame: &Placement3x4,
-) -> Result<Option<([f64; 3], [f64; 3])>, String> {
+fn along_axes(size: [f64; 3], frame: &Placement3x4) -> Result<Option<BoxBounds>, String> {
     let (origin, columns) = columns(frame);
     // The box in model space: each frame axis runs along one model axis, so the box spans
     // that axis from the origin by its dimension, forwards or backwards.
@@ -447,9 +446,9 @@ fn moved(
     preceding: &[Value],
 ) -> Result<Value, String> {
     let kind = solid.kind;
-    if !crate::VersionGate::MoveBody.supported(ctx.target_version) {
+    if !crate::VersionGate::MovedPrimitive.supported(ctx.target_version) {
         return Err(format!(
-            "a {kind} turned off the model axes needs SolidCraft 0.45 or newer; choose a newer \
+            "a {kind} turned off the model axes needs SolidCraft 0.63.0 or newer; choose a newer \
              target to keep this feature editable"
         ));
     }
@@ -632,7 +631,31 @@ fn primitive(
     default_name: &str,
     fields: Value,
 ) -> Value {
-    let body_names = body_names(feature, ctx, operation);
+    // A first join makes a body. Name it only when the file states one result, so a
+    // later moved primitive can select it without guessing which body the join made.
+    let first_join = operation == "join"
+        && !ctx.builds
+        && crate::VersionGate::MovedPrimitive.supported(ctx.target_version);
+    let one_result = if feature
+        .pointer("/source_properties/historical_bodies")
+        .is_some()
+    {
+        super::reference::body_bindings(feature)
+            .ok()
+            .flatten()
+            .is_some_and(|bindings| bindings.len() == 1)
+    } else {
+        feature
+            .get("outputs")
+            .and_then(Value::as_array)
+            .is_some_and(|outputs| outputs.len() == 1)
+    };
+    let naming_operation = if first_join && one_result {
+        "new_body"
+    } else {
+        operation
+    };
+    let body_names = body_names(feature, ctx, naming_operation);
     written(
         feature,
         ctx,
@@ -682,4 +705,29 @@ fn number_text(value: f64) -> String {
 
 fn mm(length: f64) -> String {
     format!("{} mm", super::helpers::clean(length))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_turned_box_with_a_stretched_frame_keeps_its_named_refusal() {
+        // Resolved design frames require unit axes, so exercise the mapper's defensive
+        // check directly rather than constructing a design the schema cannot represent.
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let definition = json!({
+            "dimensions": [10.0, 10.0, 10.0], "op": "new_body",
+            "placement": [[2.0 * h, -h, 0.0, 0.0], [2.0 * h, h, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]
+        });
+        let model = Value::Null;
+        let mut ctx = Context::testing(&model);
+        let reason = block(&json!({"id": "box"}), &definition, &mut ctx, &[]).unwrap_err();
+        assert!(
+            reason.contains("not mapped yet when its frame is mirrored or stretched"),
+            "{reason}"
+        );
+        assert!(!ctx.builds);
+        assert!(ctx.extra.is_empty());
+    }
 }
