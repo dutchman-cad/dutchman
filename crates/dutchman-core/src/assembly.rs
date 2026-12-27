@@ -5965,7 +5965,7 @@ fn slice(
             };
             // The part's own component: one frame, wherever and however often it is placed.
             let same = matches!((frame_of, there), (HistoryOwner::Definition(here), Some(there)) if here == there);
-            let within = there.filter(|_| !same).and_then(&inside);
+            let within = there.filter(|_| !same).and_then(inside);
             let there = if same || within.is_some() || proven.is_some() {
                 None
             } else {
@@ -6173,7 +6173,7 @@ fn slice(
             } else if let Some(by) = drawn {
                 Ok(*by)
             } else {
-                let (to, from) = match there.and_then(&inside) {
+                let (to, from) = match there.and_then(inside) {
                     Some(within) => (Some(within), Some(IDENTITY)),
                     None => (here, there.and_then(world)),
                 };
@@ -6286,7 +6286,7 @@ fn slice(
                 .any(|there| {
                     here_id != there
                         && !there
-                            .and_then(&inside)
+                            .and_then(inside)
                             .or_else(|| {
                                 let there = there.map_or(Some(IDENTITY), world)?;
                                 here.map(|here| compose(&inverse(&here), &there))

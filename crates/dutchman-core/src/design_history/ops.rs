@@ -3168,8 +3168,8 @@ pub(super) fn input_axis_producer(feature: &str, plan: &Plan, states: &[Value]) 
         .iter()
         .filter(|edge| text(edge, "curve_kind") == Some("line"))
         .filter(|edge| {
-            edge.get("start").and_then(&on_axis) == Some(true)
-                && edge.get("end").and_then(&on_axis) == Some(true)
+            edge.get("start").and_then(on_axis) == Some(true)
+                && edge.get("end").and_then(on_axis) == Some(true)
         })
         .collect();
     let [edge] = matches.as_slice() else {
