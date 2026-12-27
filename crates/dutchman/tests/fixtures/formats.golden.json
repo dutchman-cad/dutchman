@@ -69,7 +69,7 @@
       "words": "reads geometry"
     },
     {
-      "converts": "placed parts and sub-assemblies, read from their files in the project",
+      "converts": "placed parts and sub-assemblies, read from their files in the project; mates that together fix a rigid, revolute, or slider joint",
       "extension": "sldasm",
       "extensions": [
         "sldasm"
