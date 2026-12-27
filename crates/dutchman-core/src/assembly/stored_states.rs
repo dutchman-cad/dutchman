@@ -937,6 +937,14 @@ pub(super) fn retain(
     if kept.is_empty() {
         return Ok(Vec::new());
     }
+    // A kept sketch or plane can stand beside another component's step. It changes no body, so
+    // the difference there is not the slice's.
+    let changing: BTreeSet<usize> = slice
+        .features
+        .iter()
+        .filter(|feature| !feature.definition.operation.cannot_change_state())
+        .filter_map(|feature| ranks.get(feature.id.as_str()).copied())
+        .collect();
 
     // The bodies of the slice: those it ends with, those its features name, and those its
     // features change.
@@ -975,8 +983,8 @@ pub(super) fn retain(
             continue;
         };
         let (from, to) = (here.min(base), here.max(base));
-        if !kept
-            .keys()
+        if !changing
+            .iter()
             .any(|rank| (from..to).contains(&rank.saturating_sub(1)))
         {
             continue;
