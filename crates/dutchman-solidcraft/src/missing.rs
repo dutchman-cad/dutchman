@@ -1025,8 +1025,9 @@ pub(crate) fn left_out(part: &Model, report: &mut Report) {
 
 /// Whether an assembly's parts need a look one by one: something is known to be missing, or
 /// the opened design has a body without a volume that is not one of its placed surface bodies,
-/// or fewer solids than are placed, or fewer bodies than its distinct `parts` hold, or a part's
-/// display mesh shows more than was read. `placed` says how often each part is written.
+/// or one that is no open surface either, or fewer solids than are placed, or fewer bodies than
+/// its distinct `parts` hold, or a part's display mesh shows more than was read. `placed` says
+/// how often each part is written.
 pub(crate) fn parts_in_doubt(
     parts: &[&Model],
     placed: &[usize],
@@ -1042,6 +1043,7 @@ pub(crate) fn parts_in_doubt(
         || opened.omitted
         || opened.bodies.saturating_sub(opened.with_volume) > held.sheets
         || opened.with_volume < held.solids
+        || opened.without_volume.iter().any(|(_, open)| !open)
         || opened.bodies < bodies
         || parts.iter().any(|part| crate::preview::in_doubt(part))
 }
@@ -1116,24 +1118,35 @@ pub(crate) fn solids_only_in_assembly(
                 });
             total.saturating_add(lost.saturating_mul(times as u64))
         });
-    let lost = held
-        .solids
-        .saturating_sub(opened.with_volume)
-        .saturating_sub(said);
+    let named = |solid: bool| -> HashSet<&str> {
+        parts
+            .iter()
+            .flat_map(|part| &part.ir.geometry.bodies)
+            .filter(|body| (body.kind == BodyKind::Solid) == solid)
+            .filter_map(|body| body.name.as_deref())
+            .collect()
+    };
+    let (solids, surfaces) = (named(true), named(false));
+    let mut suspects: Vec<&(String, bool)> = opened
+        .without_volume
+        .iter()
+        .filter(|(found, open)| {
+            // Bodies of different parts share names like "Body1".
+            let found = found.as_str();
+            !surfaces.contains(found) || (!open && solids.contains(found))
+        })
+        .collect();
+    let short = held.solids.saturating_sub(opened.with_volume);
+    // A body that is neither open nor has a volume is no surface of the source. The numbers can
+    // hide it: a surface body that closes in SolidCraft counts as a solid there.
+    let unmeasured = suspects.iter().filter(|(_, open)| !open).count() as u64;
+    if unmeasured >= short {
+        suspects.retain(|(_, open)| !open);
+    }
+    let lost = short.max(unmeasured).saturating_sub(said);
     if lost == 0 {
         return;
     }
-    let surfaces: HashSet<&str> = parts
-        .iter()
-        .flat_map(|part| &part.ir.geometry.bodies)
-        .filter(|body| body.kind != BodyKind::Solid)
-        .filter_map(|body| body.name.as_deref())
-        .collect();
-    let suspects: Vec<&(String, bool)> = opened
-        .without_volume
-        .iter()
-        .filter(|(found, _)| !surfaces.contains(found.as_str()))
-        .collect();
     let missing = held
         .solids
         .saturating_add(held.sheets)
@@ -2885,6 +2898,17 @@ mod tests {
         assert_eq!(
             said.as_deref(),
             Some("\"Block\" opens as an open surface, not a solid.")
+        );
+    }
+
+    #[test]
+    fn a_surface_that_closes_does_not_hide_a_solid_without_a_measure() {
+        // Two solids open, as many as the blocks placed, but one of them is the surface body.
+        let none = std::time::Duration::ZERO;
+        let (said, _) = blocks_opening_as(2, &[("Block", false)], (6, true), none);
+        assert_eq!(
+            said.as_deref(),
+            Some("SolidCraft can't measure a volume for \"Block\", so it isn't a complete solid.")
         );
     }
 
