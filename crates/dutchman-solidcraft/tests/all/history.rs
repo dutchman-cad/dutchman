@@ -44062,7 +44062,7 @@ fn an_assumed_start_stays_only_where_the_shape_confirms_it() {
                     "reference":{"kind":"picks", "value":{"at":{"kind":"input"},
                         "picks":{"kind":"named", "value":[{
                             "target":{"kind":"native", "value":{}},
-                            "resolved":[{"kind":"edge", "value":"synthetic:edge#1"}]}]}}}}])
+                            "resolved":[{"kind":"edge", "value":"synthetic:cube:edge#1"}]}]}}}}])
             } else {
                 json!([])
             };

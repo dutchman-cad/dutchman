@@ -1702,8 +1702,9 @@ impl Report {
 
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
-        self.step_face_losses
-            .extend(other.step_face_losses.iter().cloned());
+        for (part, losses) in &other.step_face_losses {
+            self.record_step_face_losses(part.clone(), losses.clone());
+        }
         self.missing_parts
             .extend(other.missing_parts.iter().cloned());
         self.missing_geometry
@@ -1771,8 +1772,9 @@ impl Report {
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
-        self.step_face_losses
-            .extend(other.step_face_losses.iter().cloned());
+        for (part, losses) in &other.step_face_losses {
+            self.record_step_face_losses(part.clone(), losses.clone());
+        }
         self.missing_parts
             .extend(other.missing_parts.iter().cloned());
         self.released_meshes
