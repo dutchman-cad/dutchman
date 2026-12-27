@@ -1703,14 +1703,15 @@ fn local_components_in_document(
             .unwrap_or_default(),
         report,
     );
-    for note in slices.notes.lock().map(|n| n.clone()).unwrap_or_default() {
-        report.push_coded(
-            Severity::Info,
-            "components",
-            "history/foreign-sketch-fixed",
-            note,
-        );
-    }
+    note_fixed_sketches(
+        &slices
+            .fixed_sketches
+            .lock()
+            .map(|sketches| sketches.clone())
+            .unwrap_or_default(),
+        &tree.component_names,
+        report,
+    );
     // A design's root component is held by what holds the design: the document, or the
     // occurrence that inserts it. cadmpeg names its occurrence `root-…`. A Fusion component
     // grounded to the one it is in is held there too.
@@ -4971,6 +4972,28 @@ fn note_refused_histories(
     );
 }
 
+/// Names the sketches of other components that came without their dimensions, by the definition
+/// that takes them.
+fn note_fixed_sketches(
+    sketches: &BTreeSet<(String, String)>,
+    names: &BTreeMap<&str, String>,
+    report: &mut Report,
+) {
+    for (definition, shown) in sketches {
+        let part = match names.get(definition.as_str()) {
+            Some(name) => name.as_str(),
+            None if definition.is_empty() => "the design's own bodies",
+            None => continue,
+        };
+        report.push_coded(
+            Severity::Info,
+            "components",
+            "history/foreign-sketch-fixed",
+            format!("{part}: {shown} of another component comes with fixed curves, without its dimensions, because they depend on other geometry of that component"),
+        );
+    }
+}
+
 /// Says which steps of other components change a part's bodies but stay out of it, and why.
 fn note_declined_steps(
     model: &Model,
@@ -5157,7 +5180,18 @@ fn slice(
         })
         .filter_map(|row| row.get("id").and_then(Value::as_str))
         .collect();
-    fn product_definition<'a>(row: &'a Value, roots: &BTreeSet<&str>) -> Option<&'a str> {
+    fn product_definition<'a>(
+        row: &'a Value,
+        roots: &BTreeSet<&str>,
+        followers: &BTreeMap<&'a str, &'a str>,
+    ) -> Option<&'a str> {
+        let follows = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| followers.get(id).copied());
+        if follows.is_some() {
+            return follows;
+        }
         row.get("product_definition")
             .and_then(Value::as_str)
             .filter(|id| !roots.contains(id))
@@ -5194,17 +5228,6 @@ fn slice(
                     .and_then(Value::as_array)
                     .is_some_and(|bodies| !bodies.is_empty())
         });
-    let owned = |row: &Value| match owner {
-        HistoryOwner::Definition(_) => {
-            let owner = product_definition(row, &root_definitions);
-            owner == definition || (folded_root && owner.is_none())
-        }
-        HistoryOwner::Root => {
-            let owner = product_definition(row, &root_definitions);
-            owner == definition && !(owner.is_none() && root_slice_exists)
-        }
-        HistoryOwner::Unknown => false,
-    };
     // A component without bodies of its own becomes no part, so no slice would hold the steps it
     // owns. Such a step belongs to the one part holding every body it built, when both
     // components have the same place: its sketches and planes are then in that part's coordinates.
@@ -5251,11 +5274,55 @@ fn slice(
             }
         }
     }
+    let mut body_owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for part in wire
+        .get("product_definitions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let Some(id) = part.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        for body in part
+            .get("bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            body_owners.entry(body).or_default().insert(id);
+        }
+    }
+    let followers = match state_index {
+        Some(states) => base_followers(
+            &model.ir,
+            slices,
+            &histories,
+            &states.feature_bodies,
+            &body_owners,
+            &root_definitions,
+        )?,
+        None => BTreeMap::new(),
+    };
+    let owned = |row: &Value| match owner {
+        HistoryOwner::Definition(_) => {
+            let owner = product_definition(row, &root_definitions, &followers);
+            owner == definition || (folded_root && owner.is_none())
+        }
+        HistoryOwner::Root => {
+            let owner = product_definition(row, &root_definitions, &followers);
+            owner == definition && !(owner.is_none() && root_slice_exists)
+        }
+        HistoryOwner::Unknown => false,
+    };
     // Missing component ownership means the timeline's scope, not an unrelated root
     // document. Archive document containers and the root component have distinct ids.
     let feature_owner = |row: &Value| {
-        row.get("product_definition")
+        row.get("id")
             .and_then(Value::as_str)
+            .and_then(|id| followers.get(id).copied())
+            .or_else(|| row.get("product_definition").and_then(Value::as_str))
             .or_else(|| {
                 row.get("id")
                     .and_then(Value::as_str)
@@ -5290,26 +5357,6 @@ fn slice(
         HistoryOwner::Definition(id) if here_world.is_none() => pose_inside(occurrences, id, owner),
         _ => None,
     };
-    let mut body_owners: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for part in wire
-        .get("product_definitions")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let Some(id) = part.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        for body in part
-            .get("bodies")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-        {
-            body_owners.entry(body).or_default().insert(id);
-        }
-    }
     // Whether a component without bodies, at the same place as this part, owns the row.
     let beside = |row: &Value| {
         definition.is_some()
@@ -5420,7 +5467,7 @@ fn slice(
     let unproven = |row: &Value| {
         definition.is_some()
             && !beside(row)
-            && product_definition(row, &root_definitions).is_none()
+            && product_definition(row, &root_definitions, &followers).is_none()
             && feature_owner(row).is_some_and(|owner| {
                 Some(owner.as_str()) != definition && bodiless.contains(owner.as_str())
             })
@@ -5438,7 +5485,7 @@ fn slice(
         if unproven(row) {
             return true;
         }
-        if let Some(owner) = product_definition(row, &root_definitions) {
+        if let Some(owner) = product_definition(row, &root_definitions, &followers) {
             return Some(owner) != definition;
         }
         // A root sketch has no ownership field: repeated parts must resolve its instance
@@ -5726,7 +5773,7 @@ fn slice(
             };
             // The part's own component: one frame, wherever and however often it is placed.
             let same = matches!((frame_of, there), (HistoryOwner::Definition(here), Some(there)) if here == there);
-            let within = there.filter(|_| !same).and_then(&inside);
+            let within = there.filter(|_| !same).and_then(inside);
             let there = if same || within.is_some() || proven.is_some() {
                 None
             } else {
@@ -5790,7 +5837,7 @@ fn slice(
             {
                 if foreign::dimensions_stand_alone(&model.ir, sketch)? {
                     taken.dimensioned.insert(sketch.to_owned());
-                } else if let Ok(mut notes) = slices.notes.lock() {
+                } else if let Ok(mut fixed) = slices.fixed_sketches.lock() {
                     let shown = model
                         .ir
                         .design
@@ -5799,9 +5846,7 @@ fn slice(
                         .find(|feature| lookup.sketch_of_step(feature.id.as_str()) == Some(sketch))
                         .and_then(|feature| feature.name.as_deref())
                         .unwrap_or("a sketch");
-                    notes.insert(format!(
-                        "{name}: {shown} of another component comes with fixed curves, without its dimensions, because they depend on other geometry of that component"
-                    ));
+                    fixed.insert((definition.unwrap_or_default().to_owned(), shown.to_owned()));
                 }
             }
             for id in builders {
@@ -5870,7 +5915,7 @@ fn slice(
             } else if let Some(by) = drawn {
                 Ok(*by)
             } else {
-                let (to, from) = match there.and_then(&inside) {
+                let (to, from) = match there.and_then(inside) {
                     Some(within) => (Some(within), Some(IDENTITY)),
                     None => (here, there.and_then(world)),
                 };
@@ -5937,7 +5982,7 @@ fn slice(
             let kind = row
                 .pointer("/definition/value/kind")
                 .and_then(Value::as_str);
-            let owned_elsewhere = product_definition(row, &root_definitions)
+            let owned_elsewhere = product_definition(row, &root_definitions, &followers)
                 .is_some_and(|owner| owner != *scope && !bodiless.contains(owner));
             if keep.contains_key(id)
                 || owned_elsewhere
@@ -5975,7 +6020,7 @@ fn slice(
             continue;
         };
         let row = entry.row;
-        if adopted(row) || (sketched(row).is_some() && beside(row)) {
+        if adopted(row) || followers.contains_key(*id) || (sketched(row).is_some() && beside(row)) {
             carried_features.insert((*id).to_owned());
         }
     }
@@ -6257,6 +6302,88 @@ fn draws_nothing(
     }
     let needs = lookup.needs(ir, feature)?;
     Ok(needs.sketches.is_empty() && needs.datums.is_empty())
+}
+
+/// The steps that follow a base feature into the component that holds its body, with that
+/// component. A base feature listed by another component's timeline goes with its body, so a
+/// step of that timeline that states no component and works only on this body goes there too.
+/// A step in between that draws something, or that changes another body as well, ends this: the
+/// body was then no longer worked on by such steps alone.
+fn base_followers<'a>(
+    ir: &'a cadmpeg_ir::CadIr,
+    slices: &'a slicing::Index<'_>,
+    histories: &[crate::design_history::ScopeHistory],
+    changed: &BTreeMap<String, BTreeSet<String>>,
+    owners: &BTreeMap<&'a str, BTreeSet<&'a str>>,
+    roots: &BTreeSet<&str>,
+) -> Result<BTreeMap<&'a str, &'a str>, String> {
+    use cadmpeg_ir::design::feature::FeatureOperation;
+    let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = ir
+        .design
+        .features
+        .iter()
+        .map(|feature| (feature.id.as_str(), feature))
+        .collect();
+    let mut found = BTreeMap::new();
+    for history in histories {
+        // Each body with the component its base feature took it to, or none once ended.
+        let mut taken: BTreeMap<&str, Option<&str>> = BTreeMap::new();
+        for id in &history.members {
+            let Some(feature) = stated.get(id.as_str()).copied() else {
+                continue;
+            };
+            let base: Vec<&str> = match &feature.definition.operation {
+                FeatureOperation::Stored { bodies, .. } => {
+                    bodies.iter().flatten().map(|body| body.as_str()).collect()
+                }
+                _ => Vec::new(),
+            };
+            let is_base = !base.is_empty();
+            let bodies: Vec<&str> = if is_base {
+                base
+            } else {
+                changed
+                    .get(id)
+                    .into_iter()
+                    .flatten()
+                    .map(String::as_str)
+                    .collect()
+            };
+            let mut holders = bodies.iter().map(|body| {
+                let held = owners.get::<str>(body)?;
+                held.first().copied().filter(|_| held.len() == 1)
+            });
+            let holder = holders
+                .next()
+                .flatten()
+                .filter(|first| holders.all(|other| other == Some(*first)))
+                .filter(|holder| *holder != history.definition && !roots.contains(holder))
+                .filter(|_| feature.component.is_none());
+            let to = match holder {
+                Some(holder) if is_base => slices
+                    .rows
+                    .get(id)
+                    .and_then(|entry| entry.row.get("product_definition")?.as_str())
+                    .filter(|owner| *owner == holder)
+                    .filter(|_| bodies.iter().all(|body| !taken.contains_key(body)))
+                    .map(|_| holder),
+                Some(holder)
+                    if bodies
+                        .iter()
+                        .all(|body| taken.get(body) == Some(&Some(holder)))
+                        && draws_nothing(ir, slices.lookup(ir)?, feature)? =>
+                {
+                    found.insert(feature.id.as_str(), holder);
+                    Some(holder)
+                }
+                _ => None,
+            };
+            for body in bodies {
+                taken.insert(body, to);
+            }
+        }
+    }
+    Ok(found)
 }
 
 /// The sketch a feature builds, when it builds one.
@@ -8620,7 +8747,153 @@ mod tests {
         }});
         let (part, declined) = with_a_visiting_step(vec![(2, fillet)], TOP, &[TURNED], 1, false);
         assert!(declined.is_empty(), "{declined:?}");
-        assert!(design_feature_ids(visited(&part)).contains(&design::feature_id(2)));
+        // A fillet states nothing in its component's coordinates, so the turned part takes it
+        // into its own history, with no second history of visiting steps beside it.
+        let ids = design_feature_ids(&part.ir);
+        let at = |n: u32| ids.iter().position(|id| *id == design::feature_id(n));
+        assert!(at(1) < at(2), "{ids:?}");
+        let step = part
+            .ir
+            .design
+            .features
+            .iter()
+            .find(|feature| feature.id.as_str() == design::feature_id(2))
+            .unwrap();
+        let step = serde_json::to_value(&step.definition).unwrap();
+        assert_eq!(step["operation"]["kind"], "fillet", "{step}");
+        assert!(!part
+            .configuration_geometry
+            .contains_key(crate::WITH_VISITING_STEPS));
+    }
+
+    #[test]
+    fn steps_on_the_body_of_a_base_feature_follow_it_into_its_part() {
+        use crate::design_history::tests as design;
+        const OTHER: &str = "f3d:model:component#other";
+        let fillet = || {
+            json!({"kind":"fillet","value":{
+                "sets": [{
+                    "kind": "edges",
+                    "edges": {"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                        {"target":{"kind":"native","value":{}},
+                         "native":{"codec":"f3d","value":{"kind":"integers","value":[7]}}}
+                    ]}},
+                    "section": {"size":{"kind":"radius","value":{"kind":"literal","value":0.5}}},
+                    "hold": [null, null]
+                }],
+                "controls": {"corners":[],"limits":[],"transitions":[]},
+                "native_options":{}, "source_settings":{}
+            }})
+        };
+        // Other's timeline lists a base feature, whose body Block holds, and then `theirs`, all
+        // of them without a component. The steps `on_block` change Block's body, the others the
+        // body of Other. Returns both parts.
+        let parts = |theirs: Vec<(u32, Value)>, on_block: &[u32]| {
+            let body = "synthetic:cube:body#0";
+            let base = json!({"kind":"stored","value":{
+                "bodies":[body],"tessellations":[],"origin":{"kind":"base"},
+                "native_options":{},"source_settings":{}}});
+            let last = theirs.iter().map(|(n, _)| *n).max().unwrap();
+            let drawn = theirs
+                .iter()
+                .find(|(_, operation)| operation["kind"] == "extrude")
+                .map(|(n, _)| *n)
+                .unwrap();
+            let mut features = vec![design::feature(1, "Carried in", base)];
+            features.extend(
+                theirs
+                    .into_iter()
+                    .map(|(n, operation)| design::feature(n, "Listed", operation)),
+            );
+            let mut model = component_histories(
+                design::scopes(features, vec![design::square_sketch(1, drawn)], &[]),
+                "other",
+                true,
+                0,
+            );
+            let mut typed = crate::ir_wire::to_value(&model.ir).unwrap();
+            typed["design"]["scopes"][0]["definition"] = json!(OTHER);
+            for feature in typed["design"]["features"].as_array_mut().unwrap() {
+                feature.as_object_mut().unwrap().remove("component");
+            }
+            *model.ir = crate::test_products::read(&typed);
+            let mut document = placed_document(&model);
+            for row in document["model"]["features"].as_array_mut().unwrap() {
+                let base = row["id"] == design::feature_id(1);
+                row["product_definition"] = json!(if base { BLOCK } else { OTHER });
+            }
+            let copy = "synthetic:copy:body#copy";
+            let evaluation = |n: u32| format!("test:design:evaluation#after-{n}");
+            let states: Vec<Value> = (1..=last)
+                .map(|n| {
+                    let changed = if n == 1 || on_block.contains(&n) {
+                        body
+                    } else {
+                        copy
+                    };
+                    let mut records = typed["geometry"].clone();
+                    records["bodies"]
+                        .as_array_mut()
+                        .unwrap()
+                        .retain(|row| row["id"] == changed);
+                    if changed == copy {
+                        for (arena, rows) in records.as_object_mut().unwrap() {
+                            if arena != "bodies" && rows.is_array() {
+                                *rows = json!([]);
+                            }
+                        }
+                    }
+                    let base = if n == 1 {
+                        json!({"kind": "empty"})
+                    } else {
+                        json!({"kind": "evaluation", "value": evaluation(n - 1)})
+                    };
+                    json!({"id": evaluation(n), "scope": OTHER, "status": "current",
+                        "of": {"kind": "state", "value": {"kind": "after",
+                            "value": {"kind": "feature", "value": design::feature_id(n)}}},
+                        "content": {"base": base, "delta": {"records": records, "removed": [],
+                            "names": [], "owners": {}, "members": {}, "instance_bodies": [],
+                            "poses": []}}})
+                })
+                .collect();
+            typed["design"]["evaluations"] = json!(states);
+            *model.ir = crate::test_products::read(&typed);
+            let slices = slicing::Index::value(&document).unwrap();
+            [(BLOCK, body), (OTHER, copy)].map(|(definition, body)| {
+                slice(
+                    &model,
+                    &slices,
+                    &[body],
+                    HistoryOwner::Definition(definition),
+                    "Part".to_owned(),
+                    true,
+                )
+                .unwrap()
+            })
+        };
+        let extrude = || design::extrude(1, Some(design::blind(2.0)), design::new_body());
+        let has =
+            |part: &Model, n: u32| design_feature_ids(&part.ir).contains(&design::feature_id(n));
+
+        let [block, other] = parts(vec![(2, fillet()), (3, extrude())], &[2]);
+        assert!(has(&block, 2));
+        assert_eq!(refusal(&block, &design::feature_id(2)), None);
+        assert!(!has(&other, 2), "Other has no such body");
+        assert!(has(&other, 3) && !has(&block, 3));
+        let owner = block
+            .ir
+            .design
+            .features
+            .iter()
+            .find(|feature| feature.id.as_str() == design::feature_id(2))
+            .and_then(|feature| feature.component.as_ref());
+        assert_eq!(owner.map(|id| id.as_str()), Some(BLOCK));
+
+        // A step in between that draws in Other's coordinates isn't Block's to repeat, so the
+        // fillet after it doesn't work on the body Block has.
+        let [block, _] = parts(vec![(2, extrude()), (3, fillet())], &[2, 3]);
+        assert!(refusal(&block, &design::feature_id(2)).is_some());
+        assert!(refusal(&block, &design::feature_id(3)).is_some());
     }
 
     #[test]
@@ -8715,8 +8988,7 @@ mod tests {
         let split = json!({"kind": "split", "value": {
             "mode": {"kind": "by_tools",
                 "targets": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
-                    {"target": {"kind": "native", "value": {}},
-                        "resolved": [{"kind": "body", "value": "synthetic:cube:body#0"}]}]}},
+                    {"target": {"kind": "native", "value": {}}}]}},
                 "tools": {"kind": "plane", "inputs": [{
                     "role": {"subject": "whole", "relation": {"kind": "coincident"}},
                     "reference": {"kind": "picks", "value": pick(
@@ -8773,11 +9045,15 @@ mod tests {
 
     /// The document of the part `Block`, and what the conversion reports.
     fn block_of(model: &Model) -> (Value, Report) {
+        block_of_with_threads(model, 1)
+    }
+
+    fn block_of_with_threads(model: &Model, threads: usize) -> (Value, Report) {
         let mut report = Report::default();
         let (assembly, _) = local_components_with_threads(
             model,
             &BTreeMap::new(),
-            1,
+            threads,
             crate::PartPositions::Smart,
             &mut report,
         )
@@ -8883,18 +9159,28 @@ mod tests {
                 ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
                 ..model
             };
-            let (part, report) = block_of(&model);
-            let sketches = part["design"]["sketches"].as_array().unwrap();
-            assert_eq!(sketches.len(), 1);
-            let kept = part["design"]["sketch_constraints"]
-                .as_array()
-                .map_or(0, Vec::len);
-            assert_eq!(kept, usize::from(!projected));
-            let noted = report
-                .losses()
-                .iter()
-                .any(|loss| loss.code.as_deref() == Some("history/foreign-sketch-fixed"));
-            assert_eq!(noted, projected);
+            for threads in [1, 4] {
+                let (part, report) = block_of_with_threads(&model, threads);
+                let sketches = part["design"]["sketches"].as_array().unwrap();
+                assert_eq!(sketches.len(), 1);
+                let kept = part["design"]["sketch_constraints"]
+                    .as_array()
+                    .map_or(0, Vec::len);
+                assert_eq!(kept, usize::from(!projected));
+                let notes: Vec<&str> = report
+                    .losses()
+                    .iter()
+                    .filter(|loss| loss.code.as_deref() == Some("history/foreign-sketch-fixed"))
+                    .map(|loss| loss.detail.as_str())
+                    .collect();
+                assert_eq!(notes.len(), usize::from(projected), "{notes:?}");
+                assert!(
+                    notes
+                        .iter()
+                        .all(|note| note.starts_with("Block: a sketch of another component")),
+                    "{notes:?}"
+                );
+            }
         }
     }
 
@@ -9026,6 +9312,9 @@ mod tests {
         assert!(reason_after(&[one], &[one], Some("f3d:Ground"), false)
             .contains("different components or places"));
         assert!(reason_after(&[one], &[one], Some("test:Shape"), false).contains("no stored state"));
+        // So does the Remove of a component, which can have a state of its own.
+        let remove = "f3d:D3DC9613-9714-4DBE-99C4-0A76DB3327F1";
+        assert!(reason_after(&[one], &[one], Some(remove), false).contains("no stored state"));
         assert!(reason(&[one, two], &[one, two]).contains("several parts"));
         assert!(reason(&[one], &[two]).contains("no part owns it"));
         assert!(reason(&[one], &[one]).contains("different components or places"));
@@ -9052,7 +9341,8 @@ mod tests {
     /// after `last`, where Block's body has changed when `changes` says so.
     fn consumed_history(last: impl FnOnce(&str) -> Value, changes: bool, x: f64) -> Model {
         use crate::design_history::tests as design;
-        let block = with_components(true).ir.geometry.bodies[0]
+        // The body of the cube the design is built on, which component_histories gives to Block.
+        let block = cadmpeg_ir::examples::unit_cube().unwrap().geometry.bodies[0]
             .id
             .as_str()
             .to_owned();
@@ -9082,7 +9372,14 @@ mod tests {
         wire["model"]["occurrences"][1]["transform"][0][3] = json!(x);
         let mut gone = wire["geometry"]["bodies"][0].clone();
         gone["id"] = json!(GONE);
-        let mut own = wire["geometry"]["bodies"][0].clone();
+        // Found by its id: the bodies are written in id order, so Block's need not be first.
+        let mut own = wire["geometry"]["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|body| body["id"] == block.as_str())
+            .unwrap()
+            .clone();
         own["name"] = json!("Before the cut");
         let state = |n: u32, base: Value, bodies: Value, removed: Value| {
             let mut records =
@@ -11320,6 +11617,132 @@ mod tests {
         let index = crate::design_history::states::StateIndex::new(&part.ir);
         let topology = index.input_topology(&design::feature_id(3)).unwrap();
         assert_eq!(topology["bodies"], json!([block]));
+    }
+
+    /// A slice of steps 1 and 4 keeps the sketch of step 2, which another component's step 3
+    /// uses too. No state is stored between the sketch and step 3.
+    #[test]
+    fn a_kept_sketch_brings_no_body_of_the_step_beside_it() {
+        use crate::design_history::tests as design;
+        let extrude =
+            |sketch| design::extrude(sketch, Some(design::blind(2.0)), design::new_body());
+        let ir = design::design_only(
+            vec![
+                design::feature(1, "Ours", extrude(1)),
+                design::feature(
+                    2,
+                    "Profile",
+                    json!({"kind": "sketch", "value": design::sketch_id(2)}),
+                ),
+                design::feature(3, "Theirs", extrude(2)),
+                design::feature(4, "Ours again", extrude(2)),
+            ],
+            vec![design::square_sketch(1, 1), design::square_sketch(2, 2)],
+            None,
+        );
+        let ours = serde_json::to_value(&ir.geometry).unwrap();
+        let mut text = ours.to_string();
+        for rows in ours.as_object().unwrap().values() {
+            for row in rows.as_array().unwrap() {
+                let id = row["id"].as_str().unwrap();
+                text = text.replace(&format!("\"{id}\""), &format!("\"{id}-other\""));
+            }
+        }
+        let theirs: Value = serde_json::from_str(&text).unwrap();
+        let mut both = ours.clone();
+        for (arena, rows) in both.as_object_mut().unwrap() {
+            rows.as_array_mut()
+                .unwrap()
+                .extend(theirs[arena].as_array().unwrap().iter().cloned());
+        }
+        let removed: Vec<Value> = theirs
+            .as_object()
+            .unwrap()
+            .iter()
+            .flat_map(|(arena, rows)| {
+                let kind = match arena.as_str() {
+                    "bodies" => "body",
+                    "vertices" => "vertex",
+                    name => name.strip_suffix('s').unwrap(),
+                };
+                rows.as_array()
+                    .unwrap()
+                    .iter()
+                    .map(move |row| json!({"kind": kind, "value": row["id"]}))
+            })
+            .collect();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["geometry"] = both;
+        let scope = wire["design"]["scopes"][0]["definition"].clone();
+        let bodies = json!([ours["bodies"][0]["id"], theirs["bodies"][0]["id"]]);
+        for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+            let own = definition["id"] == scope;
+            definition["bodies"] = if own { bodies.clone() } else { json!([]) };
+        }
+        let after =
+            |n| json!({"kind":"after","value":{"kind":"feature","value":design::feature_id(n)}});
+        wire["design"]["scopes"][0]["current"] =
+            json!([{"at": after(4), "bodies": bodies, "poses": [], "status": "current"}]);
+        // Step 4 moved a point of our body, and step 3 made the whole of theirs.
+        let mut moved = ours["points"][0].clone();
+        moved["position"]["x"] = json!(-4.0);
+        let nothing = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        let mut earlier = nothing.clone();
+        earlier["points"] = json!([moved]);
+        let state = |n: u32, base: Value, records: &Value, removed: &[Value]| {
+            json!({"id": format!("test:design:evaluation#after-{n}"), "scope": scope,
+                "status": "current", "of": {"kind": "state", "value": after(n)},
+                "content": {"base": base, "delta": {"records": records, "removed": removed,
+                    "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+        };
+        wire["design"]["evaluations"] = json!([
+            state(
+                3,
+                json!({"kind": "current", "value": after(4)}),
+                &earlier,
+                &[]
+            ),
+            state(
+                1,
+                json!({"kind": "evaluation", "value": "test:design:evaluation#after-3"}),
+                &nothing,
+                &removed
+            ),
+        ]);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let index = stored_states::Index::new(&ir).unwrap();
+        let members: Vec<String> = (1..5).map(design::feature_id).collect();
+        // The bodies of the states of a slice that keeps the steps `kept`.
+        let held = |kept: &[u32]| {
+            let kept: Vec<String> = kept.iter().map(|n| design::feature_id(*n)).collect();
+            let mut slice = ir.design.clone();
+            slice
+                .features
+                .retain(|feature| kept.iter().any(|id| id == feature.id.as_str()));
+            let scope = &ir.design.scopes[0];
+            let states = stored_states::retain(
+                &slice,
+                &serde_json::from_value(ours.clone()).unwrap(),
+                &ir,
+                &index,
+                &stored_states::Timeline {
+                    scope,
+                    configuration: None,
+                    members: &members,
+                    container: &scope.roots[0],
+                },
+            )
+            .unwrap();
+            assert!(!states.is_empty());
+            let text = serde_json::to_string(&states).unwrap();
+            (
+                text.contains(ours["bodies"][0]["id"].as_str().unwrap()),
+                text.contains("-other\""),
+            )
+        };
+        assert_eq!(held(&[1, 2, 4]), (true, false));
+        // The step that made the other body brings it.
+        assert_eq!(held(&[1, 2, 3, 4]), (true, true));
     }
 
     #[test]

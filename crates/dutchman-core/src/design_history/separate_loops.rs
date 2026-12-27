@@ -707,9 +707,116 @@ fn touching_chains(uses: &[(Value, P, P)]) -> Option<Vec<Vec<(usize, bool)>>> {
     (used.iter().all(|used| *used) && loops.len() + count == uses.len() + 1).then_some(loops)
 }
 
+/// A boundary's uses, each with its ends in use direction, and for each one its carrier and the
+/// used part of it.
+type Boundary<'a> = (Vec<(Value, P, P)>, Vec<(Curve<'a>, Curve<'a>)>);
+
+/// Whether a use runs a whole closed curve once around.
+fn full_turn((carrier, used): &(Curve, Curve)) -> bool {
+    let (a, b) = used.bounds();
+    carrier.closed() && b - a >= carrier.period() * (1. - 1e-12)
+}
+
+/// The point where two whole circles, or two ellipses of one shape, are tangent.
+fn tangency(a: Curve, b: Curve) -> Option<P> {
+    let (Curve::Round(c, r, ..), Curve::Round(d, s, ..), tolerance, ellipse) = chart(a, b)? else {
+        return None;
+    };
+    let to = sub(d, c);
+    let length = to.0.hypot(to.1);
+    if length <= tolerance {
+        return None;
+    }
+    let is = |distance: f64| (length - distance).abs() <= tolerance;
+    let reach = if is(r + s) || is(r - s) {
+        r
+    } else if is(s - r) {
+        -r
+    } else {
+        return None;
+    };
+    let p = (c.0 + reach * to.0 / length, c.1 + reach * to.1 / length);
+    Some(ellipse.map_or(p, |e| e.world(p)))
+}
+
+/// A boundary in which a whole closed curve meets the other uses: at a point where they join, or
+/// at the point where two whole curves are tangent. `None` when there is no such curve.
+///
+/// The seam of a closed curve is where its parameter starts, not where the boundary enters it.
+/// Each such circle or ellipse here starts and ends at the point where it meets the others, when
+/// there is exactly one, and keeps its row. This proves nothing about the rest of the curve.
+pub(super) fn restarted<'a>(
+    uses: &[(Value, P, P)],
+    spans: &[(Curve<'a>, Curve<'a>)],
+) -> Option<Boundary<'a>> {
+    let turns: Vec<usize> = spans
+        .iter()
+        .enumerate()
+        .filter(|(_, span)| full_turn(span))
+        .map(|(i, _)| i)
+        .collect();
+    if turns.is_empty() || uses.len() < 2 {
+        return None;
+    }
+    let mut corners = Corners::default();
+    for ((_, a, b), span) in uses.iter().zip(spans) {
+        if !full_turn(span) {
+            corners.number([a.0, a.1]);
+            corners.number([b.0, b.1]);
+        }
+    }
+    let mut out: Boundary = (uses.to_vec(), spans.to_vec());
+    let mut met = false;
+    for i in &turns {
+        let (carrier, used) = *spans.get(*i)?;
+        let on = |p: P| match used {
+            // Nothing is proved for a spline, so only a boundary that would close at its seam
+            // has to be found.
+            Curve::Spline(_, a, _) => near(used.at(a), p),
+            Curve::Round(c, r, ..) => {
+                let d = sub(p, c);
+                (d.0.hypot(d.1) - r).abs() <= EPS
+            }
+            _ => holds(used, p),
+        };
+        let joints = corners.points().iter().map(|[u, v]| (*u, *v));
+        let mut points: Vec<P> = joints.filter(|p| on(*p)).collect();
+        for j in turns.iter().filter(|j| *j != i) {
+            if let Some(p) = tangency(used, spans.get(*j)?.1) {
+                if !points.iter().any(|q| near(*q, p)) {
+                    points.push(p);
+                }
+            }
+        }
+        met |= !points.is_empty();
+        let ([p], false) = (points.as_slice(), matches!(used, Curve::Spline(..))) else {
+            continue;
+        };
+        let t = used.parameter(*p)?;
+        if let (Some((_, start, end)), Some((_, part))) = (out.0.get_mut(*i), out.1.get_mut(*i)) {
+            (*start, *end) = (*p, *p);
+            *part = carrier.span(t, t + TAU);
+        }
+    }
+    met.then_some(out)
+}
+
+/// The distance from a point to a curve, or less: an ellipse is measured in the coordinates where
+/// it is a circle, as in [`chart`].
+fn clearance(p: P, curve: Curve) -> f64 {
+    match curve {
+        Curve::Oval(e) => {
+            let round = Curve::Round((0., 0.), 1., e.start, e.end, false);
+            e.radii.1 * distance(e.local(p), round)
+        }
+        curve => distance(p, curve),
+    }
+}
+
 /// Whether one loop lies inside another that it touches at most in single points. Read at the
-/// middle of the curve that is farthest from the other loop there.
-fn lies_inside(ring: &[Piece], other: &[Piece]) -> Option<bool> {
+/// middle of the curve that is farthest from the other loop there. `measure` never gives more
+/// than the distance.
+fn lies_inside(ring: &[Piece], other: &[Piece], measure: fn(P, Curve) -> f64) -> Option<bool> {
     let (_, p) = ring
         .iter()
         .map(|piece| {
@@ -717,7 +824,7 @@ fn lies_inside(ring: &[Piece], other: &[Piece]) -> Option<bool> {
             let p = piece.curve.at((a + b) / 2.);
             let clear = other
                 .iter()
-                .map(|piece| distance(p, piece.curve))
+                .map(|piece| measure(p, piece.curve))
                 .fold(f64::INFINITY, f64::min);
             (clear, p)
         })
@@ -735,7 +842,11 @@ pub(super) enum Touching {
 }
 
 /// The loops of a boundary that touch in single points, proved from their exact curves.
-fn touching_meaning(rings: &[Vec<Piece>], hole: bool) -> Result<Touching, String> {
+fn touching_meaning(
+    rings: &[Vec<Piece>],
+    hole: bool,
+    measure: fn(P, Curve) -> f64,
+) -> Result<Touching, String> {
     prove_contacts(rings, true)?;
     let total: usize = rings.iter().map(Vec::len).sum();
     if total.saturating_mul(total) > MAX_COMPARISONS {
@@ -745,7 +856,7 @@ fn touching_meaning(rings: &[Vec<Piece>], hole: bool) -> Result<Touching, String
     let mut around = Vec::new();
     for (i, ring) in rings.iter().enumerate() {
         for (j, other) in rings.iter().enumerate() {
-            if i != j && lies_inside(ring, other).ok_or(UNPROVED)? {
+            if i != j && lies_inside(ring, other, measure).ok_or(UNPROVED)? {
                 around.push((i, j));
             }
         }
@@ -803,12 +914,30 @@ pub(super) fn touching(
     spans: &[(Curve, Curve)],
     hole: bool,
 ) -> Option<Touching> {
+    touching_by(uses, spans, hole, distance)
+}
+
+/// [`touching`] for a boundary that has no other reading. Ellipses are measured too.
+pub(super) fn touching_turns(
+    uses: &[(Value, P, P)],
+    spans: &[(Curve, Curve)],
+    hole: bool,
+) -> Option<Touching> {
+    touching_by(uses, spans, hole, clearance)
+}
+
+fn touching_by(
+    uses: &[(Value, P, P)],
+    spans: &[(Curve, Curve)],
+    hole: bool,
+    measure: fn(P, Curve) -> f64,
+) -> Option<Touching> {
     let rings = touching_chains(uses)?
         .iter()
         .map(|steps| pieces(steps, uses, spans))
         .collect::<Option<Vec<_>>>()?;
     let named = |why| format!("its loops touch in single points, and {why}");
-    Some(match touching_meaning(&rings, hole) {
+    Some(match touching_meaning(&rings, hole, measure) {
         Ok(Touching::NotOneRegion(why)) => Touching::NotOneRegion(named(why)),
         Ok(read) => read,
         Err(why) => Touching::Unproved(named(why)),
@@ -1114,7 +1243,7 @@ mod tests {
             "ends":[{"u":from.0,"v":from.1},{"u":to.0,"v":to.1}]}})
     }
     fn region(boundary: &[Value], curves: &Curves, hole: bool) -> Result<(Loops, bool), String> {
-        region_loops(&json!(boundary), curves, &BTreeMap::new(), hole)
+        region_loops(&json!(boundary), curves, &BTreeMap::new(), hole, false)
     }
     /// The outline and its holes, with twice the area each encloses.
     fn holed(boundary: &[Value], curves: &Curves) -> (f64, Vec<f64>) {
@@ -1392,6 +1521,345 @@ mod tests {
         }
         let error = region(&boundary, &curves, false).unwrap_err();
         assert!(error.contains("the region on both sides"), "{error}");
+    }
+
+    /// [`region`] for a source that lists the uses of a boundary as one closed walk.
+    fn walked(boundary: &[Value], curves: &Curves, hole: bool) -> Result<(Loops, bool), String> {
+        region_loops(&json!(boundary), curves, &BTreeMap::new(), hole, true)
+    }
+    fn whole(id: &str, reversed: bool) -> Value {
+        json!({"entity":id,"reversed":reversed})
+    }
+    /// Twice the area of the outline of a walked boundary, and of its holes from the largest.
+    fn walked_areas(boundary: &[Value], curves: &Curves) -> (f64, Vec<f64>) {
+        let read = walked(boundary, curves, false);
+        let Ok((Loops::Holed { outer, holes }, true)) = &read else {
+            panic!("an outline and the holes that touch it: {read:?}")
+        };
+        let mut holes: Vec<f64> = holes.iter().map(|hole| used_area(hole, curves)).collect();
+        holes.sort_by(f64::total_cmp);
+        (used_area(outer, curves), holes)
+    }
+    /// [`plate_with_two_tangent_holes`] with one use of each circle, once around from its
+    /// touch point.
+    fn plate_with_two_whole_circles() -> (Vec<Value>, Curves) {
+        let (mut boundary, curves) = plate_with_two_tangent_holes();
+        for id in ["low", "high"] {
+            let at = boundary.iter().position(|row| row["entity"] == id).unwrap();
+            boundary[at] = whole(id, true);
+            boundary.remove(at + 1);
+        }
+        assert_eq!(boundary.len(), 8);
+        (boundary, curves)
+    }
+    /// A 20 mm plate with its bottom side divided at (10, 0), and one more curve walked there.
+    fn plate_touched_at_the_bottom(curve: Value, reversed: bool) -> (Vec<Value>, Curves) {
+        let mut curves = rectangle("side", (0., 0.), (20., 20.));
+        curves.push(("round".into(), curve));
+        let boundary = vec![
+            part("side0", (0., 0.), (10., 0.), false),
+            whole("round", reversed),
+            part("side0", (10., 0.), (20., 0.), false),
+            whole("side1", false),
+            whole("side2", false),
+            whole("side3", false),
+        ];
+        (boundary, curves.into_iter().collect())
+    }
+
+    #[test]
+    fn a_whole_circle_in_a_walk_is_the_hole_its_two_halves_are() {
+        let (mut plate, curves) = plate_with_two_whole_circles();
+        let read = walked(&plate, &curves, false).unwrap();
+        let (Loops::Holed { holes, .. }, true) = &read else {
+            panic!("an outline and the holes that touch it: {read:?}")
+        };
+        for id in ["low", "high"] {
+            let hole = json!([{"entity":id,"interval":[0.,TAU],"reversed":true}]);
+            assert!(holes.contains(&hole), "{holes:?}");
+        }
+        // The walk may start anywhere, with either circle first or last too.
+        for _ in 0..plate.len() {
+            plate.rotate_left(1);
+            let (outer, holes) = walked_areas(&plate, &curves);
+            assert!((outer - 800.).abs() < 1e-9, "{outer}");
+            assert_eq!(holes.len(), 2);
+            assert!((holes[0] + 50. * PI).abs() < 1e-9, "{holes:?}");
+            assert!((holes[1] + 18. * PI).abs() < 1e-9, "{holes:?}");
+        }
+        // A source that promises no such walk keeps its refusal.
+        assert!(region(&plate, &curves, false).is_err());
+    }
+
+    #[test]
+    fn a_circle_in_two_halves_keeps_its_pieces_in_a_walk() {
+        // The circle touches a slanted side, at an angle that no even division of a turn meets.
+        let corners = [
+            (-5., -10.),
+            (11., 2.),
+            (11., 20.),
+            (-20., 20.),
+            (-20., -10.),
+        ];
+        let mut curves: Curves = (0..5)
+            .map(|i| (format!("s{i}"), line(corners[i], corners[(i + 1) % 5])))
+            .collect();
+        curves.insert("round".into(), circle((0., 0.), 5.));
+        let (touch, far) = ((3., -4.), (-3., 4.));
+        let walk = |round: &[Value]| {
+            let mut walk = vec![part("s0", corners[0], touch, false)];
+            walk.extend_from_slice(round);
+            walk.push(part("s0", touch, corners[1], false));
+            walk.extend(["s1", "s2", "s3", "s4"].map(|id| whole(id, false)));
+            walk
+        };
+        let mut halves = walk(&[
+            part("round", far, touch, true),
+            part("round", touch, far, true),
+        ]);
+        for _ in 0..halves.len() {
+            halves.rotate_left(1);
+            let read = walked(&halves, &curves, false).unwrap();
+            // Exactly what a boundary that is not known to be a walk gives.
+            assert_eq!(read, region(&halves, &curves, false).unwrap());
+            let (Loops::Holed { holes, .. }, true) = &read else {
+                panic!("an outline and the hole that touches it: {read:?}")
+            };
+            assert_eq!(holes.len(), 1);
+            assert_eq!(holes[0].as_array().unwrap().len(), 2, "{holes:?}");
+        }
+        // One use of the whole circle bounds the same areas.
+        let (outer, holes) = walked_areas(&halves, &curves);
+        let (same, whole_holes) = walked_areas(&walk(&[whole("round", true)]), &curves);
+        assert!((outer - same).abs() < 1e-9, "{outer} {same}");
+        assert!((holes[0] + 50. * PI).abs() < 1e-9, "{holes:?}");
+        assert!((whole_holes[0] + 50. * PI).abs() < 1e-9, "{whole_holes:?}");
+    }
+
+    #[test]
+    fn a_whole_circle_can_touch_a_circle_that_is_walked_in_pieces() {
+        // The first circle stands on the bottom side, and the second on top of the first, which
+        // is divided at both contacts.
+        let (mut boundary, mut curves) = plate_touched_at_the_bottom(circle((10., 3.), 3.), true);
+        curves.insert("above".into(), circle((10., 8.), 2.));
+        let pieces = [
+            part("round", (10., 6.), (10., 0.), true),
+            whole("above", true),
+            part("round", (10., 0.), (10., 6.), true),
+        ];
+        drop(boundary.splice(1..2, pieces));
+        for _ in 0..boundary.len() {
+            boundary.rotate_left(1);
+            let (outer, holes) = walked_areas(&boundary, &curves);
+            assert!((outer - 800.).abs() < 1e-9, "{outer}");
+            assert_eq!(holes.len(), 2);
+            assert!((holes[0] + 18. * PI).abs() < 1e-9, "{holes:?}");
+            assert!((holes[1] + 8. * PI).abs() < 1e-9, "{holes:?}");
+        }
+        // Beside each other, one in halves and one whole.
+        let (mut boundary, curves) = plate_with_two_tangent_holes();
+        let at = boundary
+            .iter()
+            .position(|row| row["entity"] == "high")
+            .unwrap();
+        drop(boundary.splice(at..at + 2, [whole("high", true)]));
+        let (outer, holes) = walked_areas(&boundary, &curves);
+        assert!((outer - 800.).abs() < 1e-9, "{outer}");
+        assert_eq!(holes.len(), 2);
+    }
+
+    #[test]
+    fn an_ellipse_in_pieces_keeps_the_walk_that_is_read_already() {
+        let oval = json!({"kind":"ellipse","center":{"u":10.,"v":2.},"major_angle":0.,
+            "major_radius":4.,"minor_radius":2.});
+        let (mut boundary, curves) = plate_touched_at_the_bottom(oval, true);
+        let pieces = [
+            part("round", (10., 4.), (10., 0.), true),
+            part("round", (10., 0.), (10., 4.), true),
+        ];
+        drop(boundary.splice(1..2, pieces));
+        let (mut kept, mut found) = (0, 0);
+        for _ in 0..boundary.len() {
+            boundary.rotate_left(1);
+            if let Ok(read) = region(&boundary, &curves, false) {
+                assert!(matches!(read, (Loops::One(_), false)), "{read:?}");
+                assert_eq!(walked(&boundary, &curves, false).unwrap(), read);
+                kept += 1;
+            } else {
+                let (_, holes) = walked_areas(&boundary, &curves);
+                assert!((holes[0] + 16. * PI).abs() < 1e-9, "{holes:?}");
+                found += 1;
+            }
+        }
+        assert!(kept > 0 && found > 0, "{kept} {found}");
+    }
+
+    #[test]
+    fn the_direction_of_a_whole_circle_may_be_unstated_but_not_contradict_the_walk() {
+        let (plate, curves) = plate_with_two_whole_circles();
+        let expected = walked(&plate, &curves, false).unwrap();
+        // The circle lies inside the outline, so it is a hole whichever way it would run.
+        let mut unstated = plate.clone();
+        for row in &mut unstated {
+            if curves[row["entity"].as_str().unwrap()]["kind"] == "circle" {
+                row.as_object_mut().unwrap().remove("reversed");
+            }
+        }
+        assert_eq!(walked(&unstated, &curves, false).unwrap(), expected);
+        let nothing_stated = without_directions(&plate);
+        assert_eq!(walked(&nothing_stated, &curves, false).unwrap(), expected);
+        // The same walk backwards.
+        let mut back = plate.clone();
+        back.reverse();
+        for row in &mut back {
+            row["reversed"] = json!(row["reversed"] == false);
+        }
+        let (outer, holes) = walked_areas(&back, &curves);
+        assert!((outer - 800.).abs() < 1e-9, "{outer}");
+        assert_eq!(holes.len(), 2);
+        // One circle against the rest of the walk puts the region on both of its sides.
+        let mut mixed = plate;
+        for row in &mut mixed {
+            if row["entity"] == "low" {
+                row["reversed"] = json!(false);
+            }
+        }
+        for _ in 0..mixed.len() {
+            mixed.rotate_left(1);
+            let error = walked(&mixed, &curves, false).unwrap_err();
+            assert!(error.contains("the region on both sides"), "{error}");
+        }
+    }
+
+    #[test]
+    fn whole_circles_that_touch_only_each_other_are_read_from_their_contact() {
+        // The contact is the seam of both circles first, and then of neither.
+        for (inner, outer) in [
+            ((6., 0.), (0., 0.)),
+            ((0., -6.), (0., 0.)),
+            ((3.6, 4.8), (0., 0.)),
+        ] {
+            let curves: Curves = [
+                ("big".to_owned(), circle(outer, 10.)),
+                ("small".to_owned(), circle(inner, 4.)),
+            ]
+            .into();
+            for boundary in [
+                [whole("big", false), whole("small", true)],
+                [whole("small", true), whole("big", false)],
+            ] {
+                assert_eq!(
+                    walked(&boundary, &curves, false).unwrap(),
+                    (
+                        Loops::Holed {
+                            outer: json!([{"entity":"big","interval":[0.,TAU],"reversed":false}]),
+                            holes: vec![
+                                json!([{"entity":"small","interval":[0.,TAU],"reversed":true}])
+                            ],
+                        },
+                        true
+                    )
+                );
+            }
+        }
+        // Side by side they are two holes, but not one region.
+        let curves: Curves = [
+            ("a".to_owned(), circle((0., 0.), 1.)),
+            ("b".to_owned(), circle((0., 3.), 2.)),
+        ]
+        .into();
+        let boundary = [whole("a", true), whole("b", true)];
+        let read = walked(&boundary, &curves, true).unwrap();
+        assert!(
+            matches!(&read, (Loops::Several(holes), true) if holes.len() == 2),
+            "{read:?}"
+        );
+        let error = walked(&boundary, &curves, false).unwrap_err();
+        assert!(error.contains("do not all lie inside one"), "{error}");
+    }
+
+    #[test]
+    fn separate_loops_stay_separate_in_a_walk() {
+        let mut all = rectangle("side", (0., 0.), (20., 20.));
+        all.push(("round".into(), circle((10., 10.), 3.)));
+        all.push(("small".into(), circle((10., 15.), 1.)));
+        let (boundary, curves) = select(all);
+        let boundary = boundary.as_array().unwrap();
+        let read = walked(boundary, &curves, false).unwrap();
+        assert!(
+            matches!(&read, (Loops::Holed { holes, .. }, false) if holes.len() == 2),
+            "{read:?}"
+        );
+        assert_eq!(read, region(boundary, &curves, false).unwrap());
+    }
+
+    #[test]
+    fn a_whole_circle_that_does_more_than_touch_a_joint_is_refused() {
+        // Through the joint and across the side, and from outside, where only the point joins it.
+        for (center, radius, why) in [
+            ((12., 2.), 8_f64.sqrt(), "touch or cross"),
+            ((10., -3.), 3., "do not all lie inside one"),
+        ] {
+            for reversed in [false, true] {
+                let (mut boundary, curves) =
+                    plate_touched_at_the_bottom(circle(center, radius), reversed);
+                for _ in 0..boundary.len() {
+                    boundary.rotate_left(1);
+                    let error = walked(&boundary, &curves, false).unwrap_err();
+                    assert!(error.contains(why), "{error}");
+                    assert!(error.contains("not supported yet"), "{error}");
+                }
+            }
+        }
+        // It touches the left side too, which is divided there or not.
+        for divided in [false, true] {
+            let (mut boundary, curves) = plate_touched_at_the_bottom(circle((10., 10.), 10.), true);
+            boundary.truncate(3);
+            boundary.push(whole("side1", false));
+            boundary.push(whole("side2", false));
+            if divided {
+                boundary.push(part("side3", (0., 20.), (0., 10.), false));
+                boundary.push(part("side3", (0., 10.), (0., 0.), false));
+            } else {
+                boundary.push(whole("side3", false));
+            }
+            for _ in 0..boundary.len() {
+                boundary.rotate_left(1);
+                let error = walked(&boundary, &curves, false).unwrap_err();
+                assert!(error.contains("touch or cross"), "{error}");
+            }
+        }
+        // It touches the side where the walk does not divide it.
+        let (mut boundary, curves) = plate_touched_at_the_bottom(circle((10., 3.), 3.), true);
+        boundary.remove(2);
+        boundary[0] = whole("side0", false);
+        let error = walked(&boundary, &curves, false).unwrap_err();
+        assert!(error.contains("touch or cross"), "{error}");
+    }
+
+    #[test]
+    fn a_whole_ellipse_that_touches_the_outline_is_its_hole_but_a_spline_is_not_proved() {
+        // Its lowest point, not its seam, is at the joint.
+        let oval = json!({"kind":"ellipse","center":{"u":10.,"v":2.},"major_angle":0.,
+            "major_radius":4.,"minor_radius":2.});
+        let (mut boundary, curves) = plate_touched_at_the_bottom(oval, true);
+        for _ in 0..boundary.len() {
+            boundary.rotate_left(1);
+            let (outer, holes) = walked_areas(&boundary, &curves);
+            assert!((outer - 800.).abs() < 1e-9, "{outer}");
+            assert_eq!(holes.len(), 1);
+            assert!((holes[0] + 16. * PI).abs() < 1e-9, "{holes:?}");
+        }
+        // A closed cubic that starts and ends at the joint.
+        let drop = json!({"kind":"nurbs","curve":{"degree":3,"periodic":false,
+            "knots":[0.,0.,0.,0.,1.,1.,1.,1.],"poles":{"kind":"polynomial","points":[
+                {"u":10.,"v":0.},{"u":16.,"v":4.},{"u":4.,"v":4.},{"u":10.,"v":0.}]}}});
+        let (mut boundary, curves) = plate_touched_at_the_bottom(drop, false);
+        for _ in 0..boundary.len() {
+            boundary.rotate_left(1);
+            let error = walked(&boundary, &curves, false).unwrap_err();
+            assert!(error.contains("not proved for these curves"), "{error}");
+        }
     }
 
     #[test]

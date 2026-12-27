@@ -1877,11 +1877,10 @@ impl SolidCraftWriter {
                  bodies could not be compared with the original"
             ),
         };
-        let message = compared.unsure.iter().fold(message, |message, why| {
-            format!(
-                "{message}; {why}, but the state the source stores there can lack its last changes"
-            )
-        });
+        let message = compared
+            .unsure
+            .iter()
+            .fold(message, |message, why| format!("{message}; {why}"));
         Ok(Check::Partial(match unchecked {
             0 if compared.finished => {
                 format!("{message}; the bodies they make match the original's finished bodies")
@@ -1921,6 +1920,8 @@ impl SolidCraftWriter {
         let calls = work::Budget::calls(self.timeout, "partial-prefix evaluator calls");
         let mut checkpoint_verified = false;
         let mut final_difference = None;
+        // What that replay made, for the shorter histories tried after it.
+        let mut difference: Option<kept_steps::Difference> = None;
         // The source's own states are compared with the replay once: cutting the history
         // afterwards changes none of the steps before the cut.
         let mut walked: Option<StateWalk> = None;
@@ -1959,7 +1960,9 @@ impl SolidCraftWriter {
                     .ok()
                     .map(|history| self.state_walk(model, history, step))
                     .unwrap_or_default();
-                let stop = walk.stop.clone();
+                // The finished shape differs, and nothing says that a body holding several of the
+                // source's is not the reason.
+                let stop = walk.stop.clone().or_else(|| walk.apart.clone());
                 walked = Some(walk);
                 let some_bodies = mapping
                     .result
@@ -2041,6 +2044,9 @@ impl SolidCraftWriter {
                                 // as not compared.
                                 if !only_body_stop(mapping, &confirmed) {
                                     final_difference = Some(why.clone());
+                                    difference = mapping.result.as_ref().ok().and_then(|whole| {
+                                        kept_steps::Difference::measure(self, model, whole, step)
+                                    });
                                     Self::omit_last_edit(
                                         mapping,
                                         format!(
@@ -2220,7 +2226,18 @@ impl SolidCraftWriter {
                         let matches = verify::bodies_match(stored, bodies.as_deref())
                             && (checkpoint_verified
                                 || verify::recorded_shape_matches(stored, bodies.as_deref()));
-                        if !matches || conflict.is_some() {
+                        // Else its bodies can all be finished ones. Its steps then stay as not
+                        // compared. A stored state that differs has the last word.
+                        let spared = !matches
+                            && differs.is_none()
+                            && conflict.is_none()
+                            && walked.as_ref().is_none_or(|walk| {
+                                Compared::of(history, Some(walk), false).unsure.is_empty()
+                            })
+                            && difference
+                                .as_ref()
+                                .is_some_and(|whole| whole.spares(self, model, history, step));
+                        if !spared && (!matches || conflict.is_some()) {
                             if shorter_prefixes.charge().is_ok() {
                                 Self::omit_last_edit(
                                     mapping,
@@ -2237,7 +2254,21 @@ impl SolidCraftWriter {
                     // A Fusion design states the bodies step by step, so each step stands on
                     // its own: a later one that agrees says nothing about a region before it.
                     let rows = walked.as_ref().map(|walk| walk.confirmed.clone());
-                    if !confirmed && unconfirmed_stop(mapping, &rows.unwrap_or_default()) {
+                    // Where the source states every body it has at this point and the replay
+                    // holds more, a whole sketch may have built one the source doesn't have.
+                    let surplus = !history.unconfirmed.is_empty()
+                        && history::stored_states::steps(history)
+                            .last()
+                            .and_then(|(_, row)| history.stored_states.get(row))
+                            .zip(bodies.as_ref())
+                            .is_some_and(|(stored, bodies)| {
+                                stored.complete
+                                    && !stored.may_be_short
+                                    && stored.bodies.len() < bodies.len()
+                            });
+                    if (!confirmed || surplus)
+                        && unconfirmed_stop(mapping, &rows.unwrap_or_default())
+                    {
                         continue;
                     }
                     // Matching centers cannot tell the two sides of a sheet apart.
@@ -2296,6 +2327,18 @@ impl SolidCraftWriter {
                             "history/body-mismatch",
                             &why,
                         );
+                        // Before a body that holds several of the source's, as above.
+                        let apart = walked.as_mut().and_then(|walk| walk.apart.take());
+                        let kept = |row: usize| {
+                            mapping
+                                .features
+                                .get(row)
+                                .is_some_and(|step| step.status == FeatureStatus::Mapped)
+                        };
+                        if let Some((source, reason)) = apart.filter(|(row, _)| kept(*row)) {
+                            history::shorten(mapping, source, reason);
+                            continue;
+                        }
                         let why = format!("replay differs ({why})");
                         if Self::stop_after_confirmed(mapping, walked.as_ref(), &why) {
                             continue;
@@ -2325,8 +2368,7 @@ impl SolidCraftWriter {
                     }
                     if whole {
                         compared
-                            .confirmed
-                            .extend(history::unchanged_corners(mapping));
+                            .confirm_corners(history::unchanged_corners(mapping), walked.as_ref());
                     }
                     return Ok(Check::Partial(format!("{summary}; retained features replay in SolidCraft; the full history is not verified")));
                 }
@@ -2391,15 +2433,23 @@ impl SolidCraftWriter {
         };
         let steps = history::stored_states::steps(history);
         let (agreements, holes, replays) = self.compared_states(model, history, step, &cli, &steps);
+        // From the first replayed body that holds several stored ones on, nothing is confirmed.
+        let sure = agreements
+            .iter()
+            .position(|agreement| matches!(agreement, Agreement::Together { .. }))
+            .unwrap_or(steps.len());
+        walk.unproven = steps.iter().skip(sure).map(|(_, row)| *row).collect();
         walk.confirmed = steps
             .iter()
             .zip(&agreements)
+            .take(sure)
             .filter(|(_, agreement)| matches!(agreement, Agreement::Matches { shape: true }))
             .map(|((_, row), _)| *row)
             .collect();
         walk.holes_proven = steps
             .iter()
             .enumerate()
+            .take(sure)
             .filter(|(at, _)| holes.contains(at))
             .map(|(_, (_, row))| *row)
             .collect();
@@ -2420,12 +2470,19 @@ impl SolidCraftWriter {
             .iter()
             .zip(&agreements)
             .enumerate()
-            .filter(|(at, _)| short(*at))
-            .filter_map(|(_, ((id, row), agreement))| match agreement {
-                Agreement::Differs(why) => {
-                    Some((*row, format!("{}: {why}", step_name(history, *id))))
+            .filter_map(|(at, ((id, row), agreement))| {
+                let name = step_name(history, *id);
+                match agreement {
+                    Agreement::Differs(why) if short(at) => Some((
+                        *row,
+                        format!(
+                            "{name}: {why}, but the state the source stores there can lack its \
+                             last changes"
+                        ),
+                    )),
+                    Agreement::Together { why, .. } => Some((*row, format!("{name}: {why}"))),
+                    _ => None,
                 }
-                _ => None,
             })
             .collect();
         let cut = verify::states::cut(&agreements, short, import);
@@ -2437,27 +2494,40 @@ impl SolidCraftWriter {
             walk.stop = steps.get(at).map(|(_, row)| (*row, reason));
             return walk;
         }
-        let Some(cut) = cut else {
-            return walk;
+        let stop = |agreements: &[Agreement], cut: verify::states::Cut| {
+            let (Some((first, row)), Some((id, _)), Some(Agreement::Differs(why))) = (
+                steps.get(cut.before),
+                steps.get(cut.differs),
+                agreements.get(cut.differs),
+            ) else {
+                return None;
+            };
+            let mut reason = format!(
+                "{}: body differs from the source after this feature: {why}",
+                step_name(history, *id)
+            );
+            if cut.before != cut.differs {
+                reason.push_str(&format!(
+                    "; the steps from {} on could not be checked",
+                    step_name(history, *first)
+                ));
+            }
+            Some((*row, reason))
         };
-        let (Some((first, row)), Some((id, _)), Some(Agreement::Differs(why))) = (
-            steps.get(cut.before),
-            steps.get(cut.differs),
-            agreements.get(cut.differs),
-        ) else {
-            return walk;
-        };
-        let mut reason = format!(
-            "{}: body differs from the source after this feature: {why}",
-            step_name(history, *id)
-        );
-        if cut.before != cut.differs {
-            reason.push_str(&format!(
-                "; the steps from {} on could not be checked",
-                step_name(history, *first)
-            ));
+        if let Some(cut) = cut {
+            walk.stop = stop(&agreements, cut);
+        } else if sure < steps.len() {
+            // Where the history stops when the bodies are counted.
+            let apart: Vec<Agreement> = agreements
+                .into_iter()
+                .map(|agreement| match agreement {
+                    Agreement::Together { apart, .. } => Agreement::Differs(apart),
+                    agreement => agreement,
+                })
+                .collect();
+            walk.apart =
+                verify::states::cut(&apart, short, import).and_then(|cut| stop(&apart, cut));
         }
-        walk.stop = Some((*row, reason));
         walk
     }
 
@@ -2574,10 +2644,14 @@ impl SolidCraftWriter {
             }
         }
         // The search skips steps. A Boolean before the first difference that changes the source
-        // may be where it began, which only the replays on both sides of it can tell.
-        let differs = agreements
-            .iter()
-            .position(|agreement| matches!(agreement, Agreement::Differs(_)));
+        // may be where it began, which only the replays on both sides of it can tell. So may one
+        // before a body that agrees only with several taken together.
+        let differs = agreements.iter().position(|agreement| {
+            matches!(
+                agreement,
+                Agreement::Differs(_) | Agreement::Together { .. }
+            )
+        });
         for at in (1..=differs.unwrap_or(0)).rev() {
             if boolean_change(history, steps, at).is_none() {
                 continue;
@@ -4190,13 +4264,20 @@ fn boolean_change<'a>(
 struct StateWalk {
     /// The source row to stop before, and why, when a step differs.
     stop: Option<(usize, String)>,
+    /// The same when no step differs, but one replayed body holds several stored ones and agrees
+    /// with them only taken together: where to stop before that, once the finished shape or the
+    /// kept steps turn out to differ.
+    apart: Option<(usize, String)>,
+    /// The source rows from such a body on. Nothing confirms them.
+    unproven: history::Confirmed,
     /// The source rows after which every stored body agreed in place and in shape. A step that
     /// was merely compared without conflict confirms nothing.
     confirmed: history::Confirmed,
     /// Those of them, or others, whose stored state also proves that no hole was filled.
     holes_proven: history::Confirmed,
     /// The source rows whose step differs from a stored state that may be short of the step's
-    /// last changes, and how. Such a difference confirms nothing.
+    /// last changes, or agrees with several stored bodies only taken together, and how. That
+    /// confirms nothing.
     unsure: Vec<(usize, String)>,
 }
 
@@ -4205,7 +4286,7 @@ struct StateWalk {
 struct Compared {
     /// The kept source rows whose bodies match the source's.
     confirmed: history::Confirmed,
-    /// The differences found at kept steps whose stored state may be short.
+    /// What `unsure` of the walk says about the kept steps.
     unsure: Vec<String>,
     /// Whether `confirmed` rests on the original's finished bodies, not on stored states.
     finished: bool,
@@ -4231,6 +4312,7 @@ impl Compared {
             .iter()
             .filter(|row| end || walk.is_some_and(|walk| walk.confirmed.contains(row)))
             .filter(|row| unsure.iter().all(|(differs, _)| differs != *row))
+            .filter(|row| walk.is_none_or(|walk| !walk.unproven.contains(row)))
             .copied()
             .collect();
         Self {
@@ -4238,6 +4320,18 @@ impl Compared {
             unsure: unsure.into_iter().map(|(_, why)| why.clone()).collect(),
             finished: false,
         }
+    }
+
+    /// Confirms the rows `corners`, sheet-metal corners that change no shape, where every body
+    /// matches. They write no feature, so `walk` doesn't list them: those after the first row it
+    /// leaves unproven are unproven too.
+    fn confirm_corners(&mut self, corners: Vec<usize>, walk: Option<&StateWalk>) {
+        let end = walk.and_then(|walk| walk.unproven.first());
+        self.confirmed.extend(
+            corners
+                .into_iter()
+                .filter(|row| end.is_none_or(|end| row < end)),
+        );
     }
 }
 
@@ -4540,6 +4634,14 @@ fn sketches_only(model: &Model) -> bool {
     };
     let onshape_sketches = onshape_rows::rows(model, "sketches");
     let onshape_features = onshape_rows::rows(model, "features");
+    // A step past the rollback bar is not built either. It counts only where no body is stored.
+    let rolled_back = std::cell::OnceCell::new();
+    let is_rolled_back = |id: &str| {
+        model.ir.geometry.bodies.is_empty()
+            && rolled_back
+                .get_or_init(|| history::rolled_back_features(model))
+                .contains(id)
+    };
     model.assembly.is_none()
         && model.source_step.is_none()
         && (!model.ir.design.sketches.is_empty() || !onshape_sketches.is_empty())
@@ -4561,6 +4663,10 @@ fn sketches_only(model: &Model) -> bool {
                             | "reference_image"
                     )
                 )
+                || feature
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .is_some_and(is_rolled_back)
         })
         && onshape_features.iter().all(|feature| {
             feature.get("suppressed").and_then(Value::as_bool) == Some(true)
@@ -4580,6 +4686,26 @@ fn sketches_only(model: &Model) -> bool {
                 )
         })
         && matches!(step::geometry_restatable(model), Err(Error::NoGeometry(_)))
+}
+
+/// Names each step the source's rollback bar leaves out, and what was written of it.
+fn report_rolled_back(model: &Model, steps: &[FeatureOutcome], report: &mut Report) {
+    let rolled_back = history::rolled_back_features(model);
+    for step in steps.iter().filter(|step| {
+        step.source_id
+            .as_ref()
+            .is_some_and(|id| rolled_back.contains(id))
+    }) {
+        report.push(
+            Severity::Info,
+            format!("feature \"{}\"", step.name.as_deref().unwrap_or(&step.kind)),
+            if step.status == FeatureStatus::Mapped {
+                "rolled back in the source; written past the timeline marker"
+            } else {
+                "rolled back in the source; not written"
+            },
+        );
+    }
 }
 
 /// Whether any part `assembly` places, at any depth, has geometry SolidCraft can import.
@@ -4627,6 +4753,19 @@ fn empty_assembly(model: &Model) -> bool {
         .assembly
         .as_ref()
         .is_some_and(|assembly| assembly.placements.is_empty())
+}
+
+/// Whether a timeline holding this step's outcome is complete: the step is written, needs no
+/// feature, or does nothing in the source.
+fn step_maps(step: &FeatureOutcome) -> bool {
+    match step.status {
+        FeatureStatus::Mapped | FeatureStatus::NotNeeded => true,
+        FeatureStatus::LeftOut => matches!(
+            step.reason.as_deref(),
+            Some("suppressed in the source" | "changes no geometry in the source")
+        ),
+        FeatureStatus::Blocked | FeatureStatus::Frozen => false,
+    }
 }
 
 /// What the report says of a part that holds sketches and no solids or surfaces.
@@ -5082,6 +5221,141 @@ impl SolidCraftWriter {
 }
 
 impl SolidCraftWriter {
+    /// The design of a mesh-only model with its timeline and what writing it reported, or why
+    /// the timeline would show something the source does not hold.
+    fn mesh_timeline(
+        &self,
+        model: &Model,
+        history: &history::History,
+        bodies: &[mesh::MeshBody],
+    ) -> Result<Result<(Vec<u8>, Report), String>, Error> {
+        if let Some(step) = history.first_solid_step() {
+            return Ok(Err(format!(
+                "step \"{step}\" builds a solid and the design holds none to compare it with"
+            )));
+        }
+        let mut named = std::collections::BTreeSet::new();
+        if !history::mesh_step_sources(model)
+            .into_iter()
+            .all(|id| named.insert(id))
+        {
+            return Ok(Err("a mesh is in more than one mesh import step".to_owned()));
+        }
+        mesh::check_range(bodies)?;
+        let mut written = Report::default();
+        let stand_up = self.should_stand_up();
+        let bytes =
+            self.history_design_report(model, history, "", Live::Whole, stand_up, &mut written)?;
+        let bytes = mesh::add_to_container(&bytes, model, bodies, stand_up, &mut written)?;
+        if !mesh::shows_each_once(&bytes, bodies)? {
+            return Ok(Err(
+                "the timeline does not show each of the source's mesh bodies once".to_owned(),
+            ));
+        }
+        Ok(Ok((bytes, written)))
+    }
+
+    /// Writes a design whose bodies are all meshes. Its timeline is written when every step of
+    /// the design maps, a mesh import is among them and [`Self::mesh_timeline`] takes it.
+    /// Otherwise the meshes are written alone, and each step that does not map is named.
+    fn write_mesh_design(
+        &self,
+        model: &Model,
+        report: &mut Report,
+        evaluator: Option<&std::sync::Arc<dyn SolidCraftEvaluator>>,
+    ) -> Result<Vec<u8>, Error> {
+        const NO_SOLID: &str = "the design holds mesh bodies, kept as they are";
+        let version = self.resolved_version();
+        let bodies = mesh::bodies(model, version);
+        let mut features = Vec::new();
+        let mut why_not = None;
+        if !self.import_only && !model.ir.design.features.is_empty() {
+            let mut notes = Report::default();
+            let mut mapping = history::map_until(
+                model,
+                &mut notes,
+                version,
+                self.sketches,
+                report.losses(),
+                None,
+            );
+            mapping.withdraw_notes(&mut notes);
+            let unmapped: Vec<String> = mapping
+                .features
+                .iter()
+                .filter(|step| !step_maps(step))
+                .map(|step| {
+                    format!(
+                        "step \"{}\" not mapped: {}",
+                        step.name.as_deref().unwrap_or(&step.kind),
+                        step.reason.as_deref().unwrap_or("it is not supported yet")
+                    )
+                })
+                .collect();
+            features = mapping.features;
+            why_not = match mapping.result {
+                Err(reason) => Some(reason),
+                Ok(history) => {
+                    let imports_mesh = history.features.iter().any(|feature| {
+                        feature.get("type").and_then(Value::as_str) == Some("mesh_import")
+                    });
+                    match &history.stop {
+                        Some(reason) => Some(reason.clone()),
+                        None if !unmapped.is_empty() => Some("a step does not map".to_owned()),
+                        None if !imports_mesh => {
+                            Some("its history has no mesh import step".to_owned())
+                        }
+                        None => match self.mesh_timeline(model, &history, &bodies)? {
+                            Err(reason) => Some(reason),
+                            Ok((bytes, written)) => {
+                                report.append(notes);
+                                report_sketches(&features, report);
+                                let summary = self.history_summary(&history);
+                                report.push(Severity::Info, HISTORY, summary);
+                                report.append(written);
+                                report.set_outcome(Outcome {
+                                    mode: Mode::History,
+                                    check: Check::NotApplicable(format!(
+                                        "{NO_SOLID}; there is no solid to compare"
+                                    )),
+                                    features,
+                                });
+                                let bytes = self.check_opening(bytes, report, evaluator)?;
+                                return Ok(self.with_thumbnail(bytes, report));
+                            }
+                        },
+                    }
+                }
+            };
+            for step in unmapped {
+                report.push(Severity::Degraded, HISTORY, step);
+            }
+        }
+        let mut doc = document::parameters_design(model, &[]);
+        mesh::add_to_design(&mut doc, model, &bodies, self.should_stand_up(), report)?;
+        let mut design = container::Container::empty();
+        for body in &bodies {
+            let (name, bytes) = mesh::blob(body);
+            design.add_blob(&name, &bytes)?;
+        }
+        let bytes = design.finish(&doc)?;
+        let check = match why_not {
+            Some(why) => {
+                report.push(Severity::Info, HISTORY, format!("not written: {why}"));
+                Check::Flattened(why)
+            }
+            None => Check::NotApplicable(format!("{NO_SOLID}; there is no history to replay")),
+        };
+        output_links::not_written(&mut features);
+        report.set_outcome(Outcome {
+            mode: Mode::Import,
+            check,
+            features,
+        });
+        let bytes = self.check_opening(bytes, report, evaluator)?;
+        Ok(self.with_thumbnail(bytes, report))
+    }
+
     fn write_design(
         &self,
         model: &Model,
@@ -5168,26 +5442,7 @@ impl SolidCraftWriter {
             return Ok(bytes);
         }
         if mesh::only(model, self.resolved_version()) {
-            let bodies = mesh::bodies(model, self.resolved_version());
-            let mut doc = document::parameters_design(model, &[]);
-            mesh::add_to_design(&mut doc, model, &bodies, self.should_stand_up(), report)?;
-            let mut design = container::Container::empty();
-            for body in &bodies {
-                let (name, bytes) = mesh::blob(body);
-                design.add_blob(&name, &bytes)?;
-            }
-            let bytes = design.finish(&doc)?;
-            report.set_outcome(Outcome {
-                mode: Mode::Import,
-                check: Check::NotApplicable(
-                    "the design holds mesh bodies, kept as they are; there is no history to replay"
-                        .to_owned(),
-                ),
-                features: Vec::new(),
-            });
-            let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
-            let bytes = self.with_thumbnail(bytes, report);
-            return Ok(bytes);
+            return self.write_mesh_design(model, report, final_evaluator.as_ref());
         }
         if parameters_only(model) {
             let (params, _) = history::params::map(model, report);
@@ -5217,6 +5472,7 @@ impl SolidCraftWriter {
                 "the design contains sketches and no bodies",
             );
             report.set_result_note(SKETCHES_ONLY_NOTE);
+            report_rolled_back(model, &mapping.features, report);
             report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,
@@ -6008,6 +6264,80 @@ mod mesh_only_tests {
             .unwrap();
         assert!(part.starts_with("blobs/") && part.ends_with(".mesh"));
         assert!(archive.by_name(part).is_ok());
+    }
+
+    /// A design with no bodies whose timeline is a sketch and an extrude of it, rolled back to
+    /// before the extrude when `rolled_back`.
+    fn sketch_and_extrude(rolled_back: bool) -> Model {
+        use crate::testing::design;
+        use serde_json::json;
+        let empty = Model {
+            ir: cadmpeg_ir::CadIr::empty().into(),
+            fidelity: None,
+            name: "Part".to_owned(),
+            source_file: Some("part.f3d".to_owned()),
+            assembly: None,
+            source_step: None,
+            configuration_geometry: Default::default(),
+            preview: None,
+            linked_copies: Default::default(),
+            merge_bodies: false,
+            openscad: None,
+        };
+        let mut model = design::with_design(
+            empty,
+            vec![
+                design::feature(
+                    1,
+                    "Profile",
+                    json!({"kind": "sketch", "value": design::sketch_id(1)}),
+                ),
+                design::feature(
+                    2,
+                    "Block",
+                    design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+                ),
+            ],
+            vec![design::square_sketch(1, 1, 10.0)],
+            Vec::new(),
+        );
+        if rolled_back {
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            wire["design"]["containers"][0]["value"]["rollback"] = json!({"kind": "before",
+                "value": {"kind": "feature", "value": design::feature_id(2)}});
+            *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        }
+        model
+    }
+
+    #[test]
+    fn a_design_rolled_back_before_its_only_solid_step_writes_its_sketch() {
+        let mut out = Vec::new();
+        let mut report = Report::default();
+        SolidCraftWriter::default()
+            .write(&sketch_and_extrude(true), &mut out, &mut report)
+            .unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
+        let document: serde_json::Value =
+            serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+        assert_eq!(document["features"][0]["type"], "sketch");
+        assert_eq!(document["marker"], 1);
+        assert!(report.losses().iter().any(|row| {
+            let row = row.to_string();
+            row.contains("Block") && row.contains("rolled back in the source")
+        }));
+    }
+
+    #[test]
+    fn an_active_solid_step_without_a_body_still_stops_the_conversion() {
+        let error = SolidCraftWriter::default()
+            .write(
+                &sketch_and_extrude(false),
+                &mut Vec::new(),
+                &mut Report::default(),
+            )
+            .unwrap_err();
+        assert!(matches!(error, Error::NoGeometry(_)), "{error}");
     }
 }
 

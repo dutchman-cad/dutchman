@@ -2091,7 +2091,7 @@ fn a_missing_state_ends_the_states_built_on_it_and_is_not_tried_again() {
     assert_eq!(Some(&*last), written_input(&ir, &feature_id(41)).as_ref());
 
     // The first state builds on a position the design does not have: composing it fails, once.
-    let mut wire = serde_json::to_value(&long_history(Stored::Forward)).unwrap();
+    let mut wire = serde_json::to_value(long_history(Stored::Forward)).unwrap();
     wire["design"]["evaluations"][0]["content"]["base"] = json!({"kind":"current","value":
         {"kind":"after","value":{"kind":"feature","value":feature_id(999)}}});
     let ir = crate::ir_wire::from_value(wire).unwrap();
@@ -3497,7 +3497,7 @@ fn the_pass_marks_a_corner_whose_step_changes_the_stored_body() {
         );
         assert_eq!(
             own_input(&plan, 2).get("corner_changes"),
-            changes.then(|| json!(true)).as_ref()
+            changes.then_some(json!(true)).as_ref()
         );
     }
 }
@@ -3627,11 +3627,16 @@ fn the_bodies_each_step_changes_are_found_from_states_composed_at_most_twice() {
         assert!(done.composed.len() > super::KEPT_STATES, "{stored:?}");
         // Once for what each step made, and once for where a sketch of another part lies.
         assert!(done.composed.values().all(|n| *n <= 2), "{stored:?}");
-        assert_eq!(
-            *expected.get_or_insert_with(|| reasons.clone()),
-            reasons,
-            "{stored:?}"
-        );
+        assert_eq!(reasons.len(), steps.len(), "{stored:?}");
+        // A state stored whole is no difference around one step, so it shows less than a state
+        // stored as a change. Both orders of changes show the same.
+        if stored != Stored::Whole {
+            assert_eq!(
+                *expected.get_or_insert_with(|| reasons.clone()),
+                reasons,
+                "{stored:?}"
+            );
+        }
     }
 }
 
@@ -3657,28 +3662,35 @@ fn large_states_make_room_by_their_records() {
     assert_eq!(index.resolved.borrow().len(), super::FEWEST_KEPT_STATES);
 }
 
-/// Projects a Move of the cube, picked by the source's own record, after a base extrude and the
-/// steps `between`. `evaluations` gets the state's records with more faces than are sampled, so
-/// that only its bodies can be read. Returns the Move's operation and the report's messages.
+/// Projects a Move of the cube, picked by the source's own record, as [`stepped_after`] does.
 fn moved_after(
     between: Vec<Value>,
     pick: &Value,
     to: &Value,
     evaluations: impl FnOnce(&Value) -> Vec<Value>,
 ) -> (Value, String) {
+    let shift = json!({"kind":"transform_bodies","value":{
+        "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
+        "mode":{"kind":"move"},
+        "transformation":{"steps":[{"kind":"point_to_point","value":{
+            "from":construction(xyz([0.0; 3])),"to":to}}]},
+        "native_options":{},"source_settings":{}}});
+    stepped_after(between, "Shift", shift, evaluations)
+}
+
+/// Projects the step `name` that does `operation`, after a base extrude and the steps `between`.
+/// `evaluations` gets the state's records with more faces than are sampled, so that only its
+/// bodies can be read. Returns the step's operation and the report's messages.
+fn stepped_after(
+    between: Vec<Value>,
+    name: &str,
+    operation: Value,
+    evaluations: impl FnOnce(&Value) -> Vec<Value>,
+) -> (Value, String) {
     let mut features = vec![feature(1, "Base", extrude(1, Some(blind(5.0)), new_body()))];
     features.extend(between);
     let mover = u32::try_from(features.len()).unwrap() + 1;
-    features.push(feature(
-        mover,
-        "Shift",
-        json!({"kind":"transform_bodies","value":{
-            "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
-            "mode":{"kind":"move"},
-            "transformation":{"steps":[{"kind":"point_to_point","value":{
-                "from":construction(xyz([0.0; 3])),"to":to}}]},
-            "native_options":{},"source_settings":{}}}),
-    ));
+    features.push(feature(mover, name, operation));
     let mut sketches = vec![square_sketch(1, 1)];
     if mover > 2 {
         sketches.push(square_sketch(2, 2));
@@ -3719,6 +3731,51 @@ fn native_cube() -> Value {
     json!({"target":{"kind":"native","value":{}},
         "native":{"codec":"f3d","value":{"kind":"integers","value":[3]}},
         "resolved":[{"kind":"body","value":"synthetic:cube:body#0"}]})
+}
+
+/// A split of the picked `body` by the XY plane, which keeps every piece.
+fn split_by_the_xy_plane(body: &str) -> Value {
+    let mut pick = native_cube();
+    pick["resolved"][0]["value"] = json!(body);
+    json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
+        "tools":{"kind":"plane","inputs":[{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named",
+                "value":[{"target":{"kind":"principal","value":{"entity":"xy_plane"}}}]}}}}],
+            "after":[],"resolved_in":{}},
+        "kept":{"kind":"all","value":{"form":"bodies"}}},
+        "native_options":{},"source_settings":{}}})
+}
+
+#[test]
+fn a_split_of_a_whole_body_by_a_plane_needs_only_the_bodies_of_its_input() {
+    let cube = "synthetic:cube:body#0";
+    // The state right before the split, and one that only a sketch and a plane follow.
+    for between in [vec![], vec![sketch_feature(2), plane_feature(3)]] {
+        let (row, messages) =
+            stepped_after(between, "Split", split_by_the_xy_plane(cube), |records| {
+                vec![state(1, 1, records)]
+            });
+        assert_eq!(row["kind"], "split_body", "{row} {messages}");
+        assert_eq!(row["value"]["targets"]["value"]["bodies"], json!([cube]));
+        assert_eq!(row["value"]["pieces"], "all");
+    }
+}
+
+#[test]
+fn a_split_takes_only_a_body_that_its_large_input_holds() {
+    let other = "synthetic:other:body#0";
+    for (picked, held) in [(other, true), ("synthetic:cube:body#0", false)] {
+        let (row, messages) =
+            stepped_after(vec![], "Split", split_by_the_xy_plane(picked), |records| {
+                let mut records = records.clone();
+                records["bodies"][0]["id"] = json!(other);
+                records["regions"][0]["body"] = json!(other);
+                vec![state(1, 1, &records)]
+            });
+        assert_eq!(row["kind"] == "split_body", held, "{row} {messages}");
+    }
 }
 
 #[test]

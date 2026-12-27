@@ -151,11 +151,7 @@ impl Sketches<'_> {
             if entity.get("construction").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
-            if entity
-                .pointer("/definition/value/kind")
-                .and_then(Value::as_str)
-                == Some("text")
-            {
+            if letters::is_text(entity) {
                 return Err("native sketch profiles containing text are not supported yet".into());
             }
             let row = entity_row(entity, sketch)

@@ -1486,13 +1486,15 @@ fn freecad_wall(edit: impl FnOnce(&mut Value)) -> Result<Value, String> {
     // Exercise the pinned wire type as well as the projection.
     let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
         serde_json::from_value(value.clone()).unwrap();
+    // The source's own identity: only a FreeCAD wall takes its end order from the edge.
+    let wall = "fcstd:design:feature#2";
     let d = design();
     let mut plan = Plan::new(&d).unwrap();
     plan.input_topologies
-        .push(json!({"id":"before","input_of":feature_id(2),"edges":["test:geometry:edge#e"]}));
+        .push(json!({"id":"before","input_of":wall,"edges":["test:geometry:edge#e"]}));
     project(
         &value,
-        &feature_id(2),
+        wall,
         &plan,
         &Sketches::new(&d),
         &Binder::new(&Value::Null),
