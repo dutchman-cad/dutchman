@@ -8611,19 +8611,18 @@ fn bridged_hole_history() -> Model {
 }
 
 #[test]
-fn solidcraft_extrudes_a_square_whose_hole_a_line_joins_to_its_side() {
+fn a_square_whose_hole_a_line_joins_to_its_side_is_refused_with_its_reason() {
     let _integration_test = crate::parallel_test();
     let writer = pinched_region_writer("0.69.0".parse().unwrap());
-    let (design, report) = written_with(&bridged_hole_history(), &writer);
+    let (document, report) = convert(&bridged_hole_history(), &writer);
+    assert!(!types(&document).iter().any(|(kind, _)| kind == "extrude"));
     assert!(
-        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        report.losses().iter().any(|loss| loss.subject == "Block"
+            && loss
+                .detail
+                .contains("fragment boundary is not uniquely closed")),
         "{report:?}"
     );
-    let Some(cli) = solidcraft() else { return };
-    let got = volumes(&cli, &design);
-    let want = 2.0 * (400.0 - 25.0 * std::f64::consts::PI);
-    assert_eq!(got.len(), 1, "{got:?}");
-    assert!((got[0] - want).abs() / want < 1e-3, "{got:?} vs {want}");
 }
 
 /// Two half-discs on the same circle and a strict interval of a longer diameter.
