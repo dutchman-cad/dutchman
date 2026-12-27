@@ -2919,8 +2919,13 @@ mod vertex_tests {
         let occurrence = json!({"kind":"occurrence","value":[
             {"occurrence":{"kind":"occurrence","value":"test:model:occurrence#2"}}]});
         let resolved = json!({"x":7.0,"y":-4.0,"z":13.0});
-        let (mapped, _) = run(occurrence.clone(), resolved.clone()).unwrap();
-        assert_eq!(mapped["end"]["value"]["value"], 13.0);
+        // A SolidWorks part made in an assembly picks through that assembly.
+        let assembly = json!({"kind":"in_context","value":{
+            "assembly":{"definition":"test:model:product-definition#1"}}});
+        for context in [occurrence.clone(), assembly] {
+            let (mapped, _) = run(context, resolved.clone()).unwrap();
+            assert_eq!(mapped["end"]["value"]["value"], 13.0);
+        }
         // The witness is in the other component's coordinates, so it is no substitute.
         let why = run(occurrence, Value::Null).unwrap_err();
         assert_eq!(why, NO_VERTEX_POSITION);

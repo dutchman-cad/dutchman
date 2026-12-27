@@ -605,7 +605,7 @@ end on a face's surface maps as a pick of that face; other plane ends (a constru
 or point) map as a blind distance from the extrude's start to the plane, on SolidCraft 0.46
 or newer, on either side of a two-sided extrude whose other side is blind. Older targets keep
 the stored geometry and name the release. An end at a vertex of another component is placed by the
-position cadmpeg resolves in the coordinates of the extrude. Tilted plane ends and native,
+position cadmpeg resolves in the coordinates of the extrude. Tilted plane ends and other native,
 generated, or historical vertex selections are not supported yet. Symmetric To Object ends
 remain unsupported. A two-sided extrude whose end against the sketch normal reaches a face or
 plane, with a blind other side, runs against the normal to that end with the blind side as its
