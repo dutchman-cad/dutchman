@@ -2470,8 +2470,11 @@ fn contents(
 /// A written design is partial when linked parts are missing, even if `ok` stays true.
 fn exit(report: &Value) -> ExitCode {
     if report.get("ok") == Some(&Value::Bool(true)) {
-        if json::missing_links_message(report).is_some()
-            || json::missing_parts_message(report).is_some()
+        if json::has_missing_linked_parts(report)
+            || report
+                .get("results")
+                .and_then(Value::as_array)
+                .is_some_and(|results| results.iter().any(json::has_missing_linked_parts))
         {
             ExitCode::from(crate::exit_codes::PARTIAL)
         } else {
@@ -3008,6 +3011,7 @@ mod output_tests {
                 "0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0", "0.56.0", "0.57.0",
                 "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
                 "0.66.0", "0.67.0", "0.68.0", "0.69.0", "0.70.0", "0.71.0", "0.72.0", "0.73.0",
+                "0.74.0",
             ] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
@@ -3548,6 +3552,14 @@ mod integration_exit_contract {
                     .any(|loss| { loss.severity == Severity::Dropped && loss.detail == message }));
                 assert!(crate::batch::line(&value).starts_with("incomplete"));
                 assert_eq!(super::exit(&value), std::process::ExitCode::from(3));
+                let mut batch = json!({"ok": !unplaced, "results": [value]});
+                assert_eq!(
+                    super::exit(&batch),
+                    std::process::ExitCode::from(if unplaced { 1 } else { 3 })
+                );
+                // A failed file still takes priority over missing links in another result.
+                batch["ok"] = json!(false);
+                assert_eq!(super::exit(&batch), std::process::ExitCode::FAILURE);
             }
         }
     }
