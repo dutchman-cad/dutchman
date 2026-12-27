@@ -6043,8 +6043,10 @@ fn slice(
             let unmoved = || {
                 let sketch = &state_index?.evidence.get(id)?.sketch;
                 let step = feature_owner(rows.get(id)?.row)?;
-                let same = feature_owner(builder(sketch)?)? == step;
-                (same && placed.get(id) == Some(&IDENTITY)).then_some(())
+                let mut sketches = model.ir.design.sketches.iter();
+                let drawing = sketches.find(|row| row.id.as_str() == sketch)?;
+                let drawer = feature_owner(rows.get(drawing.owner.as_str())?.row)?;
+                (drawer == step && placed.get(id) == Some(&IDENTITY)).then_some(())
             };
             let limits = if rows.get(id).is_some_and(|entry| in_part(entry.row)) {
                 foreign_face::limits(&definition)

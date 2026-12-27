@@ -24,6 +24,10 @@ use super::{transform, MAX_DEPTH};
 use crate::design_history::foreign_limits::{self, END_PLACEMENTS, START_PLACEMENT};
 use crate::placement::{compose, rigid, Placement3x4, IDENTITY};
 
+/// Where the component of the profile's sketch was in the extrude's at the pick, when that is not
+/// where it is now.
+const PROFILE_PLACEMENT: &str = "f3d:ProfilePlacement";
+
 const NOT_FLAT: &str = "it isn't flat, which is not supported yet";
 const BOTH_ENDS: &str =
     "the file states where a component was at the pick, but not for which end of the step";
@@ -82,15 +86,17 @@ pub(super) fn limits(definition: &Value) -> Vec<Limit> {
 }
 
 /// The one face of another component that the extrude `definition` starts or ends at, when it ends
-/// there and the file states where that component was at the pick. Otherwise none.
+/// there and the file states where that component was at the pick. Otherwise none. A step that
+/// states such a place for its sketch too was drawn in another component, so it has none either.
 pub(super) fn stated_end(definition: &Value) -> Vec<Limit> {
     let options = definition.pointer("/operation/value/native_options");
-    let stated = END_PLACEMENTS
-        .iter()
-        .filter(|key| options.is_some_and(|options| options.get(**key).is_some()))
-        .count();
+    let states = |key: &str| options.is_some_and(|options| options.get(key).is_some());
+    let stated = END_PLACEMENTS.iter().filter(|key| states(key)).count();
     let limits = limits(definition);
-    if stated == 1 && matches!(limits.as_slice(), [limit] if !limit.start) {
+    if stated == 1
+        && !states(PROFILE_PLACEMENT)
+        && matches!(limits.as_slice(), [limit] if !limit.start)
+    {
         limits
     } else {
         Vec::new()
