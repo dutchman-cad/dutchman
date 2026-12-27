@@ -7,7 +7,7 @@
 //! is gone by closing; a surface body can't, so the surface bodies may together open with no
 //! fewer faces than merging explains. Explicit writer omissions never count as merges.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use cadmpeg_ir::declared_measures::{DeclaredQuantity, DeclaredTarget};
 use cadmpeg_ir::document::Topology;
@@ -1152,21 +1152,35 @@ pub(crate) fn solids_only_in_assembly(
         .saturating_add(held.sheets)
         .saturating_sub(opened.bodies)
         .min(lost);
-    // As many suspects as solids are lost: they are the ones, so each is said by its name.
-    if missing == 0 && suspects.len() as u64 == lost {
+    // As many suspects as solids are lost: they are the ones, so each is said by its name. Bodies
+    // of one name are counted together, because a later record of a name replaces an earlier one.
+    let named = suspects.len() as u64 == lost;
+    if named {
+        let mut by_name: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
         for (body, open) in suspects {
+            let (solids, opens) = by_name.entry(body.as_str()).or_default();
+            *solids += 1;
+            *opens += u64::from(*open);
+        }
+        for (body, (solids, open)) in by_name {
             report.record_missing_geometry(MissingGeometry {
-                name: body.clone(),
-                solids: 1,
-                bodies: 1,
-                open_solids: u64::from(*open),
-                no_volume: u64::from(!*open),
+                name: body.to_owned(),
+                solids,
+                bodies: solids,
+                open_solids: open,
+                no_volume: solids.saturating_sub(open),
                 ..MissingGeometry::default()
             });
         }
-        return;
+        if missing == 0 {
+            return;
+        }
     }
-    let shown = lost.saturating_sub(missing);
+    let shown = if named {
+        0
+    } else {
+        lost.saturating_sub(missing)
+    };
     let open = shown.min(opened.open_surfaces.saturating_sub(held.sheets));
     report.record_missing_geometry(MissingGeometry {
         name: name.to_owned(),
@@ -2917,10 +2931,31 @@ mod tests {
         let none = std::time::Duration::ZERO;
         let (said, opened) = blocks_opening_as(1, &[("Block", true)], (6, true), none);
         assert_eq!(opened, 0);
-        assert_eq!(
-            said.as_deref(),
-            Some("\"Block\" opens as an open surface, not a solid.")
+        // The surface body isn't there at all, which hides neither.
+        let said = said.unwrap_or_default();
+        assert!(
+            said.contains("\"Block\" opens as an open surface, not a solid."),
+            "{said}"
         );
+        assert!(
+            said.contains("1 of 3 bodies is missing from \"Machine\"."),
+            "{said}"
+        );
+        // Both blocks are lost, and they share their name.
+        let (report, _, _) = {
+            let mut block = cube_as(BodyKind::Solid);
+            block.name = "Block".to_owned();
+            let found = Opened {
+                without_volume: vec![("Block".to_owned(), false); 2],
+                ..whole_assembly(0, 2, Some(0))
+            };
+            parts_opening(&assembly_of(vec![(block, 2)]), &found, none, (6, true))
+        };
+        let lost: Vec<_> = report
+            .missing_geometry()
+            .map(|missing| (missing.name.as_str(), missing.solids, missing.no_volume))
+            .collect();
+        assert_eq!(lost, [("Block", 2, 2)]);
         // Without a name that fits, the assembly says it.
         let (said, _) =
             blocks_opening_as(1, &[("Body 1", true), ("Body 2", true)], (6, true), none);
