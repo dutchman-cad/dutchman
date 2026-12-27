@@ -30,6 +30,7 @@ pub use part_list::Parts;
 
 pub(crate) use export::placed_files;
 pub(crate) use export::resolve as resolve_inserted;
+pub(crate) use history_slice::is_slice;
 pub(crate) use poses::flattened_completeness;
 
 use std::collections::{BTreeMap, BTreeSet};

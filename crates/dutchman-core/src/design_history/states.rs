@@ -186,7 +186,7 @@ pub(super) struct Touched {
     pub(super) made: Vec<String>,
 }
 
-/// The most bodies, faces and edges a state may hold for [`StateIndex::rewritten`].
+/// The most bodies, faces, and edges a state may hold for [`StateIndex::rewritten`].
 const REWRITTEN_BODIES: usize = 10_000;
 const REWRITTEN_FACES: usize = 100_000;
 const REWRITTEN_EDGES: usize = 1_000_000;
@@ -1796,7 +1796,7 @@ impl<'a> StateIndex<'a> {
                 || held.edges.len() > REWRITTEN_EDGES
         }) {
             return Err(
-                "the states around it hold too many bodies, faces or edges to compare".into(),
+                "the states around it hold too many bodies, faces, or edges to compare".into(),
             );
         }
         let touched = self.touched_bodies(feature)?;
@@ -1828,6 +1828,20 @@ impl<'a> StateIndex<'a> {
             results,
             records,
         })
+    }
+
+    /// The component that owns `body` in `state`, unless the reader only assumed it. Where a state
+    /// says nothing of the owner, CADIR gives the definition that lists the body, or else the
+    /// scope's own, so every body of a state has one.
+    fn owner_in(&self, state: &ResolvedState, body: &str) -> Option<String> {
+        if self.doubts.owner_assumed(body) {
+            return None;
+        }
+        state
+            .owners()
+            .iter()
+            .find(|(id, _)| id.as_str() == body)
+            .map(|(_, owner)| owner.as_str().to_owned())
     }
 
     /// Checks that every body of `change`, which `feature` made, is one of the component whose

@@ -339,3 +339,29 @@ fn a_loss_about_another_design_is_left_to_that_design() {
     assert_eq!(read(&[(code, &bare)], true).of(SCOPE, |_| true), None);
     assert!(read(&[(code, &bare)], false).of(SCOPE, |_| true).is_some());
 }
+
+#[test]
+fn only_an_assumed_owner_puts_the_component_of_a_body_in_doubt() {
+    let read = |code: &str, detail: &str| {
+        let mut report = Report::default();
+        report.push_coded(Severity::Info, code, code, detail);
+        Doubts::read(report.losses())
+    };
+    let assumed = read(
+        "f3d/history.state-owner-assumed",
+        &format!("scope {SCOPE}: the states after its timeline items give the bodies test:model:body#1 of {STREAM} the owner {SCOPE} of the current bodies of that history; the file states no owner for them."),
+    );
+    // The shapes of the states are as sure as before.
+    assert!(assumed.is_empty());
+    assert!(assumed.owner_assumed("test:model:body#1"));
+    assert!(!assumed.owner_assumed("test:model:body#2"));
+    // A loss that only counts bodies can mean any of them.
+    let counted = read(
+        "f3d/assembly.component-body-owner-unresolved",
+        "2 solved body binding(s) have no unique admitted Body-container component owner.",
+    );
+    assert!(counted.is_empty() && counted.owner_assumed("test:model:body#2"));
+    let mut both = Doubts::default();
+    both.add(counted);
+    assert!(both.owner_assumed("test:model:body#2"));
+}
