@@ -8,11 +8,15 @@ mod drawing_rotation;
 mod end_to_end;
 mod helpers;
 mod history;
+mod kept_steps;
+mod only_body;
 mod onshape;
 mod openscad;
 mod parts_package;
+mod pattern_compute;
 mod preflight;
 mod robustness;
+mod several_profiles;
 mod stored_states;
 #[path = "../../../dutchman/tests/support/phase.rs"]
 mod test_phase;
