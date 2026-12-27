@@ -2302,8 +2302,10 @@ fn taken_whole<'a>(design: &'a Value, sketch_ids: &Ids<'a>) -> std::collections:
         .filter_map(|sketch| Some((text(sketch, "owner")?, text(sketch, "id")?)))
         .collect();
     let mut whole = std::collections::BTreeSet::new();
+    // A sketch's own timeline feature names the sketch it holds. That takes nothing from it.
     let mut pending: Vec<&Value> = rows(design, "features")
         .filter_map(|feature| feature.get("definition"))
+        .filter(|definition| definition.get("operation").and_then(kind) != Some("sketch"))
         .collect();
     while let Some(value) = pending.pop() {
         match value {
