@@ -69,6 +69,8 @@ mod shell;
 mod sketch;
 mod spatial;
 pub(crate) mod spline_loft;
+mod split_curves;
+mod split_several;
 pub(crate) mod stored_states;
 mod sweep;
 mod targets;
@@ -7966,7 +7968,10 @@ fn map_feature(
         Some("emboss") => emboss::map(feature, definition, ctx).map(Mapped::Feature),
         Some("combine") => modify::combine(feature, definition, ctx).map(Mapped::Feature),
         Some("split_face") => modify::split_face(feature, definition, ctx, preceding).map(Mapped::Feature),
-        Some("split_body") => modify::split(feature, definition, ctx).map(Mapped::Feature),
+        Some("split_body") => {
+            split_several::check_drawn(definition, ctx, preceding)?;
+            modify::split(feature, definition, ctx).map(Mapped::Feature)
+        }
         Some("delete_body") => modify::remove(feature, definition, ctx).map(Mapped::Feature),
         Some("mirror_shape") => Err(
             "replacing a source shape with its mirror is not supported yet; SolidCraft mirrors keep the original body".to_owned(),

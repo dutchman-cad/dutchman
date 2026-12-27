@@ -808,3 +808,9 @@ files or private design data are used.
 The crossing-outline test in `tests/onshape_design.rs` redraws the sketch of the code-built
 plate bundle above as two overlapping rectangles, and as a bow tie, with invented sizes. Its
 sketch-region query has the spelling Onshape stores for a whole sketch.
+
+The Split Body curve conversion tests in
+`crates/dutchman-solidcraft/tests/all/split_curve_conversions.rs` build synthetic neutral CADIR
+in code, using the existing prism builder, exact rational quadratic curves, and their extruded
+walls. The triangle, ellipse, and turning arc use invented dimensions; the expected volumes
+come from their area formulas times the extrusion height. No CAD file is copied or added.
