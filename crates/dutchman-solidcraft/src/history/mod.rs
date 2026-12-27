@@ -2692,6 +2692,7 @@ impl<'a> Context<'a> {
             relief_depth: None,
             gap,
             tear_corner: false,
+            corner_relief: None,
             name: name.clone(),
         });
         name
