@@ -13862,6 +13862,9 @@ mod tests {
             ("stale", false),
             ("apart", false),
             ("twice", false),
+            ("own missing", false),
+            ("own twice", false),
+            ("pin without content", false),
         ] {
             let mut wire = wire.clone();
             let mut states = states.to_vec();
@@ -13879,6 +13882,22 @@ mod tests {
                     let mut second = states[2].clone();
                     second["id"] = json!("test:design:evaluation#after-4-again");
                     second["content"]["delta"]["records"] = points(vec![moved(&ours, -4.0)]);
+                    states.push(second);
+                }
+                "own missing" => {
+                    states[4]["content"]["base"] = states[3]["content"]["base"].clone();
+                    states.remove(3);
+                }
+                "own twice" => {
+                    let mut second = states[3].clone();
+                    second["id"] = json!("test:design:evaluation#after-3-again");
+                    second["content"]["delta"]["records"] = points(vec![moved(&ours, -4.0)]);
+                    states.push(second);
+                }
+                "pin without content" => {
+                    let mut second = states[2].clone();
+                    second["id"] = json!("test:design:evaluation#after-4-without-content");
+                    second.as_object_mut().unwrap().remove("content");
                     states.push(second);
                 }
                 "apart" => {

@@ -1726,9 +1726,12 @@ feature that it does not follow the later step.
 
 The pinned feature, earlier or later, can belong to another component of the same timeline.
 The pin then goes to the part's own last feature before that one. The design has to store
-one state for each, up to date, and nothing stored between them may change the part's
-bodies. Without that proof, or when that last feature is the extrude itself, the history
-stops with its reason.
+exactly one up-to-date state after the pinned feature, exactly one for the part's own feature,
+and nothing stored between the two that changes the part's bodies. Without that proof, or
+when that last feature is the extrude itself, the history stops with its reason.
+If more than one state is stored at the source position used for a part feature's output,
+the history stops at that feature instead of choosing the first state. Equal duplicates
+are refused too, as they are by the other readers of stored states.
 
 An end can also lie at an offset from the pinned face. Its plane has to be proven as above; a
 positive offset then ends farther along the extrude's own direction and a negative one short

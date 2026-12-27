@@ -1219,6 +1219,8 @@ pub(super) struct Timeline<'a> {
 #[derive(Default)]
 pub(super) struct Retained {
     pub evaluations: Vec<Evaluation>,
+    /// Steps whose output would require choosing between states stored at the same position.
+    pub refused: BTreeMap<String, &'static str>,
     /// The kept feature after which the slice holds the state that the source holds after a
     /// feature of [`Timeline::pins`], by that feature. Only where the source stores both, up to
     /// date, and nothing that leads from one to the other changes the slice's bodies.
@@ -1365,6 +1367,44 @@ pub(super) fn retain(
         }
     }
 
+    // Restating just the first of several states at one source position would turn an
+    // ambiguous output into a unique one. Keep no such output, and refuse its step instead.
+    // Even equal duplicates are ambiguous to the other readers of stored states.
+    let mut seen = BTreeSet::new();
+    let mut repeated = BTreeSet::new();
+    for row in rows {
+        if row.scope != timeline.scope.definition
+            || row.configuration.as_ref() != timeline.configuration
+        {
+            continue;
+        }
+        let Evaluated::State(position) = &row.of else {
+            continue;
+        };
+        if let Some(rank) = rank(position) {
+            if !seen.insert(rank) {
+                repeated.insert(rank);
+            }
+        }
+    }
+    let mut refused = BTreeMap::new();
+    chosen.retain(|feature_rank, (at, _)| {
+        let ambiguous = state(*at)
+            .and_then(|(_, _, position)| rank(position))
+            .is_some_and(|rank| repeated.contains(&rank));
+        if ambiguous {
+            let feature = kept.get(feature_rank).or_else(|| kept.values().next());
+            if let Some(feature) = feature {
+                refused.insert(
+                    (*feature).to_owned(),
+                    "the source stores more than one state at this step's body position; choosing \
+                     between them is not supported yet",
+                );
+            }
+        }
+        !ambiguous
+    });
+
     // A state's chain back to the one its source chain starts from.
     let chain = |at: usize| {
         let mut chain = vec![at];
@@ -1415,6 +1455,9 @@ pub(super) fn retain(
     };
     // The state stored at a position. Two there say nothing, as for every other reader.
     let only = |rank: usize| {
+        if repeated.contains(&rank) {
+            return None;
+        }
         let mut there = candidates.iter().filter(|(at, _)| *at == rank);
         let (_, state) = there.next()?;
         there.next().is_none().then_some(*state)
@@ -1430,8 +1473,9 @@ pub(super) fn retain(
         let Some((at, _)) = chosen.get(feature_rank) else {
             continue;
         };
-        let here = candidates.iter().find(|(_, state)| state == at);
-        let here = here.and_then(|(rank, _)| only(*rank));
+        // The part's own feature must have a state of its own, not merely borrow the first
+        // one stored after an omitted feature. That borrowed state cannot prove a moved pin.
+        let here = only(*feature_rank).filter(|here| here == at);
         if let (Some(here), Some(stored)) = (here, only(there)) {
             if alike(here, stored) {
                 same.insert(pin.clone(), (here, (*feature).to_owned()));
@@ -1499,6 +1543,7 @@ pub(super) fn retain(
     }
     Ok(Retained {
         evaluations: out,
+        refused,
         same: same
             .into_iter()
             .filter(|(_, (at, _))| written.contains(at))
@@ -1513,6 +1558,109 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use super::*;
+
+    /// Two stored states at one source position must not become one certain output merely
+    /// because a component slice keeps only the first row. Also cover a state moved from a
+    /// step the part leaves out, and ambiguity at the start of the part's timeline.
+    #[test]
+    fn a_slice_refuses_duplicate_output_states_in_either_storage_order() {
+        use crate::design_history::tests as design;
+        use serde_json::json;
+
+        for position in [0, 1, 2] {
+            for duplicate in ["equal", "different", "no content"] {
+                for reverse in [false, true] {
+                    let mut source = design::scopes(
+                        (1..=3)
+                            .map(|n| {
+                                design::feature(
+                                    n,
+                                    "Step",
+                                    design::extrude(1, Some(design::blind(2.0)), design::new_body()),
+                                )
+                            })
+                            .collect(),
+                        vec![design::square_sketch(1, 1)],
+                        &[],
+                    );
+                    let scope = source.design.scopes[0].definition.clone();
+                    let records = serde_json::to_value(&source.geometry).unwrap();
+                    let after = |n| {
+                        json!({"kind": "after", "value": {
+                            "kind": "feature", "value": design::feature_id(n)}})
+                    };
+                    let place = if position == 0 {
+                        json!({"kind": "start", "value": design::FIRST_TIMELINE})
+                    } else {
+                        after(position)
+                    };
+                    let state = |n, place: Value, records: Value| {
+                        json!({"id": format!("test:design:evaluation#{n}"), "scope": scope,
+                            "status": "current", "of": {"kind": "state", "value": place},
+                            "content": {"base": {"kind": "empty"}, "delta": {
+                                "records": records, "removed": [], "names": [], "owners": {},
+                                "members": {}, "instance_bodies": [], "poses": []}}})
+                    };
+                    let mut second = records.clone();
+                    if duplicate == "different" {
+                        second["points"][0]["position"]["x"] = json!(-2.0);
+                    }
+                    let mut evaluations = vec![
+                        state(1, place.clone(), records.clone()),
+                        state(2, place, second),
+                        state(3, after(3), records),
+                    ];
+                    if duplicate == "no content" {
+                        evaluations[1].as_object_mut().unwrap().remove("content");
+                    }
+                    if reverse {
+                        evaluations.reverse();
+                    }
+                    source.design.evaluations = serde_json::from_value(json!(evaluations)).unwrap();
+                    let index = Index::new(&source).unwrap();
+                    let mut slice = source.design.clone();
+                    slice.features.retain(|feature| {
+                        feature.id.as_str() == design::feature_id(1)
+                            || feature.id.as_str() == design::feature_id(3)
+                    });
+                    let members: Vec<_> = (1..=3).map(design::feature_id).collect();
+                    let container =
+                        serde_json::from_value(json!("dutchman:slice:container#timeline")).unwrap();
+                    let pins = BTreeSet::from([design::feature_id(2)]);
+                    let retained = retain(
+                        &slice,
+                        &source.geometry,
+                        &source,
+                        &index,
+                        &Timeline {
+                            scope: &source.design.scopes[0],
+                            configuration: None,
+                            members: &members,
+                            container: &container,
+                            pins: &pins,
+                        },
+                    )
+                    .unwrap();
+                    let case = format!("{position} {duplicate} {reverse}");
+                    assert!(
+                        retained.refused.contains_key(&design::feature_id(1)),
+                        "{case}"
+                    );
+                    assert!(retained.same.is_empty(), "{case}");
+                    assert_eq!(retained.evaluations.len(), 1, "{case}");
+                    assert!(
+                        retained.evaluations.iter().all(|evaluation| {
+                            evaluation.of
+                                == Evaluated::State(Position::After(Member::Feature(
+                                    serde_json::from_value(json!(design::feature_id(3))).unwrap(),
+                                )))
+                        }),
+                        "{case}"
+                    );
+                }
+            }
+        }
+    }
 
     /// The final bodies connected to each body, from a list of the bodies every record was in.
     fn from_record_lists(topologies: &[&Topology]) -> BTreeMap<String, BTreeSet<String>> {

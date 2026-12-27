@@ -383,6 +383,7 @@ pub(super) fn retain(
             *feature = serde_json::from_value(row).map_err(|err| err.to_string())?;
         }
     }
+    refuse(slice, &retained.refused)?;
     slice.scopes = vec![scope];
     slice.containers = vec![container];
     let owner = match definition {
@@ -442,6 +443,74 @@ fn move_plane(sketch: &mut Value, by: &Placement3x4) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Isolate timeline retention from body replay. A kept Base Feature stays where the
+    /// source timeline puts it; a pin to it must not be moved merely because it is later.
+    #[test]
+    #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    fn a_kept_base_feature_keeps_its_order_and_face_pin() {
+        use crate::design_history::tests as design;
+
+        for later in [false, true] {
+            let base = design::feature(
+                1,
+                "Base",
+                json!({"kind": "stored", "value": {
+                    "bodies": ["synthetic:cube:body#0"], "tessellations": [],
+                    "origin": {"kind": "base"}, "native_options": {}, "source_settings": {}}}),
+            );
+            let target = json!({"at": {"kind": "pinned", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": design::feature_id(1)}}},
+                "picks": {"kind": "named", "value": [{
+                    "target": {"kind": "native", "value": {}},
+                    "resolved": [{"kind": "face", "value": "synthetic:cube:face#top"}]}]}});
+            let consumer = design::feature(
+                3,
+                "To face",
+                design::extrude(
+                    1,
+                    Some(json!({"kind": "between", "start": {"kind": "at_origin"},
+                        "end": {"kind": "to_geometry", "value": {"target": target}}})),
+                    design::new_body(),
+                ),
+            );
+            let features = if later {
+                vec![consumer, base]
+            } else {
+                vec![base, consumer]
+            };
+            let source = design::scopes(features, vec![design::square_sketch(1, 3)], &[]);
+            let definition = source.design.scopes[0].definition.as_str();
+            let document = json!({"model": {}, "geometry": {}});
+            let slices = super::super::slicing::Index::value(&document).unwrap();
+            let mut slice = source.clone();
+            retain(
+                &mut slice,
+                &source,
+                &slices,
+                &BTreeMap::new(),
+                &BTreeSet::new(),
+                Some(definition),
+            )
+            .unwrap();
+            let histories = crate::design_history::histories(&slice.design).unwrap();
+            let members = &histories[0].members;
+            let base_at = members.iter().position(|id| *id == design::feature_id(1));
+            let consumer_at = members.iter().position(|id| *id == design::feature_id(3));
+            assert!(base_at.is_some() && consumer_at.is_some(), "{members:?}");
+            assert_eq!(base_at > consumer_at, later, "{members:?}");
+            let consumer = slice
+                .design
+                .features
+                .iter()
+                .find(|feature| feature.id.as_str() == design::feature_id(3))
+                .unwrap();
+            assert_eq!(
+                crate::design_history::extrude_face_pins(&serde_json::to_value(consumer).unwrap()),
+                vec![design::feature_id(1)]
+            );
+        }
+    }
 
     #[test]
     fn the_bar_goes_before_the_first_step_past_the_end() {
