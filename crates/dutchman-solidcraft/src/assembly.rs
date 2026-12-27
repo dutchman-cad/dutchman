@@ -1500,7 +1500,7 @@ struct Builder<'r> {
     features: Vec<Value>,
     /// The design's parameters, from every part whose history is written.
     params: Vec<Value>,
-    /// The sheet rules the parts' histories use, each once by name.
+    /// The sheet rules the parts' histories use, each under a name of its own.
     sheet_rules: Vec<Value>,
     /// Parameter names given so far.
     taken: BTreeSet<String>,
@@ -2581,6 +2581,11 @@ impl Builder<'_> {
         self.next_id = history.next_id;
         // No replay compares an assembly part's names, so its numbers stay.
         history::drop_names(&mut history.features);
+        history::share_sheet_rules(
+            std::mem::take(&mut history.sheet_rules),
+            &mut history.features,
+            &mut self.sheet_rules,
+        );
         debug_assert_eq!(
             history::order::forward(&history.features),
             None,
@@ -2603,15 +2608,6 @@ impl Builder<'_> {
             }));
         }
         self.params.append(&mut history.params);
-        for rule in history.sheet_rules.drain(..) {
-            if !self
-                .sheet_rules
-                .iter()
-                .any(|known| known.get("name") == rule.get("name"))
-            {
-                self.sheet_rules.push(rule);
-            }
-        }
         self.looks.append(&mut history.looks);
         self.face_looks.append(&mut history.face_looks);
         self.report

@@ -631,17 +631,10 @@ fn close_corners(
     let gap = gap?;
     let mut closed = rule.clone();
     closed.gap = Some(gap);
-    // A rule of its own: the parts of an assembly share rules by name.
     closed.name = format!("{} gap {} mm", rule.name, super::helpers::clean(gap));
+    let name = ctx.add_sheet_rule(closed);
     if let Some(fields) = base.as_object_mut() {
-        fields.insert("rule".to_owned(), json!(closed.name));
-    }
-    if !ctx
-        .sheet_rules
-        .iter()
-        .any(|known| known.name == closed.name)
-    {
-        ctx.sheet_rules.push(closed);
+        fields.insert("rule".to_owned(), json!(name));
     }
     Ok(())
 }
@@ -1506,6 +1499,7 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
         name: String::new(),
     };
     rule.name = rule.full_name();
+    let name = ctx.add_sheet_rule(rule);
     let mut sheet = json!({
         "id": id,
         "name": fields.get("name")?,
@@ -1514,7 +1508,7 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
         "sketch": fields.get("sketch")?,
         // `wall` proves the sketch is one rectangle, so this is the pad's own profile.
         "profiles": {"type": "all"},
-        "rule": rule.name,
+        "rule": name,
     });
     if let Some(out) = sheet.as_object_mut() {
         if flip {
@@ -1524,7 +1518,6 @@ fn pad_sheet(definition: &Value, ctx: &mut Context, preceding: &[Value]) -> Opti
             out.insert("body_names".to_owned(), names.clone());
         }
     }
-    ctx.sheet_rules.push(rule);
     Some((index, sheet))
 }
 
@@ -3397,8 +3390,7 @@ impl SheetRule {
         value
     }
 
-    /// A name that tells apart every setting the rule was given, since the parts of an assembly
-    /// share rules by name.
+    /// A name that tells apart the settings the rule was given.
     fn full_name(&self) -> String {
         let mut name = format!("Sheet {} mm", self.thickness);
         if let Some(radius) = self.radius {
@@ -3420,6 +3412,93 @@ impl SheetRule {
             name.push_str(&format!(" ({expression})"));
         }
         name
+    }
+}
+
+/// The name of a SolidCraft sheet rule.
+fn rule_name(rule: &Value) -> Option<&str> {
+    rule.get("name").and_then(Value::as_str)
+}
+
+/// Whether two SolidCraft sheet rules set the same values, whatever their names are.
+fn same_rule_values(a: &Value, b: &Value) -> bool {
+    let (Some(a), Some(b)) = (a.as_object(), b.as_object()) else {
+        return false;
+    };
+    // A length in millimeters or a plain number; anything else is an expression.
+    let amount = |value: &Value| {
+        let text = value.as_str()?;
+        let number = |text: &str| text.parse::<f64>().ok();
+        match text.strip_suffix(" mm") {
+            Some(length) => Some((true, number(length)?)),
+            None => Some((false, number(text)?)),
+        }
+    };
+    a.len() == b.len()
+        && a.iter()
+            .filter(|(key, _)| *key != "name")
+            .all(|(key, one)| {
+                b.get(key).is_some_and(|other| {
+                    one == other
+                        || amount(one).zip(amount(other)).is_some_and(
+                            |((length, one), (other_length, other))| {
+                                length == other_length && (one - other).abs() < 1e-9
+                            },
+                        )
+                })
+            })
+}
+
+/// The name `rule` gets beside the rules in `known`, and whether it is a new rule there. It
+/// keeps its name unless a known rule has it with other values; it then gets the first number
+/// that is free, or that a rule of its values already has.
+pub(super) fn free_rule_name(rule: &Value, known: &[Value]) -> (String, bool) {
+    let base = rule_name(rule).unwrap_or_default();
+    let mut name = base.to_owned();
+    let mut number = 2u64;
+    loop {
+        let Some(taken) = known
+            .iter()
+            .find(|other| rule_name(other) == Some(name.as_str()))
+        else {
+            return (name, true);
+        };
+        if same_rule_values(taken, rule) {
+            return (name, false);
+        }
+        name = format!("{base} ({number})");
+        number = number.saturating_add(1);
+    }
+}
+
+/// Moves the sheet rules of a part to `design`, the rules of the parts before it. The parts of
+/// a design find a rule by its name alone, so a rule whose name another part gave to other
+/// values gets a name of its own, and the steps of `features` that use it follow. A rule that
+/// `design` already has is shared.
+pub(crate) fn share_rules(rules: Vec<Value>, features: &mut [Value], design: &mut Vec<Value>) {
+    let mut renamed = std::collections::BTreeMap::new();
+    for mut rule in rules {
+        let Some(old) = rule_name(&rule).map(str::to_owned) else {
+            continue;
+        };
+        let (name, new) = free_rule_name(&rule, design);
+        if new {
+            if let Some(fields) = rule.as_object_mut() {
+                fields.insert("name".to_owned(), json!(name));
+            }
+            design.push(rule);
+        }
+        if name != old {
+            renamed.insert(old, name);
+        }
+    }
+    for used in features
+        .iter_mut()
+        .filter_map(|feature| feature.get_mut("rule"))
+    {
+        if let Some(name) = used.as_str().and_then(|old| renamed.get(old)) {
+            *used = json!(name);
+        }
     }
 }
 
@@ -3872,6 +3951,96 @@ mod tests {
         assert_eq!(base["bend_radius"], "Thickness");
         assert_eq!(base["k_factor"], "0.44");
         assert_eq!(base["corner_relief_shape"], "notch");
+    }
+
+    /// Rules of one name with another thickness, bend radius, K-factor, gap and relief width.
+    fn rules_of_one_name() -> Vec<Value> {
+        let made = |thickness, radius, k_factor, relief, gap| {
+            rule("Sheet", thickness, radius, k_factor, relief, gap, false)
+        };
+        vec![
+            made(2.0, Some(3.0), Some(0.4), Some(1.0), Some(1.0)),
+            made(2.5, Some(3.0), Some(0.4), Some(1.0), Some(1.0)),
+            made(2.0, Some(4.0), Some(0.4), Some(1.0), Some(1.0)),
+            made(2.0, Some(3.0), Some(0.5), Some(1.0), Some(1.0)),
+            made(2.0, Some(3.0), Some(0.4), Some(1.5), Some(1.0)),
+            made(2.0, Some(3.0), Some(0.4), Some(1.0), Some(1.5)),
+            made(2.0, None, None, None, None),
+        ]
+    }
+
+    #[test]
+    fn parts_share_a_sheet_rule_only_when_all_its_values_are_the_same() {
+        let rules = rules_of_one_name();
+        let mut design = Vec::new();
+        // Every part comes twice: the second time it finds the rule of the first.
+        for _ in 0..2 {
+            for rule in &rules {
+                let mut features = [
+                    json!({"type": "sketch"}),
+                    json!({"type": "sheet_base", "rule": "Sheet"}),
+                ];
+                share_rules(vec![rule.clone()], &mut features, &mut design);
+                let used = features[1]["rule"].as_str().unwrap();
+                let found = design.iter().find(|known| known["name"] == used).unwrap();
+                for (key, value) in rule.as_object().unwrap() {
+                    assert!(key == "name" || found[key] == *value, "{used}: {key}");
+                }
+            }
+            assert_eq!(design.len(), rules.len());
+        }
+        let names: Vec<_> = design.iter().filter_map(rule_name).collect();
+        assert_eq!(names[..3], ["Sheet", "Sheet (2)", "Sheet (3)"]);
+        // The last digit of a unit conversion does not make another rule.
+        let close = rule(
+            "Sheet",
+            2.0,
+            Some(3.0),
+            Some(0.4),
+            Some(1.000_000_000_000_1),
+            Some(1.0),
+            false,
+        );
+        share_rules(vec![close], &mut [], &mut design);
+        assert_eq!(design.len(), rules.len());
+    }
+
+    #[test]
+    fn a_part_that_already_has_the_numbered_name_keeps_both_rules() {
+        let [one, two, three, ..] = &rules_of_one_name()[..] else {
+            unreachable!()
+        };
+        let mut design = vec![one.clone()];
+        let mut numbered = three.clone();
+        numbered["name"] = json!("Sheet (2)");
+        let mut features = [json!({"rule": "Sheet"}), json!({"rule": "Sheet (2)"})];
+        share_rules(vec![two.clone(), numbered], &mut features, &mut design);
+        assert_eq!(features[0]["rule"], "Sheet (2)");
+        assert_eq!(features[1]["rule"], "Sheet (2) (2)");
+        assert_eq!(design[1]["thickness"], "2.5 mm");
+        assert_eq!(design[2]["bend_radius"], "4 mm");
+    }
+
+    #[test]
+    fn two_rules_of_one_part_never_have_the_same_name() {
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        let made = |relief_width| SheetRule {
+            thickness: 2.0,
+            thickness_expression: None,
+            radius: None,
+            k_factor: None,
+            relief_width,
+            relief_depth: None,
+            gap: None,
+            tear_corner: false,
+            name: "Sheet 2 mm".to_owned(),
+        };
+        assert_eq!(ctx.add_sheet_rule(made(None)), "Sheet 2 mm");
+        assert_eq!(ctx.add_sheet_rule(made(Some(1.0))), "Sheet 2 mm (2)");
+        assert_eq!(ctx.add_sheet_rule(made(Some(1.0))), "Sheet 2 mm (2)");
+        assert_eq!(ctx.sheet_rule(2.0), "Sheet 2 mm");
+        assert_eq!(ctx.sheet_rules.len(), 2);
     }
 
     #[test]

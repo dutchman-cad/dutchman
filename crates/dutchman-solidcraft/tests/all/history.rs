@@ -15856,13 +15856,32 @@ fn a_base_feature_alone_is_verified_against_the_original() {
 /// The example cube's history with its extrude replaced by a sheet-metal base flange of the
 /// same square, `thickness` thick on `side` of the sketch.
 fn flanged_cube(thickness: f64, side: &str) -> Model {
+    flanged_cube_of(
+        &json!({"profile": whole_sketch(), "thickness": thickness, "side": side}),
+        &[],
+    )
+}
+
+/// As `flanged_cube`, from the whole definition of the flange and the lengths the source states
+/// as parameters.
+fn flanged_cube_of(flange: &Value, lengths: &[(&str, f64)]) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = unshared_value(&model.ir).unwrap();
     for feature in wire["model"]["features"].as_array_mut().unwrap() {
         if feature["definition"]["value"]["kind"] == "extrude" {
             feature["name"] = json!("BaseFlange 1");
-            feature["definition"] = json!({"kind":"operation", "value": {"kind": "sheet_metal_base_flange", "value": {"profile": whole_sketch(), "thickness": thickness, "side": side}}});
+            feature["definition"] = json!({"kind":"operation", "value": {"kind": "sheet_metal_base_flange", "value": flange}});
         }
+    }
+    for (number, (name, value)) in (3..).zip(lengths) {
+        wire["model"]["parameters"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+            "id": format!("f3d:model:parameter#{number}"), "owner": "f3d:model:feature#2",
+            "name": name, "expression": format!("{value} mm"),
+            "value": {"kind": "length", "value": value}, "ordinal": number,
+            "dependencies": [], "properties": {}}));
     }
     *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
@@ -15902,6 +15921,80 @@ fn a_base_flange_becomes_a_solidcraft_sheet_under_a_rule_of_its_thickness() {
         "{}",
         history_line(&report)
     );
+}
+
+/// Two parts, each bent by its own rule, in one assembly. Whatever value differs, each part
+/// keeps its own.
+#[test]
+fn two_sheet_parts_of_an_assembly_keep_the_values_of_their_own_rules() {
+    let _integration_test = crate::parallel_test();
+    let bend = json!({"profile": whole_sketch(), "thickness": 10.0, "side": "forward",
+        "bend_radius": 3.0, "neutral_factor": 0.4});
+    let changed = |key: &str, value: f64| {
+        let mut change = bend.clone();
+        change[key] = json!(value);
+        change
+    };
+    for (what, change, relief, gap, second) in [
+        ("nothing", bend.clone(), 1.0, 2.0, "Sheet 10 mm R3 K0.4"),
+        (
+            "thickness",
+            changed("thickness", 8.0),
+            1.0,
+            2.0,
+            "Sheet 8 mm R3 K0.4",
+        ),
+        (
+            "bend_radius",
+            changed("bend_radius", 4.0),
+            1.0,
+            2.0,
+            "Sheet 10 mm R4 K0.4",
+        ),
+        (
+            "relief_width",
+            bend.clone(),
+            1.5,
+            2.0,
+            "Sheet 10 mm R3 K0.4 (2)",
+        ),
+        ("gap", bend.clone(), 1.0, 2.5, "Sheet 10 mm R3 K0.4 (2)"),
+    ] {
+        let mut model = assembly_of_histories();
+        let parts = [(&bend, 1.0, 2.0), (&change, relief, gap)]
+            .into_iter()
+            .zip(["First", "Second"])
+            .map(|((flange, relief, gap), name)| Model {
+                name: name.to_owned(),
+                source_file: Some(format!("{name}.ipt")),
+                ..flanged_cube_of(flange, &[("BendReliefWidth", relief), ("GapSize", gap)])
+            })
+            .collect::<Vec<_>>();
+        model.assembly.as_mut().unwrap().parts = parts.into();
+        let (document, _) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        let used: Vec<&str> = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "sheet_base")
+            .map(|feature| feature["rule"].as_str().unwrap())
+            .collect();
+        assert_eq!(used, ["Sheet 10 mm R3 K0.4", second], "{what}");
+        let rules = document["sheet"]["rules"].as_array().unwrap();
+        assert_eq!(rules.len(), if what == "nothing" { 1 } else { 2 }, "{what}");
+        let rule = |name: &str| rules.iter().find(|rule| rule["name"] == name).unwrap();
+        let (first, second) = (rule(used[0]), rule(used[1]));
+        assert_eq!(first["relief_width"], "1 mm");
+        assert_eq!(first["gap"], "2 mm");
+        assert_eq!(second["relief_width"], format!("{relief} mm"), "{what}");
+        assert_eq!(second["gap"], format!("{gap} mm"), "{what}");
+        for key in ["thickness", "bend_radius", "k_factor"] {
+            assert_eq!(first[key] == second[key], key != what, "{what}: {key}");
+        }
+    }
 }
 
 #[test]

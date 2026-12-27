@@ -95,6 +95,7 @@ pub(crate) use revolve::open::{
     contains as revolved_region_contains, is_region as is_revolved_region,
     needs_result as region_needs_result,
 };
+pub(crate) use sheet::share_rules as share_sheet_rules;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -2683,7 +2684,7 @@ impl<'a> Context<'a> {
         if let Some(k_factor) = k_factor {
             name.push_str(&format!(" K{k_factor}"));
         }
-        self.sheet_rules.push(sheet::SheetRule {
+        self.add_sheet_rule(sheet::SheetRule {
             thickness,
             thickness_expression: None,
             radius,
@@ -2693,8 +2694,24 @@ impl<'a> Context<'a> {
             gap,
             tear_corner: false,
             corner_relief: None,
-            name: name.clone(),
-        });
+            name,
+        })
+    }
+
+    /// Adds `rule` and returns its name: its own, or a numbered one where another rule already
+    /// has that name with other values. SolidCraft finds a rule by its name alone. A rule that
+    /// is already there is not added again.
+    fn add_sheet_rule(&mut self, mut rule: sheet::SheetRule) -> String {
+        let known: Vec<Value> = self
+            .sheet_rules
+            .iter()
+            .map(sheet::SheetRule::value)
+            .collect();
+        let (name, new) = sheet::free_rule_name(&rule.value(), &known);
+        if new {
+            rule.name.clone_from(&name);
+            self.sheet_rules.push(rule);
+        }
         name
     }
 
