@@ -39,15 +39,15 @@ it confirm the assumed faces:
 - For an extrude, the shape after it has a new flat face with the picked face's outline, at the
   distance the extrude states. After a join or a cut the picked face itself is gone.
 - For Delete Face and Move Face, exactly the picked faces have left their surfaces. Where a
-  model is too large to read whole, or has a face that can't be read, only the bodies the step
-  changed are compared: every other body is stored the same way before and after, so none of its
-  faces moved.
+  model is too large to read whole, or a model of any size has a face that can't be read, only the
+  bodies the step changed are compared: every other body is stored the same way before and after,
+  so none of its faces moved.
 
 Every other face of the shape before is tried as well, and the pick stands only when none of them
 fits. The refusal says whether the shapes point to another face, fit several, or don't show the
-face, or which of the two shapes is not stored whole. Drafted extrudes, extrudes that start away
-from the face, and outlines with curves other than lines, arcs, and circles can't be confirmed
-this way.
+face, which of the two shapes is not stored whole, or that one is too large to compare. Drafted
+extrudes, extrudes that start away from the face, and outlines with curves other than lines, arcs,
+and circles can't be confirmed this way.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved

@@ -333,8 +333,10 @@ fn the_bodies_a_step_changed_are_read_where_the_whole_model_is_too_large() {
         let states = [state(1, 1, &before), state(2, 2, after)];
         let ir = stored(&ir, states.into_iter());
         let index = StateIndex::new(&ir);
-        assert!(index.shapes_around(&feature_id(2)).is_err());
-        index.changed_shapes_around(&feature_id(2))
+        let whole = index.shapes_around(&feature_id(2)).unwrap_err();
+        index
+            .changed_shapes_around(&feature_id(2))
+            .map_err(|why| (why, whole))
     };
     let owners = |shape: &Value| -> BTreeSet<String> {
         let rows = shape["face_owners"].as_array().unwrap();
@@ -350,5 +352,8 @@ fn the_bodies_a_step_changed_are_read_where_the_whole_model_is_too_large() {
     assert_eq!(owners(&new), named(&[3, 200]));
     // Nothing is left out unseen: an edge shared with an unchanged body refuses the comparison.
     after[3]["coedges"][0]["edge"] = after[4]["coedges"][0]["edge"].clone();
-    assert!(around(&after).is_err());
+    let (why, whole) = around(&after).unwrap_err();
+    // The reason still says which of the two shapes is not there as a whole.
+    assert_eq!(why, whole);
+    assert!(why.contains("right before the step"), "{why}");
 }

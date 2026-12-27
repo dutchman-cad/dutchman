@@ -655,6 +655,8 @@ pub struct StateIndex<'a> {
     /// [`FEWEST_KEPT_STATES`], at most `record_room` records.
     resolved: RefCell<BTreeMap<&'a str, Rc<StoredState>>>,
     record_room: usize,
+    /// [`COMPARED_RECORDS`], smaller in tests.
+    compare_room: usize,
     /// The ids in `resolved`, the one read last at the end.
     cache_order: RefCell<VecDeque<&'a str>>,
     /// The evaluations whose state cannot be composed, or whose base cannot.
@@ -782,6 +784,7 @@ impl<'a> StateIndex<'a> {
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
             record_room: KEPT_RECORDS,
+            compare_room: COMPARED_RECORDS,
             cache_order: RefCell::new(VecDeque::new()),
             failed: RefCell::new(BTreeSet::new()),
             chains: OnceCell::new(),
@@ -2461,8 +2464,11 @@ impl<'a> StateIndex<'a> {
             }) && list("unsampled_faces").is_some_and(Vec::is_empty)
                 && list("faces").map(Vec::len) == list("face_owners").map(Vec::len)
         };
+        if !self.comparable_around(feature) {
+            return Err(TOO_LARGE);
+        }
         if self.rests_on_assumed(feature) {
-            return Err("a shape stored beside the step is only assumed to be the one there");
+            return Err(ONLY_ASSUMED);
         }
         let before = self
             .input_topology(feature)
@@ -2477,29 +2483,33 @@ impl<'a> StateIndex<'a> {
         Ok((before, after))
     }
 
-    /// [`Self::shapes_around`] with only the bodies `feature` changed, made, or used up, for a
-    /// model that can't be sampled whole: it has too many faces, or one that can't be read. Every
-    /// body left out has the same records before and after, so each of its faces is still on its
-    /// surface.
-    pub fn changed_shapes_around(&self, feature: &str) -> Result<(Value, Value), &'static str> {
-        const UNSTORED: &str =
-            "the file does not store the whole shape right before and after the step";
-        const UNREAD: &str = "the bodies the step changed could not be read as stored around it";
-        if self.rests_on_assumed(feature) {
-            return Err("a shape stored beside the step is only assumed to be the one there");
-        }
-        let Some((Some(before), after)) = self.around(feature) else {
-            return Err(UNSTORED);
+    /// Whether the states beside `feature` are small enough to copy their records for a
+    /// comparison. Asked before anything copies them, and the state after the step is not even
+    /// composed when the one before is too large. A side that is not stored has nothing to copy.
+    fn comparable_around(&self, feature: &str) -> bool {
+        let small = |evaluation: Option<&'a Evaluation>| {
+            evaluation
+                .and_then(|evaluation| self.resolve(evaluation))
+                .is_none_or(|state| record_count(state.state.records()) <= self.compare_room)
         };
-        // Finding what changed takes a copy of all records of both states.
-        if [&before, &after]
-            .iter()
-            .any(|state| state.records().faces.len() > COMPARED_FACES)
-        {
-            return Err(UNREAD);
-        }
-        let held = body_records(before.records()).ok_or(UNREAD)?;
-        let left = body_records(after.records()).ok_or(UNREAD)?;
+        small(input_evaluation(self, feature, None)) && small(self.result_evaluation(feature))
+    }
+
+    /// [`Self::shapes_around`], or only the bodies `feature` changed, made, or used up where the
+    /// model can't be sampled whole: it has too many faces, or one that can't be read. Every
+    /// body left out has the same records before and after, so each of its faces is still on its
+    /// surface. Where the changed bodies can't be read either, the error is the one for the whole
+    /// shapes.
+    pub fn changed_shapes_around(&self, feature: &str) -> Result<(Value, Value), &'static str> {
+        let why = match self.shapes_around(feature) {
+            Err(why) if why != TOO_LARGE && why != ONLY_ASSUMED => why,
+            settled => return settled,
+        };
+        let Some((Some(before), after)) = self.around(feature) else {
+            return Err(why);
+        };
+        let held = body_records(before.records()).ok_or(why)?;
+        let left = body_records(after.records()).ok_or(why)?;
         let changed: BTreeSet<&str> = held
             .keys()
             .chain(left.keys())
@@ -2515,10 +2525,7 @@ impl<'a> StateIndex<'a> {
                 && count("face_owners") == Some(part.faces.len()))
             .then_some(shape)
         };
-        Ok((
-            sampled(&before).ok_or(UNREAD)?,
-            sampled(&after).ok_or(UNREAD)?,
-        ))
+        Ok((sampled(&before).ok_or(why)?, sampled(&after).ok_or(why)?))
     }
 
     /// The current state that holds the model as it is immediately after `feature`.
@@ -3402,9 +3409,13 @@ pub fn topology(ir: &CadIr, body: &StateBody) -> Option<Topology> {
 /// The most edges of a stored input state the projection samples.
 const SAMPLED_EDGES: usize = 2_000;
 
-/// Most faces of a state whose bodies are compared record by record to find the ones a step
-/// changed. The largest real one so far has 2,412.
-const COMPARED_FACES: usize = 10_000;
+/// The most records of a state (faces, edges, curves, and all others) that are copied to compare
+/// it with the state on the other side of a step. A box has about 20 for each face, so this is a
+/// model of some 10,000 faces. The largest real one so far has 2,412 faces.
+const COMPARED_RECORDS: usize = 200_000;
+
+const TOO_LARGE: &str = "a shape stored beside the step is too large to compare";
+const ONLY_ASSUMED: &str = "a shape stored beside the step is only assumed to be the one there";
 
 /// The state whose change last wrote the bodies `evaluation` holds. Two states share it only when
 /// every state between them records an empty difference. A change to any body, a name or a
