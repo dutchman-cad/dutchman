@@ -71,10 +71,11 @@ impl StateIndex<'_> {
         for gone in before.keys().filter(|id| !after.contains_key(*id)) {
             let heirs = shares(gone, &first, &after, &last);
             let [heir] = heirs.as_slice() else { continue };
-            // A split, a union, and a move to another component are changes. An owner the reader
-            // only assumed doesn't show that the body stayed.
+            // A split, a union, a cut, and a move to another component are changes. An owner the
+            // reader only assumed doesn't show that the body stayed.
             if matches!(found.get(gone), Some(Some(_)))
                 && found.get(heir) == found.get(gone)
+                && first.faces(gone) == last.faces(heir)
                 && shares(heir, &last, &before, &first) == std::slice::from_ref(gone)
             {
                 found.remove(gone);
