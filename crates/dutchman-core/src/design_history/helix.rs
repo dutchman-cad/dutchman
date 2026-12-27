@@ -498,7 +498,9 @@ fn normalize(
     {
         return Err("its helix dimensions exceed the supported range".into());
     }
-    let hand = helix.get("hand").ok_or("its helix hand is missing")?;
+    let hand = helix
+        .get("hand")
+        .ok_or("its helix left_handed flag is missing")?;
     let hand = binder
         .text(hand)
         .map_err(|reason| format!("its helix hand is unresolved: {reason}"))?;
