@@ -41,20 +41,3 @@ mod skills;
 mod text_report;
 
 mod windows_paths;
-
-/// Makes `path` a file of `size` bytes that takes no room on the disk. Windows reserves the
-/// whole size of a file that isn't marked sparse, and a runner's disk may not have it.
-#[allow(clippy::unwrap_used, clippy::disallowed_methods)]
-fn sparse_file(path: &std::path::Path, size: u64) {
-    let file = std::fs::File::create(path).unwrap();
-    #[cfg(windows)]
-    {
-        let marked = std::process::Command::new("fsutil")
-            .args(["sparse", "setflag"])
-            .arg(path)
-            .output()
-            .unwrap();
-        assert!(marked.status.success(), "{marked:?}");
-    }
-    file.set_len(size).unwrap();
-}
