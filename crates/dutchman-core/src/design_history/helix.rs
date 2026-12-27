@@ -150,7 +150,11 @@ pub(super) fn sweep(
             if operation
                 .get(field)
                 .and_then(Value::as_object)
-                .is_none_or(|v| !v.is_empty())
+                .is_none_or(|fields| {
+                    fields.keys().any(|key| {
+                        field != "source_settings" || !super::json::records_dependencies(key)
+                    })
+                })
             {
                 return Err(format!("helix sweep {field} (including twist or variable section) are not supported yet"));
             }
