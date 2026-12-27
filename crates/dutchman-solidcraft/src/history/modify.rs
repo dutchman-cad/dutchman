@@ -888,6 +888,7 @@ pub(super) fn mirror(
         .ok_or("its mirror seeds are missing")?;
     let mut seeds_found = Vec::new();
     let mut unshown = Vec::new();
+    let mut known_by_id = true;
     let mut features = Vec::new();
     for seed in seeds {
         match seed.get("kind").and_then(Value::as_str) {
@@ -898,6 +899,8 @@ pub(super) fn mirror(
                 // with, whatever id the history knows it by.
                 let picked = among_several(source, selection, ctx);
                 if picked.iter().any(|id| ctx.row("bodies", id).is_none()) {
+                    let by_id = json!({"kind": "bodies", "value": picked});
+                    known_by_id &= bodies(source, &by_id, ctx).is_ok();
                     unshown.extend(picked);
                 }
                 seeds_found.extend(named);
@@ -926,12 +929,19 @@ pub(super) fn mirror(
     let normal =
         v3(pattern.get("plane_normal")).ok_or("its mirror plane normal is not resolved")?;
     let plane = plane(origin, normal)?;
-    let combine = if unshown.is_empty() {
-        joins_its_seeds(source, &seeds_found) || joined_in_its_states(source, &seeds_found, ctx)
-    } else if unshown.len() == seeds_found.len() {
-        joins_by_its_states(source, &unshown, ctx)?
+    let shown = if unshown.is_empty() || unshown.len() != seeds_found.len() {
+        Err(JOIN_UNSHOWN.to_owned())
     } else {
-        return Err(JOIN_UNSHOWN.to_owned());
+        joins_by_its_states(source, &unshown, ctx)
+    };
+    let combine = match shown {
+        Ok(joins) => joins.ok_or(JOIN_UNSHOWN)?,
+        // Without states to ask, a body the history knows by its own id is mirrored as its outputs
+        // say. One known only by the step that made it needs the proof.
+        Err(_) if known_by_id => {
+            joins_its_seeds(source, &seeds_found) || joined_in_its_states(source, &seeds_found, ctx)
+        }
+        Err(why) => return Err(why),
     };
     let bodies: Vec<String> = seeds_found.into_iter().map(|(_, name)| name).collect();
     // One copied body and one new output have an unambiguous correspondence. A result
@@ -1127,8 +1137,12 @@ fn among_several(source: &Value, selection: &Value, ctx: &Context) -> Vec<String
 
 /// Whether a mirror of the bodies `picked` joins its copies to them, by the states on both sides
 /// of it: it changes exactly those bodies, or it leaves every body as it was and adds one for
-/// each. Anything else shows neither.
-fn joins_by_its_states(source: &Value, picked: &[String], ctx: &Context) -> Result<bool, String> {
+/// each. Anything else shows neither (`None`). The error says why there are no states to ask.
+fn joins_by_its_states(
+    source: &Value,
+    picked: &[String],
+    ctx: &Context,
+) -> Result<Option<bool>, String> {
     let id = source.get("id").and_then(Value::as_str);
     let change = id
         .zip(ctx.states())
@@ -1141,11 +1155,11 @@ fn joins_by_its_states(source: &Value, picked: &[String], ctx: &Context) -> Resu
     let results: std::collections::BTreeSet<&str> =
         change.results.iter().map(|(id, _)| id.as_str()).collect();
     if replaced == picked && results == picked {
-        Ok(true)
+        Ok(Some(true))
     } else if replaced.is_empty() && results.len() == picked.len() {
-        Ok(false)
+        Ok(Some(false))
     } else {
-        Err(JOIN_UNSHOWN.to_owned())
+        Ok(None)
     }
 }
 
@@ -3131,6 +3145,25 @@ mod tests {
                 "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}
         });
         let feature = json!({"id": "f3d:design:feature#2", "name": "Mirror"});
+        // Without states, a body known by its id is still mirrored, as one that stays apart.
+        for by_id in [false, true] {
+            let mut ctx = Context::testing(&model);
+            let rib = "synthetic:rib:body#0".to_owned();
+            if by_id {
+                ctx.named_bodies.push((rib, "Rib".into()));
+            } else {
+                let made = ("f3d:design:feature#1".into(), rib);
+                ctx.generated_bodies.push((made, "Rib".into()));
+            }
+            let mapped = mirror(&feature, &definition, &mut ctx);
+            if by_id {
+                let mapped = mapped.unwrap();
+                assert_eq!(mapped["bodies"], json!(["Rib"]));
+                assert_eq!(mapped["combine"], json!(false));
+            } else {
+                assert!(mapped.unwrap_err().starts_with(JOIN_UNSHOWN));
+            }
+        }
         for (after, joins) in [
             (together(&rib(20.0), &lid), Some(true)),
             (together(&before, &copy), Some(false)),

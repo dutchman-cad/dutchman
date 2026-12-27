@@ -97,8 +97,8 @@ mod tests {
 
     use super::*;
     use crate::design_history::tests::{
-        blind, construction, design_only, extrude, feature, feature_id, new_body, square_sketch,
-        xyz, FIRST_TIMELINE,
+        blind, construction, design_only, extrude, feature, feature_id, native, new_body,
+        square_sketch, xyz, FIRST_TIMELINE,
     };
 
     const SCOPE: &str = "test:design:product-definition#1";
@@ -108,6 +108,11 @@ mod tests {
     /// A block and a pattern of it by `method`, a step of `PART`, that changes the block and adds
     /// a copy. Neither is in the finished design. The states give the bodies `owners`, if any.
     fn patterned(method: &str, owners: Option<[&str; 2]>) -> CadIr {
+        followed(method, owners, None)
+    }
+
+    /// [`patterned`], with the native timeline item `last` after the pattern.
+    fn followed(method: &str, owners: Option<[&str; 2]>, last: Option<&str>) -> CadIr {
         let number = |value: Value| json!({"kind": "literal", "value": value});
         let method = match method {
             "adjust" => json!({"kind": "adjust", "value": {}}),
@@ -123,14 +128,12 @@ mod tests {
                     {"count": number(json!(2)), "pitch": number(json!(20.0))}}}}}},
             "instances": {"kind": "implicit", "value": []},
             "native_options": {}, "source_settings": {}}});
-        let ir = design_only(
-            vec![
-                feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
-                feature(2, "Pattern", pattern),
-            ],
-            vec![square_sketch(1, 1)],
-            None,
-        );
+        let mut steps = vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Pattern", pattern),
+        ];
+        steps.extend(last.map(|kind| feature(3, "Last", native(kind))));
+        let ir = design_only(steps, vec![square_sketch(1, 1)], None);
         let mut wire = crate::ir_wire::to_value(&ir).unwrap();
         for id in [PART, OTHER] {
             let parts = wire["model"]["product_definitions"].as_array_mut().unwrap();
@@ -148,7 +151,11 @@ mod tests {
         };
         let before = block("synthetic:seed:");
         let mut after = before.clone();
-        after["bodies"][0]["name"] = json!("Changed");
+        after["bodies"][0]["transform"] = json!([
+            [1.0, 0.0, 0.0, 5.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0]
+        ]);
         for (arena, rows) in block("synthetic:copy:").as_object().unwrap() {
             if let (Some(all), Some(rows)) = (after[arena].as_array_mut(), rows.as_array()) {
                 all.extend(rows.clone());
@@ -230,6 +237,39 @@ mod tests {
                 let stays = states.stays_in_component(&step, &change);
                 assert_eq!(stays.is_ok(), takes && !foreign, "{stays:?}");
             }
+        }
+    }
+
+    #[test]
+    fn an_owner_the_reader_assumed_or_a_later_step_gave_makes_no_pattern_result_a_parts_own() {
+        use crate::design_history::states::Doubts;
+        let step = feature_id(2);
+        let copy = "synthetic:copy:body#0";
+        let assumed = format!("scope {SCOPE}: the states after its timeline items give the bodies {copy} of x/BREP.1.smbh the owner {PART} of the current bodies of that history; the file states no owner for them.");
+        let code = "f3d/history.state-owner-assumed";
+        for (last, loss, takes) in [
+            (None, None, true),
+            (None, Some(assumed.clone()), false),
+            // The same loss of a design merged into this one names bodies of that one.
+            (
+                None,
+                Some(format!("xref Bracket: {}", assumed.replace(copy, "x"))),
+                true,
+            ),
+            // The states name the last owner, which this item can have made it.
+            (Some("f3d:BodyToComponent"), None, false),
+            (Some("f3d:NewComponent"), None, true),
+        ] {
+            let mut report = crate::Report::default();
+            if let Some(detail) = &loss {
+                report.push_coded(crate::Severity::Info, "history", code, detail.as_str());
+            }
+            let whole = followed("adjust", Some([PART, PART]), last);
+            let index = Index::doubting(&whole, &Doubts::read(report.losses())).unwrap();
+            let mut slice = slice(false);
+            record(&mut slice, &whole, &index, PART);
+            let noted = recorded(&slice, &step).len();
+            assert_eq!(noted, if takes { 2 } else { 0 }, "{last:?} {loss:?}");
         }
     }
 }

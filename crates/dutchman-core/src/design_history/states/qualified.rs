@@ -249,8 +249,87 @@ pub(crate) struct Doubts {
     unread: bool,
     /// The bodies whose component the reader only assumed.
     owners: BTreeSet<String>,
-    /// Any body can be one of those.
+    /// What else is not certain of the design itself, and of the designs merged into it.
+    own: Unproven,
+    merged: Unproven,
+}
+
+/// What the reader says of the states of a design as a whole. The steps are told apart by their
+/// ids alone: a step whose state is not certain in one history can hide a change in it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Unproven {
+    /// No state is certain.
+    pub(super) all: bool,
+    /// The timelines none of whose states is certain.
+    pub(super) timelines: BTreeSet<String>,
+    /// The features after which the state is only inferred.
+    pub(super) inferred: BTreeSet<String>,
+    /// The features from which on the states can lack changes that no step accounts for.
+    pub(super) short: BTreeSet<String>,
+    /// Any body can be one whose component is only assumed.
     owners_unsure: bool,
+}
+
+impl Unproven {
+    /// Notes what a loss with this code and text, without what it is addressed to, says. A step
+    /// that stores no state (`f3d/history.state-held`) changes no body, so the state it is given
+    /// is no assumption about one.
+    fn take(&mut self, code: &str, text: &str) {
+        match reading(code) {
+            Some(Reading::Document) => self.all = true,
+            Some(Reading::Timeline) => {
+                let timeline = text
+                    .strip_prefix("timeline ")
+                    .and_then(|text| text.split_once(": "));
+                match timeline {
+                    Some((id, _)) => {
+                        self.timelines.insert(id.to_owned());
+                    }
+                    None => self.all = true,
+                }
+            }
+            Some(Reading::Named(forms))
+                if matches!(
+                    code,
+                    "f3d/history.state-inferred" | "f3d/history.state-tail-assumed"
+                ) =>
+            {
+                let found =
+                    scoped(text).and_then(|text| forms.iter().find_map(|form| named(form, text)));
+                let ids = |ids: Vec<&str>| ids.into_iter().map(str::to_owned).collect::<Vec<_>>();
+                match found {
+                    Some((Names::Inferred, steps)) => self.inferred.extend(ids(steps)),
+                    Some((Names::Short, steps)) => self.short.extend(ids(steps)),
+                    _ => self.all = true,
+                }
+            }
+            None if FAMILIES.iter().any(|family| code.starts_with(family)) => self.all = true,
+            _ => {}
+        }
+    }
+
+    fn add(&mut self, other: Self) {
+        self.all |= other.all;
+        self.timelines.extend(other.timelines);
+        self.inferred.extend(other.inferred);
+        self.short.extend(other.short);
+        self.owners_unsure |= other.owners_unsure;
+    }
+}
+
+/// What a loss about one scope says of it.
+fn scoped(text: &str) -> Option<&str> {
+    text.strip_prefix("scope ")?
+        .split_once(": ")
+        .map(|(_, text)| text)
+}
+
+/// Whether the record `id` came from a design that was merged into another: cadmpeg then writes
+/// `f3d:<its place>@` before the rest of the id.
+fn of_merged_design(id: &str) -> bool {
+    id.strip_prefix("f3d:")
+        .and_then(|rest| rest.split(':').next())
+        .is_some_and(|scope| scope.contains('@'))
 }
 
 impl Doubts {
@@ -260,6 +339,13 @@ impl Doubts {
             let Some(code) = loss.code.as_deref() else {
                 continue;
             };
+            let (from, text) = addressed(&loss.detail);
+            let unproven = if from.is_some() {
+                &mut read.merged
+            } else {
+                &mut read.own
+            };
+            unproven.take(code, text);
             let of_owners = matches!(
                 code,
                 "f3d/history.state-owner-assumed"
@@ -274,12 +360,7 @@ impl Doubts {
                 "f3d/history.state-body-consumer-unresolved" => &mut read.lingering,
                 _ => continue,
             };
-            let text = addressed(&loss.detail).1;
-            let text = text
-                .strip_prefix("scope ")
-                .and_then(|text| text.split_once(": "))
-                .map(|(_, text)| text);
-            let ids = match (reading(code), text) {
+            let ids = match (reading(code), scoped(text)) {
                 (Some(Reading::Named(forms) | Reading::NamedOrOwners(forms)), Some(text)) => {
                     forms.iter().find_map(|form| named(form, text))
                 }
@@ -287,7 +368,7 @@ impl Doubts {
             };
             match ids {
                 Some((_, ids)) => bodies.extend(ids.into_iter().map(str::to_owned)),
-                None if of_owners => read.owners_unsure = true,
+                None if of_owners => unproven.owners_unsure = true,
                 None => read.unread = true,
             }
         }
@@ -299,12 +380,23 @@ impl Doubts {
         self.lingering.extend(other.lingering);
         self.unread |= other.unread;
         self.owners.extend(other.owners);
-        self.owners_unsure |= other.owners_unsure;
+        self.own.add(other.own);
+        self.merged.add(other.merged);
     }
 
-    /// Whether the reader only assumed which component owns `body`.
-    pub(super) fn owner_assumed(&self, body: &str) -> bool {
-        self.owners_unsure || self.owners.contains(body)
+    /// What is not certain of the states around `feature`, for a use that needs them proven.
+    /// [`Self::is_empty`] does not count it.
+    pub(super) fn unproven(&self, feature: &str) -> &Unproven {
+        if of_merged_design(feature) {
+            &self.merged
+        } else {
+            &self.own
+        }
+    }
+
+    /// Whether the reader only assumed which component owns `body` around `feature`.
+    pub(super) fn owner_assumed(&self, feature: &str, body: &str) -> bool {
+        self.unproven(feature).owners_unsure || self.owners.contains(body)
     }
 
     /// Whether no body is held on an assumption that a comparison of two states can't rest on.
