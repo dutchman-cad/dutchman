@@ -157,6 +157,7 @@ pub(crate) fn parameters_read(
 
 /// Calls `read` with a reader of the numbers of `design`'s dimensions: a literal, or the value
 /// of the parameter a dimension binds, stated or worked out from its expression.
+#[cfg(feature = "onshape")]
 pub(crate) fn with_numbers<T>(
     design: &Value,
     read: impl FnOnce(&dyn Fn(&Value) -> Result<f64, String>) -> T,

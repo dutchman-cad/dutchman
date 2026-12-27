@@ -898,6 +898,7 @@ enum Takes {
     Angle,
     /// A number of instances or turns, a weight or a fraction.
     Plain,
+    #[cfg(any(test, feature = "onshape"))]
     Any,
 }
 
@@ -914,6 +915,7 @@ impl Takes {
                 (*found == Quantity::REAL, "a plain number")
             }
             (Self::Plain, _) => (false, "a plain number"),
+            #[cfg(any(test, feature = "onshape"))]
             (Self::Any, _) => (true, "a number"),
         };
         (!fits).then_some(what)
@@ -955,6 +957,7 @@ impl<'a> Binder<'a> {
     }
 
     /// [`Self::number`] for a reader that does not know what its field takes.
+    #[cfg(any(test, feature = "onshape"))]
     pub(super) fn any(&self, dimension: &Value) -> Result<f64, String> {
         self.read(dimension, Takes::Any)
     }
