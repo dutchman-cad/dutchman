@@ -1473,14 +1473,20 @@ fn an_assumed_owner_is_a_doubt_only_beside_another_component() {
 fn a_part_slice_rewrites_only_bodies_the_part_ends_with() {
     let whole = history(|_, _| Vec::new());
     let cube = crate::ir_wire::to_value(&whole).unwrap()["geometry"].clone();
-    for (own, foreign) in [(true, false), (false, true)] {
-        let ir = history(|earlier, _| {
-            let before = if own { &cube } else { earlier };
-            let mut after = before.clone();
-            change(&mut after, "Grid");
-            vec![state(1, 1, before), state(2, 2, &after)]
-        });
-        let wire = crate::ir_wire::to_value(&ir).unwrap();
+    let hole = || extrude(2, Some(blind(1.0)), cut());
+    let given = || crate::design_history::tests::native("f3d:BodyToComponent");
+    for (own, last, foreign) in [
+        (true, hole(), false),
+        (false, hole(), true),
+        // The part ends with the body because a later step gave it to the part.
+        (true, given(), true),
+    ] {
+        let mut wire = crate::ir_wire::to_value(&three_steps(last)).unwrap();
+        let earlier = elsewhere(&whole);
+        let before = if own { &cube } else { &earlier };
+        let mut after = before.clone();
+        change(&mut after, "Grid");
+        wire["design"]["evaluations"] = json!([state(1, 1, before), state(2, 2, &after)]);
         let timeline = wire["design"]["containers"][0]["value"]["id"].to_string();
         let text = wire
             .to_string()
