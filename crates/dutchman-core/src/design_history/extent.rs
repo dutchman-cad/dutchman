@@ -2909,14 +2909,15 @@ mod vertex_tests {
     fn a_vertex_of_another_component_is_where_the_step_resolved_it() {
         let run = |context: Value, resolved: Value| {
             let mut limit = point(99.0);
-            limit["value"]["inputs"][0]["reference"]["value"]["picks"]["value"][0]["context"] =
-                context;
+            let pick = &mut limit["value"]["inputs"][0]["reference"]["value"]["picks"]["value"][0];
+            pick["target"] = json!({"kind":"native","value":{}});
+            pick["context"] = context;
             limit["value"]["resolved"] = resolved;
             let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":limit});
             vertex_span(&span, [0.0; 3], [0.0, 0.0, 1.0], false)
         };
         let occurrence = json!({"kind":"occurrence","value":[
-            {"occurrence":"test:design:occurrence#2"}]});
+            {"occurrence":{"kind":"occurrence","value":"test:model:occurrence#2"}}]});
         let resolved = json!({"x":7.0,"y":-4.0,"z":13.0});
         let (mapped, _) = run(occurrence.clone(), resolved.clone()).unwrap();
         assert_eq!(mapped["end"]["value"]["value"], 13.0);
