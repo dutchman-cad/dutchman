@@ -1703,14 +1703,15 @@ fn local_components_in_document(
             .unwrap_or_default(),
         report,
     );
-    for note in slices.notes.lock().map(|n| n.clone()).unwrap_or_default() {
-        report.push_coded(
-            Severity::Info,
-            "components",
-            "history/foreign-sketch-fixed",
-            note,
-        );
-    }
+    note_fixed_sketches(
+        &slices
+            .fixed_sketches
+            .lock()
+            .map(|sketches| sketches.clone())
+            .unwrap_or_default(),
+        &tree.component_names,
+        report,
+    );
     // A design's root component is held by what holds the design: the document, or the
     // occurrence that inserts it. cadmpeg names its occurrence `root-…`. A Fusion component
     // grounded to the one it is in is held there too.
@@ -4971,6 +4972,28 @@ fn note_refused_histories(
     );
 }
 
+/// Names the sketches of other components that came without their dimensions, by the definition
+/// that takes them.
+fn note_fixed_sketches(
+    sketches: &BTreeSet<(String, String)>,
+    names: &BTreeMap<&str, String>,
+    report: &mut Report,
+) {
+    for (definition, shown) in sketches {
+        let part = match names.get(definition.as_str()) {
+            Some(name) => name.as_str(),
+            None if definition.is_empty() => "the design's own bodies",
+            None => continue,
+        };
+        report.push_coded(
+            Severity::Info,
+            "components",
+            "history/foreign-sketch-fixed",
+            format!("{part}: {shown} of another component comes with fixed curves, without its dimensions, because they depend on other geometry of that component"),
+        );
+    }
+}
+
 /// Says which steps of other components change a part's bodies but stay out of it, and why.
 fn note_declined_steps(
     model: &Model,
@@ -5814,7 +5837,7 @@ fn slice(
             {
                 if foreign::dimensions_stand_alone(&model.ir, sketch)? {
                     taken.dimensioned.insert(sketch.to_owned());
-                } else if let Ok(mut notes) = slices.notes.lock() {
+                } else if let Ok(mut fixed) = slices.fixed_sketches.lock() {
                     let shown = model
                         .ir
                         .design
@@ -5823,9 +5846,7 @@ fn slice(
                         .find(|feature| lookup.sketch_of_step(feature.id.as_str()) == Some(sketch))
                         .and_then(|feature| feature.name.as_deref())
                         .unwrap_or("a sketch");
-                    notes.insert(format!(
-                        "{name}: {shown} of another component comes with fixed curves, without its dimensions, because they depend on other geometry of that component"
-                    ));
+                    fixed.insert((definition.unwrap_or_default().to_owned(), shown.to_owned()));
                 }
             }
             for id in builders {
@@ -9009,11 +9030,15 @@ mod tests {
 
     /// The document of the part `Block`, and what the conversion reports.
     fn block_of(model: &Model) -> (Value, Report) {
+        block_of_with_threads(model, 1)
+    }
+
+    fn block_of_with_threads(model: &Model, threads: usize) -> (Value, Report) {
         let mut report = Report::default();
         let (assembly, _) = local_components_with_threads(
             model,
             &BTreeMap::new(),
-            1,
+            threads,
             crate::PartPositions::Smart,
             &mut report,
         )
@@ -9119,18 +9144,28 @@ mod tests {
                 ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
                 ..model
             };
-            let (part, report) = block_of(&model);
-            let sketches = part["design"]["sketches"].as_array().unwrap();
-            assert_eq!(sketches.len(), 1);
-            let kept = part["design"]["sketch_constraints"]
-                .as_array()
-                .map_or(0, Vec::len);
-            assert_eq!(kept, usize::from(!projected));
-            let noted = report
-                .losses()
-                .iter()
-                .any(|loss| loss.code.as_deref() == Some("history/foreign-sketch-fixed"));
-            assert_eq!(noted, projected);
+            for threads in [1, 4] {
+                let (part, report) = block_of_with_threads(&model, threads);
+                let sketches = part["design"]["sketches"].as_array().unwrap();
+                assert_eq!(sketches.len(), 1);
+                let kept = part["design"]["sketch_constraints"]
+                    .as_array()
+                    .map_or(0, Vec::len);
+                assert_eq!(kept, usize::from(!projected));
+                let notes: Vec<&str> = report
+                    .losses()
+                    .iter()
+                    .filter(|loss| loss.code.as_deref() == Some("history/foreign-sketch-fixed"))
+                    .map(|loss| loss.detail.as_str())
+                    .collect();
+                assert_eq!(notes.len(), usize::from(projected), "{notes:?}");
+                assert!(
+                    notes
+                        .iter()
+                        .all(|note| note.starts_with("Block: a sketch of another component")),
+                    "{notes:?}"
+                );
+            }
         }
     }
 
