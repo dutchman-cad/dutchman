@@ -26,6 +26,9 @@ mod strict_names;
 #[path = "thin_ring.rs"]
 mod thin_ring;
 
+#[path = "sketch_regions.rs"]
+mod sketch_regions;
+
 const SKETCH: &str = "f3d:model:sketch#1";
 
 /// What a scripted host answers when it is asked for the faces of a body: one flat face.

@@ -808,3 +808,10 @@ files or private design data are used.
 The crossing-outline test in `tests/onshape_design.rs` redraws the sketch of the code-built
 plate bundle above as two overlapping rectangles, and as a bow tie, with invented sizes. Its
 sketch-region query has the spelling Onshape stores for a whole sketch.
+
+Sketch-region tests in `src/design_history/{fragments,separate_loops,rounded_ends}.rs`
+build lines, circles, ellipses, and splines directly in code with invented coordinates.
+`crates/dutchman-solidcraft/tests/all/sketch_regions.rs` adds synthetic CADIR history to
+`cadmpeg_ir::examples::unit_cube()` for writer checks and optional kernel replay. The
+rectangles, touching unit-circle holes, and crossing line are invented; expected volumes
+and boxes follow directly from their dimensions. No external CAD file is used or stored.

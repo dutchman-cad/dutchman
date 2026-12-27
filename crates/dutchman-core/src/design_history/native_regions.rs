@@ -19,7 +19,7 @@ impl Sketches<'_> {
             None => None,
         };
         match Self::plain_region(&curves, point) {
-            Err(reason) if reason == REFUSAL => divided_region(&curves, point).ok_or(reason),
+            Err(reason) => divided_region(&curves, point).ok_or(reason),
             found => found,
         }
     }

@@ -936,7 +936,7 @@ fn ring_under_at(
     refined: bool,
     pinch: bool,
 ) -> Option<(Vec<P2>, f64)> {
-    if uses.is_empty() || uses.len() > MAX_LINES {
+    if uses.is_empty() || uses.len() > MAX_RING {
         return None;
     }
     let mut out: Vec<P2> = Vec::new();
@@ -956,7 +956,7 @@ fn ring_under_at(
             }
         }
         out.extend(piece);
-        if out.len() > MAX_POINTS {
+        if out.len() > RING_POINTS {
             return None;
         }
     }
@@ -1231,7 +1231,7 @@ fn settled_ring(
     refined: bool,
     rim: Rim,
 ) -> Result<(Vec<P2>, f64), Unsettled> {
-    if uses.is_empty() || uses.len() > MAX_LINES {
+    if uses.is_empty() || uses.len() > MAX_RING {
         return Err(Unsettled::TooMany);
     }
     let mut runs = Vec::with_capacity(uses.len());
@@ -1240,7 +1240,7 @@ fn settled_ring(
         let (run, bound) = run_of(use_, entities, reading, refined).ok_or(Unsettled::Unread)?;
         sagitta = sagitta.max(bound);
         count += run.points.len();
-        if count > MAX_POINTS {
+        if count > RING_POINTS {
             return Err(Unsettled::TooMany);
         }
         runs.push(run);
@@ -1297,8 +1297,14 @@ fn settled_ring(
     let same = |a: f64, b: f64| (a - b).abs() <= EPS * a.abs().max(b.abs()).max(1.0);
     let mut twins: Vec<Option<usize>> = vec![None; runs.len()];
     let mut cuts = 0;
-    for (i, a) in runs.iter().enumerate() {
-        for (j, b) in runs.iter().enumerate().skip(i + 1) {
+    // The curve itself lies within the sampling error of its points.
+    let room = 2.0 * (sagitta + RING_CLOSES);
+    let boxes: Vec<[P2; 2]> = runs.iter().map(|run| extent(&run.points, room)).collect();
+    for (i, (a, around)) in runs.iter().zip(&boxes).enumerate() {
+        for (j, (b, other)) in runs.iter().zip(&boxes).enumerate().skip(i + 1) {
+            if !share(around, other) {
+                continue;
+            }
             let back = a.id == b.id && same(a.span.0, b.span.1) && same(a.span.1, b.span.0);
             if back && twins.get(i) == Some(&None) && twins.get(j) == Some(&None) {
                 if let Some(twin) = twins.get_mut(i) {
@@ -1450,7 +1456,7 @@ pub(super) fn sampled_trimmed_rings(
         || uses.len() > MAX_LINES
         || uses
             .iter()
-            .any(|ring| ring.is_empty() || ring.len() > MAX_LINES)
+            .any(|ring| ring.is_empty() || ring.len() > MAX_RING)
     {
         return None;
     }
@@ -1740,7 +1746,7 @@ pub(super) fn narrow_interior_point(ring: &[P2], others: &[&[P2]], error: f64) -
     let edge_count = std::iter::once(ring)
         .chain(others.iter().copied())
         .try_fold(0usize, |count, ring| count.checked_add(ring.len()))?;
-    if edge_count > MAX_POINTS {
+    if edge_count > RING_POINTS {
         return None;
     }
     let mut best: Option<(f64, P2)> = None;
@@ -1967,6 +1973,12 @@ pub(super) fn areas_overlap(a: &[P2], b: &[P2], error: f64) -> bool {
 /// A line arrangement is deliberately bounded: intersections and directed edges grow
 /// quadratically. Larger arrangements keep the existing refusal.
 pub(super) const MAX_LINES: usize = 128;
+/// The curves of one boundary, and the points that sample it. Only curves whose boxes share
+/// something are compared, so a long outline costs little more than its length.
+const MAX_RING: usize = 512;
+const RING_POINTS: usize = 4096;
+/// The straight curves of one sketch that are divided at their crossings.
+const MAX_CROSSING_LINES: usize = 1024;
 const MAX_SELECTION_DEPTH: usize = 64;
 const MAX_EDGES: usize = 16_384;
 const MAX_POINTS: usize = 2048;
@@ -2735,17 +2747,75 @@ fn use_piece(use_: &Value, entities: &[&Value], reading: fn(f64) -> f64) -> Opti
 }
 
 fn self_crossing(ring: &[P2]) -> bool {
-    for (i, (a, b)) in edges(ring).enumerate() {
-        for (j, (c, d)) in edges(ring).enumerate().skip(i + 1) {
-            if j == i + 1 || (i == 0 && j + 1 == ring.len()) {
-                continue;
+    let sides: Vec<(P2, P2)> = edges(ring).collect();
+    // A side without a direction has no crossing to compute. It counts as one, as it always
+    // did, unless every other side is its neighbor.
+    if ring.len() > 3
+        && sides
+            .iter()
+            .any(|(a, b)| super::sketch::distance(*a, *b) <= EPS)
+    {
+        return true;
+    }
+    close_pairs(&sides, |i, j| {
+        if j == i + 1 || (i == 0 && j + 1 == ring.len()) {
+            return Some(());
+        }
+        let ((a, b), (c, d)) = (*sides.get(i)?, *sides.get(j)?);
+        matches!(intersection(a, b, c, d), Ok(None)).then_some(())
+    })
+    .is_none()
+}
+
+/// The box around some points, with `room` on every side.
+fn extent(points: &[P2], room: f64) -> [P2; 2] {
+    let (low, high) = points.iter().fold(
+        ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]),
+        |(low, high), p| {
+            (
+                [low[0].min(p[0]), low[1].min(p[1])],
+                [high[0].max(p[0]), high[1].max(p[1])],
+            )
+        },
+    );
+    [
+        [low[0] - room, low[1] - room],
+        [high[0] + room, high[1] + room],
+    ]
+}
+
+fn share([low, high]: &[P2; 2], [other_low, other_high]: &[P2; 2]) -> bool {
+    !(low[0] > other_high[0]
+        || other_low[0] > high[0]
+        || low[1] > other_high[1]
+        || other_low[1] > high[1])
+}
+
+/// Calls `meet` once for every two lines whose boxes share something, the earlier line first.
+/// Lines whose boxes are apart have no [`intersection`]. Ends early when `meet` answers `None`.
+fn close_pairs(lines: &[(P2, P2)], mut meet: impl FnMut(usize, usize) -> Option<()>) -> Option<()> {
+    let mut boxes: Vec<([P2; 2], usize)> = lines
+        .iter()
+        .enumerate()
+        .map(|(index, (a, b))| {
+            // Twice what `intersection` lets a line run past its ends or beside another.
+            let room = 2.0 * EPS * (1.0 + super::sketch::distance(*a, *b));
+            (extent(&[*a, *b], room), index)
+        })
+        .collect();
+    // From left to right, a line is compared only until the first one that starts past its end.
+    boxes.sort_by(|(a, _), (b, _)| a[0][0].total_cmp(&b[0][0]));
+    for (at, (one, i)) in boxes.iter().enumerate() {
+        for (other, j) in boxes.iter().skip(at + 1) {
+            if other[0][0] > one[1][0] {
+                break;
             }
-            if !intersection(a, b, c, d).is_ok_and(|hit| hit.is_none()) {
-                return true;
+            if share(one, other) {
+                meet(*i.min(j), *i.max(j))?;
             }
         }
     }
-    false
+    Some(())
 }
 
 /// A line or arc of a source loop, for the exact self-crossing test.
@@ -3021,7 +3091,7 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
         match geometry.get("kind")?.as_str()? {
             "point" | "reference_line" => continue,
             "line" => {
-                if segments.len() >= MAX_LINES {
+                if segments.len() >= MAX_CROSSING_LINES {
                     return None;
                 }
                 segments.push(Segment {
@@ -3041,16 +3111,21 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
             }
         }
     }
-    for i in 0..segments.len() {
-        for j in i + 1..segments.len() {
-            let a = segments.get(i)?;
-            let b = segments.get(j)?;
-            if let Some((t, s)) = intersection(a.a, a.b, b.a, b.b).ok()? {
-                segments.get_mut(i)?.cuts.push(t);
-                segments.get_mut(j)?.cuts.push(s);
-            }
-        }
+    let lines: Vec<(P2, P2)> = segments.iter().map(|line| (line.a, line.b)).collect();
+    if lines
+        .iter()
+        .any(|(a, b)| super::sketch::distance(*a, *b) <= EPS)
+    {
+        return None;
     }
+    close_pairs(&lines, |i, j| {
+        let ((a, b), (c, d)) = (*lines.get(i)?, *lines.get(j)?);
+        if let Some((t, s)) = intersection(a, b, c, d).ok()? {
+            segments.get_mut(i)?.cuts.push(t);
+            segments.get_mut(j)?.cuts.push(s);
+        }
+        Some(())
+    })?;
     let mut points: Vec<P2> = Vec::new();
     let mut links: Vec<(usize, usize, &str)> = Vec::new();
     for segment in &mut segments {
@@ -3162,6 +3237,11 @@ pub(super) fn split(members: &[Value], entities: &[&Value]) -> Option<Vec<Vec<St
             }
             out.push(ids.clone());
         }
+    }
+    // A sketch of this many lines was not divided before; its regions stay within the number of
+    // loops one selection may name.
+    if lines.len() > MAX_LINES && out.len() > MAX_LINES {
+        return None;
     }
     (!out.is_empty()).then_some(out)
 }
@@ -4865,7 +4945,7 @@ mod tests {
         let square = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
         assert!(narrow_interior_point(&square, &[&square], 0.0).is_none());
         assert!(narrow_interior_point(&square, &[], f64::NAN).is_none());
-        let excessive = vec![[0.0, 0.0]; MAX_POINTS + 1];
+        let excessive = vec![[0.0, 0.0]; RING_POINTS + 1];
         assert!(narrow_interior_point(&excessive, &[], 0.0).is_none());
     }
 
@@ -5097,6 +5177,77 @@ mod tests {
         ] {
             assert_eq!(cuts_circle(&line("line", start, end), &circle), crosses);
         }
+    }
+
+    #[test]
+    fn close_pairs_finds_every_two_lines_that_meet() {
+        // Lines in a grid of 12 by 12, each a different way, with neighbors touching or crossing.
+        let lines: Vec<(P2, P2)> = (0..144)
+            .map(|k| {
+                let (x, y) = (f64::from(k % 12), f64::from(k / 12));
+                let turn = f64::from(k) * 0.7;
+                let (dx, dy) = (0.8 * turn.cos(), 0.8 * turn.sin());
+                ([x - dx, y - dy], [x + dx, y + dy])
+            })
+            .collect();
+        let mut close = BTreeSet::new();
+        close_pairs(&lines, |i, j| {
+            assert!(i < j && close.insert((i, j)));
+            Some(())
+        })
+        .unwrap();
+        let mut met = 0;
+        for (i, (a, b)) in lines.iter().enumerate() {
+            for (j, (c, d)) in lines.iter().enumerate().skip(i + 1) {
+                if intersection(*a, *b, *c, *d) != Ok(None) {
+                    met += 1;
+                    assert!(close.contains(&(i, j)), "{i} {j}");
+                }
+            }
+        }
+        // Far fewer than all 10,296 pairs are compared, and some of them do meet.
+        assert!(met > 0 && close.len() < 1500, "{met} {}", close.len());
+        // An end on another line, and a corner two lines share, are found as well.
+        let touching = [([0.0, 0.0], [4.0, 0.0]), ([2.0, 0.0], [2.0, 3.0])];
+        let corner = [([0.0, 0.0], [4.0, 0.0]), ([4.0, 0.0], [9.0, 3.0])];
+        for pair in [touching, corner] {
+            assert!(close_pairs(&pair, |_, _| None).is_none());
+        }
+    }
+
+    #[test]
+    fn an_outline_of_several_hundred_lines_settles_and_its_crossing_is_found() {
+        // A comb: teeth of width 1 and height 5 on a bar.
+        let mut corners: Vec<P2> = vec![[0.0, 0.0], [200.0, 0.0]];
+        for tooth in (0..100).rev() {
+            let x = 2.0 * f64::from(tooth);
+            corners.extend([[x + 2.0, 1.0], [x + 1.0, 1.0], [x + 1.0, 5.0], [x, 5.0]]);
+        }
+        let boundary = |corners: &[P2]| {
+            let entities: Vec<Value> = corners
+                .iter()
+                .zip(corners.iter().cycle().skip(1))
+                .enumerate()
+                .map(|(k, (a, b))| line(&format!("l{k}"), *a, *b))
+                .collect();
+            let uses: Vec<Value> = (0..entities.len())
+                .map(|k| {
+                    json!({"entity": format!("l{k}"), "reversed": false,
+                        "parameter_range": [0.0, 1.0]})
+                })
+                .collect();
+            (uses, entities)
+        };
+        let (uses, entities) = boundary(&corners);
+        assert_eq!(uses.len(), 402);
+        let entities: Vec<&Value> = entities.iter().collect();
+        assert_eq!(unsettled(&uses, &entities, Rim::Plain), None);
+        // One tooth so wide that it reaches through the next one.
+        corners[8][0] += 1.5;
+        corners[7][0] += 1.5;
+        let (uses, entities) = boundary(&corners);
+        let entities: Vec<&Value> = entities.iter().collect();
+        assert!(unsettled(&uses, &entities, Rim::Plain).is_some());
     }
 
     #[test]
