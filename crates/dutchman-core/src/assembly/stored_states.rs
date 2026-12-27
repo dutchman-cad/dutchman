@@ -1576,7 +1576,11 @@ mod tests {
                                 design::feature(
                                     n,
                                     "Step",
-                                    design::extrude(1, Some(design::blind(2.0)), design::new_body()),
+                                    design::extrude(
+                                        1,
+                                        Some(design::blind(2.0)),
+                                        design::new_body(),
+                                    ),
                                 )
                             })
                             .collect(),
