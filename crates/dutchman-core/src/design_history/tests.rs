@@ -4667,10 +4667,12 @@ fn fragment_closure_uses_only_the_uniquely_selected_cadir_boundary() {
     ]);
     let cases = vec![
         (
+            // Every curve is in exactly one closed loop, so the square and the triangle are the
+            // only regions the seven curves can bound.
             "two regions sharing a vertex",
             two_regions,
             (0..7).map(|i| pick(i, 0, 1)).collect(),
-            false,
+            true,
         ),
         ("reversed duplicate", duplicate, duplicate_picks, true),
         (

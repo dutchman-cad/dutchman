@@ -115,8 +115,11 @@ fn crossed_rectangle(picked: bool) -> Model {
         curves,
         json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}}),
     );
-    // No stored body may choose a region on behalf of the source.
-    result.ir.geometry.bodies.clear();
+    // The cube the model starts from matches neither region, so it can't choose one on behalf of
+    // the source. Without a pick there is no body at all.
+    if !picked {
+        result.ir.geometry.bodies.clear();
+    }
     result
 }
 
