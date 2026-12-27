@@ -49228,10 +49228,15 @@ fn face_move_on_an_import(lift: f64) -> Model {
 #[test]
 fn a_face_that_is_not_on_the_imported_body_is_not_moved() {
     let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_69_0));
     for (lift, moved) in [(0.0, true), (4.0, false)] {
         let (document, report) = convert(&face_move_on_an_import(lift), &writer);
-        assert_eq!(document["features"][0]["type"], "import");
+        // The design's sketch stands before the body it imports.
+        let steps = document["features"].as_array().unwrap();
+        assert_eq!(steps[0]["type"], "sketch");
+        assert_eq!(steps[1]["type"], "import");
         assert_eq!(
             types(&document)
                 .iter()
