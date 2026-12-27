@@ -377,8 +377,9 @@ fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<Str
         let name = ctx.feature_names.get(step)?;
         (made.len() > 1).then(|| {
             format!(
-                "it picks one of the {} bodies {name} made together, and the source does not say which is which, nor did a SolidCraft replay show it",
-                made.len()
+                "it picks one of the {} bodies {name} made together, and the source does not say which is which; {}",
+                made.len(),
+                super::made_together::untold(step, ctx)
             )
         })
     })

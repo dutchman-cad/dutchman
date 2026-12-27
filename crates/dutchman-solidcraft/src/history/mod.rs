@@ -1816,6 +1816,9 @@ pub(crate) struct Context<'a> {
     unnamed_bodies: bool,
     /// Bodies steps made together that a later Combine takes all at once.
     body_groups: Vec<body_groups::Group>,
+    /// Why SolidCraft did not show which body is which, by the CADIR id of the step that made
+    /// them together.
+    untold: BTreeMap<String, String>,
     /// Mirrors whose copy goes without a name only because the target is too old to give it one.
     unnamed_mirror_copies: Vec<String>,
     /// The source names of split bodies whose extrude could only number them.
@@ -1992,6 +1995,7 @@ impl<'a> Context<'a> {
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
             body_groups: Vec::new(),
+            untold: BTreeMap::new(),
             unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
@@ -3590,6 +3594,7 @@ fn map_into(
             ctx.builds = builds;
             ctx.named_bodies.truncate(named_bodies);
             ctx.unnamed_bodies = unnamed_bodies;
+            ctx.body_groups.truncate(body_groups);
             ctx.extra.clear();
             ctx.blends.truncate(blends);
             ctx.terminal_faces.truncate(terminal_faces);

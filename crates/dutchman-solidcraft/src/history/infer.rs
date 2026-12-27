@@ -146,9 +146,9 @@ pub(crate) trait Host {
     fn assumed_picks(&mut self, _steps: Vec<String>) {}
 
     /// The bodies SolidCraft rebuilds right after the feature `after` of `prefix`, with their
-    /// edges and faces. `None` when it was not asked, or gives no answer.
-    fn rebuilt(&mut self, _prefix: &History, _after: u64) -> Option<crate::verify::Replay> {
-        None
+    /// edges and faces. `Err` says why there is no replay.
+    fn rebuilt(&mut self, _prefix: &History, _after: u64) -> Result<crate::verify::Replay, String> {
+        Err(super::made_together::NOT_ASKED.to_owned())
     }
 
     /// Whether the two histories make the same solids. `None` when that was not measured.

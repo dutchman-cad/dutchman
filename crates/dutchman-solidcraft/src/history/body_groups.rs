@@ -3,12 +3,12 @@
 //! An extrude or revolve can make several new bodies at once. The source states their ids, and
 //! nothing states which of the solids has which id. A later Combine that takes all of them does
 //! not have to know: it gives the same result for every order of their names. Where another step
-//! picks one of them, [`super::made_together`] asks a SolidCraft replay, and a group whose bodies
-//! it tells apart is dissolved.
+//! picks one of them, or they stay in the design as kept tools, [`super::made_together`] asks a
+//! SolidCraft replay, and a group whose bodies it tells apart is dissolved.
 
 use serde_json::Value;
 
-use super::{extrude, operation, operation_kind, Context};
+use super::{extrude, made_together, operation, operation_kind, Context};
 
 /// Bodies one step can make that are still told apart by later selections.
 const MAX_GROUP: usize = 256;
@@ -41,7 +41,8 @@ impl Group {
     }
 
     /// Whether no later step needs to know which body is which: until a Combine uses all of them
-    /// up, every step that picks any of them is a Combine that takes them all.
+    /// up, every step that picks any of them is a Combine that takes them all. Bodies that stay
+    /// as kept tools show their names and colors, so for them it matters.
     pub(super) fn needs_no_order(&self, ctx: &Context) -> bool {
         let ids: Vec<&str> = self.members.iter().map(|(id, _)| id.as_str()).collect();
         let picked = ids.iter().copied().collect();
@@ -50,9 +51,7 @@ impl Group {
         let mut later: Vec<&Value> = ctx
             .arena("features")
             .iter()
-            .filter(|row| {
-                ordinal(row) > own && super::made_together::mentions(operation(row), &picked)
-            })
+            .filter(|row| ordinal(row) > own && made_together::mentions(operation(row), &picked))
             .collect();
         later.sort_by_key(|row| ordinal(row));
         for row in later {
@@ -64,7 +63,7 @@ impl Group {
                 return true;
             }
         }
-        true
+        false
     }
 }
 
@@ -111,6 +110,11 @@ fn keeps_tools(combine: &Value) -> bool {
     combine.get("keep_tools").and_then(Value::as_bool) == Some(true)
 }
 
+/// Whether the step `row` is a Combine that takes all of `bodies`, in any order.
+pub(super) fn takes_all(row: &Value, bodies: &[&str]) -> bool {
+    operation_kind(row) == Some("combine") && use_of(operation(row), bodies) == Use::Whole
+}
+
 /// Whether a Combine after `feature` takes all of `bodies` together.
 fn taken_later(feature: &Value, bodies: &[&str], ctx: &Context) -> bool {
     let Some(own) = feature.get("ordinal").and_then(Value::as_u64) else {
@@ -120,13 +124,14 @@ fn taken_later(feature: &Value, bodies: &[&str], ctx: &Context) -> bool {
         row.get("ordinal")
             .and_then(Value::as_u64)
             .is_some_and(|ordinal| ordinal > own)
-            && operation_kind(row) == Some("combine")
-            && use_of(operation(row), bodies) == Use::Whole
+            && takes_all(row, bodies)
     })
 }
 
 /// Names for the several new bodies of an extrude or revolve, held back from every selection
 /// until a Combine takes them all. `None`, which leaves them unnamed, when no later step does.
+/// Where it matters which body is which, no solid gets the source's name or color of a body
+/// here: it could be another one.
 pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Option<Vec<String>> {
     let step = feature.get("id").and_then(Value::as_str)?;
     if !matches!(operation_kind(feature), Some("extrude" | "revolve"))
@@ -135,9 +140,17 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
     {
         return None;
     }
+    let mut group = Group {
+        step: step.to_owned(),
+        members: bodies
+            .iter()
+            .map(|id| ((*id).to_owned(), String::new()))
+            .collect(),
+    };
+    let any_order = group.needs_no_order(ctx);
     let mut members: Vec<(String, String)> = Vec::with_capacity(bodies.len());
     for &id in bodies {
-        let kept = ctx.row("bodies", id);
+        let kept = ctx.row("bodies", id).filter(|_| any_order);
         let free = |name: &str| {
             !ctx.body_name_taken(name) && !members.iter().any(|(_, given)| given == name)
         };
@@ -147,9 +160,9 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
             .filter(|name| !name.trim().is_empty() && free(name))
             .map(str::to_owned)
             .or_else(|| {
-                (1..)
-                    .map(|next| format!("Body {next}"))
-                    .find(|candidate| free(candidate))
+                made_together::numbered(|name| {
+                    free(name) && (any_order || !made_together::source_name(name, ctx))
+                })
             })?;
         if let Some(look) = kept
             .and_then(|row| row.get("color"))
@@ -160,10 +173,8 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
         members.push((id.to_owned(), name));
     }
     let names = members.iter().map(|(_, name)| name.clone()).collect();
-    ctx.body_groups.push(Group {
-        step: step.to_owned(),
-        members,
-    });
+    group.members = members;
+    ctx.body_groups.push(group);
     Some(names)
 }
 
@@ -180,16 +191,17 @@ pub(super) fn release(combine: &Value, ctx: &mut Context) -> Result<(), String> 
             .get(&group.step)
             .map_or("an earlier step", String::as_str)
             .to_owned();
+        let untold = made_together::untold(&group.step, ctx);
         match used {
             Use::Untouched => ctx.body_groups.push(group),
             Use::Part => {
                 return Err(format!(
-                    "it selects some of the {count} bodies {by} made together, and the source does not say which is which, nor did a SolidCraft replay show it"
+                    "it selects some of the {count} bodies {by} made together, and the source does not say which is which; {untold}"
                 ))
             }
             Use::Target => {
                 return Err(format!(
-                    "its target is one of the {count} bodies {by} made together, and the source does not say which is which, nor did a SolidCraft replay show it"
+                    "its target is one of the {count} bodies {by} made together, and the source does not say which is which; {untold}"
                 ))
             }
             Use::Whole => {
@@ -237,7 +249,7 @@ mod tests {
         json!({
             "features": [step("one", 1, "extrude", json!({})),
                 step("many", 2, "extrude", json!({})), step("mix", 3, "combine", combine)],
-            "bodies": [{"id": "a", "name": "Lid"}],
+            "bodies": [{"id": "a", "name": "Lid", "color": {"r": 1.0, "g": 0.0, "b": 0.0}}],
             "feature_result_topologies": [result("one", &["o"]),
                 result("many", &["a", "b", "c"])],
             "feature_input_topologies": [
@@ -291,10 +303,56 @@ mod tests {
             let model = model(definition("cut", keep, "o", &["a", "b", "c"]));
             let (mut ctx, _) = made(&model);
             let out = combine(&model, &mut ctx).unwrap();
-            assert_eq!(out["tools"], json!(["Lid", "Body 2", "Body 3"]));
+            // Kept tools stay in the design, so none gets a name or color that may be another's.
+            let names = if keep {
+                ["Body 2", "Body 3", "Body 4"]
+            } else {
+                ["Lid", "Body 2", "Body 3"]
+            };
+            assert_eq!(out["tools"], json!(names));
+            assert_eq!(ctx.looks.is_empty(), keep);
             // Kept tools are as hard to tell apart as before.
             assert_eq!(ctx.unnamed(), keep);
             assert!(ctx.named_bodies.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_neutral_name_is_not_that_of_a_body_of_the_source() {
+        let mut model = model(definition("cut", true, "o", &["a", "b", "c"]));
+        model["bodies"][0]["name"] = json!("Body 3");
+        let (_, names) = made(&model);
+        assert_eq!(names.unwrap(), ["Body 2", "Body 4", "Body 5"]);
+    }
+
+    #[test]
+    fn a_refusal_says_why_the_bodies_were_not_told_apart() {
+        let model = model(definition("join", false, "o", &["a", "b"]));
+        for (version, untold, why) in [
+            (
+                crate::SolidCraftVersion::V0_44_0,
+                None,
+                "choose a newer target",
+            ),
+            (
+                crate::SolidCraftVersion::V0_69_0,
+                None,
+                "telling the bodies of that step apart is not supported yet",
+            ),
+            (
+                crate::SolidCraftVersion::V0_69_0,
+                Some(made_together::CHECKS_OFF),
+                "turn it on",
+            ),
+        ] {
+            let (mut ctx, _) = made(&model);
+            ctx.target_version = version;
+            if let Some(untold) = untold {
+                ctx.untold.insert("many".into(), untold.into());
+            }
+            let reason = combine(&model, &mut ctx).unwrap_err();
+            assert!(reason.contains("made together"), "{reason}");
+            assert!(reason.contains(why), "{reason}");
         }
     }
 

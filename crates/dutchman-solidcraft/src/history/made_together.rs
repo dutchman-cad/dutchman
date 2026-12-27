@@ -6,10 +6,12 @@
 //! replayed right after that step is written ([`tell_apart`]). The source stores the bodies as
 //! the step left them, so the replay can show which solid each of them is
 //! ([`carried::stored_body`]). The names are put in that order before any later step is mapped,
-//! measured or proven, so none of them works with a guessed name.
+//! measured or proven.
 //!
 //! A body the replay does not show keeps what it had without this: its name, where the step's
-//! outputs give it one, or none. Without a SolidCraft to ask, that holds for every body.
+//! outputs give it one, or none. Without a SolidCraft to ask, that holds for every body. Where the
+//! replay shows that the step's names are on the wrong solids, a body it does not show loses its
+//! name ([`unbind`]), unless it is the only one left.
 //!
 //! Bodies that only a Combine of all of them uses need no order ([`super::body_groups`]) and no
 //! replay. Their names stay held back in their group when a replay does not show all of them.
@@ -21,7 +23,7 @@ use dutchman_core::time::Instant;
 use serde_json::{json, Value};
 
 use super::face_profile::carried;
-use super::{extrude, infer, operation, operation_kind, Context, History};
+use super::{body_groups, extrude, infer, operation, operation_kind, Context, History};
 use crate::verify::Replay;
 use crate::work::Budget;
 
@@ -33,6 +35,17 @@ const MAX_REPLAYS: usize = 16;
 
 /// The time those of one history may take together: what measuring the profiles of a sketch gets.
 const TIME: Duration = infer::MEASURE_BUDGET;
+
+/// Why nothing was replayed, or no body shown, as the end of the reason a later step stops with.
+pub(crate) const CHECKS_OFF: &str =
+    "verification is turned off; turn it on so that a SolidCraft replay can show it";
+pub(crate) const NOT_ASKED: &str = "only a SolidCraft replay while converting can show it";
+const USED_UP: &str =
+    "the SolidCraft replays allowed for telling such bodies apart ran out first, \
+     and more of them are not supported yet";
+const NOT_REBUILT: &str = "SolidCraft could not replay the history up to that step to show it";
+const NOT_SHOWN: &str = "a SolidCraft replay did not show it either";
+const NOT_YET: &str = "telling the bodies of that step apart is not supported yet";
 
 /// The replays made to tell bodies apart. A design is mapped several times, mostly with the same
 /// steps, so each is kept with what it replayed. The allowance is that of one mapping, and a
@@ -48,7 +61,7 @@ struct Rebuild {
     features: Vec<Value>,
     params: Vec<Value>,
     sheet_rules: Vec<Value>,
-    replay: Option<Replay>,
+    replay: Result<Replay, String>,
     took: Duration,
 }
 
@@ -76,15 +89,15 @@ impl Rebuilds {
     }
 
     /// The replay of `prefix`, from `run` unless it is known. `run` gets the calls and the time
-    /// that are left. `None` past the allowance.
+    /// that are left. `Err` says why there is none, as past the allowance.
     pub(crate) fn of(
         &mut self,
         prefix: &History,
         run: impl FnOnce(&Budget, Duration) -> Option<Replay>,
-    ) -> Option<Replay> {
+    ) -> Result<Replay, String> {
         let left = TIME.saturating_sub(self.spent);
         if self.asked >= MAX_REPLAYS || left.is_zero() {
-            return None;
+            return Err(USED_UP.to_owned());
         }
         self.asked = self.asked.saturating_add(1);
         let known = self.known.iter().find(|known| {
@@ -100,6 +113,11 @@ impl Rebuilds {
         let replay = run(&self.work, left);
         let took = started.elapsed();
         self.spent = self.spent.saturating_add(took);
+        let replay = replay.ok_or_else(|| {
+            let used_up = self.spent >= TIME || self.work.refusal().is_some();
+            let why = if used_up { USED_UP } else { NOT_REBUILT };
+            why.to_owned()
+        });
         self.known.push(Rebuild {
             features: prefix.features.clone(),
             params: prefix.params.clone(),
@@ -148,14 +166,16 @@ fn picked_later(feature: &Value, ids: &BTreeSet<&str>, ctx: &Context) -> bool {
 }
 
 /// Whether the source calls a body of the finished design `name`, so that no other may get it.
-fn source_name(name: &str, ctx: &Context) -> bool {
+pub(super) fn source_name(name: &str, ctx: &Context) -> bool {
     ctx.arena("bodies")
         .iter()
         .any(|row| row.get("name").and_then(Value::as_str) == Some(name))
 }
 
 /// The ids of the steps after `feature` that pick a body of `made` which only now gets a name.
-fn picks(feature: &Value, made: &[Made], ctx: &Context) -> Vec<String> {
+/// A Combine of all the bodies of a group works without one.
+fn picks(feature: &Value, made: &[Made], grouped: bool, ctx: &Context) -> Vec<String> {
+    let all: Vec<&str> = made.iter().map(|body| body.id.as_str()).collect();
     let ids: BTreeSet<&str> = made
         .iter()
         .filter(|body| !body.bound && body.solid.is_some())
@@ -166,16 +186,36 @@ fn picks(feature: &Value, made: &[Made], ctx: &Context) -> Vec<String> {
     ctx.arena("features")
         .iter()
         .filter(|row| ordinal(row) > own && mentions(operation(row), &ids))
+        .filter(|row| !grouped || !body_groups::takes_all(row, &all))
         .filter_map(|row| row.get("id")?.as_str())
         .map(str::to_owned)
         .collect()
 }
 
 /// The first "Body N" for which `free` holds.
-fn numbered(free: impl Fn(&str) -> bool) -> Option<String> {
+pub(super) fn numbered(free: impl Fn(&str) -> bool) -> Option<String> {
     (1..)
         .map(|next| format!("Body {next}"))
         .find(|candidate| free(candidate))
+}
+
+/// Whether the bodies of a step of this kind can be told apart.
+fn told_apart(kind: Option<&str>) -> bool {
+    matches!(kind, Some("extrude" | "revolve" | "loft" | "sweep"))
+}
+
+/// Why nothing shows which of the bodies the step `step` made together is which.
+pub(super) fn untold(step: &str, ctx: &Context) -> String {
+    let kind = ctx.row("features", step).and_then(operation_kind);
+    if !told_apart(kind) {
+        return NOT_YET.to_owned();
+    }
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return "telling them apart needs SolidCraft 0.69 or newer; choose a newer target"
+            .to_owned();
+    }
+    let why = ctx.untold.get(step);
+    why.cloned().unwrap_or_else(|| NOT_YET.to_owned())
 }
 
 /// Names the bodies `feature` made together after the solids they are, when a later step picks
@@ -191,10 +231,7 @@ pub(super) fn tell_apart(
     check: &mut infer::Check<'_>,
 ) {
     if ctx.target_version < crate::SolidCraftVersion::V0_69_0
-        || !matches!(
-            operation_kind(feature),
-            Some("extrude" | "revolve" | "loft" | "sweep")
-        )
+        || !told_apart(operation_kind(feature))
     {
         return;
     }
@@ -252,6 +289,8 @@ pub(super) fn tell_apart(
         return;
     };
     let assumed = check.assumes_match();
+    // Whether the step makes as many solids as the source lists bodies.
+    let mut complete = true;
     if assumed {
         // Only a body that a replay could show may count as shown.
         for body in &mut made {
@@ -261,7 +300,16 @@ pub(super) fn tell_apart(
                 .filter(|_| carried::can_be_found(&state, &body.id));
         }
     } else {
-        find(&state, &trial, &mut made, ctx, history, params, check);
+        match find(&state, &trial, &mut made, ctx, history, params, check) {
+            Ok(counted) => complete = counted,
+            Err(why) => {
+                ctx.untold.insert(step.to_owned(), why);
+                return;
+            }
+        }
+        if made.iter().any(|body| body.solid.is_none()) {
+            ctx.untold.insert(step.to_owned(), NOT_SHOWN.to_owned());
+        }
     }
     // A group is taken apart as a whole, or left for a Combine of all its bodies.
     if made.iter().all(|body| body.solid.is_none())
@@ -270,17 +318,23 @@ pub(super) fn tell_apart(
         return;
     }
     // A step whose picked bodies all have a name keeps its names, unless one is on another solid.
-    let moved = made.iter().any(|body| {
-        body.bound
-            && body
-                .solid
-                .is_some_and(|solid| given.get(solid) != Some(&body.name))
+    let contradicted = made.iter().any(|body| {
+        body.solid.is_some_and(|solid| match given.get(solid) {
+            Some(name) => !body.held && *name != body.name,
+            None => body.bound,
+        })
     });
-    if !opens && !moved {
+    if !opens && !contradicted {
         return;
     }
     if assumed {
-        check.assumed_picks(picks(feature, &made, ctx));
+        check.assumed_picks(picks(feature, &made, grouped, ctx));
+    }
+    if contradicted {
+        unbind(step, &mut made, complete, ctx);
+    }
+    if grouped {
+        own_names(&mut made, ctx);
     }
     let Some(names) = in_order(&mut made, &trial, ctx) else {
         return;
@@ -289,7 +343,7 @@ pub(super) fn tell_apart(
         return;
     };
     fields.insert("body_names".to_owned(), json!(names));
-    bind(feature, &made, unnamed, ctx);
+    bind(feature, &made, unnamed || !complete, ctx);
 }
 
 /// The bodies `feature` made, each with the name it has among those `given` to the step, or a
@@ -356,7 +410,9 @@ fn made(feature: &Value, given: &[String], ctx: &Context) -> Option<Vec<Made>> {
 }
 
 /// Finds the solid of each body of the stored `state` after the step on the replay of the history
-/// up to it, the step's solids called `trial`. Two bodies found on one solid prove nothing about either.
+/// up to it, the step's solids called `trial`. Two bodies found on one solid prove nothing about
+/// either. Returns whether the step made one solid for each name and no other. `Err` says why
+/// there is no replay.
 fn find(
     state: &Value,
     trial: &[String],
@@ -365,18 +421,13 @@ fn find(
     history: &History,
     params: &[Value],
     check: &mut infer::Check<'_>,
-) {
+) -> Result<bool, String> {
     let mut prefix = infer::prefix(history, ctx, params);
-    let Some(fields) = prefix.features.last_mut().and_then(Value::as_object_mut) else {
-        return;
-    };
+    let fields = prefix.features.last_mut().and_then(Value::as_object_mut);
+    let fields = fields.ok_or(NOT_YET)?;
     fields.insert("body_names".to_owned(), json!(trial));
-    let Some(id) = fields.get("id").and_then(Value::as_u64) else {
-        return;
-    };
-    let Some(replay) = check.rebuilt(&prefix, id) else {
-        return;
-    };
+    let id = fields.get("id").and_then(Value::as_u64).ok_or(NOT_YET)?;
+    let replay = check.rebuilt(&prefix, id)?;
     let solids: Vec<Option<usize>> = made
         .iter()
         .map(|body| {
@@ -387,6 +438,53 @@ fn find(
     for (body, solid) in made.iter_mut().zip(&solids) {
         let shared = solids.iter().filter(|other| *other == solid).count() > 1;
         body.solid = solid.filter(|_| !shared);
+    }
+    // A solid with a name that nothing gave is one more than the source lists.
+    let rebuilt = || replay.bodies.iter().map(|(name, _)| name);
+    Ok(trial
+        .iter()
+        .all(|name| rebuilt().filter(|known| *known == name).count() == 1)
+        && rebuilt().all(|name| {
+            trial.contains(name)
+                || ctx.body_name_taken(name)
+                || ctx.default_bodies.contains_key(name)
+        }))
+}
+
+/// Takes the names back from the bodies the replay did not show, once it showed that the names
+/// of the step `step` are on the wrong solids: nothing says any more where theirs belong. A single
+/// one is the solid that is left, if there are as many solids as bodies.
+fn unbind(step: &str, made: &mut [Made], complete: bool, ctx: &mut Context) {
+    let lost = made.iter().filter(|body| body.solid.is_none()).count();
+    if lost == 1 && complete {
+        return;
+    }
+    for body in made
+        .iter_mut()
+        .filter(|body| body.bound && body.solid.is_none())
+    {
+        body.bound = false;
+        ctx.named_bodies.retain(|(id, _)| *id != body.id);
+        ctx.generated_bodies
+            .retain(|((by, id), _)| by.as_str() != step || *id != body.id);
+        ctx.looks.remove(&body.name);
+        ctx.unnamed_bodies = true;
+    }
+}
+
+/// Gives the found bodies of a group the names the source has for them, where those are free.
+fn own_names(made: &mut [Made], ctx: &Context) {
+    for at in 0..made.len() {
+        let wanted = made
+            .get(at)
+            .filter(|body| body.held)
+            .and_then(|body| ctx.row("bodies", &body.id)?.get("name")?.as_str())
+            .filter(|name| !name.trim().is_empty() && !ctx.body_name_taken(name))
+            .filter(|name| !made.iter().any(|body| body.name == *name))
+            .map(str::to_owned);
+        if let (Some(name), Some(body)) = (wanted, made.get_mut(at)) {
+            body.name = name;
+        }
     }
 }
 
@@ -434,7 +532,8 @@ fn in_order(made: &mut [Made], trial: &[String], ctx: &Context) -> Option<Vec<St
         .collect()
 }
 
-/// Lets later steps use the names of the bodies that were found.
+/// Lets later steps use the names of the bodies that were found. `unnamed` is whether a body that
+/// is none of them has no name.
 fn bind(feature: &Value, made: &[Made], unnamed: bool, ctx: &mut Context) {
     let Some(step) = feature.get("id").and_then(Value::as_str) else {
         return;
@@ -552,7 +651,7 @@ mod tests {
             infer::Fit::Unknown
         }
 
-        fn rebuilt(&mut self, prefix: &History, after: u64) -> Option<Replay> {
+        fn rebuilt(&mut self, prefix: &History, after: u64) -> Result<Replay, String> {
             self.1 += 1;
             let last = prefix.features.last().unwrap();
             assert_eq!(last["id"], after);
@@ -564,9 +663,13 @@ mod tests {
             let bodies: Vec<(&str, &[Block<'_>])> = blocks
                 .iter()
                 .enumerate()
-                .map(|(at, block)| (last["body_names"][at].as_str().unwrap(), block.as_slice()))
+                .map(|(at, block)| {
+                    // SolidCraft names a solid the step has no name for.
+                    let name = last["body_names"][at].as_str().unwrap_or("Extra");
+                    (name, block.as_slice())
+                })
                 .collect();
-            Some(replay(&bodies))
+            Ok(replay(&bodies))
         }
     }
 
@@ -676,6 +779,7 @@ mod tests {
             assert_eq!(name(&ctx, LEFT).is_some(), !unnamed);
             assert_eq!(name(&ctx, RIGHT), None);
             assert_eq!(ctx.unnamed_bodies, unnamed);
+            assert_eq!(untold(&step(1), &ctx), NOT_ASKED);
         }
     }
 
@@ -691,6 +795,7 @@ mod tests {
             assert_eq!(name(&ctx, LEFT), None);
             assert_eq!(name(&ctx, RIGHT).as_deref(), right);
             assert!(ctx.unnamed_bodies);
+            assert_eq!(untold(&step(1), &ctx), NOT_SHOWN);
         }
     }
 
@@ -755,16 +860,16 @@ mod tests {
         for _ in 0..2 {
             rebuilds.start();
             for n in 0..MAX_REPLAYS {
-                assert!(rebuilds.of(&step(n), run).is_some());
+                assert!(rebuilds.of(&step(n), run).is_ok());
             }
-            assert!(rebuilds.of(&step(MAX_REPLAYS), run).is_none());
+            assert_eq!(rebuilds.of(&step(MAX_REPLAYS), run).unwrap_err(), USED_UP);
             assert_eq!(runs.get(), MAX_REPLAYS);
         }
         // A later mapping with other steps, or other parameters, is replayed anew.
         rebuilds.start();
-        assert!(rebuilds.of(&step(MAX_REPLAYS), run).is_some());
+        assert!(rebuilds.of(&step(MAX_REPLAYS), run).is_ok());
         let other = asked(json!([{"id": 0}]), json!([{"name": "d1"}]));
-        assert!(rebuilds.of(&other, run).is_some());
+        assert!(rebuilds.of(&other, run).is_ok());
         assert_eq!(runs.get(), MAX_REPLAYS + 2);
     }
 
@@ -772,32 +877,84 @@ mod tests {
     fn the_replays_of_one_history_share_their_calls_and_their_time() {
         let mut rebuilds = Rebuilds::default();
         let step = |n: usize| asked(json!([{"id": n}]), json!([]));
-        rebuilds.of(&step(0), |work, time| {
+        let first = rebuilds.of(&step(0), |work, time| {
             assert_eq!(time, TIME);
             while work.charge().is_ok() {}
             None
         });
-        rebuilds.of(&step(1), |work, time| {
+        assert_eq!(first.unwrap_err(), USED_UP);
+        let second = rebuilds.of(&step(1), |work, time| {
             assert!(time <= TIME && work.charge().is_err());
             None
         });
+        assert_eq!(second.unwrap_err(), USED_UP);
         rebuilds.spent = TIME;
         assert!(rebuilds
             .of(&step(2), |_, _| Some(Replay::default()))
-            .is_none());
+            .is_err());
         rebuilds.start();
+        let failed = rebuilds.of(&step(3), |_, _| None);
+        assert_eq!(failed.unwrap_err(), NOT_REBUILT);
         assert!(rebuilds
             .of(&step(2), |work, _| work
                 .charge()
                 .ok()
                 .map(|()| Replay::default()))
-            .is_some());
+            .is_ok());
     }
 
     #[test]
-    fn a_name_that_was_not_found_keeps_its_place() {
+    fn a_solid_the_source_does_not_list_leaves_a_body_without_a_name() {
+        let source = blocks();
+        let model = rows(&[], &[RIGHT]);
+        for (solids, unnamed) in [(vec![-50.0, 50.0], false), (vec![-50.0, 50.0, 90.0], true)] {
+            let mut ctx = context(&source, &model);
+            let mut check = Solids(solids, 0);
+            write(1, &model, &mut ctx, &mut History::default(), &mut check);
+            assert_eq!(name(&ctx, RIGHT).unwrap(), "Body 2");
+            assert_eq!(ctx.unnamed_bodies, unnamed);
+        }
+        // With a third solid, the one body not shown is not simply the solid that is left.
+        let model = rows(&[LEFT], &[LEFT, RIGHT]);
+        let mut ctx = context(&source, &model);
+        let mut check = Solids(vec![50.0, -30.0, 90.0], 0);
+        write(1, &model, &mut ctx, &mut History::default(), &mut check);
+        assert_eq!(name(&ctx, LEFT), None);
+        assert!(ctx.unnamed_bodies);
+    }
+
+    #[test]
+    fn kept_tools_get_their_own_names_only_from_a_replay() {
+        let source = blocks();
+        let mut model = joined_later(&[]);
+        model["features"][3]["definition"]["value"]["value"] = json!({"op": "cut",
+            "keep_tools": true, "operands": {
+                "target": {"kind": "historical", "value": {"state": "s", "bodies": ["o"]}},
+                "tools": {"kind": "historical", "value": {"state": "s", "bodies": [LEFT, RIGHT]}}}});
+        model["bodies"] = json!([
+            {"id": LEFT, "name": "Lid", "color": {"r": 1.0, "g": 0.0, "b": 0.0}}]);
+        for (solids, written, shown) in [
+            ([50.0, -50.0], json!(["Body 2", "Lid"]), true),
+            ([-50.0, 30.0], json!(["Body 1", "Body 2"]), false),
+        ] {
+            let mut ctx = context(&source, &model);
+            let mut check = Solids(solids.to_vec(), 0);
+            let names = write(1, &model, &mut ctx, &mut History::default(), &mut check);
+            assert_eq!((names, check.1), (written, 1));
+            assert_eq!(ctx.looks.contains_key("Lid"), shown);
+            assert_eq!(ctx.looks.len(), usize::from(shown));
+            assert_eq!(ctx.body_groups.is_empty(), shown);
+        }
+        // Such a Combine needs no replay itself, so a plan does not say it does.
+        let mut ctx = context(&source, &model);
+        let mut check = Planned(Vec::new());
+        write(1, &model, &mut ctx, &mut History::default(), &mut check);
+        assert!(check.0.is_empty());
+    }
+
+    #[test]
+    fn names_shown_to_be_on_the_wrong_solids_are_taken_back() {
         let model = json!({});
-        let ctx = Context::testing(&model);
         let body = |id: &str, name: &str, bound: bool, solid: Option<usize>| Made {
             id: id.to_owned(),
             name: name.to_owned(),
@@ -807,13 +964,33 @@ mod tests {
         };
         let trial = ["P", "Q", "C"].map(str::to_owned);
         // The bodies come by their ids, where 10 is before 9.
-        for (solid, names) in [(2, ["P", "Q", "C"]), (0, ["C", "Q", "P"])] {
+        for (solid, names) in [(2, ["P", "Q", "C"]), (0, ["C", "Body 1", "Body 2"])] {
+            let mut ctx = Context::testing(&model);
+            for (id, name) in [("b#10", "Q"), ("b#9", "P")] {
+                ctx.named_bodies.push((id.into(), name.into()));
+                ctx.looks.insert(name.into(), json!({}));
+            }
             let mut made = [
                 body("b#10", "Q", true, None),
                 body("b#9", "P", true, None),
                 body("c#1", "C", false, Some(solid)),
             ];
+            let contradicted = solid == 0;
+            if contradicted {
+                unbind("s", &mut made, true, &mut ctx);
+            }
             assert_eq!(in_order(&mut made, &trial, &ctx).unwrap(), names);
+            assert_eq!(ctx.named_bodies.is_empty(), contradicted);
+            assert_eq!(ctx.looks.is_empty(), contradicted);
+            assert_eq!(ctx.unnamed_bodies, contradicted);
+        }
+        // The one body left has the one solid left, if there are only as many.
+        for complete in [true, false] {
+            let mut ctx = Context::testing(&model);
+            ctx.named_bodies.push(("p".into(), "P".into()));
+            let mut made = [body("p", "P", true, None), body("c", "C", false, Some(0))];
+            unbind("s", &mut made, complete, &mut ctx);
+            assert_eq!(ctx.named_bodies.is_empty(), !complete);
         }
     }
 

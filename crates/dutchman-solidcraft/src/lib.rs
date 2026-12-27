@@ -3900,12 +3900,18 @@ impl history::infer::Host for Measuring<'_, '_> {
         self.rebuilds.start();
     }
 
-    fn rebuilt(&mut self, prefix: &history::History, after: u64) -> Option<verify::Replay> {
+    fn rebuilt(&mut self, prefix: &history::History, after: u64) -> Result<verify::Replay, String> {
         let writer = self.writer;
-        if writer.memory_refusal().is_some() {
-            return None;
+        if matches!(writer.verification, Verification::Off) {
+            return Err(history::made_together::CHECKS_OFF.to_owned());
         }
-        let cli = writer.selected_evaluator(&writer.verification).ok()?;
+        let not_run = |why: String| format!("no SolidCraft replay ran to show it: {why}");
+        if let Some(why) = writer.memory_refusal() {
+            return Err(not_run(why));
+        }
+        let cli = writer
+            .selected_evaluator(&writer.verification)
+            .map_err(|why| not_run(why.to_string()))?;
         let (model, step, progress) = (self.model, self.step, self.progress);
         self.rebuilds.of(prefix, |work, time| {
             let _measuring = progress.map(|p| p.measuring());

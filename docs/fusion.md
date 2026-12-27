@@ -114,11 +114,16 @@ so its new body keeps a name that a later cut or join of only some bodies can pi
 revolve, loft, or sweep that made several bodies at once does not say which is which. A later
 Combine that takes all the bodies of one extrude or revolve needs no such answer and maps: a join
 of all of them, or a cut, join, or intersection that uses all of them as tools. When a later step
-picks one of them, SolidCraft's replay up to the step that made them has to show it: exactly one
-rebuilt body has the flat faces stored for that body, each with its whole boundary. Its name then
-goes to that solid. A body the replay does not show keeps the name its step gives it now, or has
-none; then the history stops at the step that picks it, and the reason names the step that made
-it. This needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays,
+picks one of them, SolidCraft's replay up to the step that made them has to show it. Dutchman looks
+for up to eight of the flat faces stored for that body, those whose whole boundary it can read:
+exactly one rebuilt body has to have all of them. Its name then goes to that solid, also when the
+step already named its bodies in another order. A body the replay does not show keeps the name its
+step gives it now, or has none. When the replay shows that the step's names are on the wrong solids
+and more than one body is not shown, or SolidCraft makes more or fewer solids, those bodies lose
+their names. The history stops at a step that picks a body without a name, and the reason names the
+step that made it and why no replay showed it. Tools that a Combine of all the bodies keeps get
+their own names and colors only when a replay shows them; otherwise they are numbered, and the
+Combine stays editable. This needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays,
 which share 240 SolidCraft calls and two minutes; bodies made by later steps stay as they are.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
 shapes stored before and after the split show the side each piece is on. Picking one body or one
