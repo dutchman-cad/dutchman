@@ -1040,9 +1040,7 @@ pub(super) fn shapes(ir: &CadIr, records: Topology) -> super::Shapes {
 
 /// The box of one body of `records`.
 pub(super) fn box_of(ir: &CadIr, records: &Topology, body: &str) -> Option<StoredBox> {
-    shapes(ir, on_bodies(records, |held| held == body))
-        .remove(body)?
-        .bounds
+    shapes(ir, records.clone()).remove(body)?.bounds
 }
 
 /// A body's box, and its volume and center of mass with the errors stated for them.
