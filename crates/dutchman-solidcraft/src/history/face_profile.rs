@@ -3706,6 +3706,10 @@ fn straight_runs(lines: Vec<(V3, V3)>) -> Vec<(V3, V3)> {
     runs.into_iter().map(|(a, b, _)| (a, b)).collect()
 }
 
+/// The most arcs after its first that are joined to one circle, so that a face with very many
+/// arcs is still checked quickly.
+const CIRCLE_PIECES: usize = 64;
+
 /// `edges` with every circle that is stored as several arcs, end to end, made whole. SolidCraft
 /// keeps no point on a circle where nothing else ends.
 fn with_whole_circles(edges: &[Edge]) -> Vec<Edge> {
@@ -3753,7 +3757,7 @@ fn with_whole_circles(edges: &[Edge]) -> Vec<Edge> {
         };
         let mut turn = edge_sweep(first).abs();
         let mut pieces = Vec::new();
-        while !close(at, from) {
+        while !close(at, from) && pieces.len() < CIRCLE_PIECES {
             let next = left.iter().enumerate().find_map(|(k, edge)| {
                 let (start, end) = ends(edge).filter(|_| !pieces.contains(&k))?;
                 close(start, at).then_some((k, end, edge_sweep(edge).abs()))
