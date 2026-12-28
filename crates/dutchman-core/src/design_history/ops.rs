@@ -2671,7 +2671,10 @@ pub(super) fn extrude(
         }
         None => operation,
     };
-    let restated = extent::through_all_from_an_offset(operation, binder);
+    // Fusion's taper of a cut can be an option that is read further down.
+    let restated = matches!(unsettled_draft(operation, binder), Ok(None))
+        .then(|| extent::through_all_from_an_offset(operation, binder))
+        .flatten();
     let operation = restated.as_ref().unwrap_or(operation);
     match operation.get("origin") {
         None => {}
@@ -6466,7 +6469,7 @@ mod face_extent_tests {
     }
 
     #[test]
-    fn a_sweep_through_all_from_ahead_of_its_sketch_starts_at_an_offset() {
+    fn a_cut_through_all_from_ahead_of_its_sketch_starts_at_an_offset() {
         let (sketch, entities) = square_sketch(1, 1);
         let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
@@ -6476,7 +6479,11 @@ mod face_extent_tests {
             "parameters":[{"id":"gap","name":"gap",
                 "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
                 "unit":[{"symbol":"mm","power":1}],"definition":{"kind":"driven"},
-                "value":{"kind":"number","value":-2.0}}],
+                "value":{"kind":"number","value":-2.0}},
+                {"id":"lift","name":"lift",
+                "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+                "unit":[{"symbol":"mm","power":1}],"definition":{"kind":"driven"},
+                "value":{"kind":"number","value":2.0}}],
             "sketches":[sketch],"sketch_entities":entities});
         let plan = Plan::new(&d).unwrap();
         let run = |reversed: bool, start: &Value, end: &Value, edit: &dyn Fn(&mut Value)| {
@@ -6529,13 +6536,21 @@ mod face_extent_tests {
             assert_eq!(row["extent"]["side"]["termination"]["kind"], "through_all");
         }
         // The start keeps the parameter that sets it.
-        let gap = json!({"kind":"amount","value":{"kind":"parameter","value":"gap"}});
-        for (start, end, height, negated) in [(&gap, &all, 2.0, true), (&all, &gap, -2.0, false)] {
-            let row = run(false, start, end, &|_| {}).unwrap();
+        let by = |kind: &str, id: &str| json!({"kind":"amount","value":{"kind":kind,"value":id}});
+        let (gap, lift) = (by("parameter", "gap"), by("negated", "lift"));
+        for (start, end, reversed, height, name, negated) in [
+            (&gap, &all, false, 2.0, "gap", true),
+            (&gap, &all, true, -2.0, "gap", false),
+            (&all, &gap, false, -2.0, "gap", false),
+            (&all, &gap, true, 2.0, "gap", true),
+            (&lift, &all, false, 2.0, "lift", false),
+            (&all, &lift, false, -2.0, "lift", true),
+        ] {
+            let row = run(reversed, start, end, &|_| {}).unwrap();
             assert_eq!(
                 row["start"],
                 json!({"kind":"offset_profile_plane","offset":height,
-                    "parameter":"gap","parameter_negated":negated})
+                    "parameter":name,"parameter_negated":negated})
             );
         }
         // A taper starts at the sketch, and a start elsewhere moves the amount with it.
@@ -6543,8 +6558,23 @@ mod face_extent_tests {
         let moved: &dyn Fn(&mut Value) = &|o| {
             o["origin"] = json!({"kind":"offset","value":{"kind":"literal","value":1.0}});
         };
-        for edit in [taper, moved] {
+        // A join would run on past the body.
+        let joined: &dyn Fn(&mut Value) = &|o| {
+            o["output"]["boolean"]["op"]["kind"] = json!("join");
+        };
+        for edit in [taper, moved, joined] {
             assert!(run(false, &amount(-2.0), &all, edit).is_err());
+        }
+        // Nor is a taper that Fusion states as an option of the cut taken for one from there.
+        for option in UNSETTLED_DRAFTS {
+            for (start, end) in [(amount(-2.0), all.clone()), (all.clone(), amount(-2.0))] {
+                let tapered: &dyn Fn(&mut Value) = &|o| {
+                    o["native_options"][option] =
+                        json!({"kind":"angle","value":{"kind":"literal","value":0.1}});
+                };
+                let why = run(false, &start, &end, tapered).unwrap_err();
+                assert!(why.contains("the whole part on the same side"), "{why}");
+            }
         }
         // An amount on the other side of the sketch keeps two sides.
         let row = run(false, &amount(2.0), &all, &|_| {}).unwrap();

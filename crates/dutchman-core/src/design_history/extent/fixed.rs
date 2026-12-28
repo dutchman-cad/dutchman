@@ -34,12 +34,13 @@ enum Place {
     Unknown,
 }
 
-/// Restate an extrusion through the whole part that begins ahead of its profile plane.
+/// Restate a cut through the whole part that begins ahead of its profile plane.
 ///
 /// Its other end is a negative amount, so both ends lie on one side of the profile plane.
 /// The same sweep starts at that distance and runs one way through all. `None` leaves the
 /// operation as it is: a taper is measured from the profile plane, and a start that is
-/// already somewhere else is not combined with this one.
+/// already somewhere else is not combined with this one. A join is left out too: SolidCraft
+/// runs it on past the body it joins.
 pub(in crate::design_history) fn through_all_from_an_offset(
     operation: &Value,
     binder: &Binder<'_>,
@@ -47,6 +48,10 @@ pub(in crate::design_history) fn through_all_from_an_offset(
     let span = operation.get("span")?;
     if kind(span) != Some("between")
         || operation.get("draft").is_some()
+        || operation
+            .pointer("/output/boolean/op/kind")
+            .and_then(Value::as_str)
+            != Some("cut")
         || operation.get("origin") != Some(&json!({"kind":"profile_plane"}))
     {
         return None;
