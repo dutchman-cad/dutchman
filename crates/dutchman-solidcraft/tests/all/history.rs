@@ -31261,8 +31261,9 @@ fn a_boolean_naming_the_features_of_every_body_is_written_without_targets() {
 }
 
 /// [`design_boolean_of_two_named_producers`] as a join that picks its two bodies, with a state
-/// stored after every step: the second body takes the first one in.
-fn design_join_into_the_second_body(fusion: bool) -> Model {
+/// stored after every step: the second body takes the first one in. With `picked`, a fourth step
+/// deletes that body.
+fn design_join_into_the_second_body(fusion: bool, picked: bool) -> Model {
     let mut model = design_boolean_of_two_named_producers("join");
     let mut wire = unshared_value(&model.ir).unwrap();
     let pick = |name: u32, body: &str| {
@@ -31272,6 +31273,23 @@ fn design_join_into_the_second_body(fusion: bool) -> Model {
     };
     wire["design"]["features"][2]["definition"]["operation"]["value"]["output"]["boolean"]
         ["targets"]["picks"]["value"] = json!([pick(1, "first"), pick(2, "second")]);
+    if picked {
+        let delete = design_feature(
+            4,
+            "Delete",
+            json!({"kind": "delete_bodies", "value": {"retain": "delete_selected",
+                "bodies": {"at": {"kind": "input"},
+                    "picks": {"kind": "named", "value": [pick(2, "second")]}},
+                "native_options": {}, "source_settings": {}}}),
+        );
+        let members = &mut wire["design"]["containers"][0]["value"]["members"];
+        members
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind": "feature", "value": delete["id"]}));
+        let features = wire["design"]["features"].as_array_mut().unwrap();
+        features.push(delete);
+    }
     let geometry = serde_json::to_string(&model.ir.geometry).unwrap();
     let block = |body: &str| -> Value {
         let own = format!("synthetic:{body}:");
@@ -31307,10 +31325,10 @@ fn design_join_into_the_second_body(fusion: bool) -> Model {
 }
 
 #[test]
-fn a_fusion_join_names_the_body_it_keeps_first() {
+fn a_fusion_join_names_the_body_a_later_step_picks_first() {
     let _integration_test = crate::parallel_test();
-    for fusion in [true, false] {
-        let (document, report) = projected(design_join_into_the_second_body(fusion));
+    for (fusion, picked) in [(true, true), (true, false), (false, true)] {
+        let (document, report) = projected(design_join_into_the_second_body(fusion, picked));
         let extrudes: Vec<&Value> = document["features"]
             .as_array()
             .unwrap()
@@ -31321,8 +31339,109 @@ fn a_fusion_join_names_the_body_it_keeps_first() {
         assert_eq!(extrudes[2]["operation"], "join");
         let named = |at: usize| extrudes[at]["body_names"][0].clone();
         assert!(named(0).is_string() && named(1).is_string(), "{report:?}");
-        let expected = fusion.then(|| json!([named(1), named(0)]));
+        let expected = (fusion && picked).then(|| json!([named(1), named(0)]));
         assert_eq!(extrudes[2].get("targets"), expected.as_ref());
+    }
+}
+
+/// Three 10 mm blocks, A, B and C, 10 mm apart, and a join as wide as the gap between A and B and
+/// half of each, with these `targets`. With `removed`, a last step removes that body.
+fn bridged_blocks(targets: Option<&[&str]>, removed: Option<&str>) -> Vec<u8> {
+    let (bytes, _) = written(&cube_with_history(10.0, first_profile(), None));
+    with_document(&bytes, |document| {
+        let own = document["features"].as_array().unwrap().clone();
+        let find = |kind: &str| own.iter().find(|row| row["type"] == kind).unwrap().clone();
+        let (sketch, extrude) = (find("sketch"), find("extrude"));
+        let mut features: Vec<Value> = Vec::new();
+        for (at, (start, name)) in [
+            (0.0, Some("A")),
+            (20.0, Some("B")),
+            (40.0, Some("C")),
+            (5.0, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut sketch = sketch.clone();
+            sketch["id"] = json!(2 * at + 1);
+            sketch["name"] = json!(format!("Sketch {at}"));
+            sketch["sketch"]["constraints"] = json!([]);
+            for point in sketch["sketch"]["points"].as_array_mut().unwrap() {
+                if point["id"] != "origin" {
+                    let along = point["pos"][0].as_f64().unwrap();
+                    let wide = if name.is_some() { 1.0 } else { 2.0 };
+                    point["pos"][0] = json!(start + wide * along);
+                }
+            }
+            let mut extrude = extrude.clone();
+            extrude["id"] = json!(2 * at + 2);
+            extrude["name"] = json!(format!("Extrude {at}"));
+            extrude["sketch"] = json!(2 * at + 1);
+            match name {
+                Some(name) => extrude["body_names"] = json!([name]),
+                None => {
+                    extrude["operation"] = json!("join");
+                    extrude.as_object_mut().unwrap().remove("body_names");
+                    if let Some(targets) = targets {
+                        extrude["targets"] = json!(targets);
+                    }
+                }
+            }
+            features.extend([sketch, extrude]);
+        }
+        if let Some(body) = removed {
+            features.push(json!({"id": 9, "name": "Remove", "type": "remove",
+                "suppressed": false, "bodies": [body]}));
+        }
+        document["features"] = json!(features);
+        document["next_id"] = json!(10);
+    })
+}
+
+/// What [`a_fusion_join_names_the_body_a_later_step_picks_first`] relies on.
+#[test]
+fn solidcraft_replays_a_join_under_the_name_of_the_first_target_it_meets() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < dutchman_solidcraft::SolidCraftVersion::V0_69_0
+    {
+        eprintln!("skipped: naming the targets needs SolidCraft 0.69");
+        return;
+    }
+    let bodies = |design: &[u8]| {
+        let mut found: Vec<(String, f64)> = evaluated(&cli, design)["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|body| {
+                let name = body["name"].as_str().unwrap().to_owned();
+                (name, body["volume_mm3"].as_f64().unwrap())
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    };
+    let same = |found: &[(String, f64)], expected: &[(&str, f64)]| {
+        assert_eq!(found.len(), expected.len(), "{found:?}");
+        for ((name, volume), (wanted, size)) in found.iter().zip(expected) {
+            assert_eq!(name, wanted, "{found:?}");
+            assert!((volume - size).abs() < 1e-6, "{found:?}");
+        }
+    };
+    for (targets, kept) in [
+        // Without targets the oldest stays. C is not met, listed or not, also as the first.
+        (None, "A"),
+        (Some(&["A", "B"][..]), "A"),
+        (Some(&["B", "A"][..]), "B"),
+        (Some(&["B", "A", "C"][..]), "B"),
+        (Some(&["C", "B", "A"][..]), "B"),
+    ] {
+        let joined = bodies(&bridged_blocks(targets, None));
+        same(&joined, &[(kept, 3000.0), ("C", 1000.0)]);
+        // A later step finds the joined body by that name.
+        let left = bodies(&bridged_blocks(targets, Some(kept)));
+        same(&left, &[("C", 1000.0)]);
     }
 }
 

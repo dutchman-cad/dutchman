@@ -1,13 +1,18 @@
 //! Which body is left of the bodies one step joins.
 //!
 //! A join that meets several bodies makes one of them. The source says which one stays: its
-//! stored state after the step still holds that body, and later steps pick it. SolidCraft keeps
-//! the first body of the step's `targets`, or the one made first when the step names none. Where
-//! that is another one, later steps would name a body that is gone, so the step names its bodies
-//! with the one that stays in front.
+//! stored state after the step still holds that body, and later steps can pick it. SolidCraft
+//! asks each body of the step's `targets` in turn, or every body from the oldest on when the step
+//! names none, whether the new material meets it, and keeps the first that does. Where that is
+//! another one, a later step that picks the body would name one that is gone, so then the step
+//! names its bodies with the one that stays in front. A target the material does not meet stays
+//! as it is. Where no later step picks the body, the join is left as it is.
+
+use std::collections::BTreeSet;
 
 use serde_json::{json, Value};
 
+use super::made_together::picked_later;
 use super::{Context, History};
 
 /// Most bodies before a join that are looked at.
@@ -15,7 +20,8 @@ const MAX_BODIES: usize = 256;
 
 /// Puts the body the source keeps first among the targets of the join `feature`, which was just
 /// written as the features of `history` from `first` on. The step is left as it is when it is no
-/// single join, when SolidCraft keeps that body anyway, or when a body has no proven name.
+/// single join, when SolidCraft keeps that body anyway, when no later step picks it, or when a
+/// body has no proven name.
 pub(super) fn keep(feature: &Value, first: usize, ctx: &Context, history: &mut History) {
     if !crate::VersionGate::StoredBodyTargets.supported(ctx.target_version) {
         return;
@@ -57,8 +63,8 @@ enum Part {
     Untouched,
 }
 
-/// The names of the bodies the join takes, those that take others in first. `None` when the
-/// order is right already, or nothing proves another one.
+/// The names of the bodies the join takes, those that take others in first. `None` when no body
+/// that a later step picks would lose its name, or nothing proves another order.
 fn in_order(
     feature: &Value,
     targets: Option<&Value>,
@@ -97,6 +103,7 @@ fn in_order(
     let is_gone = |body: &Value| body.as_str().is_some_and(|id| gone.contains(id));
     let names = super::modify::state_body_names(feature, state, &taken, ctx);
     let mut named: Vec<(String, Part)> = Vec::with_capacity(taken.len());
+    let mut picked: BTreeSet<String> = BTreeSet::new();
     for (body, name) in taken.into_iter().zip(names) {
         let part = if is_gone(body) {
             Part::Goes
@@ -107,6 +114,10 @@ fn in_order(
         };
         match name {
             Some(name) if !named.iter().any(|(known, _)| *known == name) => {
+                let ids: BTreeSet<&str> = body.as_str().into_iter().collect();
+                if part == Part::Stays && picked_later(feature, &ids, ctx) {
+                    picked.insert(name.clone());
+                }
                 named.push((name, part));
             }
             // With no targets the join takes this body too.
@@ -128,14 +139,15 @@ fn in_order(
         ),
         None => by_age(&named, earlier),
     };
-    // SolidCraft's own order is right when each body that stays comes before those that go.
-    let right = |order: &[(String, Part)]| {
-        order
+    // SolidCraft's own order keeps the name of each body that stays and comes before those that go.
+    let lost = match &now {
+        Some(order) => order
             .iter()
             .skip_while(|(_, part)| *part != Part::Goes)
-            .all(|(_, part)| *part != Part::Stays)
+            .any(|(name, _)| picked.contains(name)),
+        None => !picked.is_empty(),
     };
-    if now.as_deref().is_some_and(right) {
+    if !lost {
         return None;
     }
     let taken = now.unwrap_or(named);
@@ -181,9 +193,10 @@ mod tests {
 
     /// The targets of a join of three blocks, left, right and low, called "Body 1" to "Body 3"
     /// in the order they were made, after which the source holds `after`. A block that moved
-    /// stands for one that grew. The step is written with `targets`.
+    /// stands for one that grew. The step is written with `targets`, and a later one picks the
+    /// right block.
     fn joined(after: &[(&str, f64)], targets: Value, change: impl Fn(&mut Context)) -> Value {
-        joined_beside(after, targets, change, &[LEFT, RIGHT, LOW])
+        joined_beside(after, targets, change, &[LEFT, RIGHT, LOW], RIGHT)
     }
 
     fn joined_beside(
@@ -191,16 +204,18 @@ mod tests {
         targets: Value,
         change: impl Fn(&mut Context),
         solids: &[&str],
+        picked: &str,
     ) -> Value {
         let source = stored(&[
             (1, &[("left", -50.0), ("right", 50.0), ("low", 100.0)]),
             (2, after),
         ]);
-        let row = |n: usize| {
+        let row = |n: usize, bodies: &[&str]| {
             json!({"id": step(n), "ordinal": n, "definition": {
-                "kind": "operation", "value": {"kind": "extrude", "value": {}}}})
+                "kind": "operation", "value": {"kind": "extrude", "value": {"bodies": bodies}}}})
         };
-        let model = json!({"features": [row(1), row(2)], "feature_input_topologies": [
+        let rows = [row(1, &[]), row(2, &[]), row(3, &[picked])];
+        let model = json!({"features": rows, "feature_input_topologies": [
             {"id": "in", "input_of": step(2), "bodies": [LEFT, RIGHT, LOW],
                 "solid_bodies": solids}]});
         let mut ctx = Context::testing(&model);
@@ -248,6 +263,18 @@ mod tests {
     }
 
     #[test]
+    fn a_join_whose_body_no_later_step_picks_is_not_changed() {
+        // Not where the step picks the body that goes, or one the join does not touch.
+        for picked in ["another body", LEFT, LOW] {
+            for targets in [Value::Null, json!(["Body 1", "Body 2"])] {
+                let all = [LEFT, RIGHT, LOW];
+                let found = joined_beside(&[GROWN, REST], targets.clone(), same, &all, picked);
+                assert_eq!(found, targets, "{picked}");
+            }
+        }
+    }
+
+    #[test]
     fn a_join_that_leaves_open_which_body_stays_is_not_changed() {
         let all = [("left", -50.0), ("right", 50.0), REST];
         // No body goes; two end in a new one; none of the others changed.
@@ -266,13 +293,14 @@ mod tests {
 
     #[test]
     fn a_sheet_beside_the_joined_solids_is_no_target() {
-        let with = |solids: &[&str]| joined_beside(&[GROWN, REST], Value::Null, same, solids);
+        let with =
+            |solids: &[&str]| joined_beside(&[GROWN, REST], Value::Null, same, solids, RIGHT);
         assert_eq!(with(&[LEFT, RIGHT]), json!(["Body 2", "Body 1"]));
         // A sheet that goes was joined in a way SolidCraft does not join it.
         assert_eq!(with(&[RIGHT, LOW]), Value::Null);
         // A placed solid is not listed as one. The low one grows too, so it takes part.
         let both = [GROWN, ("low", 90.0)];
-        let placed = joined_beside(&both, Value::Null, same, &[LEFT, RIGHT]);
+        let placed = joined_beside(&both, Value::Null, same, &[LEFT, RIGHT], RIGHT);
         assert_eq!(placed, Value::Null);
     }
 }
