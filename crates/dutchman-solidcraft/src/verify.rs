@@ -4451,6 +4451,7 @@ pub(crate) fn run_script_until(
 ) -> Result<Vec<Value>, String> {
     let path = dir.join(format!("{name}.json"));
     let output = dir.join(format!("{name}-out.json"));
+    let log = dir.join(format!("{name}-errors.txt"));
     let text =
         serde_json::to_string(script).map_err(|err| format!("cannot write the script: {err}"))?;
     std::fs::write(&path, text).map_err(|err| format!("cannot stage the script: {err}"))?;
@@ -4466,7 +4467,7 @@ pub(crate) fn run_script_until(
             .arg(&output)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from));
         if let Some(imports) = imports {
             command.env(crate::import_store::VARIABLE, imports);
         }
@@ -4475,7 +4476,7 @@ pub(crate) fn run_script_until(
     let status = wait(&mut child, cli, deadline)?;
     if !status.success() {
         return Err(blocked_failure(cli).unwrap_or_else(|| {
-            unknown_command(&output).unwrap_or_else(|| format!("{CLI_NAME} exited with {status}"))
+            unknown_command(&log).unwrap_or_else(|| format!("{CLI_NAME} exited with {status}"))
         }));
     }
     let text = std::fs::read_to_string(&output)
@@ -4491,12 +4492,22 @@ pub(crate) fn run_script_until(
 /// What an older SolidCraft says of a command that it doesn't have.
 pub(crate) const UNKNOWN_COMMAND: &str = "unknown command";
 
-/// What the result in `output` says, when SolidCraft stopped at a command that it doesn't have.
+/// What SolidCraft printed to `log`, when it stopped at a command that it doesn't have. Every
+/// version prints it; 0.18 writes no result then, and later ones each in a form of their own.
 #[cfg(not(target_family = "wasm"))]
-fn unknown_command(output: &Path) -> Option<String> {
-    let result: Value = serde_json::from_str(&std::fs::read_to_string(output).ok()?).ok()?;
-    let error = result.get("error")?.as_str()?;
-    error.contains(UNKNOWN_COMMAND).then(|| error.to_owned())
+fn unknown_command(log: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut text = Vec::new();
+    std::fs::File::open(log)
+        .ok()?
+        .take(16 << 20)
+        .read_to_end(&mut text)
+        .ok()?;
+    String::from_utf8_lossy(&text)
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("error: ") && line.contains(UNKNOWN_COMMAND))
+        .map(str::to_owned)
 }
 
 /// Runs `script` on `design` and saves the result to `save`, returning the raw
@@ -7346,6 +7357,29 @@ mod cli_tests {
         );
         // Only the program's name and purpose: never its folder, arguments or files.
         assert!(!text.contains(&*dir.path().to_string_lossy()), "{text}");
+    }
+
+    #[test]
+    fn a_command_that_an_older_solidcraft_lacks_is_told_from_other_failures() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let design = dir.path().join("design.sc");
+        let run = |body: &str| {
+            let cli = activity_cli(dir.path(), body);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            run_script(&cli, deadline, dir.path(), "check", &design, &[]).unwrap_err()
+        };
+        let lacks = "error: step 1 (inspect.classify_points): unknown command \\`inspect.classify_points\\`";
+        // SolidCraft 0.18 writes no result, and 0.54 to 0.69 one that names the step.
+        for result in [
+            "",
+            r#"printf '{"error": {"error": "unknown command"}}' > "$8"; "#,
+        ] {
+            let said = run(&format!("{result}echo \"{lacks}\" >&2; exit 1"));
+            assert!(said.contains(UNKNOWN_COMMAND), "{said}");
+        }
+        let said = run("echo 'error: step 1 (inspect.classify_points): no body' >&2; exit 1");
+        assert!(!said.contains(UNKNOWN_COMMAND), "{said}");
     }
 
     #[test]
