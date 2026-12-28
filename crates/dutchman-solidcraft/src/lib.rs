@@ -3900,7 +3900,12 @@ impl history::infer::Host for Measuring<'_, '_> {
         self.rebuilds.start();
     }
 
-    fn rebuilt(&mut self, prefix: &history::History, after: u64) -> Result<verify::Replay, String> {
+    fn rebuilt(
+        &mut self,
+        prefix: &history::History,
+        after: u64,
+        allowed: history::made_together::Allowed,
+    ) -> Result<verify::Replay, String> {
         let writer = self.writer;
         if matches!(writer.verification, Verification::Off) {
             return Err(history::made_together::CHECKS_OFF.to_owned());
@@ -3913,7 +3918,7 @@ impl history::infer::Host for Measuring<'_, '_> {
             .selected_evaluator(&writer.verification)
             .map_err(|why| not_run(why.to_string()))?;
         let (model, step, progress) = (self.model, self.step, self.progress);
-        self.rebuilds.of(prefix, |work, time| {
+        self.rebuilds.of(allowed, prefix, |work, time| {
             let _measuring = progress.map(|p| p.measuring());
             let started = dutchman_core::time::Instant::now();
             // Imported steps are still without their shapes while the timeline is mapped.
