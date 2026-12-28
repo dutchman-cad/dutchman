@@ -58,9 +58,11 @@ pub(super) fn as_through_all(
     if states.len() > 10_000 {
         return Ok(None);
     }
-    let stated = states
-        .iter()
-        .any(|state| state.get("input_of") == feature.get("id"));
+    let stated = states.iter().any(|state| {
+        // A state read in part may leave out the face the step meets first.
+        state.get("input_of") == feature.get("id")
+            && dutchman_core::state_parts::holds_every_face(state)
+    });
     match definition.get("op").and_then(Value::as_str) {
         Some("join") if !stated => return Err(JOIN.to_owned()),
         // A stored input proves the first face over the drawn profile only, not over the

@@ -123,6 +123,10 @@ pub(super) fn settle(operation: &Value, feature: &str, states: &[Value]) -> Opti
     if inputs.next().is_some() {
         return None;
     }
+    // The faces of a body that was not read would all look new after the step.
+    if !crate::state_parts::holds_every_face(before) {
+        return None;
+    }
     let shapes = Shapes::new(before, before.get(RESULT)?)?;
     let found = prove(&shapes, before, &listed(rows))?;
 

@@ -42,6 +42,10 @@ fn only_a_cut_with_no_stored_input_runs_through_all() {
     let mut open = one_sided("cut");
     open["open_side"] = json!("left");
     assert!(through_all(&stated, &open).unwrap().is_some());
+    // One read in part may leave out that face.
+    let part = json!({"feature_input_topologies": [
+        {"id": "input", "input_of": "cut", "unread_bodies": ["other"]}]});
+    assert!(through_all(&part, &one_sided("cut")).unwrap().is_some());
 }
 
 #[test]

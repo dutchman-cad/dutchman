@@ -14,7 +14,7 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use crate::assembly::consumed::StepBodies;
-use crate::design_history::states::Doubts;
+use crate::design_history::states::{Allowance, Doubts};
 use crate::design_history::StatedFeature;
 use crate::Report;
 
@@ -194,6 +194,12 @@ impl ModelIr {
     /// What [`ModelIr::doubt`] took.
     pub(crate) fn doubts(&self) -> &Arc<Doubts> {
         &self.doubts
+    }
+
+    /// Takes how much the projection may read of states that are too large to sample whole.
+    pub(crate) fn allow(&mut self, allowance: Allowance) {
+        self.release_history();
+        self.doubts = Arc::new(self.doubts.allowing(allowance));
     }
 
     /// Keeps what the stored states show of the bodies each step changes. Finding it composes

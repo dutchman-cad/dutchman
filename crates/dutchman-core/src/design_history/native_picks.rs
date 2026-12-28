@@ -452,6 +452,10 @@ pub(super) fn resolve(pick: &Value, state: &Value, expected: Option<&str>) -> Op
     if pick.get("target").and_then(kind) != Some("native") || in_sketch(pick) {
         return None;
     }
+    // Another body of the state could have an edge or a face that fits as well.
+    if !crate::state_parts::holds_every_face(state) {
+        return None;
+    }
     let mut matches = Vec::new();
     if let Some(edges) = state
         .get("edges")
@@ -591,6 +595,21 @@ mod tests {
             state[members] = json!(["member", "member"]);
             assert!(resolve(&pick, &state, None).is_none());
         }
+    }
+
+    #[test]
+    fn a_state_read_in_part_settles_no_pick_by_its_surface() {
+        let surface = json!({"kind":"plane"});
+        let mut state = json!({"faces":["a"],"face_geometry":[{"face":"a","surface":surface}]});
+        let placed = json!({"target":{"kind":"native"},"witness":{"surface":surface}});
+        let named = json!({"target":{"kind":"native"},"witness":{"surface":surface},
+            "resolved":[{"kind":"face","value":"a"}]});
+        let face = Some(json!({"kind":"face","value":"a"}));
+        assert_eq!(resolve(&placed, &state, Some("face")), face);
+        assert_eq!(resolve(&named, &state, Some("face")), face);
+        state[crate::state_parts::UNREAD_BODIES] = json!(["other"]);
+        assert!(resolve(&placed, &state, Some("face")).is_none());
+        assert_eq!(resolve(&named, &state, Some("face")), face);
     }
 
     #[test]
