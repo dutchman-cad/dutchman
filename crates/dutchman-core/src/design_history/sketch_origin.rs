@@ -178,7 +178,7 @@ fn drawn(ir: &CadIr, feature: &Feature, by: &Placement3x4, states: &StateIndex<'
     if sides_off_the_curves(feature) || !states.few_faces_around(id, MAX_FACES) {
         return Drawn::Unknown;
     }
-    let (Some(before), Some(after)) = (states.faces_before(id), states.state_after(id)) else {
+    let (Some(before), Some(after)) = (states.faces_before(id), states.resolved_after(id)) else {
         return Drawn::Unknown;
     };
     let after = after.records();

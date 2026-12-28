@@ -1226,11 +1226,14 @@ impl<'a> StateIndex<'a> {
             .input_after
             .as_ref()
             .map(|earlier| Position::After(Member::Feature(earlier.clone())));
-        [Some(&place.before), earlier.as_ref(), Some(&place.after)]
-            .into_iter()
-            .flatten()
-            .filter_map(|position| self.evaluations.at(place.scope, position))
-            .all(|evaluation| self.few_faces(evaluation, most))
+        let positions = [Some(&place.before), earlier.as_ref(), Some(&place.after)];
+        for position in positions.into_iter().flatten() {
+            let stored = self.evaluations.at(place.scope, position);
+            if stored.is_some_and(|evaluation| !self.few_faces(evaluation, most)) {
+                return false;
+            }
+        }
+        true
     }
 
     fn few_faces(&self, evaluation: &'a Evaluation, most: usize) -> bool {
@@ -1255,7 +1258,7 @@ impl<'a> StateIndex<'a> {
     }
 
     /// The state right after `feature`. `None` when none is stored.
-    pub(super) fn state_after(&self, feature: &str) -> Option<Rc<ResolvedState>> {
+    pub(super) fn resolved_after(&self, feature: &str) -> Option<Rc<ResolvedState>> {
         let place = self.outputs.places.get(feature)?;
         let (_, _, state) = bodies(self, place.scope, &place.after)?;
         Some(state.state.clone())
