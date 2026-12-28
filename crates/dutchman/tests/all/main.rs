@@ -41,3 +41,5 @@ mod text_report;
 mod windows_paths;
 
 mod open_surfaces;
+
+mod progress_terminal;
