@@ -754,8 +754,9 @@ facing the piece that the source treats as the split body: the one with its id, 
 has a placement of its own is placed by it first, so a piece of a moved body is named too.
 A Split Body that cuts several bodies by one plane and keeps every piece is written as one split for
 each body, named after the source's (`Split1 (body 1)`, …, and `Split1` for the last). The shapes stored
-before and after it have to show two pieces of each body, one on each side of the plane; otherwise it
-stops with a named reason. This needs SolidCraft 0.69 or newer.
+before and after it have to show two pieces of each body, one on each side of the plane, and earlier
+steps must have built each body; otherwise it stops with a named reason. This needs SolidCraft 0.69 or
+newer.
 A Split Body by a plane needs only the list of bodies right before it, so it also works when that
 model is too large to read face by face. A Split Face whose tool is picked as a body by Fusion's own
 record is left out with its reason, and the features after it can keep their history.

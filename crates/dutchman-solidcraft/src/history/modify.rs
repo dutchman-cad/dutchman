@@ -1962,26 +1962,26 @@ fn stored_halves(
 
 /// The two pieces of each of the bodies `cut` by one split, as [`stored_halves`] gives them for
 /// one body. The state after the split does not say which body a new piece comes from: a plane
-/// adds corners only on itself, so every other corner of a piece is one of its body's. `None`
-/// unless that gives every body exactly one piece on each side.
+/// adds corners only on itself, so every other corner of a piece is one of its body's. The error
+/// says why they do not give every body exactly one piece on each side.
 fn halves_of_each(
     source: &Value,
     cut: &[&str],
     origin: [f64; 3],
     normal: [f64; 3],
     ctx: &Context,
-) -> Option<Vec<[String; 2]>> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
-        return None;
-    }
-    let own = source.get("id").and_then(Value::as_str)?;
-    let states = ctx.states()?;
+) -> Result<Vec<[String; 2]>, String> {
+    const UNSTORED: &str = "the source does not store the bodies before and after it";
+    const APART: &str = "its pieces cannot be told apart";
+    const COUNT: &str = "a body does not have one piece on each side";
+    let own = source.get("id").and_then(Value::as_str).ok_or(UNSTORED)?;
+    let states = ctx.states().ok_or(UNSTORED)?;
     if states.rests_on_assumed(own) {
-        return None;
+        return Err("a body before it is only assumed".to_owned());
     }
-    let (whole, pieces) = states.pieces_of_several(own, cut).ok()?;
+    let (whole, pieces) = states.pieces_of_several(own, cut)?;
     if pieces.len() != 2 * cut.len() {
-        return None;
+        return Err(COUNT.to_owned());
     }
     let corners: Vec<Corners> = whole
         .iter()
@@ -1989,7 +1989,7 @@ fn halves_of_each(
         .collect();
     let mut halves = vec![[None, None]; cut.len()];
     for piece in pieces {
-        let front = side_of(&piece.vertices, origin, normal)?;
+        let front = side_of(&piece.vertices, origin, normal).ok_or(COUNT)?;
         let mut owners = corners.iter().enumerate().filter(|(_, corners)| {
             let mut off = piece.vertices.iter().filter(|at| {
                 let from = [at[0] - origin[0], at[1] - origin[1], at[2] - origin[2]];
@@ -1997,19 +1997,25 @@ fn halves_of_each(
             });
             off.all(|at| corners.hold(*at))
         });
-        let (owner, _) = owners.next()?;
-        if owners.next().is_some() {
-            return None;
+        let (owner, _) = owners.next().ok_or(APART)?;
+        // A piece that kept the id of a picked body is a piece of that body.
+        let kept = cut.iter().position(|id| *id == piece.id);
+        if owners.next().is_some() || kept.is_some_and(|kept| kept != owner) {
+            return Err(APART.to_owned());
         }
-        let half = halves.get_mut(owner)?.get_mut(usize::from(!front))?;
+        let half = halves
+            .get_mut(owner)
+            .and_then(|halves| halves.get_mut(usize::from(!front)))
+            .ok_or(APART)?;
         if half.replace(piece.id).is_some() {
-            return None;
+            return Err(COUNT.to_owned());
         }
     }
     halves
         .into_iter()
         .map(|[front, behind]| Some([front?, behind?]))
-        .collect()
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(|| COUNT.to_owned())
 }
 
 /// The corners of a body, to look one up by its position.
@@ -2222,18 +2228,35 @@ fn split_each(
     ids: &[Value],
     ctx: &mut Context,
 ) -> Result<Value, String> {
-    const UNPROVEN: &str = "splitting several bodies at once is not supported yet when the source does not store two pieces of each, one on each side of the plane";
-    let cut: Vec<&str> = ids.iter().filter_map(Value::as_str).collect();
+    /// The most bodies one step may split.
+    const MOST: usize = 64;
+    const MALFORMED: &str = "its split bodies are not stated plainly";
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return Err(format!(
+            "splitting several bodies at once needs SolidCraft 0.69 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
+    if ids.len() > MOST {
+        return Err(format!(
+            "splitting more than {MOST} bodies at once is not supported yet"
+        ));
+    }
+    let cut = ids
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()
+        .ok_or(MALFORMED)?;
     let tool = definition.get("tool").unwrap_or(&Value::Null);
     let (origin, normal) = plane_tool(tool, ctx, "splitting plane")?;
-    let halves = halves_of_each(source, &cut, origin, normal, ctx)
-        .filter(|halves| halves.len() == ids.len())
-        .ok_or(UNPROVEN)?;
+    let halves = halves_of_each(source, &cut, origin, normal, ctx).map_err(|why| {
+        format!("splitting several bodies at once is not supported yet unless the stored shapes show two pieces of each, one on each side of the plane: {why}")
+    })?;
     // Every body is found before the first one is split, while each still has one name.
     let mut found: Vec<(Value, Halved)> = Vec::new();
     for (id, halves) in ids.iter().zip(halves) {
         let mut own = definition.clone();
-        *own.pointer_mut("/targets/value/bodies").ok_or(UNPROVEN)? = json!([id]);
+        *own.pointer_mut("/targets/value/bodies").ok_or(MALFORMED)? = json!([id]);
         let selection = own.get("targets").unwrap_or(&Value::Null);
         let name = match body_by_id(source, selection, ctx) {
             Some(name) => name,
@@ -2259,7 +2282,7 @@ fn split_each(
         }
         ctx.extra.push(split);
     }
-    Err(UNPROVEN.to_owned())
+    Err(MALFORMED.to_owned())
 }
 
 /// Splits one body. `halved` is set for one of several bodies that the same step splits.
@@ -2768,13 +2791,17 @@ mod tests {
             ("d", 0.0, 5.0, 0.0),
         ];
         let point = |v: [f64; 3]| json!({"x": v[0], "y": v[1], "z": v[2]});
-        let run = |after: &[(&str, f64, f64, f64)], pieces: Value| {
-            let source = around_split(&whole, &boxes("-cut", after));
-            let model = json!({"feature_input_topologies": [
+        let run_from = |whole: &Value,
+                        after: &[(&str, f64, f64, f64)],
+                        pieces: Value,
+                        bodies: Value,
+                        version: crate::SolidCraftVersion| {
+            let source = around_split(whole, &boxes("-cut", after));
+            let model = json!({"bodies": bodies, "feature_input_topologies": [
                 {"id": "in", "input_of": SPLIT, "bodies": [id("a"), id("b")]}]});
             let mut ctx = Context::testing(&model);
             ctx.set_source(&source);
-            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            ctx.target_version = version;
             ctx.named_bodies.push((id("a"), "A".into()));
             ctx.named_bodies.push((id("b"), "B".into()));
             let definition = json!({"pieces": pieces,
@@ -2790,10 +2817,15 @@ mod tests {
                 .generated_bodies
                 .iter()
                 .map(|((_, id), name)| (id.clone(), name.clone()))
+                .chain(ctx.named_bodies.iter().cloned())
                 .collect();
             names.sort();
-            assert!(ctx.named_bodies.is_empty() && !ctx.unnamed_bodies);
+            assert!(!ctx.unnamed_bodies);
             Ok::<_, String>((all, names))
+        };
+        let newest = crate::SolidCraftVersion::V0_69_0;
+        let run = |after: &[(&str, f64, f64, f64)], pieces: Value| {
+            run_from(&whole, after, pieces, json!([]), newest)
         };
         let (written, names) = run(&good, json!("all")).unwrap();
         assert_eq!(written.len(), 2);
@@ -2817,6 +2849,27 @@ mod tests {
                 named("d", "A (split)")
             ]
         );
+        // The finished design names the pieces it still holds.
+        let finished = json!([{"id": id("a"), "name": "A"}, {"id": id("d"), "name": "Lid"}]);
+        let (written, names) = run_from(&whole, &good, json!("all"), finished, newest).unwrap();
+        assert_eq!(written[0]["body_names"], json!(["Lid"]));
+        assert_eq!(names[3], named("d", "Lid"));
+        let older = crate::SolidCraftVersion::V0_68_0;
+        let refused = run_from(&whole, &good, json!("all"), json!([]), older).unwrap_err();
+        assert!(refused.contains("needs SolidCraft 0.69"), "{refused}");
+        // Two bodies in one place, and a piece that has the other body's id.
+        let same = boxes("", &[("a", -5.0, 10.0, 0.0), ("b", -5.0, 10.0, 0.0)]);
+        let pieces = good.map(|(id, x, length, _)| (id, x, length, 0.0));
+        let swapped = [
+            ("b", -5.0, 5.0, 0.0),
+            ("a", 0.0, 5.0, 20.0),
+            good[2],
+            good[3],
+        ];
+        for (whole, after) in [(&same, &pieces), (&whole, &swapped)] {
+            let refused = run_from(whole, after, json!("all"), json!([]), newest).unwrap_err();
+            assert!(refused.contains("cannot be told apart"), "{refused}");
+        }
         // A body the plane left whole, a piece missing, one that is no part of either body, and
         // a split that does not state what it keeps.
         let whole_b = [good[0], ("b", -5.0, 10.0, 20.0), good[3]];

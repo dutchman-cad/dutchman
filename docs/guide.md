@@ -696,6 +696,11 @@ one result must match; an Info note then says the options were not read. Without
 state, with no match or several, or with `--no-verify`, the split is refused and conversion
 keeps the original geometry. This needs SolidCraft 0.69 or newer; older targets keep the original
 geometry with a named version reason.
+A Split Body that cuts several bodies by one plane and keeps every piece is written as one split for
+each body, named after the source's (`Split1 (body 1)`, …, and `Split1` for the last). The shapes stored
+before and after it have to show two pieces of each body, one on each side of the plane, and earlier
+steps must have built each body; otherwise it stops with a named reason. This needs SolidCraft 0.69 or
+newer.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
