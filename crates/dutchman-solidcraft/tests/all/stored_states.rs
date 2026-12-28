@@ -744,3 +744,279 @@ fn an_unchecked_split_over_one_of_two_posts_stays_suppressed() {
         assert!(said, "later step {later}: {:?}", outcome.check);
     }
 }
+
+/// The outline of the solid a mesh is converted to, and what a cut of its corner leaves.
+const CONVERTED: &[[f64; 2]] = &[[0.0, 0.0], [20.0, 0.0], [20.0, 20.0], [0.0, 20.0]];
+const CORNER_CUT: &[[f64; 2]] = &[
+    [0.0, 0.0],
+    [20.0, 0.0],
+    [20.0, 10.0],
+    [10.0, 10.0],
+    [10.0, 20.0],
+    [0.0, 20.0],
+];
+
+/// What follows the conversion in [`converted_mesh`].
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum After {
+    Nothing,
+    /// A cut of a corner of the converted solid.
+    Cut,
+    /// A step Dutchman doesn't map, which changes no body.
+    Unmapped,
+}
+
+/// A mesh that Fusion inserts, moves and converts to a solid, as cadmpeg states it when the mesh
+/// doesn't last: the solid is in the states after the conversion, the mesh in none.
+fn converted_mesh(after: After) -> Model {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+    let mut model =
+        dutchman_core::read(Format::FusionArchive, &path, &mut Report::default()).unwrap();
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&cube).unwrap();
+    let body = "synthetic:solid:body#0";
+    let solid = plate("solid", body, "Solid", CONVERTED);
+    let last = match after {
+        After::Cut => plate("rest", body, "Solid", CORNER_CUT),
+        After::Nothing | After::Unmapped => solid.clone(),
+    };
+    let mut nothing = solid.clone();
+    for rows in nothing.as_object_mut().unwrap().values_mut() {
+        *rows = json!([]);
+    }
+    wire["geometry"] = last.clone();
+    let definitions = wire["model"]["product_definitions"].as_array_mut().unwrap();
+    for definition in definitions.iter_mut() {
+        definition["bodies"] = json!([]);
+    }
+    definitions.push(
+        json!({"id": SCOPE, "storage": {"kind": "embedded"}, "bom_properties": {},
+        "bodies": [body], "occurrences": [], "instance_bodies": []}),
+    );
+    let native = |kind: &str| json!({"kind": "native", "value": {"kind": kind, "native_options": {}, "source_settings": {}}});
+    let picked = |record: u32| {
+        json!({"target": {"kind": "native", "value": {}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [record]}}})
+    };
+    let at_input =
+        |pick: Value| json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": [pick]}});
+    let by = json!([
+        [1.0, 0.0, 0.0, 3.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    let mut steps = vec![
+        ("Base Mesh Feature1", native("f3d:Base Mesh Feature")),
+        (
+            "Modify1",
+            json!({"kind": "transform_bodies", "value": {"bodies": at_input(picked(9)),
+                "mode": {"kind": "move"}, "transformation": {
+                    "steps": [{"kind": "fixed", "value": by}], "resolved": by},
+                "native_options": {}, "source_settings": {}}}),
+        ),
+        (
+            "Convert Mesh1",
+            json!({"kind": "mesh", "value": {"source": at_input(picked(7)),
+                "kind": {"kind": "convert", "value": {"method": {"kind": "faceted"}}},
+                "native_options": {}, "source_settings": {}}}),
+        ),
+    ];
+    let mut states = vec![(1, nothing.clone()), (2, nothing), (3, solid)];
+    let (mut sketches, mut entities) = (Vec::new(), Vec::new());
+    match after {
+        After::Nothing => {}
+        After::Unmapped => steps.push(("Unmapped", native("f3d:Align"))),
+        After::Cut => {
+            let mut cut = extrude(4);
+            let mut target = picked(5);
+            target["resolved"] = json!([{"kind": "body", "value": body}]);
+            let mut targets = at_input(target);
+            targets["kind"] = json!("selected");
+            cut["value"]["output"]["boolean"] =
+                json!({"kind": "apply", "op": {"kind": "cut"}, "targets": targets});
+            steps.push(("Cut", cut));
+            states.push((4, last));
+            let id = "test:design:sketch#4";
+            let xyz = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+            sketches.push(json!({"id": id, "owner": feature_id(4), "name": "Sketch 4",
+                "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {},
+                    "resolved": {"origin": xyz(0.0, 0.0, 0.0), "x_axis": xyz(1.0, 0.0, 0.0),
+                        "y_axis": xyz(0.0, 1.0, 0.0), "z_axis": xyz(0.0, 0.0, 1.0)}},
+                "solve": {"status": "current"}, "loops": [], "native_options": {},
+                "source_settings": {}}));
+            let corners = [[10.0, 10.0], [25.0, 10.0], [25.0, 25.0], [10.0, 25.0]];
+            for (k, a) in corners.iter().enumerate() {
+                let b: [f64; 2] = corners[(k + 1) % 4];
+                entities.push(
+                    json!({"id": format!("test:design:sketch-entity#4{k}"), "sketch": id,
+                    "definition": {"kind": "free", "value": {"kind": "line", "value": {
+                        "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}}},
+                    "roles": [], "native_options": {}, "source_settings": {}}),
+                );
+            }
+        }
+    }
+    let at =
+        |n: usize| json!({"kind": "after", "value": {"kind": "feature", "value": feature_id(n)}});
+    let members: Vec<Value> = (1..=steps.len())
+        .map(|n| json!({"kind": "feature", "value": feature_id(n)}))
+        .collect();
+    let design = &mut wire["design"];
+    design["scopes"] = json!([{"definition": SCOPE, "roots": ["test:design:timeline#1"],
+        "active_arrangements": [], "occurrences": {}, "unproduced": [],
+        "current": [{"at": at(steps.len()), "bodies": [body], "poses": [],
+            "status": "current"}]}]);
+    design["containers"] = json!([{"kind": "ordered", "value": {"id": "test:design:timeline#1",
+        "kind": "timeline", "members": members, "folders": [], "rollback": {"kind": "end"}}}]);
+    design["features"] = steps
+        .iter()
+        .enumerate()
+        .map(|(n, (name, operation))| {
+            json!({"id": feature_id(n + 1), "name": name,
+                "definition": {"operation": operation}})
+        })
+        .collect();
+    design["sketches"] = json!(sketches);
+    design["sketch_entities"] = json!(entities);
+    design["evaluations"] = states
+        .into_iter()
+        .map(|(n, records)| {
+            json!({"id": format!("test:design:evaluation#{n}"), "scope": SCOPE,
+                "status": "current", "of": {"kind": "state", "value": at(n)},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                    "removed": [], "names": [], "owners": {}, "members": {},
+                    "instance_bodies": [], "poses": []}}})
+        })
+        .collect();
+    // Only the steps of a Fusion design are read this way.
+    let text = wire
+        .to_string()
+        .replace("test:design:feature#", "f3d:design:feature#");
+    let source = model.ir.source.clone();
+    *model.ir = dutchman_core::ir_wire::from_str(&text).unwrap();
+    model.ir.source = source;
+    model
+}
+
+/// The features written for [`converted_mesh`], and the report.
+fn converted_mesh_written(after: After, writer: &SolidCraftWriter) -> (Vec<Value>, Report) {
+    let (mut bytes, mut report) = (Vec::new(), Report::default());
+    writer
+        .write(&converted_mesh(after), &mut bytes, &mut report)
+        .unwrap();
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let document: Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    (document["features"].as_array().unwrap().clone(), report)
+}
+
+fn step_named<'o>(
+    outcome: &'o dutchman_core::Outcome,
+    name: &str,
+) -> &'o dutchman_core::FeatureOutcome {
+    let mut features = outcome.features.iter();
+    features
+        .find(|feature| feature.name.as_deref() == Some(name))
+        .unwrap()
+}
+
+/// The conversion holds its stored solid and says so; the steps on the mesh are left out.
+fn assert_converted_as_stored(report: &Report) {
+    let outcome = report.outcome().unwrap();
+    for name in ["Base Mesh Feature1", "Modify1"] {
+        let step = step_named(outcome, name);
+        assert_eq!(step.status, FeatureStatus::LeftOut, "{:?}", step.reason);
+        let why = step.reason.as_deref().unwrap();
+        assert!(why.contains("changed no solid"), "{why}");
+    }
+    let step = step_named(outcome, "Convert Mesh1");
+    assert_eq!(step.status, FeatureStatus::Mapped, "{:?}", step.reason);
+    assert_eq!(step.reason.as_deref(), Some(dutchman_core::CONVERTED_MESH));
+    assert!(step.is_converted_mesh());
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some("history/converted-mesh-stored"))
+        .collect();
+    let [note] = notes.as_slice() else {
+        unreachable!("{notes:?}")
+    };
+    assert_eq!(note.severity, dutchman_core::Severity::Degraded);
+    assert!(note
+        .detail
+        .contains("the mesh isn't in the converted design"));
+}
+
+#[test]
+fn a_later_cut_works_on_the_stored_solid_of_a_converted_mesh() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (written, report) = converted_mesh_written(After::Cut, &writer);
+    assert_converted_as_stored(&report);
+    // The solid at the conversion's place, and the steps on it after that.
+    let at = written
+        .iter()
+        .position(|row| row["name"] == "Convert Mesh1");
+    let kinds: Vec<&str> = written[at.unwrap()..]
+        .iter()
+        .map(|row| row["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds[..3], ["import", "sketch", "extrude"], "{kinds:?}");
+    let outcome = report.outcome().unwrap();
+    assert_eq!(step_named(outcome, "Cut").status, FeatureStatus::Mapped);
+    // The sketch and the cut are rebuilt, the conversion is not.
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("2 of 3 features rebuilt")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn a_design_that_ends_with_a_converted_mesh_is_a_stored_solid() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (written, report) = converted_mesh_written(After::Nothing, &writer);
+    assert_converted_as_stored(&report);
+    let live = written.iter().filter(|row| row["suppressed"] != true);
+    let live: Vec<&Value> = live.map(|row| &row["type"]).collect();
+    assert_eq!(live, ["import"]);
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.mode, dutchman_core::Mode::Import);
+    let dutchman_core::Check::NotApplicable(why) = &outcome.check else {
+        unreachable!("{:?}", outcome.check)
+    };
+    assert!(why.contains("no feature history"), "{why}");
+}
+
+#[test]
+fn a_history_that_stops_after_a_converted_mesh_calls_nothing_editable() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = converted_mesh_written(After::Unmapped, &writer);
+    assert_converted_as_stored(&report);
+    let outcome = report.outcome().unwrap();
+    let rest = dutchman_core::RestImported::of(&outcome.features).unwrap();
+    assert_eq!((rest.converted, rest.from.as_str()), (0, "Unmapped"));
+    assert!(rest.sentence().starts_with("No feature is editable"));
+}
+
+#[test]
+fn solidcraft_cuts_the_stored_solid_of_a_converted_mesh() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os("SOLIDCRAFT_CLI") else {
+        eprintln!("skipped: set SOLIDCRAFT_CLI to replay the design in SolidCraft");
+        return;
+    };
+    let writer = SolidCraftWriter::new().verification(Verification::With(cli.into()));
+    let (written, report) = converted_mesh_written(After::Cut, &writer);
+    assert_converted_as_stored(&report);
+    let outcome = report.outcome().unwrap();
+    // The replayed body is the source's, with the corner gone.
+    assert_eq!(outcome.check, dutchman_core::Check::Verified, "{report:?}");
+    assert_eq!(outcome.mode, dutchman_core::Mode::History);
+    assert!(written.iter().any(|row| row["type"] == "extrude"));
+}

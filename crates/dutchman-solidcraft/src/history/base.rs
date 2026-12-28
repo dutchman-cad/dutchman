@@ -193,6 +193,41 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     place(feature, &ids, ctx)
 }
 
+/// Maps the conversion of a mesh whose operation is `definition`: the solids it made, as they
+/// stood right after it, whatever later features do to them.
+pub(super) fn converted_mesh(
+    feature: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    let ids: Vec<&str> = definition
+        .pointer("/bodies/value/bodies")
+        .and_then(Value::as_array)
+        .map(|ids| ids.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    let stood = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .zip(ctx.states())
+        .and_then(|(id, states)| states.standing_after(id, &ids));
+    let Some(stood) = stood.filter(|_| !stands_as_final(feature, &ids, ctx)) else {
+        // Right after the last step, the state is the finished design.
+        return place(feature, &ids, ctx);
+    };
+    let mapped = match (stood.as_slice(), ids.as_slice()) {
+        // It takes the name and the look of the finished body it becomes.
+        ([nest], [body]) if nest.state_of.is_some() => {
+            import_history_body(feature, body, nest, ctx)?
+        }
+        _ => import_history_bodies(feature, &stood, ctx)?,
+    };
+    let text = mapped.get(STEP).and_then(Value::as_str).unwrap_or_default();
+    if step::opened_or_left_out(text, &Report::default()) {
+        return Err("its stored solid does not write as STEP whole: it would open as a surface or faces would be left out, which is not supported yet".to_owned());
+    }
+    Ok(mapped)
+}
+
 /// Maps a paste that inserts copies of bodies (`definition` is its operation): its outputs,
 /// the copies, are stored bodies like a base feature's.
 pub(super) fn insert(

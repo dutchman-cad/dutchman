@@ -6014,6 +6014,19 @@ fn slice(
             }
         }
     }
+    // Only the states of the whole design say which component a converted mesh's solid is in.
+    if history {
+        for feature in &model.ir.design.features {
+            let id = feature.id.as_str();
+            if !keep.contains_key(id) || !crate::design_history::meshes::converts(feature) {
+                continue;
+            }
+            let row = rows.get(id).map(|entry| entry.row);
+            if let Some(why) = row.and_then(crate::design_history::meshes::refused_in_part) {
+                refused.entry(id.to_owned()).or_insert(why);
+            }
+        }
+    }
     // The steps this part takes over, and the sketches they use, become its own.
     for id in keep.keys() {
         let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {

@@ -58,6 +58,7 @@ mod imported;
 mod json;
 pub(crate) mod left_out;
 mod loft;
+pub(crate) mod meshes;
 mod native_picks;
 pub mod omitted;
 mod ops;
@@ -275,6 +276,10 @@ pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
+/// The loss code of a step left out because it works on a mesh that is converted later.
+pub const CODE_MESH_STEP: &str = "design-history/mesh-step";
+/// The property of a row that says why such a step is left out.
+pub const MESH_STEP: &str = "mesh_step";
 
 /// A sweep or loft whose source states no body form was written as a solid.
 pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
@@ -833,7 +838,9 @@ fn project_planned<'a>(
                         .filter_map(Value::as_str)
                         .map(str::to_owned)
                         .collect::<Vec<_>>()
-                });
+                })
+                // So does a conversion of a mesh, in the row alone.
+                .or_else(|| plan.meshes.converted.get(id).cloned());
             let named = held.is_none();
             let step = steps.get(id);
             let mut outputs = held.unwrap_or_else(|| {
@@ -914,6 +921,8 @@ struct Plan<'a> {
     references: BTreeMap<String, Result<String, String>>,
     /// The steps of meshes only that no later step can use.
     idle_meshes: BTreeSet<String>,
+    /// The conversions of meshes to solids that come over, and the steps on those meshes.
+    meshes: meshes::Meshes,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     /// Unread joins whose stored input state holds a body, cannot be read or is ambiguous.
@@ -1403,6 +1412,7 @@ impl<'a> Plan<'a> {
             body_targets: body_targets::BodyTargets::default(),
             references: BTreeMap::new(),
             idle_meshes: BTreeSet::new(),
+            meshes: meshes::Meshes::default(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
             positions,
@@ -1796,6 +1806,28 @@ impl<'a> Plan<'a> {
                 &header.name,
                 CODE_CONSTRUCTION_STEP,
                 "the step was left out because it makes construction geometry only and changes no solid; the rebuilt part must match the original",
+            );
+            out.features.push(row);
+            return;
+        }
+        if let Some(reason) = self.meshes.left_out.get(id) {
+            let mut row = out.row(&header);
+            if let Some(properties) = row
+                .get_mut("source_properties")
+                .and_then(Value::as_object_mut)
+            {
+                properties.insert(MESH_STEP.into(), json!(reason));
+            }
+            let mut operation = native_operation("mesh step");
+            if let Some(value) = operation.get_mut("value").and_then(Value::as_object_mut) {
+                value.insert("projection_reason".into(), json!(reason));
+            }
+            set_operation(&mut row, operation);
+            report.push_coded(
+                Severity::Info,
+                &header.name,
+                CODE_MESH_STEP,
+                format!("the step was left out: {reason}"),
             );
             out.features.push(row);
             return;

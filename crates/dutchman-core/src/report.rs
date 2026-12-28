@@ -944,6 +944,17 @@ pub struct FeatureOutcome {
     pub stated: Option<crate::design_history::StatedFeature>,
 }
 
+/// What is said of a conversion of a mesh to a solid, as the reason of its row and as a loss.
+pub const CONVERTED_MESH: &str = "the solid made from the mesh is inserted as the file stores it, not converted again: the mesh isn't in the converted design, and a change to the mesh doesn't carry over";
+
+impl FeatureOutcome {
+    /// Whether the feature converted a mesh to a solid and only that solid came over, as stored.
+    /// It is mapped, but nothing of it is rebuilt.
+    pub fn is_converted_mesh(&self) -> bool {
+        self.status == FeatureStatus::Mapped && self.reason.as_deref() == Some(CONVERTED_MESH)
+    }
+}
+
 /// Where a partial history hands over to the imported rest of the design: the converted
 /// features come first, then one imported body holds the source's final shape.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -983,8 +994,10 @@ impl RestImported {
         let converted = rows
             .iter()
             .take(blocked)
-            .filter(|(status, row, _)| {
+            .filter(|(status, row, reason)| {
                 *status == FeatureStatus::Mapped
+                    // Its import holds nothing to edit.
+                    && *reason != Some(CONVERTED_MESH)
                     && (!of_parts || row.and_then(split).map(|(of, _)| of) == part)
             })
             .count();
@@ -2286,6 +2299,18 @@ mod rest_imported_tests {
         );
         let all = [(Mapped, "Sketch 1", None)];
         assert_eq!(RestImported::find(rows(&all)), None);
+    }
+
+    #[test]
+    fn a_converted_mesh_is_not_called_editable() {
+        use FeatureStatus::{Blocked, LeftOut, Mapped};
+        let table = [
+            (LeftOut, "Base Mesh Feature 1", None),
+            (Mapped, "Convert Mesh 1", Some(CONVERTED_MESH)),
+            (Blocked, "Scale 1", None),
+        ];
+        let rest = RestImported::find(rows(&table)).unwrap();
+        assert_eq!((rest.converted, rest.from.as_str()), (0, "Scale 1"));
     }
 
     #[test]

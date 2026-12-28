@@ -1154,7 +1154,7 @@ fn check_count(picks: &[Value]) -> Result<(), String> {
 }
 
 /// Whether a pick names a body only by the source's own id.
-fn is_unread(pick: &Value) -> bool {
+pub(super) fn is_unread(pick: &Value) -> bool {
     pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
         && ["resolved", "witness", "context", "domain"]
             .iter()

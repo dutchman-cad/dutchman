@@ -484,7 +484,9 @@ state in a shape of its own still counts.
 A step that only makes or changes a mesh body (an inserted mesh, or a mesh reduced, repaired,
 remeshed, smoothed, or turned inside out) changes no solid. It is not needed unless a later step
 can make a solid of the mesh or use it: a mesh conversion, a step that is not read, or one with a
-pick that is not read and could name a mesh body. Such a step stays reported.
+pick that is not read and could name a mesh body. Such a step stays reported. In a Fusion design,
+a conversion whose solid is stored comes over as that solid, and the steps on the mesh before it
+are left out; [fusion.md](fusion.md#mesh-bodies) has the conditions.
 
 Sketch entity distances carry line lengths, point pairs, point-to-line distances, and
 spacing between parallel lines (a parallel relation plus a point-to-line dimension).

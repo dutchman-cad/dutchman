@@ -158,7 +158,8 @@ pub(crate) struct History {
     pub(crate) mapped: usize,
     /// Of those, the ones that needed no feature: a component insert, a joint, a default plane.
     pub(crate) not_needed: usize,
-    /// Of those, the ones kept that re-apply to a base body already holding their result.
+    /// Of those, the ones kept that rebuild nothing: they re-apply to a base body already holding
+    /// their result, or are converted meshes.
     pub(crate) reapplied: usize,
     /// Active source features.
     pub(crate) total: usize,
@@ -226,6 +227,8 @@ pub(crate) struct History {
     /// What was reported about the frozen steps, as (source row, subject, detail), so it can be
     /// taken back when such a step is not written after all. Kept in [`Mapping::references`].
     pub(crate) frozen_losses: Vec<(usize, String, String)>,
+    /// The same of the conversions of meshes whose solids come over as they are stored.
+    pub(crate) mesh_notes: Vec<(usize, String, String)>,
     /// The row of the last source feature that builds the geometry the source ends with, whose
     /// result is therefore the source's final shape. `None` when no feature is known to be it.
     pub(crate) last_builder: Option<usize>,
@@ -293,6 +296,7 @@ fn growth_of(feature: &Value) -> Growth {
     if feature.get("suppressed").and_then(Value::as_bool) == Some(true)
         || unchanged_geometry(feature)
         || construction_only(feature)
+        || mesh_step(feature).is_some()
         || is_occurrence_item(feature)
     {
         return Growth::Inert;
@@ -1176,7 +1180,7 @@ impl History {
     }
 
     /// Source features that became SolidCraft features, but those that only re-apply to a base
-    /// body already holding their result.
+    /// body already holding their result, and converted meshes.
     pub(crate) fn rebuilt(&self) -> usize {
         self.mapped
             .saturating_sub(self.not_needed)
@@ -1865,6 +1869,8 @@ pub(crate) struct Context<'a> {
     reapplied: BTreeSet<String>,
     /// Set by a base feature being mapped with its body as the design ends.
     final_body: bool,
+    /// Set by the conversion of a mesh being mapped: its solids are imported as they are stored.
+    converted_mesh: bool,
     /// Set by the feature being mapped: a selection the source does not record was inferred.
     inferred: Option<dutchman_core::Inferred>,
     /// The selection's label when it was chosen by measuring every candidate.
@@ -2013,6 +2019,7 @@ impl<'a> Context<'a> {
             curved_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
+            converted_mesh: false,
             inferred: None,
             stated: BTreeMap::new(),
             measured: None,
@@ -2364,7 +2371,8 @@ pub(crate) struct Mapping {
 }
 
 impl Mapping {
-    /// Takes out of `report` what was said about sketches that are not written after all.
+    /// Takes out of `report` what was said about sketches, frozen steps and converted meshes
+    /// that are not written after all.
     pub(crate) fn withdraw_notes(&mut self, report: &mut Report) {
         // A history can also be given up after its sketches were chosen. Then none is written,
         // unless they are kept for reference.
@@ -2382,6 +2390,23 @@ impl Mapping {
             }
             if outcome.status == FeatureStatus::Frozen {
                 self.references.frozen_losses.push((row, subject, detail));
+            } else {
+                self.withdrawn.push((subject, detail));
+            }
+        }
+        let written: BTreeSet<u64> = self
+            .result
+            .iter()
+            .flat_map(|history| &history.features)
+            .filter_map(|feature| feature.get("id")?.as_u64())
+            .collect();
+        for (row, subject, detail) in std::mem::take(&mut self.references.mesh_notes) {
+            let kept = self.features.get(row).is_some_and(|outcome| {
+                outcome.status == FeatureStatus::Mapped
+                    && outcome.output.ids.iter().any(|id| written.contains(id))
+            });
+            if kept {
+                self.references.mesh_notes.push((row, subject, detail));
             } else {
                 self.withdrawn.push((subject, detail));
             }
@@ -2923,11 +2948,7 @@ fn discard_reference_sketches(mapping: &mut Mapping) {
         .iter()
         .filter(|f| f.status == FeatureStatus::NotNeeded)
         .count();
-    history.reapplied = mapping
-        .features
-        .iter()
-        .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
-        .count();
+    history.reapplied = mapping.features.iter().filter(|f| adds_nothing(f)).count();
     history.total = mapping
         .features
         .iter()
@@ -3212,6 +3233,7 @@ fn map_into(
             let kind = kind(feature);
             !(is_sketch(feature)
                 || construction_only(feature)
+                || mesh_step(feature).is_some()
                 || kind.starts_with("datum")
                 || matches!(
                     kind.as_str(),
@@ -3405,6 +3427,11 @@ fn map_into(
                 FeatureStatus::LeftOut,
                 Some("makes construction geometry only; changes no solid".to_owned()),
             ));
+            continue;
+        }
+        if let Some(reason) = mesh_step(feature) {
+            // The projection already reported the step.
+            out.push(outcome(FeatureStatus::LeftOut, Some(reason.to_owned())));
             continue;
         }
         if unchanged_geometry(feature) {
@@ -3767,6 +3794,7 @@ fn map_into(
             frozen = Some(reason);
             Ok(Mapped::Feature(imported))
         });
+        let converted_mesh = std::mem::take(&mut ctx.converted_mesh) && frozen.is_none();
         // Set for a flat sheet whose unstated side the saved body's faces show.
         let mut side_read = false;
         match mapped {
@@ -3976,8 +4004,23 @@ fn map_into(
                 if let Some(note) = &note {
                     report.push(Severity::Info, describe(feature), note);
                 }
+                if converted_mesh {
+                    let (subject, detail) =
+                        (describe(feature), dutchman_core::CONVERTED_MESH.to_owned());
+                    report.push_coded(
+                        Severity::Degraded,
+                        subject.clone(),
+                        "history/converted-mesh-stored",
+                        detail.clone(),
+                    );
+                    references.mesh_notes.push((out.len(), subject, detail));
+                }
                 let mut kept = match frozen.take() {
                     Some(reason) => outcome(FeatureStatus::Frozen, Some(reason)),
+                    None if converted_mesh => outcome(
+                        FeatureStatus::Mapped,
+                        Some(dutchman_core::CONVERTED_MESH.to_owned()),
+                    ),
                     None => outcome(FeatureStatus::Mapped, empty_reason.or(note)),
                 };
                 kept.output.ids = history
@@ -4192,10 +4235,7 @@ fn map_into(
         }
     }
     history.growth = growth;
-    history.reapplied = out
-        .iter()
-        .filter(|f| f.status == FeatureStatus::Mapped && f.reapplied)
-        .count();
+    history.reapplied = out.iter().filter(|f| adds_nothing(f)).count();
     // Some decoders supply sketches without timeline rows. Their resolved frames are
     // independent of replayed topology; unresolved attachments are refused by sketch::map.
     for sketch in ctx.arena("sketches") {
@@ -5985,6 +6025,12 @@ pub(crate) fn mark_unchecked_corners(mapping: &mut Mapping, confirmed: &Confirme
     count
 }
 
+/// Whether a mapped feature rebuilds nothing: it re-applies to a base body that already holds its
+/// result, or it is a converted mesh, whose solid comes over as it is stored.
+fn adds_nothing(feature: &FeatureOutcome) -> bool {
+    feature.status == FeatureStatus::Mapped && (feature.reapplied || feature.is_converted_mesh())
+}
+
 /// Counts again what `history` holds, after steps were left out of it.
 fn recount(history: &mut History, features: &[FeatureOutcome]) {
     history.mapped = features
@@ -6002,7 +6048,7 @@ fn recount(history: &mut History, features: &[FeatureOutcome]) {
         .count();
     history.reapplied = features
         .iter()
-        .filter(|feature| feature.status == FeatureStatus::Mapped && feature.reapplied)
+        .filter(|feature| adds_nothing(feature))
         .count();
 }
 
@@ -6946,6 +6992,15 @@ fn construction_only(feature: &Value) -> bool {
     property("projected_from") == Some("design") && property("construction_only") == Some("true")
 }
 
+/// Why a step on a mesh that is converted to a solid later is left out, when the projection found
+/// that it is one and changes no solid.
+fn mesh_step(feature: &Value) -> Option<&str> {
+    let properties = feature.get("source_properties")?;
+    let property = |key| properties.get(key).and_then(Value::as_str);
+    property("projected_from").filter(|from| *from == "design")?;
+    property(dutchman_core::design_history::MESH_STEP)
+}
+
 /// Only body-building features can be omitted for an unchanged stored transition.
 fn unchanged_geometry(feature: &Value) -> bool {
     if feature
@@ -6981,6 +7036,7 @@ fn builds_geometry(feature: &Value) -> bool {
         && !unchanged_geometry(feature)
         && !is_flat_pattern(feature)
         && !construction_only(feature)
+        && mesh_step(feature).is_none()
         && !(kind.starts_with("datum")
             || matches!(
                 kind.as_str(),
@@ -7324,6 +7380,13 @@ fn map_feature(
         }
         Some("stored_geometry") => base::stored(feature, ctx, report).map(Mapped::Feature),
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
+        Some("base_feature")
+            if definition.get("converted_mesh").and_then(Value::as_bool) == Some(true) =>
+        {
+            let mapped = base::converted_mesh(feature, definition, ctx)?;
+            ctx.converted_mesh = true;
+            Ok(Mapped::Feature(mapped))
+        }
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
         Some("native") if definition.get("projection_reason").and_then(Value::as_str).is_some() => {
@@ -7370,12 +7433,15 @@ fn map_feature(
 
 /// How a step that no part lists is reported when it changes no shape: the status and reason
 /// it has inside a part. `None` when it could have changed a shape, or its projection failed.
-pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &'static str)> {
+pub(crate) fn shapeless(feature: &Value) -> Option<(FeatureStatus, &str)> {
     if feature.get("suppressed").and_then(Value::as_bool) == Some(true) {
         return Some((FeatureStatus::LeftOut, "suppressed in the source"));
     }
     if unchanged_geometry(feature) {
         return Some((FeatureStatus::LeftOut, "changes no geometry in the source"));
+    }
+    if let Some(reason) = mesh_step(feature) {
+        return Some((FeatureStatus::LeftOut, reason));
     }
     let definition = operation(feature);
     let nothing = match operation_kind(feature) {
@@ -10927,6 +10993,73 @@ mod original_root_names {
 #[cfg(test)]
 mod withdrawn_notes {
     use super::*;
+
+    #[test]
+    fn a_converted_mesh_that_is_not_written_after_all_takes_its_note_back() {
+        let history = |ids: &[u64]| {
+            Ok(History {
+                features: ids.iter().map(|id| json!({"id": id})).collect(),
+                ..History::default()
+            })
+        };
+        for (result, status, stays) in [
+            (history(&[4, 5]), FeatureStatus::Mapped, true),
+            // The history is given up, or cut back to a step before the conversion.
+            (
+                Err("the replay failed".to_owned()),
+                FeatureStatus::Mapped,
+                false,
+            ),
+            (history(&[4]), FeatureStatus::Mapped, false),
+            (history(&[4, 5]), FeatureStatus::Blocked, false),
+        ] {
+            let converted = FeatureOutcome {
+                source_id: None,
+                selected_face_ids: Vec::new(),
+                fillet_order_evidence: None,
+                blend_diagnostics: Vec::new(),
+                output: dutchman_core::FeatureOutput {
+                    ids: vec![5],
+                    ..Default::default()
+                },
+                name: Some("Convert Mesh 1".to_owned()),
+                kind: "base_feature".to_owned(),
+                status,
+                reason: Some(dutchman_core::CONVERTED_MESH.to_owned()),
+                ordinal: Some(0),
+                variant: None,
+                profile_unverified: false,
+                body_unchecked: false,
+                reapplied: false,
+                final_body: false,
+                inferred: None,
+                stated: None,
+            };
+            assert_eq!(adds_nothing(&converted), status == FeatureStatus::Mapped);
+            let note = (
+                "feature \"Convert Mesh 1\"".to_owned(),
+                dutchman_core::CONVERTED_MESH.to_owned(),
+            );
+            let mut mapping = Mapping {
+                notes: Report::default(),
+                result,
+                features: vec![converted],
+                references: History {
+                    mesh_notes: vec![(0, note.0.clone(), note.1.clone())],
+                    ..History::default()
+                },
+                keep_sketches: false,
+                withdrawn: Vec::new(),
+            };
+            let mut report = Report::default();
+            report.push(Severity::Degraded, note.0, note.1);
+            // It is asked again when the history is cut back later.
+            for _ in 0..2 {
+                mapping.withdraw_notes(&mut report);
+                assert_eq!(report.losses().len(), usize::from(stays));
+            }
+        }
+    }
 
     #[test]
     fn a_history_given_up_late_takes_the_note_on_kept_curves_back() {

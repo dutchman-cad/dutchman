@@ -815,7 +815,7 @@ fn part_history(part: &Model, features: &[FeatureOutcome], check: Check) -> Part
             .count(),
         rebuilt: counted
             .clone()
-            .filter(|f| f.status == FeatureStatus::Mapped && !f.reapplied)
+            .filter(|f| f.status == FeatureStatus::Mapped && !f.reapplied && !f.is_converted_mesh())
             .count(),
         reapplied: counted
             .clone()

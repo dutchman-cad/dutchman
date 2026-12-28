@@ -16,7 +16,7 @@ use crate::state_parts::Parts;
 use super::json::{kind, payload, state_input_after, text};
 use super::states::{StateIndex, Touched};
 use super::{
-    body, construction, consumed_picks, extent, hole, imported, loft, ops, pattern,
+    body, construction, consumed_picks, extent, hole, imported, loft, meshes, ops, pattern,
     pinned_selections, Plan, EXTRUDE_FACE_SELECTIONS,
 };
 
@@ -110,6 +110,7 @@ pub(super) fn read(
         .collect();
     let windows = index.windows(&producers);
     let first_import = imported::first(plan);
+    let converts_meshes = meshes::any_conversion(plan);
 
     let mut reads = Vec::new();
     let mut holes = Vec::new();
@@ -212,6 +213,7 @@ pub(super) fn read(
     let mut step_changes = BTreeMap::new();
     let mut datum_inputs = BTreeSet::new();
     let mut imports = imported::Answers::default();
+    let mut mesh_steps = BTreeMap::new();
     for (_, read) in reads {
         match read {
             Read::Input(at) => {
@@ -389,6 +391,11 @@ pub(super) fn read(
                 if first_import.is_some_and(|first| at >= first) {
                     imports.read(plan, index, id);
                 }
+                if converts_meshes {
+                    if let Some(shown) = meshes::read(plan, index, id) {
+                        mesh_steps.insert(id.clone(), shown);
+                    }
+                }
                 // Read here, while the states are at hand. Whether the producer it names made
                 // several bodies is only known once every producer is read.
                 if plan.named_targets(id).next().is_some() {
@@ -483,6 +490,7 @@ pub(super) fn read(
     plan.step_changes = step_changes;
     plan.collect_pinned_faces(&extents, extent_faces);
     imported::prepare(plan, index.document(), &imports);
+    meshes::settle(plan, &mesh_steps);
     index.release_states();
     Answers {
         steps,

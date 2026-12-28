@@ -247,6 +247,48 @@ pub(crate) struct Doubts {
     lingering: BTreeSet<String>,
     /// A loss about such bodies did not read: any body can be meant.
     unread: bool,
+    /// The bodies whose component the reader only assumed.
+    owners: BTreeSet<String>,
+    /// Any body can be one of those.
+    owners_unsure: bool,
+    /// The steps that store no state, where the reader carries the one before them on.
+    carried: BTreeSet<String>,
+    /// The steps whose state is the reader's own choice, or may lack changes.
+    assumed: BTreeSet<String>,
+    /// Any step can be one of those.
+    steps_unsure: bool,
+}
+
+/// What a loss casts doubt on.
+#[derive(Clone, Copy)]
+enum About {
+    Inherited,
+    Lingering,
+    Owners,
+    Carried,
+    Assumed,
+}
+
+/// What the losses of `code` say of the stored states, where a comparison of two asks.
+fn about(code: &str) -> Option<About> {
+    Some(match code {
+        "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
+            About::Inherited
+        }
+        "f3d/history.state-body-consumer-unresolved" => About::Lingering,
+        "f3d/history.state-owner-assumed"
+        | "f3d/assembly.component-body-owner-fallback"
+        | "f3d/assembly.component-body-owner-unresolved"
+        | "f3d/assembly.component-body-owner-roster-assumed" => About::Owners,
+        "f3d/history.state-held" => About::Carried,
+        "f3d/history.state-inferred"
+        | "f3d/history.state-tail-assumed"
+        | "f3d/history.state-unread"
+        | "f3d/history.record-framing-failed"
+        | "f3d/history.rollback-unread"
+        | "f3d/history.rollback-bound-unread" => About::Assumed,
+        _ => return None,
+    })
 }
 
 impl Doubts {
@@ -256,12 +298,8 @@ impl Doubts {
             let Some(code) = loss.code.as_deref() else {
                 continue;
             };
-            let bodies = match code {
-                "f3d/history.state-body-inherited" | "f3d/history.state-member-body-inherited" => {
-                    &mut read.inherited
-                }
-                "f3d/history.state-body-consumer-unresolved" => &mut read.lingering,
-                _ => continue,
+            let Some(about) = about(code) else {
+                continue;
             };
             let text = addressed(&loss.detail).1;
             let text = text
@@ -269,14 +307,21 @@ impl Doubts {
                 .and_then(|text| text.split_once(": "))
                 .map(|(_, text)| text);
             let ids = match (reading(code), text) {
-                (Some(Reading::Named(forms)), Some(text)) => {
+                (Some(Reading::Named(forms) | Reading::NamedOrOwners(forms)), Some(text)) => {
                     forms.iter().find_map(|form| named(form, text))
                 }
                 _ => None,
             };
+            let (list, unread) = match about {
+                About::Inherited => (&mut read.inherited, &mut read.unread),
+                About::Lingering => (&mut read.lingering, &mut read.unread),
+                About::Owners => (&mut read.owners, &mut read.owners_unsure),
+                About::Carried => (&mut read.carried, &mut read.steps_unsure),
+                About::Assumed => (&mut read.assumed, &mut read.steps_unsure),
+            };
             match ids {
-                Some((_, ids)) => bodies.extend(ids.into_iter().map(str::to_owned)),
-                None => read.unread = true,
+                Some((_, ids)) => list.extend(ids.into_iter().map(str::to_owned)),
+                None => *unread = true,
             }
         }
         read
@@ -286,8 +331,29 @@ impl Doubts {
         self.inherited.extend(other.inherited);
         self.lingering.extend(other.lingering);
         self.unread |= other.unread;
+        self.owners.extend(other.owners);
+        self.owners_unsure |= other.owners_unsure;
+        self.carried.extend(other.carried);
+        self.assumed.extend(other.assumed);
+        self.steps_unsure |= other.steps_unsure;
     }
 
+    /// Whether the reader only assumed which component owns `body`.
+    pub(super) fn owner_assumed(&self, body: &str) -> bool {
+        self.owners_unsure || self.owners.contains(body)
+    }
+
+    /// Whether the step `feature` stores no state, so that the one after it is the one before it.
+    pub(super) fn step_carried(&self, feature: &str) -> bool {
+        self.carried.contains(feature)
+    }
+
+    /// Whether the state after the step `feature` may not be what the file stores there.
+    pub(super) fn step_assumed(&self, feature: &str) -> bool {
+        self.steps_unsure || self.assumed.contains(feature)
+    }
+
+    /// Whether no body's shape is assumed. What is said of owners and of steps does not count.
     pub(super) fn is_empty(&self) -> bool {
         !self.unread && self.inherited.is_empty() && self.lingering.is_empty()
     }

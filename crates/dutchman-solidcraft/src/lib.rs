@@ -4543,9 +4543,11 @@ fn sheet_bodies(model: &Model) -> usize {
 /// Whether the mapped timeline only retains bodies without a construction recipe.
 fn only_stored_geometry(features: &[FeatureOutcome]) -> bool {
     features.iter().any(|f| f.status == FeatureStatus::Mapped)
-        && features
-            .iter()
-            .all(|f| f.status != FeatureStatus::Mapped || f.kind == "stored_geometry")
+        && features.iter().all(|f| {
+            f.status != FeatureStatus::Mapped
+                || f.kind == "stored_geometry"
+                || f.is_converted_mesh()
+        })
 }
 
 /// The check of a design whose history mapped to no feature row, for `reason`. A source that

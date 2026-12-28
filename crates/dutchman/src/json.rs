@@ -1453,7 +1453,7 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
     let rebuilt = outcome
         .features
         .iter()
-        .filter(|f| f.status == FeatureStatus::Mapped && !f.reapplied)
+        .filter(|f| f.status == FeatureStatus::Mapped && !f.reapplied && !f.is_converted_mesh())
         .count();
     let reapplied = outcome
         .features
@@ -3248,6 +3248,24 @@ mod tests {
         assert_eq!(fields["features"][0]["status"], json!("not_needed"));
         assert_eq!(fields["unchecked"], json!(0));
         assert_eq!(fields["rebuilt"], json!(0));
+    }
+
+    #[test]
+    fn a_converted_mesh_is_mapped_and_not_rebuilt() {
+        let mut converted = feature("base_feature", FeatureStatus::Mapped);
+        converted.reason = Some(dutchman_core::CONVERTED_MESH.to_owned());
+        let outcome = outcome_fields(&Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: vec![converted, feature("extrude", FeatureStatus::Mapped)],
+        });
+        let fields = &outcome["history"];
+        assert_eq!(fields["mapped"], json!(2));
+        assert_eq!(fields["needing"], json!(2));
+        assert_eq!(fields["rebuilt"], json!(1));
+        let reason = fields["features"][0]["reason"].as_str().unwrap();
+        assert!(reason.contains("as the file stores it"), "{reason}");
+        assert!(fields["features"][0].get("body_unchecked").is_none());
     }
 
     fn feature(kind: &str, status: FeatureStatus) -> FeatureOutcome {
