@@ -68,7 +68,7 @@ offset of the faces that exactly one earlier step copies:
   offset.
 - A copy of one cylindrical, spherical, or toroidal face ends at that face with the offset
   distance (SolidCraft's To Object with an offset), so the end follows the face. This needs
-  SolidCraft 0.65 or newer. SolidCraft carries the offset surface on past the edges of the face,
+  SolidCraft 0.69 or newer. SolidCraft carries the offset surface on past the edges of the face,
   and refuses only a profile the surface never crosses.
 
 An end at a surface body that no earlier offset makes, or at an offset copy of several different
@@ -1088,7 +1088,7 @@ options). The final geometry is kept when that disagreement prevents editable hi
 
 ### Emboss and engrave
 
-A Fusion Emboss is written as SolidCraft's Emboss on SolidCraft 0.68 and newer: the sketch
+A Fusion Emboss is written as SolidCraft's Emboss on SolidCraft 0.69 and newer: the sketch
 profile, the depth (a positive depth raises it, a negative one sinks it), and a point on the
 one face it is on. The face is a plane, a whole cylinder wall, or a cylinder patch between two
 arcs and two straight edges, and the sketch plane must touch a cylinder it wraps onto. The

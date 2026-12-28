@@ -745,7 +745,7 @@ pub enum VersionGate {
     /// Editable sketch-profile coils.
     SketchProfileCoil,
     /// A coil's profile sketch square to its path, kept as the source drew it. It starts at the
-    /// oldest supported SolidCraft; older targets get it on a plane through the coil's axis.
+    /// default target; older targets get it on a plane through the coil's axis.
     PathSquareCoil,
     /// Editable ordered mirror-pattern chains.
     MirrorChain,
@@ -786,7 +786,7 @@ pub enum VersionGate {
     CircularFaceExtent,
     /// Resolved analytic curved faces used as extrude ends.
     CurvedTerminalFace,
-    /// To Object with an offset from a curved face.
+    /// To Object with an offset from a curved face, from the default target on.
     OffsetSurfaceEnd,
     /// Offset Surface (`surface_offset`): faces copied at a distance as a surface body.
     OffsetSurfaceBody,
@@ -889,8 +889,8 @@ pub enum VersionGate {
     /// (`driven_param`), which point patterns follow. New work, so it starts at the default target, inside the support
     /// window; older targets keep the original geometry.
     MeasuredDimension,
-    /// An emboss or deboss on a picked face. 0.68.0 is the first release whose inspection
-    /// reports the face name an emboss captures, which the written step needs.
+    /// An emboss or deboss on a picked face. The written step needs the face name an emboss
+    /// captures, which inspections report since 0.68.0; the gate starts at the default target.
     Emboss,
 }
 
@@ -901,7 +901,7 @@ impl VersionGate {
             Self::HistoricalProfileRecovery => SolidCraftVersion::V0_52_0,
             Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
             Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
-            Self::PathSquareCoil => SolidCraftVersion::V0_64_0,
+            Self::PathSquareCoil => SolidCraftVersion::V0_69_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
@@ -926,7 +926,7 @@ impl VersionGate {
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
             Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
-            Self::OffsetSurfaceEnd => SolidCraftVersion::V0_65_0,
+            Self::OffsetSurfaceEnd => SolidCraftVersion::V0_69_0,
             Self::OffsetSurfaceBody => SolidCraftVersion::V0_69_0,
             Self::OffsetSurfaceCorners => SolidCraftVersion::V0_69_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
@@ -955,7 +955,7 @@ impl VersionGate {
             | Self::FlangeSetback
             | Self::SketchCircleDistance
             | Self::MiteredFlangeCorner => SolidCraftVersion::V0_69_0,
-            Self::Emboss => SolidCraftVersion::V0_68_0,
+            Self::Emboss => SolidCraftVersion::V0_69_0,
         }
     }
 
@@ -1060,8 +1060,6 @@ impl SolidCraftVersion {
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 
-    /// First release targeted for a coil sketch kept square to its path.
-    pub const V0_64_0: Self = Self([0, 64, 0]);
     /// The default target when design-layer history was mapped: negative revolve angles, corner
     /// joins and blend edges named by generated faces start here.
     pub const V0_60_0: Self = Self([0, 60, 0]);
@@ -1074,8 +1072,6 @@ impl SolidCraftVersion {
 
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
-    /// SolidCraft 0.65.0.
-    pub const V0_65_0: Self = Self([0, 65, 0]);
     /// The default target since 0.60 left the release window; history added after that starts
     /// here.
     pub const V0_69_0: Self = Self([0, 69, 0]);

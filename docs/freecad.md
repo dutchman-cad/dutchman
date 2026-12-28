@@ -227,7 +227,7 @@ spirals map to sweeps on SolidCraft 0.69 or newer; see [history.md](history.md).
 Boolean operation cannot rebuild.
 
 FreeCAD cuts the ends of the wire in the plane of its sketch, and so does SolidCraft's coil. A
-sketch square to the path, as for a spring, is kept with its dimensions for SolidCraft 0.64 and
+sketch square to the path, as for a spring, is kept with its dimensions for SolidCraft 0.69 and
 newer, so the ends match. For an older target, and for a sketch tilted in another way, the
 profile moves to a plane through the axis. Where such an end shows, the final check finds the
 difference and the design keeps its original geometry.
