@@ -2284,6 +2284,22 @@ fn construction_names(history: &History, part: &Model, text: &str) -> Vec<String
 /// Restates the bodies of each base feature in `history` as STEP, from `model`, the design
 /// the history was mapped from; why one cannot be, else.
 pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String> {
+    let missing = |feature: &&Value| {
+        feature.get(STEP).and_then(Value::as_str).is_none() && feature.get(BODIES).is_some()
+    };
+    if history.features.iter().filter(missing).count() > 1 {
+        return dutchman_core::with_body_parts(model, |take| restate_from(history, take))?;
+    }
+    restate_from(history, &|ids, title| {
+        dutchman_core::with_bodies(model, ids, title)
+    })
+}
+
+/// [`restate`] with `take`, which gives the part holding only the bodies it is handed.
+fn restate_from(
+    history: &mut History,
+    take: &dyn Fn(&[&str], String) -> Result<Model, String>,
+) -> Result<(), String> {
     for feature in &mut history.features {
         let Some(fields) = feature.as_object_mut() else {
             continue;
@@ -2303,8 +2319,8 @@ pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String
             .and_then(Value::as_str)
             .unwrap_or("Base Feature")
             .to_owned();
-        let part = dutchman_core::with_bodies(model, &ids, title.clone())
-            .map_err(|why| format!("base feature \"{title}\": {why}"))?;
+        let part =
+            take(&ids, title.clone()).map_err(|why| format!("base feature \"{title}\": {why}"))?;
         let text = step::restate(&part, &mut Report::default())
             .map_err(|err| format!("base feature \"{title}\": {err}"))?;
         if fields

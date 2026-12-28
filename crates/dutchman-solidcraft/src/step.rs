@@ -910,17 +910,19 @@ pub(crate) fn imports(model: &Model, text: &str, limit: usize) -> Result<Vec<Str
     if text.len() <= limit {
         return Ok(vec![text.to_owned()]);
     }
-    let mut parts = Vec::new();
-    for body in &model.ir.geometry.bodies {
-        let id = body.id.to_string();
-        let part = dutchman_core::with_bodies(model, &[id.as_str()], model.name.clone())
-            .map_err(Error::Restate)?;
-        match guarded(&part, &mut Report::default(), limit, false) {
-            Ok(text) => parts.push(text),
-            Err(Error::NoGeometry(_)) => {}
-            Err(err) => return Err(err),
+    let parts = dutchman_core::with_body_parts(model, |take| {
+        let mut parts = Vec::new();
+        for body in &model.ir.geometry.bodies {
+            let part = take(&[body.id.as_str()], model.name.clone()).map_err(Error::Restate)?;
+            match guarded(&part, &mut Report::default(), limit, false) {
+                Ok(text) => parts.push(text),
+                Err(Error::NoGeometry(_)) => {}
+                Err(err) => return Err(err),
+            }
         }
-    }
+        Ok(parts)
+    })
+    .map_err(Error::Restate)??;
     if parts.is_empty() {
         return Err(no_geometry());
     }

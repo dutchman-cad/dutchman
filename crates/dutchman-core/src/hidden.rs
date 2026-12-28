@@ -663,6 +663,36 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parts_taken_from_one_reading_are_those_taken_one_at_a_time() {
+        let model = two_cubes(Some(false));
+        let ids: Vec<&str> = model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str())
+            .collect();
+        assert_eq!(ids.len(), 2);
+        let sets: Vec<Vec<&str>> = vec![vec![ids[1]], vec![ids[0]], ids.clone(), vec![ids[1]]];
+        let wire = |part: &Model| {
+            let document = crate::ir_wire::model_to_value(&part.ir).unwrap();
+            (part.name.clone(), document)
+        };
+        let shared = crate::with_body_parts(&model, |take| {
+            sets.iter()
+                .map(|bodies| wire(&take(bodies, "Part".to_owned()).unwrap()))
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+        let single: Vec<_> = sets
+            .iter()
+            .map(|bodies| wire(&crate::with_bodies(&model, bodies, "Part".to_owned()).unwrap()))
+            .collect();
+        assert_eq!(shared, single);
+        assert_ne!(shared[0], shared[1]);
+    }
+
     /// Synthetic final box and a stored cylinder tool, with a cut referring to that tool.
     fn fusion_cut() -> Model {
         let fixture =

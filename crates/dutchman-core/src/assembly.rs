@@ -5241,6 +5241,19 @@ pub(crate) fn geometry_only(
     slice(model, &slices, bodies, HistoryOwner::Unknown, name, false)
 }
 
+/// Hands `each` a way to take any number of [`geometry_only`] parts out of one reading of
+/// `document`.
+pub(crate) fn geometry_parts<T>(
+    model: &Model,
+    document: &Value,
+    each: impl FnOnce(&dyn Fn(&[&str], String) -> Result<Model, String>) -> T,
+) -> Result<T, String> {
+    let slices = slicing::Index::value(document)?;
+    Ok(each(&|bodies, name| {
+        slice(model, &slices, bodies, HistoryOwner::Unknown, name, false)
+    }))
+}
+
 /// Whether any of `bodies` has a face.
 fn has_faces(model: &Model, bodies: &[&str]) -> bool {
     let geometry = &model.ir.geometry;

@@ -840,6 +840,17 @@ pub fn with_bodies(model: &Model, bodies: &[&str], name: String) -> Result<Model
     assembly::geometry_only(model, &document, bodies, name)
 }
 
+/// [`with_bodies`] for several parts of one model: `each` gets a function that takes the bodies
+/// and the name of a part. The document and its history are read once for all of them, which for
+/// a large design takes far longer than a part does.
+pub fn with_body_parts<T>(
+    model: &Model,
+    each: impl FnOnce(&dyn Fn(&[&str], String) -> Result<Model, String>) -> T,
+) -> Result<T, String> {
+    let document = crate::ir_wire::model_to_value(&model.ir).map_err(|err| err.to_string())?;
+    assembly::geometry_parts(model, &document, each)
+}
+
 /// Reads a design from its contents alone, without the file system: for a sandboxed
 /// importer (such as a SolidCraft plugin) that is handed a file's bytes and nothing else.
 /// `name` is the file's name; only its stem and extension are used. Parts an assembly keeps in
