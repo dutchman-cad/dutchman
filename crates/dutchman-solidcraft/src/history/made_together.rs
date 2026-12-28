@@ -60,8 +60,6 @@ const NAMED_PIECE: &str = "SolidCraft leaves the divided body's name on another 
      source does, and one of the two has a name of its own there, which is not supported yet";
 const DIVIDED_GONE: &str = "the source keeps no piece as the divided body, and SolidCraft leaves \
      that body's name on a piece with a name of its own there, which is not supported yet";
-const NAMED_PIECE: &str = "SolidCraft leaves the divided body's name on another piece than the \
-     source does, and one of the two has a name of its own there, which is not supported yet";
 
 /// Which allowance of a history a replay counts against.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
