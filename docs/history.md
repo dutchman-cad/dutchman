@@ -1799,6 +1799,22 @@ no change to the commands we write. SolidCraft still lists cases where Delete Fa
 Offset Face, Chamfer, Fillet, or Combine can give a wrong shape without a message, so
 keep the history check on.
 
+For SolidCraft 0.75 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. The release notes name no new design format. Fixes to Shell,
+Chamfer, Fillet, Offset Face, Delete Face, Extrude, Hole, Loft, Combine, and sheet
+metal need no change to our written commands. Stitch now refuses overlapping solids;
+we do not write Stitch. Our revolves use explicit lines or sketch lines, so the fix
+for world X, Y, and Z axes inside placed components does not change their axes.
+Sheet flanges use proven edge points, without a sheet name. The multi-sheet
+selection fix improves how those picks are applied; no new field is needed.
+
+SolidCraft 0.75 still lists silent shape errors in Shell, Fillet at a boss's foot,
+Offset Face, Delete Face, Chamfer of two pins, Combine, and STEP imports whose
+solids share a wall. Keep the history check on. It can detect differences in the
+available source measurements beyond the stated tolerances, but cannot guarantee
+that a local wall is right or detect material lost in both the reference import
+and the rebuilt history. Check a suspect wall in a section view.
+
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed
 SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. Some
