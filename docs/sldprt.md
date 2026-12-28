@@ -260,6 +260,22 @@ three affected parts and counts the rest; JSON lists all of them under
 count as one part with several placements. If referenced files are also missing, the
 message says both. Suppressed components and their children do not count.
 
+An assembly file can list no components, for example when someone deleted all of them and saved it.
+Dutchman then places an empty component for it and says so.
+
+A flexible part has a shape that the assembly solves for one placement. No file holds its solid:
+the assembly keeps only the edges that the part's sketches follow there, and a display mesh.
+Dutchman rebuilds the solid from the part's own steps, with those edges, and writes it as a
+component of its own, named after the part with `(flexible 1)`. Two placements that follow the
+same edges share one component. The solid counts only when its volume, area, and box match the
+display mesh.
+
+This needs SolidCraft on the computer, a part of one solid whose steps all rebuild, and sketches
+that follow circular edges. Otherwise the placement comes over with the shape of the part's own
+file. The report then names the component under `missing_geometry` with `flexible_part: true`, a
+note says why, and the conversion returns exit code 3. A flexible sub-assembly is something else:
+its parts keep their shape, and only their placements are solved.
+
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
 The file's root component stays around its placed parts, including when CADIR stores

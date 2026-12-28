@@ -23,6 +23,7 @@ pub mod drawing;
 mod edge_gaps;
 mod empty_bodies;
 mod evaluator;
+mod flexible;
 mod linked;
 mod linked_copy;
 #[cfg(test)]
@@ -179,6 +180,8 @@ pub struct SolidCraftWriter {
     memory_budget: Option<u64>,
     memory_skip: std::sync::Arc<OnceLock<(u64, u64)>>,
     last_opening: written_verification::LastOpening,
+    /// The histories of the flexible parts rebuilt for the design being written.
+    rebuilt: flexible::Rebuilt,
     #[cfg(not(target_family = "wasm"))]
     imports: import_store::WriteImports,
 }
@@ -215,6 +218,7 @@ impl Default for SolidCraftWriter {
             memory_budget: None,
             memory_skip: std::sync::Arc::new(OnceLock::new()),
             last_opening: written_verification::LastOpening::default(),
+            rebuilt: flexible::Rebuilt::default(),
             #[cfg(not(target_family = "wasm"))]
             imports: import_store::WriteImports::default(),
         }
@@ -6156,7 +6160,9 @@ impl SolidCraftWriter {
             let reported = report
                 .missing_geometry()
                 .any(|known| known.same_part(&record));
-            if placed.total > 0 && !reported {
+            // The solid of a flexible use is only written once it matched its mesh.
+            let matched = dutchman_core::flexible_use(part).is_some();
+            if placed.total > 0 && !reported && !matched {
                 uncompared.add(&part.name, why.as_str());
             }
         }
@@ -6294,8 +6300,16 @@ impl SolidCraftWriter {
             return Ok(bytes);
         }
         let final_evaluator = self.final_evaluator();
+        // The rebuilt solids belong to this design alone.
+        let mut own = self.clone();
+        own.rebuilt = flexible::Rebuilt::default();
+        let flexed = flexible::rebuild(&own, model, report, progress);
+        let (writer, model) = match &flexed {
+            Some(flexed) => (&own, flexed),
+            None => (self, model),
+        };
         if let Some(assembly) = &model.assembly {
-            let bytes = assembly::write(self, model, assembly, report, progress)?;
+            let bytes = assembly::write(writer, model, assembly, report, progress)?;
             // Decoded Fusion tessellations are already in document coordinates.
             // Keep them at the design root: placing them inside the solid components
             // would apply those transforms a second time.

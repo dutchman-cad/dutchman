@@ -1073,6 +1073,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
                         "kind": copies.kind(),
                         "count": copies.count,
                     })),
+                    "flexible_part": part.flexible_part,
                     "checked": !part.unchecked,
                     "volume_differences": part.volumes.iter().map(|volume| json!({
                         "body": volume.body,
@@ -2609,6 +2610,7 @@ mod tests {
                 array: true,
                 count: Some(4),
             }),
+            flexible_part: true,
             held_in: Vec::new(),
             source_file: None,
             unprefixed: None,

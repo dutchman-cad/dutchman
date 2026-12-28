@@ -4359,6 +4359,43 @@ pub(crate) fn step_warnings(
     )
 }
 
+/// The solids that the CLI rebuilds from the steps of `design`, as a STEP file. `None` when one
+/// of its steps fails: the CLI then writes nothing.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn step_of_design(
+    cli: &Path,
+    timeout: Duration,
+    dir: &Path,
+    name: &str,
+    design: &[u8],
+    imports: Option<&Path>,
+) -> Option<Vec<u8>> {
+    let input = dir.join(format!("{name}.{}", evaluator_extension(design)));
+    let output = dir.join(format!("{name}-rebuilt.step"));
+    std::fs::write(&input, design).ok()?;
+    let mut child = spawn(cli, "write the rebuilt solid", |command| {
+        command
+            .arg("run")
+            .arg("--in")
+            .arg(&input)
+            .arg("--out")
+            .arg(&output)
+            .arg("--quiet")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(imports) = imports {
+            command.env(crate::import_store::VARIABLE, imports);
+        }
+    })
+    .ok()?;
+    let status = wait(&mut child, cli, Instant::now().checked_add(timeout)).ok()?;
+    if !status.success() {
+        return None;
+    }
+    std::fs::read(&output).ok()
+}
+
 /// Runs `script` on `design` with the CLI and returns its per-command results.
 #[cfg(all(test, unix))]
 pub(crate) fn run_script(

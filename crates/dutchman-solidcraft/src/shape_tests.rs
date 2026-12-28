@@ -228,6 +228,7 @@ fn wanted(name: &str, volume: f64, error: f64, sides: [f64; 3]) -> SourceSolid {
         volume,
         error,
         area: None,
+        area_error: 0.0,
         sides: Some((sides, 0.0)),
     }
 }
@@ -275,6 +276,7 @@ fn a_stated_volume_covers_all_solids_together() {
             volume: 1200.0,
             error: 0.0,
             area: None,
+            area_error: 0.0,
             sides: None,
         }],
     };
@@ -561,6 +563,7 @@ fn a_stated_volume_settles_a_single_body_by_its_volume() {
             volume: 100.0,
             error: 0.0,
             area: None,
+            area_error: 0.0,
             sides: None,
         }],
     };

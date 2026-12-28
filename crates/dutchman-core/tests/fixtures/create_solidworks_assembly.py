@@ -18,7 +18,18 @@ def reference(key, name, transform, suppressed="NO"):
             f'swIsVirtualComponent="NO" swTransform="{transform}"/>')
 
 
-def generate(part_path=r"W:\authored\SOLIDWORKS_CUBE.SLDPRT", part_type="PART", embedded=False):
+def flexible(xml):
+    """Give `First` and `Second` the configuration ids of a rigid and a flexible part."""
+    for old, new in [
+            ('<swModel id="8" ', '<swModel id="8" swConfigurationId="0" '),
+            ('<swReference id="4" ', '<swReference id="4" swConfigurationId="0" '),
+            ('<swReference id="7" ', '<swReference id="7" swConfigurationId="1" ')]:
+        assert xml.count(old) == 1
+        xml = xml.replace(old, new)
+    return xml
+
+
+def generate(part_path=r"W:\authored\SOLIDWORKS_CUBE.SLDPRT", part_type="PART", embedded=False, edit=str):
     type_attr = f' swDocType="{part_type}"' if part_type else ""
     references = "".join([
         reference(4, "First", IDENTITY),
@@ -33,7 +44,7 @@ def generate(part_path=r"W:\authored\SOLIDWORKS_CUBE.SLDPRT", part_type="PART", 
         children = reference(14, "Leaf", IDENTITY).replace('swModelRef="8"', 'swModelRef="12"')
     child_model = '<swModel id="8" swName="Cube" swConfigurationName="Default" swFileRef="9"'
     child_model += f'>{children}</swModel>' if embedded else '/>'
-    xml = rf'''<?xml version="1.0" encoding="UTF-8"?>
+    xml = edit(rf'''<?xml version="1.0" encoding="UTF-8"?>
 <swSolidWorks xmlns="http://www.solidworks.com/sw2003/schema" swVersion="17000">
  <swHeader>
   <swFile id="3" swDocType="ASSEMBLY" swPath="W:\authored\Assembly.SLDASM"/>
@@ -48,7 +59,7 @@ def generate(part_path=r"W:\authored\SOLIDWORKS_CUBE.SLDPRT", part_type="PART", 
  <swConfigurationList>
   <swConfiguration id="1" swName="Default" swMostRecentConfiguration="YES" swModelRef="2"/>
  </swConfigurationList>
-</swSolidWorks>'''.encode()
+</swSolidWorks>''').encode()
     name = b"swXmlContents/COMPINSTANCETREE"
     swapped = bytes(((b << 4) | (b >> 4)) & 255 for b in name)
     compressor = zlib.compressobj(wbits=-15)
@@ -75,3 +86,6 @@ if __name__ == "__main__":
     # A local holder with its own embedded component tree and a saved assembly copy.
     Path(__file__).with_name("local_cubes.sldasm").write_bytes(
         generate(r"W:\authored\placed_cubes.sldasm", "ASSEMBLY", embedded=True))
+
+    # The two placed cubes, the second one with a shape of its own in the assembly.
+    Path(__file__).with_name("flexible_cubes.sldasm").write_bytes(generate(edit=flexible))

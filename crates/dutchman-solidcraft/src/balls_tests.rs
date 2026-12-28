@@ -184,6 +184,7 @@ fn a_mesh_confirms_only_balls_larger_than_its_own_error() {
             volume: 1000.0,
             error,
             area: Some(600.0),
+            area_error: 0.0,
             sides: Some(([10.0; 3], 0.0)),
         }],
     };
