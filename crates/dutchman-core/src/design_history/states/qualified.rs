@@ -258,6 +258,8 @@ pub(crate) struct Doubts {
     assumed: BTreeSet<String>,
     /// Any step can be one of those.
     steps_unsure: bool,
+    /// How much the projection may read of states that are too large to sample whole.
+    allowance: Allowance,
 }
 
 /// What a loss casts doubt on.
@@ -290,8 +292,6 @@ fn about(code: &str) -> Option<About> {
         | "f3d/history.rollback-bound-unread" => About::Assumed,
         _ => return None,
     })
-    /// How much the projection may read of states that are too large to sample whole.
-    allowance: Allowance,
 }
 
 impl Doubts {
