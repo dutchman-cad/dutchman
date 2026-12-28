@@ -1002,10 +1002,39 @@ arcs, ellipses, and other splines of the sketch, and numbers the pieces of a spl
 parameter. Fusion can state the same crossing up to about 0.00001 mm apart for the two curves
 that meet there; when exactly one computed point lies within 0.0001 mm of a stated end, the
 piece ends at that point. A curve that ends on another one meets it there, also when it runs
-in smoothly. A spline that only touches another curve between their ends, or runs along it, has
-no decided meeting point: pieces without stated ends are then refused with "the point where
-they meet is not decided". Splines with zero or negative weights, and profiles with several
-separate loops of which one has a spline, are not supported yet. A sketch curve that can't be
+in smoothly. A spline that touches another curve between their ends is cut there once. Two
+crossings with no more than 0.0000001 mm between the curves count as one touch only when the
+source counts them as one. A spline that runs along another curve has no decided meeting point:
+pieces without stated ends are then refused with "the point where they meet is not decided".
+The same spline drawn twice, in either direction, counts once.
+
+Two curve ends that miss each other by rounding close a profile when they lie within 0.00001 mm,
+or within the linear tolerance that the file states where that is wider (never more than 0.0001 mm
+here), and no third end lies that close. With a third end, the profile is refused, because it is
+not decided which ends meet. This also holds for a corner of one loop among several, and where
+picked sides run together. One curve whose own two ends are that close is not closed this way.
+Points stated for the ends of a piece may lie as far beside their curve, splines included. A curve
+that ends that close to another one divides it, when the number of pieces the file states says so.
+
+One boundary can hold several closed loops. Dutchman reads which loop lies in which from their
+exact curves, splines included, to any depth: an island in a hole is a region of its own. Two
+loops may touch in one point, also in a corner. Loops that touch in two places, or in a closed
+chain, divide the region between them, and loops that cross are not regions of one boundary;
+both are refused by name. Where loops touch, the file for an older SolidCraft version may keep
+the final shape instead, with the reason in the report.
+
+A sketch line of zero length bounds nothing. It is left out of the profile and of the count of
+pieces, and the report names it. A line with some length, however short, stays a side. The sketch
+itself is still refused when a constraint, a dimension, or a feature names such a line, or when a
+side of a profile is no longer than 0.0001 mm, as described above.
+
+Lines, arcs, circles, and ellipses are cut where they cross, where they touch, and where one of
+them ends on another one. Where a line runs into an arc without a corner, rounding can put the
+computed crossing a little beside the shared end; the end is then the meeting point. Ellipses
+are also cut by circles and by ellipses of another size or direction. Curves on one line, circle,
+or ellipse that run together over part of their length are divided at each other's ends, and the
+stretch they share counts once. Only curves whose bounding boxes share something are compared. One
+outline of a trimmed region may have up to 512 curves. Splines with zero or negative weights are not supported yet. A sketch curve that can't be
 read stops a profile only when the profile uses it or has a piece without stated ends.
 
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
@@ -1822,8 +1851,9 @@ whether the history can be retained; a mismatch keeps the imported final shape.
 Sketch-region fragment picks that resolve to equivalent bounded carriers share one
 selection when their resolved spans agree. Duplicate lines may run in either direction;
 round curves must state the same geometry and parameter bounds. Duplicate carriers do
-not create intersection cuts. Collinear carriers with different extents, inconsistent
-fragment counts, and boundaries that do not close uniquely remain named refusals.
+not create intersection cuts. Picks on one line, circle, or ellipse that run together over part
+of their length are divided at each other's ends, and each stretch is used once. Inconsistent
+fragment counts and boundaries that do not close uniquely remain named refusals.
 
 For design-layer picks, the implicit input is the nearest evaluated state before
 the feature in the design's global timeline order, including evaluations stored
@@ -2066,6 +2096,8 @@ shape Fusion stored right after the extrude. If its only new end plane lies at t
 the face, on either side, the extrude ends there, as a distance. This takes a one-sided,
 untapered extrude of a sketch and an end plane parallel to it. In every other case the history
 stops and the reason says that the side of the offset is not proven.
+
+
 
 A free-form face can have a flat outline and still bulge inside it. An offset of such a face
 requires a comparison with the source body; if no comparison is available, the step is refused,

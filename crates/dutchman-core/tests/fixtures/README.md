@@ -809,6 +809,8 @@ The crossing-outline test in `tests/onshape_design.rs` redraws the sketch of the
 plate bundle above as two overlapping rectangles, and as a bow tie, with invented sizes. Its
 sketch-region query has the spelling Onshape stores for a whole sketch.
 
+
+
 The Move Face tests `shifted_block_end` and `solidcraft_moves_a_block_end_without_shearing_its_walls`
 in `dutchman-solidcraft/tests/all/history.rs` build a rectangular block with the existing synthetic
 sketch and prism helpers. Their dimensions are a hand-drawn example, and their expected volume

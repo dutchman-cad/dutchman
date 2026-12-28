@@ -114,6 +114,8 @@ pub(super) struct Sketches<'a> {
     entity_ids: Ids<'a>,
     /// The numbers of the design's parameters, for a text whose height is bound to one.
     numbers: BTreeMap<&'a str, Option<f64>>,
+    /// How far apart the source lets two curve ends lie that are one point, in millimeters.
+    tolerance: f64,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -220,7 +222,14 @@ impl<'a> Sketches<'a> {
             entity_by_id,
             sketch_ids,
             numbers: letters::numbers(design),
+            tolerance: fragments::joining(0.),
         }
+    }
+
+    /// The same sketches, closed with the linear tolerance `linear` (mm) the source states.
+    pub(super) fn closed_within(mut self, linear: f64) -> Self {
+        self.tolerance = fragments::joining(linear);
+        self
     }
 
     fn placement(&self, sketch: &Value) -> Value {
@@ -622,15 +631,27 @@ impl<'a> Sketches<'a> {
                 );
             }
         }
-        let mut ring = fragments::ring(boundary, &geometries)?;
-        if ring.as_array().map(Vec::len) != Some(edges.len()) {
+        let mut ring = fragments::ring_within(boundary, &geometries, self.tolerance)?;
+        // A line of zero length is left out of the ring: it bounds nothing.
+        let bounding = edges
+            .iter()
+            .filter(|edge| {
+                !text(edge, "entity")
+                    .and_then(|id| geometries.get(id))
+                    .is_some_and(fragments::bounds_nothing)
+            })
+            .count();
+        if ring.as_array().map(Vec::len) != Some(bounding) {
             return Err("its resolved boundary repeats a curve, which is not supported yet".into());
         }
         // A single closed hole has no endpoint to give its direction.
         let closed = |g: &Value| {
             kind(g) == Some("circle") || (kind(g) == Some("ellipse") && g.get("bounds").is_none())
         };
-        if hole && edges.len() == 1 && geometries.values().all(closed) {
+        let mut sides = geometries
+            .values()
+            .filter(|g| !fragments::bounds_nothing(g));
+        if hole && bounding == 1 && sides.all(closed) {
             for edge in ring.as_array_mut().into_iter().flatten() {
                 if let Some(fields) = edge.as_object_mut() {
                     fields.insert("reversed".into(), json!(true));
@@ -666,7 +687,7 @@ impl<'a> Sketches<'a> {
     fn prove_curve_boundary(&self, sketch: &str, boundary: &Value) -> Result<Loops, String> {
         let geometries = self.boundary_geometries(sketch, boundary)?;
         fragments::meets_only_at_ends(&geometries)?;
-        fragments::whole_loops(boundary, &geometries, false)
+        fragments::whole_loops_within(boundary, &geometries, false, self.tolerance, false)
     }
 
     /// Whether a whole-sketch pick of rings that cross each other stays the whole sketch: the
@@ -792,6 +813,9 @@ impl<'a> Sketches<'a> {
                 .ok_or("a boundary curve is missing")?;
             let row = entity_row(row, sketch)?.ok_or("a boundary curve has no solved geometry")?;
             let geometry = row.get("geometry").unwrap_or(&Value::Null);
+            if fragments::bounds_nothing(geometry) {
+                continue;
+            }
             match text(geometry, "kind") {
                 Some("circle") => {
                     let center = uv(geometry.get("center"));
@@ -815,6 +839,9 @@ impl<'a> Sketches<'a> {
             }
         }
         let mut stated = std::collections::BTreeSet::new();
+        if lines.is_empty() && boxes.is_empty() {
+            return Err(reason);
+        }
         if lines
             .iter()
             .any(|(_, low, high)| low == high || !stated.insert((*low, *high)))
@@ -1678,14 +1705,14 @@ impl Sketches<'_> {
             .collect();
         let resolve = |boundary: &Value, hole| {
             let resolved = if fragmented {
-                fragments::loops_named(boundary, &curves, &labels)
+                fragments::loops_named(boundary, &curves, &labels, self.tolerance)
             } else if boundary
                 .as_array()
                 .is_some_and(|edges| edges.iter().any(|edge| edge.get("interval").is_some()))
             {
                 Ok(Loops::One(boundary.clone()))
             } else {
-                fragments::whole_loops(boundary, &curves, hole)
+                fragments::whole_loops_within(boundary, &curves, hole, self.tolerance, true)
             };
             resolved.map_err(|reason| {
                 format!(
@@ -1834,7 +1861,7 @@ impl Sketches<'_> {
                 return Some(json!([{"entity":id,"reversed":hole}]));
             }
         }
-        let ordered = fragments::whole_ring(ring, &curves, hole).ok()?;
+        let ordered = fragments::whole_ring_within(ring, &curves, hole, self.tolerance).ok()?;
         let edges = ordered.as_array()?;
         Some(json!(edges
             .iter()
@@ -3909,6 +3936,64 @@ mod separate_loop_tests {
                 json!([{"entity":"in","reversed":true}])
             ]
         );
+    }
+
+    #[test]
+    fn a_hole_that_touches_its_outline_is_a_trimmed_region() {
+        // Both circles pass through (5, 0).
+        let (design, selection) = design(
+            vec![round("in", 3., 2.), round("out", 0., 5.)],
+            json!({"outer":edges(&["in","out"]),"holes":[]}),
+        );
+        let selected = Sketches::new(&design).selected(&selection, "s");
+        let region = &selected["value"]["regions"][0];
+        assert_eq!(region["kind"], "trimmed", "{region}");
+        assert_eq!(region["outer_boundary"][0]["entity"], "out");
+        assert_eq!(region["hole_boundaries"][0][0]["entity"], "in");
+    }
+
+    #[test]
+    fn a_round_hole_keeps_its_direction_beside_a_line_of_zero_length() {
+        let dot = json!({"id":"dot","sketch":"s","construction":false,"definition":{"kind":"free",
+            "value":{"kind":"line","value":{"start":{"u":1.,"v":0.},"end":{"u":1.,"v":0.}}}}});
+        let (design, _) = design(
+            vec![round("in", 0., 1.), dot],
+            json!({"outer":edges(&["in"]),"holes":[]}),
+        );
+        let sketches = Sketches::new(&design);
+        let hole = sketches
+            .full_range_ring("s", &edges(&["in", "dot"]), true)
+            .unwrap();
+        assert_eq!(hole.as_array().unwrap().len(), 1);
+        assert_eq!(hole[0]["entity"], "in");
+        assert_eq!(hole[0]["reversed"], true);
+    }
+
+    #[test]
+    fn a_rounded_corner_closes_with_the_tolerance_the_source_states() {
+        let side = |id: &str, a: [f64; 2], b: [f64; 2]| {
+            json!({"id":id,"sketch":"s","construction":false,"definition":{"kind":"free","value":{
+                "kind":"line","value":{"start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}})
+        };
+        let (design, selection) = design(
+            vec![
+                side("a", [0., 0.], [4., 0.]),
+                side("b", [4., 6e-6], [4., 4.]),
+                side("c", [4., 4.], [0., 0.]),
+            ],
+            json!({"outer":edges(&["a","b","c"]),"holes":[]}),
+        );
+        let region =
+            |sketches: Sketches| sketches.selected(&selection, "s")["value"]["regions"][0].clone();
+        let closed = region(Sketches::new(&design).closed_within(1e-5));
+        assert_eq!(closed, json!({"kind":"loops","outer":0,"holes":[]}));
+        // A coarse tolerance is no rounding, and without one the corner stays open.
+        for open in [
+            Sketches::new(&design),
+            Sketches::new(&design).closed_within(0.01),
+        ] {
+            assert_eq!(region(open)["kind"], "unresolved");
+        }
     }
 
     #[test]

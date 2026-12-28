@@ -1,5 +1,5 @@
 //! The whole sketch curves a stored outline runs along.
-use super::{dot, meets_only_at_ends, near, ring, sub, text, Curve, EPS, P};
+use super::{dot, meets_only_at_ends, near, ring_within, sub, text, Curve, EPS, P};
 use crate::input_edges::off_segment;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -88,7 +88,7 @@ pub(in super::super) fn follow(
         .map(|id| json!({"entity": id}))
         .collect::<Vec<_>>());
     // A stretch drawn twice counts once; anything else left over keeps the ring from closing.
-    let ring = ring(&boundary, &along)?;
+    let ring = ring_within(&boundary, &along, EPS)?;
     let used: Vec<&str> = ring
         .as_array()
         .into_iter()

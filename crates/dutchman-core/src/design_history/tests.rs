@@ -4667,10 +4667,12 @@ fn fragment_closure_uses_only_the_uniquely_selected_cadir_boundary() {
     ]);
     let cases = vec![
         (
+            // Every curve is in exactly one closed loop, so the square and the triangle are the
+            // only regions the seven curves can bound.
             "two regions sharing a vertex",
             two_regions,
             (0..7).map(|i| pick(i, 0, 1)).collect(),
-            false,
+            true,
         ),
         ("reversed duplicate", duplicate, duplicate_picks, true),
         (
@@ -7445,5 +7447,60 @@ fn extrude_face_rules_read_their_stated_result_from_face_to_face() {
     let boss = operation(rows.last().unwrap()).to_string();
     for id in [from_id, to_id] {
         assert!(boss.contains(&format!("\"{id}\"")), "{boss}");
+    }
+}
+
+#[test]
+fn a_design_without_history_closes_its_profiles_within_the_stated_tolerance() {
+    let side = |id: &str, a: [f64; 2], b: [f64; 2]| {
+        json!({"id":id,"sketch":"s","construction":false,"definition":{"kind":"free","value":{
+            "kind":"line","value":{"start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}})
+    };
+    // The first corner is open by 0.000006 mm.
+    let design = json!({
+    "containers":[{"kind":"unordered","value":{"id":"c","kind":"group","members":[]}}],
+    "sketches":[{"id":"s","loops":[{"kind":"boundary",
+        "value":[{"entity":"a"},{"entity":"b"},{"entity":"c"}]}]}],
+    "sketch_entities":[
+        side("a", [0., 0.], [4., 0.]),
+        side("b", [4., 6e-6], [4., 4.]),
+        side("c", [4., 4.], [0., 0.]),
+    ]});
+    let curves = |source: &str, linear: Option<f64>| {
+        let mut design = design.clone();
+        design["sketches"][0]["id"] = json!(format!("{source}:s"));
+        for entity in design["sketch_entities"].as_array_mut().unwrap() {
+            entity["sketch"] = json!(format!("{source}:s"));
+        }
+        let mut ir = CadIr::empty();
+        if let Some(linear) = linear {
+            ir.tolerances = cadmpeg_ir::units::Tolerances::new(linear, 1e-10).unwrap();
+        }
+        let (rows, projected) =
+            super::project_design(&ir, &design, &mut Report::default()).unwrap();
+        assert_eq!((projected.features, projected.sketches), (0, 1));
+        rows["sketches"][0]["profiles"][0].as_array().unwrap().len()
+    };
+    assert_eq!(curves("f3d", Some(1e-5)), 3);
+    // The reader's own default says nothing about the source, and 0.01 mm is no rounding.
+    for open in [None, Some(0.01)] {
+        assert_eq!(curves("f3d", open), 0);
+    }
+}
+
+#[test]
+fn only_fusion_sketches_use_the_document_linear_tolerance() {
+    let mut ir = CadIr::empty();
+    ir.tolerances = cadmpeg_ir::units::Tolerances::new(1e-5, 1e-10).unwrap();
+    for source in ["f3d", "sldprt", "inventor", "onshape", "test"] {
+        let design = json!({"sketches":[{"id":format!("{source}:s")}]});
+        let expected = if source == "f3d" { 1e-5 } else { 0.0 };
+        assert_eq!(super::stated_tolerance(&ir, &design), expected, "{source}");
+    }
+    for sketches in [json!([]), json!([{"id":"f3d:s"},{"id":"sldprt:t"}])] {
+        assert_eq!(
+            super::stated_tolerance(&ir, &json!({"sketches":sketches})),
+            0.0
+        );
     }
 }

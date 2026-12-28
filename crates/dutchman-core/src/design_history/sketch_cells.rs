@@ -2,7 +2,7 @@
 //! and the outline of a planar face. Everything is computed from the exact curves; a curve
 //! or a contact that is not understood refuses the whole sketch.
 use super::separate::{distance, surrounds, Piece};
-use super::{dot, intersections, sub, Curve, P};
+use super::{dot, intersections, no_length, sub, Area, Curve, P};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use std::f64::consts::{PI, TAU};
@@ -12,8 +12,8 @@ const JOINED: f64 = 1e-6;
 /// Where a line runs into an arc without a corner, rounding moves the computed crossing by up
 /// to this much. A crossing this close to a contact already found is the same contact.
 const CONTACT: f64 = 1e-3;
-const MAX_CURVES: usize = 256;
-const MAX_PIECES: usize = 2048;
+const MAX_CURVES: usize = 1024;
+const MAX_PIECES: usize = 4096;
 /// Two curves that leave a point in directions closer than this have no proven order there.
 const DIRECTION: f64 = 1e-9;
 /// Rays pass ends and tangent points at least this far away, in millimeters.
@@ -49,8 +49,13 @@ struct Span {
 }
 
 /// The parameters at which the other curves meet `curve`.
-fn cuts(at: usize, curves: &[(String, Curve<'static>)]) -> Result<Vec<f64>, String> {
+fn cuts(
+    at: usize,
+    curves: &[(String, Curve<'static>)],
+    areas: &[Area],
+) -> Result<Vec<f64>, String> {
     let (_, curve) = curves.get(at).ok_or("a sketch curve is missing")?;
+    let area = areas.get(at).ok_or("a sketch curve is missing")?;
     let on = |c: Curve<'static>, p: P| {
         c.parameter(p)
             .filter(|t| length(c.at(*t), p) <= JOINED)
@@ -69,8 +74,8 @@ fn cuts(at: usize, curves: &[(String, Curve<'static>)]) -> Result<Vec<f64>, Stri
         }
     };
     let mut found = Vec::new();
-    for (index, (_, other)) in curves.iter().enumerate() {
-        if index == at {
+    for (index, ((_, other), box_of_other)) in curves.iter().zip(areas).enumerate() {
+        if index == at || area.wider(CONTACT).apart(box_of_other) {
             continue;
         }
         let mut contacts: Vec<P> = ends(*other)
@@ -107,9 +112,10 @@ fn cuts(at: usize, curves: &[(String, Curve<'static>)]) -> Result<Vec<f64>, Stri
 fn spans(curves: &[(String, Curve<'static>)]) -> Result<(Vec<Span>, Vec<P>), String> {
     let mut points: Vec<P> = Vec::new();
     let mut out: Vec<Span> = Vec::new();
+    let areas: Vec<Area> = curves.iter().map(|(_, curve)| Area::of(*curve)).collect();
     for (index, (id, curve)) in curves.iter().enumerate() {
         let (a, b) = curve.bounds();
-        let mut at = cuts(index, curves)?;
+        let mut at = cuts(index, curves, &areas)?;
         if !curve.closed() {
             at.extend([a, b]);
         }
@@ -235,8 +241,11 @@ impl Cells {
         }
         let curves = curves
             .iter()
-            .map(|(id, geometry)| {
-                let curve = Curve::read(geometry)?;
+            .map(|(id, geometry)| Curve::read(geometry).map(|curve| (id, curve)))
+            // A line of zero length divides nothing.
+            .filter(|read| !matches!(read, Ok((_, c)) if no_length(*c)))
+            .map(|read| {
+                let (id, curve) = read?;
                 let (a, b) = curve.bounds();
                 let numbers = [curve.at(a), curve.at(b), curve.at((a + b) / 2.)];
                 if matches!(curve, Curve::Oval(_)) {
@@ -254,6 +263,9 @@ impl Cells {
                 Ok((id.clone(), curve))
             })
             .collect::<Result<Vec<_>, String>>()?;
+        if curves.is_empty() {
+            return Err("the sketch has only lines of zero length, which bound nothing".into());
+        }
         let (spans, points) = spans(&curves)?;
         let cells = trace(&spans, &points)?;
         Ok(Self {
@@ -677,6 +689,29 @@ mod tests {
             .iter()
             .filter(|cell| cell.contains(p) == Some(true))
             .count()
+    }
+
+    #[test]
+    fn a_line_of_zero_length_divides_nothing() {
+        let mut curves = rectangle((0., 0.), (10., 6.));
+        curves.push(line((10., 6.), (10., 6.)));
+        assert_eq!(read(curves).unwrap().cells.len(), 1);
+        let error = read(vec![line((1., 1.), (1., 1.))]).err().unwrap();
+        assert!(error.contains("zero length"), "{error}");
+        // A line this short but not without length is not read.
+        assert!(read(vec![line((1., 1.), (1.0005, 1.))]).is_err());
+    }
+
+    #[test]
+    fn several_hundred_curves_are_divided() {
+        // A row of 300 circles, each through the centers of its neighbors, and one far away.
+        let mut curves: Vec<Value> = (0..300).map(|k| circle((f64::from(k), 0.), 1.)).collect();
+        curves.push(circle((0., 50.), 1.));
+        let cells = read(curves).unwrap();
+        // Each point of the row lies in at most two circles: 299 lenses, 298 regions between
+        // two lenses above the row and as many below, the two moons at its ends, and the disk.
+        assert_eq!(cells.cells.len(), 299 + 2 * 298 + 2 + 1);
+        assert_eq!(holding(&cells, (0.5, 0.)), 1);
     }
 
     #[test]
