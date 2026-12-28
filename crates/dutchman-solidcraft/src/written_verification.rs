@@ -136,13 +136,14 @@ impl SolidCraftWriter {
         // Sketches and datums build no body, so rolling back to each of them measures nothing of
         // its own. Opening the design replays them all and names one that fails, and a rollback
         // launch would compute the stored body once more only to say the same.
-        let builds = report.outcome().is_some_and(|outcome| {
-            outcome.features.iter().any(|feature| {
-                !feature.output.ids.is_empty()
-                    && !matches!(feature.kind.as_str(), "sketch" | "spatial_sketch")
-                    && !feature.kind.starts_with("datum")
-            })
-        });
+        let shapes: Vec<bool> = report
+            .outcome()
+            .into_iter()
+            .flat_map(|outcome| &outcome.features)
+            .filter(|feature| !feature.output.ids.is_empty())
+            .map(|feature| changes_bodies(&feature.kind))
+            .collect();
+        let builds = shapes.contains(&true);
         let allowance = self.opening_timeout.unwrap_or(self.timeout);
         let mut started = dutchman_core::time::Instant::now();
         let announce = || {
@@ -245,16 +246,22 @@ impl SolidCraftWriter {
             }
             if rolls {
                 let workers = self.checkpoint_workers(model, features.len().div_ceil(BATCH));
-                let mut chunks: Vec<&mut [Value]> = features.chunks_mut(BATCH).collect();
+                let mut chunks: Vec<(&mut [Value], &[bool])> = features
+                    .chunks_mut(BATCH)
+                    .zip(shapes.chunks(BATCH))
+                    .collect();
                 for window in chunks.chunks_mut(workers) {
                     step = window
                         .first()
-                        .map_or_else(String::new, |chunk| batch_step(chunk));
+                        .map_or_else(String::new, |(chunk, _)| batch_step(chunk));
                     if let Some(why) = verifier.memory_refusal() {
                         return Err(format!("memory limit: {why}"));
                     }
                     let remaining = remaining(allowance, started)?;
-                    let scripts: Vec<_> = window.iter().map(|chunk| rollbacks(chunk)).collect();
+                    let scripts: Vec<_> = window
+                        .iter()
+                        .map(|(chunk, shapes)| rollbacks(chunk, shapes))
+                        .collect();
                     let run = |script: &Result<Vec<Value>, String>| {
                         let script = script.as_ref().map_err(Clone::clone)?;
                         cli.run(bytes, script, remaining, "saved design checkpoints")
@@ -269,7 +276,7 @@ impl SolidCraftWriter {
                     };
                     // In the order of the steps: what a batch says counts only after the ones
                     // before it, as when they run one by one.
-                    for (chunk, answer) in window.iter_mut().zip(answers) {
+                    for ((chunk, _), answer) in window.iter_mut().zip(answers) {
                         step = batch_step(chunk);
                         let results = answer
                             .unwrap_or_else(|| Err("the evaluator stopped".to_owned()))
@@ -434,10 +441,17 @@ fn batch_step(chunk: &[Value]) -> String {
     )
 }
 
-/// The commands that roll the design back to each step of a batch and measure it there.
-fn rollbacks(chunk: &[Value]) -> Result<Vec<Value>, String> {
+/// Whether a step of this kind can change a body. Sketches and datums can't.
+fn changes_bodies(kind: &str) -> bool {
+    !matches!(kind, "sketch" | "spatial_sketch") && !kind.starts_with("datum")
+}
+
+/// The commands that roll the design back to each step of a batch and look at it there. After a
+/// step that changes no body, the bodies are those of the step before, which were measured there
+/// and are again after the next step that does: measuring them in between only takes time.
+fn rollbacks(chunk: &[Value], shapes: &[bool]) -> Result<Vec<Value>, String> {
     let mut script = Vec::new();
-    for feature in chunk {
+    for (feature, &shape) in chunk.iter().zip(shapes) {
         let id = feature
             .get("output_ids")
             .and_then(Value::as_array)
@@ -445,7 +459,11 @@ fn rollbacks(chunk: &[Value]) -> Result<Vec<Value>, String> {
             .and_then(Value::as_u64)
             .ok_or_else(|| "the saved feature has no checkpoint id".to_owned())?;
         script.push(json!({"command":"timeline.roll_to","params":{"feature":id}}));
-        script.push(json!({"command":"document.inspect","params":{"measure":true}}));
+        script.push(if shape {
+            json!({"command":"document.inspect","params":{"measure":true}})
+        } else {
+            json!({"command":"document.inspect","params":{}})
+        });
     }
     Ok(script)
 }
@@ -584,4 +602,34 @@ fn accepted(value: &Value) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_step_is_rolled_to_and_those_that_change_a_body_are_measured() {
+        let kinds = ["sketch", "extrude", "spatial_sketch", "datum_plane", "hole"];
+        let steps: Vec<Value> = (1..=kinds.len())
+            .map(|id| json!({"output_ids": [100 + id, id]}))
+            .collect();
+        let shapes = kinds.map(changes_bodies);
+        let script = rollbacks(&steps, &shapes).unwrap();
+        let pairs = script.as_chunks::<2>().0;
+        assert_eq!(script.len(), 2 * kinds.len());
+        let rolled: Vec<_> = pairs
+            .iter()
+            .map(|pair| pair[0]["params"]["feature"].as_u64().unwrap())
+            .collect();
+        assert_eq!(rolled, [1, 2, 3, 4, 5]);
+        assert!(pairs.iter().all(|pair| {
+            pair[0]["command"] == "timeline.roll_to" && pair[1]["command"] == "document.inspect"
+        }));
+        let measured: Vec<_> = pairs
+            .iter()
+            .map(|pair| pair[1]["params"]["measure"] == true)
+            .collect();
+        assert_eq!(measured, [false, true, false, false, true]);
+    }
 }
