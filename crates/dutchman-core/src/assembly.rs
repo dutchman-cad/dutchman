@@ -8,6 +8,7 @@
 
 pub(crate) mod consumed;
 mod export;
+mod flexible;
 mod foreign;
 mod freecad;
 mod history_slice;
@@ -47,6 +48,9 @@ use std::rc::Rc;
 
 use serde_json::Value;
 
+pub use flexible::{
+    flexible_use, forget_flexible_use, is_writer_key, moved_circles, FlexibleUse, MovedCircle,
+};
 pub use linked_copy::{LinkedBody, LinkedCopy, MirrorPlane};
 
 use crate::locate::Finder;
@@ -4850,9 +4854,14 @@ impl<'a> Tree<'a> {
             if !id.starts_with("onshape:") {
                 self.keep_studio_step(&mut copy);
             }
+            // What the assembly bends is no copy of another use of the same file.
+            let identity = match flexible_use(&copy) {
+                Some((using, _)) => Some(format!("flexible {}", using.shape)),
+                None => self.layout_identity(id),
+            };
             self.parts.push(copy);
             self.part_definitions.push(None);
-            self.part_identities.push(self.layout_identity(id));
+            self.part_identities.push(identity);
             let part = self.parts.len() - 1;
             self.external_built.insert(*key, part);
             return Ok(part);

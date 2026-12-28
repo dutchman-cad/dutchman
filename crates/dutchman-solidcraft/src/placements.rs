@@ -126,7 +126,7 @@ impl Copies<'_> {
                     && part
                         .configuration_geometry
                         .keys()
-                        .all(|key| key == dutchman_core::WITH_VISITING_STEPS)
+                        .all(|key| dutchman_core::is_writer_key(key))
                     && self.shared.insert(std::ptr::from_ref(part) as usize);
                 let copy = if unchanged {
                     None
@@ -266,7 +266,7 @@ fn own_data(part: &Model, mirrored: bool) -> Model {
         configuration_geometry: part
             .configuration_geometry
             .iter()
-            .filter(|(key, _)| !mirrored && key.as_str() == dutchman_core::WITH_VISITING_STEPS)
+            .filter(|(key, _)| !mirrored && dutchman_core::is_writer_key(key))
             .map(|(key, ir)| (key.clone(), ir.clone()))
             .collect(),
         preview: None,

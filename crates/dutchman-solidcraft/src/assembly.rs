@@ -1030,7 +1030,7 @@ pub(crate) struct PreparedHistory {
     partial_check: Option<Check>,
     /// The part the history is of, when it is not the part as sliced: the one with the steps
     /// other components hold that change only its bodies.
-    visited: Option<Box<Model>>,
+    pub(crate) visited: Option<Box<Model>>,
 }
 
 /// The decode losses the source reported for `part`'s own design. cadmpeg prefixes a loss from
@@ -1054,6 +1054,10 @@ pub(crate) fn prepare_history(
     source_losses: &[dutchman_core::Loss],
     progress: Option<&dutchman_core::Progress<'_>>,
 ) -> Result<PreparedHistory, Error> {
+    // A flexible part was rebuilt with its history.
+    if let Some(rebuilt) = writer.rebuilt.take(part) {
+        return Ok(rebuilt);
+    }
     let prepare =
         |part: &Model| prepare_sliced_history(writer, design, part, step, source_losses, progress);
     let Some(ir) = part
@@ -1108,7 +1112,7 @@ pub(crate) fn prepare_history(
 }
 
 /// Whether the history is complete and its replay matches the original.
-fn verified_whole(prepared: &PreparedHistory) -> bool {
+pub(crate) fn verified_whole(prepared: &PreparedHistory) -> bool {
     matches!(prepared.checked, Some(verify::Outcome::Matches))
         && prepared
             .mapping

@@ -6,7 +6,6 @@ mod counts;
 mod diagnostics;
 mod doctor;
 mod drawings;
-#[cfg(feature = "solidworks")]
 mod flexible_part;
 #[cfg(feature = "freecad")]
 mod freecad_missing;

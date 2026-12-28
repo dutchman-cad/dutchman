@@ -6,6 +6,7 @@ mod compare_kernel;
 mod drawing;
 mod drawing_rotation;
 mod end_to_end;
+mod flexible;
 mod helpers;
 mod history;
 mod kept_steps;

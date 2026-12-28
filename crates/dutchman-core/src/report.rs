@@ -853,12 +853,12 @@ impl MissingGeometry {
         if self.flexible_part {
             said.push(if self.name.trim().is_empty() {
                 "a part of the assembly is flexible and has the shape of its own file here, not \
-                 the shape the assembly gives it, which is not supported yet"
+                 the shape the assembly gives it"
                     .to_owned()
             } else {
                 format!(
                     "{name} is a flexible part and has the shape of its own file here, not the \
-                     shape the assembly gives it, which is not supported yet"
+                     shape the assembly gives it"
                 )
             });
         }
@@ -2023,6 +2023,24 @@ impl Report {
                 .any(|name| !name.is_empty() && loss.detail.contains(&format!("`{name}`"))),
             _ => true,
         });
+        self.refresh_check();
+    }
+
+    /// Takes back that the flexible parts placed as `name` have the shape of their own file, once
+    /// each of them has the shape that its assembly gives it. `solved` is how many do: the same
+    /// name can stand in several assembly files, and as long as one is left, all stay named.
+    pub fn withdraw_flexible_parts(&mut self, name: &str, solved: usize) {
+        let quoted = format!("`{name}`");
+        let names = |loss: &Loss| {
+            loss.code.as_deref() == Some(crate::flexible_parts::NOT_TRANSFERRED)
+                && loss.detail.contains(&quoted)
+        };
+        if name.is_empty() || self.losses.iter().filter(|loss| names(loss)).count() != solved {
+            return;
+        }
+        self.losses.retain(|loss| !names(loss));
+        self.missing_geometry
+            .retain(|missing| !missing.flexible_part || missing.name != name);
         self.refresh_check();
     }
 
