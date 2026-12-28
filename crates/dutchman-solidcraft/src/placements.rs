@@ -7,14 +7,16 @@ use cadmpeg_ir::geometry::analytic::{
     CircleCurve, ConeSurface, CylinderSurface, DegenerateCurve, EllipseCurve, HyperbolaCurve,
     LineCurve, ParabolaCurve, PlaneSurface, SphereSurface, TorusSurface,
 };
+use cadmpeg_ir::geometry::procedural_surfaces::ProceduralSurfaceDefinition;
 use cadmpeg_ir::geometry::{
     CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry,
 };
+use cadmpeg_ir::ids::SurfaceId;
 use cadmpeg_ir::math::{Point3, Vector3};
 use cadmpeg_ir::topology::{LoopBoundary, Sense};
 use cadmpeg_ir::transform::Transform;
-use cadmpeg_ir::units::FinitePoint3;
 use cadmpeg_ir::units::OrthonormalFrame3;
+use cadmpeg_ir::units::{FinitePoint3, FiniteVector3};
 use dutchman_core::placement::{compose, rigid, MIRROR_X};
 use dutchman_core::{Assembly, Error, MissingGeometry, Model, Report, Severity};
 
@@ -404,6 +406,92 @@ fn curve(source: &SolvedCurveGeometry) -> Reflected<SolvedCurveGeometry> {
     })
 }
 
+/// Whether a surface has only its construction to say its shape.
+fn unsolved(geometry: &SurfaceGeometry) -> bool {
+    matches!(
+        geometry.solved(),
+        None | Some(SolvedSurfaceGeometry::Unknown { .. })
+    )
+}
+
+/// Mirrors the constructions of `part` and returns the surfaces that keep theirs: walls swept
+/// along a curve, with no solved surface. Their base curves are mirrored with the other curves.
+/// Every other construction describes a curve or surface that is mirrored in its solved form,
+/// so it is let go, with what only it was made from.
+fn reflect_constructions(part: &mut Model) -> Result<BTreeSet<SurfaceId>, Error> {
+    let geometry = &mut part.ir.geometry;
+    let mut swept = BTreeSet::new();
+    for row in &geometry.procedural_surfaces {
+        if let ProceduralSurfaceDefinition::Extrusion(wall) = row.definition() {
+            if wall.revision_form().is_none() {
+                swept.insert(row.id.as_str().to_owned());
+            }
+        }
+    }
+    let mut kept = BTreeSet::new();
+    let mut walls = BTreeSet::new();
+    for s in &mut geometry.surfaces {
+        let Some(construction) = s.geometry.procedural_construction() else {
+            continue;
+        };
+        if unsolved(&s.geometry) {
+            if swept.contains(construction.as_str()) {
+                kept.insert(construction.as_str().to_owned());
+                walls.insert(s.id.clone());
+            }
+        } else if let Some(solved) = s.geometry.solved().cloned() {
+            s.geometry = SurfaceGeometry::Solved(solved);
+        }
+    }
+    for c in &mut geometry.curves {
+        if c.geometry.procedural_construction().is_some() {
+            if let Some(solved) = c.geometry.solved().cloned() {
+                c.geometry = CurveGeometry::Solved(solved);
+            }
+        }
+    }
+    // What still names its construction has no other shape: mirroring refuses it by name.
+    let named: BTreeSet<&str> = geometry
+        .surfaces
+        .iter()
+        .filter_map(|s| s.geometry.procedural_construction())
+        .map(|id| id.as_str())
+        .chain(
+            geometry
+                .curves
+                .iter()
+                .filter_map(|c| c.geometry.procedural_construction())
+                .map(|id| id.as_str()),
+        )
+        .collect();
+    let drop = geometry
+        .procedural_surfaces
+        .iter()
+        .map(|row| row.id.as_str())
+        .chain(geometry.procedural_curves.iter().map(|row| row.id.as_str()))
+        .filter(|id| !named.contains(id))
+        .map(str::to_owned)
+        .collect();
+    dutchman_core::drop_constructions(geometry, &drop).map_err(failure)?;
+    for row in &mut geometry.procedural_surfaces {
+        if !kept.contains(row.id.as_str()) {
+            continue;
+        }
+        row.edit_definition(|definition| -> Result<(), Error> {
+            let ProceduralSurfaceDefinition::Extrusion(wall) = definition else {
+                return Ok(());
+            };
+            let direction = FiniteVector3::new(flip_vector(wall.direction().get()))
+                .ok_or_else(|| failure("direction is not finite"))?;
+            wall.set_direction(direction);
+            let position = wall.native_position().map(point).transpose()?;
+            wall.set_native_position(position);
+            Ok(())
+        })?;
+    }
+    Ok(walls)
+}
+
 /// Mirrors the part across the YZ plane in its own carriers: points, curves and surfaces are
 /// rebuilt from mirrored parameters (no carrier holds a reflecting transform, which STEP
 /// readers refuse), and loops and faces are reoriented so every solid keeps outward faces
@@ -415,8 +503,15 @@ fn reflect(part: &mut Model) -> Result<(), Error> {
                 .ok_or_else(|| failure("point is not finite"))?,
         );
     }
+    let walls = reflect_constructions(part)?;
     let mut flipped = BTreeSet::new();
     for s in &mut part.ir.geometry.surfaces {
+        if walls.contains(&s.id) {
+            // Its base curve keeps its parameters and its direction is mirrored, which turns
+            // its normal against the solid, as for a free-form surface.
+            flipped.insert(s.id.clone());
+            continue;
+        }
         let basis = s
             .geometry
             .solved()
@@ -627,5 +722,75 @@ mod tests {
         {
             assert_eq!(after.sense, reverse(before.sense));
         }
+    }
+
+    /// A part with engraved lettering, mirrored: the walls have only a construction, which is
+    /// mirrored with them. A curve that also has its solved form is mirrored in that form, and
+    /// the construction it came with goes, since no curve would own it any more.
+    #[test]
+    fn a_mirrored_part_keeps_swept_walls_and_no_unowned_construction() {
+        use serde_json::{json, Value};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/synthetic_cube.ipt");
+        let mut model = dutchman_core::read(
+            dutchman_core::Format::InventorPart,
+            &path,
+            &mut Report::default(),
+        )
+        .unwrap();
+        let wall = model.ir.geometry.faces[0].surface.as_str().to_owned();
+        let edge = model.ir.geometry.edges[0].curve().unwrap().to_string();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let geometry = &mut wire["geometry"];
+        let copied = |geometry: &Value, of: &str, name: String| {
+            let curves = geometry["curves"].as_array().unwrap();
+            let mut row = curves.iter().find(|c| c["id"] == of).unwrap().clone();
+            row["id"] = json!(name);
+            row
+        };
+        let directrix = copied(geometry, &edge, format!("{wall}:directrix"));
+        let basis = copied(geometry, &edge, format!("{edge}:basis"));
+        let curves = geometry["curves"].as_array_mut().unwrap();
+        curves.push(directrix);
+        curves.push(basis);
+        for row in geometry["surfaces"].as_array_mut().unwrap() {
+            if row["id"] == json!(wall) {
+                row["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
+            }
+        }
+        geometry["procedural_surfaces"] = json!([{"id": format!("{wall}:construction"),
+            "surface": wall, "definition": {"kind": "extrusion",
+                "directrix": format!("{wall}:directrix"),
+                "direction": {"x": 2.0, "y": 0.5, "z": -1.0}}}]);
+        geometry["procedural_curves"] = json!([{"id": format!("{edge}:construction"),
+            "curve": edge, "definition": {"kind": "subset", "source": format!("{edge}:basis"),
+                "parameter_range": [0.0, 10.0], "sense": true}}]);
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let sense = model.ir.geometry.faces[0].sense;
+        let curves = model.ir.geometry.curves.len();
+
+        reflect(&mut model).unwrap();
+        let geometry = &model.ir.geometry;
+        assert_eq!(geometry.faces[0].sense, reverse(sense));
+        assert!(geometry.procedural_curves.is_empty());
+        assert_eq!(geometry.curves.len(), curves - 1, "only the basis goes");
+        assert!(!geometry
+            .curves
+            .iter()
+            .any(|c| c.id.as_str().ends_with(":basis")));
+        let [row] = geometry.procedural_surfaces.as_slice() else {
+            panic!("the wall keeps its construction");
+        };
+        let ProceduralSurfaceDefinition::Extrusion(swept) = row.definition() else {
+            panic!("the wall stays swept");
+        };
+        assert_eq!(unit(swept.direction().get()), [-2.0, 0.5, -1.0]);
+        let at = |id: &str| {
+            let curve = geometry.curves.iter().find(|c| c.id.as_str() == id);
+            curve.unwrap().geometry.clone()
+        };
+        assert_eq!(at(swept.directrix().as_str()), at(&edge));
+        // Every construction has its owner, or the design can't be written.
+        dutchman_core::ir_wire::to_string(&model.ir).unwrap();
     }
 }
