@@ -99,13 +99,13 @@ fn a_coil_turns_the_way_its_bound_hand_resolves_to() {
             "scopes": [{"definition": "part", "roots": ["root"]}],
             "containers": [{"kind": "ordered", "value": {"id": "root", "kind": "timeline",
                 "members": [{"kind": "feature", "value": "coil"}]}}],
-            "parameters": [{"id": "hand", "name": "Hand", "kind": {"kind": "text"},
+            "parameters": [{"id": "test:design:parameter#hand", "name": "Hand", "kind": {"kind": "text"},
                 "value": value}],
             "features": [{"id": "coil"}]});
         let plan = Plan::new(&design).unwrap();
         project(&operation, "coil", &plan, &Binder::new(&design)).map(|(row, _)| row)
     };
-    let bound = json!({"kind": "parameter", "value": "hand"});
+    let bound = json!({"kind": "parameter", "value": "test:design:parameter#hand"});
     for hand in ["left", "right"] {
         let stated = json!({"kind": "literal", "value": hand});
         let text = json!({"kind": "text", "value": hand});
