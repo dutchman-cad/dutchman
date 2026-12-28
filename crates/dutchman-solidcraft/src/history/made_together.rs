@@ -13,10 +13,13 @@
 //! replay shows that the step's names are on the wrong solids, a body it does not show loses its
 //! name ([`unbind`]), unless it is the only one left.
 //!
+//! A cut can also leave a body in several pieces. SolidCraft keeps the name of the body on one
+//! of them and the step names the others, so a piece a later step picks is found the same way.
+//!
 //! Bodies that only a Combine of all of them uses need no order ([`super::body_groups`]) and no
 //! replay. Their names stay held back in their group when a replay does not show all of them.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use dutchman_core::time::Instant;
@@ -152,17 +155,38 @@ pub(super) fn mentions(value: &Value, ids: &BTreeSet<&str>) -> bool {
     }
 }
 
-/// Whether a step after `feature` picks one of `ids`.
-fn picked_later(feature: &Value, ids: &BTreeSet<&str>, ctx: &Context) -> bool {
+/// Whether a step after `feature` that is not suppressed picks one of `ids`.
+pub(super) fn picked_later(feature: &Value, ids: &BTreeSet<&str>, ctx: &Context) -> bool {
     let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
     let Some(own) = ordinal(feature) else {
         return false;
     };
-    !ids.is_empty()
-        && ctx
-            .arena("features")
-            .iter()
-            .any(|row| ordinal(row).is_some_and(|at| at > own) && mentions(operation(row), ids))
+    // Read once for all steps: a design can have many.
+    let last = ctx.last_picks.get_or_init(|| {
+        let mut last = BTreeMap::new();
+        for row in ctx.arena("features") {
+            let live = row.get("suppressed").and_then(Value::as_bool) != Some(true);
+            if let Some(at) = ordinal(row).filter(|_| live) {
+                note_ids(operation(row), at, &mut last);
+            }
+        }
+        last
+    });
+    ids.iter()
+        .any(|id| last.get(*id).is_some_and(|picked| *picked > own))
+}
+
+/// Notes `at`, where it is later, for each text `value` holds anywhere.
+fn note_ids<'a>(value: &'a Value, at: u64, last: &mut BTreeMap<&'a str, u64>) {
+    match value {
+        Value::String(text) => {
+            let known = last.entry(text.as_str()).or_insert(at);
+            *known = at.max(*known);
+        }
+        Value::Array(values) => values.iter().for_each(|value| note_ids(value, at, last)),
+        Value::Object(fields) => fields.values().for_each(|value| note_ids(value, at, last)),
+        _ => {}
+    }
 }
 
 /// Whether the source calls a body of the finished design `name`, so that no other may get it.
@@ -244,8 +268,12 @@ pub(super) fn tell_apart(
     let (Some(maker), None) = (written.next(), written.next()) else {
         return;
     };
-    if maker.get("operation").and_then(Value::as_str) != Some("new_body") {
-        return;
+    match maker.get("operation").and_then(Value::as_str) {
+        Some("new_body") => {}
+        Some("cut") if super::of_fusion(feature) => {
+            return tell_pieces(feature, ctx, history, params, check)
+        }
+        _ => return,
     }
     let given: Vec<String> = maker
         .get("body_names")
@@ -344,6 +372,238 @@ pub(super) fn tell_apart(
     };
     fields.insert("body_names".to_owned(), json!(names));
     bind(feature, &made, unnamed || !complete, ctx);
+}
+
+/// Names the pieces the cut `feature` left of a body, when a later step picks one that is a new
+/// body in the source. The cut was just written as the last of `history`'s features.
+fn tell_pieces(
+    feature: &Value,
+    ctx: &mut Context,
+    history: &mut History,
+    params: &[Value],
+    check: &mut infer::Check<'_>,
+) {
+    let Some(step) = feature.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some((new, state)) = ctx.states().and_then(|states| {
+        let new = states.proven_new_bodies(step)?;
+        let few = (1..=MAX_BODIES).contains(&new.len());
+        few.then_some(())?;
+        Some((new, states.bodies_after(step)?))
+    }) else {
+        return;
+    };
+    let ids: BTreeSet<&str> = new.iter().map(String::as_str).collect();
+    if new.iter().any(|id| known_name(id, ctx).is_some()) || !picked_later(feature, &ids, ctx) {
+        return;
+    }
+    let mut trial: Vec<String> = Vec::with_capacity(new.len());
+    for _ in &new {
+        let Some(name) = numbered(|name| {
+            !ctx.body_name_taken(name)
+                && !source_name(name, ctx)
+                && !trial.iter().any(|taken| taken == name)
+        }) else {
+            return;
+        };
+        trial.push(name);
+    }
+    let assumed = check.assumes_match();
+    let places: Option<Vec<Piece>> = if assumed {
+        // Only pieces that a replay could show may count as shown.
+        new.iter()
+            .all(|id| carried::can_be_found(&state, id))
+            .then(|| (0..new.len()).map(Piece::Named).collect())
+    } else {
+        match find_pieces(&state, &new, &trial, ctx, history, params, check) {
+            Ok(places) => Some(places),
+            Err(why) => {
+                ctx.untold.insert(step.to_owned(), why);
+                return;
+            }
+        }
+    };
+    let Some(places) = places else {
+        return;
+    };
+    let mut names = trial.clone();
+    let mut made: Vec<Made> = Vec::with_capacity(new.len());
+    let mut moved: Vec<(String, String)> = Vec::new();
+    for (id, place) in new.iter().zip(places) {
+        let stated = stated_name(id, ctx);
+        let name = match place {
+            Piece::Named(at) => {
+                let name = stated
+                    // SolidCraft may have given it to a body made before that has none here.
+                    .filter(|name| {
+                        !ctx.unnamed_bodies && !ctx.body_name_taken(name) && !names.contains(name)
+                    })
+                    .or_else(|| trial.get(at).cloned());
+                let (Some(name), Some(slot)) = (name, names.get_mut(at)) else {
+                    return;
+                };
+                slot.clone_from(&name);
+                name
+            }
+            Piece::Kept { name, at } => {
+                let Some(other) = trial.get(at).cloned() else {
+                    return;
+                };
+                moved.push((name.clone(), other));
+                name
+            }
+        };
+        made.push(Made {
+            id: id.clone(),
+            name,
+            bound: false,
+            held: false,
+            solid: Some(0),
+        });
+    }
+    if assumed {
+        check.assumed_picks(picks(feature, &made, false, ctx));
+    }
+    let Some(fields) = history.features.last_mut().and_then(Value::as_object_mut) else {
+        return;
+    };
+    fields.insert("body_names".to_owned(), json!(names));
+    // A body can have several ids, and all of them go with it.
+    for (old, new) in moved {
+        let named = ctx.named_bodies.iter_mut().map(|(_, name)| name);
+        let made = ctx.generated_bodies.iter_mut().map(|(_, name)| name);
+        for name in named.chain(made).filter(|name| **name == old) {
+            name.clone_from(&new);
+        }
+        if let Some(look) = ctx.looks.remove(&old) {
+            ctx.looks.insert(new.clone(), look);
+        }
+        if let Some(region) = ctx.imported_regions.remove(&old) {
+            ctx.imported_regions.insert(new, region);
+        }
+    }
+    let unnamed = ctx.unnamed_bodies;
+    bind(feature, &made, unnamed, ctx);
+}
+
+/// Where a replay shows a piece of a cut body that is a new body in the source.
+enum Piece {
+    /// A piece the step names, by its place among those names.
+    Named(usize),
+    /// The piece that keeps the `name` of the cut body, which the source has as the piece the
+    /// step names at `at`.
+    Kept { name: String, at: usize },
+}
+
+/// Finds each of the `new` bodies of the stored `state` after a cut on the replay of the history
+/// up to it, the pieces the step names called `trial`. `Err` says why, unless all of them are
+/// found.
+fn find_pieces(
+    state: &Value,
+    new: &[String],
+    trial: &[String],
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+    check: &mut infer::Check<'_>,
+) -> Result<Vec<Piece>, String> {
+    let mut prefix = infer::prefix(history, ctx, params);
+    let fields = prefix.features.last_mut().and_then(Value::as_object_mut);
+    let fields = fields.ok_or(NOT_YET)?;
+    fields.insert("body_names".to_owned(), json!(trial));
+    let id = fields.get("id").and_then(Value::as_u64).ok_or(NOT_YET)?;
+    let replay = check.rebuilt(&prefix, id)?;
+    pieces_on(&replay, state, new, trial, ctx).ok_or_else(|| NOT_SHOWN.to_owned())
+}
+
+/// Where `replay` shows each of the `new` bodies of the stored `state`. `None` unless each is on
+/// a solid of its own, and the replay has as many bodies as the source.
+fn pieces_on(
+    replay: &Replay,
+    state: &Value,
+    new: &[String],
+    trial: &[String],
+    ctx: &Context,
+) -> Option<Vec<Piece>> {
+    let held: Vec<&str> = state
+        .get("bodies")?
+        .as_array()?
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<_>>()?;
+    if replay.bodies.len() != held.len()
+        || !trial
+            .iter()
+            .all(|name| replay.bodies.iter().any(|(body, _)| body == name))
+    {
+        return None;
+    }
+    let place = |name: &String| trial.iter().position(|given| given == name);
+    let mut taken: BTreeSet<usize> = BTreeSet::new();
+    let mut found: Vec<Piece> = Vec::with_capacity(new.len());
+    for id in new {
+        let name = carried::stored_body(state, id, replay)?;
+        let piece = match place(name) {
+            Some(at) => Piece::Named(at),
+            None => {
+                let mut owners = held
+                    .iter()
+                    .filter(|id| known_name(id, ctx).is_some_and(|known| known == name));
+                let (Some(body), None) = (owners.next(), owners.next()) else {
+                    return None;
+                };
+                // Both keep the name the source has for them, so none may be on the other's.
+                if has_stated_name(name, ctx) || stated_name(id, ctx).is_some() {
+                    return None;
+                }
+                Piece::Kept {
+                    name: name.clone(),
+                    at: place(carried::stored_body(state, body, replay)?)?,
+                }
+            }
+        };
+        let (Piece::Named(at) | Piece::Kept { at, .. }) = &piece;
+        if !taken.insert(*at) {
+            return None;
+        }
+        found.push(piece);
+    }
+    Some(found)
+}
+
+/// The name later steps find the body `id` by.
+fn known_name<'c>(id: &str, ctx: &'c Context) -> Option<&'c String> {
+    let named = ctx.named_bodies.iter().map(|(known, name)| (known, name));
+    let made = ctx
+        .generated_bodies
+        .iter()
+        .map(|((_, known), name)| (known, name));
+    named
+        .chain(made)
+        .find(|(known, _)| known.as_str() == id)
+        .map(|(_, name)| name)
+}
+
+/// Whether the source gives a name to the body called `name` here, under any of its ids.
+fn has_stated_name(name: &str, ctx: &Context) -> bool {
+    let named = ctx.named_bodies.iter().map(|(id, known)| (id, known));
+    let made = ctx
+        .generated_bodies
+        .iter()
+        .map(|((_, id), known)| (id, known));
+    named
+        .chain(made)
+        .any(|(id, known)| known.as_str() == name && stated_name(id, ctx).is_some())
+}
+
+/// The name the source gives the body `id` of the finished design.
+fn stated_name(id: &str, ctx: &Context) -> Option<String> {
+    ctx.row("bodies", id)?
+        .get("name")?
+        .as_str()
+        .filter(|name| !name.trim().is_empty())
+        .map(str::to_owned)
 }
 
 /// The bodies `feature` made, each with the name it has among those `given` to the step, or a
@@ -558,22 +818,33 @@ fn bind(feature: &Value, made: &[Made], unnamed: bool, ctx: &mut Context) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
     use crate::history::face_profile::carried::tests::{replay, Block};
     use crate::testing::{cube, design_feature, designed, native_operation};
 
-    const LEFT: &str = "synthetic:left:body#0";
-    const RIGHT: &str = "synthetic:right:body#0";
+    pub(in crate::history) const LEFT: &str = "synthetic:left:body#0";
+    pub(in crate::history) const RIGHT: &str = "synthetic:right:body#0";
 
-    fn step(n: usize) -> String {
-        format!("test:design:feature#{n}")
+    pub(in crate::history) fn step(n: usize) -> String {
+        format!("f3d:design:feature#{n}")
     }
 
     /// A design of two steps that each make two blocks, 10 mm a side: `left` and `right`, then
     /// `low` and `up`. The states after both are stored.
     fn blocks() -> dutchman_core::Model {
+        let first = [("left", -50.0), ("right", 50.0)];
+        let [left, right] = first;
+        stored(&[
+            (1, &first),
+            (2, &[left, right, ("low", 100.0), ("up", 200.0)]),
+        ])
+    }
+
+    /// A design of four steps with the states stored after some of them: the blocks, 10 mm a
+    /// side, that the model holds there, each with its X position.
+    pub(in crate::history) fn stored(states: &[(usize, &[(&str, f64)])]) -> dutchman_core::Model {
         let mut source = designed(
             cube(),
             (1..=4)
@@ -601,24 +872,30 @@ mod tests {
                 }
             }
         };
-        let mut records = block.clone();
-        for rows in records.as_object_mut().unwrap().values_mut() {
-            *rows = json!([]);
-        }
-        add(&mut records, "left", -50.0);
-        add(&mut records, "right", 50.0);
-        let first = records.clone();
-        add(&mut records, "low", 100.0);
-        add(&mut records, "up", 200.0);
-        wire["design"]["evaluations"] =
-            json!([(1, first), (2, records)].map(|(n, records)| json!({
-                "id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
-                "of": {"kind": "state", "value": {"kind": "after",
-                    "value": {"kind": "feature", "value": step(n)}}},
-                "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
-                    "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}
-            })));
-        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let evaluations: Vec<Value> = states
+            .iter()
+            .map(|(n, held)| {
+                let mut records = block.clone();
+                for rows in records.as_object_mut().unwrap().values_mut() {
+                    *rows = json!([]);
+                }
+                for (name, x) in *held {
+                    add(&mut records, name, *x);
+                }
+                json!({
+                    "id": format!("test:design:evaluation#{n}"), "scope": scope, "status": "current",
+                    "of": {"kind": "state", "value": {"kind": "after",
+                        "value": {"kind": "feature", "value": step(*n)}}},
+                    "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                        "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}
+                })
+            })
+            .collect();
+        wire["design"]["evaluations"] = json!(evaluations);
+        let wire = wire
+            .to_string()
+            .replace("test:design:feature#", "f3d:design:feature#");
+        *source.ir = dutchman_core::ir_wire::from_str(&wire).unwrap();
         source
     }
 
@@ -1042,6 +1319,105 @@ mod tests {
         let mut check = Solids(vec![-50.0, 50.0], 0);
         let written = write(1, &model, &mut ctx, &mut History::default(), &mut check);
         assert_eq!(written, json!(["Body 2", "Body 3"]));
+    }
+
+    /// Rebuilds a cut body as two pieces at these X positions: the one that keeps the name
+    /// "Body 1", and the one the step names. Counts the replays.
+    struct Pieces([f64; 2], usize);
+
+    impl infer::Host for Pieces {
+        fn fit(
+            &mut self,
+            _: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> infer::Fit {
+            infer::Fit::Unknown
+        }
+
+        fn rebuilt(&mut self, prefix: &History, _: u64) -> Result<Replay, String> {
+            self.1 += 1;
+            let given = &prefix.features.last().unwrap()["body_names"];
+            let block =
+                |x: f64| -> [Block<'static>; 1] { [("", [x, 0.0, 0.0], [x + 10.0, 10.0, 10.0])] };
+            let [kept, cut] = self.0.map(block);
+            Ok(replay(&[
+                ("Body 1", kept.as_slice()),
+                (given[0].as_str().unwrap(), cut.as_slice()),
+            ]))
+        }
+    }
+
+    /// Cuts the left body, "Body 1", into itself and the right one, which `picked` can hold. The
+    /// names the step gives, those of the left and the right body after it, and the replays.
+    fn cut(
+        bodies: Value,
+        picked: &[&str],
+        solids: [f64; 2],
+    ) -> (Value, String, Option<String>, usize) {
+        let left = ("left", -50.0);
+        let source = stored(&[(1, &[left]), (2, &[left, ("right", 50.0)])]);
+        let mut model = rows(&[], picked);
+        model["bodies"] = bodies;
+        let mut ctx = context(&source, &model);
+        ctx.generated_bodies
+            .push(((step(1), LEFT.to_owned()), "Body 1".to_owned()));
+        // A second id of the same body, as an Import can give it.
+        ctx.named_bodies
+            .push(("alias".to_owned(), "Body 1".to_owned()));
+        let mut history = History::default();
+        history.features.push(json!({"id": 1, "type": "extrude",
+            "operation": "new_body", "body_names": ["Body 1"]}));
+        history
+            .features
+            .push(json!({"id": 2, "type": "extrude", "operation": "cut"}));
+        let mut check = Pieces(solids, 0);
+        let feature = &model["features"][1];
+        tell_apart(feature, 1, false, &mut ctx, &mut history, &[], &mut check);
+        assert!(!ctx.unnamed_bodies);
+        assert_eq!(name(&ctx, "alias"), name(&ctx, LEFT));
+        if check.1 > 0 && name(&ctx, RIGHT).is_none() {
+            assert_eq!(untold(&step(2), &ctx), NOT_SHOWN);
+        }
+        (
+            history.features[1]["body_names"].clone(),
+            name(&ctx, LEFT).unwrap(),
+            name(&ctx, RIGHT),
+            check.1,
+        )
+    }
+
+    #[test]
+    fn a_later_step_can_pick_a_piece_a_cut_left() {
+        let (one, two) = ("Body 1".to_owned(), "Body 2".to_owned());
+        let named = json!(["Body 2"]);
+        let none = json!([]);
+        assert_eq!(
+            cut(none.clone(), &[RIGHT], [-50.0, 50.0]),
+            (named.clone(), one.clone(), Some(two.clone()), 1)
+        );
+        // The replay keeps the name on the other piece.
+        assert_eq!(
+            cut(none.clone(), &[RIGHT], [50.0, -50.0]),
+            (named, two, Some(one.clone()), 1)
+        );
+        // The new piece has a name in the source.
+        let boss = json!([{"id": RIGHT, "name": "Boss"}]);
+        assert_eq!(
+            cut(boss.clone(), &[RIGHT], [-50.0, 50.0]),
+            (json!(["Boss"]), one.clone(), Some("Boss".to_owned()), 1)
+        );
+        // It is not found, is on a piece that cannot take its name, or no step picks it.
+        for (bodies, picked, solids, asked) in [
+            (none.clone(), RIGHT, [-50.0, 30.0], 1),
+            (none.clone(), RIGHT, [50.0, -30.0], 1),
+            (boss, RIGHT, [50.0, -50.0], 1),
+            (none, "another body", [-50.0, 50.0], 0),
+        ] {
+            let left = (Value::Null, one.clone(), None, asked);
+            assert_eq!(cut(bodies, &[picked], solids), left);
+        }
     }
 
     /// Takes every candidate without measuring, and keeps the steps that depend on it.

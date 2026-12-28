@@ -385,6 +385,31 @@ fn made_together(source: &Value, selection: &Value, ctx: &Context) -> Option<Str
     })
 }
 
+/// The name of each of `bodies`, which `state` holds as the input of `source`, where one is
+/// proven.
+pub(super) fn state_body_names(
+    source: &Value,
+    state: &Value,
+    bodies: &[&Value],
+    ctx: &Context,
+) -> Vec<Option<String>> {
+    let creators = FirstCreators::new();
+    bodies
+        .iter()
+        .map(|body| {
+            let selection = json!({"kind": "historical",
+                "value": {"state": state.get("id"), "bodies": [body]}});
+            match input_state_body_with(&creators, source, &selection, ctx)
+                .ok()?
+                .as_slice()
+            {
+                [(_, name)] => Some(name.clone()),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
 /// Bodies of one input state that are named one by one to find the one left over.
 const MAX_HELD: usize = 256;
 
@@ -523,6 +548,10 @@ fn may_be_gone(
                 .consumed_by(step)
                 .iter()
                 .any(|body| ids.contains(body.id.as_str()))
+                || (super::of_fusion(source)
+                    && states
+                        .proven_consumed(step)
+                        .is_some_and(|gone| gone.iter().any(|id| ids.contains(id.as_str()))))
         })
 }
 
@@ -2322,6 +2351,35 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_left_over_is_not_that_of_a_body_an_earlier_fusion_step_used_up() {
+        use crate::history::made_together::tests::{step, stored, LEFT, RIGHT};
+        let (left, right) = (("left", -50.0), ("right", 50.0));
+        // The second step uses the left body up, or leaves both.
+        for (after, found) in [
+            (&[right][..], None),
+            (&[left, right][..], Some("Body 1".to_owned())),
+        ] {
+            let source = stored(&[(1, &[left, right]), (2, after)]);
+            let row = |n: usize| {
+                json!({"id": step(n), "ordinal": n, "definition": {
+                    "kind": "operation", "value": {"kind": "extrude", "value": {}}}})
+            };
+            let model = json!({"features": [row(1), row(2), row(3)], "feature_input_topologies": [
+                {"id": "in", "input_of": step(3), "bodies": [RIGHT, "later"]}]});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            for (id, name) in [(LEFT, "Body 1"), (RIGHT, "Body 2")] {
+                ctx.generated_bodies
+                    .push(((step(1), id.to_owned()), name.to_owned()));
+            }
+            let state = &model["feature_input_topologies"][0];
+            let held = state["bodies"].as_array().unwrap();
+            let name = held_body_name(&model["features"][2], state, held, &held[1], &[], &ctx);
+            assert_eq!(name, found);
+        }
+    }
 
     #[test]
     fn a_combine_refuses_one_body_as_target_and_tool() {

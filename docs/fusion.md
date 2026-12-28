@@ -126,8 +126,14 @@ their own names and colors only when a replay shows them; otherwise they are num
 Combine stays editable. This needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays,
 which share 240 SolidCraft calls and two minutes; bodies made by later steps stay as they are.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
-shapes stored before and after the split show the side each piece is on. Picking one body or one
-piece needs SolidCraft 0.69 or newer. Selecting the same body twice, or a native body reference
+shapes stored before and after the split show the side each piece is on. A cut can leave a body in
+several pieces too. When a later step picks a new one, the same kind of replay has to show every
+new piece. Picking one body or one piece needs SolidCraft 0.69 or newer. A join that makes one
+body of several names them as its targets, the one the stored states still hold first, where
+SolidCraft would otherwise keep another: later steps pick it by that name. This needs SolidCraft
+0.69, and a join written as several features is left as it is. A stored body
+that the finished design no longer holds, such as a pasted body that a Combine uses up, gets a name
+when a later step picks it. Selecting the same body twice, or a native body reference
 that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,

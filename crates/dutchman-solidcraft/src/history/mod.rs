@@ -65,6 +65,7 @@ mod sketch;
 mod spatial;
 pub(crate) mod spline_loft;
 pub(crate) mod stored_states;
+mod survivor;
 mod sweep;
 mod targets;
 mod thin;
@@ -1747,12 +1748,23 @@ pub(crate) enum Linked<'a> {
     Refused(&'a str),
 }
 
+/// Whether `feature` is a step of a Fusion design. Fusion can store its bodies after each step
+/// only, and which body a step leaves is read from those states for its designs alone.
+fn of_fusion(feature: &Value) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("f3d:"))
+}
+
 /// The model and what has been mapped so far.
 #[derive(Clone)]
 pub(crate) struct Context<'a> {
     /// Source for guarded STEP restatement of stored feature bodies.
     source: Option<&'a Model>,
     source_parameters: std::rc::Rc<OnceCell<Vec<crate::source_params::DesignParameter>>>,
+    /// The place of the last step whose operation names each id, for [`made_together`].
+    last_picks: std::rc::Rc<OnceCell<BTreeMap<&'a str, u64>>>,
     states: Option<std::rc::Rc<dutchman_core::design_history::states::StateIndex<'a>>>,
     /// The order of the source's feature rows, projected once for all of its blends.
     blend_order: std::rc::Rc<OnceCell<dutchman_core::FeatureOrder>>,
@@ -1999,6 +2011,7 @@ impl<'a> Context<'a> {
             unnamed_mirror_copies: Vec::new(),
             split_names: Vec::new(),
             generated_bodies: Vec::new(),
+            last_picks: Default::default(),
             confirming_consumed_bodies: false,
             linked: None,
             default_bodies: BTreeMap::new(),
@@ -3980,6 +3993,9 @@ fn map_into(
                     ctx.imported.clear();
                 }
                 history.features.push(mapped);
+                if of_fusion(feature) {
+                    survivor::keep(feature, before, &ctx, &mut history);
+                }
                 if operation(feature).get("both_sides").is_some() {
                     hole_sides::note(&mut history, before);
                 }

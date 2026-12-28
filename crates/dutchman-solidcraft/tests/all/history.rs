@@ -31260,6 +31260,72 @@ fn a_boolean_naming_the_features_of_every_body_is_written_without_targets() {
     }
 }
 
+/// [`design_boolean_of_two_named_producers`] as a join that picks its two bodies, with a state
+/// stored after every step: the second body takes the first one in.
+fn design_join_into_the_second_body(fusion: bool) -> Model {
+    let mut model = design_boolean_of_two_named_producers("join");
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let pick = |name: u32, body: &str| {
+        json!({"target": {"kind": "native", "value": {}},
+            "native": {"codec": "synthetic", "value": {"kind": "integers", "value": [name]}},
+            "resolved": [{"kind": "body", "value": format!("synthetic:{body}:body#0")}]})
+    };
+    wire["design"]["features"][2]["definition"]["operation"]["value"]["output"]["boolean"]
+        ["targets"]["picks"]["value"] = json!([pick(1, "first"), pick(2, "second")]);
+    let geometry = serde_json::to_string(&model.ir.geometry).unwrap();
+    let block = |body: &str| -> Value {
+        let own = format!("synthetic:{body}:");
+        serde_json::from_str(&geometry.replace("synthetic:cube:", &own)).unwrap()
+    };
+    let both = wire["design"]["evaluations"][0].clone();
+    let mut grown = block("second");
+    grown["bodies"][0]["transform"] = json!([
+        [1.0, 0.0, 0.0, 1.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0]
+    ]);
+    let state = |n: u32, records: Option<Value>| {
+        let mut state = both.clone();
+        state["id"] = json!(format!("se:design:evaluation#{n}"));
+        state["of"]["value"]["value"]["value"] = json!(format!("se:design:feature#{n}"));
+        if let Some(records) = records {
+            state["content"]["delta"]["records"] = records;
+        }
+        state
+    };
+    wire["design"]["evaluations"] = json!([
+        state(1, Some(block("first"))),
+        state(2, None),
+        state(3, Some(grown))
+    ]);
+    let mut text = wire.to_string();
+    if fusion {
+        text = text.replace("\"se:design:", "\"f3d:design:");
+    }
+    *model.ir = dutchman_core::ir_wire::from_str(&text).unwrap();
+    model
+}
+
+#[test]
+fn a_fusion_join_names_the_body_it_keeps_first() {
+    let _integration_test = crate::parallel_test();
+    for fusion in [true, false] {
+        let (document, report) = projected(design_join_into_the_second_body(fusion));
+        let extrudes: Vec<&Value> = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|feature| feature["type"] == "extrude")
+            .collect();
+        assert_eq!(extrudes.len(), 3, "{report:?}");
+        assert_eq!(extrudes[2]["operation"], "join");
+        let named = |at: usize| extrudes[at]["body_names"][0].clone();
+        assert!(named(0).is_string() && named(1).is_string(), "{report:?}");
+        let expected = fusion.then(|| json!([named(1), named(0)]));
+        assert_eq!(extrudes[2].get("targets"), expected.as_ref());
+    }
+}
+
 fn design_block(span: Value) -> Model {
     design_cube(
         vec![design_feature(

@@ -1118,7 +1118,10 @@ fn import_history_body(
     {
         return Err("its stored body does not write as one whole body".to_owned());
     }
-    let names = super::faces::import_names(ctx, &[body], Some(&text));
+    let mut names = super::faces::import_names(ctx, &[body], Some(&text));
+    if names.is_empty() && lumps == 1 && super::faces::shape_count(&text) == 1 {
+        names.extend(used_up_name(feature, body, nest, ctx));
+    }
     hold(ctx, &names, &part);
     if let [name] = names.as_slice() {
         // The nest's id is a second id for the body `import_names` just named, unless the
@@ -1142,6 +1145,33 @@ fn import_history_body(
         fields.insert("body_names".to_owned(), json!(names));
     }
     Ok(mapped)
+}
+
+/// Names the body `body`, stored as `nest`, which a later step picks and which the finished design
+/// no longer holds, so that nothing there names it. `None` for any other body, and for one of
+/// another program than Fusion.
+fn used_up_name(
+    feature: &Value,
+    body: &str,
+    nest: &StoredBody,
+    ctx: &mut Context,
+) -> Option<String> {
+    let ids = BTreeSet::from([body, nest.id.as_str()]);
+    if !super::of_fusion(feature)
+        || ctx.row("bodies", body).is_some()
+        || !super::made_together::picked_later(feature, &ids, ctx)
+    {
+        return None;
+    }
+    let mut names = Names::of(ctx);
+    let name = loop {
+        let name = names.claim(base_name(nest.name.as_deref()));
+        if !ctx.body_name_taken(&name) && !super::made_together::source_name(&name, ctx) {
+            break name;
+        }
+    };
+    ctx.named_bodies.push((body.to_owned(), name.clone()));
+    Some(name)
 }
 
 /// Keeps the records the bodies `names` are written from, so that a later pick on one of them
@@ -2968,7 +2998,8 @@ mod tests {
                 ctx.builds,
             )
         };
-        // Only a body the finished design names gets a name from an Import.
+        // A body no later step picks gets a name from an Import only where the finished design
+        // names it.
         let held = |mut model: Value, body: &str| {
             model["bodies"] = json!([{"id": body, "name": "Cube", "kind": "solid"}]);
             model["regions"] = json!([{"id": "region", "body": body, "shells": ["shell"]}]);
@@ -3010,6 +3041,59 @@ mod tests {
             ctx.named_bodies.push((id.to_owned(), "Block".to_owned()));
         }
         assert!(ctx.body_name_shared("test:stored:body#0", "Block"));
+    }
+
+    /// Such as the body a paste makes, which a later Combine uses up.
+    #[test]
+    fn an_import_names_a_body_the_design_uses_up_when_a_later_step_picks_it() {
+        const STORED: &str = "test:stored:body#0";
+        let source = base_and_edit(true, false, Some(STORED));
+        let fusion = |text: String| text.replace("test:design:feature#", "f3d:design:feature#");
+        let mut fusion_source = source.clone();
+        let wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        *fusion_source.ir = dutchman_core::ir_wire::from_str(&fusion(wire.to_string())).unwrap();
+        // Another program, no pick, and a suppressed step that picks it.
+        for (of_fusion, picks, suppressed) in [
+            (true, true, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            let picked = of_fusion && picks && !suppressed;
+            let (mut model, mut base) = base_then("move_body", &[STORED]);
+            model["features"][1]["suppressed"] = json!(suppressed);
+            let source = if of_fusion { &fusion_source } else { &source };
+            if of_fusion {
+                model = serde_json::from_str(&fusion(model.to_string())).unwrap();
+                base = serde_json::from_str(&fusion(base.to_string())).unwrap();
+            }
+            if picks {
+                model["features"][1]["definition"]["value"]["value"]["bodies"] =
+                    json!({"kind": "historical", "value": {"state": "s", "bodies": [STORED]}});
+            }
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(source);
+            // Another body has the name this one would get.
+            ctx.generated_bodies.push((
+                ("earlier".to_owned(), "other".to_owned()),
+                "Body".to_owned(),
+            ));
+            let mapped = map_bodies(&base, &[STORED], true, &mut ctx).unwrap();
+            assert_eq!(mapped["type"], "import");
+            let named: Vec<&str> = ctx
+                .named_bodies
+                .iter()
+                .filter(|(id, _)| id == STORED)
+                .map(|(_, name)| name.as_str())
+                .collect();
+            if picked {
+                assert_eq!(named.len(), 1);
+                assert_ne!(named, ["Body"]);
+                assert_eq!(mapped["body_names"], json!(named));
+            } else {
+                assert!(named.is_empty() && mapped.get("body_names").is_none());
+            }
+        }
     }
 
     #[test]

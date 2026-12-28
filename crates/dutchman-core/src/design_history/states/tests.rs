@@ -4116,6 +4116,28 @@ fn the_bodies_a_step_adds_are_those_the_state_before_it_lacks() {
 }
 
 #[test]
+fn the_bodies_a_step_uses_up_are_read_from_the_states_after_the_steps() {
+    let ir = history(|earlier, _| {
+        let left = placed_copy(earlier, "left", -20.0);
+        let right = placed_copy(earlier, "right", 20.0);
+        vec![state(1, 1, &joined(&left, &right)), state(2, 2, &right)]
+    });
+    let index = super::StateIndex::new(&ir);
+    let gone = index.proven_consumed(&feature_id(2)).unwrap();
+    assert_eq!(
+        gone.into_iter().collect::<Vec<_>>(),
+        ["synthetic:left:body#0"]
+    );
+    assert!(index.proven_consumed(&feature_id(1)).unwrap().is_empty());
+    // Without a state after the step nothing says what it used up.
+    let ir = history(|earlier, _| vec![state(1, 1, earlier)]);
+    assert_eq!(
+        super::StateIndex::new(&ir).proven_consumed(&feature_id(2)),
+        None
+    );
+}
+
+#[test]
 fn a_move_with_an_unresolved_end_point_names_it() {
     let open = json!({"inputs":[],"after":[],"resolved_in":{}});
     let (row, messages) = moved_after(vec![], &native_cube(), &open, |records| {
