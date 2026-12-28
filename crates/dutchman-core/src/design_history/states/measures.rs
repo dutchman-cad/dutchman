@@ -1541,7 +1541,6 @@ fn sizes<'t>(records: &'t Topology, meeting: &Meeting<'t>) -> BTreeMap<&'t str, 
         };
         let ends = edge
             .vertices()
-            .into_iter()
             .filter_map(|vertex| vertices.get(vertex.as_str()).copied());
         for at in ends.chain(along(edge)) {
             let (low, high) = boxes
