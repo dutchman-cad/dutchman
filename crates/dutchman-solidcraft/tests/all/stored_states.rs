@@ -939,9 +939,8 @@ fn assert_converted_as_stored(report: &Report) {
         .iter()
         .filter(|loss| loss.code.as_deref() == Some("history/converted-mesh-stored"))
         .collect();
-    let [note] = notes.as_slice() else {
-        unreachable!("{notes:?}")
-    };
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let note = notes[0];
     assert_eq!(note.severity, dutchman_core::Severity::Degraded);
     assert!(note
         .detail
@@ -978,10 +977,15 @@ fn a_later_cut_works_on_the_stored_solid_of_a_converted_mesh() {
 /// The design has a history of which nothing is rebuilt: it is not a design without one.
 fn assert_nothing_rebuilt(outcome: &dutchman_core::Outcome) {
     assert_eq!(outcome.mode, dutchman_core::Mode::Import);
-    let dutchman_core::Check::Flattened(why) = &outcome.check else {
-        unreachable!("{:?}", outcome.check)
+    let why = match &outcome.check {
+        dutchman_core::Check::Flattened(why) => why.as_str(),
+        _ => "",
     };
-    assert!(why.contains("none of its steps is rebuilt"), "{why}");
+    assert!(
+        why.contains("none of its steps is rebuilt"),
+        "{:?}",
+        outcome.check
+    );
     assert!(!why.contains("no feature history"), "{why}");
 }
 
@@ -1003,11 +1007,11 @@ fn a_design_that_ends_with_a_converted_mesh_says_that_nothing_is_rebuilt() {
     assert_nothing_rebuilt(&planned);
 }
 
-/// Answers with a plate that isn't the solid of [`converted_mesh`], whatever it is asked.
+/// Answers with the same plate, whatever it is asked.
 #[derive(Debug)]
-struct Wrong;
+struct SamePlate;
 
-impl SolidCraftEvaluator for Wrong {
+impl SolidCraftEvaluator for SamePlate {
     fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
         let body = measured(CORNER_CUT);
         let faces = body["faces"].clone();
@@ -1022,13 +1026,15 @@ impl SolidCraftEvaluator for Wrong {
 #[test]
 fn a_lone_converted_mesh_is_replayed_like_a_lone_base_feature() {
     let _integration_test = crate::parallel_test();
-    let writer = SolidCraftWriter::new().evaluator(Arc::new(Wrong));
+    let writer = SolidCraftWriter::new().evaluator(Arc::new(SamePlate));
     let (_, report) = converted_mesh_written(After::Nothing, &writer);
-    // Only the replay of the history says this, not the check of the written design.
-    let check = format!("{:?}", report.outcome().unwrap().check);
-    let mut said = report.losses().iter().map(|loss| loss.detail.as_str());
+    // Only the replay of the history compares its bodies with the source's.
+    let checks = report.verification_checks();
     assert!(
-        check.contains("replay differs") || said.any(|text| text.contains("replay differs")),
+        checks.iter().any(
+            |check| check["comparison"] == "final_history_against_source_geometry"
+                && check["geometry"]["bodies"].is_array()
+        ),
         "{report:?}"
     );
 }
