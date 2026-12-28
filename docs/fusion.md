@@ -369,8 +369,12 @@ The step is taken only when the stored states prove it: it adds at least one bod
 removes none, each new body is a complete closed solid of the step's own component, and the
 reader (cadmpeg) didn't assume one of these states. Each of several conversions takes only the
 solids it added. An open mesh becomes a surface in Fusion; that stops the history. So do a
-missing state and a state that is too large to compare (600,000 records, about 60,000 triangles);
-the reason then says to make the mesh coarser before it is converted.
+missing state, a cavity that STEP can't hold, and a solid that is too large to check: at most
+600,000 records are read of the converted solid (about 60,000 triangles), and as many of the
+solids that were there before it. Only the first is a reason to make the mesh coarser.
+
+When the design ends with the conversion and no other step maps, nothing is rebuilt: the report
+says `flattened`, and the converted design holds the stored solid.
 
 Before such a conversion, the steps of the same component that only work on a mesh no longer stop
 the history: the Base Mesh Feature of a mesh that doesn't last, an operation on a mesh such as

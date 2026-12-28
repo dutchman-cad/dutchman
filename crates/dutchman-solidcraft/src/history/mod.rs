@@ -3360,6 +3360,7 @@ fn map_into(
             body_unchecked: false,
             reapplied: false,
             final_body: false,
+            converted_mesh: false,
             inferred: None,
             stated: stated.clone().filter(|_| status == FeatureStatus::Blocked),
         };
@@ -4023,6 +4024,7 @@ fn map_into(
                     ),
                     None => outcome(FeatureStatus::Mapped, empty_reason.or(note)),
                 };
+                kept.converted_mesh = converted_mesh;
                 kept.output.ids = history
                     .features
                     .iter()
@@ -8040,6 +8042,7 @@ mod tests {
                     body_unchecked: false,
                     reapplied: false,
                     final_body: false,
+                    converted_mesh: false,
                     inferred: None,
                     stated: None,
                 }],
@@ -8172,6 +8175,7 @@ mod tests {
                 body_unchecked: false,
                 reapplied: false,
                 final_body: false,
+                converted_mesh: false,
                 inferred: None,
                 stated: None,
             })
@@ -8217,6 +8221,7 @@ mod tests {
             body_unchecked: false,
             reapplied: false,
             final_body: false,
+            converted_mesh: false,
             inferred: None,
             stated: None,
         };
@@ -8318,6 +8323,7 @@ mod tests {
             body_unchecked: false,
             reapplied: false,
             final_body: false,
+            converted_mesh: false,
             inferred: None,
             stated: None,
         };
@@ -10480,6 +10486,7 @@ mod tests {
             body_unchecked: false,
             reapplied: false,
             final_body,
+            converted_mesh: false,
             inferred: None,
             stated: None,
         };
@@ -10614,6 +10621,7 @@ mod tests {
             body_unchecked: false,
             reapplied: false,
             final_body: false,
+            converted_mesh: false,
             inferred: None,
             stated: None,
         };
@@ -11032,6 +11040,7 @@ mod withdrawn_notes {
                 body_unchecked: false,
                 reapplied: false,
                 final_body: false,
+                converted_mesh: true,
                 inferred: None,
                 stated: None,
             };
@@ -11186,6 +11195,7 @@ mod end_face_chain_tests {
             body_unchecked: false,
             reapplied: false,
             final_body: false,
+            converted_mesh: false,
             inferred: None,
             stated: None,
         };

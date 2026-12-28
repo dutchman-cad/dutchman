@@ -1428,6 +1428,9 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
             if let (true, Some(fields)) = (feature.final_body, row.as_object_mut()) {
                 fields.insert("final_body".to_owned(), json!(true));
             }
+            if let (true, Some(fields)) = (feature.is_converted_mesh(), row.as_object_mut()) {
+                fields.insert("converted_mesh".to_owned(), json!(true));
+            }
             if let (Some(inferred), Some(fields)) = (&feature.inferred, row.as_object_mut()) {
                 fields.insert("inferred".to_owned(), inferred_fields(inferred));
             }
@@ -2328,6 +2331,7 @@ mod tests {
         mapped.body_unchecked = true;
         mapped.reapplied = true;
         mapped.final_body = true;
+        mapped.converted_mesh = true;
         mapped.inferred = Some(Inferred {
             selection: InferredSelection::ProfileRegion,
             candidates: 2,
@@ -2908,6 +2912,7 @@ mod tests {
                 body_unchecked: false,
                 reapplied: false,
                 final_body: false,
+                converted_mesh: false,
                 inferred: None,
                 stated: None,
             }],
@@ -3253,7 +3258,7 @@ mod tests {
     #[test]
     fn a_converted_mesh_is_mapped_and_not_rebuilt() {
         let mut converted = feature("base_feature", FeatureStatus::Mapped);
-        converted.reason = Some(dutchman_core::CONVERTED_MESH.to_owned());
+        converted.converted_mesh = true;
         let outcome = outcome_fields(&Outcome {
             mode: Mode::History,
             check: Check::Verified,
@@ -3263,9 +3268,9 @@ mod tests {
         assert_eq!(fields["mapped"], json!(2));
         assert_eq!(fields["needing"], json!(2));
         assert_eq!(fields["rebuilt"], json!(1));
-        let reason = fields["features"][0]["reason"].as_str().unwrap();
-        assert!(reason.contains("as the file stores it"), "{reason}");
+        assert_eq!(fields["features"][0]["converted_mesh"], json!(true));
         assert!(fields["features"][0].get("body_unchecked").is_none());
+        assert!(fields["features"][1].get("converted_mesh").is_none());
     }
 
     fn feature(kind: &str, status: FeatureStatus) -> FeatureOutcome {
@@ -3285,6 +3290,7 @@ mod tests {
             body_unchecked: false,
             reapplied: false,
             final_body: false,
+            converted_mesh: false,
             inferred: None,
             stated: None,
         }
@@ -3648,6 +3654,7 @@ mod compact_loss_tests {
                     body_unchecked: false,
                     reapplied: false,
                     final_body: false,
+                    converted_mesh: false,
                     inferred: None,
                     stated: None,
                     fillet_order_evidence: None,
@@ -3970,6 +3977,7 @@ mod output_link_tests {
                     body_unchecked: false,
                     reapplied: false,
                     final_body: false,
+                    converted_mesh: false,
                     inferred: None,
                     stated: None,
                 }],

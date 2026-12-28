@@ -41,6 +41,7 @@ fn outcome(name: &str, kind: &str) -> FeatureOutcome {
         profile_unverified: false,
         reapplied: false,
         final_body: false,
+        converted_mesh: false,
         inferred: None,
         stated: None,
     }

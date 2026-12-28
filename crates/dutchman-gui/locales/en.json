@@ -839,6 +839,8 @@
   "result.rest_none": "No feature is editable; from {from} on, the part is one imported body.",
   "result.rest_one": "Feature 1 is editable; from {from} on, the part is one imported body.",
   "result.rest_many": "Features 1–{count} are editable; from {from} on, the part is one imported body.",
+  "result.rest_mesh_one": "1 feature is editable, but not the converted mesh; from {from} on, the part is one imported body.",
+  "result.rest_mesh_many": "{count} features are editable, but not the converted mesh; from {from} on, the part is one imported body.",
   "left.label_2": "From this computer",
   "left.label_6": "From a link",
   "left.label_9": "From Onshape",

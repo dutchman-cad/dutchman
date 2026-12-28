@@ -1,19 +1,25 @@
 //! What the stored states show of a step that makes solids of a mesh, or that works on a mesh
 //! only. The mesh itself is in no state: only the solids on both sides of the step are.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::rc::Rc;
 
+use cadmpeg_ir::design::edit::state_view::ResolvedState;
 use cadmpeg_ir::design::refs::{Member, Position};
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
+use cadmpeg_ir::schema::EntitySchema;
 use cadmpeg_ir::topology::{BodyKind, Sense};
 
-use super::{
-    body_records, faces, record_count, timeline_start, Place, StateBody, StateIndex, Touched,
-};
+use super::{faces, record_count, timeline_start, Place, StateBody, StateIndex};
 
 const MISSING: &str = "its input or output state is missing";
 const ASSUMED: &str = "the reader only assumed a stored state beside it";
+
+/// The most records (faces, edges, points and so on, about ten to a triangle) that are read of
+/// the solids beside a step on a mesh, and of those a conversion makes. A guard, not a
+/// measurement: nothing is copied for the comparison.
+const MOST_RECORDS: usize = 600_000;
 
 /// What a step did to the solids, as the states on both sides of it show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,18 +32,66 @@ pub(in crate::design_history) struct MeshChange {
     pub carried: bool,
 }
 
+/// The solids a conversion made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(in crate::design_history) struct Converted {
+    pub bodies: Vec<String>,
+    /// The finished design still holds all that the state after the conversion does, unchanged.
+    pub as_it_ends: bool,
+}
+
+/// The states on both sides of a step, as the file stores them. There is no state before a step
+/// that no earlier one can have put a body in front of.
+struct Sides {
+    before: Option<Rc<ResolvedState>>,
+    after: Rc<ResolvedState>,
+}
+
+impl Sides {
+    /// Whether every body before the step is there after it, unchanged.
+    fn keeps_all(&self) -> bool {
+        self.before.as_ref().is_none_or(|before| {
+            // A step that stores no change shares the state before it.
+            Rc::ptr_eq(before, &self.after) || holds(before.records(), self.after.records())
+        })
+    }
+
+    /// The bodies only the state after the step holds.
+    fn made(&self) -> Vec<String> {
+        let held: BTreeSet<&str> = self
+            .before
+            .iter()
+            .flat_map(|before| &before.records().bodies)
+            .map(|body| body.id.as_str())
+            .collect();
+        let after = self.after.records().bodies.iter();
+        after
+            .map(|body| body.id.as_str())
+            .filter(|id| !held.contains(id))
+            .map(str::to_owned)
+            .collect()
+    }
+
+    fn records_before(&self) -> usize {
+        self.before
+            .as_ref()
+            .map_or(0, |before| record_count(before.records()))
+    }
+}
+
 impl<'a> StateIndex<'a> {
     /// What `feature` did to the solids.
     pub(in crate::design_history) fn mesh_change(
         &self,
         feature: &str,
     ) -> Result<MeshChange, String> {
-        let touched = self.touched_around(feature)?;
+        let sides = self.mesh_sides(feature, MOST_RECORDS)?;
         Ok(MeshChange {
-            changes: !(touched.made.is_empty()
-                && touched.changed.is_empty()
-                && touched.gone.is_empty()),
-            beside: !touched.held.is_empty(),
+            changes: !(sides.keeps_all() && sides.made().is_empty()),
+            beside: sides
+                .before
+                .as_ref()
+                .is_some_and(|before| !before.records().bodies.is_empty()),
             carried: self.doubts.step_carried(feature),
         })
     }
@@ -49,20 +103,36 @@ impl<'a> StateIndex<'a> {
         &self,
         feature: &str,
         component: Option<&str>,
-    ) -> Result<Vec<String>, String> {
+    ) -> Result<Converted, String> {
+        self.converted_within(feature, component, MOST_RECORDS)
+    }
+
+    /// [`Self::converted_solids`], reading at most `most` records of either kind of solid.
+    pub(in crate::design_history) fn converted_within(
+        &self,
+        feature: &str,
+        component: Option<&str>,
+        most: usize,
+    ) -> Result<Converted, String> {
         if self.doubts.step_carried(feature) {
             return Err("the file stores no state for it".into());
         }
-        let touched = self.touched_around(feature)?;
-        if !touched.changed.is_empty() || !touched.gone.is_empty() {
+        let sides = self.mesh_sides(feature, most)?;
+        if !sides.keeps_all() {
             return Err("the stored states show it changing or removing another body".into());
         }
-        if touched.made.is_empty() {
+        let bodies = sides.made();
+        if bodies.is_empty() {
             return Err("the stored states show no new body after it".into());
         }
-        let place = self.outputs.places.get(feature).ok_or(MISSING)?;
-        let after = self.step_state(place, true)?;
-        for body in &touched.made {
+        let after = &sides.after;
+        if record_count(after.records()).saturating_sub(sides.records_before()) > most {
+            return Err(format!(
+                "the solid it makes is too large to check (the model has {} faces after it); make the mesh coarser in the source design before it is converted",
+                after.records().faces.len()
+            ));
+        }
+        for body in &bodies {
             whole_solid(after.records(), body)?;
         }
         if let Some(component) = component {
@@ -75,14 +145,17 @@ impl<'a> StateIndex<'a> {
                         .iter()
                         .any(|(id, owner)| id.as_str() == body && owner.as_str() == component)
             };
-            if !touched.made.iter().all(ours) {
+            if !bodies.iter().all(ours) {
                 return Err(
                     "the stored states don't show for certain that its solid belongs to the component of this step"
                         .into(),
                 );
             }
         }
-        Ok(touched.made)
+        Ok(Converted {
+            as_it_ends: holds(after.records(), &self.ir.geometry),
+            bodies,
+        })
     }
 
     /// The bodies `ids` as they stood right after `feature`. `None` when the state stored there
@@ -99,10 +172,10 @@ impl<'a> StateIndex<'a> {
             .collect()
     }
 
-    /// [`Self::touched_bodies`] of a step whose states are the file's own and small enough to
-    /// compare. A model that no earlier step can have put a body in counts as empty, though no
-    /// state says so.
-    fn touched_around(&self, feature: &str) -> Result<Touched, String> {
+    /// The states on both sides of `feature`, when they are the file's own and the one before it
+    /// holds at most `most` records. A model that no earlier step can have put a body in counts
+    /// as empty, though no state says so.
+    fn mesh_sides(&self, feature: &str, most: usize) -> Result<Sides, String> {
         let place = self.outputs.places.get(feature).ok_or(MISSING)?;
         let previous = match &place.before {
             Position::After(Member::Feature(id)) => Some(id.as_str()),
@@ -116,47 +189,31 @@ impl<'a> StateIndex<'a> {
         {
             return Err(ASSUMED.into());
         }
-        let after = self.step_state(place, true)?;
-        let before = if self.starts_empty(place) {
-            None
-        } else {
-            Some(self.step_state(place, false)?)
-        };
-        for state in before.iter().chain([&after]) {
-            let records = state.records();
-            // More than is kept at hand for comparing.
-            if record_count(records) > self.record_room {
-                return Err(format!(
-                    "a state stored beside it holds {} faces, which is too large to compare; make the mesh coarser in the source design before it is converted",
-                    records.faces.len()
-                ));
-            }
-        }
-        if self.rests_on_assumed(feature) {
-            return Err("a body in the stored states around it is only assumed there".into());
-        }
-        if before.is_some() {
-            return self.touched_bodies(feature);
-        }
         if self.evaluations.any_stale(place.scope) {
             return Err("a stored state of its component is not current".into());
         }
-        Ok(Touched {
-            held: Vec::new(),
-            changed: Vec::new(),
-            gone: Vec::new(),
-            made: after
-                .records()
-                .bodies
-                .iter()
-                .map(|body| body.id.as_str().to_owned())
-                .collect(),
-        })
-    }
-
-    #[cfg(test)]
-    pub(in crate::design_history) fn keep_records(&mut self, room: usize) {
-        self.record_room = room;
+        let sides = Sides {
+            after: self.step_state(place, true)?,
+            before: if self.starts_empty(place) {
+                None
+            } else {
+                Some(self.step_state(place, false)?)
+            },
+        };
+        let mut bodies = sides
+            .before
+            .iter()
+            .chain([&sides.after])
+            .flat_map(|state| &state.records().bodies);
+        if self.doubts.unread() || bodies.any(|body| self.doubts.body_assumed(body.id.as_str())) {
+            return Err("a body in the stored states around it is only assumed there".into());
+        }
+        if sides.records_before() > most {
+            return Err(
+                "the bodies beside it are too large to compare, which is not supported yet".into(),
+            );
+        }
+        Ok(sides)
     }
 
     /// Whether `place` is before any step that can make a body, in a scope that stores states,
@@ -186,6 +243,59 @@ impl<'a> StateIndex<'a> {
     }
 }
 
+/// Whether `new` holds every record of `old` as it is, and nothing more below one of its bodies.
+/// The records are compared where they are: none is copied.
+fn holds(old: &Topology, new: &Topology) -> bool {
+    fn same<T: EntitySchema + PartialEq>(old: &[T], new: &[T]) -> bool {
+        if old.is_empty() {
+            return true;
+        }
+        let by_id: HashMap<&str, &T> = new.iter().map(|row| (row.identity(), row)).collect();
+        old.iter()
+            .all(|row| by_id.get(row.identity()) == Some(&row))
+    }
+    fn ids<T: EntitySchema>(rows: &[T]) -> HashSet<&str> {
+        rows.iter().map(EntitySchema::identity).collect()
+    }
+    let unchanged = same(&old.bodies, &new.bodies)
+        && same(&old.regions, &new.regions)
+        && same(&old.shells, &new.shells)
+        && same(&old.faces, &new.faces)
+        && same(&old.loops, &new.loops)
+        && same(&old.coedges, &new.coedges)
+        && same(&old.edges, &new.edges)
+        && same(&old.vertices, &new.vertices)
+        && same(&old.points, &new.points)
+        && same(&old.surfaces, &new.surfaces)
+        && same(&old.curves, &new.curves)
+        && same(&old.subds, &new.subds)
+        && same(&old.pcurves, &new.pcurves)
+        && same(&old.procedural_surfaces, &new.procedural_surfaces)
+        && same(&old.procedural_curves, &new.procedural_curves);
+    if !unchanged || old.bodies.is_empty() {
+        return unchanged;
+    }
+    // A shell doesn't list its faces, so one more shows only in the face.
+    let (bodies, regions) = (ids(&old.bodies), ids(&old.regions));
+    let (shells, faces, loops) = (ids(&old.shells), ids(&old.faces), ids(&old.loops));
+    let grown =
+        new.regions
+            .iter()
+            .any(|row| bodies.contains(row.body.as_str()) && !regions.contains(row.id.as_str()))
+            || new.shells.iter().any(|row| {
+                regions.contains(row.region.as_str()) && !shells.contains(row.id.as_str())
+            })
+            || new
+                .faces
+                .iter()
+                .any(|row| shells.contains(row.shell.as_str()) && !faces.contains(row.id.as_str()))
+            || new
+                .loops
+                .iter()
+                .any(|row| faces.contains(row.face.as_str()) && !loops.contains(row.id.as_str()));
+    !grown
+}
+
 /// Whether `records` hold all of the closed solid `body`; what is wrong with it, else.
 fn whole_solid(records: &Topology, body: &str) -> Result<(), String> {
     let row = records
@@ -211,9 +321,17 @@ fn whole_solid(records: &Topology, body: &str) -> Result<(), String> {
         .filter(|shell| regions.contains(shell.region.as_str()))
         .collect();
     let own = faces(records, body);
+    // An inner shell without faces is a cavity that isn't stored.
+    let faced: BTreeSet<&str> = records
+        .faces
+        .iter()
+        .map(|face| face.shell.as_str())
+        .collect();
     let stated = row.unstated.is_none()
         && !own.is_empty()
-        && shells.iter().all(|shell| shell.unstated.is_none())
+        && shells
+            .iter()
+            .all(|shell| shell.unstated.is_none() && faced.contains(shell.id.as_str()))
         && records
             .regions
             .iter()

@@ -1107,7 +1107,7 @@ fn has_frozen_step(report: &Value) -> bool {
 fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
     use dutchman_core::FeatureStatus;
     let rows = report.pointer("/history/features")?.as_array()?;
-    dutchman_core::RestImported::find(rows.iter().filter_map(|row| {
+    dutchman_core::RestImported::find_among(rows.iter().filter_map(|row| {
         let status = match row.get("status")?.as_str()? {
             "mapped" => FeatureStatus::Mapped,
             "not_needed" => FeatureStatus::NotNeeded,
@@ -1120,6 +1120,7 @@ fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
             status,
             row.get("name").and_then(Value::as_str),
             row.get("reason").and_then(Value::as_str),
+            row.get("converted_mesh") == Some(&Value::Bool(true)),
         ))
     }))
 }
@@ -1380,6 +1381,22 @@ mod tests {
             outcome(&report),
             "Features 1\u{2013}2 are editable; from Hole 1 on, the part is one imported body. \
              Hole 1: its entry is not resolved."
+        );
+    }
+
+    #[test]
+    fn the_card_does_not_call_a_converted_mesh_editable() {
+        let report = serde_json::json!({"ok": true, "mode": "partial_history",
+        "history": {"rebuilt": 1, "needing": 3, "features": [
+            {"name": "Convert Mesh 1", "kind": "base_feature", "status": "mapped",
+                "converted_mesh": true},
+            {"name": "Sketch 1", "kind": "sketch", "status": "mapped"},
+            {"name": "Scale 1", "kind": "native", "status": "blocked"}
+        ]}});
+        assert_eq!(
+            outcome(&report),
+            "1 feature is editable, but not the converted mesh; from Scale 1 on, the part is \
+             one imported body."
         );
     }
 

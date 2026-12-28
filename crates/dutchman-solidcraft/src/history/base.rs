@@ -175,7 +175,7 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         // No state of any of them is missing evidence: the final bodies are imported, with
         // the same checks as one body. States of only some are never mixed with the others.
         if found.iter().all(|body| matches!(body, Stored::Missing)) {
-            return place(feature, &ids, ctx);
+            return place(feature, &ids, ctx, &mut Report::default());
         }
         let nests = found
             .into_iter()
@@ -188,9 +188,9 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         return import_history_bodies(feature, &nests, ctx);
     }
     if let (Some(nest), [body]) = (history_body(feature, &ids, ctx), ids.as_slice()) {
-        return import_history_body(feature, body, &nest, ctx);
+        return import_history_body(feature, body, &nest, ctx, &mut Report::default());
     }
-    place(feature, &ids, ctx)
+    place(feature, &ids, ctx, &mut Report::default())
 }
 
 /// Maps the conversion of a mesh whose operation is `definition`: the solids it made, as they
@@ -205,25 +205,28 @@ pub(super) fn converted_mesh(
         .and_then(Value::as_array)
         .map(|ids| ids.iter().filter_map(Value::as_str).collect())
         .unwrap_or_default();
+    // The projection compared the state after the step with the finished design.
+    let as_it_ends = definition.get("as_it_ends").and_then(Value::as_bool) == Some(true);
     let stood = feature
         .get("id")
         .and_then(Value::as_str)
+        .filter(|_| !as_it_ends)
         .zip(ctx.states())
         .and_then(|(id, states)| states.standing_after(id, &ids));
-    let Some(stood) = stood.filter(|_| !stands_as_final(feature, &ids, ctx)) else {
-        // Right after the last step, the state is the finished design.
-        return place(feature, &ids, ctx);
-    };
-    let mapped = match (stood.as_slice(), ids.as_slice()) {
+    let mut losses = Report::default();
+    let mapped = match (stood.as_deref(), ids.as_slice()) {
+        _ if as_it_ends => import(feature, &ids, ctx, &mut losses)?,
+        (None, _) => place(feature, &ids, ctx, &mut losses)?,
         // It takes the name and the look of the finished body it becomes.
-        ([nest], [body]) if nest.state_of.is_some() => {
-            import_history_body(feature, body, nest, ctx)?
+        (Some([nest]), [body]) if nest.state_of.is_some() => {
+            import_history_body(feature, body, nest, ctx, &mut losses)?
         }
-        _ => import_history_bodies(feature, &stood, ctx)?,
+        // This one refuses what it doesn't write whole.
+        (Some(stood), _) => import_history_bodies(feature, stood, ctx)?,
     };
     let text = mapped.get(STEP).and_then(Value::as_str).unwrap_or_default();
-    if step::opened_or_left_out(text, &Report::default()) {
-        return Err("its stored solid does not write as STEP whole: it would open as a surface or faces would be left out, which is not supported yet".to_owned());
+    if step::opened_or_left_out(text, &losses) {
+        return Err("its stored solid does not write as STEP whole: it would open as a surface, or a cavity or faces would be left out, which is not supported yet".to_owned());
     }
     Ok(mapped)
 }
@@ -247,7 +250,7 @@ pub(super) fn insert(
     if let Some(stood) = stood_elsewhere(feature, &ids, ctx) {
         return import_history_bodies(feature, &stood, ctx);
     }
-    place(feature, &ids, ctx)
+    place(feature, &ids, ctx, &mut Report::default())
 }
 
 /// The bodies `ids` as they stood right after `feature`, when a later step moved them or their
@@ -258,8 +261,13 @@ fn stood_elsewhere(feature: &Value, ids: &[&str], ctx: &Context) -> Option<Vec<S
 }
 
 /// Imports the stored bodies `ids` at `feature`'s place in the timeline, unless a later
-/// feature changes them in a way that would apply twice.
-fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
+/// feature changes them in a way that would apply twice. `losses` takes what STEP can't hold.
+fn place(
+    feature: &Value,
+    ids: &[&str],
+    ctx: &mut Context,
+    losses: &mut Report,
+) -> Result<Value, String> {
     let mut later = later_changes(feature, ids, ctx);
     // A step can list a body it left as it was, such as a split of another body. The stored
     // states can show that: then the final bodies are the ones this feature made.
@@ -269,7 +277,7 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
     if let Some(twice) = later.iter().find(|row| !reapplies_to(row, ctx)) {
         return Err(only_as_the_design_ends(twice));
     }
-    let mapped = import(feature, ids, ctx)?;
+    let mapped = import(feature, ids, ctx, losses)?;
     if !later.is_empty() {
         ctx.final_body = true;
         ctx.reapplied.extend(
@@ -610,11 +618,13 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
         )
     });
     if let Some(nest) = history_body(feature, &ids, ctx) {
-        return import_history_body(feature, body, &nest, ctx).map_err(|reason| {
-            later_reason
-                .as_ref()
-                .map_or_else(|| reason.clone(), |later| format!("{reason}; {later}"))
-        });
+        return import_history_body(feature, body, &nest, ctx, &mut Report::default()).map_err(
+            |reason| {
+                later_reason
+                    .as_ref()
+                    .map_or_else(|| reason.clone(), |later| format!("{reason}; {later}"))
+            },
+        );
     }
     // Ambiguous history bodies cannot establish which result belongs here.
     if feature.get("id").and_then(Value::as_str).is_some_and(|id| {
@@ -629,7 +639,7 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     if let Some(reason) = later_reason {
         return Err(reason);
     }
-    import(feature, &ids, ctx)
+    import(feature, &ids, ctx, &mut Report::default())
 }
 
 /// What the source's stored states say about one body of a base feature.
@@ -845,6 +855,7 @@ fn import_history_body(
     body: &str,
     nest: &StoredBody,
     ctx: &mut Context,
+    losses: &mut Report,
 ) -> Result<Value, String> {
     let id = ctx.id();
     ctx.builds = true;
@@ -855,8 +866,8 @@ fn import_history_body(
     let part = nested_model(model, nest, &name, ctx)?;
     let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.clone())
         .map_err(|why| format!("base feature \"{name}\": its own body {why}"))?;
-    let text = step::restate(&part, &mut Report::default())
-        .map_err(|err| format!("base feature \"{name}\": {err}"))?;
+    let text =
+        step::restate(&part, losses).map_err(|err| format!("base feature \"{name}\": {err}"))?;
     let names = super::faces::import_names(ctx, &[body], Some(&text));
     hold(ctx, &names, &part);
     if let [name] = names.as_slice() {
@@ -1655,7 +1666,7 @@ pub(super) fn stored(
         .first()
         .filter(|_| !stands_as_final(feature, &ids, ctx))
     {
-        None => import(feature, &ids, ctx)?,
+        None => import(feature, &ids, ctx, &mut Report::default())?,
         Some(later) => {
             let stood: Option<Vec<StoredBody>> = stored_bodies(feature, &ids, ctx)
                 .into_iter()
@@ -1665,7 +1676,9 @@ pub(super) fn stored(
                 })
                 .collect();
             match (stood.as_deref(), ids.as_slice()) {
-                (Some([nest]), [body]) => import_history_body(feature, body, nest, ctx)?,
+                (Some([nest]), [body]) => {
+                    import_history_body(feature, body, nest, ctx, &mut Report::default())?
+                }
                 (Some(nests), [_, _, ..]) => import_history_bodies(feature, nests, ctx)?,
                 _ => return Err(only_as_the_design_ends(later)),
             }
@@ -1679,7 +1692,12 @@ pub(super) fn stored(
 const ONLY_IN_HISTORY: &str = "none of its bodies is a body of the finished design under the same \
     identity, and importing its shape from a state inside the history is not supported yet";
 
-fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, String> {
+fn import(
+    feature: &Value,
+    ids: &[&str],
+    ctx: &mut Context,
+    losses: &mut Report,
+) -> Result<Value, String> {
     if ids.is_empty() {
         return Err("it holds no bodies".to_owned());
     }
@@ -1693,7 +1711,7 @@ fn import(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Str
     let model = ctx.source.ok_or("its source geometry is not available")?;
     let part = dutchman_core::with_bodies(model, ids, name.clone())
         .map_err(|why| format!("base feature \"{name}\": {why}"))?;
-    let text = step::restate(&part, &mut Report::default()).map_err(|err| {
+    let text = step::restate(&part, losses).map_err(|err| {
         let mut finished = model.ir.geometry.bodies.iter();
         if finished.any(|body| ids.contains(&body.id.as_str())) {
             format!("base feature \"{name}\": {err}")
@@ -2028,6 +2046,65 @@ mod tests {
         assert_eq!(ctx.named_bodies.len(), 1);
     }
 
+    /// Maps a converted mesh whose stored solid has, with `cavity`, an inner shell that STEP can't
+    /// hold: as the design ends with it, or only as it stood before a later step.
+    fn converted_solid(cavity: bool, as_it_ends: bool) -> Result<Value, String> {
+        use crate::testing::{cube, design_feature, designed, native_operation};
+        let mut source = designed(
+            cube(),
+            vec![design_feature(1, "Convert Mesh", native_operation())],
+            vec![],
+            vec![],
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let mut records = wire["geometry"].clone();
+        if cavity {
+            let inner = "test:cavity:shell#1";
+            let mut shell = records["shells"][0].clone();
+            shell["id"] = json!(inner);
+            shell["members"] = json!([]);
+            records["shells"].as_array_mut().unwrap().push(shell);
+            records["regions"][0]["shells"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(inner));
+        }
+        if as_it_ends {
+            wire["geometry"] = records;
+        } else {
+            let scope = wire["design"]["scopes"][0]["definition"].clone();
+            wire["design"]["evaluations"] = json!([{
+                "id": "test:design:evaluation#1", "scope": scope, "status": "current",
+                "of": {"kind": "state", "value": {"kind": "after", "value": {
+                    "kind": "feature", "value": "test:design:feature#1"}}},
+                "content": {"base": {"kind": "empty"}, "delta": {"records": records,
+                    "removed": [], "names": [], "owners": {}, "members": {},
+                    "instance_bodies": [], "poses": []}}}]);
+        }
+        *source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let geometry = wire["geometry"].clone();
+        let mut ctx = Context::testing(&geometry);
+        ctx.set_source(&source);
+        converted_mesh(
+            &json!({"id": "test:design:feature#1", "name": "Convert Mesh"}),
+            &json!({"bodies": {"value": {"bodies": [geometry["bodies"][0]["id"]]}},
+                "as_it_ends": as_it_ends}),
+            &mut ctx,
+        )
+    }
+
+    #[test]
+    fn a_converted_mesh_that_would_lose_a_cavity_is_refused() {
+        for as_it_ends in [true, false] {
+            let whole = converted_solid(false, as_it_ends).unwrap();
+            assert_eq!(whole["type"], "import");
+            // Only the import of the finished body names it.
+            assert_eq!(whole.get(BODIES).is_some(), as_it_ends);
+            let why = converted_solid(true, as_it_ends).unwrap_err();
+            assert!(why.contains("a cavity or faces would be left out"), "{why}");
+        }
+    }
+
     #[test]
     fn stored_geometry_that_the_finished_design_does_not_hold_says_so() {
         let source = crate::testing::cube();
@@ -2038,6 +2115,7 @@ mod tests {
             &json!({"id":"insert","name":"Insert"}),
             &["test:body#absent"],
             &mut ctx,
+            &mut Report::default(),
         )
         .unwrap_err();
         assert_eq!(why, format!("base feature \"Insert\": {ONLY_IN_HISTORY}"));

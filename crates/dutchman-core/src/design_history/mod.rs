@@ -840,7 +840,7 @@ fn project_planned<'a>(
                         .collect::<Vec<_>>()
                 })
                 // So does a conversion of a mesh, in the row alone.
-                .or_else(|| plan.meshes.converted.get(id).cloned());
+                .or_else(|| Some(plan.meshes.converted.get(id)?.bodies.clone()));
             let named = held.is_none();
             let step = steps.get(id);
             let mut outputs = held.unwrap_or_else(|| {

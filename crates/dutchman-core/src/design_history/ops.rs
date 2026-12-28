@@ -1133,7 +1133,7 @@ fn one_body_before(feature: &str, plan: &Plan) -> bool {
             continue;
         }
         if let Some(solids) = plan.meshes.converted.get(id) {
-            bodies = bodies.saturating_add(solids.len());
+            bodies = bodies.saturating_add(solids.bodies.len());
             continue;
         }
         match super::suppressed(row) {
@@ -7936,7 +7936,7 @@ pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, Stri
         }
         if let Some(solids) = plan.meshes.converted.get(id) {
             count = count
-                .checked_add(solids.len())
+                .checked_add(solids.bodies.len())
                 .ok_or("its body count exceeds the limit")?;
             continue;
         }

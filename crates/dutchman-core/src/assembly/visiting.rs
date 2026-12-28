@@ -161,6 +161,19 @@ fn add<'s>(
             "no stored states show its changes apart from those of other steps",
         ));
     }
+    // The states of a part name no owners, so nothing there would tell whose solid it made.
+    if part
+        .stated
+        .get(id.as_str())
+        .is_some_and(|feature| crate::design_history::meshes::converts(feature))
+    {
+        return Ok(Err(crate::design_history::meshes::refused_in_part(
+            entry.row,
+        )
+        .unwrap_or(
+            "it makes a solid of a mesh in another component than the part's",
+        )));
+    }
     let whole = slices.whole(entry.row);
     let row = whole.as_ref();
     // The design's own statement of the step: the part's history is read from it.

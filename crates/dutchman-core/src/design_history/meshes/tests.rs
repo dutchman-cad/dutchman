@@ -1,7 +1,7 @@
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
-use super::super::states::{Doubts, StateIndex};
+use super::super::states::{Converted, Doubts, StateIndex};
 use super::super::stored_profile::tests::{block, together};
 use super::super::tests::{
     blind, cut, design_only, extrude, feature, feature_id, native, new_body, square_sketch,
@@ -254,6 +254,18 @@ fn a_conversion_is_refused_unless_the_states_show_only_its_own_solids_added() {
     let mut surface = solid();
     surface["bodies"][0]["kind"] = json!("sheet");
     stops(vec![], vec![surface], "a surface after it");
+
+    // A cavity whose faces are not stored.
+    let mut hollow = solid();
+    let mut inner = hollow["shells"][0].clone();
+    inner["id"] = json!("synthetic:solid:shell#inner");
+    inner["members"] = json!([]);
+    hollow["shells"].as_array_mut().unwrap().push(inner);
+    hollow["regions"][0]["shells"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("synthetic:solid:shell#inner"));
+    stops(vec![], vec![hollow], "is not complete");
 
     // One face less, with all that belongs to it.
     let mut open = solid();
@@ -513,19 +525,63 @@ fn a_conversion_the_design_ends_with_takes_the_current_solid() {
     assert_eq!(value["bodies"]["value"]["bodies"], json!([SOLID]));
 }
 
-#[test]
-fn a_state_too_large_to_compare_proves_nothing() {
-    let wire = conversion(vec![], vec![solid()]);
+/// Reads the conversion of `wire`, step `n`, at most `most` records of either kind of solid.
+fn within(wire: &Value, n: u32, most: usize) -> Result<Converted, String> {
     let ir: CadIr = crate::ir_wire::from_str(&wire.to_string()).unwrap();
     let mut index = StateIndex::new(&ir);
     index.doubt(Doubts::read(carried(&[1]).losses()));
-    assert_eq!(
-        index.converted_solids(&step(2), Some(SCOPE)),
-        Ok(vec![SOLID.to_owned()])
+    index.converted_within(&step(n), Some(SCOPE), most)
+}
+
+#[test]
+fn only_the_solid_that_is_too_large_is_blamed() {
+    let alone = conversion(vec![], vec![solid()]);
+    let found = within(&alone, 2, 1_000).unwrap();
+    assert_eq!(found.bodies, [SOLID]);
+    let why = within(&alone, 2, 10).unwrap_err();
+    assert!(why.contains("make the mesh coarser"), "{why}");
+
+    // Another solid is no reason to change the mesh.
+    let beside = conversion(vec![other(20.0)], vec![other(20.0), solid()]);
+    assert!(within(&beside, 2, 1_000).is_ok());
+    let why = within(&beside, 2, 10).unwrap_err();
+    assert!(why.contains("the bodies beside it"), "{why}");
+    assert!(!why.contains("coarser"), "{why}");
+
+    // A large solid beside it doesn't count for the converted one.
+    let mut large = other(20.0);
+    let edge = large["edges"][0].clone();
+    for n in 0..500 {
+        let mut more = edge.clone();
+        more["id"] = json!(format!("synthetic:other:edge#more{n}"));
+        large["edges"].as_array_mut().unwrap().push(more);
+    }
+    let beside = conversion(vec![large.clone()], vec![large, solid()]);
+    assert!(within(&beside, 2, 650).is_ok());
+}
+
+#[test]
+fn a_conversion_says_whether_the_design_ends_with_its_solid() {
+    let ends = conversion(vec![], vec![solid()]);
+    assert!(within(&ends, 2, 1_000).unwrap().as_it_ends);
+    assert!(!within(&whole(), 4, 1_000).unwrap().as_it_ends);
+    let (rows, _) = rows(&ends, Report::default());
+    assert_eq!(operation(&rows[1])["value"]["as_it_ends"], true);
+}
+
+#[test]
+fn a_face_added_to_another_body_is_a_change_of_it() {
+    // Every record of the other body stays, and one more face names its shell.
+    let mut grown = other(20.0);
+    let mut face = grown["faces"][0].clone();
+    face["id"] = json!("synthetic:other:face#more");
+    grown["faces"].as_array_mut().unwrap().push(face);
+    let wire = conversion(vec![other(20.0)], vec![grown, solid()]);
+    assert_stops(
+        &wire,
+        Report::default(),
+        "changing or removing another body",
     );
-    index.keep_records(10);
-    let why = index.converted_solids(&step(2), Some(SCOPE)).unwrap_err();
-    assert!(why.contains("holds 6 faces") && why.contains("too large"));
 }
 
 #[test]

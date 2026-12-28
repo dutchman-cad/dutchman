@@ -965,7 +965,7 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history` | Feature history outcome. |
 | `history.mapped` | Mapped or unnecessary feature count. |
 | `history.total` | Feature count excluding left-out features. |
-| `history.rebuilt` | Rebuilt feature count. |
+| `history.rebuilt` | Rebuilt feature count, without converted meshes. |
 | `history.needing` | Features needing mapping. |
 | `history.reapplied` | Reapplied feature count. |
 | `history.unchecked` | Rebuilt features whose body was not confirmed against the original. |
@@ -976,6 +976,7 @@ Format-specific and optional verification details follow [JSON reports](json.md)
 | `history.features[].body_unchecked` | Whether the body this feature leaves was not confirmed against the original. |
 | `history.features[].reapplied` | Whether this feature was reapplied. |
 | `history.features[].final_body` | Whether this feature represents the final body. |
+| `history.features[].converted_mesh` | Whether this feature is the stored solid of a converted mesh, which isn't rebuilt. |
 | `history.features[].source` | Project that refused the feature. |
 | `history.features[].category` | Refusal category. |
 | `history.features[].upstream` | Project responsible for the refusal. |
@@ -1628,6 +1629,13 @@ surface kind other than a cylinder, cone, sphere, or torus, a target older than 
 history body for that feature, or its final body when no later feature changes it. The
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts, and extrudes with no stored result still stop there.
+
+A Fusion Convert Mesh whose solid the file stores right after it is written as an Import of that
+solid. Its row is `mapped` with `converted_mesh: true`, and the Degraded loss
+`history/converted-mesh-stored` says that the mesh isn't in the converted design. The step needs a
+feature, so `history.needing` counts it, but `history.rebuilt` doesn't: don't call it rebuilt or
+editable. The steps on the mesh before it are `left_out`. When nothing else maps, the status is
+`flattened`.
 
 A sketch whose plane or 3D curves the source does not state, or a Fusion Sketch item with no
 plane or curves that could be read, is left out with the Degraded loss `history/sketch-unresolved` instead

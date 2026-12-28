@@ -392,6 +392,7 @@ fn mapping(form: &str) -> Mapping {
         body_unchecked: false,
         reapplied: false,
         final_body: false,
+        converted_mesh: false,
         inferred: None,
         stated: None,
     };

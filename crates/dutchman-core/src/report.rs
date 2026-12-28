@@ -936,6 +936,9 @@ pub struct FeatureOutcome {
     /// A base feature written with its body as the design ends, which later features re-apply
     /// to.
     pub final_body: bool,
+    /// It converted a mesh to a solid, and that solid came over as the file stores it. It maps,
+    /// but nothing of it is rebuilt, and the mesh isn't kept.
+    pub converted_mesh: bool,
     /// It mapped with a selection the source does not record, which Dutchman inferred: never
     /// an exact reading of the source.
     pub inferred: Option<Inferred>,
@@ -948,10 +951,9 @@ pub struct FeatureOutcome {
 pub const CONVERTED_MESH: &str = "the solid made from the mesh is inserted as the file stores it, not converted again: the mesh isn't in the converted design, and a change to the mesh doesn't carry over";
 
 impl FeatureOutcome {
-    /// Whether the feature converted a mesh to a solid and only that solid came over, as stored.
-    /// It is mapped, but nothing of it is rebuilt.
+    /// Whether the feature is written as the stored solid of a converted mesh.
     pub fn is_converted_mesh(&self) -> bool {
-        self.status == FeatureStatus::Mapped && self.reason.as_deref() == Some(CONVERTED_MESH)
+        self.status == FeatureStatus::Mapped && self.converted_mesh
     }
 }
 
@@ -961,8 +963,10 @@ impl FeatureOutcome {
 pub struct RestImported {
     /// The part the history belongs to, when the rows of several parts are given together.
     pub part: Option<String>,
-    /// How many features, from the first, are editable.
+    /// How many features, from the first, are editable. The conversion of a mesh isn't.
     pub converted: usize,
+    /// Whether a converted mesh, which isn't editable, stands among them.
+    pub converted_mesh: bool,
     /// The first feature that is not converted.
     pub from: String,
     /// Why it is not converted.
@@ -976,34 +980,42 @@ impl RestImported {
     pub fn find<'a>(
         rows: impl IntoIterator<Item = (FeatureStatus, Option<&'a str>, Option<&'a str>)>,
     ) -> Option<Self> {
+        let rows = rows.into_iter();
+        Self::find_among(rows.map(|(status, name, reason)| (status, name, reason, false)))
+    }
+
+    /// [`Self::find`], with whether each row is a converted mesh.
+    pub fn find_among<'a>(
+        rows: impl IntoIterator<Item = (FeatureStatus, Option<&'a str>, Option<&'a str>, bool)>,
+    ) -> Option<Self> {
         let rows: Vec<_> = rows.into_iter().collect();
         let split = |name: &'a str| name.split_once(": ");
         let of_parts = !rows.is_empty()
             && rows
                 .iter()
-                .all(|(_, name, _)| name.is_some_and(|name| split(name).is_some()));
+                .all(|(_, name, ..)| name.is_some_and(|name| split(name).is_some()));
         let blocked = rows
             .iter()
-            .position(|(status, _, _)| *status == FeatureStatus::Blocked)?;
-        let (_, name, reason) = rows.get(blocked)?;
+            .position(|(status, ..)| *status == FeatureStatus::Blocked)?;
+        let (_, name, reason, _) = rows.get(blocked)?;
         let name = name.unwrap_or("the next feature");
         let (part, from) = match split(name) {
             Some((part, from)) if of_parts => (Some(part), from),
             _ => (None, name),
         };
-        let converted = rows
+        let (meshes, editable): (Vec<bool>, Vec<bool>) = rows
             .iter()
             .take(blocked)
-            .filter(|(status, row, reason)| {
+            .filter(|(status, row, ..)| {
                 *status == FeatureStatus::Mapped
-                    // Its import holds nothing to edit.
-                    && *reason != Some(CONVERTED_MESH)
                     && (!of_parts || row.and_then(split).map(|(of, _)| of) == part)
             })
-            .count();
+            .map(|(.., mesh)| *mesh)
+            .partition(|mesh| *mesh);
         Some(Self {
             part: part.map(str::to_owned),
-            converted,
+            converted: editable.len(),
+            converted_mesh: !meshes.is_empty(),
             from: from.to_owned(),
             reason: reason
                 .map(|reason| reason.trim().trim_end_matches('.').to_owned())
@@ -1013,11 +1025,14 @@ impl RestImported {
 
     /// The same, from a report's feature rows.
     pub fn of(features: &[FeatureOutcome]) -> Option<Self> {
-        Self::find(
-            features
-                .iter()
-                .map(|f| (f.status, f.name.as_deref(), f.reason.as_deref())),
-        )
+        Self::find_among(features.iter().map(|f| {
+            (
+                f.status,
+                f.name.as_deref(),
+                f.reason.as_deref(),
+                f.is_converted_mesh(),
+            )
+        }))
     }
 
     /// The sentence every report gives: "Features 1-7 are editable; from Hole 1 on, the
@@ -1025,6 +1040,13 @@ impl RestImported {
     pub fn sentence(&self) -> String {
         let editable = match self.converted {
             0 => "no feature is editable".to_owned(),
+            // "Features 1-n" would name the converted mesh too.
+            1 if self.converted_mesh => {
+                "1 feature is editable, but not the converted mesh".to_owned()
+            }
+            n if self.converted_mesh => {
+                format!("{n} features are editable, but not the converted mesh")
+            }
             1 => "feature 1 is editable".to_owned(),
             n => format!("features 1\u{2013}{n} are editable"),
         };
@@ -2305,12 +2327,31 @@ mod rest_imported_tests {
     fn a_converted_mesh_is_not_called_editable() {
         use FeatureStatus::{Blocked, LeftOut, Mapped};
         let table = [
-            (LeftOut, "Base Mesh Feature 1", None),
-            (Mapped, "Convert Mesh 1", Some(CONVERTED_MESH)),
-            (Blocked, "Scale 1", None),
+            (LeftOut, "Base Mesh Feature 1", false),
+            (Mapped, "Convert Mesh 1", true),
+            (Mapped, "Sketch 1", false),
+            (Mapped, "Extrude 1", false),
         ];
-        let rest = RestImported::find(rows(&table)).unwrap();
-        assert_eq!((rest.converted, rest.from.as_str()), (0, "Scale 1"));
+        // The first `kept` rows, and the step that stops the history.
+        let sentence = |kept: usize| {
+            let rows = table.iter().take(kept).copied();
+            let rows = rows.chain([(Blocked, "Scale 1", false)]);
+            RestImported::find_among(rows.map(|(status, name, mesh)| {
+                (status, Some(name), mesh.then_some(CONVERTED_MESH), mesh)
+            }))
+            .unwrap()
+            .sentence()
+        };
+        let rest = "from Scale 1 on, the part is one imported body.";
+        assert_eq!(sentence(2), format!("No feature is editable; {rest}"));
+        assert_eq!(
+            sentence(3),
+            format!("1 feature is editable, but not the converted mesh; {rest}")
+        );
+        assert_eq!(
+            sentence(4),
+            format!("2 features are editable, but not the converted mesh; {rest}")
+        );
     }
 
     #[test]

@@ -343,6 +343,11 @@ impl Doubts {
         self.owners_unsure || self.owners.contains(body)
     }
 
+    /// Whether `body` is one of the bodies held on an assumption, whatever its shape there.
+    pub(super) fn body_assumed(&self, body: &str) -> bool {
+        self.inherited.contains(body) || self.lingering.contains(body)
+    }
+
     /// Whether the step `feature` stores no state, so that the one after it is the one before it.
     pub(super) fn step_carried(&self, feature: &str) -> bool {
         self.carried.contains(feature)

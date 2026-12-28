@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{json, Value};
 
 use super::json::{kind, text};
-use super::states::{MeshChange, StateIndex};
+use super::states::{Converted, MeshChange, StateIndex};
 use super::Plan;
 
 /// The step that inserts a mesh, where the mesh doesn't last to the end of the design.
@@ -22,6 +22,8 @@ const INSERTED: &str = "f3d:Base Mesh Feature";
 
 /// Marks the row of a conversion whose solids come over as they are stored.
 const CONVERTED: &str = "converted_mesh";
+/// Says on that row whether the finished design still holds the solids as they were made.
+const AS_IT_ENDS: &str = "as_it_ends";
 
 /// Why a step on a mesh is left out.
 const LEFT_OUT: &str =
@@ -89,7 +91,7 @@ pub(super) fn any_conversion(plan: &Plan<'_>) -> bool {
 /// What the stored states show of one step that works on a mesh, or that may.
 pub(super) enum Shown {
     /// The solids a conversion made, or why they are not proven.
-    Solids(Result<Vec<String>, String>),
+    Solids(Result<Converted, String>),
     /// What another step did to the solids, or why that is not shown.
     Change(Role, Result<MeshChange, String>),
 }
@@ -115,7 +117,7 @@ pub(super) fn read(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> Option<
 #[derive(Default)]
 pub(super) struct Meshes {
     /// The solids of each conversion that comes over.
-    pub converted: BTreeMap<String, Vec<String>>,
+    pub converted: BTreeMap<String, Converted>,
     /// The steps that are left out, each with the reason.
     pub left_out: BTreeMap<String, &'static str>,
 }
@@ -142,9 +144,9 @@ pub(super) fn settle(plan: &mut Plan<'_>, shown: &BTreeMap<String, Shown>) {
         let mut later: BTreeSet<Option<&str>> = BTreeSet::new();
         for id in scope.members.iter().rev().filter(|id| active(id)) {
             match shown.get(id) {
-                Some(Shown::Solids(Ok(bodies))) => {
+                Some(Shown::Solids(Ok(solids))) => {
                     later.insert(plan.component(id));
-                    found.converted.insert(id.clone(), bodies.clone());
+                    found.converted.insert(id.clone(), solids.clone());
                 }
                 Some(Shown::Solids(Err(why))) => {
                     stops.insert(
@@ -167,11 +169,11 @@ pub(super) fn settle(plan: &mut Plan<'_>, shown: &BTreeMap<String, Shown>) {
             }
         }
     }
-    for (id, bodies) in &found.converted {
+    for (id, solids) in &found.converted {
         let row = json!({"kind": "base_feature", "value": {
             "bodies": {"kind": "resolved",
-                "value": {"bodies": bodies, "native": "design stored bodies"}},
-            CONVERTED: true}});
+                "value": {"bodies": solids.bodies, "native": "design stored bodies"}},
+            CONVERTED: true, AS_IT_ENDS: solids.as_it_ends}});
         plan.imported.insert(id.clone(), Ok(row));
     }
     for (id, reason) in stops {

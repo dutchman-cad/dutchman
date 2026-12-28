@@ -933,7 +933,7 @@ fn assert_converted_as_stored(report: &Report) {
     let step = step_named(outcome, "Convert Mesh1");
     assert_eq!(step.status, FeatureStatus::Mapped, "{:?}", step.reason);
     assert_eq!(step.reason.as_deref(), Some(dutchman_core::CONVERTED_MESH));
-    assert!(step.is_converted_mesh());
+    assert!(step.converted_mesh && step.is_converted_mesh());
     let notes: Vec<_> = report
         .losses()
         .iter()
@@ -975,8 +975,18 @@ fn a_later_cut_works_on_the_stored_solid_of_a_converted_mesh() {
     );
 }
 
+/// The design has a history of which nothing is rebuilt: it is not a design without one.
+fn assert_nothing_rebuilt(outcome: &dutchman_core::Outcome) {
+    assert_eq!(outcome.mode, dutchman_core::Mode::Import);
+    let dutchman_core::Check::Flattened(why) = &outcome.check else {
+        unreachable!("{:?}", outcome.check)
+    };
+    assert!(why.contains("none of its steps is rebuilt"), "{why}");
+    assert!(!why.contains("no feature history"), "{why}");
+}
+
 #[test]
-fn a_design_that_ends_with_a_converted_mesh_is_a_stored_solid() {
+fn a_design_that_ends_with_a_converted_mesh_says_that_nothing_is_rebuilt() {
     let _integration_test = crate::parallel_test();
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     let (written, report) = converted_mesh_written(After::Nothing, &writer);
@@ -985,11 +995,42 @@ fn a_design_that_ends_with_a_converted_mesh_is_a_stored_solid() {
     let live: Vec<&Value> = live.map(|row| &row["type"]).collect();
     assert_eq!(live, ["import"]);
     let outcome = report.outcome().unwrap();
-    assert_eq!(outcome.mode, dutchman_core::Mode::Import);
-    let dutchman_core::Check::NotApplicable(why) = &outcome.check else {
-        unreachable!("{:?}", outcome.check)
-    };
-    assert!(why.contains("no feature history"), "{why}");
+    assert_nothing_rebuilt(outcome);
+    // The step still leads to the import that was written for it.
+    let id = written[0]["id"].as_u64().unwrap();
+    assert_eq!(step_named(outcome, "Convert Mesh1").output.ids, [id]);
+    let planned = writer.plan(&converted_mesh(After::Nothing), &mut Report::default());
+    assert_nothing_rebuilt(&planned);
+}
+
+/// Answers with a plate that isn't the solid of [`converted_mesh`], whatever it is asked.
+#[derive(Debug)]
+struct Wrong;
+
+impl SolidCraftEvaluator for Wrong {
+    fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+        let body = measured(CORNER_CUT);
+        let faces = body["faces"].clone();
+        Ok(json!({"bodies": [body], "timeline": [], "total": {"faces": faces}}))
+    }
+
+    fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+        Err("scripted host without commands".to_owned())
+    }
+}
+
+#[test]
+fn a_lone_converted_mesh_is_replayed_like_a_lone_base_feature() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new().evaluator(Arc::new(Wrong));
+    let (_, report) = converted_mesh_written(After::Nothing, &writer);
+    // Only the replay of the history says this, not the check of the written design.
+    let check = format!("{:?}", report.outcome().unwrap().check);
+    let mut said = report.losses().iter().map(|loss| loss.detail.as_str());
+    assert!(
+        check.contains("replay differs") || said.any(|text| text.contains("replay differs")),
+        "{report:?}"
+    );
 }
 
 #[test]
