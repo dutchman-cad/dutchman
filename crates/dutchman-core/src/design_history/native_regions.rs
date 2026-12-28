@@ -19,7 +19,11 @@ impl Sketches<'_> {
             None => None,
         };
         match Self::plain_region(&curves, point) {
-            Err(reason) if reason == REFUSAL => divided_region(&curves, point).ok_or(reason),
+            // Without a stated point, the only region left beside an open or refused outline is a
+            // guess: the outline may be the one the source used.
+            Err(reason) if reason == REFUSAL || point.is_some() => {
+                divided_region(&curves, point).ok_or(reason)
+            }
             found => found,
         }
     }

@@ -3,11 +3,17 @@
 //! Every curve becomes a chain of rational Bézier spans. A span lies inside the convex hull of
 //! its poles, so spans whose hulls are apart cannot meet. The others are halved until both are
 //! tiny, and each group of tiny spans that is left is one contact. An end of a curve that lies
-//! on the other one, or one clean crossing, gives a point; anything else is not decided.
-use super::{cross, dot, near, sub, EPS, P};
+//! on the other one, or one clean crossing, gives a point. A contact that is neither is a touch,
+//! or two shallow crossings, when the bends of the two curves prove it; anything else is not
+//! decided.
+use super::{cross, dot, near, sub, within, EPS, P};
 use crate::spline::{insert_spline_knot, restrict};
 use serde_json::Value;
 use std::f64::consts::FRAC_PI_2;
+#[path = "spline_rings.rs"]
+mod rings;
+#[path = "spline_touch.rs"]
+mod touch;
 
 /// Spans smaller than this are not halved any further, in millimeters.
 const TINY: f64 = 1e-5;
@@ -27,7 +33,7 @@ const MAX_DEPTH: usize = 120;
 /// Pairs of spans compared for one profile.
 pub(super) const BUDGET: usize = 1 << 20;
 
-const UNDECIDED: &str = "a spline touches or runs along another sketch curve, and the point where they meet is not decided; this profile is not supported yet";
+pub(super) const UNDECIDED: &str = "a spline touches or runs along another sketch curve, and the point where they meet is not decided; this profile is not supported yet";
 const TOO_MUCH: &str = "finding where the splines of this sketch meet its other curves takes too many steps; this profile is not supported yet";
 
 fn length(v: P) -> f64 {
@@ -76,16 +82,20 @@ impl Span {
         })
     }
     fn halves(&self) -> Option<[Self; 2]> {
+        self.split(0.5, (self.from + self.to) / 2.)
+    }
+    /// The two parts on either side of `share`, the fraction of the span at the parameter
+    /// `middle`.
+    fn split(&self, share: f64, middle: f64) -> Option<[Self; 2]> {
         let mut row = self.poles.clone();
         let mut left = vec![*row.first()?];
         let mut right = vec![*row.last()?];
         while row.len() > 1 {
-            row = blended(&row, 0.5);
+            row = blended(&row, share);
             left.push(*row.first()?);
             right.push(*row.last()?);
         }
         right.reverse();
-        let middle = (self.from + self.to) / 2.;
         Some([
             Self::new(left, self.from, middle)?,
             Self::new(right, middle, self.to)?,
@@ -292,25 +302,30 @@ impl Path {
     /// The parameter of a point on this curve. `None` when the point is not on it, or when the
     /// curve passes it more than once. The seam of a closed curve is its start.
     pub(super) fn parameter(&self, p: P) -> Option<f64> {
+        self.parameter_within(p, EPS)
+    }
+    /// The parameter of the nearest point of this curve to one that may lie `reach` beside it.
+    /// `None` when the curve passes the point more than once.
+    pub(super) fn parameter_within(&self, p: P, reach: f64) -> Option<f64> {
         let mut budget = BUDGET;
-        match self.passes(p, &mut budget).ok()?.as_slice() {
+        match self.passes(p, reach, &mut budget).ok()?.as_slice() {
             [once] => Some(*once),
             _ => None,
         }
     }
 
-    /// One parameter for each time the curve passes within the sketch tolerance of a point.
-    fn passes(&self, p: P, budget: &mut usize) -> Result<Vec<f64>, String> {
+    /// One parameter for each time the curve passes within `reach` of a point.
+    fn passes(&self, p: P, reach: f64, budget: &mut usize) -> Result<Vec<f64>, String> {
         let Some(point) = Span::new(vec![[p.0, p.1, 1.]], 0., 0.) else {
             return Ok(vec![]);
         };
-        let mut spans: Vec<Span> = contacts(&self.spans, &[point], budget)?
+        let mut spans: Vec<Span> = pairs(&self.spans, &[point], reach, budget)?
             .into_iter()
             .map(|(span, _)| span)
             .collect();
         spans.sort_by(|a, b| a.from.total_cmp(&b.from));
         // Between two spans of one pass the curve stays at the point.
-        let stays = |from: f64, to: f64| apart(self.at((from + to) / 2.), p) <= CROSSING;
+        let stays = |from: f64, to: f64| apart(self.at((from + to) / 2.), p) <= CROSSING.max(reach);
         let mut runs: Vec<(f64, f64)> = Vec::new();
         for span in &spans {
             match runs.last_mut() {
@@ -329,18 +344,19 @@ impl Path {
         }
         Ok(runs
             .into_iter()
-            .filter_map(|run| self.foot(p, run))
+            .filter_map(|run| self.foot(p, run, reach))
             .collect())
     }
 
-    /// The nearest point of the curve around `run`, if it is `p` within the sketch tolerance.
-    fn foot(&self, p: P, (from, to): (f64, f64)) -> Option<f64> {
-        if (from == self.low && near(self.at(self.low), p))
-            || (self.closed && to == self.high && near(self.at(self.high), p))
+    /// The nearest point of the curve around `run`, if `p` lies within `reach` of it. An end of
+    /// the curve that close is taken before any other point.
+    fn foot(&self, p: P, (from, to): (f64, f64), reach: f64) -> Option<f64> {
+        if (from == self.low && within(self.at(self.low), p, reach))
+            || (self.closed && to == self.high && within(self.at(self.high), p, reach))
         {
             return Some(self.low);
         }
-        if to == self.high && near(self.at(self.high), p) {
+        if to == self.high && within(self.at(self.high), p, reach) {
             return Some(self.high);
         }
         let mut t = (from + to) / 2.;
@@ -356,7 +372,7 @@ impl Path {
             }
             t = next;
         }
-        near(self.at(t), p).then_some(t)
+        within(self.at(t), p, reach).then_some(t)
     }
 
     fn ends(&self) -> Vec<P> {
@@ -370,17 +386,27 @@ impl Path {
 
 /// The pairs of tiny spans that may lie within the sketch tolerance of each other.
 fn contacts(a: &[Span], b: &[Span], budget: &mut usize) -> Result<Vec<(Span, Span)>, String> {
+    pairs(a, b, EPS, budget)
+}
+
+/// The pairs of tiny spans that may lie within `reach` of each other.
+fn pairs(
+    a: &[Span],
+    b: &[Span],
+    reach: f64,
+    budget: &mut usize,
+) -> Result<Vec<(Span, Span)>, String> {
     let mut found = Vec::new();
     for first in a {
         for second in b {
             *budget = budget.checked_sub(1).ok_or(TOO_MUCH)?;
-            if first.clear_of(second, EPS) {
+            if first.clear_of(second, reach) {
                 continue;
             }
             let mut pending = vec![(first.clone(), second.clone(), 0)];
             while let Some((a, b, depth)) = pending.pop() {
                 *budget = budget.checked_sub(1).ok_or(TOO_MUCH)?;
-                if a.clear_of(&b, EPS) {
+                if a.clear_of(&b, reach) {
                     continue;
                 }
                 if (a.size <= TINY && b.size <= TINY) || depth >= MAX_DEPTH {
@@ -403,6 +429,15 @@ fn contacts(a: &[Span], b: &[Span], budget: &mut usize) -> Result<Vec<(Span, Spa
     Ok(found)
 }
 
+/// A point where two curves meet.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Met {
+    pub(super) at: P,
+    /// The curves cross here and again a little farther on, and in between they part by no more
+    /// than the sketch tolerance: the middle of the one touch the two crossings can stand for.
+    pub(super) touch: Option<P>,
+}
+
 /// The one crossing near two parameters. `None` inside when an open curve ends before it.
 fn crossing(a: &Path, b: &Path, start: (f64, f64)) -> Result<Option<P>, String> {
     let (mut s, mut t) = start;
@@ -413,7 +448,7 @@ fn crossing(a: &Path, b: &Path, start: (f64, f64)) -> Result<Option<P>, String> 
             t.clamp(path.low, path.high)
         }
     };
-    let mut best = (f64::INFINITY, (f64::NAN, f64::NAN));
+    let mut best = (f64::INFINITY, (f64::NAN, f64::NAN), false);
     for _ in 0..64 {
         let ((p, along), (q, other)) = (
             a.evaluate(s).ok_or(UNDECIDED)?,
@@ -421,7 +456,7 @@ fn crossing(a: &Path, b: &Path, start: (f64, f64)) -> Result<Option<P>, String> 
         );
         let gap = sub(q, p);
         if length(gap) < best.0 {
-            best = (length(gap), p);
+            best = (length(gap), p, touch::settled(length(gap), along, other));
         }
         let turn = cross(along, other);
         let next = (
@@ -433,7 +468,7 @@ fn crossing(a: &Path, b: &Path, start: (f64, f64)) -> Result<Option<P>, String> 
         }
         (s, t) = next;
     }
-    if best.0 <= EPS / 100. {
+    if best.2 {
         return Ok(Some(best.1));
     }
     let stopped = |path: &Path, t: f64| !path.closed && (t == path.low || t == path.high);
@@ -443,9 +478,9 @@ fn crossing(a: &Path, b: &Path, start: (f64, f64)) -> Result<Option<P>, String> 
     Err(UNDECIDED.into())
 }
 
-/// The points where two bounded curves meet, each once. A tangential contact away from the
-/// ends of both curves, and curves that run along each other, are refused.
-pub(super) fn meet(a: &Path, b: &Path, budget: &mut usize) -> Result<Vec<P>, String> {
+/// The points where two bounded curves meet, each once. Curves that run along each other, and
+/// a contact whose kind the curves do not prove, are refused.
+pub(super) fn meet(a: &Path, b: &Path, budget: &mut usize) -> Result<Vec<Met>, String> {
     let mut left = contacts(&a.spans, &b.spans, budget)?;
     if left.is_empty() {
         return Ok(vec![]);
@@ -453,12 +488,12 @@ pub(super) fn meet(a: &Path, b: &Path, budget: &mut usize) -> Result<Vec<P>, Str
     let mut ends = Vec::new();
     for (one, other) in [(a, b), (b, a)] {
         for end in one.ends() {
-            if !other.passes(end, budget)?.is_empty() {
+            if !other.passes(end, EPS, budget)?.is_empty() {
                 ends.push(end);
             }
         }
     }
-    let mut points: Vec<P> = Vec::new();
+    let mut points: Vec<Met> = Vec::new();
     while let Some(first) = left.pop() {
         // One contact: the spans that follow each other from here.
         let mut group = vec![first];
@@ -484,13 +519,16 @@ pub(super) fn meet(a: &Path, b: &Path, budget: &mut usize) -> Result<Vec<P>, Str
             },
         );
         let extent = apart(low, high);
-        let mut found: Vec<P> = ends
+        let mut found: Vec<Met> = ends
             .iter()
-            .copied()
             .filter(|end| {
                 group
                     .iter()
-                    .any(|(span, _)| apart(span.start(), *end) <= 4. * TINY)
+                    .any(|(span, _)| apart(span.start(), **end) <= 4. * TINY)
+            })
+            .map(|end| Met {
+                at: *end,
+                touch: None,
             })
             .collect();
         if found.is_empty() {
@@ -507,16 +545,18 @@ pub(super) fn meet(a: &Path, b: &Path, budget: &mut usize) -> Result<Vec<P>, Str
             }
             let steep = least >= STEEP || most <= -STEEP;
             if extent > CROSSING || !steep {
-                return Err(UNDECIDED.into());
+                found = touch::decide(a, b, &group)?;
+            } else {
+                let (one, other) = group.first().ok_or(UNDECIDED)?;
+                let start = ((one.from + one.to) / 2., (other.from + other.to) / 2.);
+                let at = crossing(a, b, start)?;
+                found.extend(at.map(|at| Met { at, touch: None }));
             }
-            let (one, other) = group.first().ok_or(UNDECIDED)?;
-            let start = ((one.from + one.to) / 2., (other.from + other.to) / 2.);
-            found.extend(crossing(a, b, start)?);
         } else if extent > RUN_IN {
             return Err(UNDECIDED.into());
         }
         for p in found {
-            if !points.iter().any(|q| near(*q, p)) {
+            if !points.iter().any(|q| near(q.at, p.at)) {
                 points.push(p);
             }
         }
@@ -549,8 +589,11 @@ mod tests {
         Path::conic(center, (radius, 0.), (0., radius), 0., TAU, true).unwrap()
     }
     fn hits(a: &Path, b: &Path) -> Vec<P> {
-        let mut points = meet(a, b, &mut { BUDGET }).unwrap();
-        let mut other = meet(b, a, &mut { BUDGET }).unwrap();
+        let met = |a, b| -> Vec<P> {
+            let met = meet(a, b, &mut { BUDGET }).unwrap();
+            met.into_iter().map(|met| met.at).collect()
+        };
+        let (mut points, mut other) = (met(a, b), met(b, a));
         for points in [&mut points, &mut other] {
             points.sort_by(|p, q| p.0.total_cmp(&q.0));
         }
@@ -596,15 +639,75 @@ mod tests {
     }
 
     #[test]
-    fn a_tangent_and_an_overlap_are_not_decided() {
-        // The top of this parabola is at (1, 1).
+    fn a_touch_between_the_ends_is_one_point() {
+        // The top of this parabola, v = 1 - (u - 1)², is at (1, 1).
         let hill = bezier(&[(0., 0.), (1., 2.), (2., 0.)]);
         let level = |v: f64| line((-1., v), (3., v));
-        undecided(&hill, &level(1.));
+        // From above, from the side, by a circle on either side, and by another spline.
+        for other in [
+            level(1.),
+            line((3., 1.), (-1., 1.)),
+            line((0., 0.25), (1., 1.25)),
+            circle((1., 2.), 1.),
+            circle((1., 0.8), 0.2),
+            bezier(&[(0., 2.), (1., 0.), (2., 2.)]),
+        ] {
+            assert_eq!(hits(&hill, &other).len(), 1, "{other:?}");
+        }
+        assert!(near(hits(&hill, &level(1.))[0], (1., 1.)));
+        assert!(near(
+            hits(&hill, &line((0., 0.25), (1., 1.25)))[0],
+            (0.5, 0.75)
+        ));
+        // Just above the hill, and just through its top.
         assert!(hits(&hill, &level(1. + 1e-5)).is_empty());
-        assert_eq!(hits(&hill, &level(1. - 1e-5)).len(), 2);
-        undecided(&hill, &circle((1., 2.), 1.));
+        for depth in [1e-5, 1e-6, 4e-8, 1e-9] {
+            let points = hits(&hill, &level(1. - depth));
+            assert_eq!(points.len(), 2, "{depth}");
+            for (p, side) in points.iter().zip([-1., 1.]) {
+                assert!((p.0 - 1. - side * f64::sqrt(depth)).abs() < 1e-7, "{depth}");
+            }
+        }
+        // Only two crossings with no more than the tolerance between them can be one touch.
+        let twins = |depth: f64| {
+            let met = meet(&hill, &level(1. - depth), &mut { BUDGET }).unwrap();
+            met.iter()
+                .filter(|met| met.touch.is_some_and(|p| near(p, (1., 1.))))
+                .count()
+        };
+        assert_eq!((twins(4e-8), twins(1e-6)), (2, 0));
+    }
+
+    #[test]
+    fn a_touch_at_the_seam_of_a_closed_curve_is_one_point() {
+        let round = circle((4., 1.), 1.);
+        let points = hits(&round, &line((5., -4.), (5., 6.)));
+        assert_eq!(points.len(), 1);
+        assert!(near(points[0], (5., 1.)));
+        // Both curves have their seam there: the circle inside the ellipse is tangent to it.
+        let oval = Path::conic((0., 1.), (5., 0.), (0., 4.), 0., TAU, true).unwrap();
+        let points = hits(&round, &oval);
+        assert_eq!(points.len(), 1);
+        assert!(near(points[0], (5., 1.)));
+    }
+
+    #[test]
+    fn a_shallow_single_crossing_is_one_point() {
+        // v = u² / 10000 meets v = u / 2000 at u = 0, at an angle of 0.0005, and at u = 5,
+        // which is past its end.
+        let slow = bezier(&[(-1., 1e-4), (0., -1e-4), (1., 1e-4)]);
+        let points = hits(&slow, &line((-1., -5e-4), (1., 5e-4)));
+        assert_eq!(points.len(), 1);
+        assert!(near(points[0], (0., 0.)));
+    }
+
+    #[test]
+    fn an_overlap_is_not_decided() {
+        let hill = bezier(&[(0., 0.), (1., 2.), (2., 0.)]);
         undecided(&hill, &hill);
+        // This circle bends as the top of the hill does: it stays on it for longer than any
+        // touch, and neither curve bends more than the other.
+        undecided(&hill, &circle((1., 0.5), 0.5));
         undecided(
             &bezier(&[(0., 0.), (1., 1.), (2., 2.)]),
             &line((1., 1.), (5., 5.)),
@@ -671,6 +774,19 @@ mod tests {
     }
 
     #[test]
+    fn a_point_beside_the_curve_has_a_parameter_only_within_the_reach() {
+        let hill = bezier(&[(0., 0.), (1., 2.), (2., 0.)]);
+        // Straight above and below the top, the top is the nearest point.
+        for v in [1. + 5e-5, 1. - 5e-5] {
+            assert!((hill.parameter_within((1., v), 1e-4).unwrap() - 0.5).abs() < 1e-9);
+            assert_eq!(hill.parameter_within((1., v), 1e-5), None);
+            assert_eq!(hill.parameter((1., v)), None);
+        }
+        // An end that close is that end.
+        assert_eq!(hill.parameter_within((-5e-5, 0.), 1e-4), Some(0.));
+    }
+
+    #[test]
     fn the_work_is_bounded() {
         let mut budget = 40;
         assert_eq!(
@@ -678,5 +794,50 @@ mod tests {
             TOO_MUCH
         );
         assert!(Path::line((0., 0.), (1e9, 0.)).is_none());
+    }
+
+    #[test]
+    fn a_spline_turns_around_the_points_inside_it() {
+        let drop = bezier(&[(0., 0.), (6., 4.), (-6., 4.), (0., 0.)]);
+        assert!(drop.simple(&mut { BUDGET }));
+        assert!((drop.turn((0., 1.5)).abs() - TAU).abs() < 1e-9);
+        for outside in [(0., -1.), (5., 1.), (0., 3.5)] {
+            assert!(drop.turn(outside).abs() < 1e-9);
+        }
+        assert!(drop.turn(drop.at(0.3)).is_nan());
+        // u = 18 t (1 - t)(1 - 2t) and v = 12 t (1 - t): twice the area is 432 ∫ t²(1 - t)² dt.
+        let (twice, doubt) = drop.sweep((3., -7.));
+        assert!((twice.abs() - 14.4).abs() <= doubt && doubt < 1e-2);
+    }
+
+    #[test]
+    fn a_spline_that_crosses_itself_is_not_simple() {
+        let simple = |poles: &[P]| bezier(poles).simple(&mut { BUDGET });
+        assert!(simple(&[(0., 0.), (1., 3.), (2., -3.), (3., 0.)]));
+        assert!(!simple(&[(0., 0.), (5., 4.), (-4., 4.), (1., 0.)]));
+        assert!(!simple(&[(0., 0.), (4., 0.), (1., 0.)]));
+    }
+
+    #[test]
+    fn a_part_of_a_spline_keeps_its_parameters() {
+        let wave = wave();
+        let part = wave.part(0.2, 0.7).unwrap();
+        assert_eq!(part.bounds(), (0.2, 0.7));
+        for t in [0.2, 0.45, 0.7] {
+            assert!(near(part.at(t), wave.at(t)));
+        }
+        assert!(wave.part(0.7, 0.2).is_none() && wave.part(0.5, 1.5).is_none());
+    }
+
+    #[test]
+    fn a_spline_drawn_backwards_is_the_same_course() {
+        let poles = [(0., 0.), (1., 3.), (2., -3.), (3., 0.5)];
+        let mut back = poles;
+        back.reverse();
+        let one = bezier(&poles);
+        assert_eq!(one.same_course(&bezier(&poles)), Some(false));
+        assert_eq!(one.same_course(&bezier(&back)), Some(true));
+        back[1].1 += 1e-3;
+        assert_eq!(one.same_course(&bezier(&back)), None);
     }
 }

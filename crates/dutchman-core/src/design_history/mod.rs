@@ -436,8 +436,13 @@ fn states_no_history(design: &Value) -> bool {
         })
 }
 
-fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
-    let sketches = sketch::Sketches::new(design);
+/// `linear` is the tolerance the source states, as [`stated_tolerance`] gives it.
+fn project_without_history(
+    design: &Value,
+    linear: f64,
+    report: &mut Report,
+) -> Option<(Value, Projected)> {
+    let sketches = sketch::Sketches::new(design).closed_within(linear);
     let mut rows = Vec::new();
     let mut entities = Vec::new();
     for record in json::rows(design, "sketches") {
@@ -564,6 +569,25 @@ struct Rewritten {
     links: Option<Links>,
 }
 
+/// The linear tolerance the source file states, in millimeters. Zero when the model only has the
+/// reader's default, which says nothing about the source.
+fn stated_tolerance(ir: &CadIr, design: &Value) -> f64 {
+    // Only Fusion's reader has been checked to use this tolerance for sketch closure.
+    // IDs carry the codec namespace; mixed or unstated sources keep the strict proof.
+    let mut sketches = json::rows(design, "sketches").peekable();
+    if sketches.peek().is_none()
+        || !sketches.all(|sketch| text(sketch, "id").is_some_and(|id| id.starts_with("f3d:")))
+    {
+        return 0.0;
+    }
+    let stated = ir.tolerances.linear.get();
+    if stated == cadmpeg_ir::units::Tolerances::default().linear.get() {
+        0.0
+    } else {
+        stated
+    }
+}
+
 /// [`project_design`], with the plan the rows were built from. A design saved without history
 /// has rows for its sketches and no plan. The plan's input topologies are in the rows.
 fn project_planned<'a>(
@@ -573,7 +597,7 @@ fn project_planned<'a>(
     report: &mut Report,
 ) -> Option<(Value, Projected, Option<Plan<'a>>)> {
     if states_no_history(design) {
-        return project_without_history(design, report)
+        return project_without_history(design, stated_tolerance(ir, design), report)
             .map(|(rows, projected)| (rows, projected, None));
     }
     if ir.design.features.is_empty() {
@@ -767,7 +791,8 @@ fn project_planned<'a>(
     plan.body_targets = body_targets;
     // Attached sketches may pick a linked plane rather than carry a second copy of its solved
     // frame. Give the sketch reader the same proven plane.
-    let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
+    let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes())
+        .closed_within(stated_tolerance(ir, design));
     let binder = parameters::Binder::new(design);
     plan.stored_regions = stored_profile::collect(&plan, &sketches, &binder, &outputs_index);
     outputs_index.release_states();
