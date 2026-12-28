@@ -18,7 +18,7 @@ const ASSUMED: &str = "the reader only assumed a stored state beside it";
 /// The most records (faces, edges, points and so on, about ten to a triangle) that are read of
 /// the solids beside a step on a mesh, and of those a conversion makes. A guard, not a
 /// measurement: nothing is copied for the comparison.
-const MOST_RECORDS: usize = 600_000;
+const MOST_RECORDS: usize = 200_000;
 
 /// What a step did to the solids, as the states on both sides of it show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

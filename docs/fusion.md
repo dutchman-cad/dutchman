@@ -370,7 +370,7 @@ removes none, each new body is a complete closed solid of the step's own compone
 reader (cadmpeg) didn't assume one of these states. Each of several conversions takes only the
 solids it added. An open mesh becomes a surface in Fusion; that stops the history. So do a
 missing state, a cavity that STEP can't hold, and a solid that is too large to check: at most
-600,000 records are read of the converted solid (about 60,000 triangles), and as many of the
+200,000 records are read of the converted solid (about 20,000 triangles), and as many of the
 solids that were there before it. Only the first is a reason to make the mesh coarser.
 
 When the design ends with the conversion and no other step maps, nothing is rebuilt: the report
