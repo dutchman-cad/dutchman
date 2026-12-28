@@ -22,6 +22,7 @@ impl SharedBodies {
     ) {
         let bodies: HashMap<&str, usize> = bodies.map(|id| (id, self.number(id))).collect();
         let mut holder = bodies.clone();
+        holder.reserve(owned.size_hint().0);
         for (record, owner) in owned {
             if bodies.contains_key(record) {
                 continue;
