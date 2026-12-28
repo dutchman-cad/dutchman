@@ -58,6 +58,7 @@ pub use input_edges::{resolved_blend_input, BlendStates, FeatureOrder};
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
+pub use ir_retain::drop_constructions;
 pub mod ir_wire;
 mod joints;
 mod locate;
