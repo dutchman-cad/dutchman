@@ -840,12 +840,16 @@ pub fn with_bodies(model: &Model, bodies: &[&str], name: String) -> Result<Model
     assembly::geometry_only(model, &document, bodies, name)
 }
 
+/// Takes the part holding only the bodies it is handed, under the name it is handed; why such a
+/// part cannot stand alone, else.
+pub type TakePart<'a> = dyn Fn(&[&str], String) -> Result<Model, String> + 'a;
+
 /// [`with_bodies`] for several parts of one model: `each` gets a function that takes the bodies
 /// and the name of a part. The document and its history are read once for all of them, which for
 /// a large design takes far longer than a part does.
 pub fn with_body_parts<T>(
     model: &Model,
-    each: impl FnOnce(&dyn Fn(&[&str], String) -> Result<Model, String>) -> T,
+    each: impl FnOnce(&TakePart<'_>) -> T,
 ) -> Result<T, String> {
     let document = crate::ir_wire::model_to_value(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_parts(model, &document, each)

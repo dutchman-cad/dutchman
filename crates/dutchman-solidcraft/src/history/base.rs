@@ -2296,10 +2296,7 @@ pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String
 }
 
 /// [`restate`] with `take`, which gives the part holding only the bodies it is handed.
-fn restate_from(
-    history: &mut History,
-    take: &dyn Fn(&[&str], String) -> Result<Model, String>,
-) -> Result<(), String> {
+fn restate_from(history: &mut History, take: &dutchman_core::TakePart<'_>) -> Result<(), String> {
     for feature in &mut history.features {
         let Some(fields) = feature.as_object_mut() else {
             continue;

@@ -5246,7 +5246,7 @@ pub(crate) fn geometry_only(
 pub(crate) fn geometry_parts<T>(
     model: &Model,
     document: &Value,
-    each: impl FnOnce(&dyn Fn(&[&str], String) -> Result<Model, String>) -> T,
+    each: impl FnOnce(&crate::TakePart<'_>) -> T,
 ) -> Result<T, String> {
     let slices = slicing::Index::value(document)?;
     Ok(each(&|bodies, name| {
