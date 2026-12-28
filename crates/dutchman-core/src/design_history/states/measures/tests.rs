@@ -927,3 +927,22 @@ fn the_shapes_around_a_step_are_measured_for_the_proof_of_a_cut() {
     let cube = touched.after[CUBE];
     assert!(cube.bounds.is_some() && cube.volume.is_some());
 }
+
+#[test]
+fn a_pass_over_many_faces_measures_the_same_on_one_thread_and_on_several() {
+    let (cube, _) = fixture("generated_unit_cube.f3d");
+    let mut wire = crate::ir_wire::to_value(&cube.ir).unwrap();
+    let one = wire["geometry"].clone();
+    let many = (1u32..=12).fold(one.clone(), |all, n| {
+        let next = moved(&one, &format!("synthetic:cube{n}:"), f64::from(n) * 100.0);
+        both(&all, &next)
+    });
+    wire["geometry"] = many;
+    let ir: CadIr = crate::ir_wire::from_value(wire).unwrap();
+    assert!(ir.geometry.faces.len() >= super::LARGE_PASS);
+    let single = cadmpeg_core::parallelism::serially(|| super::measure(&ir, ir.geometry.clone()));
+    let several = super::measure(&ir, ir.geometry.clone());
+    assert_eq!(single.len(), 13);
+    assert!(single.iter().all(|body| body.volume.is_some()));
+    assert_eq!(single, several);
+}
