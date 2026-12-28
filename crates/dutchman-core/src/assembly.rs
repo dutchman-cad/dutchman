@@ -56,7 +56,7 @@ pub use linked_copy::{LinkedBody, LinkedCopy, MirrorPlane};
 use crate::locate::Finder;
 #[cfg(test)]
 use crate::locate::PartSearch;
-use crate::placement::{compose, inverse, Placement3x4, IDENTITY};
+use crate::placement::{clean, compose, inverse, Placement3x4, IDENTITY};
 use crate::{Completeness, Error, Format, LeftOutGroup, Model, Report, Severity, Stage};
 
 /// The most part files one assembly may bring in.
@@ -3702,7 +3702,9 @@ fn set_world_at(assembly: &mut Assembly, path: &[usize], world: &Placement3x4) {
         level = next;
     }
     if let Some(placement) = level.placements.get_mut(*last) {
-        placement.transform = compose(&inverse(&parent), world);
+        // `inverse` is exact only for a clean rotation, so rounding left in here would grow with
+        // every move.
+        placement.transform = clean(&compose(&inverse(&parent), world));
     }
 }
 
@@ -15796,6 +15798,50 @@ mod tests {
         assert_eq!(sides, [(vec![0], vec![0, 0])]);
         let second = world_at(&assembly, &[1]).unwrap();
         assert!(near(&second, &at([100.0, 0.0, 0.0], 0.0)), "{second:?}");
+    }
+
+    #[test]
+    fn moving_a_holder_and_putting_its_part_back_many_times_keeps_both_rigid() {
+        use crate::placement::{rigid, MIRROR_X};
+        // A turn as a file stores it, with the last bits of one axis rounded up.
+        let mut turned = at([5.0, -3.0, 2.0], 0.3);
+        turned[2][2] = 1.0 + 2.0 * f64::EPSILON;
+        for (start, mirrored) in [(turned, false), (compose(&turned, &MIRROR_X), true)] {
+            let model = nested(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 5.0),
+                    placed(1, "block", inside(0), 20.0),
+                ])),
+            );
+            let mut assembly = local_components(&model).unwrap().unwrap().0;
+            set_world_at(&mut assembly, &[0], &start);
+            let part = world_at(&assembly, &[0, 0]).unwrap();
+            for _ in 0..40 {
+                let now = world_at(&assembly, &[0, 0]).unwrap();
+                set_world_at(&mut assembly, &[0], &now);
+                set_world_at(&mut assembly, &[0, 0], &now);
+            }
+            for path in [vec![0], vec![0, 0]] {
+                let world = world_at(&assembly, &path).unwrap();
+                assert_eq!(rigid(&world).map(|(_, mirrored)| mirrored), Ok(mirrored));
+                for (row, expected) in world.iter().zip(part) {
+                    for (value, expected) in row.iter().zip(expected) {
+                        assert!((value - expected).abs() < 1e-9, "{path:?} {world:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_scaled_placement_put_back_stays_scaled() {
+        let model = nested(false, Some(json!([placed(0, "frame", root(), 5.0)])));
+        let mut assembly = local_components(&model).unwrap().unwrap().0;
+        let mut scaled = at([5.0, 0.0, 0.0], 0.0);
+        scaled[0][0] = 1.01;
+        set_world_at(&mut assembly, &[0], &scaled);
+        assert_eq!(world_at(&assembly, &[0]), Some(scaled));
     }
 
     #[test]
