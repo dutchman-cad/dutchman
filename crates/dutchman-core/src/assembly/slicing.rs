@@ -335,6 +335,10 @@ impl<'a> Index<'a> {
                 "faces" => row.get("shell"),
                 "feature_input_topologies" => row.get("input_of"),
                 "feature_result_topologies" => row.get("output_of"),
+                // A construction names the surface or curve it makes, which need not name it
+                // back.
+                "procedural_surfaces" => row.get("surface"),
+                "procedural_curves" => row.get("curve"),
                 _ => None,
             };
             if let Some(parent) = parent.and_then(Value::as_str) {
