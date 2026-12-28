@@ -1285,7 +1285,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `missing_geometry.parts[].missing_bodies[].name` | string | The body's name. | For each named body. |
 | `missing_geometry.parts[].missing_bodies[].reason` | string or null | `faces_do_not_fit` or `solid_not_closed`; null when SolidCraft gives no reason of these. | For each named body. |
 | `missing_geometry.parts[].name` | string | Part or body name. | For each affected part. |
-| `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces. | For each affected part. |
+| `missing_geometry.parts[].open_solids` | unsigned integer | Source solids that open as surfaces, also when we left out one of their faces while reading the file. | For each affected part. |
 | `missing_geometry.parts[].preview_area_mm2` | number or null | Area of the file's own preview, when it is clearly more than the result's. | For each affected part. |
 | `missing_geometry.parts[].preview_size_mm` | array or null | X, Y, and Z size of the file's own preview, when it is clearly larger than the result. | For each affected part. |
 | `missing_geometry.parts[].solids` | unsigned integer | Source solid count. | For each affected part. |

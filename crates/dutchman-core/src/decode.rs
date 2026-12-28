@@ -1635,7 +1635,15 @@ fn decode_native(
     if let Some(planning) = planning {
         planning.check_time()?;
     }
+    let open_bodies = crate::open_bodies::find(&ir, &decode_report.losses);
+    let bodies = if open_bodies.is_empty() {
+        Default::default()
+    } else {
+        let bodies = ir.geometry.bodies.iter();
+        bodies.map(|body| body.id.to_string()).collect()
+    };
     drop_removed_bodies(&mut ir, report);
+    crate::open_bodies::record(open_bodies, &bodies, &ir, report);
     let configuration_geometry = if format == Format::SolidWorksPart {
         retain_configuration_geometry(&ir)
     } else {

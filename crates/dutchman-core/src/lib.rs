@@ -25,6 +25,7 @@ mod companion;
 pub mod contents;
 mod decode;
 mod flexible_parts;
+mod open_bodies;
 mod removed_note;
 #[doc(hidden)]
 pub use decode::check_design;
