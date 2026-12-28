@@ -2404,6 +2404,33 @@ impl<'a> StateIndex<'a> {
     /// faces. Refused unless both states are stored and current, every other body is unchanged,
     /// and each piece states its shape.
     pub fn pieces_of(&self, feature: &str, body: &str) -> Result<Vec<StoredPiece>, String> {
+        self.pieces_left(feature, &[body]).map(|(_, pieces)| pieces)
+    }
+
+    /// [`Self::pieces_of`] for a step that works on all of `cut` at once: each of these bodies as
+    /// it was before the step, in the same order, and all the pieces the step left of them.
+    pub fn pieces_of_several(
+        &self,
+        feature: &str,
+        cut: &[&str],
+    ) -> Result<(Vec<StoredPiece>, Vec<StoredPiece>), String> {
+        let (before, pieces) = self.pieces_left(feature, cut)?;
+        let records = before.state.records();
+        let whole = cut.iter().map(|id| {
+            let row = records.bodies.iter().find(|row| row.id.as_str() == *id)?;
+            stored_piece(records, row, &before.faces(id))
+        });
+        let whole = whole
+            .collect::<Option<Vec<_>>>()
+            .ok_or("the state before it does not state the shape of every body it cuts")?;
+        Ok((whole, pieces))
+    }
+
+    fn pieces_left(
+        &self,
+        feature: &str,
+        cut: &[&str],
+    ) -> Result<(Rc<StoredState>, Vec<StoredPiece>), String> {
         const UNSTORED: &str = "the source does not store the bodies before and after it";
         let current = |evaluation: &&Evaluation| {
             evaluation.status == cadmpeg_ir::design::evaluation::EvaluationStatus::Current
@@ -2435,23 +2462,26 @@ impl<'a> StateIndex<'a> {
             bodies.map(|body| body.id.as_str().to_owned()).collect()
         };
         let (held, left) = (ids(&before), ids(&after));
-        if !held.contains(body) {
+        if !cut.iter().all(|body| held.contains(*body)) {
             return Err("the body it cuts is not in the state before it".into());
         }
-        if held
-            .iter()
-            .any(|id| id != body && (!left.contains(id) || before.faces(id) != after.faces(id)))
-        {
+        if held.iter().any(|id| {
+            !cut.contains(&id.as_str())
+                && (!left.contains(id) || before.faces(id) != after.faces(id))
+        }) {
             return Err("another body changes in the same step".into());
         }
-        if left.contains(body) && before.faces(body) == after.faces(body) {
+        if cut
+            .iter()
+            .any(|body| left.contains(*body) && before.faces(body) == after.faces(body))
+        {
             return Err("the state after it still holds the whole body".into());
         }
         let records = after.state.records();
         let mut pieces = Vec::new();
         for row in &records.bodies {
             let id = row.id.as_str();
-            if id != body && held.contains(id) {
+            if !cut.contains(&id) && held.contains(id) {
                 continue;
             }
             pieces.push(
@@ -2462,7 +2492,7 @@ impl<'a> StateIndex<'a> {
         if pieces.is_empty() {
             return Err("the state after it holds no piece of the body".into());
         }
-        Ok(pieces)
+        Ok((before, pieces))
     }
 
     /// Counts of the stored model bodies immediately before and after a feature.
