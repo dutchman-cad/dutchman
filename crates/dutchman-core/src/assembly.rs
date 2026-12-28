@@ -11686,6 +11686,92 @@ mod tests {
         }
     }
 
+    /// A wall swept along a free curve has no solved surface: only its construction holds the
+    /// shape, and it names the surface, not the other way round. A part cut without the
+    /// construction loses the face when it is written.
+    #[test]
+    fn a_slice_keeps_the_construction_of_an_unsolved_surface() {
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut swept = |surface: &Value| {
+            let surface = surface.as_str().unwrap();
+            let directrix = format!("{surface}:directrix");
+            let mut curve = wire["geometry"]["curves"][0].clone();
+            curve["id"] = json!(directrix);
+            wire["geometry"]["curves"]
+                .as_array_mut()
+                .unwrap()
+                .push(curve);
+            let construction = format!("{surface}:construction");
+            let row = json!({"id": construction, "surface": surface, "definition": {
+                "kind": "extrusion", "directrix": directrix,
+                "direction": {"x": 0.0, "y": 0.0, "z": 1.0}}});
+            let rows = &mut wire["geometry"]["procedural_surfaces"];
+            match rows.as_array_mut() {
+                Some(rows) => rows.push(row),
+                None => *rows = json!([row]),
+            }
+            (construction, directrix)
+        };
+        let face = model.ir.geometry.faces[0].surface.as_str().to_owned();
+        let kept = swept(&json!(face));
+        // The same on a surface no face of the part uses.
+        let other = swept(&json!("synthetic:test:surface#other"));
+        for row in wire["geometry"]["surfaces"].as_array_mut().unwrap() {
+            if row["id"] == json!(face) {
+                row["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
+            }
+        }
+        let mut spare = wire["geometry"]["surfaces"][0].clone();
+        spare["id"] = json!("synthetic:test:surface#other");
+        spare["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
+        wire["geometry"]["surfaces"]
+            .as_array_mut()
+            .unwrap()
+            .push(spare);
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..model
+        };
+        assert_eq!(model.ir.geometry.procedural_surfaces.len(), 2);
+        let body = model.ir.geometry.bodies[0].id.as_str();
+
+        let document = placed_document(&model);
+        let expanded = only(
+            &model,
+            &document,
+            &[body],
+            HistoryOwner::Unknown,
+            "Block".to_owned(),
+        )
+        .unwrap();
+        let text = crate::ir_wire::to_string(&model.ir).unwrap();
+        let packed = slicing::Packed::read(&text).unwrap();
+        let mut document = packed.document().unwrap();
+        products::project(&mut document["model"]).unwrap();
+        let index = slicing::Index::packed(&packed, &document).unwrap();
+        let compact = only_indexed(
+            &model,
+            &index,
+            &[body],
+            HistoryOwner::Unknown,
+            "Block".to_owned(),
+        )
+        .unwrap();
+        for part in [expanded, compact] {
+            let geometry = &part.ir.geometry;
+            let constructions: Vec<&str> = geometry
+                .procedural_surfaces
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect();
+            assert_eq!(constructions, [kept.0.as_str()]);
+            let has = |id: &str| geometry.curves.iter().any(|curve| curve.id.as_str() == id);
+            assert!(has(&kept.1), "the construction keeps its base curve");
+            assert!(!has(&other.1));
+        }
+    }
+
     #[test]
     fn compact_component_rows_keep_headers_history_placements_and_arena_order() {
         for mut model in [
