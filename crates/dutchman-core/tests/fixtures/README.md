@@ -836,3 +836,11 @@ shared box edges, outward face loops, one closed solid shell, and separate open 
 shells. No CAD file or geometry from an example or private design is copied. The core,
 CLI, and SolidCraft tests use this generator for source-kind reporting and repeated,
 translated, and rotated assembly placements.
+
+The Move Face tests `shifted_block_end` and `solidcraft_moves_a_block_end_without_shearing_its_walls`
+in `dutchman-solidcraft/tests/all/history.rs` build a rectangular block with the existing synthetic
+sketch and prism helpers. Their dimensions are a hand-drawn example, and their expected volume
+is the product of its three sides after the move. The round-face and separate-face tests in
+`history/move_face.rs` and `history/face_profile/moved/tests.rs` build their own edges and surfaces
+in code. The free-form-offset safety test uses a square outline with a named free-form surface;
+no private or third-party CAD file is used.

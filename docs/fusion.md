@@ -668,8 +668,37 @@ intersections cannot preserve the union of the two sweeps.
 Planar historical face selections also search intervals between trim-loop crossings when
 corner-triangle picks all land in holes. Each new point must lie in the material region,
 clear of every loop and the error from sampling circular boundaries. This retains offsets
-on perforated frames without selecting a hole. SolidCraft 0.43 supports normal offsets,
-but has no face-translation or face-rotation feature; affine MoveFace motions stay refused.
+on perforated frames without selecting a hole.
+
+One Press Pull can offset several faces of one body by one distance. Besides flat faces, it can
+take whole cylinders and bands of a cylinder or a cone, on SolidCraft 0.69 or newer. A band runs
+between two circular edges; this path currently requires straight sides or a whole band.
+Other boundary curves are not supported yet. A positive distance moves a face
+out of the material, so a post gets larger and a hole gets smaller. When a face is round,
+SolidCraft has to replay the step, and the body must then match the one the design has after it.
+Without that match the step stops with the reason. A band also needs every edge around it in the
+file. When the file names no surface for a wall between two equal circles or arcs, the replay has to
+have a cylinder of that size there. A free-form face with a flat boundary may bulge, so its step
+needs the same match; one with any other boundary, and part of a sphere or a torus, can't be
+offset yet.
+
+For a flat face, only the part of a translation normal to its plane changes the body. The
+part along the plane is ignored, so an oblique move extends the neighboring walls instead of
+shearing them.
+
+One Move can shift several faces of one body, on SolidCraft 0.69 or newer. Dutchman writes one
+Transform Face step for each face, one after the other. This gives the same shape only when the
+faces are apart, so no two of them may share an edge, meet at a corner, or border the same face.
+Otherwise the step stops and the reason names two picked faces that touch, by their place in the
+selection. Each face must be flat, a whole cylinder, or a whole cone between two circles. A flat
+face or a cylinder must be found on the body as the shifts before it leave it, and the final body
+must match the design's. A cone moved alone follows the same rules, and the file must list every
+edge around it. The step stops when the file does not say which face is beside an edge of a picked
+one. The two ends of a plate, for example, both border its top, so shifting them together is not
+supported yet; offsetting them is.
+
+A shift or a turn of one flat face or one whole cylinder needs SolidCraft 0.52 or newer. Turning
+several faces, and moving faces of several bodies in one step, are not supported yet.
 
 An extrude whose profile is a face of the model as it was earlier in the timeline
 (`historical_faces`, "extrude this face") is rebuilt from that face's boundary. CADIR carries
