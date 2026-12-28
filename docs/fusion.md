@@ -128,7 +128,8 @@ which share 240 SolidCraft calls and two minutes; bodies made by later steps sta
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
 shapes stored before and after the split show the side each piece is on. Where a split leaves
 several pieces on one side, the same kind of replay has to show every piece when a later step picks
-one. In a model too large to read whole, only the bodies in question are read. Picking one body or one
+one. In a model too large to read whole, only the bodies in question are read, and of bodies that are
+too large themselves only a few flat faces. Picking one body or one
 piece needs SolidCraft 0.69 or newer. Selecting the same body twice, or a native body reference
 that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition

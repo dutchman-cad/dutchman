@@ -4382,3 +4382,61 @@ fn a_round_face_of_an_input_state_states_the_way_it_runs_its_edges() {
     }
     assert!(rows.iter().any(|row| row["surface"]["kind"] == "cylinder"));
 }
+
+/// Pieces of a converted mesh have thousands of faces. A few flat ones are enough to find each.
+#[test]
+fn a_body_too_large_to_sample_is_read_by_a_few_of_its_flat_faces() {
+    let step = feature_id(1);
+    let with = |shared: bool| {
+        history(|earlier, _| {
+            let mut crowd: Value = serde_json::from_str(
+                &earlier
+                    .to_string()
+                    .replace("synthetic:earlier:", "synthetic:crowd:"),
+            )
+            .unwrap();
+            let faces = crowd["faces"].as_array_mut().unwrap();
+            let face = faces[0].clone();
+            for n in 0..=super::SAMPLED_EDGES {
+                let mut more = face.clone();
+                more["id"] = json!(format!("synthetic:crowd:more#{n}"));
+                faces.push(more);
+            }
+            if shared {
+                let edge = earlier["edges"][0]["id"].clone();
+                for coedge in crowd["coedges"].as_array_mut().unwrap() {
+                    coedge["edge"] = edge.clone();
+                }
+            }
+            let mut both = earlier.clone();
+            for (arena, rows) in crowd.as_object().unwrap() {
+                let held = both[arena].as_array_mut().unwrap();
+                held.extend(rows.as_array().unwrap().iter().cloned());
+            }
+            vec![state(1, 1, &both)]
+        })
+    };
+    let bodies = ["synthetic:crowd:body#0", "synthetic:earlier:body#0"];
+    let wanted = std::collections::BTreeSet::from(bodies);
+    let ir = with(false);
+    let index = super::StateIndex::new(&ir);
+    assert!(index.bodies_after(&step).is_none());
+    let row = index.wanted_bodies_after(&step, &wanted).unwrap();
+    assert_eq!(row["bodies"], json!(bodies));
+    let owners = row["face_owners"].as_array().unwrap();
+    let edges = row["edge_geometry"].as_array().unwrap();
+    for body in bodies {
+        let own: Vec<&Value> = owners.iter().filter(|row| row["body"] == body).collect();
+        assert!((1..=super::FLAT_FACES).contains(&own.len()), "{own:?}");
+        for row in own {
+            let around = edges
+                .iter()
+                .filter(|edge| edge["faces"].as_array().unwrap().contains(&row["face"]));
+            assert_eq!(around.count(), 4, "{row}");
+        }
+    }
+    // An edge that both bodies have could belong to either.
+    let ir = with(true);
+    let index = super::StateIndex::new(&ir);
+    assert!(index.wanted_bodies_after(&step, &wanted).is_none());
+}
