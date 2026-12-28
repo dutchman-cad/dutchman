@@ -894,6 +894,84 @@ fn a_check_that_runs_out_twice_doesnt_say_that_its_steps_were_checked() {
     assert!(report.unchecked_steps().is_some());
 }
 
+/// Answers the checks of the finished design's steps only once `together` of them run, and refuses
+/// the batch that holds the last step when `refuses` is set.
+#[derive(Debug)]
+struct Batches {
+    host: Arc<OpensElsewhere>,
+    together: usize,
+    refuses: bool,
+    running: std::sync::Mutex<(usize, usize)>,
+    changed: std::sync::Condvar,
+}
+impl SolidCraftEvaluator for Batches {
+    fn supports_measured_rollbacks(&self) -> bool {
+        true
+    }
+    fn answers_alike(&self, _: &[u8]) -> bool {
+        true
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.host.evaluate(design, timeout, label)
+    }
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        let results = self.host.run(design, commands, timeout, label)?;
+        let mut running = self.running.lock().unwrap();
+        running.0 += 1;
+        running.1 = running.1.max(running.0);
+        self.changed.notify_all();
+        let wait = Duration::from_secs(20);
+        let (mut running, _) = self
+            .changed
+            .wait_timeout_while(running, wait, |running| running.1 < self.together)
+            .unwrap();
+        running.0 -= 1;
+        if self.refuses && commands.len() < 128 {
+            return Err("the last batch is refused".to_owned());
+        }
+        Ok(results)
+    }
+}
+
+#[test]
+fn batches_of_steps_are_checked_together_and_count_in_their_order() {
+    let model = many_steps();
+    for (threads, refuses) in [(1, false), (2, false), (1, true), (2, true)] {
+        let together = threads.min(std::thread::available_parallelism().map_or(1, usize::from));
+        let host = Arc::new(Batches {
+            host: OpensElsewhere::new(true, Elsewhere::Same),
+            together,
+            refuses,
+            running: std::sync::Mutex::default(),
+            changed: std::sync::Condvar::new(),
+        });
+        let mut writer = SolidCraftWriter::new()
+            .evaluator(host.clone())
+            .threads(threads);
+        writer.prepare_available = Some(64 << 30);
+        let mut report = Report::default();
+        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        assert_eq!(host.running.lock().unwrap().1, together, "{threads}");
+        let evidence = report.verification_checks().last().unwrap();
+        let checked = evidence["checked"].as_u64().unwrap();
+        let left = evidence["not_checked"].as_u64().unwrap();
+        if refuses {
+            assert_eq!(checked, 64, "{evidence}");
+            assert!(left > 0, "{evidence}");
+            let why = evidence["reason"].as_str().unwrap();
+            assert!(why.contains("the last batch is refused"), "{why}");
+        } else {
+            assert!(checked > 64 && left == 0, "{evidence}");
+        }
+    }
+}
+
 /// SolidCraft's own check refuses an imported body on its first opening only: by then the body
 /// is in the store, and the next opening takes it from there.
 #[cfg(unix)]

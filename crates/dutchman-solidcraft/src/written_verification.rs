@@ -244,48 +244,51 @@ impl SolidCraftWriter {
                 accepted(result)?;
             }
             if rolls {
-                for chunk in features.chunks_mut(BATCH) {
-                    step = format!(
-                        "checkpoint batch starting at {}",
-                        chunk
-                            .first()
-                            .and_then(|f| f.get("name"))
-                            .and_then(Value::as_str)
-                            .unwrap_or("checkpoint")
-                    );
+                let workers = self.checkpoint_workers(model, features.len().div_ceil(BATCH));
+                let mut chunks: Vec<&mut [Value]> = features.chunks_mut(BATCH).collect();
+                for window in chunks.chunks_mut(workers) {
+                    step = window
+                        .first()
+                        .map_or_else(String::new, |chunk| batch_step(chunk));
                     if let Some(why) = verifier.memory_refusal() {
                         return Err(format!("memory limit: {why}"));
                     }
                     let remaining = remaining(allowance, started)?;
-                    let mut script = Vec::new();
-                    for feature in chunk.iter() {
-                        let id = feature
-                            .get("output_ids")
-                            .and_then(Value::as_array)
-                            .and_then(|ids| ids.last())
-                            .and_then(Value::as_u64)
-                            .ok_or_else(|| "the saved feature has no checkpoint id".to_owned())?;
-                        script.push(json!({"command":"timeline.roll_to","params":{"feature":id}}));
-                        script
-                            .push(json!({"command":"document.inspect","params":{"measure":true}}));
-                    }
-                    let results = cli
-                        .run(bytes, &script, remaining, "saved design checkpoints")
-                        .map_err(|why| limit_reason(why, started.elapsed()))?;
-                    if results.len() != script.len() {
-                        return Err("the evaluator did not return every checkpoint".to_owned());
-                    }
-                    for (feature, pair) in chunk.iter_mut().zip(results.as_chunks::<2>().0) {
-                        for value in pair {
-                            for one in failed_steps(value) {
-                                if !failed.contains(&one) {
-                                    failed.push(one);
-                                }
-                            }
-                            accepted(value)?;
+                    let scripts: Vec<_> = window.iter().map(|chunk| rollbacks(chunk)).collect();
+                    let run = |script: &Result<Vec<Value>, String>| {
+                        let script = script.as_ref().map_err(Clone::clone)?;
+                        cli.run(bytes, script, remaining, "saved design checkpoints")
+                    };
+                    let answers = match scripts.as_slice() {
+                        [script] => vec![Some(run(script))],
+                        scripts => {
+                            dutchman_core::parallel::prepare_ordered(scripts, workers, |script| {
+                                Ok::<_, String>(run(script))
+                            })
                         }
-                        if let Some(fields) = feature.as_object_mut() {
-                            fields.insert("status".to_owned(), json!("checked"));
+                    };
+                    // In the order of the steps: what a batch says counts only after the ones
+                    // before it, as when they run one by one.
+                    for (chunk, answer) in window.iter_mut().zip(answers) {
+                        step = batch_step(chunk);
+                        let results = answer
+                            .unwrap_or_else(|| Err("the evaluator stopped".to_owned()))
+                            .map_err(|why| limit_reason(why, started.elapsed()))?;
+                        if results.len() != chunk.len().saturating_mul(2) {
+                            return Err("the evaluator did not return every checkpoint".to_owned());
+                        }
+                        for (feature, pair) in chunk.iter_mut().zip(results.as_chunks::<2>().0) {
+                            for value in pair {
+                                for one in failed_steps(value) {
+                                    if !failed.contains(&one) {
+                                        failed.push(one);
+                                    }
+                                }
+                                accepted(value)?;
+                            }
+                            if let Some(fields) = feature.as_object_mut() {
+                                fields.insert("status".to_owned(), json!("checked"));
+                            }
                         }
                     }
                 }
@@ -392,6 +395,59 @@ impl SolidCraftWriter {
             "step":step,"reason":(!why.is_empty()).then_some(why),"checked":checked,"not_checked":total_features.saturating_sub(checked),"features":features}),
         );
     }
+}
+
+impl SolidCraftWriter {
+    /// How many batches of steps are checked at once. Each launch opens the whole design, so
+    /// each needs the memory of one; without room for two they run one after the other.
+    fn checkpoint_workers(&self, model: &dutchman_core::Model, batches: usize) -> usize {
+        let needed = self.memory_budget.unwrap_or_else(|| {
+            let (entities, bodies) =
+                shown_parts(model)
+                    .into_iter()
+                    .fold((0u64, 0usize), |(entities, bodies), part| {
+                        (
+                            entities.saturating_add(dutchman_core::parts::entity_count(part)),
+                            bodies.saturating_add(part.ir.geometry.bodies.len()),
+                        )
+                    });
+            dutchman_core::parallel::part_peak_bytes(entities, bodies)
+        });
+        dutchman_core::parallel::workers_with_memory(
+            self.threads,
+            batches,
+            needed,
+            self.preparation_memory(),
+        )
+    }
+}
+
+/// How a batch of steps is named where its check stops.
+fn batch_step(chunk: &[Value]) -> String {
+    format!(
+        "checkpoint batch starting at {}",
+        chunk
+            .first()
+            .and_then(|feature| feature.get("name"))
+            .and_then(Value::as_str)
+            .unwrap_or("checkpoint")
+    )
+}
+
+/// The commands that roll the design back to each step of a batch and measure it there.
+fn rollbacks(chunk: &[Value]) -> Result<Vec<Value>, String> {
+    let mut script = Vec::new();
+    for feature in chunk {
+        let id = feature
+            .get("output_ids")
+            .and_then(Value::as_array)
+            .and_then(|ids| ids.last())
+            .and_then(Value::as_u64)
+            .ok_or_else(|| "the saved feature has no checkpoint id".to_owned())?;
+        script.push(json!({"command":"timeline.roll_to","params":{"feature":id}}));
+        script.push(json!({"command":"document.inspect","params":{"measure":true}}));
+    }
+    Ok(script)
 }
 
 /// The time of the opening that only asks whether another computer sees the same. With the grace
