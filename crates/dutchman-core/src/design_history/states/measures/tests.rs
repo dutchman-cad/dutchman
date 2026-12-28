@@ -930,8 +930,7 @@ fn the_shapes_around_a_step_are_measured_for_the_proof_of_a_cut() {
 
 #[test]
 fn a_pass_over_many_faces_measures_the_same_on_one_thread_and_on_several() {
-    let (cube, _) = fixture("generated_unit_cube.f3d");
-    let mut wire = crate::ir_wire::to_value(&cube.ir).unwrap();
+    let mut wire = crate::ir_wire::to_value(&design(|_, _| Vec::new())).unwrap();
     let one = wire["geometry"].clone();
     // Letters, which keep the records in the order of their ids.
     let many = ('a'..='l').zip(1u32..).fold(one.clone(), |all, (name, n)| {
