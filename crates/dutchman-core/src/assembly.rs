@@ -8742,6 +8742,50 @@ mod tests {
             .starts_with("3 parts couldn't be placed"));
     }
 
+    /// Both components have a decoded identity placement. A later record the reader
+    /// can't decode says where one of them sits now, so only that one is unplaced.
+    #[test]
+    fn a_local_component_with_an_unread_later_position_is_named() {
+        for mode in [
+            crate::PartPositions::Smart,
+            crate::PartPositions::FirstPlaced,
+        ] {
+            let model = with_components(true);
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            let native = |index: u32| {
+                format!("f3d:Design/BulkStream.dat:design-component-occurrence#{index}")
+            };
+            for (row, index) in [(0, 10), (1, 11)] {
+                wire["model"]["occurrences"][row]["native_ref"] = json!(native(index));
+                wire["model"]["occurrences"][row]["transform"] = json!(IDENTITY);
+            }
+            wire["model"]["occurrences"][0]["name"] = json!("Moved block");
+            wire["native"]["f3d"]["design_component_occurrences"] = json!([
+                {"id": native(10), "transform": IDENTITY, "unread_pose_records": [5184]},
+                {"id": native(11), "transform": IDENTITY}
+            ]);
+            let model = Model {
+                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
+                ..model
+            };
+            let (assembly, _) = local_components_with_threads(
+                &model,
+                &BTreeMap::new(),
+                1,
+                mode,
+                &mut Report::default(),
+            )
+            .unwrap()
+            .unwrap();
+            let counts = assembly.completeness();
+            assert_eq!(counts.placed, 1);
+            assert_eq!(
+                counts.unplaced,
+                BTreeMap::from([("Moved block".to_owned(), 1)])
+            );
+        }
+    }
+
     #[test]
     fn unproven_positions_include_local_stored_frame_fallbacks_but_not_decoded_identity() {
         for mode in [

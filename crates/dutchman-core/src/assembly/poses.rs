@@ -21,6 +21,7 @@ pub(crate) fn flattened_completeness(model: &Model, report: &Report) -> Option<C
                 Some(
                     "f3d/assembly.local-occurrence-path-pose-unresolved"
                         | "f3d/assembly.local-occurrence-envelope-native"
+                        | "f3d/assembly.local-component-path-native"
                         | "f3d/assembly.stored-frame-occurrence"
                 )
             )
@@ -126,6 +127,21 @@ pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
             _ => None,
         })
         .collect();
+    // A record that names a local component states where it sits now. When the reader
+    // can't decode that record, the placement it does have is only an earlier one.
+    let unread_places: BTreeSet<&str> = document
+        .pointer("/native/f3d/design_component_occurrences")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|record| {
+            record
+                .get("unread_pose_records")
+                .and_then(Value::as_array)
+                .is_some_and(|records| !records.is_empty())
+        })
+        .filter_map(|record| record.get("id")?.as_str())
+        .collect();
     document
         .pointer("/model/occurrences")
         .and_then(Value::as_array)
@@ -139,7 +155,11 @@ pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
             if stored_frame_fallback(id) {
                 return Some(id.to_owned());
             }
-            let reference = references.get(row.get("native_ref")?.as_str()?)?;
+            let native = row.get("native_ref")?.as_str()?;
+            if unread_places.contains(native) {
+                return Some(id.to_owned());
+            }
+            let reference = references.get(native)?;
             let missing = current_pose(reference).is_none()
                 && ["transform", "placement_source"]
                     .iter()
