@@ -7,11 +7,12 @@ use cadmpeg_ir::geometry::analytic::{
     CircleCurve, ConeSurface, CylinderSurface, DegenerateCurve, EllipseCurve, HyperbolaCurve,
     LineCurve, ParabolaCurve, PlaneSurface, SphereSurface, TorusSurface,
 };
+use cadmpeg_ir::geometry::procedural_curves::ProceduralCurveDefinition;
 use cadmpeg_ir::geometry::procedural_surfaces::ProceduralSurfaceDefinition;
 use cadmpeg_ir::geometry::{
     CurveGeometry, SolvedCurveGeometry, SolvedSurfaceGeometry, SurfaceGeometry,
 };
-use cadmpeg_ir::ids::SurfaceId;
+use cadmpeg_ir::ids::{CurveId, SurfaceId};
 use cadmpeg_ir::math::{Point3, Vector3};
 use cadmpeg_ir::topology::{LoopBoundary, Sense};
 use cadmpeg_ir::transform::Transform;
@@ -449,8 +450,10 @@ fn unsolved(geometry: &SurfaceGeometry) -> bool {
 
 /// Mirrors the constructions of `part` and returns the surfaces that keep theirs: walls swept
 /// along a curve, with no solved surface. Their base curves are mirrored with the other curves.
-/// Every other construction describes a curve or surface that is mirrored in its solved form,
-/// so it is let go, with what only it was made from.
+/// A piece of a curve keeps its construction too: the whole curve is mirrored with the others and
+/// keeps its parameters. STEP needs the whole curve where the piece's solved form is a stretched
+/// circle or parabola. Every other construction describes a curve or surface that is mirrored
+/// in its solved form, so it is let go, with what only it was made from.
 fn reflect_constructions(part: &mut Model) -> Result<BTreeSet<SurfaceId>, Error> {
     let geometry = &mut part.ir.geometry;
     let mut swept = BTreeSet::new();
@@ -476,8 +479,30 @@ fn reflect_constructions(part: &mut Model) -> Result<BTreeSet<SurfaceId>, Error>
             s.geometry = SurfaceGeometry::Solved(solved);
         }
     }
+    let mirrorable: BTreeSet<&CurveId> = geometry
+        .curves
+        .iter()
+        .filter(|c| {
+            c.geometry
+                .solved()
+                .is_some_and(|solved| curve(solved).is_ok())
+        })
+        .map(|c| &c.id)
+        .collect();
+    let pieces: BTreeSet<String> = geometry
+        .procedural_curves
+        .iter()
+        .filter(|row| match row.definition() {
+            ProceduralCurveDefinition::Subset(piece) => mirrorable.contains(piece.source()),
+            _ => false,
+        })
+        .map(|row| row.id.as_str().to_owned())
+        .collect();
     for c in &mut geometry.curves {
-        if c.geometry.procedural_construction().is_some() {
+        if c.geometry
+            .procedural_construction()
+            .is_some_and(|id| !pieces.contains(id.as_str()))
+        {
             if let Some(solved) = c.geometry.solved().cloned() {
                 c.geometry = CurveGeometry::Solved(solved);
             }
@@ -560,7 +585,14 @@ fn reflect(part: &mut Model) -> Result<(), Error> {
             .geometry
             .solved()
             .ok_or_else(|| failure(format!("curve {} has no solved carrier", c.id)))?;
-        c.geometry = CurveGeometry::Solved(curve(basis)?);
+        let mirrored = curve(basis)?;
+        c.geometry = match c.geometry.procedural_construction().cloned() {
+            Some(construction) => CurveGeometry::Procedural {
+                construction,
+                cache: Some(mirrored),
+            },
+            None => CurveGeometry::Solved(mirrored),
+        };
     }
     part.ir.geometry.pcurves.clear();
     for coedge in &mut part.ir.geometry.coedges {
@@ -807,8 +839,9 @@ mod tests {
     }
 
     /// A part with engraved lettering, mirrored: the walls have only a construction, which is
-    /// mirrored with them. A curve that also has its solved form is mirrored in that form, and
-    /// the construction it came with goes, since no curve would own it any more.
+    /// mirrored with them. A piece of a curve stays a piece of the mirrored whole curve. Where
+    /// the whole curve can't be mirrored, the piece is mirrored in its solved form and the
+    /// construction goes, since no curve would own it any more.
     #[test]
     fn a_mirrored_part_keeps_swept_walls_and_no_unowned_construction() {
         use serde_json::{json, Value};
@@ -822,6 +855,7 @@ mod tests {
         .unwrap();
         let wall = model.ir.geometry.faces[0].surface.as_str().to_owned();
         let edge = model.ir.geometry.edges[0].curve().unwrap().to_string();
+        let other = model.ir.geometry.edges[1].curve().unwrap().to_string();
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let geometry = &mut wire["geometry"];
         let copied = |geometry: &Value, of: &str, name: String| {
@@ -831,10 +865,13 @@ mod tests {
             row
         };
         let directrix = copied(geometry, &edge, format!("{wall}:directrix"));
-        let basis = copied(geometry, &edge, format!("{edge}:basis"));
+        let whole = copied(geometry, &edge, format!("{edge}:whole"));
+        let mut lost = copied(geometry, &other, format!("{other}:lost"));
+        lost["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
         let curves = geometry["curves"].as_array_mut().unwrap();
         curves.push(directrix);
-        curves.push(basis);
+        curves.push(whole);
+        curves.push(lost);
         for row in geometry["surfaces"].as_array_mut().unwrap() {
             if row["id"] == json!(wall) {
                 row["geometry"] = json!({"kind": "solved", "value": {"kind": "unknown"}});
@@ -844,9 +881,14 @@ mod tests {
             "surface": wall, "definition": {"kind": "extrusion",
                 "directrix": format!("{wall}:directrix"),
                 "direction": {"x": 2.0, "y": 0.5, "z": -1.0}}}]);
-        geometry["procedural_curves"] = json!([{"id": format!("{edge}:construction"),
-            "curve": edge, "definition": {"kind": "subset", "source": format!("{edge}:basis"),
-                "parameter_range": [0.0, 10.0], "sense": true}}]);
+        let piece = |of: &str, source: String| {
+            json!({"id": format!("{of}:construction"), "curve": of, "definition": {
+                "kind": "subset", "source": source, "parameter_range": [0.0, 10.0], "sense": true}})
+        };
+        geometry["procedural_curves"] = json!([
+            piece(&edge, format!("{edge}:whole")),
+            piece(&other, format!("{other}:lost"))
+        ]);
         model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let sense = model.ir.geometry.faces[0].sense;
         let curves = model.ir.geometry.curves.len();
@@ -854,12 +896,19 @@ mod tests {
         reflect(&mut model).unwrap();
         let geometry = &model.ir.geometry;
         assert_eq!(geometry.faces[0].sense, reverse(sense));
-        assert!(geometry.procedural_curves.is_empty());
-        assert_eq!(geometry.curves.len(), curves - 1, "only the basis goes");
+        let [kept] = geometry.procedural_curves.as_slice() else {
+            panic!("one piece keeps its construction");
+        };
+        assert_eq!(kept.id.as_str(), format!("{edge}:construction"));
+        assert_eq!(
+            geometry.curves.len(),
+            curves - 1,
+            "only the lost curve goes"
+        );
         assert!(!geometry
             .curves
             .iter()
-            .any(|c| c.id.as_str().ends_with(":basis")));
+            .any(|c| c.id.as_str().ends_with(":lost")));
         let [row] = geometry.procedural_surfaces.as_slice() else {
             panic!("the wall keeps its construction");
         };
@@ -869,9 +918,10 @@ mod tests {
         assert_eq!(unit(swept.direction().get()), [-2.0, 0.5, -1.0]);
         let at = |id: &str| {
             let curve = geometry.curves.iter().find(|c| c.id.as_str() == id);
-            curve.unwrap().geometry.clone()
+            curve.unwrap().geometry.solved().cloned()
         };
         assert_eq!(at(swept.directrix().as_str()), at(&edge));
+        assert_eq!(at(&format!("{edge}:whole")), at(&edge));
         // Every construction has its owner, or the design can't be written.
         dutchman_core::ir_wire::to_string(&model.ir).unwrap();
     }
