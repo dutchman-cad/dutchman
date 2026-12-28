@@ -38952,6 +38952,97 @@ fn translated_whole_cylinder_faces_require_a_matching_replay_and_052() {
     }
 }
 
+/// A round post of radius 3 whose wall a Press Pull moves out by `distance`. The finished design
+/// is the post of radius 3.933 of [`thread_base_cylinder`].
+fn pulled_post(distance: f64) -> Model {
+    let mut model = face_move(json!({"kind": "offset", "distance": distance}));
+    let mut wire = unshared_value(&model.ir).unwrap();
+    wire["geometry"] = unshared_value(&thread_base_cylinder(false).ir).unwrap()["geometry"].take();
+    wire["model"]["sketch_entities"] = json!([circle(1, [0.0, 0.0], 3.0)]);
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["sketches"][0]["profiles"] =
+        json!([[{"entity": "f3d:model:sketch-entity#1", "reversed": false}]]);
+    let wall = "test:face:historical-face#target";
+    let rims: Vec<Value> = [0.0, 10.0]
+        .into_iter()
+        .enumerate()
+        .map(|(i, z)| {
+            json!({"edge": format!("ring{i}"), "faces": [wall], "supports": [],
+            "start": {"x": 3.0, "y": 0.0, "z": z}, "end": {"x": 3.0, "y": 0.0, "z": z},
+            "interior": {"x": -3.0, "y": 0.0, "z": z}, "tangent": {"x": 0.0, "y": 1.0, "z": 0.0}})
+        })
+        .collect();
+    let input = &mut wire["model"]["feature_input_topologies"][0];
+    input["edges"] = json!(["ring0", "ring1"]);
+    input["faces"] = json!([wall]);
+    input["edge_geometry"] = json!(rims);
+    input["face_geometry"] = json!([]);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn a_pulled_round_wall_needs_a_comparison_with_the_source() {
+    let _integration_test = crate::parallel_test();
+    let (document, report) = convert(
+        &pulled_post(0.933),
+        &SolidCraftWriter::new()
+            .target_version(Some("0.69.0".parse().unwrap()))
+            .verification(Verification::Off)
+            .replay(Verification::Off),
+    );
+    assert!(
+        !document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "offset_face"),
+        "{}",
+        history_line(&report)
+    );
+    // The file states no surface for the wall, but its two circles are read: the step waits only
+    // for SolidCraft.
+    assert!(
+        !history_line(&report).contains("not planar"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn solidcraft_keeps_a_pulled_round_wall_only_with_the_source_result() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.69.0".parse().unwrap()
+    {
+        return;
+    }
+    // From radius 3 to 3.933, and a pull that ends short of the finished post.
+    for (distance, kept) in [(0.933, true), (0.5, false)] {
+        let writer = SolidCraftWriter::new()
+            .target_version(Some("0.69.0".parse().unwrap()))
+            .verification(Verification::With(cli.clone()))
+            .replay(Verification::With(cli.clone()));
+        let (document, report) = convert(&pulled_post(distance), &writer);
+        let step = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "offset_face");
+        assert_eq!(
+            step.is_some(),
+            kept,
+            "{distance}: {}",
+            history_line(&report)
+        );
+        if let Some(step) = step {
+            assert_eq!(step["distance"], "0.933 mm");
+            assert!(step.get("_shape_result").is_none() && step.get("_split_result").is_none());
+        }
+    }
+}
+
 #[test]
 fn a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix() {
     let _integration_test = crate::parallel_test();
@@ -52792,4 +52883,131 @@ fn a_partial_history_is_never_said_to_be_verified() {
         .losses()
         .iter()
         .all(|loss| !loss.detail.contains("verified against the original")));
+}
+
+/// A 20 x 10 x 5 block, with its end plane at x = 20 moved to x = 23. A tangential part
+/// of the motion leaves the same plane, so it must not shear the other walls.
+fn shifted_block_end(tangent: f64) -> Model {
+    let distance = 3.0_f64.hypot(tangent);
+    let direction = json!({"x": 3.0 / distance, "y": 0.0, "z": tangent / distance});
+    let motion = json!({"kind": "translate", "direction": direction, "distance": distance});
+    let mut wire = face_wire_with_history(true, |definition| {
+        *definition = json!({"kind": "move_face", "value": {"faces": {"kind": "historical",
+            "value": {"state": "test:face:feature-input#3", "faces": ["test:face:historical-face#target"],
+                "native": "synthetic selection"}}, "motion": motion}});
+    });
+    wire["model"]["sketch_entities"] = json!([
+        line(1, [0.0, 0.0], [20.0, 0.0]),
+        line(2, [20.0, 0.0], [20.0, 10.0]),
+        line(3, [20.0, 10.0], [0.0, 10.0]),
+        line(4, [0.0, 10.0], [0.0, 0.0])
+    ]);
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["parameters"][0]["expression"] = json!("5 mm");
+    wire["model"]["parameters"][0]["value"]["value"] = json!(5.0);
+    feature_row(&mut wire, "f3d:model:feature#2")["definition"]["value"]["value"]["extent"]
+        ["side"]["termination"]["length"] = json!(5.0);
+    let corners = [
+        [20.0, 0.0, 0.0],
+        [20.0, 10.0, 0.0],
+        [20.0, 10.0, 5.0],
+        [20.0, 0.0, 5.0],
+    ];
+    for (at, row) in wire["model"]["feature_input_topologies"][0]["edge_geometry"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        let start = corners[at];
+        let end = corners[(at + 1) % 4];
+        let middle: [f64; 3] = std::array::from_fn(|k| (start[k] + end[k]) / 2.0);
+        let distance = if at % 2 == 0 { 10.0 } else { 5.0 };
+        let along: [f64; 3] = std::array::from_fn(|k| (end[k] - start[k]) / distance);
+        for (key, p) in [
+            ("start", start),
+            ("end", end),
+            ("interior", middle),
+            ("tangent", along),
+        ] {
+            row[key] = json!({"x": p[0], "y": p[1], "z": p[2]});
+        }
+    }
+    let ring = [[0.0, 0.0], [23.0, 0.0], [23.0, 10.0], [0.0, 10.0]];
+    with_prism_body(cube_model(&wire), &ring, 0.0, 5.0, |p| p)
+}
+
+#[test]
+fn solidcraft_moves_a_block_end_without_shearing_its_walls() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = solidcraft() else { return };
+    if dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone()))
+        < "0.69.0".parse().unwrap()
+    {
+        return;
+    }
+    for tangent in [0.0, 2.0] {
+        let model = shifted_block_end(tangent);
+        let writer = SolidCraftWriter::new()
+            .target_version(Some("0.69.0".parse().unwrap()))
+            .verification(Verification::With(cli.clone()))
+            .replay(Verification::With(cli.clone()));
+        let (document, report) = convert(&model, &writer);
+        assert!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["type"] == "transform_face"),
+            "{}",
+            history_line(&report)
+        );
+        let (bytes, _) = written_with(&model, &writer);
+        let actual = volumes(&cli, &bytes);
+        assert_eq!(actual.len(), 1);
+        // (20 + 3) * 10 * 5, for both the normal and the oblique motion.
+        assert!((actual[0] - 1150.0).abs() < 1e-5, "{tangent}: {actual:?}");
+    }
+}
+
+#[test]
+fn a_refused_face_move_keeps_the_following_steps_as_geometry() {
+    let _integration_test = crate::parallel_test();
+    let mut model = pulled_post(1.0);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let mut later = feature_row(&mut wire, "f3d:model:feature#3").clone();
+    later["id"] = json!("f3d:model:feature#4");
+    later["ordinal"] = json!(3);
+    later["name"] = json!("Later offset");
+    later["dependencies"] = json!(["f3d:model:feature#3"]);
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(later);
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .target_version(Some("0.69.0".parse().unwrap()))
+            .verification(Verification::Off)
+            .replay(Verification::Off),
+    );
+    let rows = report.outcome().unwrap().features.as_slice();
+    let blocked: Vec<_> = rows
+        .iter()
+        .filter(|row| row.status == dutchman_core::FeatureStatus::Blocked)
+        .collect();
+    assert!(blocked.len() >= 2, "{report:?}");
+    assert!(blocked.iter().all(|row| row.reason.is_some()), "{report:?}");
+    let features = document["features"].as_array().unwrap();
+    assert!(
+        features.iter().any(|row| row["type"] == "import"),
+        "{document}"
+    );
+    assert!(
+        !features
+            .iter()
+            .any(|row| matches!(row["type"].as_str(), Some("offset_face" | "transform_face"))),
+        "{document}"
+    );
 }

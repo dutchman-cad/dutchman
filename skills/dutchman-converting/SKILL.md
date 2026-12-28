@@ -201,6 +201,10 @@ unique earlier named body in the part's history. Circular boundaries use points 
 both outer trims and holes. An offset-face body blocker means ownership is not proven;
 selecting among several input bodies is not supported yet. The original geometry is kept.
 Older targets keep the previous point-only representation.
+On SolidCraft 0.69 or newer, an offset can include whole cylinders and bands of a cylinder or a
+cone, and a shift can move a whole cone or several faces that are apart from each other.
+SolidCraft must replay such a step, and its result must match the source's body. Otherwise the
+reason names the picked face, or the two picked faces that touch.
 
 When a feature blocks SolidCraft history conversion, earlier editable features and
 resolved sketches are kept live in the part's own timeline, followed by a **Remove** feature that takes away the bodies they make and one **Import** named "Rest of the design" that holds the source's final shape. The visible result is exactly the original shape, with one body per source body. Roll the timeline marker back before **Remove** to see and edit the body the converted features build; to keep modeling from them, delete or suppress the last two features. SolidCraft needs the CLI to name the bodies the features make; without it the kept features stay in a hidden **Editable history (partial)** component beside the visible Import, as before, with their body-building features suppressed so an export holds each part once. The report names the blocker and counts

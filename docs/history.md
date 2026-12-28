@@ -170,8 +170,12 @@ expected to have a volume.
     of one planar or whole cylindrical face as Transform Face, when cadmpeg resolves the direction and distance
     or the axis, pivot, and angle. Its complete boundary must match exactly one face on the
     replayed input body. This needs `solidcraft-cli`. Older targets keep the existing motion
-    refusal. Other curved faces, partial cylinders, multiple transformed faces, and native selections
-    retain their original motion refusal and stop the history there;
+    refusal. On SolidCraft 0.69 or newer, an offset also takes whole cylinders and bands of a
+    cylinder or a cone, and a translation takes a whole cone, or several flat, whole cylindrical,
+    or whole conical faces that share no edge, corner, or neighboring face. Both need the body
+    after the step to match the source's. A refused translation then gives its own reason. Other
+    curved faces, translated partial cylinders and cones, rotated partial cylinders, several
+    rotated faces, and native selections are refused and stop the history there;
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
     tangency weight of exactly 1 maps as a circular fillet, and a chord-length fillet maps as

@@ -1245,6 +1245,12 @@ points lies on a flat face of that body; a face whose edges cannot be read is ju
 plane alone. Otherwise the body is not stored as the step took it, the history stops at the
 step, and the original geometry is kept.
 
+On SolidCraft 0.69 or newer, an offset can include whole cylinders and bands of a cylinder or a
+cone, and a shift can move a whole cone or several faces that are apart from each other.
+SolidCraft must replay such a step, and its result must match the source's body. Otherwise the
+reason names the picked face, or the two picked faces that touch. A refused step and the steps
+following it remain as original geometry.
+
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and one earlier named body. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body

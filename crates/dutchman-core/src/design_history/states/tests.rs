@@ -4895,3 +4895,26 @@ fn a_body_a_state_only_assumes_proves_nothing_about_a_step() {
         }
     }
 }
+
+#[test]
+fn the_edges_around_an_input_face_need_the_whole_state_before_the_step() {
+    let around = |before_stored: bool| {
+        let mut face = String::new();
+        let ir = history(|earlier, _| {
+            face = earlier["faces"][0]["id"].as_str().unwrap().to_owned();
+            let mut states = vec![state(2, 2, earlier)];
+            if before_stored {
+                states.insert(0, state(1, 1, earlier));
+            }
+            states
+        });
+        let index = super::StateIndex::new(&ir);
+        assert_eq!(index.input_face_edges(&feature_id(2), "no such face"), None);
+        index
+            .input_face_edges(&feature_id(2), &face)
+            .map(|edges| edges.len())
+    };
+    // A square face of the cube.
+    assert_eq!(around(true), Some(4));
+    assert_eq!(around(false), None);
+}

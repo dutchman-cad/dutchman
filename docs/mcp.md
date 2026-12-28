@@ -771,6 +771,10 @@ when the input holds several bodies, the owner of the faces is named by the one 
 that made it, or as the only body left when every other one is named. Two possible bodies are
 refused. The original geometry is kept.
 Older targets keep the previous point-only representation.
+On SolidCraft 0.69 or newer, an offset can include whole cylinders and bands of a cylinder or a
+cone, and a shift can move a whole cone or several faces that are apart from each other.
+SolidCraft must replay such a step, and its result must match the source's body. Otherwise the
+reason names the picked face, or the two picked faces that touch.
 
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and one earlier named body. A shell input-face
