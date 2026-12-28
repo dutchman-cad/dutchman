@@ -426,6 +426,9 @@ pub(super) fn map(
         })
         .collect();
     let (origin, normal) = plane(&faces, &points)?;
+    for face in &faces {
+        stated_flat(feature, value, face, ctx)?;
+    }
     let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
         .into_iter()
         .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
@@ -894,6 +897,7 @@ pub(super) fn coplanar_faces(
             return Err("its faces have more boundary edges than the face limit".to_owned());
         }
         plane(&boundary, &samples(face))?;
+        stated_flat(feature, &one, face, ctx)?;
         faces.extend(boundary);
     }
     let points: Vec<V3> = faces.iter().flat_map(samples).collect();
@@ -912,6 +916,7 @@ pub(super) fn planar_face(
         return Err("a selection without exactly one face is not supported yet".to_owned());
     };
     let (origin, normal) = plane(std::slice::from_ref(face), &samples(face))
+        .and_then(|found| stated_flat(feature, value, face, ctx).map(|()| found))
         .map_err(|_| "an extrude face that is not planar is not supported yet".to_owned())?;
     Ok((planar_point(face, origin, normal)?, normal))
 }
@@ -1466,7 +1471,9 @@ pub(super) fn planar_normal(feature: &Value, value: &Value, ctx: &Context) -> Re
     let [face] = faces.as_slice() else {
         return Err("a selection without exactly one face is not supported yet".to_owned());
     };
-    plane(std::slice::from_ref(face), &samples(face)).map(|(_, normal)| normal)
+    let (_, normal) = plane(std::slice::from_ref(face), &samples(face))?;
+    stated_flat(feature, value, face, ctx)?;
+    Ok(normal)
 }
 
 /// The unit normal of the plane of the one face `value` selects (its side is not known from
@@ -1482,6 +1489,7 @@ pub(super) fn polygon(
         return Err("a selection without exactly one face is not supported yet".to_owned());
     };
     let (_, normal) = plane(std::slice::from_ref(face), &samples(face))
+        .and_then(|found| stated_flat(feature, value, face, ctx).map(|()| found))
         .map_err(|_| "an extrude face that is not planar is not supported yet".to_owned())?;
     if face
         .edges
@@ -1614,7 +1622,9 @@ fn entry_face(
     let [face] = faces.as_mut_slice() else {
         return Err("a selection without exactly one face is not supported yet".to_owned());
     };
-    let (origin, normal) = plane(std::slice::from_ref(face), &samples(face)).map_err(|_| {
+    let flat = plane(std::slice::from_ref(face), &samples(face))
+        .and_then(|found| stated_flat(feature, value, face, ctx).map(|()| found));
+    let (origin, normal) = flat.map_err(|_| {
         let kind = super::faces::historical_surface(ctx, feature, Some(value));
         format!("{NOT_FLAT}{}", surface_named(kind))
     })?;
@@ -2681,6 +2691,59 @@ fn edge(row: &Value) -> Result<Edge, String> {
         radius,
         axis: unit(w).ok_or(BAD)?,
     })
+}
+
+/// Refuses `face`, one of those `value` selects, when its input topology states a curved surface
+/// for it. The boundary alone can't tell: a dome and the end of a cone can have one flat circle
+/// around them. A face whose surface isn't stated is judged by its boundary.
+fn stated_flat(
+    feature: &Value,
+    value: &Value,
+    face: &Boundary,
+    ctx: &Context,
+) -> Result<(), String> {
+    let one = json!({"state": value.get("state"), "faces": [&face.source_id]});
+    let Some(surface) = super::faces::historical_carrier(ctx, feature, Some(&one))
+        .and_then(|row| row.get("surface"))
+    else {
+        return Ok(());
+    };
+    let kind = surface.get("kind").and_then(Value::as_str);
+    let curved = match kind {
+        Some("cylinder" | "cone" | "sphere" | "torus") => true,
+        Some("nurbs") => !flat_poles(surface, face),
+        _ => false,
+    };
+    if !curved {
+        return Ok(());
+    }
+    Err(format!(
+        "its face boundary is planar, but the face is not planar{}",
+        surface_named(kind)
+    ))
+}
+
+/// Whether every pole of a spline surface lies on the plane of the face's flat boundary: a
+/// source can state a flat face as a spline.
+fn flat_poles(surface: &Value, face: &Boundary) -> bool {
+    let Ok((origin, normal)) = plane(std::slice::from_ref(face), &samples(face)) else {
+        return false;
+    };
+    let rows = surface.pointer("/poles/rows").and_then(Value::as_array);
+    let mut poles = rows
+        .into_iter()
+        .flatten()
+        .flat_map(|row| row.as_array().into_iter().flatten())
+        .map(|pole| v3(Some(pole.get("point").unwrap_or(pole))))
+        .peekable();
+    let size = samples(face)
+        .iter()
+        .map(|at| norm(sub(*at, origin)))
+        .fold(1.0, f64::max);
+    poles.peek().is_some()
+        && poles.all(|pole| {
+            pole.is_some_and(|pole| dot(sub(pole, origin), normal).abs() <= NEAR * size)
+        })
 }
 
 /// A point on the faces' plane and its unit normal, which every boundary point must lie on.
@@ -4128,6 +4191,55 @@ mod tests {
         seamed.push(line_row([4.0, 0.0, -3.0], [4.0, 0.0, 3.0]));
         let old = "0.18.2".parse().unwrap();
         assert!(entry_wall(&seamed, None, false, old).is_ok());
+    }
+
+    /// A disc of radius 5 at z = 2, and what else can have that one circle around it.
+    #[test]
+    fn a_curved_face_with_a_flat_rim_is_not_taken_for_a_flat_one() {
+        let mut rim = ring_row(5.0, TAU, 2.0);
+        rim["edge"] = json!("rim");
+        rim["faces"] = json!(["face"]);
+        let read = |stated: Option<Value>| {
+            let rows: Vec<Value> = stated
+                .into_iter()
+                .map(|surface| json!({"face": "face", "surface": surface, "reversed": false}))
+                .collect();
+            let model = json!({"feature_input_topologies": [{"id": "state", "input_of": "cut",
+                "faces": ["face"], "edge_geometry": [&rim], "face_geometry": rows}]});
+            let mut ctx = Context::testing(&model);
+            let feature = json!({"id": "cut"});
+            let value = json!({"state": "state", "faces": ["face"]});
+            [
+                planar_face(&feature, &value, &ctx).map(|_| ()),
+                coplanar_faces(&feature, &value, &ctx).map(|_| ()),
+                planar_normal(&feature, &value, &ctx).map(|_| ()),
+                entry_face(&feature, &value, &ctx, true).map(|_| ()),
+                map(&feature, &value, &mut ctx, None).map(|_| ()),
+            ]
+        };
+        let spline = |middle: f64| {
+            let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
+            json!({"kind": "nurbs", "poles": {"kind": "polynomial", "rows": [
+                [at(-5.0, -5.0, 2.0), at(-5.0, 5.0, 2.0)],
+                [at(0.0, -5.0, middle), at(0.0, 5.0, middle)],
+                [at(5.0, -5.0, 2.0), at(5.0, 5.0, 2.0)]]}})
+        };
+        for flat in [None, Some(json!({"kind": "plane"})), Some(spline(2.0))] {
+            for found in read(flat) {
+                assert_eq!(found, Ok(()));
+            }
+        }
+        for curved in [
+            json!({"kind": "sphere"}),
+            json!({"kind": "cone"}),
+            json!({"kind": "nurbs"}),
+            spline(3.0),
+        ] {
+            for found in read(Some(curved.clone())) {
+                let why = found.unwrap_err();
+                assert!(why.contains("not planar"), "{curved}: {why}");
+            }
+        }
     }
 
     #[test]

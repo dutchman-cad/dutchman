@@ -1473,6 +1473,10 @@ A missing, later, ambiguous, or unmatched cap keeps `history/terminal-cylinder-a
 and the original geometry.
 Older targets preserve the original geometry with a named version reason.
 
+A picked face counts as flat when its boundary lies on one plane and its input topology states
+no curved surface for it: a dome can have a flat rim. A spline surface counts as flat when all
+its poles lie on that plane.
+
 A planar face profile is matched to a rebuilt face by its outline, not by how its
 edges are split: consecutive collinear straight pieces are joined on both sides
 before comparing, so a source edge split where another feature once touched it
