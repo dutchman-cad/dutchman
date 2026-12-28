@@ -13859,6 +13859,59 @@ mod tests {
     }
 
     #[test]
+    fn a_slice_takes_no_state_of_another_root() {
+        use crate::design_history::tests as design;
+        const OTHER: &str = "f3d:model:component#other";
+        let features = (1..=2)
+            .map(|n| {
+                let shape = design::extrude(n, Some(design::blind(2.0)), design::new_body());
+                design::feature(n, "Step", shape)
+            })
+            .collect();
+        let sketches = vec![design::square_sketch(1, 1), design::square_sketch(2, 2)];
+        let ir = design::two_scopes(features, sketches, &[2]);
+        let mut model = component_histories(ir, "other", true, 0);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        // One history with two roots, as a FreeCAD document with two Bodies has.
+        let scopes = wire["design"]["scopes"].as_array_mut().unwrap();
+        let second = scopes.pop().unwrap()["roots"][0].clone();
+        scopes[0]["roots"].as_array_mut().unwrap().push(second);
+        let scope = scopes[0]["definition"].clone();
+        for (at, component) in [BLOCK, OTHER].into_iter().enumerate() {
+            wire["design"]["features"][at]["component"] = json!(component);
+        }
+        // Only the second root stores a state.
+        let records =
+            serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+        wire["design"]["evaluations"] = json!([{
+            "id": "test:design:evaluation#second", "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": design::feature_id(2)}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}}]);
+        *model.ir = crate::test_products::read(&wire);
+        let (assembly, _) = local_components_with_threads(
+            &model,
+            &BTreeMap::new(),
+            1,
+            crate::PartPositions::LastShown,
+            &mut Report::default(),
+        )
+        .unwrap()
+        .unwrap();
+        for (name, step, states) in [("Block", 1, 0), ("Other", 2, 1)] {
+            let mut parts = assembly.parts.iter();
+            let part = parts.find(|part| part.name == name).unwrap();
+            assert_eq!(
+                design_feature_ids(&part.ir),
+                [design::feature_id(step)],
+                "{name}"
+            );
+            assert_eq!(part.ir.design.evaluations.len(), states, "{name}");
+        }
+    }
+
+    #[test]
     fn component_slices_keep_stored_input_evaluations() {
         use crate::design_history::tests as design;
         let features = (1..=4)
