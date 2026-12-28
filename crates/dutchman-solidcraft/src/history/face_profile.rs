@@ -731,6 +731,27 @@ pub(super) fn planar_points(
     points_on(feature, value, ctx, true)
 }
 
+/// A boundary can be flat while its free-form surface bulges. Without a result comparison,
+/// such an offset must stop before a point is picked, even when verification is off.
+pub(super) fn offset_planar_points(
+    feature: &Value,
+    value: &Value,
+    ctx: &Context,
+) -> Result<Vec<V3>, String> {
+    let points = planar_points(feature, value, ctx)?;
+    let ids = value.get("faces").and_then(Value::as_array).ok_or(BAD)?;
+    for id in ids {
+        let one = json!({"state": value.get("state"), "faces": [id]});
+        if matches!(
+            super::faces::historical_surface(ctx, feature, Some(&one)),
+            Some("nurbs" | "polygonal" | "transformed")
+        ) {
+            return Err("offsetting a free-form face needs a comparison with the source's body; without that comparison it is not supported yet".to_owned());
+        }
+    }
+    Ok(points)
+}
+
 /// Preserve the planar pick, or pick one whole periodic cylinder. A full cylinder's
 /// two rims prove its carrier without an artificial parameter seam in the source.
 pub(super) fn transform_points(
@@ -7161,6 +7182,44 @@ mod offset_side_tests {
             assert!(
                 offset_side(caps, 10.0, amount).is_err(),
                 "{caps:?} {amount}"
+            );
+        }
+    }
+    #[test]
+    fn a_flat_outline_does_not_make_an_uncompared_free_form_offset_planar() {
+        use super::*;
+        fn xyz(p: V3) -> Value {
+            json!({"x": p[0], "y": p[1], "z": p[2]})
+        }
+        // A square outline of side 4 at z = 3; its surface may bulge inside that square.
+        let corners = [
+            [0.0, 0.0, 3.0],
+            [4.0, 0.0, 3.0],
+            [4.0, 4.0, 3.0],
+            [0.0, 4.0, 3.0],
+        ];
+        let edges: Vec<Value> = (0..4)
+            .map(|at| {
+                let start = corners[at];
+                let end = corners[(at + 1) % 4];
+                let mid = scale(add(start, end), 0.5);
+                json!({"edge": format!("edge{at}"), "faces": ["patch"],
+                "start": xyz(start), "end": xyz(end), "interior": xyz(mid),
+                "tangent": xyz(unit(sub(end, start)).unwrap())})
+            })
+            .collect();
+        for kind in ["nurbs", "polygonal", "transformed"] {
+            let model = json!({"feature_input_topologies": [{"id": "before", "input_of": "offset",
+                "faces": ["patch"], "edge_geometry": edges,
+                "face_geometry": [{"face": "patch", "surface": {"kind": kind}}]}]});
+            let ctx = Context::testing(&model);
+            let feature = json!({"id": "offset"});
+            let selection = json!({"state": "before", "faces": ["patch"]});
+            assert_eq!(planar_points(&feature, &selection, &ctx).unwrap().len(), 1);
+            let reason = offset_planar_points(&feature, &selection, &ctx).unwrap_err();
+            assert!(
+                reason.contains("free-form face") && reason.contains("comparison"),
+                "{reason}"
             );
         }
     }

@@ -84,7 +84,7 @@ fn map_motion(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<
             let value = selection.get("value").unwrap_or(&Value::Null);
             face_profile::transform_points(feature, value, ctx)?
         }
-        Some("historical") => face_profile::planar_points(
+        Some("historical") => face_profile::offset_planar_points(
             feature,
             selection.get("value").unwrap_or(&Value::Null),
             ctx,
