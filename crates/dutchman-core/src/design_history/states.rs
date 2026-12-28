@@ -2334,6 +2334,24 @@ impl<'a> StateIndex<'a> {
         self.sampled_input(&state)
     }
 
+    /// [`Self::bodies_after`] for a state past the sampling bound: every body of the state is
+    /// listed, and only the faces and edges of those of `wanted` that it holds are sampled. `None`
+    /// when these are past the bound too, or share an edge with another body.
+    pub fn wanted_bodies_after(&self, feature: &str, wanted: &BTreeSet<&str>) -> Option<Value> {
+        let place = self.outputs.places.get(feature)?;
+        let evaluation = self.evaluations.at(place.scope, &place.after)?;
+        let state = self.resolve(evaluation)?;
+        let records = state.state.records();
+        if records.bodies.len() > SAMPLED_EDGES {
+            return None;
+        }
+        let mut sampled = sample_records(&only_bodies(records, wanted)?, Vec::new())?;
+        sampled
+            .as_object_mut()?
+            .insert("bodies".to_owned(), json!(listed_bodies(records)));
+        Some(sampled)
+    }
+
     /// The states stored right before and right after `feature`, each the only one there and
     /// built on current states alone. No state before is stated as `None`, and only where
     /// nothing earlier in the feature's scope can have made a body.
@@ -3861,6 +3879,90 @@ fn sample_input(state: &StoredState) -> Option<Value> {
     } else {
         Vec::new()
     };
+    sample_records(records, entity_names)
+}
+
+/// The bodies of `records` a step can take or change. A saved free edge is an edge a pick can
+/// name, but no such body.
+fn listed_bodies(records: &Topology) -> BTreeSet<&str> {
+    records
+        .bodies
+        .iter()
+        .filter(|body| body.kind != cadmpeg_ir::topology::BodyKind::Wire)
+        .map(|body| body.id.as_str())
+        .collect()
+}
+
+/// The records of the bodies `wanted` of `records` that sampling reads, with everything they are
+/// made of. `None` when they have too many faces or edges, or when one of their edges also bounds
+/// a face of another body: the faces beside it would not all be there.
+fn only_bodies(records: &Topology, wanted: &BTreeSet<&str>) -> Option<Topology> {
+    fn kept<T: Clone>(rows: &[T], keeps: impl Fn(&T) -> bool) -> Vec<T> {
+        rows.iter().filter(|row| keeps(row)).cloned().collect()
+    }
+    fn ids<'a, T>(rows: &'a [T], id: impl Fn(&'a T) -> &'a str) -> BTreeSet<&'a str> {
+        rows.iter().map(id).collect()
+    }
+    let bodies = kept(&records.bodies, |row| wanted.contains(row.id.as_str()));
+    let held = ids(&bodies, |row| row.id.as_str());
+    let regions = kept(&records.regions, |row| held.contains(row.body.as_str()));
+    let held = ids(&regions, |row| row.id.as_str());
+    let shells = kept(&records.shells, |row| held.contains(row.region.as_str()));
+    let held = ids(&shells, |row| row.id.as_str());
+    let faces = kept(&records.faces, |row| held.contains(row.shell.as_str()));
+    if faces.len() > SAMPLED_EDGES {
+        return None;
+    }
+    let held = ids(&faces, |row| row.id.as_str());
+    let loops = kept(&records.loops, |row| held.contains(row.face.as_str()));
+    let held = ids(&loops, |row| row.id.as_str());
+    let coedges = kept(&records.coedges, |row| {
+        held.contains(row.owner_loop.as_str())
+    });
+    let held = ids(&coedges, |row| row.edge.as_str());
+    let shared = records
+        .coedges
+        .iter()
+        .filter(|row| held.contains(row.edge.as_str()));
+    if held.len() > SAMPLED_EDGES || shared.count() != coedges.len() {
+        return None;
+    }
+    let edges = kept(&records.edges, |row| held.contains(row.id.as_str()));
+    let held: BTreeSet<&str> = edges
+        .iter()
+        .flat_map(|row| [row.start(), row.end()])
+        .flatten()
+        .map(|id| id.as_str())
+        .collect();
+    let vertices = kept(&records.vertices, |row| held.contains(row.id.as_str()));
+    let held = ids(&vertices, |row| row.point.as_str());
+    let points = kept(&records.points, |row| held.contains(row.id.as_str()));
+    let held: BTreeSet<&str> = edges
+        .iter()
+        .filter_map(|row| row.curve())
+        .map(|id| id.as_str())
+        .collect();
+    let curves = kept(&records.curves, |row| held.contains(row.id.as_str()));
+    let held = ids(&faces, |row| row.surface.as_str());
+    let surfaces = kept(&records.surfaces, |row| held.contains(row.id.as_str()));
+    Some(Topology {
+        bodies,
+        regions,
+        shells,
+        faces,
+        loops,
+        coedges,
+        edges,
+        vertices,
+        points,
+        curves,
+        surfaces,
+        ..Topology::default()
+    })
+}
+
+/// [`sample_input`] of `records`, whose entities have the names `entity_names`.
+fn sample_records(records: &Topology, entity_names: Vec<Value>) -> Option<Value> {
     // One record at a time becomes JSON, and only the fields read here are kept: the JSON of
     // a whole state is many times its records.
     let faces = by_id(&records.faces, |mut row| {
@@ -4050,13 +4152,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         face_geometry.push(geometry);
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
-    // A saved free edge is an edge a pick can name, but no body that a step takes or changes.
-    let held: BTreeSet<&str> = records
-        .bodies
-        .iter()
-        .filter(|body| body.kind != cadmpeg_ir::topology::BodyKind::Wire)
-        .map(|body| body.id.as_str())
-        .collect();
+    let held = listed_bodies(records);
     // Solid bodies whose surfaces are stated where the model has them.
     let solids: Vec<&str> = records
         .bodies

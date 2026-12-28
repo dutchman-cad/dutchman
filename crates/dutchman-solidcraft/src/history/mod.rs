@@ -1747,6 +1747,15 @@ pub(crate) enum Linked<'a> {
     Refused(&'a str),
 }
 
+/// Whether `feature` is a step of a Fusion design. Which body a step leaves is read from the states
+/// stored after each step for its designs alone.
+fn of_fusion(feature: &Value) -> bool {
+    feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("f3d:"))
+}
+
 /// The model and what has been mapped so far.
 #[derive(Clone)]
 pub(crate) struct Context<'a> {

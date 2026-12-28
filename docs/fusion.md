@@ -126,7 +126,9 @@ their own names and colors only when a replay shows them; otherwise they are num
 Combine stays editable. This needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays,
 which share 240 SolidCraft calls and two minutes; bodies made by later steps stay as they are.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
-shapes stored before and after the split show the side each piece is on. Picking one body or one
+shapes stored before and after the split show the side each piece is on. Where a split leaves
+several pieces on one side, the same kind of replay has to show every piece when a later step picks
+one. In a model too large to read whole, only the bodies in question are read. Picking one body or one
 piece needs SolidCraft 0.69 or newer. Selecting the same body twice, or a native body reference
 that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
@@ -739,7 +741,9 @@ the Split. When a Base Feature already imported that same body, or the history a
 body that earlier state belongs to, the Split reuses it. The body check after a Split compares the
 source's bodies with the result of the Split itself, not with the import placed ahead of it.
 Each piece is told apart by which side of the plane its vertices lie on, and the plane is written
-facing the piece that the source treats as the split body: the one with its id, or else its name. A piece whose body
+facing the piece that the source treats as the split body: the one with its id, or else its name.
+Where several pieces lie on one side, SolidCraft's replay has to show each of them when a later step
+picks one. The plane is turned to face the split body then too, when that shows it in front. A piece whose body
 has a placement of its own is placed by it first, so a piece of a moved body is named too.
 A Split Body by a plane needs only the list of bodies right before it, so it also works when that
 model is too large to read face by face. A Split Face whose tool is picked as a body by Fusion's own

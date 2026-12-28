@@ -1436,7 +1436,7 @@ fn face_owner(source: &Value, value: Option<&Value>, ctx: &Context) -> Option<St
 }
 
 /// Whether the source states that a split keeps every piece.
-fn keeps_all(definition: &Value) -> bool {
+pub(super) fn keeps_all(definition: &Value) -> bool {
     definition.get("pieces").and_then(Value::as_str) == Some("all")
 }
 
@@ -1790,7 +1790,7 @@ fn face_tool(
 }
 
 /// The source id of the one body a selection names.
-fn selected_id(selection: &Value) -> Option<&str> {
+pub(super) fn selected_id(selection: &Value) -> Option<&str> {
     let ids = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") => selection.pointer("/value/bodies"),
         Some("bodies") => selection.get("value"),
