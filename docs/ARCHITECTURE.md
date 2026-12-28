@@ -49,7 +49,7 @@ picks or changes are sampled, with all their faces and edges. The same is tried 
 names a face or edge the finished design no longer has, or keeps a pick in the source's own terms;
 its row is kept only when it settles those picks. Such a row lists every body, and `unread_bodies`
 names the ones whose faces and edges it leaves out. When the picked body is the whole model,
-nothing is left out and the key is missing. A Combine gets only the list of bodies. A split gets only
+nothing is left out and the key is missing. A Combine gets only the list of bodies, outside the limits below. A split gets only
 the flat faces that split, with their edges; `unread_bodies` then names every body, also the one with
 such a face, and an edge names the faces on both sides, also one that is not in the row. A state with a face that belongs to no body gives no
 such row: the face could be one of the picked body's. What is left out is unknown: a reader that

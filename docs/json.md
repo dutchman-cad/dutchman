@@ -3373,8 +3373,10 @@ one conversion reads of such models is reached. The parts of an assembly get the
 limit in the order of the document, so in a large assembly the later parts can get none. The step
 keeps an operand that is not settled, so the history usually stops there. Where the step could not
 be read at all, the same words are the reason in its `design-history/feature-not-projected` entry.
-For a Split Body by faces, that reason can also be that the model doesn't hold such a face, or that
-it isn't flat.
+That reason can also be that the stored model may lack a body or a change. For a Split Body by
+faces, it can also be that the model doesn't hold such a face, that the face isn't stored as a
+plane, that the faces of the bodies can't be told apart, or that the pick of the body also states a
+face or an edge.
 
 A hole, or an extrude, revolution, sweep, or loft that joins, cuts, or intersects, can lack a
 stated target body. If the source also stores no bodies for that point in the history, the step

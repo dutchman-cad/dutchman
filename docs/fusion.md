@@ -390,8 +390,9 @@ written as a mesh import, also beside converted ones.
 Later steps on a large solid have limits of their own. An extrude, hole, fillet, chamfer, Move Face,
 or Delete Face that needs the faces or edges of a body can read at most 10,000 of each, and stops the
 history on a finer mesh. Most other steps that pick faces or edges need a model with at most 2,000
-of each. A move of the whole body, a Combine, and a [split by a flat face](#split-body-history) have
-neither limit.
+of each. A move of the whole body and a Combine of bodies picked as bodies need no faces, so they
+have no such limit. A [split by a flat face](#split-body-history) reads only that face, which can
+have up to 4,096 edges; it needs a model with at most 10,000 bodies and named faces and edges.
 
 A Fusion mesh body (an imported STL, OBJ, or 3MF, or a scan) is kept as a SolidCraft mesh
 body. Dutchman writes the triangles cadmpeg decodes as one Mesh feature, in millimeters with the
@@ -764,8 +765,9 @@ has a placement of its own is placed by it first, so a piece of a moved body is 
 A Split Body by a plane needs only the list of bodies right before it, so it also works when that
 model is too large to read face by face. In such a model, a Split Body by flat faces reads only
 those faces, each by its own identity in the model right before the Split, and extends their plane as
-above. A face that isn't in that model, or isn't flat, stops the Split with a reason. A Combine there
-needs only the list of bodies. A Split Face whose tool is picked as a body by Fusion's own
+above. A face that isn't in that model, or isn't stored as a plane, stops the Split with a reason, and
+so does a target body whose pick also states a face or an edge. A Combine of bodies picked as bodies
+needs only the list of bodies there. A Split Face whose tool is picked as a body by Fusion's own
 record is left out with its reason, and the features after it can keep their history.
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.

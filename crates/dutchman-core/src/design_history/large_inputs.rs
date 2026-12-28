@@ -63,7 +63,21 @@ pub(super) fn read(
         let Some(operation) = operation(&id, plan) else {
             continue;
         };
-        let row = match index.picked_input(&id, operation) {
+        // A Combine needs only the list of bodies, which no limit is for.
+        let limited = kind(operation) != Some("combine");
+        let read = if limited {
+            index.picked_input(&id, operation)
+        } else if let Some(mut row) = index.moved_input(&id) {
+            // It names no face, so no reader may take it for the whole model.
+            if let Some(fields) = row.as_object_mut() {
+                let bodies = fields.get("bodies").cloned().unwrap_or_default();
+                fields.insert(crate::state_parts::UNREAD_BODIES.to_owned(), bodies);
+            }
+            Ok(row)
+        } else {
+            continue;
+        };
+        let row = match read {
             Ok(row) => row,
             Err(why) => {
                 if why == Unread::Spent && plan.short_of_rows.is_none() {
@@ -96,7 +110,7 @@ pub(super) fn read(
         // A step projected before has filled it without this row.
         plan.input_index.take();
         if open < Open::Missing && !helps(&id, open, plan, sketches, binder, finals) {
-            if let Some(row) = plan.input_topologies.pop() {
+            if let Some(row) = plan.input_topologies.pop().filter(|_| limited) {
                 index.give_back(&row);
             }
             if let Some(places) = plan.input_topologies_by_feature.get_mut(&id) {
@@ -106,7 +120,7 @@ pub(super) fn read(
             plan.input_index.take();
             continue;
         }
-        if let Some(row) = plan.input_topologies.last_mut() {
+        if let Some(row) = plan.input_topologies.last_mut().filter(|_| limited) {
             // Only what the row adds to the shared entries stays, and only that counts.
             index.give_back(row);
             let held = plan.parts.len();

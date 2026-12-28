@@ -4676,11 +4676,55 @@ fn a_face_that_splits_is_found_only_by_its_id_and_only_when_it_is_flat() {
         read("synthetic:earlier:face#bore").unwrap_err(),
         super::Unread::Curved
     );
+    // Only the faces of the body could show that its pick contradicts itself.
+    let mut witnessed = splits(EARLIER, &face, &surface);
+    witnessed["value"]["mode"]["targets"]["picks"]["value"][0]["witness"] =
+        json!({"curves":[],"surface":surface});
+    assert_eq!(
+        index.picked_input(&step, &witnessed).unwrap_err(),
+        super::Unread::Unchecked
+    );
     // A split that doesn't say that its pieces are bodies may be one of faces.
     let mut unsaid = splits(EARLIER, &face, &surface);
     let mode = unsaid["value"]["mode"].as_object_mut().unwrap();
     mode.remove("kept");
     assert!(super::splitting_faces(&unsaid).is_none());
+}
+
+#[test]
+fn a_face_whose_surface_or_body_is_not_certain_splits_nothing() {
+    let step = feature_id(2);
+    let read = |change: &dyn Fn(&mut Value, &str)| {
+        let (mut face, mut surface) = (String::new(), Value::Null);
+        let ir = history(|earlier, _| {
+            face = first(earlier, "faces");
+            surface = earlier["surfaces"][0]["geometry"]["value"].clone();
+            let mut both = crowded(earlier);
+            change(&mut both, &face);
+            vec![state(1, 1, &both)]
+        });
+        super::StateIndex::new(&ir).picked_input(&step, &splits(EARLIER, &face, &surface))
+    };
+    assert!(read(&|_, _| ()).is_ok());
+    // An edge of the face that a face of another body has too.
+    let shared = read(&|both, face| {
+        let rows = |arena: &str| both[arena].as_array().unwrap().iter();
+        let ring = rows("loops").find(|ring| ring["face"] == face).unwrap();
+        let used = rows("coedges").find(|coedge| coedge["owner_loop"] == ring["id"]);
+        let edge = used.unwrap()["edge"].clone();
+        let coedges = both["coedges"].as_array_mut().unwrap().iter_mut();
+        for coedge in coedges {
+            if coedge["id"].as_str().unwrap().contains(":crowd:") {
+                coedge["edge"] = edge.clone();
+            }
+        }
+    });
+    let ownerless = read(&|both, _| {
+        let faces = both["faces"].as_array_mut().unwrap();
+        faces.last_mut().unwrap()["shell"] = json!("synthetic:crowd:shell#none");
+    });
+    assert_eq!(ownerless.unwrap_err(), super::Unread::Mixed);
+    assert_eq!(shared.unwrap_err(), super::Unread::Mixed);
 }
 
 #[test]
@@ -4739,7 +4783,7 @@ fn a_fusion_combine_needs_only_the_bodies_of_a_large_state() {
     let alone = history(|earlier, _| vec![state(1, 1, earlier)]);
     let small = input_topology(&alone, &feature_id(2)).unwrap();
     let surface = &small["face_geometry"][0]["surface"];
-    let second = |tool: &str, witnessed: bool| {
+    let combine = |tool: &str, witnessed: bool| {
         let select = |record: u32, body: &str| {
             let mut pick = json!({"target":{"kind":"native","value":{}},
                 "native":{"codec":"f3d","value":{"kind":"integers","value":[record]}},
@@ -4749,10 +4793,14 @@ fn a_fusion_combine_needs_only_the_bodies_of_a_large_state() {
             }
             json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}})
         };
-        let combine = json!({"kind":"combine","value":{"target":select(3, EARLIER),
+        json!({"kind":"combine","value":{"target":select(3, EARLIER),
             "tools":select(4, tool),"op":{"kind":"join"},"tools_after":"consumed",
-            "native_options":{},"source_settings":{}}});
-        second_step(&after_a_large_state("f3d", true, |_| combine))
+            "native_options":{},"source_settings":{}}})
+    };
+    let second = |tool: &str, witnessed: bool| {
+        second_step(&after_a_large_state("f3d", true, |_| {
+            combine(tool, witnessed)
+        }))
     };
     // The timeline says which step made the bodies, so no row is read.
     let (step, has_input) = second(CROWD, false);
@@ -4772,6 +4820,19 @@ fn a_fusion_combine_needs_only_the_bodies_of_a_large_state() {
         let (step, _) = second("synthetic:later:body#0", witnessed);
         assert_eq!(step["kind"], "native", "{step}");
     }
+    // The limits on large states are for faces and edges, so a part without a share has it too.
+    let ir = large_state_before("f3d", true, |_| combine(CROWD, true));
+    let none = super::Allowance::Share {
+        records: 0,
+        values: 0,
+    };
+    let doubts = super::Doubts::default().allowing(none);
+    let (rows, _) =
+        crate::design_history::project_doubting(&ir, &doubts, &mut crate::Report::default())
+            .unwrap();
+    let (step, has_input) = second_step(&rows);
+    assert!(has_input);
+    assert_eq!(step["kind"], "combine", "{step}");
 }
 
 /// The rows of a cube and `second`, a step after it, with a state between them that is too large

@@ -6,8 +6,9 @@
 //! that needs all faces, or that finds one by its geometry or its name, has to refuse the row
 //! ([`crate::state_parts::holds_every_face`]).
 //!
-//! A step on whole bodies needs less: a Combine only the list of bodies, and a split by flat faces
-//! those faces beside it. Its bodies may then be larger than a row, and all count as unread.
+//! A split of bodies by flat faces needs only those faces beside the list of bodies. Its bodies may
+//! then be larger than a row, and all count as unread. A Combine needs only that list, which is not
+//! read here ([`StateIndex::moved_input`]).
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -160,10 +161,18 @@ pub(in crate::design_history) enum Unread {
     Large,
     /// The state has too many bodies or names, which every row lists.
     Crowded,
+    /// The state may lack a body or a change.
+    Hidden,
     /// The state doesn't hold a face that splits the step's body.
     Absent,
-    /// A face that splits the step's body is not flat.
+    /// A face that splits the step's body is not stored as a plane.
     Curved,
+    /// A face of the state belongs to no body, or a face that splits the step's body has an edge
+    /// that another body has too.
+    Mixed,
+    /// The pick of the body that is split states more than the body, which only its faces can
+    /// confirm.
+    Unchecked,
     /// The limits of the conversion are used up.
     Spent,
 }
@@ -174,15 +183,17 @@ impl Unread {
             Self::Unknown => "the model before it is too large to read whole, and which of its bodies the step works on is not known; this is not supported yet",
             Self::Large => "the bodies it works on are too large to read as they were before it; this is not supported yet",
             Self::Crowded => "the model before it has more than 10,000 bodies or named faces and edges, too many to read; this is not supported yet",
+            Self::Hidden => "the model stored before it is too large to read whole, and may lack a body or a change; this is not supported yet",
             Self::Absent => "the model before it doesn't hold the face that splits its body; this is not supported yet",
-            Self::Curved => "splitting a body by a face that is not flat is not supported yet; split it by a plane or a flat face in Fusion and convert again",
+            Self::Curved => "the model before it is too large to read whole, and a face that splits its body is not stored as a plane there, which is not supported yet; split it by a construction plane in Fusion and convert again",
+            Self::Mixed => "the model before it is too large to read whole, and the faces of its bodies can't be told apart there; this is not supported yet",
+            Self::Unchecked => "its pick of the body also states a face or an edge, which can't be checked because the model before it is too large to read whole; this is not supported yet",
             Self::Spent => "the model before it is too large to read whole, and the limit on what one conversion reads of such models (4 million values, given to the parts of a design in order) is reached; this is not supported yet",
         }
     }
 }
 
 /// Some whole bodies of a state, or some of its faces.
-#[derive(Default)]
 pub(super) struct Part<'a> {
     /// The ids of the bodies, their regions, shells, faces, loops and coedges, and the edges
     /// around their faces. A body that is not there with all its faces is left out.
@@ -234,26 +245,28 @@ impl<'a> Part<'a> {
     /// The flat faces `wanted` of `records`, found by their ids alone, with the edges around them.
     fn of_faces(records: &'a Topology, wanted: &BTreeSet<&str>) -> Result<Self, Unread> {
         if !every_face_has_a_body(records) {
-            return Err(Unread::Unknown);
+            return Err(Unread::Mixed);
         }
-        let flat: BTreeSet<&str> = records
-            .surfaces
-            .iter()
-            .filter(|surface| {
-                matches!(
-                    surface.geometry.solved(),
-                    Some(SolvedSurfaceGeometry::Plane(_))
-                )
-            })
-            .map(|surface| surface.id.as_str())
-            .collect();
+        let mut flat = BTreeSet::new();
+        let mut other = BTreeSet::new();
+        for surface in &records.surfaces {
+            let plane = matches!(
+                surface.geometry.solved(),
+                Some(SolvedSurfaceGeometry::Plane(_))
+            );
+            // Two surfaces of one id leave open which one the face has.
+            if !plane || !flat.insert(surface.id.as_str()) {
+                other.insert(surface.id.as_str());
+            }
+        }
         let mut held = BTreeSet::new();
         let mut shells = BTreeSet::new();
         for face in &records.faces {
             if !wanted.contains(face.id.as_str()) {
                 continue;
             }
-            if !flat.contains(face.surface.as_str()) {
+            let surface = face.surface.as_str();
+            if !flat.contains(surface) || other.contains(surface) {
                 return Err(Unread::Curved);
             }
             held.insert(face.id.as_str());
@@ -266,7 +279,7 @@ impl<'a> Part<'a> {
         let edges = hold_boundaries(records, &mut held);
         // Who owns such an edge would depend on faces that are not in the row.
         if bodies_of(records, &edges) != bodies_of(records, wanted) {
-            return Err(Unread::Unknown);
+            return Err(Unread::Mixed);
         }
         // The way from the faces to their bodies.
         let mut regions = BTreeSet::new();
@@ -404,6 +417,20 @@ pub(in crate::design_history) fn splitting_faces(operation: &Value) -> Option<BT
     (!faces.is_empty()).then_some(faces)
 }
 
+/// Whether a split states geometry beside a body it splits. Such a pick can contradict itself, and
+/// only the faces of the bodies show that.
+fn witnessed_target(operation: &Value) -> bool {
+    operation
+        .pointer("/value/mode/targets/picks/value")
+        .and_then(Value::as_array)
+        .is_some_and(|picks| {
+            picks.iter().any(|pick| {
+                pick.get("witness")
+                    .is_some_and(|witness| !witness.is_null())
+            })
+        })
+}
+
 /// How the states `a` and `b` differ, when one is stored as a change of the other.
 fn difference<'e>(a: &'e Evaluation, b: &'e Evaluation) -> Option<&'e StateDelta> {
     [(a, b), (b, a)].into_iter().find_map(|(state, base)| {
@@ -477,7 +504,7 @@ impl StateIndex<'_> {
 
     /// The input of `feature`, whose state is too large to sample whole, with the faces and edges
     /// of only the bodies that `operation` picks or that the step changes. A split by faces gets
-    /// only those faces, and a Combine none.
+    /// only those faces.
     pub(in crate::design_history) fn picked_input(
         &self,
         feature: &str,
@@ -497,13 +524,14 @@ impl StateIndex<'_> {
             return Err(self.partial.spend());
         }
         if self.hides(evaluation, &state) {
-            return Err(Unread::Unknown);
+            return Err(Unread::Hidden);
         }
         let splitting = splitting_faces(operation);
         let part = if let Some(faces) = &splitting {
+            if witnessed_target(operation) {
+                return Err(Unread::Unchecked);
+            }
             Part::of_faces(records, faces)?
-        } else if operation.get("kind").and_then(Value::as_str) == Some("combine") {
-            Part::default()
         } else {
             let mut ids = picked(operation);
             let after = self.evaluations.at(place.scope, &place.after);
