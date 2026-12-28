@@ -1367,7 +1367,8 @@ fn elliptical_arc_regions_keep_the_source_interval_and_closing_chord() {
 }
 
 // Synthetic ellipse cut by two solved chords. Both sides of the middle region
-// use the same ellipse carrier, with distinct imprint intervals across its seam.
+// use the same ellipse carrier, with distinct imprint intervals across its seam. A vertex side is
+// -1 at the start of the kept part and 1 at its end.
 fn repeated_ellipse_region(response: &mut Value) {
     response["features"][0]["entities"] = json!([
         {"btType":"BTMSketchCurve-4","entityId":"oval","geometry":{
@@ -1408,8 +1409,8 @@ fn repeated_ellipse_region(response: &mut Value) {
             "operationId":[format!("{operation}.imprint")],"derivedFrom":source(name)},side])
     };
     value["disambiguationData"][0]["entities"] = json!([
-        ellipse(json!([vertex("upper", 1, 1), vertex("lower", 0, -1)])),
-        ellipse(json!([vertex("lower", 1, 1), vertex("upper", 0, -1)])),
+        ellipse(json!([vertex("upper", 1, -1), vertex("lower", 0, 1)])),
+        ellipse(json!([vertex("lower", 1, -1), vertex("upper", 0, 1)])),
         line("upper", -1),
         line("lower", 1)
     ]);
