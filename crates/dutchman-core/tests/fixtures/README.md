@@ -656,7 +656,6 @@ selection locators have a separate schema and are not interchangeable with
 arbitrary codec/text objects. Validation assertions remain strict and put their
 diagnostic rules before the large entity census in CI failure output.
 
-
 The `solidworks_outside_datum_model` helper in
 `dutchman-solidcraft/tests/history.rs` builds synthetic CADIR in code: a 30 × 20 × 10 mm
 block, a centered 10 × 6 mm outside cut 4 mm deep, and, separately, a 4 mm bore
@@ -669,7 +668,6 @@ outward, both-sided, and unstated shell directions; no native file is copied.
 
 Outside-cut bounds regressions also construct selected-loop profiles and two-sided stock
 in code using the same generic block fixture; no CAD files are added.
-
 
 The CLI test `convert_all_reports_case_insensitive_output_collisions_on_every_platform`
 generates two OpenSCAD cuboids in code with generic dimensions, in separate input folders.
@@ -775,7 +773,6 @@ inch declaration, adding a synthetic millimeter conversion measure. The unmapped
 unit case uses an authored context-dependent unit named `workshop_length`.
 No external STEP file or design is used.
 
-
 `../freecad_omissions.rs` builds minimal FreeCAD ZIP documents in memory from
 Document.xml strings authored for issue #919. They cover sketch references,
 spreadsheet aliases, expressions, and Assembly3/Assembly4 markers. No external
@@ -809,12 +806,16 @@ The crossing-outline test in `tests/onshape_design.rs` redraws the sketch of the
 plate bundle above as two overlapping rectangles, and as a bow tie, with invented sizes. Its
 sketch-region query has the spelling Onshape stores for a whole sketch.
 
-
-
 The Move Face tests `shifted_block_end` and `solidcraft_moves_a_block_end_without_shearing_its_walls`
 in `dutchman-solidcraft/tests/all/history.rs` build a rectangular block with the existing synthetic
 sketch and prism helpers. Their dimensions are a hand-drawn example, and their expected volume
 is the product of its three sides after the move. The round-face and separate-face tests in
 `history/move_face.rs` and `history/face_profile/moved/tests.rs` build their own edges and surfaces
 in code. The free-form-offset safety test uses a square outline with a named free-form surface;
-no private or third-party CAD file is used.
+no CAD file is copied or added.
+
+The Split Body curve conversion tests in
+`crates/dutchman-solidcraft/tests/all/split_curve_conversions.rs` build synthetic neutral CADIR
+in code, using the existing prism builder, exact rational quadratic curves, and their extruded
+walls. The triangle, ellipse, and turning arc use invented dimensions; the expected volumes
+come from their area formulas times the extrusion height. No CAD file is copied or added.

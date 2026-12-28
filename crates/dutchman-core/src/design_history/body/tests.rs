@@ -192,7 +192,7 @@ fn a_body_split_by_sketch_curves_names_its_tool() {
         json!({"target":{"kind":"sketch_entity","value":id},
         "native":{"codec":"f3d","value":{"kind":"integers","value":[4]}}})
     };
-    let why = normalize(
+    let row = normalize(
         &json!({"kind":"split","value":{"native_options":{},"source_settings":{},
         "mode":{"kind":"by_tools",
             "targets":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
@@ -205,8 +205,13 @@ fn a_body_split_by_sketch_curves_names_its_tool() {
             "method":{"kind":"project","value":{"kind":"sketch_normal"}},
             "kept":{"kind":"all","value":{"form":"bodies"}}}}}),
     )
-    .unwrap_err();
-    assert!(why.contains("by sketch curves"), "{why}");
+    .unwrap();
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"several","value":[
+            {"kind":"sketch_curve","value":{"curve":"test:sketch:line#1"}},
+            {"kind":"sketch_curve","value":{"curve":"test:sketch:line#2"}}]})
+    );
 }
 
 #[test]
@@ -2898,4 +2903,183 @@ fn a_boolean_into_a_new_component_keeps_its_shape_and_says_so() {
     assert!(normalize(&split)
         .unwrap_err()
         .contains("split native_options"));
+}
+
+fn split_by_picks(picks: Value, extend: &str) -> Value {
+    let mut operation = split_by_a_face("body", "bodies", extend);
+    let mode = &mut operation["value"]["mode"];
+    if picks
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|pick| pick["target"]["kind"] == "sketch_entity")
+    {
+        mode["method"] = json!({"kind":"project","value":{"kind":"sketch_normal"}});
+    }
+    mode["tools"]["tools"]["picks"]["value"] = picks;
+    operation
+}
+
+fn recorded_pick(target: Value) -> Value {
+    json!({"target":target,"native":{"codec":"f3d","value":{"kind":"integers","value":[4]}}})
+}
+
+fn plane_pick(id: &str) -> Value {
+    recorded_pick(json!({"kind":"datum","value":{"feature":id}}))
+}
+
+fn curve_pick(id: &str) -> Value {
+    recorded_pick(json!({"kind":"sketch_entity","value":id}))
+}
+
+#[test]
+fn a_body_split_by_several_planes_or_sketch_curves_names_each_tool_in_order() {
+    // A selection holds its members in the order of their identities.
+    let planes = json!([
+        plane_pick("test:design:feature#a"),
+        plane_pick("test:design:feature#b")
+    ]);
+    // A plane has no end, so the extension does not matter.
+    for extend in ["extended", "off"] {
+        let operation = split_by_picks(planes.clone(), extend);
+        // The test states what cadmpeg's own type writes.
+        let typed: cadmpeg_ir::design::ops::body::Split =
+            serde_json::from_value(payload(&operation).clone()).unwrap();
+        assert_eq!(&serde_json::to_value(&typed).unwrap(), payload(&operation));
+        let row = normalize(&operation).unwrap();
+        assert_eq!(row["kind"], "split_body");
+        assert_eq!(row["value"]["pieces"], "all");
+        assert_eq!(
+            row["value"]["tool"],
+            json!({"kind":"several","value":[
+                {"kind":"plane","value":{"plane":"test:design:feature#a"}},
+                {"kind":"plane","value":{"plane":"test:design:feature#b"}}]})
+        );
+    }
+    // One plane is the tool it always was.
+    let row = normalize(&split_by_picks(
+        json!([plane_pick("test:design:feature#a")]),
+        "extended",
+    ))
+    .unwrap();
+    assert_eq!(
+        row["value"]["tool"],
+        json!({"kind":"plane","value":{"plane":"test:design:feature#a"}})
+    );
+    for curves in [&["one"][..], &["one", "two"][..]] {
+        let picks: Vec<Value> = curves.iter().map(|id| curve_pick(id)).collect();
+        let rows: Vec<Value> = curves
+            .iter()
+            .map(|id| json!({"kind":"sketch_curve","value":{"curve":id}}))
+            .collect();
+        let row = normalize(&split_by_picks(json!(picks), "extended")).unwrap();
+        assert_eq!(row["value"]["tool"], json!({"kind":"several","value":rows}));
+        assert!(row["value"].get("extend").is_none(), "{row}");
+        // Curves have ends, so the writer is told when they are not extended.
+        let row = normalize(&split_by_picks(json!(picks), "off")).unwrap();
+        assert_eq!(row["value"]["tool"], json!({"kind":"several","value":rows}));
+        assert_eq!(row["value"]["extend"], false);
+        assert_eq!(row["value"]["pieces"], "all");
+    }
+    // A plane has none, so nothing is said of it.
+    let row = normalize(&split_by_picks(planes, "off")).unwrap();
+    assert!(row["value"].get("extend").is_none(), "{row}");
+}
+
+#[test]
+fn several_tools_that_are_not_fully_stated_are_refused_by_name() {
+    let curves = || json!([curve_pick("one"), curve_pick("two")]);
+    let mut unstated = split_by_picks(curves(), "extended");
+    unstated["value"]["mode"]["tools"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extend");
+    let mut crossing = split_by_picks(curves(), "extended");
+    crossing["value"]["mode"]["method"] = json!({"kind":"intersect"});
+    let mut part = plane_pick("a");
+    part["target"]["value"]["part"] = json!("x_axis");
+    let mut placed = plane_pick("a");
+    placed["context"] = json!({"occurrence":"instance"});
+    let body = json!({"target":{"kind":"feature_result","value":"maker"},
+        "resolved":[{"kind":"body","value":"test:model:body#2"}]});
+    let split = |picks: Value| split_by_picks(picks, "extended");
+    for (operation, reason) in [
+        (unstated, "not read as on or off"),
+        (crossing, "split method"),
+        (split(json!([plane_pick("b"), part])), "one whole datum"),
+        (split(json!([plane_pick("b"), placed])), "context"),
+        (
+            split(json!([plane_pick("b"), body])),
+            "together with other tools",
+        ),
+        (split(json!(vec![plane_pick("b"); 65])), "more than 64"),
+    ] {
+        let why = normalize(&operation).unwrap_err();
+        assert!(why.contains(reason), "{why} does not say {reason}");
+    }
+}
+
+#[test]
+fn several_splitting_planes_are_earlier_datums_of_the_same_component() {
+    let design: Value = serde_json::from_str(EMPTY_DESIGN).unwrap();
+    let mut plan = Plan::new(&design).unwrap();
+    for (id, position, kind) in [
+        ("maker", 0, "extrude"),
+        ("a", 1, "datum"),
+        ("b", 2, "datum"),
+        ("split", 3, "split"),
+        ("later", 4, "datum"),
+    ] {
+        plan.positions.insert(id.into(), position);
+        plan.features.insert(
+            id.into(),
+            Box::leak(Box::new(
+                json!({"id":id,"definition":{"operation":{"kind":kind}}}),
+            )),
+        );
+    }
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"split","bodies":["test:model:body#1"]})];
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let split = |plan: &Plan, picks: Value| {
+        let mut operation = split_by_picks(picks, "extended");
+        operation["value"]["mode"]["targets"]["picks"]["value"] = json!([{
+            "target":{"kind":"feature_result","value":"maker"},
+            "resolved":[{"kind":"body","value":"test:model:body#1"}]}]);
+        project(&operation, "split", plan, &sketches, &binder)
+    };
+    let origin = recorded_pick(json!({"kind":"principal","value":{"entity":"xy_plane"}}));
+    let (row, used) = split(&plan, json!([plane_pick("b"), origin, plane_pick("a")])).unwrap();
+    let tools = row["value"]["tool"]["value"].as_array().unwrap();
+    assert_eq!(tools.len(), 3);
+    assert_eq!(tools[0]["value"]["plane"], "b");
+    assert_eq!(tools[1]["value"]["frame"]["normal"], xyz([0.0, 0.0, 1.0]));
+    assert_eq!(tools[2]["value"]["plane"], "a");
+    assert_eq!(used, ["a", "b"]);
+    for (other, reason) in [
+        ("later", "does not come before it"),
+        ("maker", "not a datum plane"),
+        ("absent", "datum is missing"),
+    ] {
+        let why = split(&plan, json!([plane_pick("a"), plane_pick(other)])).unwrap_err();
+        assert!(why.contains(reason), "{why} does not say {reason}");
+    }
+    let why = split(&plan, json!([curve_pick("absent")])).unwrap_err();
+    assert!(why.contains("not in a sketch"), "{why}");
+    plan.owners
+        .insert("b".into(), Some("test:model:component#other".into()));
+    let why = split(&plan, json!([plane_pick("a"), plane_pick("b")])).unwrap_err();
+    assert!(why.contains("another component"), "{why}");
+}
+
+#[test]
+fn planes_and_curves_together_keep_the_extension_off_setting() {
+    let row = normalize(&split_by_picks(
+        json!([plane_pick("b"), curve_pick("one")]),
+        "off",
+    ))
+    .unwrap();
+    assert_eq!(row["value"]["extend"], false);
+    assert_eq!(row["value"]["tool"]["value"].as_array().unwrap().len(), 2);
 }

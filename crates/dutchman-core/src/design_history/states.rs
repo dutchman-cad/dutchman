@@ -2758,6 +2758,15 @@ impl<'a> StateIndex<'a> {
         Ok(pieces)
     }
 
+    /// A box that holds `body` as `feature` finds it, as its lowest and its highest corner.
+    /// `None` when the state before the step is not stored, or when the size of the body is not
+    /// certain.
+    pub fn input_box(&self, feature: &str, body: &str) -> Option<measures::Corners> {
+        let place = self.outputs.places.get(feature)?;
+        let state = self.step_state(place, false).ok()?;
+        measures::box_of(self.ir, state.records(), body).map(|found| found.outer)
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;
