@@ -92,6 +92,9 @@ pub(crate) struct Around {
     /// `None` for the first step, which has no body before it.
     pub before: Option<StoredStep>,
     pub after: StoredStep,
+    /// The feature that the replay runs to for `before`, when the step before stores that state
+    /// itself.
+    pub previous: Option<u64>,
 }
 
 /// The states around the step that wrote the feature `id`. `rows` holds the source feature of
@@ -114,14 +117,20 @@ pub(crate) fn around(
     };
     let (_, row) = *steps.get(at)?;
     let after = of(row)?;
-    let before = match at.checked_sub(1) {
-        Some(before) => {
-            let (_, earlier) = *steps.get(before)?;
-            Some((earlier..row).rev().find_map(of)?)
-        }
-        None => None,
+    let Some(before) = at.checked_sub(1) else {
+        return Some(Around {
+            before: None,
+            after,
+            previous: None,
+        });
     };
-    Some(Around { before, after })
+    let (previous, earlier) = *steps.get(before)?;
+    let (from, before) = (earlier..row).rev().find_map(|row| Some((row, of(row)?)))?;
+    Some(Around {
+        before: Some(before),
+        after,
+        previous: (from == earlier).then_some(previous),
+    })
 }
 
 /// A stored step as exact bodies, for the checks made while features map. `None` unless the
@@ -423,6 +432,7 @@ mod tests {
         assert!(find(&history, 2).is_none());
         let second = find(&history, 3).unwrap();
         assert_eq!((second.before, Some(second.after)), (own(0), own(1)));
+        assert_eq!(second.previous, Some(1));
         // Nothing is stored after the last one.
         assert!(find(&history, 4).is_none());
         // A body that is written as the design ends is missing from both states.

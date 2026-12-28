@@ -672,7 +672,14 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
     let whole = writer.timeout;
     let fit = |before: Option<StoredStep>, after: StoredStep, time: Duration| {
         let left = ReadingTime::new(time);
-        let states = || Some(Around { before, after });
+        let previous = before.is_some().then_some(2);
+        let states = || {
+            Some(Around {
+                before,
+                after,
+                previous,
+            })
+        };
         writer.own_state_fit(&model, &history, 3, &step, states, &left)
     };
     let matches = |fit| matches!(fit, Ok(Fit::Matches(_)));
@@ -685,7 +692,25 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
     assert!(matches!(other, Ok(Fit::Differs(_))), "{other:?}");
     let mut short = cube.clone();
     short.may_be_short = true;
-    assert!(fit(None, short, whole).is_err());
+    assert!(fit(None, short.clone(), whole).is_err());
+    // A mirror is compared all the same: only which plane it uses was assumed.
+    let mut mirrored = history.clone();
+    mirrored.features[2]["type"] = json!("mirror");
+    let states = || {
+        Some(Around {
+            before: Some(sized(1500.0)),
+            after: short.clone(),
+            previous: Some(2),
+        })
+    };
+    let left = ReadingTime::new(whole);
+    let mirror = writer.own_state_fit(&model, &mirrored, 3, &step, states, &left);
+    assert!(matches(mirror));
+    // The steps before give a cube of 1000 mm³, not the state that may be short.
+    let mut before = sized(1500.0);
+    before.may_be_short = true;
+    let why = fit(Some(before), cube.clone(), whole).unwrap_err();
+    assert!(why.contains("before and after"), "{why}");
     // Half the time stays for the comparisons with a finished body.
     let spent = fit(None, cube.clone(), whole / 2);
     assert!(matches!(spent, Ok(Fit::Exhausted(_))), "{spent:?}");

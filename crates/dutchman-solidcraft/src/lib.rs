@@ -1331,16 +1331,35 @@ impl SolidCraftWriter {
         if left(started).is_zero() {
             return Ok(readings_spent());
         }
-        let states = states();
-        let time = left(started);
-        let replayed = states.as_ref().filter(|_| !time.is_zero()).and_then(|_| {
+        let mut states = states();
+        let replay = |id: u64| {
             let prefix = through_last(history, &[id]);
             let prefix = prefix.as_ref().unwrap_or(history);
             let design = self
                 .history_design(model, prefix, step, Live::History, false)
                 .ok()?;
-            verify::states::replay(cli.as_ref(), time, &design)
-        });
+            let time = left(started);
+            (!time.is_zero()).then(|| verify::states::replay(cli.as_ref(), time, &design))?
+        };
+        let replayed = states.as_ref().and_then(|_| replay(id));
+        if let (Some(states), Some(_)) = (&mut states, &replayed) {
+            // A mirror names an earlier state as its own only when it makes several copies, and
+            // its reading is a plane. All of its copies about a wrong plane don't look like some
+            // of them about the right one.
+            let mirror = history.features.iter().any(|feature| {
+                feature.get("id").and_then(Value::as_u64) == Some(id)
+                    && feature.get("type").and_then(Value::as_str) == Some("mirror")
+            });
+            states.after.may_be_short &= !mirror;
+            // Nor is a state before the step short when the steps up to there give the same.
+            if let (Some(before), Some(previous)) = (&mut states.before, states.previous) {
+                if before.may_be_short {
+                    before.may_be_short = !replay(previous).is_some_and(|replayed| {
+                        compare(before, &replayed) == Agreement::Matches { shape: true }
+                    });
+                }
+            }
+        }
         let spent = left(started).is_zero();
         readings.set(readings.get().saturating_sub(started.elapsed()));
         let Some(states) = states else {
