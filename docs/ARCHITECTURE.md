@@ -43,13 +43,15 @@ list names its entries. A reader of those lists takes the row whole with
 `dutchman_core::state_parts::whole`, one row at a time.
 
 A state with more than 2,000 faces, edges, bodies, or names is not sampled whole. A Fusion extrude,
-hole, fillet, chamfer, Move Face, or Delete Face is then projected without an input row, as where
+hole, fillet, chamfer, Move Face, Delete Face, Combine, or split of bodies by faces is then projected without an input row, as where
 the file stores no state. When that fails, or leaves an operand open, the bodies that the step
 picks or changes are sampled, with all their faces and edges. The same is tried for a step that
 names a face or edge the finished design no longer has, or keeps a pick in the source's own terms;
 its row is kept only when it settles those picks. Such a row lists every body, and `unread_bodies`
 names the ones whose faces and edges it leaves out. When the picked body is the whole model,
-nothing is left out and the key is missing. A state with a face that belongs to no body gives no
+nothing is left out and the key is missing. A Combine gets only the list of bodies. A split gets only
+the flat faces that split, with their edges; `unread_bodies` then names every body, also the one with
+such a face, and an edge names the faces on both sides, also one that is not in the row. A state with a face that belongs to no body gives no
 such row: the face could be one of the picked body's. What is left out is unknown: a reader that
 needs all faces, or finds one by its surface or its name, asks
 `dutchman_core::state_parts::holds_every_face` and refuses. A pick by identity in a body that was

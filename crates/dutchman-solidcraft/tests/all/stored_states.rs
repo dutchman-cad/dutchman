@@ -756,10 +756,36 @@ const CORNER_CUT: &[[f64; 2]] = &[
     [0.0, 20.0],
 ];
 
+/// The small sides along the bottom of [`uneven_posts`]: the solid has more than 2,000 edges.
+const TEETH: usize = 700;
+
+/// A plate with two posts that end at y = 20, on the right, and at y = `left`, with [`TEETH`]
+/// small sides. Side `TEETH + 1` is the end of the right post.
+fn uneven_posts(left: f64) -> Vec<[f64; 2]> {
+    let tooth = |n: usize| {
+        let depth = if n.is_multiple_of(2) { 0.0 } else { -0.02 };
+        [35.0 * n as f64 / TEETH as f64, depth]
+    };
+    let mut outline: Vec<[f64; 2]> = (0..TEETH).map(tooth).collect();
+    outline.extend([
+        [35.0, 0.0],
+        [35.0, 20.0],
+        [25.0, 20.0],
+        [25.0, 10.0],
+        [10.0, 10.0],
+        [10.0, left],
+        [0.0, left],
+    ]);
+    outline
+}
+
 /// What follows the conversion in [`converted_mesh`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum After {
     Nothing,
+    /// A split of a large converted solid, [`uneven_posts`], by the end of its shorter post with
+    /// "Extend Splitting Tool" on: it cuts the end off the longer one.
+    Split,
     /// A cut of a corner of the converted solid.
     Cut,
     /// A step Dutchman doesn't map, which changes no body.
@@ -775,9 +801,20 @@ fn converted_mesh(after: After) -> Model {
         dutchman_core::read(Format::FusionArchive, &path, &mut Report::default()).unwrap();
     let cube = cadmpeg_ir::examples::unit_cube().unwrap();
     let mut wire = dutchman_core::ir_wire::to_value(&cube).unwrap();
-    let body = "synthetic:solid:body#0";
-    let solid = plate("solid", body, "Solid", CONVERTED);
+    let (body, top) = ("synthetic:solid:body#0", "synthetic:top:body#0");
+    let solid = match after {
+        After::Split => plate("solid", body, "Solid", &uneven_posts(30.0)),
+        _ => plate("solid", body, "Solid", CONVERTED),
+    };
+    let bodies = match after {
+        After::Split => json!([body, top]),
+        _ => json!([body]),
+    };
     let last = match after {
+        After::Split => together(&[
+            &plate("rest", body, "Solid", &uneven_posts(20.0)),
+            &plate("top", top, "Solid (1)", LEFT_TOP),
+        ]),
         After::Cut => plate("rest", body, "Solid", CORNER_CUT),
         After::Nothing | After::Unmapped => solid.clone(),
     };
@@ -792,7 +829,7 @@ fn converted_mesh(after: After) -> Model {
     }
     definitions.push(
         json!({"id": SCOPE, "storage": {"kind": "embedded"}, "bom_properties": {},
-        "bodies": [body], "occurrences": [], "instance_bodies": []}),
+        "bodies": bodies, "occurrences": [], "instance_bodies": []}),
     );
     let native = |kind: &str| json!({"kind": "native", "value": {"kind": kind, "native_options": {}, "source_settings": {}}});
     let picked = |record: u32| {
@@ -827,6 +864,25 @@ fn converted_mesh(after: After) -> Model {
     match after {
         After::Nothing => {}
         After::Unmapped => steps.push(("Unmapped", native("f3d:Align"))),
+        After::Split => {
+            let mut target = picked(5);
+            target["resolved"] = json!([{"kind": "body", "value": body}]);
+            let mut tool = picked(6);
+            let face = format!("synthetic:solid:face#{}", TEETH + 1);
+            tool["resolved"] = json!([{"kind": "face", "value": face}]);
+            tool["witness"] = json!({"curves": [], "surface": {"kind": "plane",
+                "origin": {"x": 35.0, "y": 20.0, "z": 0.0},
+                "normal": {"x": 0.0, "y": 1.0, "z": 0.0},
+                "u_axis": {"x": 0.0, "y": 0.0, "z": 1.0}}});
+            let split = json!({"kind": "split", "value": {"mode": {"kind": "by_tools",
+                "targets": at_input(target),
+                "tools": {"kind": "geometry", "tools": at_input(tool),
+                    "extend": {"kind": "extended"}},
+                "kept": {"kind": "all", "value": {"form": "bodies"}}},
+                "native_options": {}, "source_settings": {}}});
+            steps.push(("Split", split));
+            states.push((4, last));
+        }
         After::Cut => {
             let mut cut = extrude(4);
             let mut target = picked(5);
@@ -865,7 +921,7 @@ fn converted_mesh(after: After) -> Model {
     let design = &mut wire["design"];
     design["scopes"] = json!([{"definition": SCOPE, "roots": ["test:design:timeline#1"],
         "active_arrangements": [], "occurrences": {}, "unproduced": [],
-        "current": [{"at": at(steps.len()), "bodies": [body], "poses": [],
+        "current": [{"at": at(steps.len()), "bodies": bodies, "poses": [],
             "status": "current"}]}]);
     design["containers"] = json!([{"kind": "ordered", "value": {"id": "test:design:timeline#1",
         "kind": "timeline", "members": members, "folders": [], "rollback": {"kind": "end"}}}]);
@@ -972,6 +1028,56 @@ fn a_later_cut_works_on_the_stored_solid_of_a_converted_mesh() {
             .any(|loss| loss.detail.contains("2 of 3 features rebuilt")),
         "{report:?}"
     );
+}
+
+#[test]
+fn a_flat_face_of_a_large_converted_solid_splits_it() {
+    let _integration_test = crate::parallel_test();
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_52_0));
+    let (written, report) = converted_mesh_written(After::Split, &writer);
+    assert_converted_as_stored(&report);
+    let split = step_named(report.outcome().unwrap(), "Split");
+    assert_eq!(split.status, FeatureStatus::Mapped, "{:?}", split.reason);
+    let at = written
+        .iter()
+        .position(|row| row["name"] == "Convert Mesh1")
+        .unwrap();
+    let split = &written[at + 1];
+    assert_eq!(split["type"], "split", "{split}");
+    // The end of the shorter post lies at y = 20. The rest keeps the body's name, so the plane
+    // looks towards it.
+    let plane = &split["plane"]["plane"];
+    let across = |axis: &str, n: usize| plane[axis][n].as_f64().unwrap();
+    assert!((across("origin", 1) - 20.0).abs() < 1e-9, "{split}");
+    let normal_y =
+        across("x_dir", 2) * across("y_dir", 0) - across("x_dir", 0) * across("y_dir", 2);
+    assert!((normal_y + 1.0).abs() < 1e-9, "{split}");
+}
+
+#[test]
+fn solidcraft_splits_a_large_converted_solid_by_one_of_its_faces() {
+    let _integration_test = crate::parallel_test();
+    let Some(cli) = std::env::var_os("SOLIDCRAFT_CLI") else {
+        eprintln!("skipped: set SOLIDCRAFT_CLI to replay the design in SolidCraft");
+        return;
+    };
+    let verification = Verification::With(cli.into());
+    if dutchman_solidcraft::SolidCraftVersion::detected(&verification)
+        < dutchman_solidcraft::SolidCraftVersion::V0_40_0
+    {
+        eprintln!("skipped: splitting by input faces needs SolidCraft 0.40 or newer");
+        return;
+    }
+    let writer = SolidCraftWriter::new().verification(verification);
+    let (written, report) = converted_mesh_written(After::Split, &writer);
+    assert_converted_as_stored(&report);
+    // Both pieces are the source's.
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.check, dutchman_core::Check::Verified, "{report:?}");
+    assert_eq!(outcome.mode, dutchman_core::Mode::History);
+    assert!(written.iter().any(|row| row["type"] == "split"));
 }
 
 /// The design has a history of which nothing is rebuilt: it is not a design without one.

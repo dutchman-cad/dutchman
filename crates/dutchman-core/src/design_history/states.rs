@@ -131,8 +131,8 @@ const FEWEST_KEPT_STATES: usize = 4;
 
 pub(super) use converted::{Converted, MeshChange};
 pub(super) use hole_change::{HoleChange, NoChange};
-pub(super) use picked::Unread;
 pub(crate) use picked::{shares, Allowance};
+pub(super) use picked::{splitting_faces, Unread};
 pub(crate) use qualified::Doubts;
 
 /// A body only a stored state of the history holds.

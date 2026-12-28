@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 use crate::state_parts::Parts;
 
 use super::json::{kind, payload, state_input_after, text};
-use super::states::{StateIndex, Touched};
+use super::states::{splitting_faces, StateIndex, Touched};
 use super::{
     body, construction, consumed_picks, extent, hole, imported, loft, meshes, ops, pattern,
     pinned_selections, Plan, EXTRUDE_FACE_SELECTIONS,
@@ -553,14 +553,25 @@ fn links_a_datum(plan: &Plan<'_>, id: &str) -> bool {
 
 /// Whether the feature can be read from only the bodies it picks or changes, where its input state
 /// is too large to sample whole. Every reader of these steps' rows heeds what such a row leaves
-/// out. A hole that states no target body would compare the two whole states instead.
+/// out. A hole that states no target body would compare the two whole states instead. A split of
+/// bodies needs only the faces that split them, and a Combine only the list of bodies.
 fn takes_a_part(plan: &Plan<'_>, id: &str) -> bool {
     id.starts_with("f3d:")
         && !plan.has_unread_hole_targets(id)
-        && matches!(
-            operation(plan, id).and_then(kind),
-            Some("extrude" | "hole" | "fillet" | "chamfer" | "move_faces" | "delete_faces")
-        )
+        && operation(plan, id).is_some_and(|operation| {
+            matches!(
+                kind(operation),
+                Some(
+                    "extrude"
+                        | "hole"
+                        | "fillet"
+                        | "chamfer"
+                        | "move_faces"
+                        | "delete_faces"
+                        | "combine"
+                )
+            ) || splitting_faces(operation).is_some()
+        })
 }
 
 /// Whether the feature picks bodies of its input state, and no faces or edges.

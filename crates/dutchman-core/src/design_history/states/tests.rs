@@ -4571,6 +4571,195 @@ fn a_step_without_known_picks_is_read_for_the_bodies_it_changes() {
     assert!(!owners.is_empty() && owners.iter().all(|row| row["body"] == json!(body)));
 }
 
+/// A split of `body` by `face`, whose whole plane cuts, with the cached surface `witness`.
+fn splits(body: &str, face: &str, witness: &Value) -> Value {
+    let select = |record: u32, kind: &str, id: &str, witness: Option<&Value>| {
+        let mut pick = json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"f3d","value":{"kind":"integers","value":[record]}},
+            "resolved":[{"kind":kind,"value":id}]});
+        if let Some(surface) = witness {
+            pick["witness"] = json!({"curves":[],"surface":surface});
+        }
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}})
+    };
+    json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+        "targets":select(3, "body", body, None),
+        "tools":{"kind":"geometry","tools":select(4, "face", face, Some(witness)),
+            "extend":{"kind":"extended"}},
+        "kept":{"kind":"all","value":{"form":"bodies"}}},
+        "native_options":{},"source_settings":{}}})
+}
+
+const EARLIER: &str = "synthetic:earlier:body#0";
+const CROWD: &str = "synthetic:crowd:body#0";
+
+/// A split needs the face it splits by, however many the body has.
+#[test]
+fn a_split_by_a_flat_face_reads_only_that_face_of_a_large_state() {
+    let step = feature_id(2);
+    let alone = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let small = input_topology(&alone, &step).unwrap();
+    let mut face = String::new();
+    // The second body has more faces than any row read in part.
+    let ir = history(|earlier, _| {
+        face = first(earlier, "faces");
+        vec![state(1, 1, &crowded_by(earlier, super::picked::ROWS + 1))]
+    });
+    let index = super::StateIndex::new(&ir);
+    let surface = |face: &str| -> Value {
+        let mut rows = small["face_geometry"].as_array().unwrap().iter();
+        rows.find(|row| row["face"] == face).unwrap()["surface"].clone()
+    };
+    let row = index
+        .picked_input(&step, &splits(EARLIER, &face, &surface(&face)))
+        .unwrap();
+    assert_eq!(row["faces"], json!([face]));
+    assert_eq!(row["bodies"], json!([CROWD, EARLIER]));
+    // Neither body is there with all its faces.
+    let unread = row[crate::state_parts::UNREAD_BODIES].as_array().unwrap();
+    assert_eq!(unread.len(), 2);
+    assert!(!crate::state_parts::holds_every_face(&row));
+    // What is there is as a small state has it, with the face on the other side of each edge.
+    let of_the_face = |key: &str, named: &dyn Fn(&Value) -> bool| -> Vec<Value> {
+        let rows = small[key].as_array().unwrap().iter();
+        rows.filter(|row| named(row)).cloned().collect()
+    };
+    let bounds = |row: &Value| row["faces"].as_array().unwrap().contains(&json!(face));
+    let own = |row: &Value| row["face"] == json!(face);
+    let mut edges = of_the_face("edge_geometry", &bounds);
+    assert!(edges.len() > 2);
+    // Whether the faces on both sides run on smoothly is not found out.
+    for edge in &mut edges {
+        assert_eq!(edge["faces"].as_array().unwrap().len(), 2);
+        edge.as_object_mut().unwrap().remove("smooth");
+    }
+    assert_eq!(row["edge_geometry"], json!(edges));
+    for key in ["face_geometry", "face_owners"] {
+        assert_eq!(row[key], json!(of_the_face(key, &own)), "{key}");
+    }
+    // The body with the many faces is split by one of its own just as well.
+    let own_face = face.replace("synthetic:earlier:", "synthetic:crowd:");
+    let row = index
+        .picked_input(&step, &splits(CROWD, &own_face, &surface(&face)))
+        .unwrap();
+    assert_eq!(row["faces"], json!([own_face]));
+    assert_eq!(
+        row["face_owners"],
+        json!([{"face": own_face, "body": CROWD}])
+    );
+    assert_eq!(
+        index.picked_input(&step, &moves(&own_face)).unwrap_err(),
+        super::Unread::Large
+    );
+}
+
+#[test]
+fn a_face_that_splits_is_found_only_by_its_id_and_only_when_it_is_flat() {
+    let step = feature_id(2);
+    let (mut face, mut surface) = (String::new(), Value::Null);
+    let ir = history(|earlier, _| {
+        face = first(earlier, "faces");
+        surface = earlier["surfaces"][0]["geometry"]["value"].clone();
+        let mut both = crowded(earlier);
+        bore_into(&mut both, "earlier");
+        vec![state(1, 1, &both)]
+    });
+    let index = super::StateIndex::new(&ir);
+    let read = |face: &str| index.picked_input(&step, &splits(EARLIER, face, &surface));
+    assert!(read(&face).is_ok());
+    // The cached surface is one that a face of the state has, but the id is not.
+    assert_eq!(
+        read("synthetic:later:face#0").unwrap_err(),
+        super::Unread::Absent
+    );
+    assert_eq!(
+        read("synthetic:earlier:face#bore").unwrap_err(),
+        super::Unread::Curved
+    );
+    // A split that doesn't say that its pieces are bodies may be one of faces.
+    let mut unsaid = splits(EARLIER, &face, &surface);
+    let mode = unsaid["value"]["mode"].as_object_mut().unwrap();
+    mode.remove("kept");
+    assert!(super::splitting_faces(&unsaid).is_none());
+}
+
+#[test]
+fn a_fusion_split_by_a_flat_face_of_a_large_state_is_mapped() {
+    let alone = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let small = input_topology(&alone, &feature_id(2)).unwrap();
+    let face = small["face_geometry"][0]["face"].as_str().unwrap();
+    let surface = &small["face_geometry"][0]["surface"];
+    let second = |body: &str, face: &str, surface: &Value| {
+        second_step(&after_a_large_state("f3d", true, |_| {
+            splits(body, face, surface)
+        }))
+    };
+    // As in a small state, the face can be one of the split body or of another one.
+    for body in [EARLIER, CROWD] {
+        let (step, has_input) = second(body, face, surface);
+        assert!(has_input);
+        assert_eq!(step["kind"], "split_body", "{step}");
+        let value = &step["value"];
+        assert_eq!(value["targets"]["value"]["bodies"], json!([body]));
+        assert_eq!(value["tool"]["value"]["value"]["faces"], json!([face]));
+        assert_eq!(value["extend"], true);
+        assert_eq!(value["pieces"], "all");
+    }
+    let mut elsewhere = surface.clone();
+    let normal = surface["normal"].clone();
+    for axis in ["x", "y", "z"] {
+        let off = 3.0 * normal[axis].as_f64().unwrap();
+        elsewhere["origin"][axis] = json!(elsewhere["origin"][axis].as_f64().unwrap() + off);
+    }
+    for (body, face, surface, why) in [
+        (
+            EARLIER,
+            "synthetic:later:face#0",
+            surface,
+            "doesn't hold the face",
+        ),
+        (
+            "synthetic:later:body#0",
+            face,
+            surface,
+            "native body reference",
+        ),
+        // The face is there, but the pick remembers it in another place.
+        (EARLIER, face, &elsewhere, "differs from that face"),
+    ] {
+        let (step, _) = second(body, face, surface);
+        assert_eq!(step["kind"], "native", "{step}");
+        let reason = step["value"]["projection_reason"].as_str().unwrap();
+        assert!(reason.contains(why), "{reason}");
+    }
+}
+
+#[test]
+fn a_fusion_combine_needs_only_the_bodies_of_a_large_state() {
+    let second = |tool: &str| {
+        let select = |record: u32, body: &str| {
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[record]}},
+                "resolved":[{"kind":"body","value":body}]}]}})
+        };
+        let combine = json!({"kind":"combine","value":{"target":select(3, EARLIER),
+            "tools":select(4, tool),"op":{"kind":"join"},"tools_after":"consumed",
+            "native_options":{},"source_settings":{}}});
+        second_step(&after_a_large_state("f3d", true, |_| combine))
+    };
+    let (step, has_input) = second(CROWD);
+    assert!(has_input);
+    assert_eq!(step["kind"], "combine", "{step}");
+    let operands = &step["value"]["operands"];
+    for (operand, body) in [("target", EARLIER), ("tools", CROWD)] {
+        assert_eq!(operands[operand]["kind"], "historical", "{step}");
+        assert_eq!(operands[operand]["value"]["bodies"], json!([body]));
+    }
+    let (step, _) = second("synthetic:later:body#0");
+    assert_eq!(step["kind"], "native", "{step}");
+}
+
 /// The rows of a cube and `second`, a step after it, with a state between them that is too large
 /// to sample, or with none when it is not `stored`. `program` starts the ids of both steps.
 fn after_a_large_state(program: &str, stored: bool, second: impl FnOnce(&str) -> Value) -> Value {

@@ -5,12 +5,16 @@
 //! and edges it leaves out under [`UNREAD_BODIES`]. Nothing is known of those faces, so a reader
 //! that needs all faces, or that finds one by its geometry or its name, has to refuse the row
 //! ([`crate::state_parts::holds_every_face`]).
+//!
+//! A step on whole bodies needs less: a Combine only the list of bodies, and a split by flat faces
+//! those faces beside it. Its bodies may then be larger than a row, and all count as unread.
 
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::design::evaluation::{Evaluation, StateBase, StateDelta};
 use cadmpeg_ir::document::Topology;
+use cadmpeg_ir::geometry::SolvedSurfaceGeometry;
 use serde_json::{json, Value};
 
 use super::{identified, input_evaluation, record_count, sample_rows, StateIndex, SAMPLED_EDGES};
@@ -156,6 +160,10 @@ pub(in crate::design_history) enum Unread {
     Large,
     /// The state has too many bodies or names, which every row lists.
     Crowded,
+    /// The state doesn't hold a face that splits the step's body.
+    Absent,
+    /// A face that splits the step's body is not flat.
+    Curved,
     /// The limits of the conversion are used up.
     Spent,
 }
@@ -166,15 +174,18 @@ impl Unread {
             Self::Unknown => "the model before it is too large to read whole, and which of its bodies the step works on is not known; this is not supported yet",
             Self::Large => "the bodies it works on are too large to read as they were before it; this is not supported yet",
             Self::Crowded => "the model before it has more than 10,000 bodies or named faces and edges, too many to read; this is not supported yet",
+            Self::Absent => "the model before it doesn't hold the face that splits its body; this is not supported yet",
+            Self::Curved => "splitting a body by a face that is not flat is not supported yet; split it by a plane or a flat face in Fusion and convert again",
             Self::Spent => "the model before it is too large to read whole, and the limit on what one conversion reads of such models (4 million values, given to the parts of a design in order) is reached; this is not supported yet",
         }
     }
 }
 
-/// Some whole bodies of a state.
+/// Some whole bodies of a state, or some of its faces.
+#[derive(Default)]
 pub(super) struct Part<'a> {
     /// The ids of the bodies, their regions, shells, faces, loops and coedges, and the edges
-    /// around their faces.
+    /// around their faces. A body that is not there with all its faces is left out.
     held: BTreeSet<&'a str>,
     faces: usize,
     edges: usize,
@@ -205,18 +216,7 @@ impl<'a> Part<'a> {
                 faces = faces.saturating_add(1);
             }
         }
-        for ring in &records.loops {
-            if held.contains(ring.face.as_str()) {
-                held.insert(ring.id.as_str());
-            }
-        }
-        let mut edges = BTreeSet::new();
-        for coedge in &records.coedges {
-            if held.contains(coedge.owner_loop.as_str()) {
-                held.insert(coedge.id.as_str());
-                edges.insert(coedge.edge.as_str());
-            }
-        }
+        let edges = hold_boundaries(records, &mut held);
         if records.coedges.iter().any(|coedge| {
             !held.contains(coedge.id.as_str()) && edges.contains(coedge.edge.as_str())
         }) {
@@ -231,6 +231,83 @@ impl<'a> Part<'a> {
         })
     }
 
+    /// The flat faces `wanted` of `records`, found by their ids alone, with the edges around them.
+    fn of_faces(records: &'a Topology, wanted: &BTreeSet<&str>) -> Result<Self, Unread> {
+        if !every_face_has_a_body(records) {
+            return Err(Unread::Unknown);
+        }
+        let flat: BTreeSet<&str> = records
+            .surfaces
+            .iter()
+            .filter(|surface| {
+                matches!(
+                    surface.geometry.solved(),
+                    Some(SolvedSurfaceGeometry::Plane(_))
+                )
+            })
+            .map(|surface| surface.id.as_str())
+            .collect();
+        let mut held = BTreeSet::new();
+        let mut shells = BTreeSet::new();
+        for face in &records.faces {
+            if !wanted.contains(face.id.as_str()) {
+                continue;
+            }
+            if !flat.contains(face.surface.as_str()) {
+                return Err(Unread::Curved);
+            }
+            held.insert(face.id.as_str());
+            shells.insert(face.shell.as_str());
+        }
+        let faces = held.len();
+        if faces != wanted.len() {
+            return Err(Unread::Absent);
+        }
+        let edges = hold_boundaries(records, &mut held);
+        // Who owns such an edge would depend on faces that are not in the row.
+        if bodies_of(records, &edges) != bodies_of(records, wanted) {
+            return Err(Unread::Unknown);
+        }
+        // The way from the faces to their bodies.
+        let mut regions = BTreeSet::new();
+        for shell in &records.shells {
+            if shells.contains(shell.id.as_str()) {
+                held.insert(shell.id.as_str());
+                regions.insert(shell.region.as_str());
+            }
+        }
+        held.extend(regions);
+        let count = edges.len();
+        held.extend(edges);
+        Ok(Self {
+            held,
+            faces,
+            edges: count,
+        })
+    }
+
+    /// The faces of `records` beside each edge of the part, also those that are not in it.
+    fn beside(&self, records: &'a Topology) -> BTreeMap<&'a str, Vec<&'a str>> {
+        let rings: BTreeMap<&str, &str> = records
+            .loops
+            .iter()
+            .map(|ring| (ring.id.as_str(), ring.face.as_str()))
+            .collect();
+        let mut found: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+        for coedge in &records.coedges {
+            let edge = coedge.edge.as_str();
+            if let Some(face) = rings
+                .get(coedge.owner_loop.as_str())
+                .filter(|_| self.holds(edge))
+            {
+                found.entry(edge).or_default().push(*face);
+            }
+        }
+        // In the order of a row that is read whole.
+        found.values_mut().for_each(|faces| faces.sort_unstable());
+        found
+    }
+
     pub(super) fn holds(&self, id: &str) -> bool {
         self.held.contains(id)
     }
@@ -239,6 +316,23 @@ impl<'a> Part<'a> {
     pub(super) fn faces(&self) -> usize {
         self.faces
     }
+}
+
+/// Adds the loops and coedges of the faces in `held`, and returns the edges around them.
+fn hold_boundaries<'a>(records: &'a Topology, held: &mut BTreeSet<&'a str>) -> BTreeSet<&'a str> {
+    for ring in &records.loops {
+        if held.contains(ring.face.as_str()) {
+            held.insert(ring.id.as_str());
+        }
+    }
+    let mut edges = BTreeSet::new();
+    for coedge in &records.coedges {
+        if held.contains(coedge.owner_loop.as_str()) {
+            held.insert(coedge.id.as_str());
+            edges.insert(coedge.edge.as_str());
+        }
+    }
+    edges
 }
 
 /// Whether every face of `records` is in a shell of one of its bodies.
@@ -282,6 +376,32 @@ fn picked(operation: &Value) -> BTreeSet<&str> {
         }
     }
     found
+}
+
+/// The faces that split whole bodies in `operation`, by the ids the source resolves its picks to.
+/// `None` for any other step, for a split that doesn't state what its pieces are (it may be one of
+/// faces), and where a pick is not resolved to faces.
+pub(in crate::design_history) fn splitting_faces(operation: &Value) -> Option<BTreeSet<&str>> {
+    let stated = |path: &str| operation.pointer(path).and_then(Value::as_str);
+    if stated("/kind") != Some("split")
+        || stated("/value/mode/kept/value/form") != Some("bodies")
+        || stated("/value/mode/tools/kind") != Some("geometry")
+    {
+        return None;
+    }
+    let picks = operation
+        .pointer("/value/mode/tools/tools/picks/value")?
+        .as_array()?;
+    let mut faces = BTreeSet::new();
+    for pick in picks {
+        for face in pick.get("resolved")?.as_array()? {
+            if face.get("kind").and_then(Value::as_str) != Some("face") {
+                return None;
+            }
+            faces.insert(face.get("value")?.as_str()?);
+        }
+    }
+    (!faces.is_empty()).then_some(faces)
 }
 
 /// How the states `a` and `b` differ, when one is stored as a change of the other.
@@ -356,7 +476,8 @@ impl StateIndex<'_> {
     }
 
     /// The input of `feature`, whose state is too large to sample whole, with the faces and edges
-    /// of only the bodies that `operation` picks or that the step changes.
+    /// of only the bodies that `operation` picks or that the step changes. A split by faces gets
+    /// only those faces, and a Combine none.
     pub(in crate::design_history) fn picked_input(
         &self,
         feature: &str,
@@ -378,16 +499,23 @@ impl StateIndex<'_> {
         if self.hides(evaluation, &state) {
             return Err(Unread::Unknown);
         }
-        let mut ids = picked(operation);
-        let after = self.evaluations.at(place.scope, &place.after);
-        if let Some(delta) = after.and_then(|after| difference(evaluation, after)) {
-            ids.extend(delta.records.bodies.iter().map(|body| body.id.as_str()));
-            ids.extend(delta.records.faces.iter().map(|face| face.id.as_str()));
-            ids.extend(delta.removed.iter().map(super::measures::record_id));
-        }
-        let part = Part::of(records, bodies_of(records, &ids))
-            .filter(|part| part.faces > 0)
-            .ok_or(Unread::Unknown)?;
+        let splitting = splitting_faces(operation);
+        let part = if let Some(faces) = &splitting {
+            Part::of_faces(records, faces)?
+        } else if operation.get("kind").and_then(Value::as_str) == Some("combine") {
+            Part::default()
+        } else {
+            let mut ids = picked(operation);
+            let after = self.evaluations.at(place.scope, &place.after);
+            if let Some(delta) = after.and_then(|after| difference(evaluation, after)) {
+                ids.extend(delta.records.bodies.iter().map(|body| body.id.as_str()));
+                ids.extend(delta.records.faces.iter().map(|face| face.id.as_str()));
+                ids.extend(delta.removed.iter().map(super::measures::record_id));
+            }
+            Part::of(records, bodies_of(records, &ids))
+                .filter(|part| part.faces > 0)
+                .ok_or(Unread::Unknown)?
+        };
         if part.faces > ROWS || part.edges > ROWS {
             return Err(Unread::Large);
         }
@@ -406,6 +534,15 @@ impl StateIndex<'_> {
                 .collect();
             if let Some(fields) = row.as_object_mut() {
                 fields.insert(UNREAD_BODIES.to_owned(), json!(unread));
+            }
+            // An edge around a face that is read alone still has its other face beside it.
+            let beside = splitting.map(|_| part.beside(records)).unwrap_or_default();
+            let edges = row.get_mut("edge_geometry").and_then(Value::as_array_mut);
+            for edge in edges.into_iter().flatten().filter_map(Value::as_object_mut) {
+                let id = edge.get("edge").and_then(Value::as_str);
+                if let Some(faces) = id.and_then(|id| beside.get(id)) {
+                    edge.insert("faces".to_owned(), json!(faces));
+                }
             }
         }
         // Nothing proves that the state is the one right before the step.

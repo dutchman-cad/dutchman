@@ -62,6 +62,14 @@ pub(super) fn project(
                     fields.insert("operands".into(), json!({"target":target,"tools":tools}));
                 }
             } else {
+                // The faces that split a body are only in the state before the split.
+                if let Some(why) = plan
+                    .unread_inputs
+                    .get(feature)
+                    .filter(|_| label == "split_body")
+                {
+                    return Err(why.reason().into());
+                }
                 // Splitting input faces only partitions them, so a selection the mapper
                 // cannot use is handed on: the mapper leaves the step out with its reason.
                 let targets = if label == "split_face" {
