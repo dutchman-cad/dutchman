@@ -146,8 +146,13 @@ pub(crate) trait Host {
     fn assumed_picks(&mut self, _steps: Vec<String>) {}
 
     /// The bodies SolidCraft rebuilds right after the feature `after` of `prefix`, with their
-    /// edges and faces. `Err` says why there is no replay.
-    fn rebuilt(&mut self, _prefix: &History, _after: u64) -> Result<crate::verify::Replay, String> {
+    /// edges and faces. The replay counts against `_allowed`. `Err` says why there is none.
+    fn rebuilt(
+        &mut self,
+        _prefix: &History,
+        _after: u64,
+        _allowed: super::made_together::Allowed,
+    ) -> Result<crate::verify::Replay, String> {
         Err(super::made_together::NOT_ASKED.to_owned())
     }
 

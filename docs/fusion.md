@@ -125,11 +125,17 @@ step that made it and why no replay showed it. Tools that a Combine of all the b
 their own names and colors only when a replay shows them; otherwise they are numbered, and the
 Combine stays editable. This needs a SolidCraft CLI and verification left on. Each history gets up to 16 such replays,
 which share 240 SolidCraft calls and two minutes; bodies made by later steps stay as they are.
+The pieces of cuts and splits have an allowance of their own, which they share: 8 replays, 120 calls
+and one minute.
 Both pieces of a body split by a plane can be picked too, also one that a later step removes: the
 shapes stored before and after the split show the side each piece is on. Where a split leaves
 several pieces on one side, the same kind of replay has to show every piece when a later step picks
-one. In a model too large to read whole, only the bodies in question are read, and of bodies that are
-too large themselves only a few flat faces. Picking one body or one
+one. When Fusion keeps the split body as the first piece behind the plane, the plane is turned round,
+which takes a second replay. Where SolidCraft still leaves the split body's name on another piece than
+Fusion, or Fusion keeps none as the split body, the pieces are named only if that piece has no name of
+its own in Fusion, nor the split body. In a model too large to read whole, only the bodies in question
+are read, and of bodies that are too large themselves only a few flat faces; bodies made together
+there use the allowance of cuts and splits. Picking one body or one
 piece needs SolidCraft 0.69 or newer. Selecting the same body twice, or a native body reference
 that resolves to no body, is
 not supported yet; Dutchman keeps the final geometry and reports the reason. Bodies a definition
