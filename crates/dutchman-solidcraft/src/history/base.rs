@@ -1147,9 +1147,9 @@ fn import_history_body(
     Ok(mapped)
 }
 
-/// Names the body `body`, stored as `nest`, which a later step picks and which the finished design
-/// no longer holds, so that nothing there names it. `None` for any other body, and for one of
-/// another program than Fusion.
+/// Names the body `body`, stored as `nest`, which the finished design no longer holds, so that
+/// nothing there names it, when a later step can only be written with its name. `None` for any
+/// other body, and for one of another program than Fusion: SolidCraft calls it something either way.
 fn used_up_name(
     feature: &Value,
     body: &str,
@@ -1159,7 +1159,7 @@ fn used_up_name(
     let ids = BTreeSet::from([body, nest.id.as_str()]);
     if !super::of_fusion(feature)
         || ctx.row("bodies", body).is_some()
-        || !super::made_together::picked_later(feature, &ids, ctx)
+        || !named_later(feature, &ids, ctx)
     {
         return None;
     }
@@ -1172,6 +1172,28 @@ fn used_up_name(
     };
     ctx.named_bodies.push((body.to_owned(), name.clone()));
     Some(name)
+}
+
+/// Whether a step after `feature` that is not suppressed names one of `ids` as a body it works on
+/// or as one of the only bodies its Boolean changes. SolidCraft finds these by their names alone.
+fn named_later(feature: &Value, ids: &BTreeSet<&str>, ctx: &Context) -> bool {
+    let ordinal = |row: &Value| row.get("ordinal").and_then(Value::as_u64);
+    let own = ordinal(feature);
+    super::made_together::picked_later(feature, ids, ctx)
+        && ctx.arena("features").iter().any(|row| {
+            let live = row.get("suppressed").and_then(Value::as_bool) != Some(true);
+            let definition = super::operation(row);
+            let named = match super::operation_kind(row) {
+                Some("combine" | "delete_body" | "move_body" | "split_body") => Some(definition),
+                // A Boolean of every body is written without names.
+                _ if definition.get("every_input_body").and_then(Value::as_bool) == Some(true) => {
+                    None
+                }
+                _ => definition.get("targets"),
+            };
+            live && ordinal(row) > own
+                && named.is_some_and(|named| super::made_together::mentions(named, ids))
+        })
 }
 
 /// Keeps the records the bodies `names` are written from, so that a later pick on one of them
@@ -3041,6 +3063,30 @@ mod tests {
             ctx.named_bodies.push((id.to_owned(), "Block".to_owned()));
         }
         assert!(ctx.body_name_shared("test:stored:body#0", "Block"));
+    }
+
+    /// A Boolean of every body, or a step on faces and edges, is written without the body's name.
+    #[test]
+    fn only_a_step_that_names_the_body_needs_its_name() {
+        for (kind, field, every, needed) in [
+            ("combine", "operands", false, true),
+            ("delete_body", "bodies", false, true),
+            ("extrude", "targets", false, true),
+            ("extrude", "targets", true, false),
+            ("fillet", "bodies", false, false),
+        ] {
+            let mut value = json!({"every_input_body": every});
+            value[field] = json!({"kind": "bodies", "value": ["pasted"]});
+            let model = json!({"features": [
+                {"id": "base", "ordinal": 1, "definition": {"kind": "operation", "value": {
+                    "kind": "base_feature", "value": {}}}},
+                {"id": "later", "ordinal": 2, "definition": {"kind": "operation", "value": {
+                    "kind": kind, "value": value}}}]});
+            let ctx = Context::testing(&model);
+            let ids = BTreeSet::from(["pasted"]);
+            let found = named_later(&model["features"][0], &ids, &ctx);
+            assert_eq!(found, needed, "{kind} {field} {every}");
+        }
     }
 
     /// Such as the body a paste makes, which a later Combine uses up.
