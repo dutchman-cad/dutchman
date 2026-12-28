@@ -58,7 +58,7 @@ Each step that then has nothing to compare is checked against the state stored r
 as in the check of a partial history. The step also has to make the same change, in volume and
 place, as between the states before and after it, to a thousandth of that change. Without a
 match, or without SolidCraft to compare with, the history stops at the step and says what was
-assumed. A design with more than eight such steps compares neighbours together first, and tells
+assumed. A design with more than eight such steps compares neighbors together first, and tells
 them apart when that fails. All these comparisons of one part share the time limit of one, and
 nothing else uses it up; when it runs out, the history stops at the first step not confirmed
 yet. A reading that cadmpeg always gave stays as it was, also where it now says that it is
