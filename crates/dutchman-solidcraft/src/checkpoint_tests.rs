@@ -724,9 +724,9 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
     // Half the time stays for the comparisons with a finished body.
     let spent = fit(None, cube.clone(), whole / 2);
     assert!(matches!(spent, Ok(Fit::Exhausted(_))), "{spent:?}");
-    let left = ReadingTime::new(whole / 2 + Duration::from_millis(1));
+    let left = ReadingTime::new(whole / 2 + Duration::from_millis(500));
     let slow = || {
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(600));
         None
     };
     let none = writer.own_state_fit(&model, &history, 3, &step, slow, &left);
