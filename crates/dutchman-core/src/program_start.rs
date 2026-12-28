@@ -74,6 +74,8 @@ mod tests {
         writer
     }
 
+    // Only Linux refuses to start a script that is still open for writing. macOS starts it.
+    #[cfg(target_os = "linux")]
     #[test]
     fn program_start_releases_writer_after_busy_attempt() {
         let dir = tempfile::tempdir().unwrap();
