@@ -1814,7 +1814,7 @@ mod tests {
     /// Of a body too large to read whole only some faces are, which can all be where it touches
     /// the next piece.
     #[test]
-    fn a_body_known_only_by_faces_it_shares_with_another_is_not_found() {
+    fn a_body_is_found_by_faces_that_no_other_body_has() {
         let at = |x: f64, [y, z]: [f64; 2]| json!({"x": x, "y": y, "z": z});
         let state = |faces: &[f64]| {
             let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
@@ -1835,7 +1835,10 @@ mod tests {
             }
             state
         };
-        let one: [Block<'_>; 1] = [("", [0.0; 3], [10.0; 3])];
+        let one: [Block<'_>; 2] = [
+            ("", [0.0; 3], [10.0; 3]),
+            ("", [30.0, 0.0, 0.0], [40.0, 10.0, 10.0]),
+        ];
         let next: [Block<'_>; 1] = [("", [10.0, 0.0, 0.0], [20.0, 10.0, 10.0])];
         let replay = replay(&[("One", &one[..]), ("Next", &next[..])]);
         let found = |faces: &[f64]| carried::stored_body(&state(faces), "b", &replay).cloned();
@@ -1843,6 +1846,13 @@ mod tests {
         assert_eq!(found(&[10.0]), None);
         assert_eq!(found(&[10.0, 0.0]).as_deref(), Some("One"));
         assert_eq!(found(&[10.0, 20.0]).as_deref(), Some("Next"));
+        // A face that no body has, as where SolidCraft leaves it divided, needs three that one has.
+        assert_eq!(found(&[0.0, 30.0, 99.0, 40.0]).as_deref(), Some("One"));
+        assert_eq!(found(&[0.0, 99.0, 40.0]), None);
+        assert_eq!(found(&[0.0, 98.0, 30.0, 99.0, 40.0]), None);
+        assert_eq!(found(&[99.0]), None);
+        // One that another body has is never let pass.
+        assert_eq!(found(&[0.0, 10.0, 30.0, 40.0, 20.0]), None);
     }
 
     #[test]
