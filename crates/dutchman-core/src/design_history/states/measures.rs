@@ -637,6 +637,20 @@ fn only_occurrences(operation: &FeatureOperation) -> bool {
     }
 }
 
+/// Whether an operation certainly leaves every body as it was: one that can't change a state,
+/// one that touches occurrences only, or a native item whose known effect is on no body.
+pub(crate) fn leaves_bodies(operation: &FeatureOperation) -> bool {
+    operation.cannot_change_state()
+        || only_occurrences(operation)
+        || matches!(
+            operation,
+            FeatureOperation::Native {
+                marker: Some(_),
+                ..
+            }
+        )
+}
+
 /// The type of a Mirror Component, which cadmpeg gives as the kind of the item.
 const COMPONENT_MIRROR: &str = "71BBEDD5-81F8-4585-816B-05908C207204";
 
