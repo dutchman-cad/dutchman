@@ -1505,7 +1505,8 @@ fn local_components_in_document(
     // Before keys are looked up, as each placement looks up its own.
     placed_joints::per_placement(&mut document);
     resolve_keyed_joints(&mut document);
-    let displayed = poses::select(model, &mut document, positions, report)?;
+    let settled = poses::select(model, &mut document, positions, report)?;
+    let displayed = &settled.held;
     // Keep the identities of bodies covered by explicit placement refusals.
     // The final body audit must not report those same omissions a second time.
     let before_refusal: Vec<(String, String)> = document
@@ -1521,13 +1522,8 @@ fn local_components_in_document(
         })
         .collect();
     let keep_empty_links = model.ir.geometry.bodies.is_empty();
-    let mut unstated = refuse_unstated_placements(
-        &mut document,
-        &displayed,
-        external,
-        keep_empty_links,
-        report,
-    );
+    let mut unstated =
+        refuse_unstated_placements(&mut document, displayed, external, keep_empty_links, report);
     unstated.extend(leave_out_unresolved_references(
         &mut document,
         external,
@@ -1906,7 +1902,7 @@ fn local_components_in_document(
     // Occurrences the file places at the pose it shows them in: their joints are checked
     // where they are, not solved again.
     let mut posed_ids = source_posed(&document);
-    posed_ids.extend(displayed);
+    posed_ids.extend(displayed.iter().cloned());
     let posed: BTreeSet<Vec<usize>> = tree
         .paths
         .iter()
@@ -2046,6 +2042,15 @@ fn local_components_in_document(
     }
     assembly.remember_placements();
     let (mut placing, moved) = solve_joints(&mut assembly, &posed, &world_posed, &unstored);
+    // Whoever asks for the first places gets them, wherever the parts stood later.
+    if positions != crate::PartPositions::FirstPlaced {
+        let written = tree
+            .paths
+            .iter()
+            .filter_map(|(id, located)| Some((*id, world_at(&assembly, &located.own)?)))
+            .collect();
+        poses::note_misplaced(model, &document, &settled, &written, report);
+    }
     // Onshape's mates replaced the design's joints above, and state their own facing.
     if !onshape {
         placing.extend(assumed_facings(&facing_assumed, &moved));
@@ -4890,8 +4895,14 @@ impl<'a> Tree<'a> {
     /// the copy it matches, and `shared` as for [`Tree::placements`].
     fn reuse_inside(&mut self, id: &str, first: &[usize], shared: Option<usize>) {
         let inner: Vec<&'a Value> = self.children.get(id).cloned().unwrap_or_default();
-        for (index, occurrence) in inner.iter().enumerate() {
+        let mut index = 0;
+        for occurrence in &inner {
             self.placed += 1;
+            // The matching copy has no placement for a part that is left out.
+            let id = occurrence.get("id").and_then(Value::as_str).unwrap_or("");
+            if matches!(self.external.get(id), Some(Err(_))) {
+                continue;
+            }
             self.path.push(index);
             let mut path = first.to_vec();
             path.push(index);
@@ -4907,6 +4918,7 @@ impl<'a> Tree<'a> {
                 }
             }
             self.path.pop();
+            index += 1;
         }
     }
 
@@ -17374,6 +17386,137 @@ mod tests {
         assert!(assembly.joints[0].suppressed);
         assert!(!assembly.joints[1].suppressed);
         assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
+    #[test]
+    fn a_part_is_compared_with_its_stated_place_after_the_joints_are_solved() {
+        // The design is inserted at x = 100 and holds the block at x = 30. A joint puts the
+        // block at x = 140, with two others that already meet.
+        let mut frame = placed(0, "frame", root(), 100.0);
+        frame["native_ref"] = json!("f3d:xref:reference#1");
+        let mut block = placed(1, "block", inside(0), 30.0);
+        block["native_ref"] = json!("f3d:xref/member/Design:occurrence#1");
+        let model = with_joints(
+            nested(
+                false,
+                Some(json!([
+                    frame,
+                    block,
+                    placed(2, "block", inside(0), 40.0),
+                    placed(3, "block", inside(0), 50.0),
+                ])),
+            ),
+            json!([
+                joint(
+                    1,
+                    json!({"kind": "fixed"}),
+                    connector_at(2, &[], at([10.0, 0.0, 0.0], 0.0)),
+                    connector_at(3, &[], facing(IDENTITY))
+                ),
+                joint(
+                    2,
+                    json!({"kind": "fixed"}),
+                    connector_at(1, &[], IDENTITY),
+                    connector_at(2, &[], facing(IDENTITY))
+                ),
+            ]),
+        );
+        let wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        // How many parts are named when the file states the block at `x`, in centimeters.
+        let named = |x: f64, positions: crate::PartPositions| {
+            let mut wire = wire.clone();
+            wire["native"]["f3d"]["xref_references"] = json!([
+                {"id": "f3d:xref:reference#1",
+                 "current_pose": {"carrier_record_index": 21, "transform": at([10.0, 0.0, 0.0], 0.0)},
+                 "contained_poses": [
+                    {"contained_record_index": 11, "transform": at([x, 0.0, 0.0], 0.0)}
+                ]}
+            ]);
+            wire["native"]["f3d"]["design_component_occurrences"] = json!([
+                {"id": "f3d:xref/member/Design:occurrence#1", "record_index": 11}
+            ]);
+            let model = Model {
+                ir: crate::test_products::read(&wire).into(),
+                ..model.clone()
+            };
+            let mut report = Report::default();
+            let (assembly, _) =
+                local_components_with_threads(&model, &BTreeMap::new(), 1, positions, &mut report)
+                    .unwrap()
+                    .unwrap();
+            if positions == crate::PartPositions::Smart {
+                let block = world_at(&assembly, &[0, 0]).unwrap();
+                assert!(near(&block, &at([140.0, 0.0, 0.0], 0.0)), "{block:?}");
+            }
+            report.misplaced_parts().len()
+        };
+        assert_eq!(named(14.0, crate::PartPositions::Smart), 0);
+        assert_eq!(named(13.0, crate::PartPositions::Smart), 1);
+        assert_eq!(named(50.0, crate::PartPositions::Smart), 1);
+        // Whoever asks for the first places gets them.
+        assert_eq!(named(50.0, crate::PartPositions::FirstPlaced), 0);
+    }
+
+    #[test]
+    fn a_second_copy_is_compared_part_by_part_when_a_part_is_left_out() {
+        // Two copies of a design, each with a linked part that has no file and two blocks.
+        let mut second = placed(1, "frame", root(), 100.0);
+        second["native_ref"] = json!("f3d:xref:reference#1");
+        let mut block = placed(6, "block", inside(1), 5.0);
+        block["native_ref"] = json!("f3d:xref/member/Design:occurrence#1");
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                second,
+                placed(2, "block", inside(0), 1.0),
+                placed(3, "block", inside(0), 5.0),
+                placed(4, "block", inside(0), 30.0),
+                placed(5, "block", inside(1), 1.0),
+                block,
+                placed(7, "block", inside(1), 30.0),
+            ])),
+        );
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["native"]["f3d"]["xref_references"] = json!([
+            {"id": "f3d:xref:reference#1", "contained_poses": [
+                {"contained_record_index": 11, "transform": at([10.5, 0.0, 0.0], 0.0)}
+            ]}
+        ]);
+        wire["native"]["f3d"]["design_component_occurrences"] = json!([
+            {"id": "f3d:xref/member/Design:occurrence#1", "record_index": 11}
+        ]);
+        let model = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..model
+        };
+        let external: ExternalParts = [2, 5]
+            .into_iter()
+            .map(|key| {
+                let left = LeftOut {
+                    name: None,
+                    file: Some("Pin.f3d".to_owned()),
+                    part_without_file: None,
+                    reason: "its file is missing".to_owned(),
+                    stage: Stage::Input,
+                };
+                (format!("f3d:model:occurrence#{key}"), Err(left))
+            })
+            .collect();
+        let mut report = Report::default();
+        let positions = crate::PartPositions::LastShown;
+        let (assembly, _) =
+            local_components_with_threads(&model, &external, 1, positions, &mut report)
+                .unwrap()
+                .unwrap();
+        assert_eq!(assembly.placements[0].part, assembly.placements[1].part);
+        let block = world_at(&assembly, &[1, 0]).unwrap();
+        assert!(near(&block, &at([105.0, 0.0, 0.0], 0.0)), "{block:?}");
+        assert!(
+            report.misplaced_parts().is_empty(),
+            "{:?}",
+            report.misplaced_parts()
+        );
     }
 
     #[test]
