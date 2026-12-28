@@ -6848,6 +6848,8 @@ fn slice(
     }
     let mut ir = crate::ModelIr::from(ir);
     ir.doubt(model.ir.doubts().clone());
+    #[cfg(feature = "onshape")]
+    ir.take_linked_bodies_of(&model.ir);
     Ok(Model {
         ir,
         fidelity: None,

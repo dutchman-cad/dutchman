@@ -73,7 +73,7 @@ mod plane;
 mod primitive;
 mod profile_reference;
 #[cfg(feature = "onshape")]
-mod reference;
+pub(crate) mod reference;
 pub(crate) mod references;
 pub mod retention;
 mod shape_binder;
@@ -507,6 +507,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 pub(crate) fn project_doubting(
     ir: &CadIr,
     doubts: &states::Doubts,
+    links: Option<Links>,
     report: &mut Report,
 ) -> Option<(Value, Projected)> {
     #[cfg(test)]
@@ -514,6 +515,7 @@ pub(crate) fn project_doubting(
     let design = history_design(ir).ok()?;
     let rewritten = Rewritten {
         doubts: doubts.clone(),
+        links,
         ..Rewritten::default()
     };
     let planned = project_planned(ir, &design, &rewritten, report);
@@ -533,6 +535,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     planned.map(|(rows, projected, _)| (rows, projected))
 }
 
+/// The designs that linked steps insert, by the step's id, or why one cannot be used.
+pub(crate) type Links = BTreeMap<String, Result<String, String>>;
+
 /// Feature records the projection rewrites. The plan borrows them, so its caller keeps them.
 #[derive(Default)]
 struct Rewritten {
@@ -540,6 +545,9 @@ struct Rewritten {
     every_body: OnceCell<BTreeMap<String, Value>>,
     /// What the reader of the document reported as assumed in its stored states.
     doubts: states::Doubts,
+    /// The linked designs, where their bodies were taken out of the document.
+    #[cfg_attr(not(feature = "onshape"), allow(dead_code))]
+    links: Option<Links>,
 }
 
 /// [`project_design`], with the plan the rows were built from. A design saved without history
@@ -573,7 +581,10 @@ fn project_planned<'a>(
     };
     #[cfg(feature = "onshape")]
     {
-        plan.references = reference::references(ir, &plan.features);
+        plan.references = match &rewritten.links {
+            Some(links) => links.clone(),
+            None => reference::references(ir, &plan.features),
+        };
     }
     // A source diagnostic can refuse a particular feature without discarding the
     // recipe before it. Unscoped diagnostics establish no feature boundary.

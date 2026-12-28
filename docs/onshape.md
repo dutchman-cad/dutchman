@@ -403,6 +403,8 @@ convert without this field. Fetch an older bundle again if a reference is missin
 Repeated references share captured files; cycles and chains over eight levels are refused.
 The reader also caps the combined serialized neutral reference payloads at 256 MiB,
 so repeated inserts cannot expand their captured designs without a bound.
+The bodies of a referenced studio belong to its companion design. The result counts and
+compares only the bodies the root studio itself ends with.
 Assembly references to other documents retain the existing `external` behavior.
 
 Select a SolidCraft 0.44 target (for example, CLI `--solidcraft-version 0.44.0`)

@@ -2038,6 +2038,20 @@ fn derived_file_conversion_publishes_companion_and_cli_replays_the_cut() {
     if !VersionGate::LinkedDesign.supported(version) {
         return;
     }
+    // Checked, the design keeps its steps, and the tool the cut uses up is not a missing body.
+    let checked = dir.path().join("checked.sc");
+    let checking = SolidCraftWriter::new()
+        .target_version(Some("0.44.1".parse().unwrap()))
+        .verification(Verification::With(PathBuf::from(&cli)));
+    let report = dutchman_core::convert(&input, &checked, &checking).unwrap();
+    assert_eq!(report.missing_geometry_message(), None);
+    assert_eq!(
+        document(&std::fs::read(&checked).unwrap())["features"]
+            .as_array()
+            .unwrap()
+            .len(),
+        doc["features"].as_array().unwrap().len()
+    );
     let evaluation = std::process::Command::new(&cli)
         .arg("eval")
         .arg(&output)

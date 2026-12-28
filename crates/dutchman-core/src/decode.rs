@@ -1376,6 +1376,23 @@ pub(crate) fn onshape_typed_test_input(bytes: &[u8]) -> Result<Model, Error> {
     )
 }
 
+/// The document as cadmpeg's Onshape codec gives it.
+#[cfg(all(test, feature = "onshape"))]
+#[allow(clippy::unwrap_used)]
+pub(crate) fn onshape_codec_document(bytes: &[u8]) -> cadmpeg_ir::CadIr {
+    let format = Format::OnshapeBundle;
+    let catalog = InputCatalog::with_builtins();
+    let id = format.codec_id().unwrap();
+    let codec = select_codec(&catalog, &policy(), format, id, bytes).unwrap();
+    let options = DecodeOptions {
+        demand: DecodeDemand::at(DecodeDepth::Design),
+        policy: policy(),
+        strictness: cadmpeg_ir::report::strictness::Strictness::default(),
+    };
+    let decoded = codec.decode(&mut Cursor::new(bytes), &options).unwrap();
+    decoded.into_parts().0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decode_native(
     format: Format,
@@ -1658,6 +1675,10 @@ fn decode_native(
     ir.doubt(std::sync::Arc::new(
         crate::design_history::states::Doubts::read(report.losses()),
     ));
+    #[cfg(feature = "onshape")]
+    if format == Format::OnshapeBundle {
+        ir.set_aside_linked_bodies();
+    }
     ir.keep_history().tell(report);
 
     let source_step = (format == Format::Step)
