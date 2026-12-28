@@ -8838,8 +8838,13 @@ fn overlapping_side_region(half: f64, past: f64) -> Model {
                 Some(at) => entities[at] = row,
                 None => entities.push(row),
             }
-            // Fusion states a curve it uses whole without a piece number.
-            json!({"entity": id})
+            // Fusion states a curve it uses whole without a piece number. One numbered piece makes
+            // the region one of curve pieces, whose near ends are joined.
+            if key == 5 {
+                json!({"entity": id, "fragment": {"index": 0, "count": 1}})
+            } else {
+                json!({"entity": id})
+            }
         })
         .collect();
         let feature = wire["design"]["features"]
