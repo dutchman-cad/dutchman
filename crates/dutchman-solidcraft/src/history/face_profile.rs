@@ -1186,6 +1186,7 @@ fn input_face(feature: &Value, one: &Value, ctx: &Context) -> Result<InputFace, 
         let proof = cylinder_proof(face.clone(), &cylinder).map_err(|_| curved())?;
         return Ok(InputFace::Round(proof, cylinder));
     }
+    stated_flat(feature, one, face, ctx).map_err(|_| curved())?;
     entry_face(feature, one, ctx, true)?
         .map(InputFace::Flat)
         .ok_or_else(curved)
@@ -2693,9 +2694,9 @@ fn edge(row: &Value) -> Result<Edge, String> {
     })
 }
 
-/// Refuses `face`, one of those `value` selects, when its input topology states a curved surface
-/// for it. The boundary alone can't tell: a dome and the end of a cone can have one flat circle
-/// around them. A face whose surface isn't stated is judged by its boundary.
+/// Refuses `face`, one of those `value` selects, unless the surface its input topology states for
+/// it is flat. The boundary alone can't tell: a dome and the end of a cone can have one flat circle
+/// around them. A face whose surface isn't stated, or not read, is judged by its boundary.
 fn stated_flat(
     feature: &Value,
     value: &Value,
@@ -2703,47 +2704,54 @@ fn stated_flat(
     ctx: &Context,
 ) -> Result<(), String> {
     let one = json!({"state": value.get("state"), "faces": [&face.source_id]});
-    let Some(surface) = super::faces::historical_carrier(ctx, feature, Some(&one))
+    let Some(stated) = super::faces::historical_carrier(ctx, feature, Some(&one))
         .and_then(|row| row.get("surface"))
     else {
         return Ok(());
     };
-    let kind = surface.get("kind").and_then(Value::as_str);
-    let curved = match kind {
-        Some("cylinder" | "cone" | "sphere" | "torus") => true,
-        Some("nurbs") => !flat_poles(surface, face),
+    // A construction can keep its solved surface, and a placed one names the surface it places.
+    // Neither changes whether that is flat.
+    let mut surface = Some(stated);
+    for _ in 0..PLACEMENTS {
+        surface = match surface {
+            Some(row) if row.get("construction").is_some() => row.get("cache"),
+            Some(row) if row.get("kind").and_then(Value::as_str) == Some("transformed") => {
+                row.get("basis")
+            }
+            _ => break,
+        };
+    }
+    let kind = surface.and_then(|surface| surface.get("kind")?.as_str());
+    let flat = match (kind, surface) {
+        (Some("plane" | "unknown"), _) => true,
+        (Some("nurbs"), Some(surface)) => flat_poles(surface),
         _ => false,
     };
-    if !curved {
+    if flat {
         return Ok(());
     }
     Err(format!(
-        "its face boundary is planar, but the face is not planar{}",
+        "its face boundary is planar, but the face is not planar as far as its stated surface \
+         shows{}",
         surface_named(kind)
     ))
 }
 
-/// Whether every pole of a spline surface lies on the plane of the face's flat boundary: a
-/// source can state a flat face as a spline.
-fn flat_poles(surface: &Value, face: &Boundary) -> bool {
-    let Ok((origin, normal)) = plane(std::slice::from_ref(face), &samples(face)) else {
-        return false;
-    };
+/// The most placements and constructions around one surface that [`stated_flat`] looks through.
+const PLACEMENTS: usize = 8;
+
+/// Whether every pole of a spline surface lies on one plane: a source can state a flat face as a
+/// spline. The poles are held only against each other, because the surface doesn't have the
+/// placement of its body applied, which the boundary has.
+fn flat_poles(surface: &Value) -> bool {
     let rows = surface.pointer("/poles/rows").and_then(Value::as_array);
-    let mut poles = rows
+    let poles: Option<Vec<V3>> = rows
         .into_iter()
         .flatten()
         .flat_map(|row| row.as_array().into_iter().flatten())
         .map(|pole| v3(Some(pole.get("point").unwrap_or(pole))))
-        .peekable();
-    let size = samples(face)
-        .iter()
-        .map(|at| norm(sub(*at, origin)))
-        .fold(1.0, f64::max);
-    poles.peek().is_some()
-        && poles.all(|pole| {
-            pole.is_some_and(|pole| dot(sub(pole, origin), normal).abs() <= NEAR * size)
-        })
+        .collect();
+    poles.is_some_and(|poles| plane(&[], &poles).is_ok())
 }
 
 /// A point on the faces' plane and its unit normal, which every boundary point must lie on.
@@ -4214,17 +4222,36 @@ mod tests {
                 coplanar_faces(&feature, &value, &ctx).map(|_| ()),
                 planar_normal(&feature, &value, &ctx).map(|_| ()),
                 entry_face(&feature, &value, &ctx, true).map(|_| ()),
+                input_face(&feature, &value, &ctx).map(|_| ()),
                 map(&feature, &value, &mut ctx, None).map(|_| ()),
             ]
         };
-        let spline = |middle: f64| {
-            let at = |x: f64, y: f64, z: f64| json!({"x": x, "y": y, "z": z});
-            json!({"kind": "nurbs", "poles": {"kind": "polynomial", "rows": [
+        // The poles lie elsewhere than the rim, as on a body that is placed.
+        let spline = |middle: f64, weighted: bool| {
+            let at = |x: f64, y: f64, z: f64| {
+                let point = json!({"x": x, "y": y, "z": z + 30.0});
+                if weighted {
+                    json!({"point": point, "weight": 1.0})
+                } else {
+                    point
+                }
+            };
+            json!({"kind": "nurbs", "poles": {"rows": [
                 [at(-5.0, -5.0, 2.0), at(-5.0, 5.0, 2.0)],
                 [at(0.0, -5.0, middle), at(0.0, 5.0, middle)],
                 [at(5.0, -5.0, 2.0), at(5.0, 5.0, 2.0)]]}})
         };
-        for flat in [None, Some(json!({"kind": "plane"})), Some(spline(2.0))] {
+        let made = |cache: Value| json!({"construction": "test:surface#1", "cache": cache});
+        let placed = |basis: Value| json!({"kind": "transformed", "basis": basis});
+        for flat in [
+            None,
+            Some(json!({"kind": "unknown"})),
+            Some(json!({"kind": "plane"})),
+            Some(spline(2.0, false)),
+            Some(spline(2.0, true)),
+            Some(made(spline(2.0, false))),
+            Some(placed(json!({"kind": "plane"}))),
+        ] {
             for found in read(flat) {
                 assert_eq!(found, Ok(()));
             }
@@ -4233,11 +4260,19 @@ mod tests {
             json!({"kind": "sphere"}),
             json!({"kind": "cone"}),
             json!({"kind": "nurbs"}),
-            spline(3.0),
+            spline(3.0, false),
+            spline(3.0, true),
+            made(json!({"kind": "torus"})),
+            placed(json!({"kind": "sphere"})),
+            // Nothing says what the construction gives.
+            json!({"construction": "test:surface#1"}),
         ] {
             for found in read(Some(curved.clone())) {
                 let why = found.unwrap_err();
-                assert!(why.contains("not planar"), "{curved}: {why}");
+                assert!(
+                    why.contains("not planar") || why.contains("curved face"),
+                    "{curved}: {why}"
+                );
             }
         }
     }
