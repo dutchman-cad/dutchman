@@ -324,8 +324,8 @@ const OPEN_VOLUME: f64 = 1e-3;
 /// Whether the two agree in every measure of their shape, all of them known closely enough.
 fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     let faces = match (want.faces, got.faces) {
-        // SolidCraft also joins faces that lie a little apart. Then the source's count has to be
-        // the same by that very rule.
+        // SolidCraft also joins faces that lie a little apart, so the source's count by that rule
+        // agrees as well. A step that only makes such faces doesn't show in it.
         (Some((joined, stored)), Some(faces)) => {
             (joined..=stored).contains(&faces) || want.joined_faces == Some(faces)
         }
@@ -362,13 +362,14 @@ fn diagonal((low, high): Corners) -> f64 {
 
 /// Whether the stored state proves that no hole was filled: every body agrees in shape, and
 /// both sides say its face count. A filled hole can be too small a volume to see. A count the
-/// source gives only as a range proves nothing: the missing face can be the hole's.
+/// source gives only as a range proves nothing: the missing face can be the hole's. The same goes
+/// for one that is lower when faces a little apart are joined.
 pub(crate) fn proves_holes(stored: &StoredStep, replayed: &[Replayed]) -> bool {
-    stored
-        .bodies
-        .iter()
-        .all(|body| body.faces.is_some_and(|(joined, stored)| joined == stored))
-        && replayed.iter().all(|body| body.faces.is_some())
+    stored.bodies.iter().all(|body| {
+        body.faces.is_some_and(|(joined, stored)| {
+            joined == stored && body.joined_faces.is_none_or(|faces| faces == stored)
+        })
+    }) && replayed.iter().all(|body| body.faces.is_some())
         && compare(stored, replayed) == Agreement::Matches { shape: true }
 }
 
@@ -777,7 +778,10 @@ mod tests {
         stored.faces = Some((6, 7));
         assert!(!proves_holes(&state(&stored), &[replayed]));
         stored.faces = Some((6, 6));
-        assert!(proves_holes(&state(&stored), &[replayed]));
+        for (joined, proves) in [(None, true), (Some(6), true), (Some(5), false)] {
+            stored.joined_faces = joined;
+            assert_eq!(proves_holes(&state(&stored), &[replayed]), proves);
+        }
     }
 
     fn cube_at(x: f64) -> (MeasuredBody, Replayed) {
