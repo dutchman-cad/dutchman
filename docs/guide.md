@@ -434,8 +434,8 @@ face has no matching face in the rebuilt part, Dutchman compares material on bot
 sides of it; a face split differently is allowed. Open surface bodies skip this
 inside/outside check. If SolidCraft cannot answer, or the sampling limit or time limit
 is reached, the history stays unconfirmed with a reason; this alone never rejects it.
-Some curved faces need SolidCraft 0.70 or newer for this check. With an older version, the
-reason says so.
+This check needs SolidCraft 0.70 or newer. An older version may not answer for every face; the
+result stays as it is without the check, and a note says so.
 
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no

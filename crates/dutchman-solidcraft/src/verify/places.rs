@@ -26,9 +26,10 @@ const CLEAR: f64 = 3.0;
 /// The points asked for on each side of a face: five at one depth, and one twice as deep.
 const SIDE: usize = 6;
 
-/// Why a face stays undecided on a SolidCraft without `inspect.distance_to_body`.
+/// Why a face stays undecided on a SolidCraft without `inspect.classify_points` or
+/// `inspect.distance_to_body`.
 const NEEDS_NEWER: &str =
-    "checking which side of some curved faces holds material needs SolidCraft 0.70 or newer";
+    "checking which side of some faces holds material needs SolidCraft 0.70 or newer";
 
 type Point = [f64; 3];
 
@@ -59,6 +60,18 @@ pub(super) enum Places {
     Differ(String, String),
     /// How many faces without a partner nothing could be said of.
     Open(usize, &'static str),
+    /// How many faces this SolidCraft is too old to be asked about. That says nothing of the
+    /// design, so it stays as confirmed as it was without this look.
+    TooOld(usize, &'static str),
+}
+
+/// `faces` nothing could be said of, for the reason `why`.
+fn open(faces: usize, why: &'static str) -> Places {
+    if why == NEEDS_NEWER {
+        Places::TooOld(faces, why)
+    } else {
+        Places::Open(faces, why)
+    }
 }
 
 fn add(a: Point, by: f64, b: Point) -> Point {
@@ -170,7 +183,13 @@ fn classes(
             allowance.left().ok_or(surfaces::OUT_OF_TIME)?,
             label,
         )
-        .map_err(|_| failed)?;
+        .map_err(|why| {
+            if why.contains(UNKNOWN_COMMAND) {
+                NEEDS_NEWER
+            } else {
+                failed
+            }
+        })?;
     if results.len() != script.len() {
         return Err(failed);
     }
@@ -430,7 +449,7 @@ fn batch(
                 if body.alone.is_empty() {
                     Places::Same
                 } else {
-                    Places::Open(body.alone.len(), why)
+                    open(body.alone.len(), why)
                 }
             })
             .collect()
@@ -534,11 +553,11 @@ fn batch(
                 _ if body.alone.len() > MAX_ASKED => {
                     "only the first 210 faces without partners were sampled"
                 }
-                // This body has a face whose point isn't on it.
-                Err(why) if faces.len() < body.alone.len() => why,
+                // Only faces whose point isn't on them are left.
+                Err(why) if remaining == body.alone.len().saturating_sub(faces.len()) => why,
                 _ => "material on both sides of every face could not be confirmed",
             };
-            Places::Open(remaining, why)
+            open(remaining, why)
         })
         .collect()
 }

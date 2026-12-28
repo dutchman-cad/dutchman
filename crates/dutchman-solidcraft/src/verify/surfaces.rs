@@ -832,6 +832,13 @@ pub(super) fn check(
                         "source": source, "written": written});
                 }
                 places::Places::Same => {}
+                places::Places::TooOld(faces, reason) => {
+                    if let Some(check) = check.as_object_mut() {
+                        check.insert("body".to_owned(), json!(body));
+                        check.insert("sides_not_checked".to_owned(), json!(reason));
+                        check.insert("faces_without_partner".to_owned(), json!(faces));
+                    }
+                }
                 places::Places::Open(faces, reason) => {
                     if let Some(check) = check.as_object_mut() {
                         check.insert("status".to_owned(), json!("not_confirmed"));

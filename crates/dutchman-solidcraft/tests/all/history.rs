@@ -5133,7 +5133,9 @@ fn freecad_springs_keep_their_tilted_sketch_and_rebuild_their_ends() {
             kinds("constraints").contains(&"diameter".to_owned()),
             "{sketch}"
         );
-        let Some(cli) = helix_cli() else { return };
+        let Some(cli) = solidcraft_from_0_69() else {
+            return;
+        };
         let writer = SolidCraftWriter::new().verification(Verification::With(cli.clone()));
         let (bytes, report) = written_with(&model, &writer);
         assert_eq!(report.outcome().unwrap().mode, Mode::History, "{report:?}");
@@ -43736,7 +43738,9 @@ fn a_pointed_hole_from_a_datum_above_the_block_keeps_its_end() {
         "{}",
         history_line(&older)
     );
-    let Some(cli) = datum_hole_cli() else { return };
+    let Some(cli) = solidcraft_from_0_69() else {
+        return;
+    };
     let got = volumes(&cli, &written(&model).0);
     let expected = 6000.0 - std::f64::consts::PI * 4.0 * (4.0 + 2.0 / 3.0);
     assert_eq!(got.len(), 1);
@@ -48406,7 +48410,7 @@ fn split_unread_options_no_verify_keeps_the_named_refusal() {
 #[test]
 fn split_unread_options_accept_only_the_matching_side_and_final_state() {
     let _integration_test = crate::parallel_test();
-    let Some(cli) = split_history_cli() else {
+    let Some(cli) = solidcraft_from_0_69() else {
         return;
     };
     for (z, recorded) in [(0.0, true), (5.0, true), (5.0, false)] {
@@ -48491,7 +48495,7 @@ fn split_empty_options_keep_the_unverified_mapping_path() {
 #[test]
 fn split_unread_options_accept_a_complete_two_piece_state() {
     let _integration_test = crate::parallel_test();
-    let Some(cli) = split_history_cli() else {
+    let Some(cli) = solidcraft_from_0_69() else {
         return;
     };
     let model = unread_split_fixture(&[0.0, 5.0], true, false, true);
@@ -48508,7 +48512,7 @@ fn split_unread_options_accept_a_complete_two_piece_state() {
 #[test]
 fn split_unread_options_compare_the_immediate_state_before_later_geometry() {
     let _integration_test = crate::parallel_test();
-    let Some(cli) = split_history_cli() else {
+    let Some(cli) = solidcraft_from_0_69() else {
         return;
     };
     let mut model = unread_split_fixture(&[5.0], true, true, true);

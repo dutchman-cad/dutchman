@@ -282,6 +282,9 @@ impl SolidCraftEvaluator for Shapes {
                             Some("unsupported") => {
                                 return Ok(json!({"error": "command not supported yet"}));
                             }
+                            Some("no classes") => {
+                                return Err("unknown command `inspect.classify_points`".to_owned());
+                            }
                             Some("transport") => return Err("query failed".to_owned()),
                             Some("source query") if label == "original-material" => {
                                 return Err("query failed".to_owned());
@@ -440,7 +443,7 @@ fn a_listed_point_beside_its_face_is_moved_onto_it() {
     assert_eq!((outcome, note), (Outcome::Matches, None), "{evidence}");
     assert_eq!(surface(&evidence)["status"], "pass");
     // Without the nearest point, or with one on another face, the faces stay undecided.
-    for failure in ["nearest", "nearest run", "another face", "older version"] {
+    for failure in ["nearest", "nearest run", "another face"] {
         shapes.failure = Some(failure);
         let (outcome, evidence, _) = shapes.compare();
         assert_eq!(outcome, Outcome::Matches, "{failure}: {evidence}");
@@ -448,10 +451,18 @@ fn a_listed_point_beside_its_face_is_moved_onto_it() {
         assert_eq!(surface(&evidence)["faces_without_partner"], 4, "{failure}");
         // Only a SolidCraft without the command is called too old.
         let reason = surface(&evidence)["reason"].as_str().unwrap();
-        assert_eq!(
-            reason.contains("SolidCraft 0.70 or newer"),
-            failure == "older version",
-            "{failure}: {reason}"
+        assert!(!reason.contains("or newer"), "{failure}: {reason}");
+    }
+    // One that is says nothing against the design: the look is left out, and the note says so.
+    for failure in ["older version", "no classes"] {
+        shapes.failure = Some(failure);
+        let (outcome, evidence, note) = shapes.compare();
+        assert_eq!(outcome, Outcome::Matches, "{failure}: {evidence}");
+        assert_eq!(surface(&evidence)["status"], "pass", "{failure}");
+        assert_eq!(surface(&evidence)["faces_without_partner"], 4, "{failure}");
+        assert!(
+            matches!(&note, Some(Ok(said)) if said.contains("SolidCraft 0.70 or newer")),
+            "{failure}: {note:?}"
         );
     }
     // Flat faces are checked without the command, so an older version still finds the swap.

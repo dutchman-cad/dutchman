@@ -1574,8 +1574,9 @@ If material classification is unavailable or inconclusive, `checks.surfaces` rem
 unresolved source faces). Missing face centroids give `not_checked` with a reason.
 Neither outcome rejects the history or calls it verified. At most 210 unmatched faces
 per body are sampled, in batches of 32 bodies and at most 256 points per command;
-unexamined faces stay unconfirmed. SolidCraft has `inspect.distance_to_body` from 0.70 on; with an older version,
-`reason` says that a face needs it. Classification shares the existing surface-check
+unexamined faces stay unconfirmed. SolidCraft has both commands from 0.70 on. An older version
+may lack one of them; that leaves the status as it is, and `sides_not_checked` says that these
+`faces_without_partner` need SolidCraft 0.70 or newer. Classification shares the existing surface-check
 deadline and each run is limited to 4,096 commands, including imported body pieces.
 
 `parameters` lists source parameter ids, mapped `name`, canonical `unit` (`mm`, `deg`,
