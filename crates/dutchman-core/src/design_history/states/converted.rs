@@ -4,14 +4,13 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-use cadmpeg_ir::design::edit::state_view::ResolvedState;
 use cadmpeg_ir::design::refs::{Member, Position};
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::geometry::{SolvedSurfaceGeometry, SurfaceGeometry};
 use cadmpeg_ir::schema::EntitySchema;
 use cadmpeg_ir::topology::{BodyKind, Sense};
 
-use super::{faces, record_count, timeline_start, Place, StateBody, StateIndex};
+use super::{faces, record_count, timeline_start, Place, ResolvedState, StateBody, StateIndex};
 
 const MISSING: &str = "its input or output state is missing";
 const ASSUMED: &str = "the reader only assumed a stored state beside it";
@@ -200,12 +199,11 @@ impl<'a> StateIndex<'a> {
                 Some(self.step_state(place, false)?)
             },
         };
-        let mut bodies = sides
-            .before
-            .iter()
-            .chain([&sides.after])
-            .flat_map(|state| &state.records().bodies);
-        if self.doubts.unread() || bodies.any(|body| self.doubts.body_assumed(body.id.as_str())) {
+        let assumed = |state: &Rc<ResolvedState>| {
+            let mut bodies = state.records().bodies.iter();
+            bodies.any(|body| self.doubts.body_assumed(body.id.as_str()))
+        };
+        if self.doubts.unread() || sides.before.iter().chain([&sides.after]).any(assumed) {
             return Err("a body in the stored states around it is only assumed there".into());
         }
         if sides.records_before() > most {
