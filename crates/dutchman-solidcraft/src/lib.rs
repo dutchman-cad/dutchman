@@ -1343,14 +1343,8 @@ impl SolidCraftWriter {
         };
         let replayed = states.as_ref().and_then(|_| replay(id));
         if let (Some(states), Some(_)) = (&mut states, &replayed) {
-            // A mirror names an earlier state as its own only when it makes several copies, and
-            // its reading is a plane. All of its copies about a wrong plane don't look like some
-            // of them about the right one.
-            let mirror = history.features.iter().any(|feature| {
-                feature.get("id").and_then(Value::as_u64) == Some(id)
-                    && feature.get("type").and_then(Value::as_str) == Some("mirror")
-            });
-            states.after.may_be_short &= !mirror;
+            // A mirror names an earlier state as its own only when it makes several copies.
+            states.after.may_be_short &= !history::makes_one_copy(history, id);
             // Nor is a state before the step short when the steps up to there give the same.
             if let (Some(before), Some(previous)) = (&mut states.before, states.previous) {
                 if before.may_be_short {
@@ -1361,7 +1355,9 @@ impl SolidCraftWriter {
             }
         }
         let spent = left(started).is_zero();
-        readings.set(readings.get().saturating_sub(started.elapsed()));
+        // Measuring the states knows no limit of its own, and must not use up what is kept.
+        let rest = readings.get();
+        readings.set(rest.saturating_sub(started.elapsed()).max(rest.min(kept)));
         let Some(states) = states else {
             return Ok(Fit::Unknown);
         };
@@ -1381,7 +1377,12 @@ impl SolidCraftWriter {
                 )
             }
         }
-        makes_change(states.before.as_ref(), &states.after, &replayed)?;
+        if let Err(why) = makes_change(states.before.as_ref(), &states.after, &replayed) {
+            if spent {
+                return Ok(readings_spent());
+            }
+            return Err(why.to_owned());
+        }
         Ok(Fit::Matches(Measure {
             against: dutchman_core::InferredAgainst::StoredBodies,
             deviation: None,

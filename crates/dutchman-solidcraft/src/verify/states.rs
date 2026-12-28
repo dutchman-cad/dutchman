@@ -403,15 +403,17 @@ fn equal_solids(want: &[Replayed], got: &[Replayed]) -> bool {
     })
 }
 
-/// How far the replay may be off in what a step changes, as a share of that change. Replays of
-/// right steps agree far more closely.
+/// How far the replay may be off in what a step changes, as a share of that change. Flat bodies
+/// agree far more closely. On a curved one, what the replay's own measuring leaves open can be
+/// more, and then a small step stays unproven.
 const CHANGE_SHARE: f64 = 1e-3;
 
 /// Whether the replay makes the change that the source stores for one step, from the bodies
 /// `before` it to those `after`. On a large body a small cut in the wrong place is within what
 /// [`compare`] allows for the whole body, so the difference is held against the change itself: in
-/// volume, and in volume times distance, which tells where the material went. `before` is `None`
-/// for the first step. `Err` says why nothing is proven.
+/// volume, and in volume times distance, which moves with the change's center. Both are sums, so a
+/// change that is wrong by the same on two opposite sides doesn't show. `before` is `None` for the
+/// first step. `Err` says why nothing is proven.
 pub(crate) fn makes_change(
     before: Option<&StoredStep>,
     after: &StoredStep,

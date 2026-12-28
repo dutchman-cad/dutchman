@@ -693,19 +693,29 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
     let mut short = cube.clone();
     short.may_be_short = true;
     assert!(fit(None, short.clone(), whole).is_err());
-    // A mirror is compared all the same: only which plane it uses was assumed.
-    let mut mirrored = history.clone();
-    mirrored.features[2]["type"] = json!("mirror");
-    let states = || {
-        Some(Around {
-            before: Some(sized(1500.0)),
-            after: short.clone(),
-            previous: Some(2),
-        })
+    // A mirror of one body makes one copy, so its state lacks none.
+    let mirror = |bodies: Value, rows: [usize; 2]| {
+        let mut mirrored = history.clone();
+        let row =
+            json!({"id": 3, "type": "mirror", "name": "Mirror", "features": [], "bodies": bodies});
+        mirrored.features[2] = row;
+        mirrored.sources.insert(3, rows[0]);
+        mirrored.sources.insert(4, rows[1]);
+        let states = || {
+            Some(Around {
+                before: Some(sized(1500.0)),
+                after: short.clone(),
+                previous: Some(2),
+            })
+        };
+        let left = ReadingTime::new(whole);
+        writer.own_state_fit(&model, &mirrored, 3, &step, states, &left)
     };
-    let left = ReadingTime::new(whole);
-    let mirror = writer.own_state_fit(&model, &mirrored, 3, &step, states, &left);
-    assert!(matches(mirror));
+    assert!(matches(mirror(json!(["Body"]), [1, 2])));
+    // One of several copies about the right plane can look like all of them about a wrong one.
+    assert!(mirror(json!(["Body", "Other"]), [1, 2]).is_err());
+    // Part of a step that writes more, as a composite pattern does.
+    assert!(mirror(json!(["Body"]), [1, 1]).is_err());
     // The steps before give a cube of 1000 mm³, not the state that may be short.
     let mut before = sized(1500.0);
     before.may_be_short = true;
@@ -714,9 +724,15 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
     // Half the time stays for the comparisons with a finished body.
     let spent = fit(None, cube.clone(), whole / 2);
     assert!(matches!(spent, Ok(Fit::Exhausted(_))), "{spent:?}");
-    let left = ReadingTime::new(whole);
-    let none = writer.own_state_fit(&model, &history, 3, &step, || None, &left);
+    let left = ReadingTime::new(whole / 2 + Duration::from_millis(1));
+    let slow = || {
+        std::thread::sleep(Duration::from_millis(20));
+        None
+    };
+    let none = writer.own_state_fit(&model, &history, 3, &step, slow, &left);
     assert!(matches!(none, Ok(Fit::Unknown)), "{none:?}");
+    // However long the states take to measure, that half stays.
+    assert_eq!(left.get(), whole / 2);
     // Without SolidCraft no state is even looked for.
     let mut off = writer.clone();
     off.evaluator = None;

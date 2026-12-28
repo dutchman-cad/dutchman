@@ -4975,6 +4975,31 @@ pub(crate) enum ResultCheck {
     NextWitness,
 }
 
+/// Whether the feature `id` is a mirror of a single body or feature, and all that its source step
+/// wrote. It makes one copy, so no state stored for it can lack another.
+pub(crate) fn makes_one_copy(history: &History, id: u64) -> bool {
+    let is = |feature: &&Value| feature.get("id").and_then(Value::as_u64) == Some(id);
+    let Some(mirror) = history.features.iter().find(is) else {
+        return false;
+    };
+    let count = |key: &str| {
+        mirror
+            .get(key)
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len)
+    };
+    let row = history.sources.get(&id);
+    mirror.get("type").and_then(Value::as_str) == Some("mirror")
+        && count("features").saturating_add(count("bodies")) == 1
+        && row.is_some()
+        && history
+            .sources
+            .values()
+            .filter(|other| Some(*other) == row)
+            .count()
+            == 1
+}
+
 /// Why the comparison `fit` does not prove an end that `refusal` is the reason against.
 fn curved_end_refusal(fit: Result<infer::Fit, String>, refusal: &str) -> Option<String> {
     match fit {

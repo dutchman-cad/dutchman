@@ -55,16 +55,18 @@ body. These prove the steps up to there together, not each one: a wrong step who
 one removes again is not noticed. When the history stops later, there is no finished body to
 compare, and on a very large body the results of the steps are not at hand while they are read.
 Each step that then has nothing to compare is checked against the state stored right after it,
-as in the check of a partial history. The step also has to make the same change, in volume and
-place, as between the states before and after it, to a thousandth of that change. A state that
-may lack a step's last changes, as after a pattern, proves nothing, except after a mirror,
-where only the plane is assumed, or when the steps before it give the same bodies. Without a
-match, or without SolidCraft to compare with, the history stops at the step and says what was
-assumed. A design with more than eight such steps compares neighbors together first, and tells
-them apart when that fails. All these comparisons of one part share the time limit of one, and
-nothing else uses it up; when it runs out, the history stops at the first step not confirmed
-yet. A reading that cadmpeg always gave stays as it was, also where it now says that it is
-assumed. A thread is kept as stated, because its position doesn't show in the body.
+as in the check of a partial history. The step also has to change the volume and its center of
+mass as between the states before and after it, to a thousandth of that change. An error that
+is the same on two opposite sides doesn't show in that. A state that may lack a step's last
+changes, as after a pattern, proves nothing. A mirror of a single body or feature has only one
+copy to store, and a state before the step counts when replaying the earlier steps gives the
+same bodies. These checks use at most half of the time limit below. Without a match, or without
+SolidCraft to compare with, the history stops at the step and says what was assumed. A design
+with more than eight such steps compares neighbors together first, and tells them apart when
+that fails. All these comparisons of one part share the time limit of one, and nothing else
+uses it up; when it runs out, the history stops at the first step not confirmed yet. A reading
+that cadmpeg always gave stays as it was, also where it now says that it is assumed. A thread
+is kept as stated, because its position doesn't show in the body.
 When the file doesn't say which component a step belongs to, and cadmpeg took it from the step's
 place in the file or the bodies it changes, the report names the step
 (`history/step-component-assumed`).
