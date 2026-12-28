@@ -889,7 +889,7 @@ mod tests {
             piece(&edge, format!("{edge}:whole")),
             piece(&other, format!("{other}:lost"))
         ]);
-        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        *model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let sense = model.ir.geometry.faces[0].sense;
         let curves = model.ir.geometry.curves.len();
 
