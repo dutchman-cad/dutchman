@@ -148,7 +148,8 @@ struct Measurements {
 /// What a scripted host answers when it is asked for the faces of a body: one flat face.
 fn one_face(command: &Value) -> Value {
     json!({"body": command["params"]["body"], "faces": [{"name": "top", "area": 100.0,
-        "point": [5.0, 5.0, 10.0], "plane_normal": [0.0, 0.0, 1.0]}]})
+        "point": [5.0, 5.0, 10.0], "centroid": [5.0, 5.0, 10.0],
+        "plane_normal": [0.0, 0.0, 1.0]}]})
 }
 
 impl SolidCraftEvaluator for Measurements {

@@ -31,7 +31,8 @@ const SKETCH: &str = "f3d:model:sketch#1";
 /// What a scripted host answers when it is asked for the faces of a body: one flat face.
 fn one_face(command: &Value) -> Value {
     json!({"body": command["params"]["body"], "faces": [{"name": "top", "area": 100.0,
-        "point": [5.0, 5.0, 10.0], "plane_normal": [0.0, 0.0, 1.0]}]})
+        "point": [5.0, 5.0, 10.0], "centroid": [5.0, 5.0, 10.0],
+        "plane_normal": [0.0, 0.0, 1.0]}]})
 }
 
 /// The projected document with every topology row whole, for a test that edits the rows.
@@ -49747,7 +49748,7 @@ fn cube_face_rows() -> Vec<Value> {
             normal[axis] = if at == 0 { -1 } else { 1 };
             point[axis] = at;
             json!({"name": format!("{axis}:{at}"), "area": 100.0, "plane_normal": normal,
-                "point": point})
+                "point": point, "centroid": point})
         })
         .collect()
 }

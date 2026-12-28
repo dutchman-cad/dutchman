@@ -89,6 +89,7 @@ impl<H: IsolatedHost> HostEvaluator<H> {
                 if !matches!(
                     command,
                     "inspect.measure"
+                        | "inspect.classify_points"
                         | "document.inspect"
                         | "timeline.roll_to"
                         | "model.edges"
@@ -161,6 +162,7 @@ mod tests {
                             json!({"timeline":[{"name":"Fillet","error":null,"warning":"mesh warning"}]})
                         }
                         "timeline.roll_to" => json!({"error":"feature refused", "args":args}),
+                        "inspect.classify_points" => json!({"raw": command, "args": args}),
                         _ => json!({"raw":command}),
                     })
                 }
@@ -208,6 +210,24 @@ mod tests {
         assert!(evaluator
             .run(b"archive", &commands, Duration::ZERO, "proof")
             .is_err());
+    }
+
+    #[test]
+    fn permits_point_classification_with_its_body_and_points() {
+        let evaluator = HostEvaluator(Host::default());
+        let args = json!({"body": "Block", "points": [[1.0, 2.0, 3.0], [1.0, 2.0, 3.1]]});
+        let commands = [json!({"command": "inspect.classify_points", "params": args})];
+        let results = evaluator
+            .run(b"archive", &commands, Duration::from_secs(3), "proof")
+            .unwrap();
+        assert_eq!(
+            results,
+            vec![json!({"raw": "inspect.classify_points", "args": args})]
+        );
+        assert_eq!(
+            *evaluator.0 .0.lock().unwrap(),
+            vec![vec!["inspect.classify_points"]]
+        );
     }
 
     #[test]

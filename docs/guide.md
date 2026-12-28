@@ -428,6 +428,13 @@ Many files store only the final shape, so the kept features can't be confirmed. 
 says for how many rebuilt features that holds: they replay, but could be in the wrong place or
 have the wrong shape. The imported final shape is not affected.
 
+The final comparison also checks for raised and recessed features that traded places.
+Matching volume, area, bounds, and center of mass alone can miss them. When a source
+face has no matching face in the rebuilt part, Dutchman compares material on both
+sides of it; a face split differently is allowed. Open surface bodies skip this
+inside/outside check. If SolidCraft cannot answer, or the sampling limit or time limit
+is reached, the history stays unconfirmed with a reason; this alone never rejects it.
+
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
 candidate matches, the report gives the closest candidate's failure: the one that passed
