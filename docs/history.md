@@ -1825,6 +1825,10 @@ When SolidCraft refuses a step we wrote, the history check names it and keeps th
 original geometry. SolidCraft still lists cases where Shell, Fillet, Chamfer, Offset
 Face, or Combine can give a wrong shape without a message, so keep the history check on.
 
+Since SolidCraft 0.75, a contour flange runs from the end of its profile that was drawn
+first, whichever curve was picked first, and its sheet lies on a side of that run. We pick
+the profile from that end, so the sheet lies on the same side in older and newer versions.
+
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed
 SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. Some

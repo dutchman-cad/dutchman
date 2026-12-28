@@ -306,7 +306,12 @@ pub(super) fn contour_flange(
         let sketch = sketch.clone();
         return attached_contour(feature, definition, &sketch, entities, ctx, preceding);
     }
-    let chain = open_chain(sketch, entities)?;
+    let (chain, turned) = as_drawn(
+        open_chain(sketch, entities)?,
+        sketch.feature,
+        preceding,
+        ctx,
+    )?;
 
     let extent = definition.get("extent").ok_or("its extent is not given")?;
     let (low, high) = travel(extent)?;
@@ -339,7 +344,7 @@ pub(super) fn contour_flange(
             )
         }
         _ => return Err("the side of its profile the sheet lies on is not given".to_owned()),
-    };
+    } != turned;
     let thickness = number(definition.get("thickness"))
         .filter(|t| *t > 0.0)
         .ok_or("its thickness is not given")?;
@@ -988,6 +993,42 @@ fn profile_copy(
     });
     fields.insert("sketch".to_owned(), kept);
     Ok(copy)
+}
+
+/// `chain` from its end on the curve that the written sketch `feature` lists first, and whether
+/// that turned it around. SolidCraft before 0.75 runs a contour flange from the curve picked
+/// first, a newer one from that end, whatever was picked. Picked from there, both put the sheet on
+/// the same side.
+fn as_drawn(
+    mut chain: Vec<String>,
+    feature: u64,
+    preceding: &[Value],
+    ctx: &Context,
+) -> Result<(Vec<String>, bool), String> {
+    let [first, .., last] = chain.as_slice() else {
+        return Ok((chain, false));
+    };
+    let place = |id: &str| {
+        preceding
+            .iter()
+            .chain(&ctx.extra)
+            .find(|written| written.get("id").and_then(Value::as_u64) == Some(feature))?
+            .pointer("/sketch/curves")?
+            .as_array()?
+            .iter()
+            .position(|curve| curve.get("id").and_then(Value::as_str) == Some(id))
+    };
+    let (Some(first), Some(last)) = (place(first), place(last)) else {
+        return Err(
+            "its profile sketch is not written yet, so the side of the sheet can't be stated"
+                .to_owned(),
+        );
+    };
+    let turned = last < first;
+    if turned {
+        chain.reverse();
+    }
+    Ok((chain, turned))
 }
 
 /// The SolidCraft curve ids of `entities` as one open chain of lines and arcs, each curve
@@ -3659,6 +3700,12 @@ mod tests {
         json!({"definition": "sheet_metal_contour_flange", "construction": full})
     }
 
+    /// The sketch of these flanges as it is written.
+    fn profile() -> Value {
+        json!({"id": 7, "type": "sketch",
+            "sketch": {"points": [], "curves": [{"id": "l1"}, {"id": "l2"}]}})
+    }
+
     fn chain(entities: &[&str]) -> Value {
         json!({"kind": "sketch_entities", "value": {"sketch": "s", "entities": entities}})
     }
@@ -3675,7 +3722,7 @@ mod tests {
             &json!({"name": "Contour"}),
             &definition(change),
             &mut ctx,
-            &mut [],
+            &mut [profile()],
         )?;
         Ok((out, ctx.sheet_rules.iter().map(SheetRule::value).collect()))
     }
@@ -3711,9 +3758,14 @@ mod tests {
             .unwrap()
             .0;
         assert!(both.get("reverse").is_none());
-        // The chain runs in the order the source lists it, each curve entered by its shared end.
-        let backwards = mapped(json!({"profile": chain(&["e2", "e1"])})).unwrap().0;
-        assert_eq!(backwards["curves"], json!(["l2", "l1"]));
+        // The chain is picked from the curve drawn first, where every SolidCraft starts it: one
+        // that the source runs the other way has its sheet on the other side.
+        for (side, flip) in [("right", true), ("left", false)] {
+            let change = json!({"profile": chain(&["e2", "e1"]), "side": side});
+            let backwards = mapped(change).unwrap().0;
+            assert_eq!(backwards["curves"], json!(["l1", "l2"]));
+            assert_eq!(backwards.get("flip").is_some(), flip, "{side}");
+        }
         let one = mapped(json!({"profile": chain(&["e2"])})).unwrap().0;
         assert_eq!(one["curves"], json!(["l2"]));
     }
@@ -3821,9 +3873,11 @@ mod tests {
             assert!(ctx.topological_replay_required);
         }
         // Without the written profile there is nothing to copy.
-        let why = mapped(json!({"extent":
-            {"kind": "two_sided", "first": side(8.0), "second": side(3.0)}}))
-        .unwrap_err();
+        let mut ctx = Context::new(&model);
+        ctx.sketches.insert("s".to_owned(), sketch());
+        let change = json!({"extent":
+            {"kind": "two_sided", "first": side(8.0), "second": side(3.0)}});
+        let why = contour_flange(&json!({}), &definition(change), &mut ctx, &mut []).unwrap_err();
         assert!(why.contains("not written yet"), "{why}");
     }
 
@@ -3843,7 +3897,7 @@ mod tests {
         ctx.target_version = crate::SolidCraftVersion::V0_52_0;
         ctx.sketches.insert("s".to_owned(), sketch());
         assert!(
-            contour_flange(&json!({}), &definition(extent), &mut ctx, &mut [])
+            contour_flange(&json!({}), &definition(extent), &mut ctx, &mut [profile()])
                 .unwrap_err()
                 .contains("choose SolidCraft 0.69.0 or newer")
         );
@@ -3972,7 +4026,7 @@ mod tests {
             json!({"inside_radius": 3.0}),
             json!({"neutral_factor": 0.5}),
         ] {
-            contour_flange(&json!({}), &definition(change), &mut ctx, &mut []).unwrap();
+            contour_flange(&json!({}), &definition(change), &mut ctx, &mut [profile()]).unwrap();
         }
         assert_eq!(ctx.sheet_rules.len(), 4);
         assert_eq!(ctx.sheet_rule(2.0), default);
