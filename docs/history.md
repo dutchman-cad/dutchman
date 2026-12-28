@@ -1079,6 +1079,16 @@ available source measurements beyond the stated tolerances, but cannot guarantee
 that a local wall is right or detect material lost in both the reference import
 and the rebuilt history. Check a suspect wall in a section view.
 
+For SolidCraft 0.76 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. SolidCraft 0.76 saves its own designs in a newer format and still
+opens ours. A new Split Body now gives the body's name to its largest piece; designs
+without that record, such as ours, keep the piece they named before. Offset Face,
+Transform Face, and Replace Face now refuse to move a face beside a fillet that rests on
+an edge, and Circular Pattern refuses an angle that puts every copy on the original.
+When SolidCraft refuses a step we wrote, the history check names it and keeps the
+original geometry. SolidCraft still lists cases where Shell, Fillet, Chamfer, Offset
+Face, or Combine can give a wrong shape without a message, so keep the history check on.
+
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed
 SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. One

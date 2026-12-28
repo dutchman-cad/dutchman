@@ -5356,9 +5356,9 @@ fn solidcraft_target_default_screenshots() {
         "Match installed SolidCraft (0.69 if none is found)"
     };
     let newest = if de {
-        "SolidCraft 0.75 (neueste)"
+        "SolidCraft 0.76 (neueste)"
     } else {
-        "SolidCraft 0.75 (newest)"
+        "SolidCraft 0.76 (newest)"
     };
     let default = "SolidCraft 0.69";
     let legacy = if de {
