@@ -26,6 +26,10 @@ const CLEAR: f64 = 3.0;
 /// The points asked for on each side of a face: five at one depth, and one twice as deep.
 const SIDE: usize = 6;
 
+/// Why a face stays undecided on a SolidCraft without `inspect.distance_to_body`.
+const NEEDS_NEWER: &str =
+    "checking which side of some curved faces holds material needs SolidCraft 0.70 or newer";
+
 type Point = [f64; 3];
 
 /// A face of the original that has no partner in the replay.
@@ -224,14 +228,14 @@ fn classes(
 /// of its display triangles, which on a curved face can lie a little beside the face. One command
 /// for each point, so that one without an answer costs no other. A point on another face doesn't
 /// count. This takes at most half of the time that is left, and without an answer the faces stay
-/// undecided.
+/// undecided. An error says that this SolidCraft doesn't have the command.
 fn nearest(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     allowance: Allowance,
     design: &[u8],
     asked: &[(&[String], Alone)],
-) -> Vec<Option<Point>> {
-    let none = || asked.iter().map(|_| None).collect();
+) -> Result<Vec<Option<Point>>, &'static str> {
+    let none = || Ok(asked.iter().map(|_| None).collect());
     let script: Vec<Value> = asked
         .iter()
         .flat_map(|(names, face)| {
@@ -250,10 +254,11 @@ fn nearest(
     }
     let results = match cli.run(design, &script, left / 2, "original-nearest") {
         Ok(results) if results.len() == script.len() => results,
+        Err(why) if why.contains(UNKNOWN_COMMAND) => return Err(NEEDS_NEWER),
         _ => return none(),
     };
     let mut results = results.iter().zip(&script);
-    asked
+    let points = asked
         .iter()
         .map(|(names, face)| {
             results
@@ -279,7 +284,8 @@ fn nearest(
                 .min_by(|(a, _), (b, _)| a.total_cmp(b))
                 .map(|(_, point)| point)
         })
-        .collect()
+        .collect();
+    Ok(points)
 }
 
 /// The points to ask for beside `point`, on the side `normal` leads to and then on the other.
@@ -362,7 +368,7 @@ pub(super) fn check(
 }
 
 /// Replaces each point that isn't on its face by the nearest one that is, with the direction
-/// there. Points without an answer stay as they are.
+/// there. Points without an answer stay as they are; an error says why none can have one.
 fn move_onto_faces(
     cli: &(impl SolidCraftEvaluator + ?Sized),
     allowance: Allowance,
@@ -370,7 +376,7 @@ fn move_onto_faces(
     bodies: &[Body],
     looked: &mut [Vec<Alone>],
     sides: &mut [Vec<At>],
-) {
+) -> Result<(), &'static str> {
     let mut beside: Vec<(&[String], &mut Alone, &mut At)> = bodies
         .iter()
         .zip(looked.iter_mut().zip(sides))
@@ -383,13 +389,13 @@ fn move_onto_faces(
         .filter(|(_, _, at)| !matches!(at, At::On(_)))
         .collect();
     if beside.is_empty() {
-        return;
+        return Ok(());
     }
     let asked: Vec<(&[String], Alone)> = beside
         .iter()
         .map(|(names, face, _)| (*names, (**face).clone()))
         .collect();
-    let points = nearest(cli, allowance, original, &asked);
+    let points = nearest(cli, allowance, original, &asked)?;
     let mut found: Vec<_> = beside
         .iter_mut()
         .zip(points)
@@ -400,7 +406,7 @@ fn move_onto_faces(
         .map(|((names, ..), point)| (*names, vec![*point]))
         .collect();
     let Ok(now) = classes(cli, allowance, original, &on, "original-sides") else {
-        return;
+        return Ok(());
     };
     for (((_, face, at), point), now) in found.iter_mut().zip(now) {
         if let Some(now @ At::On(_)) = now.first() {
@@ -408,6 +414,7 @@ fn move_onto_faces(
             **at = *now;
         }
     }
+    Ok(())
 }
 
 fn batch(
@@ -454,7 +461,7 @@ fn batch(
         Ok(sides) => sides,
         Err(why) => return undecided(why),
     };
-    move_onto_faces(cli, allowance, original, bodies, &mut looked, &mut sides);
+    let moved = move_onto_faces(cli, allowance, original, bodies, &mut looked, &mut sides);
     // Each body's faces that SolidCraft finds the direction of, with the points beside them.
     let faces: Vec<(Vec<Alone>, Vec<Point>)> = bodies
         .iter()
@@ -521,17 +528,17 @@ fn batch(
             }
             let remaining = body.alone.len().saturating_sub(decided);
             if remaining == 0 {
-                Places::Same
-            } else {
-                Places::Open(
-                    remaining,
-                    if body.alone.len() > MAX_ASKED {
-                        "only the first 210 faces without partners were sampled"
-                    } else {
-                        "material on both sides of every face could not be confirmed"
-                    },
-                )
+                return Places::Same;
             }
+            let why = match moved {
+                _ if body.alone.len() > MAX_ASKED => {
+                    "only the first 210 faces without partners were sampled"
+                }
+                // This body has a face whose point isn't on it.
+                Err(why) if faces.len() < body.alone.len() => why,
+                _ => "material on both sides of every face could not be confirmed",
+            };
+            Places::Open(remaining, why)
         })
         .collect()
 }

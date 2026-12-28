@@ -4471,9 +4471,9 @@ pub(crate) fn run_script_until(
     .map_err(|err| launch_failure(cli, err))?;
     let status = wait(&mut child, cli, deadline)?;
     if !status.success() {
-        return Err(
-            blocked_failure(cli).unwrap_or_else(|| format!("{CLI_NAME} exited with {status}"))
-        );
+        return Err(blocked_failure(cli).unwrap_or_else(|| {
+            unknown_command(&output).unwrap_or_else(|| format!("{CLI_NAME} exited with {status}"))
+        }));
     }
     let text = std::fs::read_to_string(&output)
         .map_err(|err| format!("{CLI_NAME} wrote no result: {err}"))?;
@@ -4483,6 +4483,17 @@ pub(crate) fn run_script_until(
         Value::Array(results) => Ok(results),
         _ => Err(format!("{CLI_NAME} result is not a list of results")),
     }
+}
+
+/// What an older SolidCraft says of a command that it doesn't have.
+pub(crate) const UNKNOWN_COMMAND: &str = "unknown command";
+
+/// What the result in `output` says, when SolidCraft stopped at a command that it doesn't have.
+#[cfg(not(target_family = "wasm"))]
+fn unknown_command(output: &Path) -> Option<String> {
+    let result: Value = serde_json::from_str(&std::fs::read_to_string(output).ok()?).ok()?;
+    let error = result.get("error")?.as_str()?;
+    error.contains(UNKNOWN_COMMAND).then(|| error.to_owned())
 }
 
 /// Runs `script` on `design` and saves the result to `save`, returning the raw

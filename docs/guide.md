@@ -335,7 +335,7 @@ Save the input with its original extension and choose an output file such as `cu
 ```text
 SolidWorks .sldprt: reads geometry
 Estimate: under 0.1 GB (its history can need much more), conversion under a minute; SolidCraft check duration cannot be estimated
-Target SolidCraft 0.69 (found 0.73.0; checked with that version, not with 0.69)
+Target SolidCraft 0.69 (found 0.75.0; checked with that version, not with 0.69)
 converted  solidworks_cube.sldprt -> cube.sc (geometry without history)
 dutchman: Info: orientation: Stood up: the format convention says this design is Y-up
 Developer details (26)
@@ -434,6 +434,8 @@ face has no matching face in the rebuilt part, Dutchman compares material on bot
 sides of it; a face split differently is allowed. Open surface bodies skip this
 inside/outside check. If SolidCraft cannot answer, or the sampling limit or time limit
 is reached, the history stays unconfirmed with a reason; this alone never rejects it.
+Some curved faces need SolidCraft 0.70 or newer for this check. With an older version, the
+reason says so.
 
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no

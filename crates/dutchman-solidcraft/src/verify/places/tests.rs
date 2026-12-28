@@ -319,6 +319,9 @@ impl SolidCraftEvaluator for Shapes {
                                 return Ok(json!({"error": "could not measure an exact distance"}));
                             }
                             Some("nearest run") => return Err("query failed".to_owned()),
+                            Some("older version") => {
+                                return Err("unknown command `inspect.distance_to_body`".to_owned());
+                            }
                             Some("another face") => "Wall",
                             _ => "Cap",
                         };
@@ -437,13 +440,24 @@ fn a_listed_point_beside_its_face_is_moved_onto_it() {
     assert_eq!((outcome, note), (Outcome::Matches, None), "{evidence}");
     assert_eq!(surface(&evidence)["status"], "pass");
     // Without the nearest point, or with one on another face, the faces stay undecided.
-    for failure in ["nearest", "nearest run", "another face"] {
+    for failure in ["nearest", "nearest run", "another face", "older version"] {
         shapes.failure = Some(failure);
         let (outcome, evidence, _) = shapes.compare();
         assert_eq!(outcome, Outcome::Matches, "{failure}: {evidence}");
         assert_eq!(surface(&evidence)["status"], "not_confirmed", "{failure}");
         assert_eq!(surface(&evidence)["faces_without_partner"], 4, "{failure}");
+        // Only a SolidCraft without the command is called too old.
+        let reason = surface(&evidence)["reason"].as_str().unwrap();
+        assert_eq!(
+            reason.contains("SolidCraft 0.70 or newer"),
+            failure == "older version",
+            "{failure}: {reason}"
+        );
     }
+    // Flat faces are checked without the command, so an older version still finds the swap.
+    let mut shapes = Shapes::new(source.clone(), source.swapped());
+    shapes.failure = Some("older version");
+    fails_with_name(&shapes);
     // A shape that trades places is found from such points too.
     let mut shapes = Shapes::new(source.clone(), source.swapped());
     shapes.sag = 0.008;
