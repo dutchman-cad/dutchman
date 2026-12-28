@@ -3329,17 +3329,24 @@ impl Solid {
     }
 }
 
+/// Whether SolidCraft says in `warning`, which may join several notes, that a body lacks some of
+/// its faces or was left out. Curves that belong to no face are no part of a body.
+fn omits_faces(warning: &str) -> bool {
+    warning.split("; ").any(|note| {
+        ["not imported:", "left out:", "could not be meshed"]
+            .iter()
+            .any(|loss| note.contains(loss))
+            && !note.contains("free curve(s) not imported:")
+    })
+}
+
 impl Opened {
     fn of(eval: &Eval) -> Self {
         let mut opened = Self {
             faces: Some(0),
             kernel_faces: Some(0),
             open_faces: Some(0),
-            omitted: eval.warnings.iter().any(|warning| {
-                ["not imported:", "left out:", "could not be meshed"]
-                    .iter()
-                    .any(|loss| warning.contains(loss))
-            }),
+            omitted: eval.warnings.iter().any(|warning| omits_faces(warning)),
             refused: eval
                 .warnings
                 .iter()
@@ -7256,6 +7263,22 @@ mod cli_tests {
             );
         }
         assert!(VersionGate::UnifiedThread.supported(SolidCraftVersion::default()));
+    }
+
+    #[test]
+    fn curves_left_out_of_an_import_are_no_missing_faces() {
+        let curves = "1 free curve(s) not imported: curves that belong to no face or edge can't \
+                      be imported yet";
+        let healed = "solid #12: 14 seam edges added to faces that wind around their surface";
+        assert!(!omits_faces(&format!("{curves}; {healed} (+4 more)")));
+        for lost in [
+            "solid 'Rib': not imported: the outer shell is not closed",
+            "solid #12: 2 faces left out: they have no area",
+            "face #4 could not be meshed",
+        ] {
+            assert!(omits_faces(lost));
+            assert!(omits_faces(&format!("{curves}; {healed}; {lost}")));
+        }
     }
 
     #[test]
