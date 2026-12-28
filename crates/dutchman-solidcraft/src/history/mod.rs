@@ -4962,6 +4962,9 @@ pub(crate) enum ResultCheck {
     /// What a step the decoder read on an assumption leaves: the number, box and volume of every
     /// body. All such checks of a part share one allowance of time.
     Reading,
+    /// As [`Self::Reading`], against the state a Fusion design stores right after the step, where
+    /// neither the history nor the finished body has anything to compare. `Unknown` without one.
+    OwnState,
     /// That an outside cut leaves nothing beyond its region.
     Outside,
     /// That a cut to the next face, written as through all, cut nothing behind that face.

@@ -34,6 +34,17 @@ pub(crate) fn steps(history: &History) -> Vec<(u64, usize)> {
     steps
 }
 
+/// The bodies written once, as the design ends with them. The replay holds them so from the first
+/// step on, whatever the later steps still do to them in the source.
+fn finished(history: &History) -> BTreeSet<String> {
+    history
+        .features
+        .iter()
+        .flat_map(base::finished_bodies)
+        .map(str::to_owned)
+        .collect()
+}
+
 /// Takes from `stored` the source's own state after every step of a history about to be kept
 /// in part. A step without a usable state is left out, which is unknown.
 pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &Model) {
@@ -43,14 +54,7 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
     let Ok(history) = result else {
         return;
     };
-    // These bodies are written once, as the design ends with them. The replay holds them so from
-    // the first step on, whatever the later steps still do to them in the source.
-    let finished: BTreeSet<String> = history
-        .features
-        .iter()
-        .flat_map(base::finished_bodies)
-        .map(str::to_owned)
-        .collect();
+    let finished = finished(history);
     let steps = steps(history);
     let mut found = BTreeMap::new();
     for (_, row) in &steps {
@@ -60,16 +64,60 @@ pub(crate) fn measure(mapping: &mut Mapping, stored: &DesignStates<'_>, part: &M
         let Some(source) = outcome.source_id.as_deref() else {
             continue;
         };
-        let Some(mut step) = stored.after(part, source) else {
+        let Some(step) = state(stored, part, source, &finished) else {
             continue;
         };
-        let stated = step.bodies.len();
-        step.bodies
-            .retain(|body| body.as_it_ends || !finished.contains(&body.id));
-        step.complete &= step.bodies.len() == stated;
         found.insert(*row, step);
     }
     history.stored_states = found;
+}
+
+/// The state stored after the source feature `source`, without the bodies `finished`.
+fn state(
+    stored: &DesignStates<'_>,
+    part: &Model,
+    source: &str,
+    finished: &BTreeSet<String>,
+) -> Option<StoredStep> {
+    let mut step = stored.after(part, source)?;
+    let stated = step.bodies.len();
+    step.bodies
+        .retain(|body| body.as_it_ends || !finished.contains(&body.id));
+    step.complete &= step.bodies.len() == stated;
+    Some(step)
+}
+
+/// The states the source stores before and after one step of a history.
+pub(crate) struct Around {
+    /// `None` for the first step, which has no body before it.
+    pub before: Option<StoredStep>,
+    pub after: StoredStep,
+}
+
+/// The states around the step that wrote the feature `id`. `rows` holds the source feature of
+/// each row. `None` when one of the two states isn't stored, or `id` isn't the last feature its
+/// source row wrote.
+pub(crate) fn around(
+    history: &History,
+    stored: &DesignStates<'_>,
+    part: &Model,
+    rows: &[Option<String>],
+    id: u64,
+) -> Option<Around> {
+    let steps = steps(history);
+    let at = steps.iter().position(|(step, _)| *step == id)?;
+    let finished = finished(history);
+    let of = |(_, row): &(u64, usize)| {
+        let source = rows.get(*row)?.as_deref()?;
+        state(stored, part, source, &finished)
+    };
+    Some(Around {
+        before: match at.checked_sub(1) {
+            Some(before) => Some(of(steps.get(before)?)?),
+            None => None,
+        },
+        after: of(steps.get(at)?)?,
+    })
 }
 
 /// A stored step as exact bodies, for the checks made while features map. `None` unless the

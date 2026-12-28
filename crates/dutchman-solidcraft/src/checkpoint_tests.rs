@@ -651,6 +651,51 @@ fn stated_fixture() -> (Model, String, history::History) {
     (model, step, history)
 }
 
+/// The state after an assumed step confirms it only when it differs from the one before.
+#[test]
+fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
+    use history::{infer::Fit, stored_states::Around};
+    let (model, step, history) = stated_fixture();
+    let writer = SolidCraftWriter::new()
+        .evaluator(std::sync::Arc::new(Host {
+            batch: false,
+            fault: Fault::None,
+            calls: Mutex::default(),
+        }))
+        .target_version(Some(SolidCraftVersion::default()));
+    let cube = history.stored_states[&0].clone();
+    let sized = |volume: f64| {
+        let mut state = cube.clone();
+        state.bodies[0].volume = Some((volume, 0.0));
+        state
+    };
+    let minute = Duration::from_secs(60);
+    let fit = |before: Option<StoredStep>, after: StoredStep, time: Duration| {
+        let left = ReadingTime::new(time);
+        let states = Around { before, after };
+        writer.own_state_fit(&model, &history, 3, &step, &states, &left)
+    };
+    let matches = |fit| matches!(fit, Ok(Fit::Matches(_)));
+    assert!(matches(fit(Some(sized(1500.0)), cube.clone(), minute)));
+    assert!(matches(fit(None, cube.clone(), minute)));
+    // The step changed nothing that can be seen: it may have been read either way.
+    let why = fit(Some(cube.clone()), cube.clone(), minute).unwrap_err();
+    assert!(why.contains("changes too little"), "{why}");
+    let mut empty = cube.clone();
+    empty.bodies.clear();
+    assert!(matches(fit(Some(empty.clone()), cube.clone(), minute)));
+    // Bodies left out of the state before say nothing of how many there were.
+    empty.complete = false;
+    assert!(fit(Some(empty), cube.clone(), minute).is_err());
+    let other = fit(Some(sized(1500.0)), sized(2000.0), minute);
+    assert!(matches!(other, Ok(Fit::Differs(_))), "{other:?}");
+    let mut short = cube.clone();
+    short.may_be_short = true;
+    assert!(fit(None, short, minute).is_err());
+    let spent = fit(None, cube.clone(), Duration::ZERO);
+    assert!(matches!(spent, Ok(Fit::Exhausted(_))), "{spent:?}");
+}
+
 fn set_volume(history: &mut history::History, row: usize, volume: Option<f64>) {
     let step = history.stored_states.get_mut(&row).unwrap();
     step.bodies[0].volume = volume.map(|volume| (volume, 0.0));
@@ -1377,8 +1422,9 @@ fn an_assumed_step_needs_the_volume_and_not_only_the_box() {
         }
         let mut mapping = history::assumed_step(history, 3, "in which direction it runs");
         let left = ReadingTime::new(budget);
+        let stored = DesignStates::new(&model, &[], true);
         writer
-            .prove_blends(&model, &mut mapping, &step, None, &left)
+            .prove_blends(&model, &mut mapping, &step, None, (&left, &stored))
             .unwrap();
         assert!(left.get() <= budget);
         let history = mapping.result.unwrap();

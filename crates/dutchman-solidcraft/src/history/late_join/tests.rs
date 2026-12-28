@@ -296,6 +296,32 @@ fn many_assumed_readings_share_a_few_comparisons_until_one_fails() {
 }
 
 #[test]
+fn assumed_readings_of_a_stopped_history_use_the_state_after_their_own_step() {
+    let stopped = |stored: &[u64]| {
+        let mut mapping = assumed(stored, &[2, 3, 4]);
+        mapping.result.as_mut().unwrap().stop = Some("a later step".to_owned());
+        mapping
+    };
+    let own = |id| (id, false, ResultCheck::OwnState);
+    let mut each = stopped(&[]);
+    assert_eq!(proven(&mut each, None), [own(2), own(3), own(4)]);
+    assert_eq!(names(&each).len(), 5);
+    // Up to the last body the history holds itself, that one is compared with.
+    let mut mixed = stopped(&[3]);
+    let shared = (3, false, ResultCheck::Reading);
+    assert_eq!(proven(&mut mixed, None), [shared, own(4)]);
+    let mut wrong = stopped(&[]);
+    proven(&mut wrong, Some(3));
+    assert_eq!(names(&wrong), ["Base", "Rib"]);
+    // Nothing stored that could be compared.
+    let mut unknown = stopped(&[]);
+    prove(&mut unknown, &mut |_, _, _, _| Ok(Fit::Unknown));
+    assert_eq!(names(&unknown), ["Base"]);
+    let why = unknown.features[1].reason.as_deref().unwrap();
+    assert!(why.contains("known closely enough to compare"), "{why}");
+}
+
+#[test]
 fn a_join_or_a_place_that_was_also_assumed_says_both() {
     let reading = Late::assumed("step 2", "in which direction it runs");
     let join = Late::new("step 2", None).after(Some(&reading));
