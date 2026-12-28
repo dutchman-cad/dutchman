@@ -117,8 +117,8 @@ of all of them, or a cut, join, or intersection that uses all of them as tools. 
 picks one of them, SolidCraft's replay up to the step that made them has to show it. Dutchman looks
 for up to eight of the flat faces stored for that body, those whose whole boundary it can read:
 exactly one rebuilt body has to have all of them. One that no rebuilt body has, as where SolidCraft
-leaves a flat face divided, is passed over when at least three others are found for it. The name then goes to that solid, also when the
-step already named its bodies in another order. A body the replay does not show keeps the name its
+leaves a flat face divided, is passed over when at least three others are found for it. The name
+then goes to that solid, also when the step already named its bodies in another order. A body the replay does not show keeps the name its
 step gives it now, or has none. When the replay shows that the step's names are on the wrong solids
 and more than one body is not shown, or SolidCraft makes more or fewer solids, those bodies lose
 their names. The history stops at a step that picks a body without a name, and the reason names the
