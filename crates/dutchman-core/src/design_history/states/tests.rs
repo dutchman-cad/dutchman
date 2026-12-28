@@ -4724,8 +4724,8 @@ fn a_fusion_split_by_a_flat_face_of_a_large_state_is_mapped() {
             surface,
             "native body reference",
         ),
-        // The face is there, but the pick remembers it in another place.
-        (EARLIER, face, &elsewhere, "differs from that face"),
+        // The face is there, but the pick remembers it in another place, so it names none.
+        (EARLIER, face, &elsewhere, "neither a resolved input face"),
     ] {
         let (step, _) = second(body, face, surface);
         assert_eq!(step["kind"], "native", "{step}");
@@ -4736,19 +4736,31 @@ fn a_fusion_split_by_a_flat_face_of_a_large_state_is_mapped() {
 
 #[test]
 fn a_fusion_combine_needs_only_the_bodies_of_a_large_state() {
-    let second = |tool: &str| {
+    let alone = history(|earlier, _| vec![state(1, 1, earlier)]);
+    let small = input_topology(&alone, &feature_id(2)).unwrap();
+    let surface = &small["face_geometry"][0]["surface"];
+    let second = |tool: &str, witnessed: bool| {
         let select = |record: u32, body: &str| {
-            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
-                "target":{"kind":"native","value":{}},
+            let mut pick = json!({"target":{"kind":"native","value":{}},
                 "native":{"codec":"f3d","value":{"kind":"integers","value":[record]}},
-                "resolved":[{"kind":"body","value":body}]}]}})
+                "resolved":[{"kind":"body","value":body}]});
+            if witnessed {
+                pick["witness"] = json!({"curves":[],"surface":surface});
+            }
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}})
         };
         let combine = json!({"kind":"combine","value":{"target":select(3, EARLIER),
             "tools":select(4, tool),"op":{"kind":"join"},"tools_after":"consumed",
             "native_options":{},"source_settings":{}}});
         second_step(&after_a_large_state("f3d", true, |_| combine))
     };
-    let (step, has_input) = second(CROWD);
+    // The timeline says which step made the bodies, so no row is read.
+    let (step, has_input) = second(CROWD, false);
+    assert!(!has_input);
+    assert_eq!(step["kind"], "combine", "{step}");
+    assert_eq!(step["value"]["operands"]["tools"]["kind"], "generated");
+    // A pick that states geometry of the input can be proven only there.
+    let (step, has_input) = second(CROWD, true);
     assert!(has_input);
     assert_eq!(step["kind"], "combine", "{step}");
     let operands = &step["value"]["operands"];
@@ -4756,8 +4768,10 @@ fn a_fusion_combine_needs_only_the_bodies_of_a_large_state() {
         assert_eq!(operands[operand]["kind"], "historical", "{step}");
         assert_eq!(operands[operand]["value"]["bodies"], json!([body]));
     }
-    let (step, _) = second("synthetic:later:body#0");
-    assert_eq!(step["kind"], "native", "{step}");
+    for witnessed in [false, true] {
+        let (step, _) = second("synthetic:later:body#0", witnessed);
+        assert_eq!(step["kind"], "native", "{step}");
+    }
 }
 
 /// The rows of a cube and `second`, a step after it, with a state between them that is too large
