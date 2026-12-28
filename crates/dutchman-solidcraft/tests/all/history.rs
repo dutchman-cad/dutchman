@@ -29,6 +29,8 @@ mod thin_ring;
 #[path = "sketch_regions.rs"]
 mod sketch_regions;
 
+#[path = "split_curve_conversions.rs"]
+mod split_curve_conversions;
 const SKETCH: &str = "f3d:model:sketch#1";
 
 /// What a scripted host answers when it is asked for the faces of a body: one flat face.
@@ -54436,4 +54438,310 @@ fn a_refused_face_move_keeps_the_following_steps_as_geometry() {
             .any(|row| matches!(row["type"].as_str(), Some("offset_face" | "transform_face"))),
         "{document}"
     );
+}
+
+/// The extruded cube split at 4 and 7 mm from its left side in one step, as Fusion's Split Body
+/// with two tools states it: two construction planes, or with `lines` two lines of one sketch.
+/// The state after the split holds three pieces, and the middle one keeps the cube's body id.
+fn cube_split_twice(lines: bool) -> Model {
+    cube_split_in_one_step(lines, true, [2.0, 8.0], "extended")
+}
+
+/// [`cube_split_twice`], or without `second_tool` split only at 4 mm, where the right piece keeps
+/// the cube's body id. The lines run between the two Y in `reach`, and `extend` is the source's
+/// "Extend Splitting Tool".
+fn cube_split_in_one_step(lines: bool, second_tool: bool, reach: [f64; 2], extend: &str) -> Model {
+    let right = cube_right(&split_cube(0.0, false, None));
+    let left = right - 10.0;
+    let [first, second] = [left + 4.0, left + 7.0];
+    let base = split_cube(first, false, None);
+    let mut wire = unshared_value(&base.ir).unwrap();
+    let model = &mut wire["model"];
+    if lines {
+        model["sketches"].as_array_mut().unwrap().push(json!({
+            "id": TOOL_SKETCH, "name": "Cutting lines", "profiles": [],
+            "placement": {"kind": "resolved", "frame": {
+                "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}}));
+        model["sketch_entities"].as_array_mut().unwrap().extend([
+            tool_line(91, [first, reach[0]], [first, reach[1]]),
+            tool_line(92, [second, reach[1]], [second, reach[0]]),
+        ]);
+    }
+    let features = model["features"].as_array_mut().unwrap();
+    let at = features
+        .iter()
+        .position(|feature| feature["id"] == "f3d:model:feature#3")
+        .unwrap();
+    if lines {
+        features[at]["definition"] = json!({"kind": "operation", "value": {"kind": "sketch",
+            "value": {"sketch": {"kind": "planar", "sketch": TOOL_SKETCH}}}});
+    } else {
+        let mut plane = features[at].clone();
+        plane["id"] = json!("f3d:model:feature#7");
+        plane["name"] = json!("Second cutting plane");
+        plane["ordinal"] = json!(3);
+        plane["definition"]["value"]["value"]["frame"]["origin"]["x"] = json!(second);
+        features.insert(at + 1, plane);
+    }
+    features
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#4")
+        .unwrap()["ordinal"] = json!(4);
+    let edited = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut wire = unshared_value(&edited).unwrap();
+
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let cube = wire["geometry"].clone();
+    let mut after = cube.clone();
+    for rows in after.as_object_mut().unwrap().values_mut() {
+        *rows = json!([]);
+    }
+    let ranges = if second_tool {
+        vec![[first, second], [left, first], [second, right]]
+    } else {
+        vec![[first, right], [left, first]]
+    };
+    for (n, [low, high]) in ranges.into_iter().enumerate() {
+        // The faces are new ones, also on the piece that stays the cube's body.
+        let mut text = cube
+            .to_string()
+            .replace("synthetic:cube:", &format!("synthetic:piece{n}:"));
+        if n == 0 {
+            text = text.replace("synthetic:piece0:body#0", "synthetic:cube:body#0");
+        }
+        let mut piece: Value = serde_json::from_str(&text).unwrap();
+        let along = |x: &mut Value| {
+            *x = json!(low + (x.as_f64().unwrap() - left) / 10.0 * (high - low));
+        };
+        for point in piece["points"].as_array_mut().unwrap() {
+            along(&mut point["position"]["x"]);
+        }
+        for surface in piece["surfaces"].as_array_mut().unwrap() {
+            along(origin_x(surface).unwrap());
+        }
+        for (arena, rows) in piece.as_object().unwrap() {
+            let held = after[arena].as_array_mut().unwrap();
+            held.extend(rows.as_array().unwrap().clone());
+        }
+    }
+    let evaluation = |n: u32, feature: &str, records: &Value| {
+        json!({"id": format!("test:cut:evaluation#{n}"), "scope": scope, "status": "current",
+            "of": {"kind": "state", "value": {"kind": "after",
+                "value": {"kind": "feature", "value": feature}}},
+            "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+                "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}})
+    };
+    wire["design"]["evaluations"] = json!([
+        evaluation(1, "f3d:model:feature#2", &cube),
+        evaluation(2, "f3d:model:feature#4", &after),
+    ]);
+    let targets = if lines {
+        ["f3d:model:sketch-entity#91", "f3d:model:sketch-entity#92"]
+            .map(|curve| json!({"kind": "sketch_entity", "value": curve}))
+    } else {
+        ["f3d:model:feature#3", "f3d:model:feature#7"]
+            .map(|plane| json!({"kind": "datum", "value": {"feature": plane}}))
+    };
+    let record = |n: u32| json!({"codec": "f3d", "value": {"kind": "integers", "value": [n]}});
+    let picks: Vec<Value> = targets
+        .iter()
+        .take(if second_tool { 2 } else { 1 })
+        .map(|target| json!({"target": target, "native": record(101)}))
+        .collect();
+    let mut mode = json!({"kind": "by_tools", "kept": {"kind": "all", "value": {"form": "bodies"}},
+        "tools": {"kind": "geometry", "extend": {"kind": extend}, "tools": {
+            "at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}}},
+        "targets": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "native", "value": {}}, "native": record(105),
+            "resolved": [{"kind": "body", "value": "synthetic:cube:body#0"}]}]}}});
+    if lines {
+        mode["method"] = json!({"kind": "project", "value": {"kind": "sketch_normal"}});
+    }
+    let split = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#4")
+        .unwrap();
+    split["definition"]["operation"] = json!({"kind": "split",
+        "value": {"native_options": {}, "source_settings": {}, "mode": mode}});
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..base
+    }
+}
+
+/// The design's split step.
+fn split_step(wire: &mut Value) -> &mut Value {
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == "f3d:model:feature#4")
+        .unwrap()
+}
+
+/// The X of the origin a stored surface states.
+fn origin_x(row: &mut Value) -> Option<&mut Value> {
+    let fields = row.as_object_mut()?;
+    if fields.contains_key("origin") {
+        return fields.get_mut("origin")?.get_mut("x");
+    }
+    fields.values_mut().find_map(origin_x)
+}
+
+#[test]
+fn a_body_split_by_two_tools_in_one_step_becomes_two_splits_of_the_right_pieces() {
+    let _integration_test = crate::parallel_test();
+    for lines in [false, true] {
+        let model = cube_split_twice(lines);
+        let (document, report) = convert(&model, &cut_writer());
+        let features = document["features"].as_array().unwrap();
+        let splits: Vec<&Value> = features.iter().filter(|f| f["type"] == "split").collect();
+        assert_eq!(splits.len(), 2, "{}", history_line(&report));
+        // The middle piece is the split body in the source, so it keeps the name in both.
+        assert_eq!(splits[0]["body"], splits[1]["body"]);
+        assert_ne!(splits[0]["body_names"], splits[1]["body_names"]);
+        let [(low, up), (high, down)] = [split_plane(splits[0]), split_plane(splits[1])];
+        assert!((high[0] - low[0] - 3.0).abs() < 1e-9, "{low:?} {high:?}");
+        assert!((up[0] - 1.0).abs() < 1e-9, "{up:?}");
+        assert!((down[0] + 1.0).abs() < 1e-9, "{down:?}");
+        assert_volumes(&model, &[300.0, 300.0, 400.0]);
+
+        let old = cut_writer().target_version(Some("0.68.0".parse().unwrap()));
+        let (document, report) = convert(&model, &old);
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "split"));
+        assert!(
+            history_line(&report).contains("SolidCraft 0.69"),
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
+fn a_body_split_by_a_line_that_is_not_extended_is_cut_as_it_is_drawn() {
+    let _integration_test = crate::parallel_test();
+    let splits = |document: &Value| -> Vec<Value> {
+        let features = document["features"].as_array().unwrap().iter();
+        features.filter(|f| f["type"] == "split").cloned().collect()
+    };
+    // The cube is 10 mm wide in Y, and the line runs 1 mm past it on both sides.
+    let model = cube_split_in_one_step(true, false, [-1.0, 11.0], "off");
+    let (document, report) = convert(&model, &cut_writer());
+    let found = splits(&document);
+    let [split] = found.as_slice() else {
+        panic!("{}", history_line(&report));
+    };
+    assert!(split["sketch"].is_u64(), "{split}");
+    assert_eq!(split["line"], "l1");
+    assert!(split.get("curves").is_none(), "{split}");
+    assert_eq!(split["extend"], false);
+    // The right piece is the split body in the source.
+    let right = cube_right(&split_cube(0.0, false, None));
+    let at = split["keep_name_at"][0].as_f64().unwrap();
+    assert!((at - right).abs() < 1e-9, "{split}");
+    assert_volumes(&model, &[400.0, 600.0]);
+
+    // A line that ends inside the cube does not cut it as it is drawn.
+    let model = cube_split_in_one_step(true, false, [2.0, 8.0], "off");
+    let (document, report) = convert(&model, &cut_writer());
+    assert!(splits(&document).is_empty());
+    assert!(
+        history_line(&report).contains("do not run through the whole body"),
+        "{}",
+        history_line(&report)
+    );
+
+    // An older target has its own reason.
+    let model = cube_split_in_one_step(true, false, [-1.0, 11.0], "off");
+    let old = cut_writer().target_version(Some("0.68.0".parse().unwrap()));
+    let (document, report) = convert(&model, &old);
+    assert!(splits(&document).is_empty());
+    assert!(
+        history_line(&report).contains("SolidCraft 0.69"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn separate_lines_without_extension_convert_alone_and_with_a_plane() {
+    let _integration_test = crate::parallel_test();
+    for mixed in [false, true] {
+        let lines = cube_split_in_one_step(true, true, [-1.0, 11.0], "off");
+        let model = if mixed {
+            let planes = cube_split_in_one_step(false, true, [-1.0, 11.0], "off");
+            let drawn = unshared_value(&lines.ir).unwrap();
+            let mut wire = unshared_value(&planes.ir).unwrap();
+            let tool = drawn["model"]["sketches"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|s| s["id"] == TOOL_SKETCH)
+                .unwrap()
+                .clone();
+            wire["model"]["sketches"].as_array_mut().unwrap().push(tool);
+            wire["model"]["sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .extend(
+                    drawn["model"]["sketch_entities"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|c| c["sketch"] == TOOL_SKETCH)
+                        .cloned(),
+                );
+            let definition = drawn["model"]["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["id"] == "f3d:model:feature#3")
+                .unwrap()["definition"]
+                .clone();
+            wire["model"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|f| f["id"] == "f3d:model:feature#3")
+                .unwrap()["definition"] = definition;
+            // The view that the sketch is added at does not carry a split.
+            let mut operation = split_step(&mut wire)["definition"]["operation"].clone();
+            let states = wire["design"]["evaluations"].clone();
+            let edited = common::legacy::from_str(&wire.to_string()).unwrap();
+            let mut wire = unshared_value(&edited).unwrap();
+            let mode = &mut operation["value"]["mode"];
+            mode["method"] = json!({"kind":"project","value":{"kind":"sketch_normal"}});
+            mode["tools"]["tools"]["picks"]["value"][0]["target"] =
+                json!({"kind":"sketch_entity","value":"f3d:model:sketch-entity#91"});
+            split_step(&mut wire)["definition"]["operation"] = operation;
+            wire["design"]["evaluations"] = states;
+            Model {
+                ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+                ..planes
+            }
+        } else {
+            lines
+        };
+        let (document, report) = convert(&model, &cut_writer());
+        let splits: Vec<_> = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "split")
+            .collect();
+        assert_eq!(splits.len(), 2, "{report:?}");
+        assert!(
+            splits.iter().all(|f| f.get("sketch").is_none()),
+            "{splits:?}"
+        );
+        assert_volumes(&model, &[300.0, 300.0, 400.0]);
+    }
 }

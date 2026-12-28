@@ -1322,6 +1322,11 @@ pub(super) fn shapes(ir: &CadIr, records: Topology) -> super::Shapes {
         .collect()
 }
 
+/// The box of one body of `records`.
+pub(super) fn box_of(ir: &CadIr, records: &Topology, body: &str) -> Option<StoredBox> {
+    shapes(ir, records.clone()).remove(body)?.bounds
+}
+
 /// A body's box, and its volume, center of mass and area with the errors stated for them.
 #[derive(Default)]
 struct Row {

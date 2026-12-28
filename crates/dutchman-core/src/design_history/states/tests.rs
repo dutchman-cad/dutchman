@@ -4603,6 +4603,38 @@ fn the_pieces_of_a_body_are_what_the_next_state_adds() {
 }
 
 #[test]
+fn the_box_of_a_split_body_is_the_one_its_step_finds() {
+    let bar = "synthetic:bar:body#0";
+    let boxed = |ir: &CadIr, body: &str| super::StateIndex::new(ir).input_box(&feature_id(2), body);
+    let before = together(&[
+        block("bar", [0., 0., 0.], [40., 20., 10.]),
+        block("other", [100., 0., 0.], [130., 5., 5.]),
+    ]);
+    let after = block("bar", [0., 0., 0.], [15., 20., 10.]);
+    let ir = history(|_, _| vec![state(1, 1, &before), state(2, 2, &after)]);
+    // The box holds the whole body, as closely as the measure states it, and not the other one.
+    let (low, high) = boxed(&ir, bar).unwrap();
+    for (at, want) in low.iter().chain(&high).zip([0., 0., 0., 40., 20., 10.]) {
+        assert!((at - want).abs() < 1e-3, "{low:?} {high:?}");
+    }
+    assert!(boxed(&ir, "synthetic:absent:body#0").is_none());
+
+    // The body's own transform places its box.
+    let ir = history(|earlier, nothing| {
+        vec![
+            state(1, 1, &placed_copy(earlier, "moved", 100.0)),
+            state(2, 2, nothing),
+        ]
+    });
+    let (low, high) = boxed(&ir, "synthetic:moved:body#0").unwrap();
+    assert!(low[0] > 50.0 && high[0] > low[0], "{low:?} {high:?}");
+
+    // Without a state before the step there is no box.
+    let ir = history(|_, _| vec![state(2, 2, &after)]);
+    assert!(boxed(&ir, bar).is_none());
+}
+
+#[test]
 fn a_move_with_an_unresolved_end_point_names_it() {
     let open = json!({"inputs":[],"after":[],"resolved_in":{}});
     let (row, messages) = moved_after(vec![], &native_cube(), &open, |records| {
