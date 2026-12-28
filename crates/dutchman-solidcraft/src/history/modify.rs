@@ -194,7 +194,8 @@ fn generated_names(
                 .next()
                 .ok_or("it selects no generated bodies")?
         } else if crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
-            sole_output_body(source, body, ctx)?
+            sole_output_body(source, body, ctx)
+                .or_else(|why| named_by_id(source, local, ctx).ok_or(why))?
         } else {
             if !named_alias {
                 return Err(
@@ -755,6 +756,17 @@ pub(super) fn remove(
     ctx.generated_bodies
         .retain(|(_, name)| !bodies.contains(name));
     Ok(out)
+}
+
+/// The body `id` of a Fusion design by the one name it has: a step that made several bodies, such as
+/// an import, names those the finished design holds by their ids alone.
+fn named_by_id(source: &Value, id: &str, ctx: &Context) -> Option<(Option<String>, String)> {
+    let mut named = ctx.named_bodies.iter().filter(|(known, _)| known == id);
+    let (Some((_, name)), None) = (named.next(), named.next()) else {
+        return None;
+    };
+    (super::of_fusion(source) && !ctx.body_name_shared(id, name))
+        .then(|| (Some(id.to_owned()), name.clone()))
 }
 
 /// The named output of the feature that made one generated body.
@@ -3275,6 +3287,39 @@ mod tests {
         let mut ctx = Context::testing(&model);
         assert!(super::super::extrude::body_names(&unnamed, &mut ctx, "join").is_none());
         assert!(!ctx.unnamed_bodies);
+    }
+
+    #[test]
+    fn a_body_an_import_made_among_others_is_picked_by_its_id() {
+        let model = json!({
+            "features": [{"id": "f3d:import", "outputs": ["one", "two"]}],
+            "feature_result_topologies": [{"id": "result", "output_of": "f3d:import",
+                "members": [{"kind": "body", "id": "one"}, {"kind": "body", "id": "two"}]}]
+        });
+        let selected = json!({"kind": "generated", "value": {"bodies": [
+            {"feature": "f3d:import", "local_id": "two"}]}});
+        let picked = |source: &str, named: &[(&str, &str)]| {
+            let mut ctx = Context::testing(&model);
+            ctx.feature_names
+                .insert("f3d:import".into(), "Import".into());
+            let named = named
+                .iter()
+                .map(|(id, name)| ((*id).into(), (*name).into()));
+            ctx.named_bodies.extend(named);
+            body_names(&json!({"id": source}), &selected, &ctx)
+        };
+        let both = [("one", "First"), ("two", "Second")];
+        assert_eq!(picked("f3d:combine", &both), Ok(vec!["Second".to_owned()]));
+        // Only Fusion keeps the id of a body from step to step.
+        assert!(picked("other:combine", &both).is_err());
+        // Not named, named twice, or not the only body with its name.
+        for named in [
+            &both[..1],
+            &[("two", "Second"), ("two", "Third")],
+            &[("one", "Second"), ("two", "Second")],
+        ] {
+            assert!(picked("f3d:combine", named).is_err(), "{named:?}");
+        }
     }
 
     #[test]
