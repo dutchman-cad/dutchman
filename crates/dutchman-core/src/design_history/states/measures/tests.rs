@@ -933,8 +933,13 @@ fn a_pass_over_many_faces_measures_the_same_on_one_thread_and_on_several() {
     let (cube, _) = fixture("generated_unit_cube.f3d");
     let mut wire = crate::ir_wire::to_value(&cube.ir).unwrap();
     let one = wire["geometry"].clone();
-    let many = (1u32..=12).fold(one.clone(), |all, n| {
-        let next = moved(&one, &format!("synthetic:cube{n}:"), f64::from(n) * 100.0);
+    // Letters, which keep the records in the order of their ids.
+    let many = ('a'..='l').zip(1u32..).fold(one.clone(), |all, (name, n)| {
+        let next = moved(
+            &one,
+            &format!("synthetic:cube{name}:"),
+            f64::from(n) * 100.0,
+        );
         both(&all, &next)
     });
     wire["geometry"] = many;
