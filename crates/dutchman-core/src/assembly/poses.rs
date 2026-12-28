@@ -37,16 +37,39 @@ pub(crate) fn flattened_completeness(model: &Model, report: &Report) -> Option<C
         .filter(|row| stored_frame_fallback(row.id.as_str()))
         .count() as u64;
     let count = unread.max(fallback);
-    if count == 0 {
+    // The parts of an insertion the reader omits aren't in the stored geometry either.
+    let mut omitted: BTreeMap<String, u64> = BTreeMap::new();
+    for (_, subject) in omitted_parts(report) {
+        let times = omitted.entry(omitted_reason(&subject)).or_default();
+        *times = times.saturating_add(1);
+    }
+    let mut left_out: Vec<LeftOutGroup> = omitted
+        .into_iter()
+        .map(|(reason, count)| LeftOutGroup {
+            file: None,
+            part_without_file: None,
+            reason,
+            stage: Stage::Map,
+            count,
+        })
+        .collect();
+    left_out.sort_by_key(|group| std::cmp::Reverse(group.count));
+    if count == 0 && left_out.is_empty() {
         return None;
     }
     Some(Completeness {
         // Geometry remains in its stored frame. A successful replay of that same
         // flattened source cannot prove any of these occurrence positions.
-        unplaced: BTreeMap::from([(
-            "Local components with unreadable positions".to_owned(),
-            count,
-        )]),
+        unplaced: (count > 0)
+            .then(|| {
+                (
+                    "Local components with unreadable positions".to_owned(),
+                    count,
+                )
+            })
+            .into_iter()
+            .collect(),
+        left_out,
         ..Completeness::default()
     })
 }

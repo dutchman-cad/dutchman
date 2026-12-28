@@ -1358,8 +1358,9 @@ fn leave_out_unresolved_references(
 /// The parts of inserted Fusion designs that the reader omits because it could not read where
 /// the design inserts them. The model holds no occurrence for them, so only the reader's losses
 /// state them: one for each part of an omitted design the archive holds, and one for each
-/// insertion whose design is unknown too.
-fn omitted_insertions(report: &mut Report) -> Vec<LeftOut> {
+/// insertion whose design is unknown too. Each with its name, where it has one, and with why it
+/// is left out.
+fn omitted_parts(report: &Report) -> Vec<(Option<String>, String)> {
     let mut stated = 0usize;
     let mut unknown = 0usize;
     let mut parts: Vec<(Option<String>, String)> = Vec::new();
@@ -1411,11 +1412,18 @@ fn omitted_insertions(report: &mut Report) -> Vec<LeftOut> {
         (None, "an inserted design".to_owned());
         unknown.saturating_sub(stated)
     ]);
+    parts
+}
+
+fn omitted_reason(subject: &str) -> String {
+    format!("{subject} is left out because the place where the design inserts it could not be read")
+}
+
+/// The [`omitted_parts`] as parts the assembly leaves out.
+fn omitted_insertions(report: &mut Report) -> Vec<LeftOut> {
     let mut left_out = Vec::new();
-    for (name, subject) in parts {
-        let reason = format!(
-            "{subject} is left out because the place where the design inserts it could not be read"
-        );
+    for (name, subject) in omitted_parts(report) {
+        let reason = omitted_reason(&subject);
         leave_out(
             report,
             &mut left_out,
@@ -8888,6 +8896,32 @@ mod tests {
             .iter()
             .any(|group| group.reason.contains("part \"\"")));
         assert_eq!(named("an inserted design "), 2);
+    }
+
+    #[test]
+    fn an_omitted_insertion_is_counted_where_the_design_places_nothing_else() {
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["occurrences"] = json!([]);
+        wire["model"]["product_definitions"] = json!([]);
+        let mut model = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..model
+        };
+        let code = "f3d/xref.occurrence-unplaced-part";
+        let detail =
+            "xref Pins: part \"Pin\" is omitted because the placement of its design did not decode";
+        let mut report = Report::default();
+        report.push_coded(Severity::Degraded, code, code, detail);
+        report.push_coded(Severity::Degraded, code, code, detail);
+        crate::local_components(&mut model, 1, crate::PartPositions::Smart, &mut report);
+        assert!(model.assembly.is_none());
+        let counts = report.completeness().unwrap();
+        assert!(!counts.is_complete());
+        assert_eq!(counts.unplaced_count(), 0);
+        assert_eq!(counts.left_out.len(), 1);
+        assert_eq!(counts.left_out_count(), 2);
+        assert!(counts.left_out[0].reason.starts_with("part \"Pin\" "));
     }
 
     #[test]
