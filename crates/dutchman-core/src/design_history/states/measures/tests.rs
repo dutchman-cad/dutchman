@@ -905,6 +905,40 @@ fn adjacent_faces_of_one_surface_count_once() {
     let mut unread = ir.geometry.clone();
     unread.surfaces.retain(|surface| surface.id != shared);
     assert!(super::face_counts(&unread).is_empty());
+
+    // The cube's size is 17.3 mm. A neighbor a thousandth of that apart still joins.
+    let at = (1..6).find(|at| meets(*at)).unwrap();
+    let beside = |off: f64, opposite: bool| {
+        let mut wire = serde_json::to_value(&ir.geometry).unwrap();
+        let rows = wire["surfaces"].as_array_mut().unwrap();
+        let own = rows.iter().find(|row| row["id"] == shared.as_str());
+        let mut moved = own.unwrap().clone();
+        moved["id"] = serde_json::json!("test:moved:surface#0");
+        let plane = &mut moved["geometry"]["value"];
+        for axis in ["x", "y", "z"] {
+            let to = plane["origin"][axis].as_f64().unwrap()
+                + off * plane["normal"][axis].as_f64().unwrap();
+            plane["origin"][axis] = serde_json::json!(to);
+        }
+        rows.push(moved);
+        let sense = match (wire["faces"][0]["sense"] == "forward", opposite) {
+            (true, false) | (false, true) => "forward",
+            _ => "reversed",
+        };
+        wire["faces"][at]["surface"] = serde_json::json!("test:moved:surface#0");
+        wire["faces"][at]["sense"] = serde_json::json!(sense);
+        let records = serde_json::from_value(wire).unwrap();
+        (
+            super::face_counts(&records)[CUBE],
+            super::joined_counts(&records)[CUBE],
+        )
+    };
+    assert_eq!(super::joined_counts(&ir.geometry)[CUBE], 6);
+    assert_eq!(beside(0.0, false), ((5, 6), 5));
+    assert_eq!(beside(0.017, false), ((6, 6), 5));
+    assert_eq!(beside(0.018, false), ((6, 6), 6));
+    // Two faces that look opposite ways bound a slit, however thin.
+    assert_eq!(beside(0.017, true), ((6, 6), 6));
 }
 
 /// Fails when a new pin words a loss about the states in a way that isn't understood here, or has

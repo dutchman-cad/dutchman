@@ -324,7 +324,11 @@ const OPEN_VOLUME: f64 = 1e-3;
 /// Whether the two agree in every measure of their shape, all of them known closely enough.
 fn same_shape(want: &MeasuredBody, got: &Replayed) -> bool {
     let faces = match (want.faces, got.faces) {
-        (Some((joined, stored)), Some(faces)) => (joined..=stored).contains(&faces),
+        // SolidCraft also joins faces that lie a little apart. Then the source's count has to be
+        // the same by that very rule.
+        (Some((joined, stored)), Some(faces)) => {
+            (joined..=stored).contains(&faces) || want.joined_faces == Some(faces)
+        }
         _ => true,
     };
     // The mesh's own allowance is right to refute with. On a thin part it is larger than a hole,
@@ -618,6 +622,7 @@ fn together(bodies: &[&MeasuredBody]) -> Option<MeasuredBody> {
             inner: Some((low, high)),
         }),
         faces: None,
+        joined_faces: None,
         volume: Some((volume, volume_error)),
         centroid: Some((center, center_error)),
         volume_computing,
@@ -786,6 +791,7 @@ mod tests {
                     inner: Some(bounds),
                 }),
                 faces: Some((6, 6)),
+                joined_faces: None,
                 volume: Some((1000.0, 0.001)),
                 centroid: Some(([x + 5.0, 5.0, 5.0], 1e-6)),
                 pieces: 1,
@@ -854,6 +860,7 @@ mod tests {
             id: "synthetic:body#unmeasured".to_owned(),
             bounds: None,
             faces: None,
+            joined_faces: None,
             volume: None,
             centroid: None,
             pieces: 1,
@@ -908,6 +915,12 @@ mod tests {
         // Nine stored faces, two of them pieces of one surface, count as eight or nine.
         want.faces = Some((8, 9));
         assert_eq!(against(std::slice::from_ref(&want), &[got]), SHAPE);
+        // Two more lie a little apart, and SolidCraft joins them. Only that very count agrees.
+        want.joined_faces = Some(6);
+        for (faces, agreement) in [(5, PLACE), (6, SHAPE), (7, PLACE), (8, SHAPE)] {
+            got.faces = Some(faces);
+            assert_eq!(against(std::slice::from_ref(&want), &[got]), agreement);
+        }
         // A free-form face leaves the count unknown.
         got.faces = None;
         assert_eq!(against(&[want], &[got]), SHAPE);
