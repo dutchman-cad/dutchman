@@ -1,5 +1,8 @@
 # Getting started
 
+On GitHub, this guide describes the development version, which can do more than the released one. Every
+download includes the guide for its own version.
+
 Use `dutchman --help` to list commands and `dutchman <command> --help`
 to read the command’s arguments and options.
 CLI help wraps descriptions within 100 columns, including when `COLUMNS` is unset.
