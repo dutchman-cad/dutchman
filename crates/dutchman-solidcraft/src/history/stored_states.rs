@@ -95,7 +95,8 @@ pub(crate) struct Around {
 }
 
 /// The states around the step that wrote the feature `id`. `rows` holds the source feature of
-/// each row. `None` when one of the two states isn't stored, or `id` isn't the last feature its
+/// each row. The state before is the last one stored from the step written before it on, so a
+/// source feature between the two that wrote nothing keeps its own change. `None` when one of the two states isn't stored, or `id` isn't the last feature its
 /// source row wrote.
 pub(crate) fn around(
     history: &History,
@@ -107,17 +108,20 @@ pub(crate) fn around(
     let steps = steps(history);
     let at = steps.iter().position(|(step, _)| *step == id)?;
     let finished = finished(history);
-    let of = |(_, row): &(u64, usize)| {
-        let source = rows.get(*row)?.as_deref()?;
+    let of = |row: usize| {
+        let source = rows.get(row)?.as_deref()?;
         state(stored, part, source, &finished)
     };
-    Some(Around {
-        before: match at.checked_sub(1) {
-            Some(before) => Some(of(steps.get(before)?)?),
-            None => None,
-        },
-        after: of(steps.get(at)?)?,
-    })
+    let (_, row) = *steps.get(at)?;
+    let after = of(row)?;
+    let before = match at.checked_sub(1) {
+        Some(before) => {
+            let (_, earlier) = *steps.get(before)?;
+            Some((earlier..row).rev().find_map(of)?)
+        }
+        None => None,
+    };
+    Some(Around { before, after })
 }
 
 /// A stored step as exact bodies, for the checks made while features map. `None` unless the
@@ -397,6 +401,35 @@ mod tests {
         let stored = DesignStates::new(&model, report.losses(), true);
         measure(&mut mapping, &stored, &model);
         mapping.result.unwrap().stored_states
+    }
+
+    #[test]
+    fn a_step_is_found_between_the_states_around_it() {
+        let model = design();
+        let stored = DesignStates::new(&model, &[], true);
+        let mut history = History::default();
+        for (id, row) in [(1, 0), (2, 1), (3, 1), (4, 2)] {
+            let written = json!({"id": id, "type": "extrude"});
+            history.features.push(written);
+            history.sources.insert(id, row);
+        }
+        let rows: Vec<_> = (1..=3).map(|n| Some(feature_id(n))).collect();
+        let find = |history: &History, id: u64| around(history, &stored, &model, &rows, id);
+        let own = |row: usize| stored.after(&model, rows[row].as_deref().unwrap());
+        let first = find(&history, 1).unwrap();
+        assert!(first.before.is_none());
+        assert_eq!(Some(first.after), own(0));
+        // Only the last feature of a source row has the state after it.
+        assert!(find(&history, 2).is_none());
+        let second = find(&history, 3).unwrap();
+        assert_eq!((second.before, Some(second.after)), (own(0), own(1)));
+        // Nothing is stored after the last one.
+        assert!(find(&history, 4).is_none());
+        // A body that is written as the design ends is missing from both states.
+        history.features[0]["type"] = json!("import");
+        history.features[0]["_bodies"] = json!([CUBE]);
+        let imported = find(&history, 3).unwrap();
+        assert!(!imported.after.complete && !imported.before.unwrap().complete);
     }
 
     #[test]

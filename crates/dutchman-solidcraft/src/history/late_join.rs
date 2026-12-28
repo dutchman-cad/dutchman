@@ -23,7 +23,7 @@ const UNPROVEN: &str =
 
 /// Why nothing speaks for a step of a history that stops later.
 const NOTHING_STORED: &str =
-    "the history stops at a later step, and no body the file stores at this step or after it is known closely enough to compare";
+    "the history stops at a later step, and the bodies the file stores around this one are missing or not known closely enough to compare";
 
 /// A step that a later comparison has to prove.
 #[derive(Clone, Debug, PartialEq)]

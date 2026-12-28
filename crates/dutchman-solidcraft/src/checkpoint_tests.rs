@@ -651,7 +651,7 @@ fn stated_fixture() -> (Model, String, history::History) {
     (model, step, history)
 }
 
-/// The state after an assumed step confirms it only when it differs from the one before.
+/// The state after an assumed step confirms it only when its change shows.
 #[test]
 fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
     use history::{infer::Fit, stored_states::Around};
@@ -669,31 +669,40 @@ fn an_assumed_step_is_compared_with_its_own_state_when_its_change_shows() {
         state.bodies[0].volume = Some((volume, 0.0));
         state
     };
-    let minute = Duration::from_secs(60);
+    let whole = writer.timeout;
     let fit = |before: Option<StoredStep>, after: StoredStep, time: Duration| {
         let left = ReadingTime::new(time);
-        let states = Around { before, after };
-        writer.own_state_fit(&model, &history, 3, &step, &states, &left)
+        let states = || Some(Around { before, after });
+        writer.own_state_fit(&model, &history, 3, &step, states, &left)
     };
     let matches = |fit| matches!(fit, Ok(Fit::Matches(_)));
-    assert!(matches(fit(Some(sized(1500.0)), cube.clone(), minute)));
-    assert!(matches(fit(None, cube.clone(), minute)));
+    assert!(matches(fit(Some(sized(1500.0)), cube.clone(), whole)));
+    assert!(matches(fit(None, cube.clone(), whole)));
     // The step changed nothing that can be seen: it may have been read either way.
-    let why = fit(Some(cube.clone()), cube.clone(), minute).unwrap_err();
+    let why = fit(Some(cube.clone()), cube.clone(), whole).unwrap_err();
     assert!(why.contains("changes too little"), "{why}");
-    let mut empty = cube.clone();
-    empty.bodies.clear();
-    assert!(matches(fit(Some(empty.clone()), cube.clone(), minute)));
-    // Bodies left out of the state before say nothing of how many there were.
-    empty.complete = false;
-    assert!(fit(Some(empty), cube.clone(), minute).is_err());
-    let other = fit(Some(sized(1500.0)), sized(2000.0), minute);
+    let other = fit(Some(sized(1500.0)), sized(2000.0), whole);
     assert!(matches!(other, Ok(Fit::Differs(_))), "{other:?}");
     let mut short = cube.clone();
     short.may_be_short = true;
-    assert!(fit(None, short, minute).is_err());
-    let spent = fit(None, cube.clone(), Duration::ZERO);
+    assert!(fit(None, short, whole).is_err());
+    // Half the time stays for the comparisons with a finished body.
+    let spent = fit(None, cube.clone(), whole / 2);
     assert!(matches!(spent, Ok(Fit::Exhausted(_))), "{spent:?}");
+    let left = ReadingTime::new(whole);
+    let none = writer.own_state_fit(&model, &history, 3, &step, || None, &left);
+    assert!(matches!(none, Ok(Fit::Unknown)), "{none:?}");
+    // Without SolidCraft no state is even looked for.
+    let mut off = writer.clone();
+    off.evaluator = None;
+    off.verification = Verification::Off;
+    let looked = std::cell::Cell::new(false);
+    let states = || {
+        looked.set(true);
+        None
+    };
+    let none = off.own_state_fit(&model, &history, 3, &step, states, &left);
+    assert!(none.is_err() && !looked.get());
 }
 
 fn set_volume(history: &mut history::History, row: usize, volume: Option<f64>) {

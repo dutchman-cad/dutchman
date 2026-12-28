@@ -1,4 +1,5 @@
 ### History
 
-- A Fusion step that cadmpeg had to assume something about is now also kept on a very large body
-  when the history stops later, if the result matches the shape stored after the step.
+- When the history of a Fusion design stops early, a step that cadmpeg had to assume something
+  about is now also kept if the result, and the change the step makes, match the shapes stored
+  around it. This mainly helps with very large bodies.

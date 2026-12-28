@@ -52,15 +52,17 @@ sheet-metal rule. Such a step is mapped, and kept only when the result confirms 
 replay has to give as many bodies as the file stores after the step, each with the same box and
 volume. When the file stores none there, the bodies after a later step count, or the finished
 body. These prove the steps up to there together, not each one: a wrong step whose effect a later
-one removes again is not noticed. On a very large body the file's shape is not at hand while the
-steps are read. If the history also stops later, so that there is no finished body to compare,
-each such step is compared with the state stored right after it, as in the check of a partial
-history. The change the step made has to show in that comparison. Without a match, or without
-SolidCraft to compare with, the history stops at the step and says what was assumed. A design with more than eight such steps
-compares neighbours together first, and tells them apart when that fails. All these comparisons of
-one part share the time limit of one, and nothing else uses it up; when it runs out, the history
-stops at the first step not confirmed yet. A reading that cadmpeg always gave stays as it was, also where it now says that it
-is assumed. A thread is kept as stated, because its position doesn't show in the body.
+one removes again is not noticed. When the history stops later, there is no finished body to
+compare, and on a very large body the results of the steps are not at hand while they are read.
+Each step that then has nothing to compare is checked against the state stored right after it,
+as in the check of a partial history. The step also has to make the same change, in volume and
+place, as between the states before and after it, to a thousandth of that change. Without a
+match, or without SolidCraft to compare with, the history stops at the step and says what was
+assumed. A design with more than eight such steps compares neighbours together first, and tells
+them apart when that fails. All these comparisons of one part share the time limit of one, and
+nothing else uses it up; when it runs out, the history stops at the first step not confirmed
+yet. A reading that cadmpeg always gave stays as it was, also where it now says that it is
+assumed. A thread is kept as stated, because its position doesn't show in the body.
 When the file doesn't say which component a step belongs to, and cadmpeg took it from the step's
 place in the file or the bodies it changes, the report names the step
 (`history/step-component-assumed`).

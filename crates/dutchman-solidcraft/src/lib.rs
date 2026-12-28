@@ -924,10 +924,8 @@ impl SolidCraftWriter {
                 );
             }
             if check == history::ResultCheck::OwnState {
-                return match history::stored_states::around(history, stored, model, &rows, id) {
-                    Some(states) => self.own_state_fit(model, history, id, step, &states, readings),
-                    None => Ok(Fit::Unknown),
-                };
+                let states = || history::stored_states::around(history, stored, model, &rows, id);
+                return self.own_state_fit(model, history, id, step, states, readings);
             }
             if next_cut && final_state {
                 return self.finished_fit(model, history, step, progress);
@@ -1304,45 +1302,58 @@ impl SolidCraftWriter {
     }
 
     /// Whether the replay through the feature `id` holds the bodies the source stores after its
-    /// step, by the comparison that confirms a kept step. It has to tell them from the bodies
-    /// before the step as well: a change it can't see could have been read either way. The time
-    /// this takes comes out of `readings`.
+    /// step, by the comparison that confirms a kept step, and makes the change stored for it.
+    /// `states` gives the states around the step. `Unknown` when it has none. The time this
+    /// takes comes out of `readings`, of which it leaves half the limit to the comparisons with
+    /// the finished body: a history that a stored body continues is still to be proven by them.
     fn own_state_fit(
         &self,
         model: &Model,
         history: &history::History,
         id: u64,
         step: &str,
-        states: &history::stored_states::Around,
+        states: impl FnOnce() -> Option<history::stored_states::Around>,
         readings: &ReadingTime,
     ) -> Result<history::infer::Fit, String> {
         use history::infer::{Fit, Measure};
-        use verify::states::{compare, Agreement};
+        use verify::states::{compare, makes_change, Agreement};
         let cli = self
             .selected_evaluator(&self.verification)
             .map_err(|_| "result verification is unavailable".to_owned())?;
-        let time = readings.get();
-        if time.is_zero() {
+        let kept = self.timeout / 2;
+        let left = |started: dutchman_core::time::Instant| {
+            readings
+                .get()
+                .saturating_sub(kept)
+                .saturating_sub(started.elapsed())
+        };
+        let started = dutchman_core::time::Instant::now();
+        if left(started).is_zero() {
             return Ok(readings_spent());
         }
-        let started = dutchman_core::time::Instant::now();
-        let prefix = through_last(history, &[id]);
-        let prefix = prefix.as_ref().unwrap_or(history);
-        let replayed = self
-            .history_design(model, prefix, step, Live::History, false)
-            .ok()
-            .and_then(|design| {
-                verify::states::replay(cli.as_ref(), self.timeout.min(time), &design)
-            });
-        readings.set(time.saturating_sub(started.elapsed()));
+        let states = states();
+        let time = left(started);
+        let replayed = states.as_ref().filter(|_| !time.is_zero()).and_then(|_| {
+            let prefix = through_last(history, &[id]);
+            let prefix = prefix.as_ref().unwrap_or(history);
+            let design = self
+                .history_design(model, prefix, step, Live::History, false)
+                .ok()?;
+            verify::states::replay(cli.as_ref(), time, &design)
+        });
+        let spent = left(started).is_zero();
+        readings.set(readings.get().saturating_sub(started.elapsed()));
+        let Some(states) = states else {
+            return Ok(Fit::Unknown);
+        };
         let Some(replayed) = replayed else {
-            if readings.get().is_zero() {
+            if spent {
                 return Ok(readings_spent());
             }
             return Err("the result could not be prepared for verification".to_owned());
         };
         match compare(&states.after, &replayed) {
-            Agreement::Matches { shape: true } if !states.after.may_be_short => {}
+            Agreement::Matches { shape: true } => {}
             Agreement::Differs(why) => return Ok(Fit::Differs(why)),
             _ => {
                 return Err(
@@ -1351,13 +1362,7 @@ impl SolidCraftWriter {
                 )
             }
         }
-        let shows = states.before.as_ref().is_none_or(|before| {
-            (before.complete && before.bodies.len() != replayed.len())
-                || matches!(compare(before, &replayed), Agreement::Differs(_))
-        });
-        if !shows {
-            return Err("the step changes too little for the comparison to show it".to_owned());
-        }
+        makes_change(states.before.as_ref(), &states.after, &replayed)?;
         Ok(Fit::Matches(Measure {
             against: dutchman_core::InferredAgainst::StoredBodies,
             deviation: None,
