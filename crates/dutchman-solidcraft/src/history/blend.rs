@@ -5740,6 +5740,13 @@ mod tests {
             // The middle of a straight edge goes with its ends.
             let mut moved = edge.clone();
             moved.mid = super::add(moved.mid, super::scale(along, OFF / 2.0));
+            if input.straight {
+                moved.length += OFF;
+                far.mid = super::add(far.mid, super::scale(along, OFF));
+                far.length += 2.0 * OFF;
+                let refused = selected(&input, &far).unwrap_err();
+                assert!(refused.contains("has other ends"), "{refused}");
+            }
             assert_eq!(selected(&input, &moved).is_ok(), input.straight);
             // Another middle: the curve itself ends elsewhere.
             let mut shifted = edge.clone();

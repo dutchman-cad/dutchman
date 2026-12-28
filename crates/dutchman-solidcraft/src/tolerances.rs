@@ -76,7 +76,8 @@ pub(crate) const EDGE_GAP_PARTIAL_DIAGONAL: f64 = 2e-3;
 pub(crate) const EDGE_POSITION_MM: f64 = 1e-6;
 
 /// Fillet and chamfer input-edge proof: the most, in millimeters, that the source's own position
-/// tolerance may add for the ends it stores of an edge whose middle is proven.
+/// tolerance may add for the ends it stores of an edge whose middle is proven, or of a straight
+/// edge the picked point lies on.
 pub(crate) const EDGE_STORED_END_MM: f64 = 1e-5;
 
 /// Fillet and chamfer input-edge proof: how far from square or parallel two unit directions
