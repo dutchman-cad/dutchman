@@ -441,6 +441,20 @@ impl Index {
         let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
         let mut stated: BTreeMap<&str, Stated> = BTreeMap::new();
         let mut made = Vec::new();
+        // The one body each primitive added, where its faces fit the frame the step states.
+        let primitives: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = ir
+            .design
+            .features
+            .iter()
+            .filter(|feature| {
+                matches!(
+                    feature.definition.operation,
+                    cadmpeg_ir::design::feature::FeatureOperation::Primitive(_)
+                )
+            })
+            .map(|feature| (feature.id.as_str(), feature))
+            .collect();
+        let mut fitting: BTreeMap<&str, String> = BTreeMap::new();
         for (_, read) in reads {
             match read {
                 Read::State(evaluation) => {
@@ -471,6 +485,14 @@ impl Index {
                         }
                     }
                     made.push((feature, stored.proven_made_by(feature)));
+                    let added = primitives
+                        .get(feature)
+                        .and_then(|step| Some((step, stored.sole_new_body(feature)?)));
+                    if let Some((step, (body, records))) = added {
+                        if super::primitive_frame::matches_body(step, &body, &records) {
+                            fitting.insert(feature, body);
+                        }
+                    }
                 }
             }
         }
@@ -752,31 +774,18 @@ impl Index {
             &|scope| stored.omits_in(scope),
         );
         self.consumed = consumed;
-        for feature in &features {
-            let id = feature.id.as_str();
-            if !matches!(
-                feature.definition.operation,
-                cadmpeg_ir::design::feature::FeatureOperation::Primitive(_)
-            ) {
-                continue;
-            }
-            let Some(changed) = self
-                .feature_bodies
-                .get(id)
-                .filter(|changed| changed.len() == 1)
-            else {
-                continue;
-            };
-            let Some((body, records)) = stored.sole_new_body(id) else {
+        for (id, body) in &fitting {
+            let changed = self.feature_bodies.get(*id);
+            let Some(changed) = changed.filter(|changed| changed.len() == 1) else {
                 continue;
             };
             let same = self
                 .ids
-                .get(&body)
+                .get(body)
                 .and_then(|body| descendants.get(body))
                 .is_some_and(|targets| targets == changed);
-            if same && super::primitive_frame::matches_body(feature, &body, &records) {
-                self.framed.insert(id.to_owned());
+            if same {
+                self.framed.insert((*id).to_owned());
             }
         }
         let mut homes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
