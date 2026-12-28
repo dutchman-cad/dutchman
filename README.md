@@ -65,13 +65,13 @@ The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives,
 
 The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon) opens Fusion, Inventor, SolidWorks, and the other formats Dutchman reads straight in FreeCAD, with an import report panel that says what came across and what didn't. To install it, open **Tools > Addon Manager > Preferences**, add the custom repository `https://github.com/dutchman-cad/freecad-addon` (branch `main`), reopen the Addon Manager, install **freecad-addon** and restart FreeCAD. The first import offers to download Dutchman itself. See [the FreeCAD add-on](docs/freecad-addon.md).
 
-## What's new in v0.6.2
+## What's new in v0.7.0
 
-- **SolidCraft 0.67 is supported:** Every older target stays available.
-- **SolidCraft from Flatpak is found on Linux:** Dutchman finds the newest SolidCraft Flatpak CLI, names the Flatpak app in `dutchman doctor` and the desktop app, and explains how to grant access when its sandbox can't reach a file.
-- **More of the desktop app is in German:** This includes result notes, report actions, help cards, input source headings, completion counts, and the footer.
+- **More steps stay editable:** Fusion, SolidWorks, Inventor, Onshape, FreeCAD, and Creo designs keep many more of their steps in SolidCraft.
+- **Wrong or missing shapes are fixed, or named:** When something can't be converted correctly, the report says what and where, and the command line exits with code 3.
+- **More files convert:** Alibre assemblies and, as an experiment, eDrawings files.
 
-[v0.6.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.2) · [Changelog](CHANGELOG.md)
+[Release notes](https://github.com/dutchman-cad/dutchman/releases/latest) · [Changelog](CHANGELOG.md)
 
 ## How Dutchman checks a history
 
