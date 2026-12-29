@@ -458,7 +458,11 @@ fn tell_pieces(
     if new.iter().any(|id| known_name(id, ctx).is_some()) || !picked_later(feature, &ids, ctx) {
         return;
     }
-    let Some((state, _)) = stored_after(step, &ids, ctx) else {
+    // The cut body too: SolidCraft can leave its name on a new piece.
+    let named = ctx.named_bodies.iter().map(|(id, _)| id);
+    let made = ctx.generated_bodies.iter().map(|((_, id), _)| id);
+    let wanted: BTreeSet<&str> = named.chain(made).chain(&new).map(String::as_str).collect();
+    let Some((state, _)) = stored_after(step, &wanted, ctx) else {
         return;
     };
     let mut trial: Vec<String> = Vec::with_capacity(new.len());
