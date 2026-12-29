@@ -41,6 +41,18 @@ pub fn model_to_value(ir: &crate::ModelIr) -> Result<Value, serde_json::Error> {
     with_rows(ir, rows)
 }
 
+/// The geometry and the model rows of `ir` as [`to_value`] states them, without the history rows
+/// it projects from the design layer: for a reader of bodies, faces and their appearances only.
+///
+/// # Errors
+/// Returns an error if the document cannot be serialized.
+pub fn shapes_to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
+    Ok(serde_json::json!({
+        "geometry": serde_json::to_value(&ir.geometry)?,
+        "model": serde_json::to_value(&ir.model)?,
+    }))
+}
+
 /// `ir` as JSON with `rows` as its projected history: those `design_history::project` gives for
 /// this document. With `None` the history arenas are left out of the view.
 ///
@@ -377,6 +389,19 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_shapes_alone_are_stated_as_in_the_whole_document() {
+        let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+        let whole = to_value(&cube).unwrap();
+        let shapes = shapes_to_value(&cube).unwrap();
+        assert_eq!(shapes["geometry"], whole["geometry"]);
+        let rows = shapes["model"].as_object().unwrap();
+        assert!(rows.contains_key("appearances") && rows.contains_key("appearance_bindings"));
+        for (arena, rows) in rows {
+            assert_eq!(rows, &whole["model"][arena], "{arena}");
+        }
+    }
 
     #[test]
     fn onshape_rest_history_takes_precedence_over_step_snapshot_rows() {

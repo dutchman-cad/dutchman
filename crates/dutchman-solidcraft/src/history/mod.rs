@@ -1338,11 +1338,12 @@ pub(crate) fn imported_restated(
     {
         return Ok(History::default());
     }
-    let mut wire = dutchman_core::ir_wire::model_to_value(&model.ir)
+    let mut wire = dutchman_core::ir_wire::shapes_to_value(&model.ir)
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     body_names::settle(&mut wire);
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
+    ctx.reading_only = Some(wire::IMPORT_ARENAS);
     ctx.set_source(model);
     let ids: Vec<_> = model
         .ir

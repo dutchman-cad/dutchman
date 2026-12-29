@@ -24,3 +24,29 @@
 /// the wire value; `Context::row` goes through `Context::arena`, so the rows it finds are
 /// those of an arena in this list as well.
 pub(super) const SKETCH_ARENAS: &[&str] = dutchman_core::SKETCH_ARENAS;
+
+/// Every arena the names and the looks of an imported body are read from. That path gets the
+/// geometry and the model rows without the projected history, so a read of a history arena
+/// there would find nothing, and fails a debug build as above.
+///
+/// - `bodies`, `regions`, `shells`, `faces`: `faces::import_names`, `faces::looks` and
+///   `hidden_bodies`.
+/// - `surfaces`, `loops`, `coedges`, `edges`, `vertices`, `points`, `curves`,
+///   `pcurves`: a point inside a colored face.
+/// - `appearances`, `appearance_bindings`: `faces::looks`.
+pub(super) const IMPORT_ARENAS: &[&str] = &[
+    "bodies",
+    "regions",
+    "shells",
+    "faces",
+    "loops",
+    "coedges",
+    "edges",
+    "vertices",
+    "points",
+    "surfaces",
+    "curves",
+    "pcurves",
+    "appearances",
+    "appearance_bindings",
+];
