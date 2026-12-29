@@ -11,8 +11,9 @@ use crate::{Model, Report, Severity};
 
 /// The folder of a part file that holds what its Smart Features refer to.
 const SMART_FEATURES: &str = "smartcomp/";
-/// The folder of a part file that holds the part's own bodies, the imported ones included.
-const OWN: &str = "contents/";
+/// Where a part file holds the part's own bodies: the modeled ones in `Contents/Config-0-Partition`,
+/// and the imported ones in `Config-0-FeatureBodies/LocalBodies`.
+const OWN: [&str; 2] = ["contents/", "config-"];
 
 /// The file sections that each body comes from. A body of another configuration is stated under
 /// that configuration's state, so one body can have several.
@@ -59,7 +60,10 @@ fn sort(ir: &CadIr, sections: &Sections<'_>) -> Bodies {
             .all(|section| section.starts_with(SMART_FEATURES))
         {
             reference.insert(body.id.as_str().to_owned());
-        } else if !from.iter().all(|section| section.starts_with(OWN)) {
+        } else if !from
+            .iter()
+            .all(|section| OWN.iter().any(|own| section.starts_with(own)))
+        {
             return Bodies::Unknown;
         }
     }
@@ -148,7 +152,7 @@ mod tests {
     use cadmpeg_ir::Exactness;
 
     const PARTITION: &str = "Contents/Config-0-Partition";
-    const IMPORTED: &str = "Contents/Config-0-FeatureBodies/LocalBodies";
+    const IMPORTED: &str = "Config-0-FeatureBodies/LocalBodies";
     const SMART: &str = "SmartComp/SC_LIB_FEAT_0";
 
     /// Two cubes, each from the file section given, or from none that is stated.
