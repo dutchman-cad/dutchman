@@ -265,7 +265,7 @@ mod tests {
                 report.push_coded(crate::Severity::Info, "history", code, detail.as_str());
             }
             let whole = followed("adjust", Some([PART, PART]), last);
-            let index = Index::doubting(&whole, &Doubts::read(report.losses())).unwrap();
+            let index = Index::doubting(&whole, &Doubts::read(report.losses(), &whole)).unwrap();
             let mut slice = slice(false);
             record(&mut slice, &whole, &index, PART);
             let noted = recorded(&slice, &step).len();
