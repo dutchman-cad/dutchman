@@ -22,8 +22,11 @@ use super::{name, Context};
 /// How far from a full turn (radians) a circular pattern may be and still be one.
 const FULL_TURN: f64 = 1e-9;
 
-/// Bound the work a pattern asks SolidCraft to replay.
-const MAX_INSTANCES: u64 = 10_000;
+/// Bound the work a pattern asks SolidCraft to replay. SolidCraft works a pattern out again at
+/// every start, and the time grows faster than the count: a plate with 4,096 holes takes about
+/// two minutes to open, which is more than the check of the saved design may take, and it opens
+/// many times while the history is proven.
+const MAX_INSTANCES: u64 = 2_500;
 /// Bound feature/body seed lists, including blends expanded after replay.
 pub(super) const MAX_SEEDS: usize = 10_000;
 /// The most picked points a pattern may have: each one becomes a timeline feature.
@@ -457,7 +460,7 @@ fn chain(
             };
         instances = instances.saturating_mul(count);
         if instances > MAX_INSTANCES || features.len() > MAX_SEEDS {
-            return Err("patterns with more than 10000 instances are not supported yet".to_owned());
+            return Err("patterns with more than 2500 instances are not supported yet".to_owned());
         }
         let stage_name = if index + 1 == stages.len() {
             base.to_owned()
@@ -919,7 +922,7 @@ fn instance_count(value: Option<&Value>) -> Result<u64, String> {
         .filter(|count| *count >= 1)
         .ok_or("its count is malformed")?;
     if count > MAX_INSTANCES {
-        return Err("patterns with more than 10000 instances are not supported yet".to_owned());
+        return Err("patterns with more than 2500 instances are not supported yet".to_owned());
     }
     Ok(count)
 }
@@ -1039,7 +1042,7 @@ fn layout(pattern: Option<&Value>) -> Result<Value, String> {
                 .transpose()?
                 .unwrap_or(1);
             if count1.saturating_mul(count2) > MAX_INSTANCES {
-                return Err("patterns with more than 10000 instances are not supported yet".to_owned());
+                return Err("patterns with more than 2500 instances are not supported yet".to_owned());
             }
             let second = pattern.get("second").filter(|second| !second.is_null());
             let counts: &[u64] = if second.is_some() {
@@ -1196,7 +1199,7 @@ fn composite_layout(pattern: &Value) -> Result<Value, String> {
                     .ok_or("its count is malformed")?;
                 if count1.saturating_mul(count2) > MAX_INSTANCES {
                     return Err(
-                        "patterns with more than 10000 instances are not supported yet".to_owned(),
+                        "patterns with more than 2500 instances are not supported yet".to_owned(),
                     );
                 }
                 let mut out = first;

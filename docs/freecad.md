@@ -474,7 +474,7 @@ each feature was not rebuilt. `--import-only` keeps every part as STEP and leave
 Assemblies retain placements and rebuild supported joints as described below.
 A tapered pad keeps its profile at the drawn size on the sketch plane, so it rebuilds
 with its taper angle where the target SolidCraft release can write it.
-Pattern counts are limited to 10,000. Solid lines drawn corner to
+Patterns are limited to 2,500 instances. Solid lines drawn corner to
 corner across a profile taken whole (a center rectangle's diagonals, when the source does
 not mark them construction) are left out of the padded profile, which is the same region.
 Geometry whose STEP uses replicated trimming curves (`CURVE_REPLICA`) is refused, because

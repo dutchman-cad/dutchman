@@ -980,7 +980,7 @@ target of SolidCraft 0.69 or newer and a replay that can finish; a skip in a cen
 direction is not supported yet. Circular angles that run against their axis are the same
 angles about the turned axis.
 Full-turn circular angles that repeat the seed endpoint keep only the distinct locations.
-Composite mirror chains allow up to 32 stages; patterns are limited to 10,000 instances,
+Composite mirror chains allow up to 32 stages; patterns are limited to 2,500 instances,
 including the product of the counts in a chain. For mirror chains and repeated full-turn
 endpoints, an attempted replay that cannot finish keeps the original geometry and reports
 why; turning verification off, or having no usable CLI, still writes unverified history. Nonuniform

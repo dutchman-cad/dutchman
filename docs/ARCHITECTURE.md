@@ -433,7 +433,7 @@ centerd SolidCraft direction), circular over a partial span or all the way round
 planar sketch curves; regular explicit offsets and angles, and pairs of linear composite
 stages; ordered chains of feature-pattern stages containing mirrors (target SolidCraft
 0.25 patch 1 or newer), each repeating the previous instance set (at most 32 stages), with at most
-10,000 instances per pattern or chain;
+2,500 instances per pattern or chain;
 mirrors of earlier features across a
 plane; body mirror patterns and body combines (join, cut or intersect, optionally keeping
 the tools) of bodies named by earlier features; and removals of such bodies (target SolidCraft

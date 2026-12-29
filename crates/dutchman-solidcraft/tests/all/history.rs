@@ -11465,10 +11465,10 @@ fn composite_mirror_chains_refuse_unrepresentable_stages_and_excessive_products(
         "plane_origin": {"x": 20.0, "y": 0.0, "z": 0.0},
         "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}});
     let model = patterned(json!({"kind": "composite", "stages": [mirror,
-        {"pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 5001, "omitted_instances": [], "symmetric": false}}]}));
+        {"pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 1251, "omitted_instances": [], "symmetric": false}}]}));
     let (document, report) = convert(&model, &composite_writer());
     assert!(
-        history_line(&report).contains("more than 10000 instances"),
+        history_line(&report).contains("more than 2500 instances"),
         "{}",
         history_line(&report)
     );
@@ -11761,8 +11761,8 @@ fn pattern_refusals_identify_the_unrepresentable_option() {
             "progressively scaled patterns",
         ),
         (
-            json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 10001, "omitted_instances": [], "symmetric": false}),
-            "more than 10000 instances",
+            json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 2501, "omitted_instances": [], "symmetric": false}),
+            "more than 2500 instances",
         ),
     ] {
         let (_, report) = convert(
@@ -11839,13 +11839,25 @@ fn patterns_refuse_unnamed_bodies_and_excessive_rectangular_products() {
     assert!(history_line(&report).contains("body without an earlier mapped name"));
 
     let too_many = patterned(
-        json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 101, "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 20.0, "count": 100, "symmetric": false}, "omitted_instances": [], "symmetric": false}),
+        json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 51, "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 20.0, "count": 50, "symmetric": false}, "omitted_instances": [], "symmetric": false}),
     );
     let (_, report) = convert(
         &too_many,
         &SolidCraftWriter::new().verification(Verification::Off),
     );
-    assert!(history_line(&report).contains("more than 10000 instances"));
+    assert!(history_line(&report).contains("more than 2500 instances"));
+    let largest = patterned(
+        json!({"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "spacing": 20.0, "count": 50, "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 20.0, "count": 50, "symmetric": false}, "omitted_instances": [], "symmetric": false}),
+    );
+    let (_, report) = convert(
+        &largest,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
 }
 
 #[test]
