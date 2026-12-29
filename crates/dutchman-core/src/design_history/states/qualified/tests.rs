@@ -239,7 +239,7 @@ fn unread_states_say_what_is_missing() {
         format!("the states after features {one}, {one} are not stated: they lie in a timeline after the first of the scope."),
     ] {
         let found = of(code, &text).unwrap();
-        assert_eq!(found, Assumed { missing: true, ..Assumed::default() }, "{text}");
+        assert_eq!(found, Assumed { missing: true, unread: set(&[&one]), ..Assumed::default() }, "{text}");
     }
     let before = format!("the state before feature {one} is not stated: state 3 of {STREAM} holds a body, and no earlier timeline item has a state of that history.");
     let at = |history: Option<&str>| BTreeSet::from([(one.clone(), history.map(str::to_owned))]);
@@ -345,14 +345,14 @@ fn only_an_assumed_owner_puts_the_component_of_a_body_in_doubt() {
     let read = |code: &str, detail: &str| {
         let mut report = Report::default();
         report.push_coded(Severity::Info, code, code, detail);
-        Doubts::read(report.losses())
+        Doubts::read(report.losses(), &block(None))
     };
     let assumed = read(
         "f3d/history.state-owner-assumed",
         &format!("scope {SCOPE}: the states after its timeline items give the bodies test:model:body#1 of {STREAM} the owner {SCOPE} of the current bodies of that history; the file states no owner for them."),
     );
     // The shapes of the states are as sure as before.
-    assert!(assumed.is_empty());
+    assert!(assumed.doubts_no_body());
     assert!(assumed.owner_assumed(&feature_id(1), "test:model:body#1"));
     assert!(!assumed.owner_assumed(&feature_id(1), "test:model:body#2"));
     // A loss that only counts bodies can mean any of them.
@@ -362,7 +362,7 @@ fn only_an_assumed_owner_puts_the_component_of_a_body_in_doubt() {
     let body = "test:model:body#2";
     let own = "f3d:design:feature#1";
     let inserted = "f3d:Bracket/1@design:feature#1";
-    assert!(counted.is_empty() && counted.owner_assumed(own, body));
+    assert!(counted.doubts_no_body() && counted.owner_assumed(own, body));
     assert!(!counted.owner_assumed(inserted, body));
     // The same in a design merged into this one is about the steps of that one.
     let other = read(code, &format!("xref Bracket: {text}"));
@@ -371,4 +371,32 @@ fn only_an_assumed_owner_puts_the_component_of_a_body_in_doubt() {
     let mut both = Doubts::default();
     both.add(counted);
     assert!(both.owner_assumed(own, body));
+}
+
+#[test]
+fn a_gap_of_one_history_says_nothing_of_the_bodies_of_another() {
+    let one = feature_id(1);
+    for text in [
+        format!("the states after features {one} are inferred: no timeline item joins the states of {STREAM} after state 3 of feature {one} up to state 5."),
+        format!("the state after feature {one} is taken to be state 7 of {STREAM}: its parameter scope binds none of them."),
+    ] {
+        let filled = of("f3d/history.state-inferred", &text).unwrap().filled;
+        let at = |history: &str| BTreeSet::from([(one.clone(), Some(history.to_owned()))]);
+        assert_eq!(filled, at("1.smbh"), "{text}");
+        let states = Doubts {
+            filled,
+            ..Doubts::default()
+        };
+        assert!(states.filled(&one, "f3d:brep/1.smbh/body#1"));
+        assert!(!states.filled(&one, "f3d:brep/2.smbh/body#1"));
+        // A body whose history its id does not name can be of any.
+        assert!(states.filled(&one, "f3d:model:body#1"));
+        assert!(!states.filled(&feature_id(2), "f3d:brep/1.smbh/body#1"));
+    }
+    // A step that changes no body fills no gap.
+    let held = format!("features {one} store no history state: the state after each is taken to be the state that each history holds at it, as such an item changes no history.");
+    assert!(of("f3d/history.state-held", &held)
+        .unwrap()
+        .filled
+        .is_empty());
 }
