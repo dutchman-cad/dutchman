@@ -4094,6 +4094,88 @@ fn fusion_mesh_keeps_decoded_move_coordinates() {
     fusion_placed_mesh(&[MESH_TRANSLATION, MESH_ROTATION, MESH_TRANSLATION]);
 }
 
+/// A design that places the block of [`placed_twice`] as a definition of its own, which holds a
+/// mesh too, in the definition's coordinates.
+fn placed_twice_with_a_mesh() -> Model {
+    use cadmpeg_ir::ids::ProductDefinitionId;
+    use cadmpeg_ir::math::Point3;
+    use cadmpeg_ir::products::{ProductDefinition, Storage};
+    use cadmpeg_ir::tessellation::{Meshed, Tessellation, TessellationId, TessellationMesh};
+
+    let mut model = placed_twice();
+    let definition = ProductDefinitionId::mint("synthetic:model:component#knob").unwrap();
+    let point = |x: f64, y: f64| Point3 { x, y, z: 0.0 };
+    let mesh = TessellationMesh::List {
+        vertices: vec![point(0.0, 0.0), point(4.0, 0.0), point(0.0, 4.0)],
+        triangles: vec![[0, 1, 2]],
+    };
+    let id = TessellationId::mint("synthetic:model:tessellation#knob").unwrap();
+    model.ir.model.tessellations.push(
+        Tessellation::new(id, mesh, Vec::new())
+            .unwrap()
+            .with_of(Meshed::definition(definition.clone())),
+    );
+    model
+        .ir
+        .model
+        .product_definitions
+        .push(ProductDefinition::new(
+            definition.clone(),
+            Storage::Embedded,
+        ));
+    model.assembly.as_mut().unwrap().definitions = vec![Some(definition.as_str().to_owned())];
+    model
+}
+
+/// A mesh of a linked design stands wherever that design is placed, not at the origin.
+#[test]
+fn a_mesh_of_a_placed_component_is_written_in_that_component() {
+    let _integration_test = crate::parallel_test();
+    let model = placed_twice_with_a_mesh();
+    let (bytes, _) = written(&model);
+    let doc = document(&bytes);
+    let steps = doc["features"].as_array().unwrap();
+    let meshes: Vec<_> = steps
+        .iter()
+        .filter(|f| f["type"] == "mesh_import")
+        .collect();
+    let solid = steps.iter().find(|f| f["type"] == "import").unwrap();
+    assert_eq!(meshes.len(), 1);
+    assert_eq!(meshes[0]["component"], solid["component"]);
+    assert_eq!(meshes[0]["suppressed"], false);
+    let places = doc["occurrences"].as_array().unwrap();
+    let placed = places
+        .iter()
+        .filter(|o| o["component"] == solid["component"]);
+    assert_eq!(placed.count(), 2);
+    assert_eq!(doc["components"].as_array().unwrap().len(), 1);
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let blob = meshes[0]["meshes"][0]["mesh_blob"].as_str().unwrap();
+    assert!(archive.by_name(blob).is_ok());
+}
+
+/// A mesh whose component is placed in the source but not written is named, not put at the origin.
+#[test]
+fn a_mesh_of_a_component_that_is_not_written_is_named() {
+    use cadmpeg_ir::ids::{OccurrenceId, ProductDefinitionId};
+    use cadmpeg_ir::products::Occurrence;
+
+    let _integration_test = crate::parallel_test();
+    let mut model = placed_twice_with_a_mesh();
+    model.assembly.as_mut().unwrap().definitions = Vec::new();
+    let id = OccurrenceId::mint("synthetic:model:occurrence#knob").unwrap();
+    let knob = ProductDefinitionId::mint("synthetic:model:component#knob").unwrap();
+    let occurrence = Occurrence::new(id, knob, None);
+    model.ir.model.occurrences.push(occurrence);
+    let (bytes, report) = written(&model);
+    let doc = document(&bytes);
+    let steps = doc["features"].as_array().unwrap();
+    assert!(!steps.iter().any(|f| f["type"] == "mesh_import"));
+    let named = |loss: &dutchman_core::Loss| loss.detail.starts_with("the mesh \"Mesh 1\"");
+    assert!(report.losses().iter().any(named));
+    assert!(report.incomplete_message().is_some());
+}
+
 #[test]
 fn assembly_display_meshes_do_not_duplicate_placed_solids() {
     let _integration_test = crate::parallel_test();

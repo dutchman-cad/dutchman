@@ -528,6 +528,15 @@ pub(crate) fn editable_history_component(
     component
 }
 
+/// Whether `component` is an [`editable_history_component`].
+pub(crate) fn is_editable_history(component: &Value) -> bool {
+    component.get("history_hidden").and_then(Value::as_bool) == Some(true)
+        || component
+            .get("name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.starts_with("Editable history ("))
+}
+
 /// An Import feature holding the model's STEP restatement, in `component` (the root when
 /// `None`).
 pub(crate) fn import_feature(

@@ -153,14 +153,14 @@ pub(crate) fn write(
         if named.contains(&part.name) {
             continue;
         }
+        let placed = match part.cause {
+            dutchman_core::parts::EmptyCause::MeshOnly => "placed without a solid",
+            _ => "placed as an empty component",
+        };
         report.push(
             Severity::Degraded,
             format!("part {}", part.number),
-            format!(
-                "placed as an empty component: \"{}\": {}",
-                part.name,
-                part.cause.words()
-            ),
+            format!("{placed}: \"{}\": {}", part.name, part.cause.words()),
         );
     }
     let admitted = crate::placements::prepare(assembly, writer.joints, report)?;
@@ -253,6 +253,7 @@ pub(crate) fn write(
         design_rows: None,
         slice_sketches: BTreeMap::new(),
         definition_components: BTreeMap::new(),
+        homes: BTreeMap::new(),
         written_sketches: BTreeSet::new(),
         written_params: BTreeMap::new(),
         unused_sketches: Vec::new(),
@@ -265,6 +266,20 @@ pub(crate) fn write(
     } else {
         Vec::new()
     };
+    let meshes_from = builder.features.len();
+    let version = writer.resolved_version();
+    for (component, meshes) in
+        crate::mesh::at_home(model, version, &builder.homes, &builder.features)?
+    {
+        for body in &meshes {
+            let (name, bytes) = crate::mesh::blob(body);
+            builder.container.add_blob(&name, &bytes)?;
+        }
+        let id = builder.id();
+        let feature = crate::mesh::feature(model, id, component, &meshes);
+        builder.features.push(feature);
+        crate::mesh::note_kept(&meshes, builder.report);
+    }
     if builder.features.is_empty() && !crate::geometry_free_assembly(model) {
         return Err(Error::Encode(
             "none of the assembly's parts has geometry SolidCraft can import".to_owned(),
@@ -276,7 +291,7 @@ pub(crate) fn write(
     } else {
         builder.component_mirrors(model, assembly, &top, &joints)
     };
-    let start = builder.features.len();
+    let start = meshes_from;
     let mut hidden = builder.sketches(model);
     hidden.append(&mut builder.reference_sketches);
     hidden.append(&mut builder.unused_sketches);
@@ -1555,6 +1570,9 @@ struct Builder<'r> {
     /// The component written for each component definition (CADIR product definition id), the
     /// outermost one where a sub-assembly and its own bodies share a definition.
     definition_components: BTreeMap<String, u64>,
+    /// Every component written for each source definition, each followed by the components
+    /// inside it that hold the same definition's own bodies.
+    homes: BTreeMap<String, Vec<Vec<u64>>>,
     /// The CADIR ids of the sketches some part wrote under its own component.
     written_sketches: BTreeSet<String>,
     /// The parameters the parts' histories wrote so far, to write each once.
@@ -1580,6 +1598,11 @@ impl Builder<'_> {
         let mut level = BTreeSet::new();
         for (index, part) in assembly.parts.iter().enumerate() {
             let start = self.features.len();
+            let definition = assembly.definitions.get(index).and_then(Option::as_ref);
+            let homes = |builder: &Self| {
+                definition.map_or(0, |id| builder.homes.get(id).map_or(0, Vec::len))
+            };
+            let before = homes(self);
             self.path.push(index);
             let component = match self.repeats.get(&self.path) {
                 Some(first) => {
@@ -1599,9 +1622,13 @@ impl Builder<'_> {
                 p.finish_assembly_part(part);
             }
             self.path.pop();
-            if let (Some((id, _)), Some(Some(definition))) =
-                (&component, assembly.definitions.get(index))
-            {
+            if let (Some((id, _)), Some(definition)) = (&component, definition) {
+                let homes = self.homes.entry(definition.clone()).or_default();
+                let inside = homes.split_off(before.min(homes.len()));
+                if !homes.iter().flatten().any(|known| known == id) {
+                    let inside = inside.into_iter().flatten().filter(|inner| inner != id);
+                    homes.push(std::iter::once(*id).chain(inside).collect());
+                }
                 if level.insert(definition.clone()) {
                     self.definition_components.insert(definition.clone(), *id);
                 }

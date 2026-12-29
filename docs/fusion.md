@@ -403,8 +403,11 @@ no hidden state for a mesh body, so one hidden in Fusion is shown and the report
 A design that has only mesh bodies converts to a design of those meshes; there is no history to
 replay, so the check reads "not applicable". A design with both solids and meshes converts its solids
 as before and adds the meshes after they are checked, so the meshes never affect the history check.
-Meshes decoded in the assembly document are also kept, using the document coordinates
-supplied by the reader; occurrence placements are not applied again. Meshes available only
+In an assembly, a mesh of the design itself is in that design's coordinates, so occurrence
+placements are not applied to it. A mesh of a linked design is written into the component of that
+design and stands wherever the component is placed. When a component's steps are kept only as a
+hidden copy beside its original solids, its mesh is written beside those solids too. A mesh whose
+component is not in the result is named in the report. Meshes available only
 in separately read part files are not written yet. FreeCAD and SolidWorks output cannot keep a mesh
 body: for a design of meshes alone they still say "it has mesh bodies (N), which Dutchman
 doesn't convert yet, and no solid bodies could be read" and ask you to convert the meshes to

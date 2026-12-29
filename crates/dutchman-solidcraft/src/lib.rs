@@ -6329,9 +6329,9 @@ impl SolidCraftWriter {
         };
         if let Some(assembly) = &model.assembly {
             let bytes = assembly::write(writer, model, assembly, report, progress)?;
-            // Decoded Fusion tessellations are already in document coordinates.
-            // Keep them at the design root: placing them inside the solid components
-            // would apply those transforms a second time.
+            // The meshes of placed components are written with those. The others are in the
+            // coordinates of the design itself: placing them inside the solid components would
+            // apply those transforms a second time.
             let meshes = mesh::bodies(model, self.resolved_version());
             let bytes = if meshes.is_empty() {
                 bytes
