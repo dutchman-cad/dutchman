@@ -158,13 +158,7 @@ mod tests {
         for (body, section) in model.ir.geometry.bodies.iter().zip(from) {
             if let Some(section) = section {
                 annotations
-                    .annotate(
-                        body.id.as_str(),
-                        section,
-                        None,
-                        "body",
-                        Exactness::ByteExact,
-                    )
+                    .annotate(&body.id, section, None, "body", Exactness::ByteExact)
                     .unwrap();
             }
         }
