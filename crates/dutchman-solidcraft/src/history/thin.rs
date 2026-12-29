@@ -253,12 +253,14 @@ fn typed_extrusion(design: &Value, row: &Value, ctx: &Context) -> Result<Typed, 
     if design.pointer("/direction/kind").and_then(Value::as_str) != Some("profile_normal") {
         return Err(refusal("direction kind"));
     }
-    let mut reversed = design
-        .pointer("/direction/reversed")
-        .filter(|r| r.get("kind").and_then(Value::as_str) == Some("literal"))
-        .and_then(|r| r.get("value"))
-        .and_then(Value::as_bool)
-        .ok_or_else(|| refusal("direction reversed"))?;
+    // A direction without a sense runs along the profile's normal.
+    let mut reversed = match design.pointer("/direction/reversed") {
+        None | Some(Value::Null) => false,
+        Some(stated) => (stated.get("kind").and_then(Value::as_str) == Some("literal"))
+            .then(|| stated.get("value").and_then(Value::as_bool))
+            .flatten()
+            .ok_or_else(|| refusal("direction reversed"))?,
+    };
 
     // Profile: the sketch curves the picks denote.
     let mut holed = false;
@@ -1126,6 +1128,17 @@ mod tests {
             json!([{"target":{"kind":"sketch","value":"synthetic:sketch"}}]);
         let typed = typed(&op).unwrap();
         assert_eq!(typed.entities.len(), 3, "the construction line is left out");
+    }
+
+    #[test]
+    fn a_direction_without_a_sense_runs_along_the_normal() {
+        let mut op = operation();
+        op["direction"] = json!({"kind": "profile_normal"});
+        let along = typed(&op).unwrap().definition;
+        assert_eq!(along["direction"]["kind"], "profile_normal");
+        op["direction"]["reversed"] = json!({"kind": "literal", "value": true});
+        let against = typed(&op).unwrap().definition;
+        assert_eq!(against["direction"]["kind"], "reversed_profile_normal");
     }
 
     #[test]
