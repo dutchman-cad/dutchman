@@ -2901,8 +2901,8 @@ fn lift_identity_joint_side(
 ///
 /// `world_posed` are the posed occurrences whose pose is a world pose, each with the length of
 /// the path to the insertion of the design that stores it (see [`world_posed`]). Such a pose
-/// does not follow a holder inside that design, so an occurrence a joint
-/// names that holds one is held at the pose the file stores for it, rather than solved. When
+/// does not follow a holder inside that design, so such a holder that a joint
+/// names is held at the pose the file stores for it, rather than solved. When
 /// the file stores none (`unstored`, see [`unstored_poses`]), the joint places it, and the
 /// world-posed occurrences inside it stay where they are.
 ///
@@ -2921,9 +2921,9 @@ fn solve_joints(
     for joint in assembly.joints.iter().filter(|joint| !joint.suppressed) {
         for path in [&joint.a, &joint.b] {
             if !path.is_empty()
-                && world_posed
-                    .keys()
-                    .any(|inner| inner.len() > path.len() && inner.starts_with(path))
+                && world_posed.iter().any(|(inner, insertion)| {
+                    path.len() > *insertion && inner.len() > path.len() && inner.starts_with(path)
+                })
             {
                 if unstored.contains(path) && !posed.contains(path) {
                     released.insert(path.clone());
@@ -16795,17 +16795,34 @@ mod tests {
                 suppressed: false,
             }];
             let pose = BTreeSet::from([part_path.clone(), vec![1]]);
-            // The file stores no pose for the holder, so the joint places it.
-            place_by_joints_with(&mut assembly, &pose, &posed, &BTreeSet::from([vec![0]]));
-            for (path, x) in [(vec![0], 100.0), (vec![0, 0], 100.0), (part_path, x)] {
-                assert!(
-                    near(
-                        &world_at(&assembly, &path).unwrap(),
-                        &at([x, 0.0, 0.0], 0.0)
-                    ),
-                    "{insertion} {path:?} {:?}",
-                    world_at(&assembly, &path)
-                );
+            // The joint places the outermost occurrence when the file stores no pose for it.
+            // When the file stores one, it holds an occurrence of the design that stores the
+            // part's pose, but not one outside that design.
+            let held = if insertion == 0 {
+                (0.0, 5.0)
+            } else {
+                (100.0, x)
+            };
+            for (unstored, (holder, part)) in [
+                (BTreeSet::from([vec![0]]), (100.0, x)),
+                (BTreeSet::new(), held),
+            ] {
+                let mut assembly = assembly.clone();
+                place_by_joints_with(&mut assembly, &pose, &posed, &unstored);
+                for (path, x) in [
+                    (vec![0], holder),
+                    (vec![0, 0], holder),
+                    (part_path.clone(), part),
+                ] {
+                    assert!(
+                        near(
+                            &world_at(&assembly, &path).unwrap(),
+                            &at([x, 0.0, 0.0], 0.0)
+                        ),
+                        "{insertion} {unstored:?} {path:?} {:?}",
+                        world_at(&assembly, &path)
+                    );
+                }
             }
         }
     }
