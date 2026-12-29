@@ -1575,6 +1575,56 @@ impl History {
         self.replace_body_names(|name| if name == old { new } else { name }.to_owned());
     }
 
+    /// Adds its sheet rules to the `written` ones of a design. The parts of a design share rules by
+    /// name: a rule that another part wrote alike is that one, and a rule whose name stands for
+    /// other settings there gets a number after its name, which its features follow.
+    pub(crate) fn share_sheet_rules(&mut self, written: &mut Vec<Value>) {
+        let mut own: BTreeSet<String> = self
+            .sheet_rules
+            .iter()
+            .filter_map(|rule| rule.get("name").and_then(Value::as_str))
+            .map(str::to_owned)
+            .collect();
+        let mut renamed = BTreeMap::new();
+        for mut rule in self.sheet_rules.drain(..) {
+            let Some(name) = rule.get("name").and_then(Value::as_str).map(str::to_owned) else {
+                continue;
+            };
+            let mut new = name.clone();
+            let mut n = 1;
+            let known = loop {
+                if let Some(fields) = rule.as_object_mut() {
+                    fields.insert("name".to_owned(), Value::String(new.clone()));
+                }
+                let known = written
+                    .iter()
+                    .find(|known| known.get("name") == rule.get("name"));
+                // Another rule of this part can have the number already.
+                if (n == 1 || !own.contains(&new)) && known.is_none_or(|known| *known == rule) {
+                    break known.is_some();
+                }
+                n += 1;
+                new = format!("{name} ({n})");
+            };
+            if !known {
+                written.push(rule);
+            }
+            if new != name {
+                own.insert(new.clone());
+                renamed.insert(name, new);
+            }
+        }
+        for feature in &mut self.features {
+            let new = feature
+                .get("rule")
+                .and_then(Value::as_str)
+                .and_then(|name| renamed.get(name));
+            if let (Some(new), Some(fields)) = (new.cloned(), feature.as_object_mut()) {
+                fields.insert("rule".to_owned(), Value::String(new));
+            }
+        }
+    }
+
     /// Keeps CADIR's component disambiguation and STEP's numbered default names
     /// in separate allocation sets, updating features and looks together. Returns whether
     /// automatic cleanup names need another replay after renaming.
@@ -8505,6 +8555,41 @@ mod tests {
         assert_eq!(equations[1]["y"], "Part_pitch");
         assert_eq!(history.features[1]["pitch"], "Part_pitch");
         assert_eq!(history.features[1]["turns"], "Part_pitch / 1 mm");
+    }
+
+    #[test]
+    fn parts_share_a_sheet_rule_only_with_the_same_settings() {
+        let part = |gap: &str| History {
+            sheet_rules: vec![json!({"name":"Sheet 2 mm", "thickness":"2 mm", "gap":gap})],
+            features: vec![
+                json!({"id":1, "type":"sheet_base", "rule":"Sheet 2 mm"}),
+                json!({"id":2, "type":"sheet_flange"}),
+            ],
+            ..History::default()
+        };
+        let mut written = Vec::new();
+        for (gap, name, rules) in [
+            ("1 mm", "Sheet 2 mm", 1),
+            ("3 mm", "Sheet 2 mm (2)", 2),
+            ("1 mm", "Sheet 2 mm", 2),
+            ("3 mm", "Sheet 2 mm (2)", 2),
+            ("4 mm", "Sheet 2 mm (3)", 3),
+        ] {
+            let mut history = part(gap);
+            history.share_sheet_rules(&mut written);
+            assert_eq!(history.features[0]["rule"], name);
+            assert!(history.features[1].get("rule").is_none());
+            assert_eq!(written.len(), rules);
+            let rule = written.iter().find(|rule| rule["name"] == name).unwrap();
+            assert_eq!(rule["gap"], gap);
+        }
+        // A number that another rule of the part has already is left to it.
+        let mut history = part("5 mm");
+        let taken = json!({"name":"Sheet 2 mm (4)", "thickness":"2 mm", "gap":"6 mm"});
+        history.sheet_rules.push(taken.clone());
+        history.share_sheet_rules(&mut written);
+        assert_eq!(history.features[0]["rule"], "Sheet 2 mm (5)");
+        assert!(written.contains(&taken));
     }
 
     #[test]
