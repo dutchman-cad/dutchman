@@ -1800,6 +1800,7 @@ fn compare_measurements(
     if let Some(evidence) = evidence.as_deref_mut() {
         *evidence = evidence::measurements(&expected, &replayed);
         evidence::keep_split_faces(evidence, || crate::saved::splits_faces(history));
+        evidence::keep_fitted_areas(evidence, || crate::saved::twists_a_sweep(history));
     }
     let unsound = volume_problems(&expected.volumes(), bodies);
     if !unsound.is_empty() {

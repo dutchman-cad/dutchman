@@ -16,6 +16,44 @@ fn skipped(reason: &str) -> Value {
 const SPLIT_LINE_NOTE: &str =
     "The position of the split line on the face is not compared; no measurement shows it.";
 
+/// Why the area of a twisted sweep may differ by more than two exact measurements do.
+const FITTED_AREA_NOTE: &str =
+    "The design has a sweep that turns its section, whose surface the source stores as a fitted one.";
+
+/// Passes an area that differs by no more than a fitted surface's does, where the design
+/// `twists_a_sweep` and the volume, the center of mass, and the box of the body all agree.
+pub(super) fn keep_fitted_areas(evidence: &mut Value, twists_a_sweep: impl FnOnce() -> bool) {
+    let Some(bodies) = evidence.get_mut("bodies").and_then(Value::as_array_mut) else {
+        return;
+    };
+    let found: Vec<_> = bodies
+        .iter_mut()
+        .filter_map(|body| {
+            let checks = body.get_mut("checks")?.as_object_mut()?;
+            let status = |name: &str| checks.get(name)?.get("status")?.as_str();
+            let agree = ["volume", "centroid", "bounding_box"]
+                .iter()
+                .all(|name| status(name) == Some("pass"));
+            if !agree || status("surface_area") != Some("fail") {
+                return None;
+            }
+            let area = checks.get_mut("surface_area")?.as_object_mut()?;
+            let number = |name: &str| area.get(name).and_then(Value::as_f64);
+            let allowed = crate::tolerances::AREA_RELATIVE
+                * number("source")?.abs().max(number("written")?.abs());
+            within(number("difference")?, allowed).then_some((area, allowed))
+        })
+        .collect();
+    if found.is_empty() || !twists_a_sweep() {
+        return;
+    }
+    for (area, allowed) in found {
+        area.insert("status".to_owned(), json!("pass"));
+        area.insert("tolerance".to_owned(), json!(allowed));
+        area.insert("note".to_owned(), json!(FITTED_AREA_NOTE));
+    }
+}
+
 fn unavailable(reason: &str) -> Value {
     let mut checks = serde_json::Map::new();
     for check in [
@@ -627,6 +665,26 @@ mod tests {
             .as_str()
             .unwrap()
             .to_owned()
+    }
+
+    #[test]
+    fn a_fitted_area_passes_only_beside_measures_that_agree() {
+        let read = |status: &str, written: f64, twists: bool| {
+            let mut evidence = json!({"bodies": [{"checks": {
+                "volume": {"status": "pass"}, "centroid": {"status": status},
+                "bounding_box": {"status": "pass"},
+                "surface_area": measured(json!(600.0), json!(written), (written - 600.0).abs(), 6e-3),
+            }}]});
+            keep_fitted_areas(&mut evidence, || twists);
+            let area = &evidence["bodies"][0]["checks"]["surface_area"];
+            assert_eq!(area.get("note").is_some(), area["status"] == "pass");
+            area["status"] == "pass"
+        };
+        assert!(read("pass", 600.1, true));
+        assert!(!read("pass", 600.1, false));
+        assert!(!read("fail", 600.1, true));
+        assert!(!read("not_checked", 600.1, true));
+        assert!(!read("pass", 601.0, true));
     }
 
     #[test]
