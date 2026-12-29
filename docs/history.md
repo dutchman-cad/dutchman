@@ -1759,8 +1759,8 @@ SolidCraft 0.69 keep the original geometry at such a cut.
 
 ### Profiles from several whole sketches
 
-An extrude or a revolve can take two or more whole sketches as its profile. Dutchman writes
-one sweep for each sketch. They share the depth parameters, and the report counts them as the
+An extrude or a revolve can take two or more whole sketches as its profile, or regions of
+two or more sketches. Dutchman writes one sweep for each sketch. They share the depth parameters, and the report counts them as the
 one source feature that they come from. Their areas are added together, also where one sketch
 lies inside another, and the report says so. The last sweep keeps the source name. A new body
 becomes one new body that the later sweeps join. A pattern or a mirror of the source feature
@@ -1779,7 +1779,9 @@ The history also stops there, with the reason, for:
 
 - an intersection, a thin or sheet result, a taper, a join to the next face, or an end at an
   object;
-- whole sketches picked together with regions or curves;
+- sketches or regions picked together with curves or with a pick that was not read, and a whole
+  sketch picked together with a region of the same sketch;
+- regions that end at the next face, or that come with a material side for open curves;
 - a cut of everything outside a profile, because one cut for each sketch would also remove the
   inside of the others;
 - a new body beside earlier bodies when the source does not name it, and any such revolve;
