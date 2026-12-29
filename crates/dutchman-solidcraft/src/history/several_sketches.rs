@@ -901,8 +901,8 @@ mod tests {
         recipe.remove("additional_sweeps");
         recipe.insert("open_side".to_owned(), json!(side));
         recipe.insert("extent".to_owned(), extent.clone());
-        let split = one_sweep_per_chain(&step, &ctx).unwrap();
-        assert!(one_sweep_per_chain(&split, &ctx).is_none());
+        let split = one_sweep_per_part(&step, &ctx).unwrap();
+        assert!(one_sweep_per_part(&split, &ctx).is_none());
         let mut report = Report::default();
         let last = map(&split, &mut ctx, &mut report, &[]).unwrap();
         let mut rows = std::mem::take(&mut ctx.extra);
@@ -959,16 +959,16 @@ mod tests {
             .unwrap();
         recipe.remove("additional_sweeps");
         recipe.insert("open_side".to_owned(), json!("left"));
-        assert!(one_sweep_per_chain(&step, &ctx).is_none());
+        assert!(one_sweep_per_part(&step, &ctx).is_none());
         let mut second = segment("a", [-1.0, 1.0], [1.0, 1.0]);
         second[0]["id"] = json!("a-1");
         lines.extend(second);
         let model = block_model(&lines, &[]);
         let ctx = Context::testing(&model);
-        assert!(one_sweep_per_chain(&step, &ctx).is_some());
+        assert!(one_sweep_per_part(&step, &ctx).is_some());
         let mut join = step.clone();
         join["definition"]["value"]["value"]["op"] = json!("join");
-        assert!(one_sweep_per_chain(&join, &ctx).is_none());
+        assert!(one_sweep_per_part(&join, &ctx).is_none());
     }
 
     #[test]
