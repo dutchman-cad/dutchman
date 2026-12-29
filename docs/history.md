@@ -68,18 +68,20 @@ feature history to bring over”. A part made only of stored geometry is geometr
 history, with no flattened-history warning.
 
 A Fusion Base Feature is imported as its body stood right after it, when a later step moved
-faces of the body. Such a step keeps the identities of the faces, so their surfaces are compared.
+the body or faces of it. Such a step keeps the identities of the faces, so their surfaces are compared.
 When no stored state shows the body before a step that moves it or its faces, the Base Feature
 is refused by name instead of importing the finished body. A pasted copy and a stored solid
 follow the same rule.
 
 A Fusion Base Feature holding several bodies becomes one Import at its timeline
-position when every body has a distinct, proven stored state, and later features
-can select each body. When the source stores no state of any of them, the bodies
-are imported as the design ends, under the same rules as one body. States of only
-some of them, conflicting topology ids, a body that would import open or without
-some faces, and bodies without one imported shape each are refused by name; no
-subset is imported.
+position, and later features can select each body. A body comes from the nearest stored
+state that shows it as the Base Feature left it. One without such a state is imported as
+the design ends, in a second Import when others have one, unless a later feature changes
+it in a way that would apply twice, or a stored state that is too uncertain to import shows
+its faces elsewhere. Conflicting topology ids, a stored body that would import
+open or without some faces, and stored bodies without one imported shape each are refused
+by name. Only a body that an earlier step made, and that the Base Feature leaves as it was,
+is left out, with a note.
 
 A solid with cavities is imported as one solid. Its outer shell is written first, wherever
 the source stores it: a shell is taken as a cavity only when another shell of the solid
