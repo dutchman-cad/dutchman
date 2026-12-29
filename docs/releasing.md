@@ -303,7 +303,26 @@ archives. The per-chip Mac archives remain release assets for Homebrew. On Windo
 installs the MSI, upgrades it from a lower version and over a second build of the same version
 (`MajorUpgrade` allows same-version upgrades, so rc.2 installs over rc.1),
 refuses a downgrade, installs as a standard user, uninstalls, and runs the release-mode updater
-tests. Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate tags, runs by hand) restore the
+tests. The MSI build pins WiX and `WixToolset.UI.wixext` to 4.0.6 together in
+`release-build.yml`. `scripts/windows-license-rtf.py` generates the wizard's license from
+`LICENSE` during packaging. Keep the per-user destination and existing component Guids
+stable when changing the wizard. The desktop shortcut has its own component and HKCU key path.
+
+The Windows installer checks cover quiet installs, saved desktop shortcut choices through
+upgrades, repair, and shortcut removal on uninstall. The interactive check walks Welcome,
+License, options, progress, and finish with UI Automation, including Back and Next. It opens
+the app once from Finish and clears that checkbox once. It needs an interactive Windows
+desktop; every page wait has a deadline. Review the `windows-installer-pages` artifact for
+layout and text, alongside `windows-installer-logs`; both are kept even when a check fails.
+Screenshots are under `dist/installer-pages/` before upload. To exercise the installer on
+Windows after building the programs, run:
+
+```powershell
+./scripts/windows-msi.ps1 -Version X.Y.Z
+./scripts/test-windows-msi.ps1 -Version X.Y.Z
+```
+
+Rust caches are kept per target and profile for those checks and saved only by pushes to `main`. The full release builds (queue groups, candidate tags, runs by hand) restore the
 release cache that the nightly saves on `main` for each target (`release-<target>`) and never
 save one. The nightly saves it only on a night its probe picked the pinned cadmpeg, the commit a
 release builds, so a tag can't change what later builds start from. The cache holds only third-party
@@ -402,7 +421,7 @@ electronics module live in the enclosing app's `Contents/Helpers`; module notice
 `Contents/Resources/THIRD-PARTY`. Sign the helpers, enclosed Sync, and outer app in that order,
 then verify with `codesign --verify --deep --strict`.
 
-The installation window is 640 × 500 points, with 112-point app and Applications icons on
+The installation window is 640 × 530 points, with 112-point app and Applications icons on
 one line, a teal arrow between them, and a small read-me icon below. Labels use 13-point text.
 The toolbar, status bar, sidebar, tab bar, and path bar are hidden. The volume has Dutchman's
 own icon. The original background and its provenance live in `assets/dmg/`; regenerate both

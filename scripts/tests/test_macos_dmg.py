@@ -67,7 +67,7 @@ class MacosDmgTests(unittest.TestCase):
         self.assertEqual(len(pins), 3)
         for pin in pins:
             self.assertRegex(pin, r"^[a-z-]+==[0-9.]+ --hash=sha256:[0-9a-f]{64}$")
-        self.assertIn('"$work/venv/bin/dmgbuild"', script)
+        self.assertIn('"$root/scripts/build-macos-dmg.py"', script)
         self.assertIn("-readonly", script)
         self.assertIn('check-macos-dmg.py" "$mount"', script)
         self.assertIn("--verify --deep --strict", script)
@@ -124,7 +124,7 @@ class MacosDmgTests(unittest.TestCase):
         svg = ET.parse(ROOT / "assets/dmg/background.svg")
         self.assertFalse(svg.findall(".//{http://www.w3.org/2000/svg}text"))
         import struct
-        for name, size in (("background.png", (640, 480)), ("background@2x.png", (1280, 960))):
+        for name, size in (("background.png", (640, 512)), ("background@2x.png", (1280, 1024))):
             header = (ROOT / "assets/dmg" / name).read_bytes()[:24]
             self.assertEqual(header[:8], b"\x89PNG\r\n\x1a\n")
             self.assertEqual(struct.unpack(">II", header[16:24]), size)

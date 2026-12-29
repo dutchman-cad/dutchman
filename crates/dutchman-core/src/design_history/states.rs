@@ -2032,21 +2032,40 @@ impl<'a> StateIndex<'a> {
         }
         let input = self.step_state(place, false)?;
         let output = self.step_state(place, true)?;
-        let old = body_records(input.records()).ok_or(missing)?;
-        let new = body_records(output.records()).ok_or(missing)?;
-        Ok(Touched {
-            changed: old
+        let ids = |state: &ResolvedState| -> BTreeSet<String> {
+            let bodies = state.records().bodies.iter();
+            bodies.map(|body| body.id.as_str().to_owned()).collect()
+        };
+        let (old, new) = (ids(&input), ids(&output));
+        let mut changed = Vec::new();
+        // States that change nothing share one geometry.
+        if !Rc::ptr_eq(&input, &output) {
+            let before = body_rows::Rows::new(input.records());
+            let after = body_rows::Rows::new(output.records());
+            for id in old.intersection(&new) {
+                if !before.same_body(&after, id).ok_or(missing)? {
+                    changed.push(id.clone());
+                }
+            }
+        }
+        // Every test that asks also compares complete copies of the records.
+        #[cfg(test)]
+        if let (Some(before), Some(after)) = (
+            body_records(input.records()),
+            body_records(output.records()),
+        ) {
+            let copies: Vec<String> = before
                 .iter()
-                .filter(|(id, records)| new.get(*id).is_some_and(|after| after != *records))
+                .filter(|(id, records)| after.get(*id).is_some_and(|after| after != *records))
                 .map(|(id, _)| id.clone())
-                .collect(),
-            gone: old
-                .keys()
-                .filter(|id| !new.contains_key(*id))
-                .cloned()
-                .collect(),
-            made: new.keys().any(|id| !old.contains_key(id)),
-            held: old.into_keys().collect(),
+                .collect();
+            assert_eq!(changed, copies, "{feature}");
+        }
+        Ok(Touched {
+            changed,
+            gone: old.difference(&new).cloned().collect(),
+            made: !new.is_subset(&old),
+            held: old.into_iter().collect(),
             before: Shapes::new(),
             after: Shapes::new(),
         })

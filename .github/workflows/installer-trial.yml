@@ -33,8 +33,9 @@ jobs:
         run: |
           mkdir -p shots
           sw_vers
-          for look in light dark; do
+          for look in light dark pathbar; do
             [[ $look == dark ]] && d=true || d=false
+            [[ $look == pathbar ]] && { defaults write com.apple.finder ShowPathbar -bool true; killall Finder; sleep 6; }
             osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $d" || true
             sleep 3
             open dist/trial.dmg; sleep 12
