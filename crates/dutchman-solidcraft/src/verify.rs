@@ -6048,14 +6048,22 @@ mod tests {
                 Outcome::Differs(_)
             ));
         }
-        let design = |feature: Value| json!({"features": [feature]}).to_string().into_bytes();
+        let design = |feature: Value| {
+            serde_json::json!({"features": [feature]})
+                .to_string()
+                .into_bytes()
+        };
         let twists = |feature: Value| crate::saved::twists_a_sweep(&design(feature));
-        assert!(twists(json!({"type": "sweep", "twist": "450 deg"})));
-        assert!(!twists(json!({"type": "sweep"})));
-        assert!(!twists(
-            json!({"type": "sweep", "twist": "450 deg", "suppressed": true})
+        assert!(twists(
+            serde_json::json!({"type": "sweep", "twist": "450 deg"})
         ));
-        assert!(!twists(json!({"type": "extrude", "twist": "450 deg"})));
+        assert!(!twists(serde_json::json!({"type": "sweep"})));
+        assert!(!twists(
+            serde_json::json!({"type": "sweep", "twist": "450 deg", "suppressed": true})
+        ));
+        assert!(!twists(
+            serde_json::json!({"type": "extrude", "twist": "450 deg"})
+        ));
     }
 
     #[test]
