@@ -31,8 +31,9 @@ A Move/Copy Body pick binds the same way, to a body its own input holds. Shell, 
 Offset Face picks that carry the name are still refused. The
 rule is not only Fusion's: cadmpeg's SolidWorks and FreeCAD readers also state picks this way.
 A pick with no resolved identity, or whose cached surface differs from the face's, stays a named
-loss, and so does a step whose pick cadmpeg reports as assumed, with two exceptions. An extrude of
-a face of an imported base is kept when its result matches the source's. An extrude, Delete Face,
+loss, and so does a step whose pick cadmpeg reports as assumed, with three exceptions. An extrude of
+a face of an imported base is kept when its result matches the source's. A Split Body is kept when
+[its replay](#split-body-history) makes the bodies the file stores right after it. An extrude, Delete Face,
 or Move Face is mapped like any other when the shapes the file stores right before and right after
 it confirm the assumed faces:
 
@@ -731,6 +732,15 @@ record is left out with its reason, and the features after it can keep their his
 The new Split history body imports and input-face tools need SolidCraft 0.40 or newer.
 Existing Base Feature imports retain their version support.
 Older targets keep the original geometry with a named version reason; existing datum-plane splits remain available. Targeting an installed 0.25–0.39 release also shows the usual older-version notice.
+
+When cadmpeg reports that it assumed a face pick, a Split Body by a face is checked while it is
+converted. The file has to store more bodies right after the Split than right before it, and
+SolidCraft replays the history up to and including the Split. Its bodies have to be the ones the
+file stores there: as many, with the same boxes, volumes, and centers of mass, and as many faces
+where both sides know the number. The Split is not kept when there is no SolidCraft to ask, when the
+replay fails (also at an earlier step, such as a fillet whose edges are only found later), when a
+stored body is known only approximately, or after four such replays or 30 seconds in one history.
+The message says which of these it was.
 
 A Split that states a setting with an unknown meaning stops with a reason that names the setting.
 

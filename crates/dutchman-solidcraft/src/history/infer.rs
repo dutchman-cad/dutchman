@@ -138,11 +138,24 @@ pub(crate) trait Host {
         Fit::Unknown
     }
 
+    /// The mapping of a timeline begins: what is allowed once for a history is allowed again.
+    fn start_history(&mut self) {}
+
+    /// Whether SolidCraft's replay of `prefix`, which ends with this source feature id, makes the
+    /// bodies the design stores right after it. The error says what is missing, and no answer is
+    /// an error too. It has an allowance of its own.
+    fn shows_step(&mut self, _prefix: &History, _feature: &str) -> Result<(), String> {
+        Err(NOT_REPLAYED.to_owned())
+    }
+
     /// Whether the two histories make the same solids. `None` when that was not measured.
     fn same_solids(&mut self, _one: &History, _other: &History) -> Option<bool> {
         None
     }
 }
+
+/// Why a step has no replay to show it.
+pub(crate) const NOT_REPLAYED: &str = "SolidCraft did not replay it";
 
 /// Planning measures nothing: every candidate is unknown, so the refusal stands.
 pub(crate) struct Unmeasured;
@@ -1039,6 +1052,22 @@ struct Trial<'a> {
     prefix: History,
 }
 
+/// The features of `prefix` with what the mapping holds for them so far, as it can be replayed
+/// before the timeline is mapped to its end.
+pub(super) fn replayable(mut prefix: History, ctx: &Context, params: &[Value]) -> History {
+    prefix.params = params.to_vec();
+    prefix.next_id = ctx.next_id;
+    prefix.looks = ctx.looks.clone();
+    prefix.default_bodies = ctx.default_bodies.clone();
+    super::params::unsigned_dimensions(&mut prefix, ctx);
+    prefix.sheet_rules = ctx
+        .sheet_rules
+        .iter()
+        .map(super::sheet::SheetRule::value)
+        .collect();
+    prefix
+}
+
 impl<'a> Trial<'a> {
     fn map(
         candidate: &Value,
@@ -1091,16 +1120,7 @@ impl<'a> Trial<'a> {
         prefix.features = preceding.clone();
         prefix.features.extend(trial.extra.iter().cloned());
         prefix.features.push(mapped.clone());
-        prefix.params = params.to_vec();
-        prefix.next_id = trial.next_id;
-        prefix.looks = trial.looks.clone();
-        prefix.default_bodies = trial.default_bodies.clone();
-        super::params::unsigned_dimensions(&mut prefix, &trial);
-        prefix.sheet_rules = trial
-            .sheet_rules
-            .iter()
-            .map(super::sheet::SheetRule::value)
-            .collect();
+        let prefix = replayable(prefix, &trial, params);
         Some(Trial {
             ctx: trial,
             notes,

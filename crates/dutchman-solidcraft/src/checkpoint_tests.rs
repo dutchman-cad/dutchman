@@ -1387,6 +1387,47 @@ fn the_last_of_several_cuts_without_a_region_must_leave_a_body() {
     assert!(check(false, 1).unwrap_err().contains("no recorded result"));
 }
 
+/// Without a SolidCraft to ask, or a stored state to compare with, nothing shows a step.
+#[test]
+fn a_step_is_not_shown_without_a_replay_and_a_stored_state() {
+    use crate::history::infer::{Host as _, NOT_REPLAYED};
+    #[derive(Debug)]
+    struct Unasked;
+    impl SolidCraftEvaluator for Unasked {
+        fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+            panic!("nothing is stored to compare a replay with")
+        }
+        fn run(&self, _: &[u8], _: &[Value], _: Duration, _: &str) -> Result<Vec<Value>, String> {
+            panic!("no commands are needed")
+        }
+    }
+    let (model, step, history) = fixture();
+    let stored = DesignStates::new(&model, &[], true);
+    for (verification, why) in [
+        (Verification::Off, NOT_REPLAYED),
+        (Verification::Auto, "stores no bodies"),
+    ] {
+        let writer = SolidCraftWriter::new()
+            .target_version(Some(SolidCraftVersion::default()))
+            .evaluator(std::sync::Arc::new(Unasked))
+            .verification(verification);
+        let mut measuring = Measuring {
+            writer: &writer,
+            model: &model,
+            step: &step,
+            progress: None,
+            stored: &stored,
+            search: None,
+            rejected: None,
+            choices: Default::default(),
+            clock: Default::default(),
+            shown: Default::default(),
+        };
+        let shown = measuring.shows_step(&history, "synthetic:design:feature#9");
+        assert!(shown.unwrap_err().contains(why));
+    }
+}
+
 #[test]
 fn a_flange_search_evaluates_the_original_once() {
     use crate::history::infer::Host as _;
@@ -1423,6 +1464,7 @@ fn a_flange_search_evaluates_the_original_once() {
         rejected: None,
         choices: Default::default(),
         clock: Default::default(),
+        shown: Default::default(),
     };
     // With no time left for sketch profiles, nothing more is measured.
     measuring.clock.budget = Duration::ZERO;
