@@ -2233,6 +2233,9 @@ fn region_points(
     points_in_parts(regions, points, ctx, sketch, mapped)
 }
 
+/// The outline of a region as points along it, and those of its holes.
+type RegionRings = (Vec<P2>, Vec<Vec<P2>>);
+
 /// The outlines of picked regions as points along them, each with its holes, and how far they
 /// can lie from the curves.
 fn region_rings(
@@ -2240,7 +2243,7 @@ fn region_rings(
     ctx: &Context,
     sketch: &str,
     entities: &[&Value],
-) -> Option<(Vec<(Vec<P2>, Vec<Vec<P2>>)>, f64)> {
+) -> Option<(Vec<RegionRings>, f64)> {
     let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
     let branched = crate::VersionGate::BranchedRegion.supported(ctx.target_version);
     let mut error = 0.0_f64;

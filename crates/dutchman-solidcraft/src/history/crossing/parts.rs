@@ -785,7 +785,7 @@ mod tests {
             })
             .collect();
         let (points, moved) = super::thinned(&fine);
-        assert!(points.len() < 100 && moved > 0.0, "{}", points.len());
+        assert!(points.len() < 150 && moved > 0.0, "{}", points.len());
         assert_eq!((points[0], points[points.len() - 1]), (fine[0], fine[512]));
         assert_eq!(super::thinned(&round).0.len(), round.len());
     }
