@@ -2380,6 +2380,7 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
         .filter(|edges| !edges.is_empty() && edges.len() <= 10_000)
         .ok_or("a displaced extrusion start needs 1 to 10000 stored source result edges")?;
     let mut samples = Vec::new();
+    let mut poles = super::blend::RESULT_POLES;
     for edge in edges {
         for key in ["start", "interior", "end"] {
             let sample = edge
@@ -2389,18 +2390,15 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
             let mut sample = sample.clone();
             // SolidCraft reports the point halfway along an edge, which is not this one on an
             // ellipse or a spline: those are compared by their stored curve.
-            let curved = matches!(
-                edge.pointer("/carrier/curve/kind").and_then(Value::as_str),
-                Some("ellipse" | "nurbs")
-            );
-            if let Some(fields) = sample
-                .as_object_mut()
-                .filter(|_| curved && key == "interior")
-            {
+            let carrier = edge
+                .get("carrier")
+                .filter(|_| key == "interior")
+                .filter(|carrier| super::blend::takes_result_curve(carrier, &mut poles));
+            if let (Some(fields), Some(carrier)) = (sample.as_object_mut(), carrier) {
                 fields.insert(
                     super::blend::RESULT_EDGE.to_owned(),
                     json!({"start": edge.get("start"), "end": edge.get("end"),
-                        "carrier": edge.get("carrier")}),
+                        "carrier": carrier}),
                 );
             }
             samples.push(sample);
