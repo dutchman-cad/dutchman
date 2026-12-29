@@ -619,12 +619,9 @@ fn a_parasolid_assembly_keeps_each_part_where_it_stands() {
     let expected = [[10.0, 0.0, 0.0], [100.0, -20.0, 5.0]];
     for (index, [x, y, z]) in expected.into_iter().enumerate() {
         let id = OccurrenceId::mint(format!("test:model:occurrence#{index}")).unwrap();
-        let transform = Transform::affine([
-            [1.0, 0.0, 0.0, x],
-            [0.0, 1.0, 0.0, y],
-            [0.0, 0.0, 1.0, z],
-        ])
-        .unwrap();
+        let transform =
+            Transform::affine([[1.0, 0.0, 0.0, x], [0.0, 1.0, 0.0, y], [0.0, 0.0, 1.0, z]])
+                .unwrap();
         pair.occurrences.push(id.clone());
         let placed = Occurrence::new(id, cube.id.clone(), Some(transform));
         ir.model.occurrences.push(placed);
