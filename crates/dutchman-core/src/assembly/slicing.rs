@@ -163,6 +163,8 @@ pub(super) struct Index<'a> {
     /// A model holding only the entries the topology rows share, for reading a row whole.
     shared: Value,
     pub rows: BTreeMap<String, Entry<'a>>,
+    /// Where the components sit, for every slice that asks.
+    pub worlds: super::worlds::Worlds<'a>,
     /// Unordered children whose v11 wire stores only the parent pointer.
     pub children: BTreeMap<String, Vec<String>>,
     /// Reverse presentation edges, shared by all component slices. Ids are
@@ -218,6 +220,7 @@ impl<'a> Index<'a> {
         Self {
             document,
             shared: Value::Null,
+            worlds: super::worlds::Worlds::of_document(document),
             rows: BTreeMap::new(),
             children: BTreeMap::new(),
             bindings,

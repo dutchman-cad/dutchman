@@ -34,6 +34,7 @@ mod solved_plane;
 mod stored_states;
 mod unshown;
 mod visiting;
+mod worlds;
 
 pub(crate) use missing_parts::refuse_without_parts;
 pub use part_list::Parts;
@@ -5552,7 +5553,7 @@ fn slice(
             states,
             &body_owners,
             &root_definitions,
-            occurrences,
+            &slices.worlds,
         )? {
             if let std::collections::btree_map::Entry::Vacant(free) = followers.entry(step) {
                 free.insert(holder);
@@ -5592,13 +5593,10 @@ fn slice(
         .chain(root_definitions.iter().copied())
         .collect();
     let world = |id: &str| {
-        let placed = occurrences
-            .iter()
-            .any(|row| definition_key(row) == Some(id));
-        if !placed && documents.contains(id) {
+        if !slices.worlds.places(id) && documents.contains(id) {
             return Some(IDENTITY);
         }
-        single_world(occurrences, Some(id))
+        slices.worlds.single(Some(id))
     };
     let here_world = match frame_of {
         HistoryOwner::Definition(id) => world(id),
@@ -5609,7 +5607,7 @@ fn slice(
     // more than one place in the world: a design inserted twice holds its components the same way
     // each time.
     let inside = |owner: &str| match frame_of {
-        HistoryOwner::Definition(id) if here_world.is_none() => pose_inside(occurrences, id, owner),
+        HistoryOwner::Definition(id) if here_world.is_none() => slices.worlds.inside(id, owner),
         _ => None,
     };
     // Whether a component without bodies, at the same place as this part, owns the row.
@@ -5902,10 +5900,6 @@ fn slice(
         ..Taken::default()
     };
     if history && !bodies.is_empty() {
-        let occurrences = wire
-            .get("occurrences")
-            .and_then(Value::as_array)
-            .map_or(&[][..], Vec::as_slice);
         let here = here_world;
         // Sketches this component's own features use (a profile, a path), not every sketch
         // its rows happen to reach.
@@ -7177,7 +7171,7 @@ fn drawn_followers<'a>(
     states: &stored_states::Index,
     owners: &BTreeMap<&'a str, BTreeSet<&'a str>>,
     roots: &BTreeSet<&str>,
-    occurrences: &[Value],
+    worlds: &worlds::Worlds<'_>,
 ) -> Result<BTreeMap<&'a str, (&'a str, Placement3x4)>, String> {
     use cadmpeg_ir::design::feature::FeatureOperation as Operation;
     let stated: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = ir
@@ -7256,7 +7250,7 @@ fn drawn_followers<'a>(
             if changed_by.get(holder).is_none_or(|by| by.len() != 1) {
                 continue;
             }
-            let Some(within) = pose_inside(occurrences, holder, &history.definition) else {
+            let Some(within) = worlds.inside(holder, &history.definition) else {
                 continue;
             };
             // Drawn where the body still is, or before its component moved to its place.
@@ -7521,83 +7515,6 @@ fn stored_frame_component<'a>(
                 .any(|row| row.get("id").and_then(Value::as_str) == Some(component))
         })
         .unwrap_or(definition)
-}
-
-/// Where the one instance of component `definition` sits in the world, when the design has
-/// exactly one: one local occurrence places it, and one places each component around it.
-/// `None` for a component placed more than once (or not at all), whose instances differ, or
-/// for a placement that is not rigid. The design's root (`None`) is the world itself.
-fn single_world(occurrences: &[Value], definition: Option<&str>) -> Option<Placement3x4> {
-    let Some(definition) = definition else {
-        return Some(IDENTITY);
-    };
-    let local = || occurrences.iter().filter(|row| scope(row) == Some("local"));
-    let placed = |definition: &str| {
-        local()
-            .filter(|row| definition_key(row) == Some(definition))
-            .count()
-    };
-    let mut row = {
-        let mut rows = local().filter(|row| definition_key(row) == Some(definition));
-        let row = rows.next()?;
-        rows.next().is_none().then_some(row)?
-    };
-    let mut world = transform(row).ok()?;
-    for _ in 0..MAX_DEPTH {
-        let Some(parent) = row.pointer("/parent/occurrence").and_then(Value::as_str) else {
-            return Some(world);
-        };
-        // The design's own root occurrence, when the file stores one, places nothing else.
-        let Some(above) = occurrences
-            .iter()
-            .find(|row| row.get("id").and_then(Value::as_str) == Some(parent))
-        else {
-            return Some(world);
-        };
-        if let Some(key) = definition_key(above) {
-            if placed(key) != 1 {
-                return None;
-            }
-        }
-        world = compose(&transform(above).ok()?, &world);
-        row = above;
-    }
-    None
-}
-
-/// Where component `definition` sits in the component `holder` around it, when every place of
-/// `definition` is inside a `holder` and all of them agree. `None` otherwise, and for a placement
-/// that is not rigid.
-fn pose_inside(occurrences: &[Value], definition: &str, holder: &str) -> Option<Placement3x4> {
-    let mut found: Option<Placement3x4> = None;
-    for placed in occurrences
-        .iter()
-        .filter(|row| scope(row) == Some("local") && definition_key(row) == Some(definition))
-    {
-        let mut row = placed;
-        let mut pose = transform(row).ok()?;
-        let mut depth = 0;
-        loop {
-            let parent = row.pointer("/parent/occurrence").and_then(Value::as_str)?;
-            row = occurrences
-                .iter()
-                .find(|row| row.get("id").and_then(Value::as_str) == Some(parent))?;
-            if definition_key(row) == Some(holder) {
-                break;
-            }
-            pose = compose(&transform(row).ok()?, &pose);
-            depth += 1;
-            if depth > MAX_DEPTH {
-                return None;
-            }
-        }
-        match &found {
-            Some(known) if !poses::close(known, &pose) => return None,
-            Some(_) => {}
-            None => found = Some(pose),
-        }
-    }
-    found
 }
 
 /// The file name in a stored path, whichever separators the saving machine used.
@@ -11901,10 +11818,12 @@ mod tests {
         occurrences.push(json!({"id":"synthetic:fixture:occurrence#root","prototype":{"kind":"local","definition":root},"parent":{"kind":"root"},"transform":[[0.0,-1.0,0.0,12.0],[1.0,0.0,0.0,6.0],[0.0,0.0,1.0,0.0]]}));
         occurrences.push(json!({"id":"synthetic:fixture:occurrence#offset","prototype":{"kind":"local","definition":"synthetic:fixture:definition#offset"},"parent":{"kind":"occurrence","occurrence":"synthetic:fixture:occurrence#root"},"transform":[[0.0,-1.0,0.0,4.0],[1.0,0.0,0.0,2.0],[0.0,0.0,1.0,0.0]]}));
         occurrences.push(json!({"id":"synthetic:fixture:occurrence#link","prototype":{"kind":"external","document":{"kind":"path","path":"synthetic-linked.f3d"}},"parent":{"kind":"occurrence","occurrence":"synthetic:fixture:occurrence#root"},"transform":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]]}));
-        let root_world = single_world(occurrences, Some(root)).unwrap();
+        let root_world = worlds::Worlds::new(occurrences).single(Some(root)).unwrap();
         assert!(!poses::close(&root_world, &IDENTITY));
         if !moved {
-            let child_world = single_world(occurrences, Some("f3d:model:component#block")).unwrap();
+            let child_world = worlds::Worlds::new(occurrences)
+                .single(Some("f3d:model:component#block"))
+                .unwrap();
             assert!(poses::close(&root_world, &child_world));
         }
         if let Some(apart) = second {
@@ -11922,7 +11841,7 @@ mod tests {
             }
             occurrences.extend(copies);
             assert_eq!(
-                single_world(occurrences, Some("f3d:model:component#block")),
+                worlds::Worlds::new(occurrences).single(Some("f3d:model:component#block")),
                 None
             );
         }
