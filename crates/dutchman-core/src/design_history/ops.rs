@@ -1,5 +1,7 @@
 //! The operations projected: extrusions and revolutions of whole sketches, blends, and (in `hole`) holes and threads.
 
+use std::collections::HashSet;
+
 use serde_json::{json, Map, Value};
 
 use super::json::{kind, literal, payload, text, vector, xyz};
@@ -4764,6 +4766,15 @@ fn segment_witness(pick: &Value) -> Option<Value> {
     Some(json!({"start":start,"end":end}))
 }
 
+/// Whether each name, given by the ids of what bears it, is borne by one of `ids`.
+fn bear_all(ids: &[Value], names: &[HashSet<&str>]) -> bool {
+    names.iter().all(|bearers| {
+        ids.iter()
+            .filter_map(Value::as_str)
+            .any(|id| bearers.contains(id))
+    })
+}
+
 // Resolve only whole edges in the consumer's stored input state. A native name is
 // provenance, never an edge id; geometry must identify exactly one member.
 pub(super) fn resolve_blend_edge<'a>(
@@ -4810,13 +4821,20 @@ pub(super) fn resolve_blend_edge<'a>(
         }
     }
     let names = state.get("entity_names").and_then(Value::as_array);
-    let named = |id: &str, name: &Value| {
-        names.is_some_and(|rows| {
-            rows.iter().any(|row| {
-                row.pointer("/entity/value").and_then(Value::as_str) == Some(id)
-                    && row.get("name") == Some(name)
-            })
-        })
+    fn entity<'v>(row: &'v Value, key: &str) -> Option<&'v str> {
+        row.get("entity")?.get(key)?.as_str()
+    }
+    // A state can name thousands of entities, so the names are gone through once for each name
+    // looked for, not once more for each of its members.
+    let having = |name: &Value| -> HashSet<&'a str> {
+        let rows = names.into_iter().flatten();
+        rows.filter(|row| row.get("name") == Some(name))
+            .filter_map(|row| entity(row, "value"))
+            .collect()
+    };
+    let of_target = match kind(target) {
+        Some("entity") => having(payload(target)),
+        _ => HashSet::new(),
     };
     if matches!(kind(target), Some("edge" | "entity")) {
         let exact: Vec<_> = members
@@ -4826,7 +4844,7 @@ pub(super) fn resolve_blend_edge<'a>(
                 if kind(target) == Some("edge") {
                     payload(target).as_str() == Some(*id)
                 } else {
-                    named(id, payload(target))
+                    of_target.contains(id)
                 }
             })
             .collect();
@@ -4839,18 +4857,16 @@ pub(super) fn resolve_blend_edge<'a>(
     // Exact stored native names take precedence over geometric witnesses.
     if kind(target) == Some("native") {
         if let Some(native) = pick.get("native").filter(|name| !name.is_null()) {
+            let rows = names.into_iter().flatten();
+            let bearers: HashSet<&str> = rows
+                .filter(|row| row.get("native") == Some(native))
+                .filter(|row| entity(row, "kind") == Some("edge"))
+                .filter_map(|row| entity(row, "value"))
+                .collect();
             let matches: Vec<_> = members
                 .iter()
                 .filter_map(Value::as_str)
-                .filter(|id| {
-                    names.is_some_and(|rows| {
-                        rows.iter().any(|row| {
-                            row.pointer("/entity/kind").and_then(Value::as_str) == Some("edge")
-                                && row.pointer("/entity/value").and_then(Value::as_str) == Some(*id)
-                                && row.get("native") == Some(native)
-                        })
-                    })
-                })
+                .filter(|id| bearers.contains(id))
                 .collect();
             match matches.as_slice() {
                 [id] => return Ok(*id),
@@ -4862,6 +4878,18 @@ pub(super) fn resolve_blend_edge<'a>(
     if members.is_empty() {
         return Err("its selected edges are not in its historical input topology".into());
     }
+    // The bearers of each face name that a bounded edge name states, as far as it is read below.
+    let beside_target: Vec<HashSet<&str>> = match kind(target) {
+        Some("entity") if kind(payload(target)) == Some("bounded") => payload(payload(target))
+            .get("faces")
+            .and_then(Value::as_array)
+            .filter(|faces| faces.len() <= 64)
+            .into_iter()
+            .flatten()
+            .map(having)
+            .collect(),
+        _ => Vec::new(),
+    };
     let mut candidates = Vec::new();
     for id in members.iter().filter_map(Value::as_str) {
         let matches = match kind(target) {
@@ -4872,7 +4900,7 @@ pub(super) fn resolve_blend_edge<'a>(
                     Some("bounded") => {
                         let faces = payload(name).get("faces").and_then(Value::as_array);
                         // End-face constraints and discriminators require a stored exact name.
-                        named(id, name)
+                        of_target.contains(id)
                             || (payload(name).get("index").is_none()
                                 && payload(name)
                                     .get("ends")
@@ -4893,23 +4921,17 @@ pub(super) fn resolve_blend_edge<'a>(
                                                             .and_then(Value::as_array)
                                                             .is_some_and(|beside| {
                                                                 beside.len() == faces.len()
-                                                                    && faces.iter().all(|face| {
-                                                                        beside
-                                                                            .iter()
-                                                                            .filter_map(
-                                                                                Value::as_str,
-                                                                            )
-                                                                            .any(|id| {
-                                                                                named(id, face)
-                                                                            })
-                                                                    })
+                                                                    && bear_all(
+                                                                        beside,
+                                                                        &beside_target,
+                                                                    )
                                                             })
                                                 })
                                             })
                                 }))
                     }
                     Some("generated" | "blend" | "instance") => {
-                        named(id, name)
+                        of_target.contains(id)
                             || resolved.is_some_and(|rows| {
                                 rows.len() == 1
                                     && rows.first().is_some_and(|row| {
@@ -5488,6 +5510,40 @@ mod blend_tests {
             );
             assert!(resolve_blend_edge(&pick, &state, &[]).is_err());
         }
+    }
+
+    #[test]
+    fn an_edge_named_by_its_faces_is_the_one_between_bearers_of_both_names() {
+        let face = |n: u32| json!({"kind":"cap","value":n});
+        let named = |id: &str, n: u32| json!({"entity":{"kind":"face","value":id},"name":face(n)});
+        let mut state = json!({"edges":["a","b"],
+            "edge_geometry":[{"edge":"a","faces":["f1","f2"]},{"edge":"b","faces":["f1","f3"]}],
+            // Two faces bear the first name, and another entity one that is not looked for.
+            "entity_names":[named("f1", 1), named("f9", 1), named("f2", 2), named("f3", 3)]});
+        let pick = |faces: Value| {
+            json!({"target":{"kind":"entity","value":{"kind":"bounded",
+                "value":{"faces":faces,"ends":[]}}}})
+        };
+        let resolve = |pick: &Value, state: &Value| {
+            resolve_blend_edge(pick, state, state["edges"].as_array().unwrap()).map(str::to_owned)
+        };
+        assert_eq!(
+            resolve(&pick(json!([face(1), face(2)])), &state).unwrap(),
+            "a"
+        );
+        assert_eq!(
+            resolve(&pick(json!([face(3), face(1)])), &state).unwrap(),
+            "b"
+        );
+        // A name nothing bears, a face too few, and no face at all.
+        for faces in [json!([face(1), face(4)]), json!([face(1)]), json!([])] {
+            assert!(resolve(&pick(faces), &state).is_err());
+        }
+        // Between two edges of the same faces the pick does not tell.
+        state["edge_geometry"][1]["faces"] = json!(["f2", "f1"]);
+        assert!(resolve(&pick(json!([face(1), face(2)])), &state)
+            .unwrap_err()
+            .contains("ambiguous"));
     }
 
     #[test]
