@@ -650,6 +650,9 @@ pub struct MissingGeometry {
     /// The part is flexible: the assembly gives it a shape that its own file does not have, and
     /// it has the shape of that file.
     pub flexible_part: bool,
+    /// The part's file does not say which of its bodies are the part's own and which a Smart
+    /// Feature only refers to, so the assembly has all of them.
+    pub own_bodies_unknown: bool,
     /// With [`Self::missing_copies`] or [`Self::flexible_part`]: the component definitions
     /// (CADIR product definition ids) it belongs to. Empty when it is in none, and for what a linked file lacks.
     pub held_in: Vec<String>,
@@ -793,6 +796,7 @@ impl MissingGeometry {
             && self.balls.is_none()
             && self.missing_copies.is_none()
             && !self.flexible_part
+            && !self.own_bodies_unknown
             && !self.first_feature_only
     }
 
@@ -808,6 +812,7 @@ impl MissingGeometry {
         same_file
             && self.missing_copies.is_some() == other.missing_copies.is_some()
             && self.flexible_part == other.flexible_part
+            && self.own_bodies_unknown == other.own_bodies_unknown
             && (self.own_name(), self.faces, self.solids, self.bodies)
                 == (other.own_name(), other.faces, other.solids, other.bodies)
     }
@@ -866,6 +871,12 @@ impl MissingGeometry {
                      shape the assembly gives it"
                 )
             });
+        }
+        if self.own_bodies_unknown {
+            said.push(format!(
+                "the file does not say which bodies of {name} the assembly places, so all of them \
+                 are here"
+            ));
         }
         if self.bodies_missing > 0 {
             let which = self.named_bodies();

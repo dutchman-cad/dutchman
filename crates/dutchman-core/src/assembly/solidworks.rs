@@ -784,6 +784,54 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn each_configuration_that_is_placed_is_checked_once_in_any_order() {
+        let mut part = cube();
+        configured(
+            &mut part,
+            "Short",
+            &[("Tall", "synthetic:model:body#alternate")],
+            &[],
+        );
+        part.configuration_geometry = crate::decode::retain_configuration_geometry(&part.ir);
+        // Nothing proves that the saved configuration's body is the part's own.
+        let mut annotations = cadmpeg_ir::annotations::AnnotationBuilder::new();
+        annotations
+            .annotate(
+                &part.ir.geometry.bodies[0].id,
+                "Contents/Config-0-NewBodies",
+                None,
+                "body",
+                cadmpeg_ir::Exactness::ByteExact,
+            )
+            .unwrap();
+        part.fidelity.as_mut().unwrap().annotations = annotations.build();
+        let decode = |_, _: &Path, _: &mut Report| Ok(part.clone());
+        let finder = Finder::new(&PartSearch::default());
+        for (order, named) in [
+            ([Some("Tall"), None, None], [false, true, false]),
+            ([None, Some("Tall"), None], [true, false, false]),
+        ] {
+            let mut reads = SolidWorksReads::new();
+            let found = order.map(|configuration| {
+                let mut report = Report::default();
+                read_cached(
+                    Format::SolidWorksPart,
+                    Path::new("synthetic-order.sldprt"),
+                    &mut report,
+                    &decode,
+                    &finder,
+                    &mut vec![PathBuf::from("synthetic-order.sldasm")],
+                    &mut reads,
+                    configuration,
+                )
+                .unwrap();
+                report.incomplete_message().is_some()
+            });
+            assert_eq!(found, named, "{order:?}");
+        }
+    }
+
+    #[test]
     fn an_assembly_that_places_nothing_keeps_the_bodies_it_holds() {
         let dir = tempfile::tempdir().unwrap();
         let cube = cube();
