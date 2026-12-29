@@ -217,9 +217,16 @@ pub(super) fn project(
                         }
                         tool.clone()
                     }
-                    Some("body") => {
-                        json!({"kind":"body","value":{"kind":"bodies","value":selection(Some(payload(tool)))?}})
-                    }
+                    Some("body") => match selection(Some(payload(tool))) {
+                        Ok(bodies) => {
+                            json!({"kind":"body","value":{"kind":"bodies","value":bodies}})
+                        }
+                        // As for faces that are not read, only the face split itself is left out.
+                        Err(_) if label == "split_face" => {
+                            json!({"kind":"body","value":{"kind":"unresolved"}})
+                        }
+                        Err(reason) => return Err(reason),
+                    },
                     Some("faces") if label == "split_face" => {
                         match historical(Some(payload(tool)), feature, plan) {
                             Ok(faces) => json!({"kind":"faces","value":faces}),

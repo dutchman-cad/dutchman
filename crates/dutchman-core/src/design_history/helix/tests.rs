@@ -960,7 +960,7 @@ fn a_coil_section_may_close_an_arc_but_an_arc_alone_is_no_region() {
         "arc",
         "arc",
         json!({"center":{"u":0.,"v":0.},"radius":3.,
-            "start_angle":-std::f64::consts::FRAC_PI_2,"end_angle":std::f64::consts::FRAC_PI_2}),
+            "start":-std::f64::consts::FRAC_PI_2,"end":std::f64::consts::FRAC_PI_2}),
     );
     let chord = line("chord", [0., 3.], [0., -3.]);
     coil_region(vec![arc.clone(), chord], &["arc", "chord"], true).unwrap();
@@ -977,6 +977,8 @@ fn swept_region(entities: Vec<Value>, whole_consumer: bool) -> (usize, Value) {
         {"target":{"kind":"sketch_region","value":{"sketch":SECTION_SKETCH,
             "region":{"outer":outer,"holes":[]}}}}]}});
     let mut features = vec![
+        // Every sketch in a timeline has a feature of its own, which names it.
+        json!({"id":"sketch","definition":{"operation":{"kind":"sketch","value":SECTION_SKETCH}}}),
         json!({"id":"sweep","definition":{"operation":{"kind":"sweep",
         "value":{"section":section}}}}),
     ];
@@ -986,7 +988,7 @@ fn swept_region(entities: Vec<Value>, whole_consumer: bool) -> (usize, Value) {
             "value":{"profile":{"kind":"sketch","value":SECTION_SKETCH}}}}}),
         );
     }
-    let design = json!({"sketches":[{"id":SECTION_SKETCH}],"sketch_entities":entities,
+    let design = json!({"sketches":[{"id":SECTION_SKETCH,"owner":"sketch"}],"sketch_entities":entities,
         "features":features});
     let sketches = Sketches::new(&design);
     let selection = sketches

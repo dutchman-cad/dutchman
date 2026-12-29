@@ -169,10 +169,8 @@ Bundles marked `consistent: false` are refused; fetch again or use a version lin
 Older v1 bundles without consistency metadata still convert. Default-plane sketches
 and explicit sketch-region extrudes also accept the API's compressed query records;
 ambiguous boundaries retain a specific history loss and the final STEP geometry.
-A custom FeatureScript feature becomes one fixed body when the bundle stores its complete
-result, and later steps stay editable on it. The report names the custom feature and every
-earlier step the fixed body cuts off. When that result is missing or incomplete, the history
-stops there with the reason, and the final STEP shape is kept.
+Custom FeatureScript features are not supported yet. The history stops at one with the reason,
+and the original shape is kept.
 
 ## Public share links
 
@@ -450,7 +448,8 @@ final imported shape and reports `the source states no result after this feature
 the source records the face at the opposite end of an identical profile, the extrusion
 starts from the end that the next feature's face or the final shape confirms. Unavailable
 checks and measured mismatches also keep the final imported shape. Surface checks cover up
-to eight bodies; larger states remain refused.
+to 32 bodies after an earlier extrusion, and one body after the last feature that builds;
+larger states remain refused.
 
 Reading a design has a memory limit of its own: half of the memory free on the computer, at
 least 4 GiB and at most 32 GiB. A design that needs more stops with a message naming the limit
@@ -1161,8 +1160,9 @@ evaluations; late results keep the refusal.
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
 circle that the feature's input topology stores beside the edge, with center, axis, radius, and a
-full-turn parameter range. Its input topology must hold a single body that is one earlier named
-body; only that body supplies replay candidates, even when another body has a coincident rim.
+full-turn parameter range. Its input topology must hold a single body, or name the body that holds
+the edge when it holds several. That body must be one earlier named body; only it supplies replay
+candidates, even when another body has a coincident rim.
 A missing carrier or owner, and ellipses, remain refused. The rebuilt rim may be split into an edge path or have a different seam. SolidCraft must also confirm the circular carrier's center, axis, radius,
 and analytic length through `inspect.measure`; seam samples alone cannot establish its plane.
 Gaps, overlaps, ambiguous bodies, and other closed curves remain blockers.
@@ -1236,7 +1236,8 @@ plane alone. Otherwise the body is not stored as the step took it, the history s
 step, and the original geometry is kept.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
+thickness and inward or outward direction, and an earlier named body: the only one, or the one
+that holds all the removed faces in the model right before the shell. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling. A face that the source names only
 by its own identity is found by the plane or cylinder that the pick states, when exactly one

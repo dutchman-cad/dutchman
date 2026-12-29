@@ -68,18 +68,20 @@ feature history to bring over”. A part made only of stored geometry is geometr
 history, with no flattened-history warning.
 
 A Fusion Base Feature is imported as its body stood right after it, when a later step moved
-faces of the body. Such a step keeps the identities of the faces, so their surfaces are compared.
+the body or faces of it. Such a step keeps the identities of the faces, so their surfaces are compared.
 When no stored state shows the body before a step that moves it or its faces, the Base Feature
 is refused by name instead of importing the finished body. A pasted copy and a stored solid
 follow the same rule.
 
 A Fusion Base Feature holding several bodies becomes one Import at its timeline
-position when every body has a distinct, proven stored state, and later features
-can select each body. When the source stores no state of any of them, the bodies
-are imported as the design ends, under the same rules as one body. States of only
-some of them, conflicting topology ids, a body that would import open or without
-some faces, and bodies without one imported shape each are refused by name; no
-subset is imported.
+position, and later features can select each body. A body comes from the nearest stored
+state that shows it as the Base Feature left it. One without such a state is imported as
+the design ends, in a second Import when others have one, unless a later feature changes
+it in a way that would apply twice, or a stored state that is too uncertain to import shows
+its faces elsewhere. Conflicting topology ids, a stored body that would import
+open or without some faces, and stored bodies without one imported shape each are refused
+by name. Only a body that an earlier step made, and that the Base Feature leaves as it was,
+is left out, with a note.
 
 A solid with cavities is imported as one solid. Its outer shell is written first, wherever
 the source stores it: a shell is taken as a cavity only when another shell of the solid
@@ -324,10 +326,37 @@ A step that differs stops the history after the last step that was compared and 
 later step that agrees doesn't excuse it: a wrong depth can be trimmed away and still be wrong.
 Fusion can store a pattern, a mirror, or an import of several bodies without its last changes, so
 a difference there counts only if the next step compared differs too. Otherwise the step stays,
-marked `body_unchecked`, and the reason states the measured difference. A stored volume whose own
-error is above 1e-4 can show a difference but can't confirm a shape. When only the whole replay
+marked `body_unchecked`, and the reason states the measured difference. A stored volume that can't
+be computed to 1e-4 can show a difference but can't confirm a shape. The same goes for one that the
+file leaves open by more than 1e-3, through the tolerances it declares or gaps between its faces and
+edges. Below that the shape is compared as it is stored. When only the whole replay
 differs, the history stops after the last confirmed step. If that is the last step of all, it is
 given up, and the history stops after the confirmed one before it.
+
+SolidCraft's join keeps what it adds in one body, also where the pieces don't touch. Fusion stores a
+body for each. When one replayed body stands for several stored ones, it is compared with those taken
+together: their common box, the sum of their volumes, and their common center of mass, within the
+allowances of the table. Each must be known closely, and no two of their boxes may overlap. If that
+doesn't agree, the history stops there. If it does, the step alone doesn't stop the history, and the
+reason says so. This step and every later one are marked `body_unchecked`: material on the wrong piece
+hardly shows in a common volume and center. When the finished bodies differ then, or the kept steps
+do, the history stops before that step after all. So a complete history whose pieces stay apart to the
+end stops there, and one that joins them later goes on. Bodies are only counted, and not taken
+together, where the stored state can lack its last changes or a stored body has several pieces.
+
+Sometimes the file stores a state after at least one of the steps, but no state confirms a step, or
+only the last one, and none differs. When the whole replay then differs, the last steps are given up
+one by one. The steps before them stay once all of this holds:
+
+- The whole history makes as many bodies as the original.
+- The steps given up only added bodies.
+- Every body that is left matches a finished body of the original, each its own.
+
+This confirms none of the steps, so each is marked `body_unchecked`: a body can stand where its equal
+twin belongs, and a later step can cut away what an earlier one got wrong. Otherwise no edit is kept.
+A state of one solid with only flat faces and straight edges is used before all this: the history
+then stops at the first step that has no such state or differs from it. A file that stores no body
+states is checked as in [Steps before an assumed one](#steps-before-an-assumed-one).
 
 A join, cut, intersection, or hole can be given the wrong body and change nothing, by less than the
 table can show. So the states on both sides of such a step are compared with each other too. When
@@ -936,6 +965,10 @@ SolidCraft 0.69 or newer and take up to 256 points. A reference point without a 
 (the seed's centroid, for example), a pick that is not a point of its sketch, points of several
 sketches, and skipped instances stop the history there with a reason that names them.
 
+A Fusion pattern can leave out instances that cadmpeg cannot name yet, for example in a symmetric
+circular pattern. The history stops at such a pattern with that reason, because it would
+otherwise add a copy where the design has none.
+
 Sketches retain bounded parabolas and hyperbolas, elliptical arcs up to one turn,
 and rational quadratic Béziers as editable conics. Equal-weight rational splines become
 polynomial control splines. Unclamped non-periodic and periodic (closed) polynomial B-splines keep their exact shape
@@ -1166,18 +1199,8 @@ All of these must hold, and otherwise the history stops at the step as described
 Only one step per part is frozen. The part counts as partly converted: the frozen step is not
 counted as rebuilt.
 
-A custom Onshape feature follows wider rules, because the file never says how one is built:
-
-- Every custom feature of a part can be frozen, not only one, and the finished part may have
-  several bodies.
-- A later step that can't be rebuilt stops the history at that step; the custom feature's fixed
-  body and the steps up to there are kept.
-- When the replay could not run, or differs from the original, the original shape stays the
-  visible model and the history is not reported as verified.
-- Each earlier step whose body the fixed body replaces is named in a Degraded
-  `history/cut-off-by-custom-feature` loss.
-- Without a complete stored body right after it, the history stops there and the reason says
-  whether that state is missing or incomplete. See [Onshape](onshape.md).
+Custom Onshape features are not supported yet. The history stops at one and the original shape
+is kept. See [Onshape](onshape.md).
 
 ## Partial history
 
