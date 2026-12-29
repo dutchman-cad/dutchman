@@ -308,8 +308,9 @@ fn a_thin_wall_along_a_whole_open_sketch_names_its_curves() {
             json!({"sketch": sketch_id(1), "entities": ids})
         );
     }
-    // Two separate lines are no one chain.
-    assert!(project(vec![square[0].clone(), square[2].clone()]).is_err());
+    // Two separate lines are no one chain: the sketch stays whole, and no curve is named.
+    let (row, _) = project(vec![square[0].clone(), square[2].clone()]).unwrap();
+    assert_ne!(row["value"]["profile"]["value"]["kind"], "sketch_entities");
 }
 
 #[test]
