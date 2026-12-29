@@ -7389,7 +7389,8 @@ fn map_feature(
             ctx.converted_mesh = true;
             Ok(Mapped::Feature(mapped))
         }
-        Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
+        Some("base_feature") => base::map_step(feature, definition, ctx, report)
+            .map(|mapped| mapped.map_or(Mapped::Nothing, Mapped::Feature)),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
         Some("native") if definition.get("projection_reason").and_then(Value::as_str).is_some() => {
             // Name unsupported typed thin operands even when solid-profile
