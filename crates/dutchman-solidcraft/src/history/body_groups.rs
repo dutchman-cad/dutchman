@@ -52,7 +52,8 @@ impl Group {
         let mut later: Vec<&Value> = ctx
             .arena("features")
             .iter()
-            .filter(|row| ordinal(row) > own && made_together::mentions(operation(row), &picked))
+            .filter(|row| ordinal(row) > own && live(row))
+            .filter(|row| made_together::mentions(operation(row), &picked))
             .collect();
         later.sort_by_key(|row| ordinal(row));
         for row in later {
@@ -116,6 +117,11 @@ pub(super) fn takes_all(row: &Value, bodies: &[&str]) -> bool {
     operation_kind(row) == Some("combine") && use_of(operation(row), bodies) == Use::Whole
 }
 
+/// Whether the step `row` works: one that is suppressed takes nothing.
+fn live(row: &Value) -> bool {
+    row.get("suppressed").and_then(Value::as_bool) != Some(true)
+}
+
 /// Whether a Combine after `feature` takes all of `bodies` together.
 fn taken_later(feature: &Value, bodies: &[&str], ctx: &Context) -> bool {
     let Some(own) = feature.get("ordinal").and_then(Value::as_u64) else {
@@ -125,6 +131,7 @@ fn taken_later(feature: &Value, bodies: &[&str], ctx: &Context) -> bool {
         row.get("ordinal")
             .and_then(Value::as_u64)
             .is_some_and(|ordinal| ordinal > own)
+            && live(row)
             && takes_all(row, bodies)
     })
 }
@@ -319,6 +326,26 @@ mod tests {
             assert_eq!(ctx.unnamed(), keep);
             assert!(ctx.named_bodies.is_empty());
         }
+    }
+
+    #[test]
+    fn a_suppressed_combine_takes_nothing() {
+        let mut model = model(definition("cut", false, "o", &["a", "b", "c"]));
+        model["features"][2]["suppressed"] = json!(true);
+        let (ctx, names) = made(&model);
+        // The bodies stay in the design, and nothing says which of them is "Lid".
+        assert_eq!(names, None);
+        assert!(ctx.body_groups.is_empty() && ctx.looks.is_empty());
+        // Before a Combine that keeps them, the suppressed one does not make their order free.
+        let mut kept = model["features"][2].clone();
+        kept["id"] = json!("later");
+        kept["ordinal"] = json!(4);
+        kept["suppressed"] = json!(false);
+        kept["definition"]["value"]["value"] = definition("cut", true, "o", &["a", "b", "c"]);
+        model["features"].as_array_mut().unwrap().push(kept);
+        let (ctx, names) = made(&model);
+        assert_eq!(names.unwrap(), ["Body 2", "Body 3", "Body 4"]);
+        assert!(ctx.looks.is_empty());
     }
 
     #[test]
