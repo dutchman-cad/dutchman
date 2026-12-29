@@ -31,6 +31,9 @@ pub(in super::super) fn needs_states(operation: &Value, input: &Value) -> bool {
 /// Where a move puts its bodies.
 pub(in super::super) fn stated_motion(operation: &Value) -> Result<Placement, String> {
     const UNREAD: &str = "the motion of its bodies is not read";
+    if scales(operation) {
+        return Err("which bodies it scales is not proven, which is not supported yet".into());
+    }
     let (translation, rotation) =
         motion(operation.pointer("/value/transformation").ok_or(UNREAD)?)?;
     let Some(rotation) = rotation else {
@@ -42,6 +45,13 @@ pub(in super::super) fn stated_motion(operation: &Value) -> Result<Placement, St
         .zip(rotation.get("angle").and_then(Value::as_f64))
         .and_then(|((origin, direction), angle)| turned(origin, direction, angle, translation))
         .ok_or_else(|| UNREAD.into())
+}
+
+fn scales(operation: &Value) -> bool {
+    operation
+        .pointer("/value/transformation/steps")
+        .and_then(Value::as_array)
+        .is_some_and(|steps| steps.iter().any(|step| kind(step) == Some("scale")))
 }
 
 fn is_move(operation: &Value) -> bool {

@@ -18,7 +18,7 @@ pub(super) fn project(
     feature: &str,
     plan: &Plan,
     sketches: &Sketches<'_>,
-    _binder: &Binder<'_>,
+    binder: &Binder<'_>,
 ) -> Projection {
     let label = kind(operation).ok_or("its body operation is missing")?;
     let value = payload(operation);
@@ -407,11 +407,13 @@ pub(super) fn project(
                 }
                 _ => return Err("its move or copy mode is not resolved".into()),
             };
-            let (translation, rotation) = motion(
-                value
-                    .get("transformation")
-                    .ok_or("its body transform is absent")?,
-            )?;
+            let transformation = value
+                .get("transformation")
+                .ok_or("its body transform is absent")?;
+            let scaled = scaling(transformation, binder)?;
+            if scaled.is_some() && copies != 0.0 {
+                return Err("scaling a copy of a body is not supported yet".into());
+            }
             let mut selection = json!({"kind":"bodies","value":bodies});
             // A sole captured input, or a body proven in the input state, can carry a local
             // identity distinct from its producer's result. Keep that state binding for the
@@ -432,11 +434,17 @@ pub(super) fn project(
                 selection =
                     json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}});
             }
-            let mut row =
-                json!({"bodies":selection,"copies":copies as u64,"translation":xyz(translation)});
-            if let (Some(rotation), Some(fields)) = (rotation, row.as_object_mut()) {
-                fields.insert("rotation".into(), rotation);
-            }
+            let row = if let Some(scale) = scaled {
+                json!({"bodies":selection,"scale":scale})
+            } else {
+                let (translation, rotation) = motion(transformation)?;
+                let mut row = json!({"bodies":selection,"copies":copies as u64,
+                    "translation":xyz(translation)});
+                if let (Some(rotation), Some(fields)) = (rotation, row.as_object_mut()) {
+                    fields.insert("rotation".into(), rotation);
+                }
+                row
+            };
             json!({"kind":"move_body","value":row})
         }
         "move_faces" => {
@@ -2578,6 +2586,65 @@ fn fixed_motion(matrix: &Placement) -> Result<([f64; 3], Option<Turn>), String> 
         return Err("the turn of its fixed body transform is not supported yet".into());
     }
     Ok((translation, Some((axis, angle))))
+}
+
+/// The fixed point and the factors along x, y, and z of a transform that scales its bodies and
+/// does nothing else. `None` for any other transform.
+fn scaling(value: &Value, binder: &Binder<'_>) -> Result<Option<Value>, String> {
+    let steps = value
+        .get("steps")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if !steps.iter().any(|step| kind(step) == Some("scale")) {
+        return Ok(None);
+    }
+    let [step] = steps else {
+        return Err("a scale together with a move of the same bodies is not supported yet".into());
+    };
+    if value
+        .get("resolved")
+        .is_some_and(|stated| !stated.is_null())
+    {
+        return Err("a scale that also stores its result as a matrix is not supported yet".into());
+    }
+    let scale = payload(step);
+    let center = scale
+        .get("center")
+        .ok_or("the point its bodies are scaled about is not given")?;
+    if kind(center) != Some("point") {
+        return Err("the point its bodies are scaled about is not stated as a point, which is not supported yet".into());
+    }
+    let origin = point(resolved(Some(center), "the scale center")?)?;
+    let stated = scale
+        .get("factors")
+        .ok_or("the factors its bodies are scaled by are not given")?;
+    let factors = match kind(stated) {
+        Some("uniform") => [payload(stated); 3],
+        Some("per_axis") => {
+            let axes = payload(stated);
+            if axes.get("frame").is_some_and(|frame| !frame.is_null()) {
+                return Err(
+                    "scaling along axes other than x, y, and z is not supported yet".into(),
+                );
+            }
+            match axes
+                .get("factors")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+            {
+                Some([x, y, z]) if [x, y, z].iter().all(|factor| !factor.is_null()) => [x, y, z],
+                _ => return Err("a factor its bodies are scaled by is not read".into()),
+            }
+        }
+        _ => return Err("the factors its bodies are scaled by are not read".into()),
+    };
+    let [x, y, z] = factors.map(|factor| binder.plain(factor));
+    let factors = [x?, y?, z?];
+    if !factors.iter().all(|n| n.is_finite() && *n > 0.0) {
+        return Err("a scale factor that is not positive is not supported yet".into());
+    }
+    Ok(Some(json!({"origin":xyz(origin),"factors":factors})))
 }
 
 fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {

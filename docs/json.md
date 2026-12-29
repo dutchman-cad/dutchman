@@ -766,7 +766,8 @@ Dutchman keeps resolved translations
 and axis-angle rotations, including explicit pivots, when every selected body has
 a proven earlier name. CADIR supplies millimeters and radians; the writer never
 infers a transform from final geometry. Unresolved body selections, unresolved
-point-to-point motion, and copied body result identities remain blockers. Bodies
+point-to-point motion, and copied body result identities remain blockers. A Scale of bodies
+about a stated point becomes SolidCraft's Scale, under the same conditions. Bodies
 available only as final geometry also require a captured pre-move body. Older
 targets keep the original final geometry with a named version refusal.
 

@@ -1440,6 +1440,87 @@ fn a_move_projects_a_native_resolved_body_only_from_its_own_input() {
 }
 
 #[test]
+fn a_scale_projects_its_fixed_point_and_factors() {
+    let mut design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    design["parameters"] = json!([{"id":"test:model:parameter#1","name":"grow",
+        "kind":{"kind":"quantity","value":{"length":0,"mass":0,"angle":0,"time":0}},
+        "definition":{"kind":"expression","value":{"kind":"neutral",
+            "value":{"text":"1.5","refs":[],"measures":[]}}},
+        "value":{"kind":"number","value":1.5}}]);
+    let sketches = Sketches::new(&design);
+    let binder = Binder::new(&design);
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"scale","bodies":["test:model:body#1"]})];
+    let operation = |mode: Value, steps: Value| {
+        json!({"kind":"transform_bodies","value":{
+            "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{}},
+                "native":{"codec":"f3d","value":{"kind":"integers","value":[7]}},
+                "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}},
+            "mode":mode,"transformation":{"steps":steps}}})
+    };
+    let project = |operation: &Value| {
+        super::super::ops::project(operation, "scale", &plan, &sketches, &binder)
+            .map(|(row, _)| row)
+    };
+    let center = json!({"kind":"point","resolved":{"x":1.8,"y":0.0,"z":0.0},"resolved_in":{}});
+    let scale =
+        |factors: Value| json!({"kind":"scale","value":{"center":center,"factors":factors}});
+    let literal = |n: f64| json!({"kind":"literal","value":n});
+    let bound = json!({"kind":"parameter","value":"test:model:parameter#1"});
+    let per_axis = json!({"kind":"per_axis",
+        "value":{"factors":[literal(1.0), bound, literal(0.5)]}});
+    let of = |step: Value| operation(json!({"kind":"move"}), json!([step]));
+    let row = project(&of(scale(per_axis.clone()))).unwrap();
+    assert_eq!(row["kind"], "move_body");
+    assert_eq!(
+        row["value"]["scale"],
+        json!({"origin":{"x":1.8,"y":0.0,"z":0.0},"factors":[1.0, 1.5, 0.5]})
+    );
+    assert_eq!(
+        row["value"]["bodies"]["value"]["bodies"],
+        json!(["test:model:body#1"])
+    );
+    let even = project(&of(scale(json!({"kind":"uniform","value":literal(2.0)})))).unwrap();
+    assert_eq!(even["value"]["scale"]["factors"], json!([2.0, 2.0, 2.0]));
+
+    let whole = scale(per_axis.clone());
+    let shift = json!({"kind":"point_to_point","value":{
+        "from":{"resolved":{"x":0.0,"y":0.0,"z":0.0}},
+        "to":{"resolved":{"x":3.0,"y":0.0,"z":0.0}}}});
+    let mut framed = per_axis.clone();
+    framed["value"]["frame"] = json!({"kind":"frame"});
+    let mut unread = per_axis;
+    unread["value"]["factors"][1] = json!(null);
+    let mut centroid = whole.clone();
+    centroid["value"]["center"] = json!({"kind":"centroid"});
+    let copy = json!({"kind":"copy","count":literal(1.0),"divisions":literal(1.0)});
+    for (operation, reason) in [
+        (
+            operation(json!({"kind":"move"}), json!([whole.clone(), shift])),
+            "together with a move",
+        ),
+        (
+            operation(json!({"kind":"copy"}), json!([whole.clone()])),
+            "divisions are not resolved",
+        ),
+        (operation(copy, json!([whole])), "scaling a copy"),
+        (of(scale(framed)), "axes other than"),
+        (of(scale(unread)), "not read"),
+        (
+            of(scale(json!({"kind":"uniform","value":literal(-1.0)}))),
+            "not positive",
+        ),
+        (of(centroid), "not stated as a point"),
+    ] {
+        let error = project(&operation).unwrap_err();
+        assert!(error.contains(reason), "{error}");
+    }
+}
+
+#[test]
 fn a_face_two_bodies_claim_names_neither() {
     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});

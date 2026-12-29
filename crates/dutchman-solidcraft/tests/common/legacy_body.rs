@@ -65,6 +65,15 @@ fn transformation(translation: Option<&Value>, rotation: Option<&Value>) -> Opti
     }
     Some(json!({"steps":steps}))
 }
+fn scaling(scale: &Value) -> Option<Value> {
+    let mut center = resolved(scale.get("origin")?.clone());
+    center["kind"] = json!("point");
+    let factors: Vec<Value> = (scale.get("factors")?.as_array()?.iter().cloned())
+        .map(lit)
+        .collect();
+    Some(json!({"steps":[{"kind":"scale","value":{"center":center,
+        "factors":{"kind":"per_axis","value":{"factors":factors}}}}]}))
+}
 pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
     if kind == "move_face" && v.pointer("/motion/kind").and_then(Value::as_str) == Some("offset") {
         return Some(json!({"kind":"offset","value":{"sets":[{
@@ -114,9 +123,13 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
         "move_body" => {
             let copies = v.get("copies").and_then(Value::as_u64).unwrap_or(0);
             let bodies = selection(v.get("bodies")?, "body")?;
+            let transformation = match v.get("scale") {
+                Some(scale) => scaling(scale)?,
+                None => transformation(v.get("translation"), v.get("rotation"))?,
+            };
             (
                 "transform_bodies",
-                json!({"bodies":bodies,"transformation":transformation(v.get("translation"),v.get("rotation"))?,"mode":if copies == 0 {json!({"kind":"move"})} else {json!({"kind":"copy","count":lit(json!(copies)),"divisions":lit(json!(1))})}}),
+                json!({"bodies":bodies,"transformation":transformation,"mode":if copies == 0 {json!({"kind":"move"})} else {json!({"kind":"copy","count":lit(json!(copies)),"divisions":lit(json!(1))})}}),
             )
         }
         "delete_face" => (
