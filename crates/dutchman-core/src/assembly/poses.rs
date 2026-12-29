@@ -8,11 +8,26 @@ fn stored_frame_fallback(id: &str) -> bool {
     id.starts_with("f3d:") && id.ends_with("/stored-frame-occurrence")
 }
 
+/// The count that starts a reader finding, and the links to the design it is about: the
+/// findings of a linked design start with `xref <label>: `, once for each link. A label can
+/// hold any text, so the count is looked for from the end.
+fn design_count(detail: &str) -> Option<(&str, u64)> {
+    let count = |text: &str| text.split_whitespace().next()?.parse::<u64>().ok();
+    if !detail.starts_with("xref ") {
+        return Some(("", count(detail)?));
+    }
+    detail
+        .rmatch_indices(": ")
+        .find_map(|(at, mark)| Some((detail.get(..at)?, count(detail.get(at + mark.len()..)?)?)))
+}
+
 /// A flattened design has no occurrence tree on which to record placement proof.
 /// The reader's aggregate findings overlap (an unread envelope can also have an
 /// unresolved path), so retain the largest count rather than adding them together.
+/// Each linked design has findings of its own, so those counts are added.
 pub(crate) fn flattened_completeness(model: &Model, report: &Report) -> Option<Completeness> {
-    let unread = report
+    let mut unread: BTreeMap<&str, u64> = BTreeMap::new();
+    for (design, count) in report
         .losses()
         .iter()
         .filter(|loss| {
@@ -26,9 +41,14 @@ pub(crate) fn flattened_completeness(model: &Model, report: &Report) -> Option<C
                 )
             )
         })
-        .filter_map(|loss| loss.detail.split_whitespace().next()?.parse::<u64>().ok())
-        .max()
-        .unwrap_or(0)
+        .filter_map(|loss| design_count(&loss.detail))
+    {
+        let largest = unread.entry(design).or_default();
+        *largest = count.max(*largest);
+    }
+    let unread = unread
+        .into_values()
+        .fold(0u64, u64::saturating_add)
         .min(MAX_PLACEMENTS as u64);
     let fallback = model
         .ir
@@ -100,7 +120,7 @@ fn resolved_archive_placement(row: &Value) -> bool {
 
 /// Retain occurrence-level proof independently of the transform used by the writer.
 /// These are decoded native records and decode losses, never source bytes.
-pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
+pub(super) fn unproven(document: &Value, settled: &Settled, report: &Report) -> BTreeSet<String> {
     let references: BTreeMap<&str, &Value> = document
         .pointer("/native/f3d/xref_references")
         .and_then(Value::as_array)
@@ -127,8 +147,8 @@ pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
             _ => None,
         })
         .collect();
-    // A record that names a local component states where it sits now. When the reader
-    // can't decode that record, the placement it does have is only an earlier one.
+    // A record that names a local component can state a later position than its placement.
+    // When the reader can't decode that record, nothing tells which of the two holds.
     let unread_places: BTreeSet<&str> = document
         .pointer("/native/f3d/design_component_occurrences")
         .and_then(Value::as_array)
@@ -156,7 +176,9 @@ pub(super) fn unproven(document: &Value, report: &Report) -> BTreeSet<String> {
                 return Some(id.to_owned());
             }
             let native = row.get("native_ref")?.as_str()?;
-            if unread_places.contains(native) {
+            // The saved scene shows where the part sits, whatever the unread record states.
+            let displayed = settled.held.contains(id) && !settled.pinned.contains(id);
+            if unread_places.contains(native) && !displayed {
                 return Some(id.to_owned());
             }
             let reference = references.get(native)?;
@@ -186,6 +208,16 @@ pub(super) fn current_pose(record: &Value) -> Option<&Value> {
     })
 }
 
+/// The occurrences whose place [`select`] settled.
+#[derive(Debug, Default)]
+pub(super) struct Settled {
+    /// Those at a displayed pose, and the pinned ones.
+    pub(super) held: BTreeSet<String>,
+    /// Holders whose displayed parts contradict each other: they stay where they were first
+    /// placed, so their place is no better known than any other.
+    pub(super) pinned: BTreeSet<String>,
+}
+
 /// The one source-precedence seam: displayed, current, then first placement.
 /// Smart admits the current branch only after joint, bounds, and instance checks.
 pub(super) fn select(
@@ -193,7 +225,7 @@ pub(super) fn select(
     document: &mut Value,
     mode: crate::PartPositions,
     report: &mut Report,
-) -> Result<BTreeSet<String>, String> {
+) -> Result<Settled, String> {
     use crate::{PartPositionCounts, PartPositions};
     let references: BTreeMap<&str, &Value> = document
         .pointer("/native/f3d/xref_references")
@@ -346,7 +378,7 @@ pub(super) fn select(
             unsure.extend(unconfirmed(contradicted, &by_id, &stored, &mut worlds)?);
         }
         note_unsure_pastes(document, &by_id, &unsure, report);
-        return Ok(BTreeSet::new());
+        return Ok(Settled::default());
     }
     let mut baseline = BTreeMap::new();
     for id in by_id.keys() {
@@ -443,8 +475,11 @@ pub(super) fn select(
     note_assumptions(document, mode, &accepted, &display, report);
     note_misplaced(document, &display, &pasted, report)?;
     // Pinned holders are placed where they were first placed, so joints check them too.
-    display.extend(pinned);
-    Ok(display)
+    display.extend(pinned.iter().cloned());
+    Ok(Settled {
+        held: display,
+        pinned,
+    })
 }
 
 /// The step that last cut and pasted an occurrence: the archive member it is stored in, and its
@@ -1321,7 +1356,7 @@ mod tests {
         row["prototype"] = json!({"kind":"local", "definition":"f3d:member@model:component#part"});
         let document = json!({"model":{"occurrences":[row.clone()]},
             "native":{"f3d":{"xref_references":[{"id":"reference", "relative_path":"Part.f3d"}]}}});
-        assert!(unproven(&document, &Report::default()).is_empty());
+        assert!(unproven(&document, &Settled::default(), &Report::default()).is_empty());
         assert_eq!(transform(&row).unwrap(), at(42.0));
         let mut report = Report::default();
         report.push_coded(
@@ -1330,11 +1365,11 @@ mod tests {
             "f3d/xref.placement-undecoded",
             "external occurrence Part.f3d has typed placement carrier 7 for roles []",
         );
-        assert!(unproven(&document, &report).contains("linked"));
+        assert!(unproven(&document, &Settled::default(), &report).contains("linked"));
         row["prototype"]["kind"] = json!("external");
         let mut unresolved = document;
         unresolved["model"]["occurrences"][0] = row;
-        assert!(unproven(&unresolved, &Report::default()).contains("linked"));
+        assert!(unproven(&unresolved, &Settled::default(), &Report::default()).contains("linked"));
     }
 
     #[test]
@@ -1590,7 +1625,8 @@ mod tests {
             assert_eq!(worlds["outer"], at(300.0));
             assert_eq!(worlds["holder"], at(305.0));
             assert_eq!(worlds["a"], at(325.0));
-            assert_eq!(held.len(), 4);
+            assert_eq!(held.held.len(), 4);
+            assert!(held.pinned.is_empty());
             let counts = report.part_positions().unwrap().1;
             assert_eq!(counts.displayed, 4);
             assert_eq!(counts.derived_holders, 2);
@@ -1621,7 +1657,8 @@ mod tests {
             .collect();
         assert_eq!(world_placements(&rows).unwrap()["holder"], at(40.0));
         // The holder is pinned where it was first placed, which joints check but do not solve.
-        assert!(held.contains("holder"));
+        assert!(held.held.contains("holder"));
+        assert!(held.pinned.contains("holder"));
         let counts = report.part_positions().unwrap().1;
         assert_eq!(counts.derived_holders, 0);
         assert_eq!(counts.holder_conflicts, 1);

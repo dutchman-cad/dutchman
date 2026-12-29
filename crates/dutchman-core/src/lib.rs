@@ -1464,6 +1464,31 @@ mod tests {
                 assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
             }
         }
+        // A linked design states its own findings after its name, which can hold any text. The
+        // largest count of each design is kept, and the designs are added up.
+        let mut report = Report::default();
+        for (code, detail) in [
+            (
+                "f3d/assembly.local-component-path-native",
+                "xref Rail: 7 v2: 4 local component-path record(s) match no admitted form",
+            ),
+            (
+                "f3d/assembly.local-occurrence-path-pose-unresolved",
+                "xref Rail: 7 v2: 3 component-path carrier(s) name no unique occurrence",
+            ),
+            (
+                "f3d/assembly.local-occurrence-envelope-native",
+                "xref Tower: xref Rail: 7 v2: 2 registered local occurrence envelope(s)",
+            ),
+            (
+                "f3d/assembly.stored-frame-occurrence",
+                "1 component definition(s) own bodies but have no placed occurrence",
+            ),
+        ] {
+            report.push_coded(Severity::Degraded, "local components", code, detail);
+        }
+        local_components(&mut model, 1, PartPositions::FirstPlaced, &mut report);
+        assert_eq!(report.completeness().unwrap().unplaced_count(), 7);
         let mut report = Report::default();
         local_components(&mut model, 1, PartPositions::FirstPlaced, &mut report);
         assert!(report.completeness().is_none());

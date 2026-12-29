@@ -738,6 +738,7 @@ pub(crate) fn resolve(
         .map_err(|err| Error::Decode(format!("cannot read the assembly positions: {err}")))?;
     let unproven = poses::unproven(
         &serde_json::json!({"model": {"occurrences": wire.clone()}, "native": native}),
+        &poses::Settled::default(),
         report,
     );
     let mut occurrences: Vec<&Value> = wire
@@ -1505,7 +1506,8 @@ fn local_components_in_document(
     // Before keys are looked up, as each placement looks up its own.
     placed_joints::per_placement(&mut document);
     resolve_keyed_joints(&mut document);
-    let displayed = poses::select(model, &mut document, positions, report)?;
+    let settled = poses::select(model, &mut document, positions, report)?;
+    let displayed = &settled.held;
     // Keep the identities of bodies covered by explicit placement refusals.
     // The final body audit must not report those same omissions a second time.
     let before_refusal: Vec<(String, String)> = document
@@ -1521,13 +1523,8 @@ fn local_components_in_document(
         })
         .collect();
     let keep_empty_links = model.ir.geometry.bodies.is_empty();
-    let mut unstated = refuse_unstated_placements(
-        &mut document,
-        &displayed,
-        external,
-        keep_empty_links,
-        report,
-    );
+    let mut unstated =
+        refuse_unstated_placements(&mut document, displayed, external, keep_empty_links, report);
     unstated.extend(leave_out_unresolved_references(
         &mut document,
         external,
@@ -1560,7 +1557,7 @@ fn local_components_in_document(
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    let unproven = poses::unproven(&document, report);
+    let unproven = poses::unproven(&document, &settled, report);
     let wire = document.get("model").unwrap_or(&Value::Null);
     let arena = |name: &str| {
         wire.get(name)
@@ -1906,7 +1903,7 @@ fn local_components_in_document(
     // Occurrences the file places at the pose it shows them in: their joints are checked
     // where they are, not solved again.
     let mut posed_ids = source_posed(&document);
-    posed_ids.extend(displayed);
+    posed_ids.extend(displayed.iter().cloned());
     let posed: BTreeSet<Vec<usize>> = tree
         .paths
         .iter()
@@ -8744,32 +8741,45 @@ mod tests {
 
     /// Both components have a decoded identity placement. A later record the reader
     /// can't decode says where one of them sits now, so only that one is unplaced.
+    /// Two blocks at the origin. The first one, "Moved block", has a later position record the
+    /// reader couldn't decode, and stands at `displayed` (mm) in the saved scene.
+    fn moved_block_with_an_unread_record(displayed: Option<f64>) -> Model {
+        let model = with_components(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let native =
+            |index: u32| format!("f3d:Design/BulkStream.dat:design-component-occurrence#{index}");
+        for (row, index) in [(0, 10), (1, 11)] {
+            wire["model"]["occurrences"][row]["native_ref"] = json!(native(index));
+            wire["model"]["occurrences"][row]["transform"] = json!(IDENTITY);
+        }
+        wire["model"]["occurrences"][0]["name"] = json!("Moved block");
+        wire["native"]["f3d"]["design_component_occurrences"] = json!([
+            {"id": native(10), "transform": IDENTITY, "unread_pose_records": [5184]},
+            {"id": native(11), "transform": IDENTITY}
+        ]);
+        let model = Model {
+            ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
+            ..model
+        };
+        match displayed {
+            Some(x) => with_displayed(&model, &[(0, x)]),
+            None => model,
+        }
+    }
+
     #[test]
     fn a_local_component_with_an_unread_later_position_is_named() {
-        for mode in [
-            crate::PartPositions::Smart,
-            crate::PartPositions::FirstPlaced,
+        use crate::PartPositions::{FirstPlaced, LastShown, Smart};
+        // The saved scene shows where the block sits; first-placed doesn't use it.
+        for (displayed, mode, x, named) in [
+            (None, Smart, 0.0, true),
+            (None, FirstPlaced, 0.0, true),
+            (Some(30.0), Smart, 30.0, false),
+            (Some(30.0), LastShown, 30.0, false),
+            (Some(30.0), FirstPlaced, 0.0, true),
         ] {
-            let model = with_components(true);
-            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-            let native = |index: u32| {
-                format!("f3d:Design/BulkStream.dat:design-component-occurrence#{index}")
-            };
-            for (row, index) in [(0, 10), (1, 11)] {
-                wire["model"]["occurrences"][row]["native_ref"] = json!(native(index));
-                wire["model"]["occurrences"][row]["transform"] = json!(IDENTITY);
-            }
-            wire["model"]["occurrences"][0]["name"] = json!("Moved block");
-            wire["native"]["f3d"]["design_component_occurrences"] = json!([
-                {"id": native(10), "transform": IDENTITY, "unread_pose_records": [5184]},
-                {"id": native(11), "transform": IDENTITY}
-            ]);
-            let model = Model {
-                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap().into(),
-                ..model
-            };
             let (assembly, _) = local_components_with_threads(
-                &model,
+                &moved_block_with_an_unread_record(displayed),
                 &BTreeMap::new(),
                 1,
                 mode,
@@ -8777,12 +8787,15 @@ mod tests {
             )
             .unwrap()
             .unwrap();
+            assert_eq!(assembly.placements[0].transform[0][3], x);
             let counts = assembly.completeness();
-            assert_eq!(counts.placed, 1);
-            assert_eq!(
-                counts.unplaced,
+            let unplaced = if named {
                 BTreeMap::from([("Moved block".to_owned(), 1)])
-            );
+            } else {
+                BTreeMap::new()
+            };
+            assert_eq!(counts.unplaced, unplaced, "{displayed:?} {mode:?}");
+            assert_eq!(counts.placed, 2 - u64::from(named));
         }
     }
 

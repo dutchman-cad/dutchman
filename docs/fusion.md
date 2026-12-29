@@ -1634,8 +1634,10 @@ depends on them. They produce an incomplete result with partial verification and
 This includes single designs flattened into one part when local occurrence poses
 remain unreadable. Overlapping native-envelope and unresolved-path findings use
 the largest aggregate count, since the reader cannot identify distinct occurrences.
-A local component is also unplaced when a later record names it and the reader cannot decode
-that record (`unread_pose_records`): the placement it does have is only an earlier one.
+The counts of linked designs are added up.
+A local component is also unplaced when a position record names it and the reader cannot decode
+that record (`unread_pose_records`): the archive doesn't tell whether the placement it does have
+still holds. A component that stands at the pose the saved scene shows counts as placed.
 The position-selection counters still describe expanded occurrences, so those
 counters can be zero while completeness reports unplaced local components.
 Bodies decoded into the neutral model but absent from written component occurrences
