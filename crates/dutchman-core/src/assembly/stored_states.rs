@@ -746,7 +746,7 @@ impl Index {
                 feature,
                 &ir.design,
                 body.id.as_str(),
-                records,
+                &super::primitive_frame::Shape::of(records),
                 before.as_ref(),
             ) {
                 evidence.insert(id.to_owned(), found);
