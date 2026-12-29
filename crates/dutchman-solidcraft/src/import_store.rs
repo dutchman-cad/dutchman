@@ -16,6 +16,7 @@ use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 /// The variable that names the folder of the store.
 pub(crate) const VARIABLE: &str = "SOLIDCRAFT_IMPORT_CACHE_DIR";
@@ -54,7 +55,8 @@ static VERDICTS: Mutex<BTreeMap<PathBuf, Verdicts>> = Mutex::new(BTreeMap::new()
 /// with it when the conversion is stopped.
 const RUNS: &str = "runs";
 /// Where SolidCraft 0.70 and newer keep copies of whole designs they opened without an error.
-/// Each run starts without them, so they answer for nothing here.
+/// A run starts without them, so they answer for nothing here, but for one that asks for more
+/// about the design the last run opened ([`Opened`]).
 const OPENED: &str = "opened-designs";
 
 /// The stored bodies in `store`, or `None` when it holds anything else: then its files don't
@@ -178,6 +180,42 @@ impl Shelf {
         for name in &new {
             let (from, to) = (self.view.path().join(name), self.store.join(name));
             let _ = share(&from, &to, self.view.path());
+        }
+    }
+}
+
+/// A design as SolidCraft kept it when a run opened it, for the next run on the same bytes.
+/// Only a run that asks for it gets it ([`crate::SolidCraftEvaluator::run_more`]): every other
+/// one computes the steps itself.
+#[derive(Debug)]
+pub(crate) struct Opened {
+    design: [u8; 32],
+    /// In the conversion's own store, so that it goes with it.
+    folder: tempfile::TempDir,
+}
+
+impl Opened {
+    /// Keeps what the run with the view `shelf` opened. `None` where this SolidCraft keeps no
+    /// such copies.
+    pub(crate) fn of(design: &[u8], shelf: &Shelf) -> Option<Self> {
+        let from = shelf.folder().join(OPENED);
+        if !from.is_dir() {
+            return None;
+        }
+        let folder = tempfile::tempdir_in(shelf.store.join(RUNS)).ok()?;
+        std::fs::rename(from, folder.path().join(OPENED)).ok()?;
+        Some(Self {
+            design: Sha256::digest(design).into(),
+            folder,
+        })
+    }
+
+    /// Gives the copy to the run with the view `shelf`, when that run is on the same bytes. A
+    /// run that doesn't get it opens the design itself.
+    pub(crate) fn show(self, design: &[u8], shelf: &Shelf) {
+        let hash: [u8; 32] = Sha256::digest(design).into();
+        if self.design == hash {
+            let _ = std::fs::rename(self.folder.path().join(OPENED), shelf.folder().join(OPENED));
         }
     }
 }

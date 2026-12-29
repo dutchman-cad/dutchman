@@ -52,6 +52,7 @@ mod placements;
 mod preview;
 mod repeats;
 mod replay;
+mod replays;
 pub mod saved;
 mod shape;
 mod source_params;
@@ -182,6 +183,7 @@ pub struct SolidCraftWriter {
     last_opening: written_verification::LastOpening,
     /// The histories of the flexible parts rebuilt for the design being written.
     rebuilt: flexible::Rebuilt,
+    replays: replays::Replays,
     #[cfg(not(target_family = "wasm"))]
     imports: import_store::WriteImports,
 }
@@ -219,6 +221,7 @@ impl Default for SolidCraftWriter {
             memory_skip: std::sync::Arc::new(OnceLock::new()),
             last_opening: written_verification::LastOpening::default(),
             rebuilt: flexible::Rebuilt::default(),
+            replays: replays::Replays::default(),
             #[cfg(not(target_family = "wasm"))]
             imports: import_store::WriteImports::default(),
         }
@@ -285,12 +288,12 @@ impl SolidCraftWriter {
 
     /// This writer with a store of imported bodies that no other design uses.
     fn for_one_design(&self) -> Self {
-        #[cfg_attr(target_family = "wasm", allow(unused_mut))]
         let mut writer = self.clone();
         #[cfg(not(target_family = "wasm"))]
         {
             writer.imports = import_store::WriteImports::default();
         }
+        writer.replays = replays::Replays::default();
         writer
     }
 
@@ -1200,7 +1203,9 @@ impl SolidCraftWriter {
                     evaluator: cli.as_ref(),
                     work: &work,
                 };
-                verify::replay_edges(&counted, remaining, &design, after, faces, circles)
+                self.replays.answer(&design, after, faces, circles, || {
+                    verify::replay_edges(&counted, remaining, &design, after, faces, circles)
+                })
             },
             |history, budget| {
                 self.bounded_profile_check(model, history, step, None, true, budget, progress)

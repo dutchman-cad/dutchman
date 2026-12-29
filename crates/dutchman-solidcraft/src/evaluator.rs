@@ -86,6 +86,19 @@ pub trait SolidCraftEvaluator: std::fmt::Debug + Send + Sync {
         timeout: Duration,
         label: &str,
     ) -> Result<Vec<Value>, String>;
+
+    /// More questions about a design that [`run`](Self::run) just answered for: `commands` that
+    /// only roll the timeline and list or measure what is there. A host that still has the
+    /// design open may answer from that opening. An opening of its own gives the same answers.
+    fn run_more(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.run(design, commands, timeout, label)
+    }
 }
 
 /// The native SolidCraft CLI transport, retaining launch retries, deadlines and memory watch.
@@ -97,6 +110,8 @@ pub struct CliEvaluator {
     unstored: bool,
     /// The store of imported bodies that belongs to this conversion alone.
     pub(crate) own_store: Option<std::path::PathBuf>,
+    /// The design of the last script, as SolidCraft keeps it opened.
+    opened: std::sync::Arc<std::sync::Mutex<Option<crate::import_store::Opened>>>,
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -108,6 +123,7 @@ impl CliEvaluator {
             own_store: crate::import_store::own(&path),
             path,
             unstored: false,
+            opened: std::sync::Arc::default(),
         }
     }
     fn cached_version(&self) -> Option<crate::SolidCraftVersion> {
@@ -147,6 +163,49 @@ impl CliEvaluator {
         self.own_store
             .as_deref()
             .is_some_and(|store| crate::import_store::all_taken(store, design))
+    }
+
+    /// Runs `commands` on `design`. With `more`, SolidCraft may take the design as its last
+    /// script left it opened, which saves computing every step again.
+    fn script(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+        more: bool,
+    ) -> Result<Vec<Value>, String> {
+        let deadline = dutchman_core::time::Instant::now().checked_add(timeout);
+        let dir = crate::verify::scratch_folder(&self.path)
+            .map_err(|err| format!("no scratch folder: {err}"))?;
+        let extension = crate::verify::evaluator_extension(design);
+        let input = dir.path().join(format!("history.{extension}"));
+        std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
+        let empty = self.empty_store(dir.path())?;
+        let shelf = self.shelf()?;
+        let kept = self.opened.lock().ok().and_then(|mut last| last.take());
+        if let (true, Some(shelf), Some(kept)) = (more, &shelf, kept) {
+            kept.show(design, shelf);
+        }
+        let results = crate::verify::run_script_until(
+            &self.path,
+            deadline,
+            dir.path(),
+            label,
+            &input,
+            commands,
+            shelf
+                .as_ref()
+                .map(crate::import_store::Shelf::folder)
+                .or(empty.as_deref()),
+        )?;
+        if let Some(shelf) = shelf {
+            if let Ok(mut last) = self.opened.lock() {
+                *last = crate::import_store::Opened::of(design, &shelf);
+            }
+            shelf.answered(&results);
+        }
+        Ok(results)
     }
 
     /// The plain answer of `run`, when this SolidCraft answers no measured inspection.
@@ -231,6 +290,7 @@ impl SolidCraftEvaluator for CliEvaluator {
             path: self.path.clone(),
             unstored: true,
             own_store: None,
+            opened: std::sync::Arc::default(),
         };
         if let Some(answer) = self.uninspected(&fresh, design, timeout, label) {
             return answer;
@@ -280,30 +340,17 @@ impl SolidCraftEvaluator for CliEvaluator {
         timeout: Duration,
         label: &str,
     ) -> Result<Vec<Value>, String> {
-        let deadline = dutchman_core::time::Instant::now().checked_add(timeout);
-        let dir = crate::verify::scratch_folder(&self.path)
-            .map_err(|err| format!("no scratch folder: {err}"))?;
-        let extension = crate::verify::evaluator_extension(design);
-        let input = dir.path().join(format!("history.{extension}"));
-        std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
-        let empty = self.empty_store(dir.path())?;
-        let shelf = self.shelf()?;
-        let results = crate::verify::run_script_until(
-            &self.path,
-            deadline,
-            dir.path(),
-            label,
-            &input,
-            commands,
-            shelf
-                .as_ref()
-                .map(crate::import_store::Shelf::folder)
-                .or(empty.as_deref()),
-        )?;
-        if let Some(shelf) = shelf {
-            shelf.answered(&results);
-        }
-        Ok(results)
+        self.script(design, commands, timeout, label, false)
+    }
+
+    fn run_more(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.script(design, commands, timeout, label, true)
     }
 }
 
@@ -598,6 +645,17 @@ impl SolidCraftEvaluator for Budgeted {
         self.evaluator
             .run(design, commands, self.remaining(timeout)?, label)
     }
+
+    fn run_more(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.evaluator
+            .run_more(design, commands, self.remaining(timeout)?, label)
+    }
 }
 
 #[cfg(test)]
@@ -729,6 +787,16 @@ impl SolidCraftEvaluator for OneOriginal {
     ) -> Result<Vec<Value>, String> {
         self.evaluator.run(design, commands, timeout, label)
     }
+
+    fn run_more(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.evaluator.run_more(design, commands, timeout, label)
+    }
 }
 
 /// One successful plain evaluation, scoped to the final checks of one conversion.
@@ -842,6 +910,16 @@ impl SolidCraftEvaluator for Reusing {
     ) -> Result<Vec<Value>, String> {
         // Engine scripts change state and are never interchangeable with evaluation.
         self.evaluator.run(design, commands, timeout, label)
+    }
+
+    fn run_more(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.evaluator.run_more(design, commands, timeout, label)
     }
 }
 
@@ -1079,6 +1157,19 @@ impl SolidCraftEvaluator for Proof {
             self.evaluator.run(design, commands, Duration::MAX, label)
         })
     }
+
+    fn run_more(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        _: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.checked(label, || {
+            self.evaluator
+                .run_more(design, commands, Duration::MAX, label)
+        })
+    }
 }
 
 /// Counts actual evaluator calls when a proof borrows its host.
@@ -1127,6 +1218,17 @@ impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
     ) -> Result<Vec<Value>, String> {
         self.work.charge()?;
         self.evaluator.run(design, commands, timeout, label)
+    }
+
+    fn run_more(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.work.charge()?;
+        self.evaluator.run_more(design, commands, timeout, label)
     }
 }
 

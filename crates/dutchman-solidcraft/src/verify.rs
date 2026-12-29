@@ -4037,7 +4037,8 @@ const REPLAY_EDGES: usize = 200_000;
 /// rolled to just after each feature id in `after` (in that order): the bodies each later
 /// feature starts from. Two CLI calls, however many steps: one finds the bodies at
 /// every step, the next their edges. Each gets the same transport timeout. Closed circles
-/// optionally request a third pass for circular carriers. Each step is `Err`
+/// optionally request a third pass for circular carriers. The later calls may take the design
+/// as the first one left it opened. Each step is `Err`
 /// when a feature before it fails there; the whole is `Err` when SolidCraft gives no answer.
 pub(crate) fn replay_edges(
     cli: &(impl SolidCraftEvaluator + ?Sized),
@@ -4081,7 +4082,7 @@ pub(crate) fn replay_edges(
         }
     }
     work.charge()?;
-    let results = cli.run(design, &script, timeout, "edges")?;
+    let results = cli.run_more(design, &script, timeout, "edges")?;
     let mut at = 0usize;
     for step in &mut steps {
         at = at.saturating_add(1);
@@ -4166,7 +4167,7 @@ fn measure_circles(
     if locations.is_empty() {
         return;
     }
-    let Ok(results) = cli.run(design, &script, timeout, "circle carriers") else {
+    let Ok(results) = cli.run_more(design, &script, timeout, "circle carriers") else {
         return;
     };
     for (s, b, e, at) in locations {
