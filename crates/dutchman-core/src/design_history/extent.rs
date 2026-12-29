@@ -16,6 +16,7 @@ const PLANE_DIRECTION: f64 = 1e-5;
 
 mod extended;
 mod fixed;
+mod outside;
 mod placed;
 pub(super) use extended::stored_plane as extended_plane;
 pub(super) use fixed::fix_ends;
@@ -583,6 +584,9 @@ pub(super) fn faces(
         if plan.input_after(feature) != Some(after) {
             return pinned_plane(value, feature, after, plan);
         }
+    }
+    if let Some(plane) = outside::plane(value, feature) {
+        return plane;
     }
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
         return super::unresolved_topology(
