@@ -374,6 +374,30 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
     assert!(input_topology(&ir, &feature_id(1)).is_none());
 }
 
+/// A history reader's view differs from the whole document in the records of the states only.
+#[test]
+fn the_view_without_states_leaves_out_nothing_else() {
+    let mut ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    ir.fragment = true;
+    let rows =
+        || crate::design_history::project(&ir, &mut crate::Report::default()).map(|(rows, _)| rows);
+    let mut whole = crate::ir_wire::with_rows(&ir, rows()).unwrap();
+    let mut view = crate::ir_wire::without_states(&ir, rows()).unwrap();
+    let states = whole["design"]["evaluations"].take();
+    let evaluated = view["design"]["evaluations"].take();
+    assert_eq!(states.as_array().unwrap().len(), 2);
+    for (state, of) in states
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(evaluated.as_array().unwrap())
+    {
+        assert!(state["content"]["delta"]["records"].is_object());
+        assert_eq!(of, &json!({"of": state["of"]}));
+    }
+    assert_eq!(view, whole);
+}
+
 #[test]
 fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
     let mut ir = history(|_, _| Vec::new());

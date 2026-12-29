@@ -3377,7 +3377,7 @@ fn json_strings(value: &serde_json::Value, out: &mut std::collections::BTreeSet<
 
 impl DesignIndex {
     fn new(ir: &cadmpeg_ir::CadIr) -> Option<Self> {
-        let design = serde_json::to_value(&ir.design).ok()?;
+        let design = crate::design_history::history_design(ir).ok()?;
         let rows = |arena: &str| {
             design
                 .get(arena)
@@ -3397,10 +3397,15 @@ impl DesignIndex {
             "spatial_sketch_entities",
             "spatial_sketch_constraints",
             "parameters",
-            "evaluations",
         ] {
             let mut seen = std::collections::BTreeSet::new();
             if !rows(arena).all(|(id, _)| seen.insert(id)) {
+                return None;
+            }
+        }
+        let mut states = std::collections::BTreeSet::new();
+        for state in &ir.design.evaluations {
+            if !states.insert(state.id.as_str().to_owned()) {
                 return None;
             }
         }
@@ -3411,12 +3416,7 @@ impl DesignIndex {
             owners: Default::default(),
             constraints: Default::default(),
             parameters: Default::default(),
-            states: ir
-                .design
-                .evaluations
-                .iter()
-                .map(|state| state.id.as_str().to_owned())
-                .collect(),
+            states,
         };
         for (position, (id, row)) in rows("features").enumerate() {
             index.features.insert(id, position);

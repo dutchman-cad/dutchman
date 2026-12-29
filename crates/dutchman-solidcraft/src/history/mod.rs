@@ -3637,9 +3637,15 @@ fn map_into(
     if crate::design_only_history(model) {
         return Err(DESIGN_ONLY_UNMAPPED.to_owned());
     }
-    let mut document = dutchman_core::ir_wire::with_rows(&model.ir, projection.into_rows())
+    let mut document = dutchman_core::ir_wire::without_states(&model.ir, projection.into_rows())
         .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
+    if let Some(fields) = document.as_object_mut() {
+        // Their rows are in the model now, and nothing below reads them.
+        for home in ["native", "process"] {
+            fields.remove(home);
+        }
+    }
     // The rows as projected, before this mapper reshapes them. The Onshape reader's own rows
     // stand in their place in the view, so they are not these.
     let projected_order = model.ir.native.namespace("onshape").is_none().then(|| {
@@ -3655,7 +3661,7 @@ fn map_into(
         blocks::expand(model);
     }
     crossing::state_nested_loops(&mut document);
-    for name in crossing::restore_rectangles(&mut document) {
+    for name in crossing::restore_rectangles(&mut document, &model.ir) {
         report.push(
             Severity::Info,
             format!("sketch \"{name}\""),

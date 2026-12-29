@@ -59,7 +59,44 @@ pub fn shapes_to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
 /// # Errors
 /// Returns an error if the document cannot be serialized.
 pub fn with_rows(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::Error> {
-    let mut document = serde_json::to_value(ir)?;
+    Ok(finished(ir, serde_json::to_value(ir)?, rows))
+}
+
+/// [`with_rows`] without the records of the stored states: an evaluation is there for what it
+/// evaluates only. The readers of a history take those records from `ir` itself; as JSON they can
+/// take more memory than all the rest of a conversion.
+///
+/// # Errors
+/// Returns an error if the document cannot be serialized.
+pub fn without_states(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::Error> {
+    // cadmpeg writes the fields and the order of the arenas; the shapes, the largest part, are
+    // added from the document itself instead of from a copy.
+    let mut document = {
+        let mut rest = CadIr::empty();
+        rest.fragment = ir.fragment;
+        rest.set_scope(ir.scope());
+        rest.omitted_mut().clone_from(ir.omitted());
+        rest.source.clone_from(&ir.source);
+        rest.tolerances = ir.tolerances;
+        rest.up_axis = ir.up_axis;
+        rest.design = crate::design_history::design_without_states(ir);
+        rest.process = ir.process.clone();
+        rest.native = ir.native.clone();
+        serde_json::to_value(&rest)?
+    };
+    let evaluated = crate::design_history::evaluated(ir)?;
+    if let Some(fields) = document.as_object_mut() {
+        fields.insert("geometry".to_owned(), serde_json::to_value(&ir.geometry)?);
+        fields.insert("model".to_owned(), serde_json::to_value(&ir.model)?);
+    }
+    if let Some(design) = document.get_mut("design").and_then(Value::as_object_mut) {
+        design.insert("evaluations".to_owned(), Value::Array(evaluated));
+    }
+    Ok(finished(ir, document, rows))
+}
+
+/// `document`, the JSON of `ir`, with the rows its readers expect beside the document's own.
+fn finished(ir: &CadIr, mut document: Value, rows: Option<Value>) -> Value {
     if let (Some(model), Some(Value::Object(rows))) = (
         document.get_mut("model").and_then(Value::as_object_mut),
         rows,
@@ -75,7 +112,7 @@ pub fn with_rows(ir: &CadIr, rows: Option<Value>) -> Result<Value, serde_json::E
     ) {
         model.insert("assembly_joints".to_owned(), Value::Array(joints));
     }
-    Ok(document)
+    document
 }
 
 /// Parameter rows use the same complete scope read as the parameter list and binder.

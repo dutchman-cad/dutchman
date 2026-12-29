@@ -27,7 +27,7 @@ impl Source {
     pub fn of(ir: &ModelIr) -> Result<(Self, Value), String> {
         let history = ir.keep_history();
         // The history rows stay out of the view, so that they are not copied into it.
-        let view = crate::ir_wire::with_rows(ir, None).map_err(|err| err.to_string())?;
+        let view = crate::ir_wire::without_states(ir, None).map_err(|err| err.to_string())?;
         let Value::Object(mut fields) = view else {
             return Err("the document is malformed".to_owned());
         };

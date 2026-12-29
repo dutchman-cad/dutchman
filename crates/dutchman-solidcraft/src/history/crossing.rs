@@ -2167,7 +2167,9 @@ struct Restored {
 /// The two sides keep their names and ends, so whatever refers to them still means the same
 /// line. Which of the other two sides a diagonal's name belongs to is not known, so nothing may
 /// refer to a diagonal. Any other crossed outline is left as it is, and refused later.
-pub(super) fn restore_rectangles(document: &mut Value) -> Vec<String> {
+///
+/// `document` leaves out the records of the stored states of `ir`, so those are read from it.
+pub(super) fn restore_rectangles(document: &mut Value, ir: &cadmpeg_ir::CadIr) -> Vec<String> {
     let Some(model) = document.get("model") else {
         return Vec::new();
     };
@@ -2179,6 +2181,12 @@ pub(super) fn restore_rectangles(document: &mut Value) -> Vec<String> {
                     .iter()
                     .filter_map(|part| document.get(part))
                     .any(|part| refers_to(part, id, found.diagonals))
+                    || ir.design.evaluations.iter().any(|state| {
+                        // One at a time: together they can take more memory than the rest.
+                        serde_json::to_value(state).map_or(true, |state| {
+                            refers_to(&Value::Array(vec![state]), id, found.diagonals)
+                        })
+                    })
             })
         })
         .collect();
@@ -4541,7 +4549,8 @@ mod tests {
             let mut document = json!({"model": {
                 "sketches": [{"id": "s", "name": "Base", "profiles": profiles}],
                 "sketch_entities": entities.clone(), "sketch_constraints": relations.clone()}});
-            assert_eq!(restore_rectangles(&mut document), ["Base"]);
+            let ir = cadmpeg_ir::CadIr::empty();
+            assert_eq!(restore_rectangles(&mut document, &ir), ["Base"]);
             let model = &document["model"];
             let ends = |row: usize| {
                 ["start", "end"].map(|end| {
@@ -4568,6 +4577,36 @@ mod tests {
                 assert!((line[0][0] == line[1][0]) != (line[0][1] == line[1][1]));
             }
         }
+    }
+
+    /// The view leaves the stored states out, so they are asked for themselves.
+    #[test]
+    fn a_diagonal_that_a_stored_state_names_stays_where_it_is() {
+        let stated = super::super::stored_states::tests::design();
+        assert_eq!(stated.ir.design.evaluations.len(), 2);
+        let id = |key: usize| format!("test:design:evaluation#{key}");
+        let corners = [[0.0, 0.0], [20.0, 30.0], [0.0, 30.0], [20.0, 0.0]];
+        let entities: Vec<Value> = corners
+            .iter()
+            .zip(corners.iter().cycle().skip(1))
+            .enumerate()
+            .map(|(row, (a, b))| {
+                json!({"id": id(row + 1), "sketch": "s", "construction": false, "geometry": {
+                    "kind": "line", "start": {"u": a[0], "v": a[1]}, "end": {"u": b[0], "v": b[1]}}})
+            })
+            .collect();
+        let relations: Vec<Value> = [HORIZONTAL, VERTICAL, VERTICAL, HORIZONTAL]
+            .iter()
+            .map(|kind| json!({"sketch": "s", "definition": {"native_kind": kind}}))
+            .collect();
+        let document = json!({"model": {
+            "sketches": [{"id": "s", "name": "Base", "profiles": []}],
+            "sketch_entities": entities, "sketch_constraints": relations}});
+        let ir = cadmpeg_ir::CadIr::empty();
+        assert_eq!(restore_rectangles(&mut document.clone(), &ir), ["Base"]);
+        let mut kept = document.clone();
+        assert!(restore_rectangles(&mut kept, &stated.ir).is_empty());
+        assert_eq!(kept, document);
     }
 
     #[test]

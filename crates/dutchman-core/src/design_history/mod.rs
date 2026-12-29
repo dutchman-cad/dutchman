@@ -361,9 +361,28 @@ pub fn without_design_history(ir: &CadIr) -> bool {
 pub(crate) fn history_design(ir: &CadIr) -> Result<Value, serde_json::Error> {
     #[cfg(test)]
     DESIGN_COPIES.with(|copies| copies.set(copies.get().saturating_add(1)));
+    let mut design = serde_json::to_value(design_without_states(ir))?;
+    let evaluations = evaluated(ir)?;
+    if let Some(fields) = design.as_object_mut() {
+        fields.insert("evaluations".to_owned(), Value::Array(evaluations));
+    }
+    Ok(design)
+}
+
+/// What each evaluation of the design is of, without its stored records.
+pub(crate) fn evaluated(ir: &CadIr) -> Result<Vec<Value>, serde_json::Error> {
+    ir.design
+        .evaluations
+        .iter()
+        .map(|evaluation| Ok(json!({"of": serde_json::to_value(&evaluation.of)?})))
+        .collect()
+}
+
+/// The design layer of `ir` without its evaluations.
+pub(crate) fn design_without_states(ir: &CadIr) -> cadmpeg_ir::document::Design {
     let source = &ir.design;
     // Every field is named, so that an arena cadmpeg adds cannot be left out unnoticed.
-    let mut design = serde_json::to_value(cadmpeg_ir::document::Design {
+    cadmpeg_ir::document::Design {
         scopes: source.scopes.clone(),
         containers: source.containers.clone(),
         features: source.features.clone(),
@@ -382,16 +401,7 @@ pub(crate) fn history_design(ir: &CadIr) -> Result<Value, serde_json::Error> {
         publications: source.publications.clone(),
         evaluations: Vec::new(),
         names: source.names.clone(),
-    })?;
-    let evaluations = source
-        .evaluations
-        .iter()
-        .map(|evaluation| Ok(json!({"of": serde_json::to_value(&evaluation.of)?})))
-        .collect::<Result<Vec<_>, serde_json::Error>>()?;
-    if let Some(fields) = design.as_object_mut() {
-        fields.insert("evaluations".to_owned(), Value::Array(evaluations));
     }
-    Ok(design)
 }
 
 /// [`without_design_history`] for a design already serialized.
