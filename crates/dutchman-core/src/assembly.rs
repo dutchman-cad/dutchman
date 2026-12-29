@@ -404,7 +404,7 @@ fn all_hidden(part: &Model) -> bool {
 /// suppressed instance with its placement; placing it hidden would put its part's volume and
 /// faces in the written design (SolidCraft counts hidden bodies), which the file does not have.
 /// Inventor and Solid Edge hold a suppressed component in the product, so those are placed hidden.
-fn leave_out_solidworks_suppressed(
+pub(crate) fn leave_out_solidworks_suppressed(
     occurrences: &mut Vec<&Value>,
     report: &mut Report,
     solidworks_file: bool,

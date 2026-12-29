@@ -29,6 +29,20 @@ def flexible(xml):
     return xml
 
 
+def left_out(xml):
+    """Point the suppressed reference at a part of its own, `left_out.sldprt`."""
+    for old, new in [
+            ('\n </swHeader>', '<swFile id="21" swDocType="PART" '
+             r'swPath="W:\authored\LEFT_OUT.SLDPRT"/>' '\n </swHeader>'),
+            ('\n  <swModel id="2" ', '<swModel id="20" swName="Left out" '
+             'swConfigurationName="Default" swFileRef="21"/>\n  <swModel id="2" '),
+            ('swName="Suppressed" swReferenceNumber="1" swModelRef="8"',
+             'swName="Suppressed" swReferenceNumber="1" swModelRef="20"')]:
+        assert xml.count(old) == 1
+        xml = xml.replace(old, new)
+    return xml
+
+
 def generate(part_path=r"W:\authored\SOLIDWORKS_CUBE.SLDPRT", part_type="PART", embedded=False, edit=str):
     type_attr = f' swDocType="{part_type}"' if part_type else ""
     references = "".join([
@@ -89,3 +103,6 @@ if __name__ == "__main__":
 
     # The two placed cubes, the second one with a shape of its own in the assembly.
     Path(__file__).with_name("flexible_cubes.sldasm").write_bytes(generate(edit=flexible))
+
+    # The placed cubes, with the suppressed reference naming another part file.
+    Path(__file__).with_name("suppressed_part.sldasm").write_bytes(generate(edit=left_out))

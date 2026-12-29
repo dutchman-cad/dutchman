@@ -431,11 +431,21 @@ pub fn assembly_references(
     let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
     let folder = assembly::input_folder(input);
-    let mut references: std::collections::BTreeSet<_> = value
+    let mut rows: Vec<&serde_json::Value> = value
         .as_array()
         .into_iter()
         .flatten()
         .take(MAX_PLACEMENTS)
+        .collect();
+    // A suppressed component isn't placed inside the assembly, so its file stays a result of
+    // its own.
+    assembly::leave_out_solidworks_suppressed(
+        &mut rows,
+        &mut Report::default(),
+        format == Format::SolidWorksAssembly,
+    );
+    let mut references: std::collections::BTreeSet<_> = rows
+        .iter()
         // SolidWorks keeps external references below local assembly holders. Inventor
         // reads nested placements from each sub-assembly's own file instead.
         .filter(|row| {
@@ -481,7 +491,7 @@ pub fn assembly_references(
             .iter()
             .map(|definition| (definition.id.as_str(), definition))
             .collect();
-        for row in value.as_array().into_iter().flatten().take(MAX_PLACEMENTS) {
+        for row in &rows {
             // The document root is a definition the file itself holds, placed by a
             // synthetic row. Its name is the input's own, so it is not a reference.
             // Its direct children can themselves be saved local sub-assemblies.

@@ -232,7 +232,8 @@ Ordered child occurrences now belong to product definitions, and external file
 paths and configuration names belong to the prototype definition's storage.
 Dutchman follows those references through local sub-assemblies when planning
 folder and ZIP projects, so parts claimed by an assembly are not converted again
-as unused parts.
+as unused parts. A part that its assembly suppresses isn't in the assembly's design, so it converts on
+its own too.
 
 Assemblies convert as placed parts and nested components. cadmpeg supplies product definitions,
 occurrences and placements; Dutchman resolves external `.sldprt` and `.sldasm` references
