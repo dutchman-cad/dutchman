@@ -1614,7 +1614,8 @@ pub mod mcp_entry;
 
 mod share_scratch;
 
-#[cfg(all(test, target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+#[cfg(test)]
+#[cfg(all(target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
 mod allocator_tests {
     fn resident_mb() -> u64 {
         let status = std::fs::read_to_string("/proc/self/statm").unwrap();
