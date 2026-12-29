@@ -3398,6 +3398,41 @@ pub(super) fn selected_samples(
 }
 
 pub(super) fn selected_area(sketch: &Value, entities: &[&Value], wanted: &[usize]) -> Option<f64> {
+    nested_area(sketch, entities, wanted, |_, _| true)
+}
+
+/// The area of regions that each state their outline and their holes. A hole that another
+/// region fills exactly is material. `None` when the regions overlap, or a hole does not lie
+/// in material.
+pub(super) fn region_area(
+    sketch: &Value,
+    entities: &[&Value],
+    regions: &[(usize, Vec<usize>)],
+) -> Option<f64> {
+    if regions.len() > MAX_LINES {
+        return None;
+    }
+    let regions: BTreeSet<&(usize, Vec<usize>)> = regions.iter().collect();
+    let (mut outlines, mut holes) = (BTreeSet::new(), BTreeSet::new());
+    for (outline, inner) in regions {
+        if !outlines.insert(*outline) || inner.iter().any(|hole| !holes.insert(*hole)) {
+            return None;
+        }
+    }
+    let wanted: Vec<usize> = outlines.symmetric_difference(&holes).copied().collect();
+    nested_area(sketch, entities, &wanted, |index, material| {
+        outlines.contains(&index) == material
+    })
+}
+
+/// The area of the `wanted` loops, every second level of nesting taken away. `agrees` says
+/// whether a loop may be material (`true`) or a hole (`false`), as its nesting makes it.
+fn nested_area(
+    sketch: &Value,
+    entities: &[&Value],
+    wanted: &[usize],
+    agrees: impl Fn(usize, bool) -> bool,
+) -> Option<f64> {
     let loops = loops(sketch);
     if wanted.is_empty() || wanted.len() > MAX_LINES || loops.len() > MAX_LINES {
         return None;
@@ -3425,7 +3460,7 @@ pub(super) fn selected_area(sketch: &Value, entities: &[&Value], wanted: &[usize
         }
     }
     let mut total = 0.0;
-    for (i, ring) in polygons.iter().enumerate() {
+    for (i, (ring, &index)) in polygons.iter().zip(wanted).enumerate() {
         let point = ring.first().copied()?;
         let depth = polygons
             .iter()
@@ -3433,7 +3468,11 @@ pub(super) fn selected_area(sketch: &Value, entities: &[&Value], wanted: &[usize
             .filter(|(j, other)| *j != i && inside(point, other))
             .count();
         let area = ring_area(ring);
-        total += if depth % 2 == 0 { area } else { -area };
+        let material = depth % 2 == 0;
+        if !agrees(index, material) {
+            return None;
+        }
+        total += if material { area } else { -area };
     }
     (total > 0.0).then_some(total)
 }

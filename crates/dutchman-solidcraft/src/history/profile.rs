@@ -637,8 +637,8 @@ fn letter_regions(
 }
 
 /// The area (mm squared) of the sketch region a profile reference selects, from the source's
-/// own loops, or `None` when the reference is not a whole sketch or a list of its profiles, or
-/// the loops cannot be followed.
+/// own loops, or `None` when the reference is not a whole sketch, a list of its profiles or
+/// regions made of whole loops, or the loops cannot be followed.
 pub(super) fn swept_area(profile: Option<&Value>, ctx: &Context) -> Option<f64> {
     let profile = profile?;
     let value = profile.get("value")?;
@@ -656,11 +656,35 @@ pub(super) fn swept_area(profile: Option<&Value>, ctx: &Context) -> Option<f64> 
                 .map(|index| index.as_u64().and_then(|i| usize::try_from(i).ok()))
                 .collect::<Option<Vec<_>>>()?,
         ),
+        "sketch_regions" => {
+            let sketch = value.get("sketch")?.as_str()?;
+            let regions = whole_regions(value.get("regions")?.as_array()?)?;
+            let entities = sketch_entities(ctx, sketch);
+            return super::crossing::region_area(ctx.row("sketches", sketch)?, &entities, &regions);
+        }
         _ => return None,
     };
     let row = ctx.row("sketches", sketch)?;
     let entities = sketch_entities(ctx, sketch);
     super::crossing::selected_area(row, &entities, &wanted)
+}
+
+/// The outline and the holes of each region, when every one is made of whole loops.
+fn whole_regions(regions: &[Value]) -> Option<Vec<(usize, Vec<usize>)>> {
+    let index = |value: &Value| usize::try_from(value.as_u64()?).ok();
+    regions
+        .iter()
+        .map(|region| {
+            if region.get("kind")?.as_str()? != "loops" {
+                return None;
+            }
+            let holes = region.get("holes")?.as_array()?;
+            Some((
+                index(region.get("outer")?)?,
+                holes.iter().map(index).collect::<Option<_>>()?,
+            ))
+        })
+        .collect()
 }
 
 /// A selection of whole profiles, each the entities of its outer loop and of its holes in
@@ -3016,6 +3040,57 @@ mod tests {
             json!({"type": "whole_boundaries", "profiles": [
                 {"outer": ["l1", "l2", "l3"], "holes": [["c1"]]}
             ]})
+        );
+    }
+
+    #[test]
+    fn regions_with_stated_holes_have_an_area() {
+        let circle = |radius: f64, at: f64| json!({"kind": "circle", "center": {"u": at, "v": 0.0}, "radius": radius});
+        let (mut model, _) = drawing(&[
+            ("a", circle(5.0, 0.0)),
+            ("b", circle(3.0, 0.0)),
+            ("c", circle(1.0, 0.0)),
+            ("d", circle(2.0, 20.0)),
+        ]);
+        let ring = |id: &str| json!([{"entity": id, "reversed": false}]);
+        model["sketches"] =
+            json!([{"id": "s", "profiles": [ring("a"), ring("b"), ring("c"), ring("d")]}]);
+        let area = |regions: &[(usize, &[usize])]| {
+            let regions: Vec<Value> = regions
+                .iter()
+                .map(|(outer, holes)| json!({"kind": "loops", "outer": outer, "holes": holes}))
+                .collect();
+            super::swept_area(
+                Some(
+                    &json!({"kind": "sketch_regions", "value": {"sketch": "s", "regions": regions}}),
+                ),
+                &Context::testing(&model),
+            )
+        };
+        let is = |found: Option<f64>, squares: f64| {
+            let wanted = std::f64::consts::PI * squares;
+            assert!(
+                found.is_some_and(|found| (found - wanted).abs() < 5e-3 * wanted),
+                "{found:?}, not {wanted}"
+            );
+        };
+        is(area(&[(0, &[1])]), 16.0);
+        is(area(&[(0, &[])]), 25.0);
+        // The hole of the first region filled by the second, which has one of its own.
+        is(area(&[(0, &[1]), (1, &[2])]), 24.0);
+        is(area(&[(0, &[1]), (2, &[]), (3, &[])]), 21.0);
+        is(area(&[(0, &[1]), (0, &[1])]), 16.0);
+        // Overlapping regions, a hole outside its outline, and one the outline fills up.
+        assert_eq!(area(&[(0, &[]), (1, &[])]), None);
+        assert_eq!(area(&[(0, &[3])]), None);
+        assert_eq!(area(&[(0, &[0])]), None);
+        assert_eq!(area(&[(0, &[1]), (0, &[2])]), None);
+        assert_eq!(area(&[(0, &[9])]), None);
+        let trimmed = json!({"kind": "sketch_regions", "value": {"sketch": "s",
+            "regions": [{"kind": "trimmed", "outer_boundary": [], "hole_boundaries": []}]}});
+        assert_eq!(
+            super::swept_area(Some(&trimmed), &Context::testing(&model)),
+            None
         );
     }
 
