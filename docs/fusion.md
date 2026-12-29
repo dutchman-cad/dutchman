@@ -1822,8 +1822,10 @@ use the translated plane. These constructions require one stored source result
 checkpoint, and every stored edge sample must lie on the rebuilt result within
 the existing position tolerance. SolidCraft reports the point halfway along an edge,
 which on an ellipse or a spline is another one than the stored sample. Such an edge is
-compared by its stored curve: a rebuilt edge must have the same ends and length, and its
-point halfway must lie on the curve. Missing or differing checks keep the original
+compared by its stored curve: a rebuilt edge must have the same ends, its point halfway
+must lie within 0.001 mm of the curve, and it may be at most 0.001 mm longer and 1% shorter.
+This leaves out splines of more than 1000 poles, splines within 0.001 mm of a line or an arc,
+and what is beyond 1024 such edges in a history. Missing or differing checks keep the original
 geometry; no alternative taper reference or sign is tried. The check compares the
 whole body, so a difference left by an earlier step stops the history here too.
 

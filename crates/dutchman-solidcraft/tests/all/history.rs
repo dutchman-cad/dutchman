@@ -18286,6 +18286,66 @@ fn reverse_face_start_uses_the_start_plane_and_rejects_a_wrong_far_cap() {
 }
 
 #[test]
+fn an_elliptical_result_edge_is_compared_by_its_stored_curve() {
+    let mut model = face_ended_extrude(true, 0.0, true);
+    let mut wire = unshared_value(&model.ir).unwrap();
+    let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    definition["direction"] = json!({"kind":"reversed_profile_normal"});
+    definition["op"] = json!("cut");
+    let mut edges = start_section_witnesses(&mut wire, 10.0, -1.0, 0.0, false);
+    // A quarter of an ellipse in the far cap, and the point halfway along it.
+    let at = |t: f64| [5.0 + 3.0 * t.cos(), 5.0 + 2.0 * t.sin(), 8.0];
+    let steps = 20_000;
+    let path: Vec<[f64; 3]> = (0..=steps)
+        .map(|k| at(std::f64::consts::FRAC_PI_2 * f64::from(k) / f64::from(steps)))
+        .collect();
+    let step = |k: usize| (path[k][0] - path[k - 1][0]).hypot(path[k][1] - path[k - 1][1]);
+    let length: f64 = (1..path.len()).map(step).sum();
+    let mut along = 0.0;
+    let half = (1..path.len())
+        .find(|&k| {
+            along += step(k);
+            along >= length / 2.0
+        })
+        .unwrap();
+    let point = |p: [f64; 3]| json!({"x":p[0],"y":p[1],"z":p[2]});
+    let (start, end) = (path[0], path[path.len() - 1]);
+    let state = wire["model"]["feature_input_topologies"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    state["edges"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("test:section:edge#oval"));
+    state["edge_geometry"].as_array_mut().unwrap().push(json!({
+        "edge":"test:section:edge#oval","start":point(start),"end":point(end),
+        "interior":point(at(std::f64::consts::FRAC_PI_4)),"faces":[],"supports":[],
+        "tangent":point([-1.0, 0.0, 0.0]),
+        "carrier":{"range":[0.0, std::f64::consts::FRAC_PI_2],"curve":{"kind":"ellipse",
+            "center":point([5.0, 5.0, 8.0]),"axis":point([0.0, 0.0, 1.0]),
+            "major_direction":point([1.0, 0.0, 0.0]),"major_radius":3.0,"minor_radius":2.0}}}));
+    edges.push(json!({"start":start,"mid":path[half],"end":end,"length":length}));
+    *model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    for off in [0.0, 0.01] {
+        let mut edges = edges.clone();
+        let mid = &mut edges.last_mut().unwrap()["mid"][0];
+        *mid = json!(mid.as_f64().unwrap() + off);
+        let writer = trim_extent_writer()
+            .replay(Verification::Auto)
+            .evaluator(std::sync::Arc::new(StartSectionEvaluator(edges)));
+        let (_, report) = convert(&model, &writer);
+        assert_eq!(
+            history_line(&report).contains("stored result edge samples"),
+            off > 0.0,
+            "{}",
+            history_line(&report)
+        );
+    }
+}
+
+#[test]
 fn displaced_draft_requires_a_source_checkpoint() {
     let mut model = face_ended_extrude(true, 0.0, true);
     let mut wire = unshared_value(&model.ir).unwrap();

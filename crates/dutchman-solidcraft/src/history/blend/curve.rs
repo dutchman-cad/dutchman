@@ -381,6 +381,48 @@ mod tests {
     }
 
     #[test]
+    fn a_shallow_result_curve_is_compared_too() {
+        // It rises 0.05 mm over 100 mm, which adds less to its length than counts as bent.
+        let ends = ([0.0; 3], [100.0, 0.0, 0.0]);
+        let point = [35.0, 0.05, 0.0];
+        let mut sample = xyz(point);
+        let poles = [xyz([0.0; 3]), xyz([20.0, 0.1, 0.0]), xyz([100.0, 0.0, 0.0])];
+        sample[super::super::RESULT_EDGE] = json!({"start": xyz(ends.0), "end": xyz(ends.1),
+            "carrier": {"range": [0.0, 1.0], "curve": {"kind": "nurbs", "degree": 2,
+                "knots": [0.0, 0.0, 0.0, 1.0, 1.0, 1.0], "periodic": false,
+                "poles": {"kind": "polynomial", "points": poles}}}});
+        for (mid, runs) in [([50.0, 0.04616, 0.0], true), ([50.0, 0.0, 0.0], false)] {
+            let edge = ReplayedEdge {
+                start: ends.0,
+                end: ends.1,
+                mid,
+                length: 100.0 + 8.6e-5,
+                name: String::new(),
+                index: None,
+                circle: None,
+            };
+            assert!(super::super::straight(&edge));
+            let bodies = vec![("Part".to_owned(), vec![edge])];
+            assert_eq!(
+                super::super::result_curve_matches(&sample, point, &bodies, &mut 1),
+                runs,
+                "{mid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn long_splines_and_other_curves_are_left_out() {
+        let carrier = |kind: &str, count: usize| json!({"curve": {"kind": kind, "poles": {"points": vec![0; count]}}});
+        let mut left = 1500;
+        let mut takes =
+            |kind, count| super::super::takes_result_curve(&carrier(kind, count), &mut left);
+        assert!(takes("ellipse", 0) && takes("nurbs", 900));
+        assert!(!takes("nurbs", 1001) && !takes("nurbs", 900) && !takes("circle", 0));
+        assert_eq!(left, 599);
+    }
+
+    #[test]
     fn two_edges_at_the_pick_are_refused() {
         for input in [ellipse(), spline()] {
             let edge = rebuilt(&input, input.point);

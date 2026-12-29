@@ -3046,7 +3046,31 @@ pub(super) fn result_sample_matches(point: V3, bodies: &ReplayedBodies) -> bool 
 pub(super) const RESULT_EDGE: &str = "_edge";
 
 /// The most stored curves that are evaluated for the result samples of one history.
-pub(super) const RESULT_CURVES: usize = 512;
+pub(super) const RESULT_CURVES: usize = 1024;
+
+/// The most spline poles that are kept for the result samples of one step.
+pub(super) const RESULT_POLES: usize = 50_000;
+
+/// The most poles of one spline that is compared.
+const CURVE_POLES: usize = 1000;
+
+/// Whether the stored edge of `carrier` is compared by its curve: an ellipse, or a spline whose
+/// poles are within the limits. Takes them from `left`.
+pub(super) fn takes_result_curve(carrier: &Value, left: &mut usize) -> bool {
+    let poles = match carrier.pointer("/curve/kind").and_then(Value::as_str) {
+        Some("ellipse") => 1,
+        Some("nurbs") => carrier
+            .pointer("/curve/poles/points")
+            .and_then(Value::as_array)
+            .map_or(usize::MAX, Vec::len),
+        _ => return false,
+    };
+    let Some(rest) = left.checked_sub(poles).filter(|_| poles <= CURVE_POLES) else {
+        return false;
+    };
+    *left = rest;
+    true
+}
 
 /// Whether a rebuilt edge is the ellipse or spline that `sample`, at `point`, is stored with: it
 /// has the same ends, and SolidCraft's point halfway along it lies on the stored curve. Takes one
@@ -3067,7 +3091,8 @@ pub(super) fn result_curve_matches(
         .iter()
         .flat_map(|(_, edges)| edges)
         .filter(|edge| {
-            edge.circle.is_none() && !straight(edge) && same((start, end), (edge.start, edge.end))
+            // An edge as good as straight can be a shallow curve: the stored one tells.
+            edge.circle.is_none() && same((start, end), (edge.start, edge.end))
         })
         .peekable();
     if rebuilt.peek().is_none() {
