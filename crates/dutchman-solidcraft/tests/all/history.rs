@@ -45227,6 +45227,93 @@ fn solidcraft_cuts_the_union_of_two_sketches_with_open_profiles() {
 }
 
 #[test]
+fn solidcraft_cuts_the_union_of_two_overlapping_regions() {
+    let Some(cli) = solidcraft() else { return };
+    // Two squares that overlap, and a small one in the area they share. The lines between
+    // them only join the points of the list and are dropped.
+    let drawn: &[[f64; 2]] = &[
+        [4.0, 2.0],
+        [8.0, 2.0],
+        [8.0, 6.0],
+        [4.0, 6.0],
+        [4.0, 2.0],
+        [0.0, 0.0],
+        [6.0, 0.0],
+        [6.0, 4.0],
+        [0.0, 4.0],
+        [0.0, 0.0],
+        [4.5, 2.5],
+        [5.5, 2.5],
+        [5.5, 3.5],
+        [4.5, 3.5],
+        [4.5, 2.5],
+    ];
+    let unused: &[[f64; 2]] = &[[9.0, 9.0], [9.5, 9.0], [9.5, 9.5], [9.0, 9.0]];
+    let left = [
+        [6.0, 0.0],
+        [10.0, 0.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [0.0, 4.0],
+        [4.0, 4.0],
+        [4.0, 6.0],
+        [8.0, 6.0],
+        [8.0, 2.0],
+        [6.0, 2.0],
+    ];
+    let model = two_sketch_cut("left", [drawn, unused], &left);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut lines = Vec::new();
+    let mut sketch = String::new();
+    wire["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|entity| {
+            let owner = entity["sketch"].as_str().unwrap();
+            if !owner.contains("profile0") {
+                return true;
+            }
+            sketch = owner.to_owned();
+            lines.push(json!({"entity": entity["id"]}));
+            !matches!(lines.len(), 5 | 10)
+        });
+    let cut = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "Two cuts")
+        .unwrap();
+    let operation = &mut cut["definition"]["operation"]["value"];
+    operation["native_options"]
+        .as_object_mut()
+        .unwrap()
+        .remove("solidedge:open-profile-side");
+    // The hole of the second region is filled by the first one.
+    operation["profile"]["picks"]["value"] = json!([
+        {"target":{"kind":"sketch_region","value":{"sketch":sketch,
+            "region":{"outer":lines[..4],"holes":[]}}}},
+        {"target":{"kind":"sketch_region","value":{"sketch":sketch,
+            "region":{"outer":lines[5..9],"holes":[lines[10..]]}}}},
+    ]);
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    };
+    let (bytes, report) = written_with(&model, &outside_replay_writer(&cli));
+    assert!(
+        history_line(&report).starts_with("5 of 5 features rebuilt"),
+        "{report:?}"
+    );
+    assert!(
+        format!("{report:?}").contains("regions that overlap"),
+        "{report:?}"
+    );
+    let got = volumes(&cli, &bytes);
+    assert_eq!(got.len(), 1);
+    assert!((got[0] - 640.0).abs() < 1e-3, "{got:?}");
+}
+
+#[test]
 fn solidcraft_refuses_two_open_cuts_that_differ_from_the_stored_result() {
     let Some(cli) = solidcraft() else { return };
     // The stored body lost only the area of the second sketch.

@@ -1794,6 +1794,16 @@ stored result of the feature, when the file has one, is compared after the last 
 Without one, the cuts must leave a body. Open joins then wait for a later comparison when the
 last sweep is a join, and are refused otherwise.
 
+### Overlapping regions
+
+The regions that an extrude picks in one sketch can overlap, so that their outlines cross.
+SolidCraft splits both outlines there, and neither is a profile of the sketch any more. When a
+region has a hole or a curved side, Dutchman writes one sweep for each region, takes them
+together, and says so in the report. Each sweep has its own copy of the sketch, in which the
+other curves are construction. The first sweep of a new body makes it, and the others join it.
+The same limits hold as for several sketches, and the end must be blind, symmetric, or through
+all. Regions of a new body that lie apart keep the original geometry.
+
 ### Holes and open profiles
 
 A hole that ends at the first face it meets gets a fixed depth when the stored cylindrical

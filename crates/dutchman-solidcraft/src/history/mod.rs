@@ -3526,7 +3526,7 @@ fn map_into(
             Some(format!("{reason}: {why}"))
         });
         let judged = operation_kind(feature) == Some("extrude");
-        let split = several_sketches::one_sweep_per_chain(feature, &ctx);
+        let split = several_sketches::one_sweep_per_part(feature, &ctx);
         let feature = split.as_ref().unwrap_or(feature);
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))

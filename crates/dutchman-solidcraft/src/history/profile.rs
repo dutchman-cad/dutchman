@@ -2017,6 +2017,92 @@ fn overlapped(
     curves(atoms).map(Some)
 }
 
+/// The one sketch that a planar profile reference lies in, when it names a sketch or loops of it.
+pub(super) fn source(reference: &Value) -> Option<&str> {
+    let reference = planar(reference);
+    let value = reference.get("value")?;
+    match reference.get("kind")?.as_str()? {
+        "sketch" => value.as_str(),
+        "sketch_profiles" | "sketch_regions" => value.get("sketch")?.as_str(),
+        _ => None,
+    }
+}
+
+/// Picked regions of one sketch, each after one that it overlaps where there is one.
+pub(super) struct Overlapping {
+    pub regions: Vec<Value>,
+    /// Whether each region but the first overlaps an earlier one, so together they are one area.
+    pub connected: bool,
+}
+
+/// The whole-loop regions that a profile reference picks, when the outer loops of two of them
+/// share some area and neither holds the other. `None` when none do, when a loop cannot be
+/// followed, and for straight loops without holes, whose shared area [`overlapped`] picks.
+pub(super) fn overlapping_regions(
+    reference: &Value,
+    ctx: &Context,
+    most: usize,
+) -> Option<Overlapping> {
+    let reference = planar(reference);
+    if reference.get("kind").and_then(Value::as_str) != Some("sketch_regions") {
+        return None;
+    }
+    let sketch = reference.pointer("/value/sketch")?.as_str()?;
+    let regions = reference
+        .pointer("/value/regions")?
+        .as_array()
+        .filter(|regions| (2..=most).contains(&regions.len()))?;
+    let entities = sketch_entities(ctx, sketch);
+    let mut holes = false;
+    let mut curved = false;
+    let mut rings = Vec::with_capacity(regions.len());
+    for region in regions {
+        if region.get("kind").and_then(Value::as_str) != Some("loops") {
+            return None;
+        }
+        holes |= region
+            .get("holes")
+            .and_then(Value::as_array)
+            .is_some_and(|holes| !holes.is_empty());
+        let members = source_members(ctx, sketch, region.get("outer")?).ok()?;
+        curved |= members.iter().any(|member| {
+            entities.iter().any(|entity| {
+                entity.get("id") == member.get("entity")
+                    && entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("line")
+            })
+        });
+        rings.push(super::crossing::loop_ring(members, &entities)?);
+    }
+    if !holes && !curved {
+        return None;
+    }
+    let meets = |a: usize, b: usize| {
+        rings
+            .get(a)
+            .zip(rings.get(b))
+            .is_some_and(|(a, b)| super::crossing::areas_overlap(a, b))
+    };
+    let mut left: Vec<usize> = (0..regions.len()).collect();
+    let mut order: Vec<usize> = Vec::with_capacity(left.len());
+    let mut overlap = false;
+    let mut connected = true;
+    while !left.is_empty() {
+        let next = left
+            .iter()
+            .position(|&at| order.iter().any(|&earlier| meets(earlier, at)));
+        overlap |= next.is_some();
+        connected &= next.is_some() || order.is_empty();
+        order.push(left.remove(next.unwrap_or(0)));
+    }
+    overlap.then(|| Overlapping {
+        regions: order
+            .into_iter()
+            .filter_map(|at| regions.get(at).cloned())
+            .collect(),
+        connected,
+    })
+}
+
 /// A selection of whole-loop regions where a hole-less region encloses another loop the
 /// selection names: the enclosing loop alone is not a region of the sketch (the loop inside
 /// divides it into a ring and that loop's own disc), and SolidCraft refuses it as an unknown
