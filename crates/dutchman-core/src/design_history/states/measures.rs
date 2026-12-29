@@ -407,7 +407,8 @@ fn read_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
             evaluation.id.as_str(),
             crate::ir_retain::identities(state.records()).len(),
         );
-        let (mut known, ends) = carried(ir, at.take(), evaluation, &state);
+        let holders = holders(state.records());
+        let (mut known, ends) = carried(ir, at.take(), evaluation, &state, &holders);
         let here: BTreeSet<String> = state
             .records()
             .bodies
@@ -431,7 +432,9 @@ fn read_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
                 .flatten()
                 .map(|body| body.as_str())
                 .collect();
-            if let Some(bodies) = step(ir, &state, &left_out, &ends, &mut known, &mut room) {
+            if let Some(bodies) = step(
+                ir, &state, &holders, &left_out, &ends, &mut known, &mut room,
+            ) {
                 out.steps.insert(
                     feature.to_owned(),
                     Step {
@@ -449,6 +452,7 @@ fn read_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured {
                 );
             }
         }
+        drop(holders);
         at = Some(At {
             evaluation,
             state,
@@ -770,12 +774,12 @@ fn carried(
     before: Option<At<'_>>,
     evaluation: &Evaluation,
     state: &ResolvedState,
+    holders: &Holders<'_>,
 ) -> (BTreeMap<String, Arc<Lazy>>, BTreeSet<String>) {
     let nothing = (BTreeMap::new(), BTreeSet::new());
     let Some(content) = &evaluation.content else {
         return nothing;
     };
-    let holders = holders(state.records());
     match (&content.base, before) {
         (StateBase::Evaluation(base), Some(before)) if *base == before.evaluation.id => {
             let At {
@@ -785,7 +789,7 @@ fn carried(
                 ..
             } = before;
             let earlier = self::holders(later.records());
-            let touched = touched(&content.delta, &[&holders, &earlier]);
+            let touched = touched(&content.delta, &[holders, &earlier]);
             match touched {
                 Some(touched) => {
                     known.retain(|body, _| !touched.contains(body.as_str()));
@@ -799,7 +803,7 @@ fn carried(
         (StateBase::Current(_), _) => {
             // A record only the finished design has is one the change takes away.
             let finished = self::holders(&ir.geometry);
-            let Some(touched) = touched(&content.delta, &[&holders, &finished]) else {
+            let Some(touched) = touched(&content.delta, &[holders, &finished]) else {
                 return nothing;
             };
             let ends = state
@@ -827,6 +831,7 @@ struct Room {
 fn step(
     ir: &CadIr,
     state: &ResolvedState,
+    holders: &Holders<'_>,
     left_out: &BTreeSet<&str>,
     ends: &BTreeSet<String>,
     known: &mut BTreeMap<String, Arc<Lazy>>,
@@ -846,22 +851,19 @@ fn step(
             unknown.entry(owner).or_default().insert(body.id.as_str());
         }
     }
-    if !unknown.is_empty() {
-        let held = holders(records);
-        for bodies in unknown.values() {
-            let fresh = alone(records, &held, bodies);
-            room.faces = room.faces.checked_sub(fresh.faces.len())?;
-            let size = crate::ir_retain::identities(&fresh).len();
-            let lazy = Arc::new(Lazy::new(fresh));
-            match room.waiting.checked_sub(size) {
-                Some(left) => room.waiting = left,
-                None => {
-                    lazy.of(ir);
-                }
+    for bodies in unknown.values() {
+        let fresh = alone(records, holders, bodies);
+        room.faces = room.faces.checked_sub(fresh.faces.len())?;
+        let size = crate::ir_retain::identities(&fresh).len();
+        let lazy = Arc::new(Lazy::new(fresh));
+        match room.waiting.checked_sub(size) {
+            Some(left) => room.waiting = left,
+            None => {
+                lazy.of(ir);
             }
-            for body in bodies {
-                known.insert((*body).to_owned(), Arc::clone(&lazy));
-            }
+        }
+        for body in bodies {
+            known.insert((*body).to_owned(), Arc::clone(&lazy));
         }
     }
     Some(
