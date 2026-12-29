@@ -78,7 +78,8 @@ the outline. An outline with unsolved curves, or a sketch with text, stops that 
   hold exact shapes and no feature history, so the design has solids and surfaces only. The
   file must start with the usual Parasolid header lines. A file of a Parasolid version that
   can't be read yet, or one that is cut off, is refused with exit 1 and no design is written:
-  export it as an older Parasolid version, or as STEP.
+  export it as an older Parasolid version, or as STEP. An assembly keeps each part where it
+  stands; the report counts placed parts that could not be read.
 - OpenSCAD scripts (`.scad`) are evaluated by a built-in reader and written as SolidCraft
   parameters and features, not through STEP. See [OpenSCAD](openscad.md).
 - Circuit boards are read by `dutchman-electronics`, included beside the program in every

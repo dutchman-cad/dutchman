@@ -603,6 +603,8 @@ fn a_parasolid_assembly_keeps_each_part_where_it_stands() {
     use cadmpeg_registry::{build_encoder, Format as CodecFormat};
 
     let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    // The example lists its cube in a root of its own; this file gets another root.
+    ir.model.product_definitions.clear();
     let definition = |id: &str, kind| {
         let id = ProductDefinitionId::mint(id).unwrap();
         let mut definition = ProductDefinition::new(id, Storage::Embedded);
@@ -631,6 +633,7 @@ fn a_parasolid_assembly_keeps_each_part_where_it_stands() {
     let placed = Occurrence::new(top, pair.id.clone(), Some(Transform::identity()));
     ir.model.occurrences.push(placed);
     ir.model.product_definitions.extend([root, pair, cube]);
+    ir.finalize();
 
     let encoder = build_encoder(CodecFormat::Xt);
     let (_, target) = encoder.targets().default().unwrap();
@@ -695,6 +698,23 @@ fn a_parasolid_text_file_cut_off_in_the_middle_is_refused() {
 fn a_parasolid_binary_file_cut_off_in_the_middle_is_refused() {
     let bytes = std::fs::read(fixture("cylinder.x_b")).unwrap();
     parasolid_refusal("cut.x_b", &bytes[..bytes.len() / 2]);
+}
+
+/// The four bytes after the version name give the size of each record's user fields. The reader
+/// follows only files without any; past that it guesses at records, so no design may come of it.
+#[test]
+fn a_parasolid_binary_file_with_an_unreadable_header_is_refused() {
+    let mut bytes = std::fs::read(fixture("cylinder.x_b")).unwrap();
+    // The first match is in the header lines, the last one in the shape data.
+    let version = b"SCH_999_13006";
+    let at = bytes
+        .windows(version.len())
+        .rposition(|window| window == version)
+        .unwrap();
+    let count = at + version.len();
+    assert_eq!(&bytes[count..count + 4], &[0; 4]);
+    bytes[count + 3] = 1;
+    parasolid_refusal("user_fields.x_b", &bytes);
 }
 
 #[test]

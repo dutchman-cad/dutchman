@@ -583,6 +583,40 @@ fn edrawings_note(format: Format, report: &mut Report) {
     );
 }
 
+/// Says in plain words how many parts of a Parasolid assembly are missing from the design.
+/// cadmpeg's own notes name each one by its place in the file only.
+fn parasolid_parts_note(
+    format: Format,
+    losses: &[cadmpeg_ir::report::loss::LossNote],
+    report: &mut Report,
+) {
+    if format != Format::Parasolid {
+        return;
+    }
+    let missing = losses
+        .iter()
+        .filter(|note| {
+            note.code.namespace() == "xt" && note.code.local_code() == "assembly.instance-unplaced"
+        })
+        .fold(0_u64, |sum, note| {
+            sum.saturating_add(note.count.unwrap_or(1))
+        });
+    if missing == 0 {
+        return;
+    }
+    let what = if missing == 1 {
+        "1 placed part of this assembly could not be read and is left out".to_owned()
+    } else {
+        format!("{missing} placed parts of this assembly could not be read and are left out")
+    };
+    report.push_at(
+        Stage::Decode,
+        Severity::Dropped,
+        "components",
+        format!("{what}; compare the design with the original, or export the assembly as STEP and convert that instead"),
+    );
+}
+
 /// Says in the report that an Alibre part's body arrives as geometry only, when cadmpeg's reader
 /// produced no feature rows for it. A part with history rows reports what stopped per feature.
 fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
@@ -627,7 +661,7 @@ pub(crate) fn no_geometry_message(format: Format) -> String {
     }
     if format == Format::Parasolid {
         message.push_str(
-            "; it holds no solids or surfaces, or its Parasolid version can't be read yet. Export it as an older Parasolid version, or as STEP, and convert that instead",
+            "; it holds no solids or surfaces, is cut off, or is of a Parasolid version that can't be read yet. Export it again, as an older Parasolid version or as STEP, and convert the new file",
         );
     }
     if format == Format::CreoPart {
@@ -1111,7 +1145,8 @@ fn decode_native(
         && !meshes_only
         && !decode_report.geometry_transferred()
         && (!format.is_assembly() || format == Format::SolidEdgeAssembly)
-        && !has_assembly_content(&ir, &decode_report.losses)
+        // A Parasolid file holds every part it places, so placements without a shape are no design.
+        && (format == Format::Parasolid || !has_assembly_content(&ir, &decode_report.losses))
         && !has_sketch_content(&ir)
         && !onshape_history_without_final_shape(format, &ir)
     {
@@ -1159,6 +1194,7 @@ fn decode_native(
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
     edrawings_note(format, report);
+    parasolid_parts_note(format, &decode_report.losses, report);
     if format == Format::FreeCadDocument {
         crate::source_errors::record(&ir, report);
     }
@@ -1436,6 +1472,12 @@ fn undecoded_mesh_only_error(
         })
 }
 
+/// cadmpeg's words for a neutral binary Parasolid file whose records it could not follow to the end.
+const PARASOLID_BINARY_STOPS: [&str; 2] = [
+    "node framing stops at stream byte",
+    "no transmit header that node framing reads",
+];
+
 /// Refuse a Parasolid file that cadmpeg read only in part: one of a version whose layouts it does
 /// not know, or one that stops before its end. The bodies after that point are missing, so a
 /// design written from the rest would look complete and not be.
@@ -1459,11 +1501,14 @@ fn partial_parasolid_error(losses: &[cadmpeg_ir::report::loss::LossNote]) -> Opt
     }
     stopped
         .or_else(|| coded("source.bare-stream-unframed"))
-        // Neutral binary files have no code of their own for a stop, only this wording.
+        // Neutral binary files have no code of their own for a stop, or for a header that can't be
+        // read (cadmpeg then guesses at records by their shape), only this wording.
         .or_else(|| {
-            losses
-                .iter()
-                .find(|note| note.message.contains("node framing stops at stream byte"))
+            losses.iter().find(|note| {
+                PARASOLID_BINARY_STOPS
+                    .iter()
+                    .any(|words| note.message.contains(*words))
+            })
         })
         .map(|note| incomplete_parasolid(&note.message))
 }
@@ -1471,7 +1516,7 @@ fn partial_parasolid_error(losses: &[cadmpeg_ir::report::loss::LossNote]) -> Opt
 /// Recovery advice for a Parasolid file whose end, or whose structure, could not be read.
 fn incomplete_parasolid(cause: &str) -> Error {
     Error::Decode(format!(
-        "This Parasolid file looks incomplete, or holds data that can't be read yet. Export it again from the program that made it, or export a STEP file, and convert the new file. Reader detail: {cause}"
+        "This Parasolid file looks incomplete, or holds data that can't be read yet. Export it again from the program that made it, as an older Parasolid version or as STEP, and convert the new file. Reader detail: {cause}"
     ))
 }
 
@@ -3394,6 +3439,126 @@ mod tests {
             super::no_geometry_message(crate::Format::AlibreAssembly).contains("component files")
         );
         assert!(refusal.contains("Export a STEP file from Alibre Design"));
+    }
+
+    fn parasolid_loss(code: &str, message: &str) -> cadmpeg_ir::report::loss::LossNote {
+        use cadmpeg_ir::report::loss::{LossKind, LossNamespace, LossNote, LossTaxonomy};
+        LossNote::new(
+            LossKind::namespaced(
+                LossNamespace::new("xt").unwrap(),
+                code,
+                LossTaxonomy::GeometryNotTransferred,
+            ),
+            message,
+        )
+    }
+
+    /// The refusal of a Parasolid file that reads with `losses`, each a code and a message.
+    fn parasolid_refusal(losses: &[(&str, &str)]) -> Option<String> {
+        let notes: Vec<_> = losses
+            .iter()
+            .map(|(code, message)| parasolid_loss(code, message))
+            .collect();
+        super::partial_parasolid_error(&notes).map(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_parasolid_file_read_in_part_says_what_stopped_the_reader() {
+        const VERSION: &str = "Parasolid version can't be read yet";
+        const INCOMPLETE: &str = "looks incomplete";
+        let unknown = "kernel.schema-base-unestablished";
+        let stopped = "source.text-stream-stopped";
+        for (losses, expected) in [
+            (
+                vec![(unknown, "the stream declares schema base 99001")],
+                VERSION,
+            ),
+            (
+                vec![
+                    (unknown, "the text stream declares schema base 99001"),
+                    (stopped, "stops: it has no established field lists"),
+                ],
+                VERSION,
+            ),
+            // A version read by assumption, cut off: the cut is what stopped it.
+            (
+                vec![
+                    (stopped, "stops: the stream ends before the terminator"),
+                    (unknown, "the stream declares schema base 30200"),
+                ],
+                INCOMPLETE,
+            ),
+            (vec![(stopped, "a token is not a value")], INCOMPLETE),
+            (
+                vec![("source.bare-stream-unframed", "does not convert")],
+                INCOMPLETE,
+            ),
+            (
+                vec![(
+                    "topology.not-transferred",
+                    "node framing stops at stream byte 812; later nodes are not transferred",
+                )],
+                INCOMPLETE,
+            ),
+            (
+                vec![(
+                    "topology.not-transferred",
+                    "the stream opens with no transmit header that node framing reads; its node",
+                )],
+                INCOMPLETE,
+            ),
+        ] {
+            let message = parasolid_refusal(&losses).unwrap();
+            assert!(message.contains(expected), "{losses:?}: {message}");
+            assert!(message.contains("older Parasolid version"), "{message}");
+            assert!(message.contains("STEP"), "{message}");
+        }
+        // A file read whole keeps its losses in the report and converts.
+        assert_eq!(parasolid_refusal(&[]), None);
+        assert_eq!(
+            parasolid_refusal(&[
+                (
+                    "source.kernel-dialect-unverified",
+                    "the schema is unverified"
+                ),
+                (
+                    "kernel.schema-fields-assumed",
+                    "read with other field lists"
+                ),
+                (
+                    "topology.not-transferred",
+                    "EDGE at stream byte 5 is omitted"
+                ),
+            ]),
+            None
+        );
+    }
+
+    #[test]
+    fn parasolid_parts_left_out_are_counted_in_plain_words() {
+        let unplaced = || parasolid_loss("assembly.instance-unplaced", "INSTANCE at byte 7");
+        let other = || parasolid_loss("assembly.placement-assumed", "INSTANCE at byte 9");
+        for (losses, expected) in [
+            (vec![], None),
+            (vec![other()], None),
+            (vec![unplaced(), other()], Some("1 placed part ")),
+            (vec![unplaced(), unplaced()], Some("2 placed parts ")),
+        ] {
+            let mut report = crate::Report::default();
+            super::parasolid_parts_note(crate::Format::Parasolid, &losses, &mut report);
+            let Some(expected) = expected else {
+                assert!(report.losses().is_empty());
+                continue;
+            };
+            assert_eq!(report.losses().len(), 1);
+            let loss = report.losses().first().unwrap();
+            assert_eq!(loss.severity, crate::Severity::Dropped);
+            assert!(loss.detail.starts_with(expected), "{}", loss.detail);
+        }
+        // Other formats report their own missing parts.
+        let mut report = crate::Report::default();
+        super::parasolid_parts_note(crate::Format::Step, &[unplaced()], &mut report);
+        assert!(report.losses().is_empty());
     }
 
     #[test]
