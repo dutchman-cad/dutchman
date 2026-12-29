@@ -739,7 +739,7 @@ fn local_components_with(
                 );
                 if let Some(note) = assembly::picked_place::note_unsplit(&model.ir) {
                     report.push_coded(
-                        Severity::Info,
+                        Severity::Degraded,
                         "components",
                         "history/profile-position-unusable",
                         note,

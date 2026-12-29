@@ -1730,7 +1730,7 @@ fn local_components_in_document(
         .unwrap_or_default();
     if let Some(note) = picked_place::note(&model.ir, &unproven) {
         report.push_coded(
-            Severity::Info,
+            Severity::Degraded,
             "components",
             "history/profile-position-unusable",
             note,
