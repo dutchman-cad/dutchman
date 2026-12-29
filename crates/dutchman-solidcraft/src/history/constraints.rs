@@ -349,6 +349,7 @@ impl Mapper<'_, '_> {
                 "rectangular_pattern" | "circular_pattern" | "linear_pattern" => "requires resolved matching instances, no driving count or span parameters, and at most 500 instances per direction",
                 "offset" => "requires pairs of parallel lines, or of concentric circles or arcs, at the stated distance; concentric pairs need SolidCraft 0.69.0 or newer",
                 "projected_copy" => "requires matching resolved point or curve carriers; no external projection link can be reconstructed",
+                "tangent" => "requires two curves that touch in the source; where they don't, SolidCraft 0.77 would move the sketch",
                 "spline_group" => "SolidCraft has no source spline helper group constraint",
                 "text_frame" | "text_path" | "text" => "the source text has no mapped SolidCraft text link",
                 "group" => "SolidCraft has no source construction handle constraint",
@@ -1491,6 +1492,22 @@ impl Mapper<'_, '_> {
         let (a, b) = pairs.next()?;
         if pairs.next().is_some() {
             return None;
+        }
+        // Where the two share an end point, their direction there is all the relation says.
+        let shared = [a.start, a.end]
+            .into_iter()
+            .flatten()
+            .any(|p| [b.start, b.end].contains(&Some(p)));
+        if kind == "tangent" && !shared {
+            let free = |curve: &Curve| matches!(curve.kind, "spline" | "conic");
+            let beside = match (free(a), free(b)) {
+                (false, true) => Some((a.index, b.index)),
+                (true, false) => Some((b.index, a.index)),
+                _ => None,
+            };
+            if beside.is_some_and(|(round, free)| !super::touch::touch(self.builder, round, free)) {
+                return None;
+            }
         }
         let kind = if kind == "tangent" && a.kind == "line" && b.kind == "line" {
             "collinear"
@@ -2903,6 +2920,41 @@ mod tests {
         ));
         assert!(loss.detail.contains("[#4]"), "{}", loss.detail);
         assert!(loss.detail.ends_with("; its geometry is exact"));
+    }
+
+    /// SolidCraft 0.77 moves a circle until it touches the spline it is tangent to.
+    #[test]
+    fn a_tangent_to_a_spline_is_kept_only_where_the_two_touch_in_the_source() {
+        let pole = |u: f64, v: f64| json!({"u": u, "v": v});
+        let spline = entity(
+            "s",
+            json!({"kind": "nurbs", "curve": {"degree": 3, "periodic": false,
+                "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 2.0, 2.0, 2.0],
+                "poles": {"kind": "polynomial", "points": [pole(-10.0, 9.0), pole(-6.0, 0.0),
+                    pole(0.0, 0.0), pole(6.0, 0.0), pole(10.0, 9.0)]}}}),
+        );
+        for (height, kept) in [(2.0, true), (1.5, false)] {
+            let circle = entity(
+                "round",
+                json!({"kind": "circle", "center": {"u": 0.0, "v": height}, "radius": 2.0}),
+            );
+            let model = json!({"sketch_constraints": [{"id": "f3d:model:sketch-constraint#1",
+                "sketch": SKETCH, "definition": {"kind": "tangent", "first": "s", "second": "round"}}]});
+            let ctx = Context::testing(&model);
+            let (mut builder, mut report) = (Builder::default(), Report::default());
+            for row in [&spline, &circle] {
+                builder.entity(row, &mut report).unwrap();
+            }
+            let out = map(SKETCH, "sketch \"Base\"", &ctx, &mut builder, &mut report);
+            let tangents = out.iter().filter(|row| row["type"] == "tangent").count();
+            assert_eq!(tangents, usize::from(kept), "{out:?}");
+            assert_eq!(report.losses().len(), usize::from(!kept));
+            if let Some(loss) = report.losses().first() {
+                assert!(loss
+                    .detail
+                    .contains("tangent: requires two curves that touch"));
+            }
+        }
     }
 
     #[test]

@@ -76,6 +76,7 @@ mod targets;
 mod thin;
 mod thin_loft;
 mod thread;
+mod touch;
 mod unchanged_end;
 mod unchanged_step;
 mod wire;

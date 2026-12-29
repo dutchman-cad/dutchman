@@ -1833,8 +1833,10 @@ For SolidCraft 0.77 targets, we keep design format 23, the 0.18.2 floor, and eve
 existing writer gate. SolidCraft 0.77 saves its own designs in a newer format and still
 opens ours. A line, circle, or arc that is tangent to a spline, conic, or ellipse now
 really touches it, so a sketch with such a tangent can move when the design opens;
-SolidCraft then names the sketch and the distance. An Extrude cut that misses one of its
-target bodies now says so.
+SolidCraft then names the sketch and the distance. We therefore keep such a tangent only
+where the two touch in the source to within 0.001 mm or share an end point, for every
+target, and name the ones left out. An Extrude cut that misses one of its target bodies
+now says so.
 
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed

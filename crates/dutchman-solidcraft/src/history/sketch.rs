@@ -1135,6 +1135,11 @@ impl Builder {
     }
 
     /// The index a newly appended helper curve will have.
+    /// The curve at `index` as it is written.
+    pub(super) fn written(&self, index: usize) -> Option<&Value> {
+        self.curves.get(index)
+    }
+
     pub(crate) fn curve_count(&self) -> usize {
         self.curves.len()
     }
