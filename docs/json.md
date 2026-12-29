@@ -369,10 +369,6 @@ geometry of that component.
 plane, axis, or point of another component where the step states it or where the components are
 now, and says why that isn't certain to be its place. The step doesn't stop for this, but it can
 for another reason: a revolve that ends at a plane isn't supported yet.
-`history/profile-position-unusable` (Info, subject `components`) names up to three steps, and counts
-the others, for which the file states where the profile's sketch was when the profile was picked,
-but that is not a position, the stored result doesn't show where the step's own component was then,
-or the design isn't split into its components. The sketch is placed as if the file didn't state it.
 `design-history/text-left-out` (Degraded, subject the sketch's name) says a sketch was converted
 without the letters of one of its texts, and names what the source doesn't state. Its other curves
 are kept, and a step that takes those letters is not converted.

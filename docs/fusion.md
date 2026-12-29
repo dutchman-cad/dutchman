@@ -851,25 +851,6 @@ component that only a motion link moves gets no note. When the position isn't ce
   and the report says that it isn't certain.
 - **For a sketch,** see [the rules for each component's history](#components).
 
-Fusion can store where the two components were when an extrude or revolve took its profile from
-another component's sketch. When cadmpeg states that position (`f3d:ProfilePlacement`), the sketch
-goes into the part there, and the current positions don't count. The axis of a revolve is a line of
-a sketch in the same component, and moves with the sketch.
-
-- The position is stated in the component that the step belongs to. When that isn't the part's own,
-  it counts only if the step made a face along every line and arc of the profile there (for a
-  revolve, a cylinder or flat face about its axis for every line, and the first and last face of a
-  part turn), and no other place that the rules for a step without a stated position try fits. A
-  sketch of the part's own component stays where the part draws it.
-- A stated position isn't used when it isn't a plain move and turn, or when the new faces don't
-  prove where it leads in the part. The sketch then goes where it would without one, and the report
-  names the step (`history/profile-position-unusable`).
-- A part holds each sketch once. When its steps need one sketch at different places, the first step
-  whose place is known decides, and the history stops at the first other step that needs it
-  elsewhere. Suppressed and rolled-back steps don't count. A step without a stated position needs
-  the sketch where the components are now.
-- When a profile names a component and no position is stated, the history stops at the step.
-
 ## Sketch text
 
 Fusion sketch text maps to SolidCraft sketch text, and SolidCraft sets the letters. The words,
