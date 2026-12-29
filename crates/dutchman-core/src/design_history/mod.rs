@@ -80,6 +80,7 @@ mod shape_binder;
 mod sheet;
 mod sheet_boundary;
 mod sketch;
+mod sketch_origin;
 mod spatial;
 mod spatial_profiles;
 mod split;
@@ -715,7 +716,14 @@ fn project_planned<'a>(
     plan.body_targets = body_targets;
     // Attached sketches may pick a linked plane rather than carry a second copy of its solved
     // frame. Give the sketch reader the same proven plane.
-    let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
+    let mut sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
+    sketches.origins = sketch_origin::read(
+        ir,
+        design,
+        &plan.order.members,
+        || plan.datum_planes(),
+        &outputs_index,
+    );
     let binder = parameters::Binder::new(design);
     plan.stored_regions = stored_profile::collect(&plan, &sketches, &binder, &outputs_index);
     outputs_index.release_states();
@@ -1471,6 +1479,30 @@ impl<'a> Plan<'a> {
             .into_iter()
             .flatten()
             .filter_map(|row| self.input_topologies.get(*row))
+    }
+
+    /// The frames of the timeline's datum planes, as their rows state them.
+    fn datum_planes(&self) -> Vec<Value> {
+        let mut frames = Vec::new();
+        for id in &self.order.members {
+            let Some(feature) = self.features.get(id) else {
+                continue;
+            };
+            if feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                != Some("datum")
+            {
+                continue;
+            }
+            let Ok(projected) = datum::project_in(feature, self) else {
+                continue;
+            };
+            if kind(&projected) == Some("datum_plane") {
+                frames.extend(projected.pointer("/value/frame").cloned());
+            }
+        }
+        frames
     }
 
     /// The datum features whose linked plane is proven, by their place in the design's feature
