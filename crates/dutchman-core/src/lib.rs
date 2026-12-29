@@ -240,7 +240,7 @@ pub use report::{
     FeatureStatus, Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, MissingBody,
     MissingGeometry, MissingReason, Mode, Outcome, OutputMatch, PartHistory, PreviewArea,
     PreviewSize, Report, RestImported, Severity, Size, SourceError, Stage, VolumeDifference,
-    HISTORY_CUT,
+    CONVERTED_MESH, HISTORY_CUT,
 };
 pub use source_shape::{ShapeSource, SourceShape, SourceSolid};
 

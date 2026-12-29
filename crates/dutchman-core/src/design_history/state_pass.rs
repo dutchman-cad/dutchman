@@ -14,9 +14,9 @@ use serde_json::{json, Value};
 use crate::state_parts::Parts;
 
 use super::json::{kind, payload, state_input_after, text};
-use super::states::{StateIndex, Touched};
+use super::states::{splitting_faces, StateIndex, Touched};
 use super::{
-    body, construction, consumed_picks, extent, hole, imported, loft, ops, pattern,
+    body, construction, consumed_picks, extent, hole, imported, loft, meshes, ops, pattern,
     pinned_selections, Plan, EXTRUDE_FACE_SELECTIONS,
 };
 
@@ -110,6 +110,7 @@ pub(super) fn read(
         .collect();
     let windows = index.windows(&producers);
     let first_import = imported::first(plan);
+    let converts_meshes = meshes::any_conversion(plan);
 
     let mut reads = Vec::new();
     let mut holes = Vec::new();
@@ -198,6 +199,7 @@ pub(super) fn read(
     let mut result_bodies: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     let mut steps = BTreeMap::new();
     let mut stored_inputs = BTreeSet::new();
+    let mut large_inputs = BTreeSet::new();
     let mut proven_joins = BTreeMap::new();
     let mut removed_bodies = BTreeMap::new();
     let mut touched_bodies = BTreeMap::new();
@@ -212,6 +214,7 @@ pub(super) fn read(
     let mut step_changes = BTreeMap::new();
     let mut datum_inputs = BTreeSet::new();
     let mut imports = imported::Answers::default();
+    let mut mesh_steps = BTreeMap::new();
     for (_, read) in reads {
         match read {
             Read::Input(at) => {
@@ -222,6 +225,8 @@ pub(super) fn read(
                         parts.share(&mut input);
                     }
                     inputs.insert(at, input);
+                } else if takes_a_part(plan, id) && index.large_input(id) {
+                    large_inputs.insert(id.clone());
                 }
             }
             Read::Axis(at) => {
@@ -389,6 +394,11 @@ pub(super) fn read(
                 if first_import.is_some_and(|first| at >= first) {
                     imports.read(plan, index, id);
                 }
+                if converts_meshes {
+                    if let Some(shown) = meshes::read(plan, index, id) {
+                        mesh_steps.insert(id.clone(), shown);
+                    }
+                }
                 // Read here, while the states are at hand. Whether the producer it names made
                 // several bodies is only known once every producer is read.
                 if plan.named_targets(id).next().is_some() {
@@ -468,6 +478,7 @@ pub(super) fn read(
         }
     }
     plan.stored_inputs = stored_inputs;
+    plan.large_inputs = large_inputs;
     plan.proven_joins = proven_joins;
     plan.removed_bodies = removed_bodies;
     plan.touched_bodies = touched_bodies;
@@ -483,6 +494,7 @@ pub(super) fn read(
     plan.step_changes = step_changes;
     plan.collect_pinned_faces(&extents, extent_faces);
     imported::prepare(plan, index.document(), &imports);
+    meshes::settle(plan, &mesh_steps);
     index.release_states();
     Answers {
         steps,
@@ -537,6 +549,29 @@ fn moved_bodies(index: &StateIndex<'_>, id: &str, step: &Value) -> Result<Touche
 
 fn links_a_datum(plan: &Plan<'_>, id: &str) -> bool {
     operation(plan, id).is_some_and(|operation| operation.pointer("/value/link").is_some())
+}
+
+/// Whether the feature can be read from only the bodies it picks or changes, where its input state
+/// is too large to sample whole. Every reader of these steps' rows heeds what such a row leaves
+/// out. A hole that states no target body would compare the two whole states instead. A split of
+/// bodies needs only the faces that split them, and a Combine only the list of bodies.
+fn takes_a_part(plan: &Plan<'_>, id: &str) -> bool {
+    id.starts_with("f3d:")
+        && !plan.has_unread_hole_targets(id)
+        && operation(plan, id).is_some_and(|operation| {
+            matches!(
+                kind(operation),
+                Some(
+                    "extrude"
+                        | "hole"
+                        | "fillet"
+                        | "chamfer"
+                        | "move_faces"
+                        | "delete_faces"
+                        | "combine"
+                )
+            ) || splitting_faces(operation).is_some()
+        })
 }
 
 /// Whether the feature picks bodies of its input state, and no faces or edges.

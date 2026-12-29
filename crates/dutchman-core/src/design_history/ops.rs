@@ -1126,7 +1126,14 @@ fn one_body_before(feature: &str, plan: &Plan) -> bool {
         let Some(operation) = row.pointer("/definition/operation") else {
             return false;
         };
-        if matches!(kind(operation), Some("sketch" | "datum")) || plan.constructions.contains(id) {
+        if matches!(kind(operation), Some("sketch" | "datum"))
+            || plan.constructions.contains(id)
+            || plan.meshes.left_out.contains_key(id)
+        {
+            continue;
+        }
+        if let Some(solids) = plan.meshes.converted.get(id) {
+            bodies = bodies.saturating_add(solids.bodies.len());
             continue;
         }
         match super::suppressed(row) {
@@ -4436,6 +4443,12 @@ fn base_shape_edges<'a>(
             );
         }
     }
+    if !crate::state_parts::holds_every_face(state) {
+        return Err(
+            "the model before it is too large to read whole, so all of its base edges are not known"
+                .into(),
+        );
+    }
     let owners = state
         .get("face_owners")
         .and_then(Value::as_array)
@@ -4492,6 +4505,9 @@ fn picked_face<'a>(pick: &'a Value, state: &'a Value) -> Result<Option<&'a str>,
         .iter()
         .any(|key| pick.get(*key).is_some_and(|v| !v.is_null()))
     {
+        return Err(UNKNOWN.into());
+    }
+    if resolved.is_empty() && !crate::state_parts::holds_every_face(state) {
         return Err(UNKNOWN.into());
     }
     let named: Vec<&str> = if resolved.is_empty() {
@@ -4699,6 +4715,9 @@ fn segment_witness(pick: &Value) -> Option<Value> {
     Some(json!({"start":start,"end":end}))
 }
 
+/// Why an edge pick stays open that only its name or its shape could settle.
+const READ_IN_PART: &str = "its edge pick names no edge of the bodies read before this step, and the model there is too large to read whole; this is not supported yet";
+
 // Resolve only whole edges in the consumer's stored input state. A native name is
 // provenance, never an edge id; geometry must identify exactly one member.
 pub(super) fn resolve_blend_edge<'a>(
@@ -4743,6 +4762,9 @@ pub(super) fn resolve_blend_edge<'a>(
         } else if !ids.is_empty() {
             return Err("its whole-edge pick resolves to multiple edges".into());
         }
+    }
+    if kind(target) != Some("edge") && !crate::state_parts::holds_every_face(state) {
+        return Err(READ_IN_PART.into());
     }
     let names = state.get("entity_names").and_then(Value::as_array);
     let named = |id: &str, name: &Value| {
@@ -4919,6 +4941,9 @@ pub(super) fn witnessed_edge<'a>(
         .get("witness")
         .filter(|v| !v.is_null())
         .ok_or("its edge pick states no geometry to find it in the model before it")?;
+    if !crate::state_parts::holds_every_face(state) {
+        return Err(READ_IN_PART.into());
+    }
     let samples = state
         .get("edge_geometry")
         .and_then(Value::as_array)
@@ -7922,7 +7947,15 @@ pub(super) fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, Stri
             return Ok(false);
         };
         // Sketches and datums cannot add a body, regardless of suppression.
-        if matches!(kind(operation), Some("sketch" | "datum")) {
+        if matches!(kind(operation), Some("sketch" | "datum"))
+            || plan.meshes.left_out.contains_key(id)
+        {
+            continue;
+        }
+        if let Some(solids) = plan.meshes.converted.get(id) {
+            count = count
+                .checked_add(solids.bodies.len())
+                .ok_or("its body count exceeds the limit")?;
             continue;
         }
         match super::suppressed(row)? {

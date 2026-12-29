@@ -647,6 +647,14 @@
     "source": "Features 1–{count} are editable; from {from} on, the part is one imported body.",
     "text": "Features 1–{count} sind bearbeitbar; ab {from} ist das Teil ein importierter Körper."
   },
+  "result.rest_mesh_one": {
+    "source": "1 feature is editable, but not the converted mesh; from {from} on, the part is one imported body.",
+    "text": "1 Feature ist bearbeitbar, das umgewandelte Netz aber nicht; ab {from} ist das Teil ein importierter Körper."
+  },
+  "result.rest_mesh_many": {
+    "source": "{count} features are editable, but not the converted mesh; from {from} on, the part is one imported body.",
+    "text": "{count} Features sind bearbeitbar, das umgewandelte Netz aber nicht; ab {from} ist das Teil ein importierter Körper."
+  },
   "left.label_2": {
     "source": "From this computer",
     "text": "Von diesem Computer"

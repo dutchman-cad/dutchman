@@ -399,6 +399,7 @@ fn checked_whole(
             body_unchecked: false,
             reapplied: false,
             final_body: false,
+            converted_mesh: false,
             inferred: None,
             stated: None,
         })

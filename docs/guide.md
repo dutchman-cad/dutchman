@@ -1642,6 +1642,13 @@ history body for that feature, or its final body when no later feature changes i
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts, and extrudes with no stored result still stop there.
 
+A Fusion Convert Mesh whose solid the file stores right after it is written as an Import of that
+solid. Its row is `mapped` with `converted_mesh: true`, and the Degraded loss
+`history/converted-mesh-stored` says that the mesh isn't in the converted design. The step needs a
+feature, so `history.needing` counts it, but `history.rebuilt` doesn't: don't call it rebuilt or
+editable. The steps on the mesh before it are `left_out`. When nothing else maps, the status is
+`flattened`.
+
 A sketch whose plane or 3D curves the source does not state, or a Fusion Sketch item with no
 plane or curves that could be read, is left out with the Degraded loss `history/sketch-unresolved` instead
 of stopping the history. Where only the plane or 3D curves are not stated, later features that
@@ -2103,7 +2110,8 @@ In German mode, the desktop also translates plain-language result notes, report 
 The app groups completed results so you can review both successes and problems:
 
 - **Converted perfectly** means the full feature history rebuilt and shape verification
-  passed. Features reapplied to a rebuilt body count as retained history. Info notes do
+  passed. Features reapplied to a rebuilt body count as retained history. A
+  converted mesh doesn't: its solid is only stored. Info notes do
   not disqualify a file. Use **Open** beside a file to open its output
   in SolidCraft.
 - **Real problems** include shape differences, missing geometry, missing placements, and history

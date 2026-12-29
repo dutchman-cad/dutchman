@@ -1459,6 +1459,13 @@ history body for that feature, or its final body when no later feature changes i
 Degraded loss `history/curved-end-imported` keeps the refusal reason, and later features
 continue. Joins, cuts and extrudes with no stored result still stop there.
 
+A Fusion Convert Mesh whose solid the file stores right after it is written as an Import of that
+solid. Its row is `mapped` with `converted_mesh: true`, and the Degraded loss
+`history/converted-mesh-stored` says that the mesh isn't in the converted design. The step needs a
+feature, so `history.needing` counts it, but `history.rebuilt` doesn't: don't call it rebuilt or
+editable. The steps on the mesh before it are `left_out`. When nothing else maps, the status is
+`flattened`.
+
 A loft section reported as a native profile with no resolved boundary or point
 cannot supply an editable section. Keep the reported loss; do not infer a face or
 point from the final body or interpret its native identifier. Resolved terminal

@@ -56,8 +56,10 @@ mod hole;
 mod hole_controls;
 mod imported;
 mod json;
+mod large_inputs;
 pub(crate) mod left_out;
 mod loft;
+pub(crate) mod meshes;
 mod native_picks;
 pub mod omitted;
 mod ops;
@@ -275,6 +277,10 @@ pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
 pub const CODE_UNPLACED_PLANE: &str = "design-history/unplaced-plane-left-out";
 /// The loss code of a step left out because it makes construction geometry only.
 pub const CODE_CONSTRUCTION_STEP: &str = "design-history/construction-step";
+/// The loss code of a step left out because it works on a mesh that is converted later.
+pub const CODE_MESH_STEP: &str = "design-history/mesh-step";
+/// The property of a row that says why such a step is left out.
+pub const MESH_STEP: &str = "mesh_step";
 
 /// A sweep or loft whose source states no body form was written as a solid.
 pub const CODE_BODY_FORM: &str = "design-history/body-form-unstated";
@@ -488,6 +494,34 @@ pub(crate) fn project_doubting(
     };
     let planned = project_planned(ir, &design, &rewritten, report);
     planned.map(|(rows, projected, _)| (rows, projected))
+}
+
+/// How much a document needs a row of a state that is too large to sample whole, the most first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Need {
+    /// A step stops without it, or keeps an operand open.
+    Sure,
+    /// A step has a pick that such a row may settle. Only reading it shows whether it does.
+    Possible,
+}
+
+/// Whether a step of `ir` needs a row of a state that is too large to sample whole, and there is
+/// one to read.
+pub(crate) fn needs_a_large_row(ir: &CadIr, doubts: &states::Doubts) -> Option<Need> {
+    let fusion = |id: &str| id.starts_with("f3d:");
+    if !ir.design.features.iter().any(|f| fusion(f.id.as_str()))
+        || !states::may_store_a_large_state(ir)
+    {
+        return None;
+    }
+    let design = history_design(ir).ok()?;
+    let rewritten = Rewritten {
+        doubts: doubts.allowing(states::Allowance::Trial),
+        ..Rewritten::default()
+    };
+    let mut unsaid = Report::default();
+    let (_, _, plan) = project_planned(ir, &design, &rewritten, &mut unsaid)?;
+    plan?.short_of_rows
 }
 
 /// Whether `subject`, as a source diagnostic states it, is the identity of the step `id`:
@@ -717,6 +751,20 @@ fn project_planned<'a>(
     let sketches = sketch::Sketches::with_linked_planes(design, &plan.linked_planes());
     let binder = parameters::Binder::new(design);
     plan.stored_regions = stored_profile::collect(&plan, &sketches, &binder, &outputs_index);
+    let faces = ir.geometry.faces.iter().map(|face| face.id.as_str());
+    let edges = ir.geometry.edges.iter().map(|edge| edge.id.as_str());
+    let finals: BTreeSet<&str> = faces.chain(edges).collect();
+    large_inputs::read(&mut plan, &outputs_index, &sketches, &binder, &finals);
+    if rewritten.doubts.allowance() == states::Allowance::Trial {
+        // The caller only asks what was found up to here.
+        let nothing = Projected {
+            features: 0,
+            sketches: 0,
+            unprojected: 0,
+            stated: BTreeMap::new(),
+        };
+        return Some((Value::Null, nothing, Some(plan)));
+    }
     outputs_index.release_states();
     for id in &plan.order.members {
         // A step refused since the states were read stays, with its reason.
@@ -833,7 +881,9 @@ fn project_planned<'a>(
                         .filter_map(Value::as_str)
                         .map(str::to_owned)
                         .collect::<Vec<_>>()
-                });
+                })
+                // So does a conversion of a mesh, in the row alone.
+                .or_else(|| Some(plan.meshes.converted.get(id)?.bodies.clone()));
             let named = held.is_none();
             let step = steps.get(id);
             let mut outputs = held.unwrap_or_else(|| {
@@ -914,10 +964,20 @@ struct Plan<'a> {
     references: BTreeMap<String, Result<String, String>>,
     /// The steps of meshes only that no later step can use.
     idle_meshes: BTreeSet<String>,
+    /// The conversions of meshes to solids that come over, and the steps on those meshes.
+    meshes: meshes::Meshes,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     /// Unread joins whose stored input state holds a body, cannot be read or is ambiguous.
     stored_inputs: BTreeSet<String>,
+    /// Steps whose stored input state is too large to sample whole, and that can be read from the
+    /// bodies they work on.
+    large_inputs: BTreeSet<String>,
+    /// Why such a step has no input row, for the ones that need it.
+    unread_inputs: BTreeMap<String, states::Unread>,
+    /// How much the first row of [`Plan::large_inputs`] that a limit kept from being read is
+    /// needed.
+    short_of_rows: Option<Need>,
     /// Features with an earlier possible body producer in their component.
     after_possible_body: BTreeSet<String>,
     /// Positions in `input_topologies` by the feature that reads the state, built at the first
@@ -1372,6 +1432,9 @@ impl<'a> Plan<'a> {
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             stored_inputs: BTreeSet::new(),
+            large_inputs: BTreeSet::new(),
+            unread_inputs: BTreeMap::new(),
+            short_of_rows: None,
             after_possible_body,
             input_index: OnceCell::new(),
             input_topology_limit_exceeded: false,
@@ -1403,6 +1466,7 @@ impl<'a> Plan<'a> {
             body_targets: body_targets::BodyTargets::default(),
             references: BTreeMap::new(),
             idle_meshes: BTreeSet::new(),
+            meshes: meshes::Meshes::default(),
             result_topologies: Vec::new(),
             made_flats: BTreeMap::new(),
             positions,
@@ -1800,6 +1864,28 @@ impl<'a> Plan<'a> {
             out.features.push(row);
             return;
         }
+        if let Some(reason) = self.meshes.left_out.get(id) {
+            let mut row = out.row(&header);
+            if let Some(properties) = row
+                .get_mut("source_properties")
+                .and_then(Value::as_object_mut)
+            {
+                properties.insert(MESH_STEP.into(), json!(reason));
+            }
+            let mut operation = native_operation("mesh step");
+            if let Some(value) = operation.get_mut("value").and_then(Value::as_object_mut) {
+                value.insert("projection_reason".into(), json!(reason));
+            }
+            set_operation(&mut row, operation);
+            report.push_coded(
+                Severity::Info,
+                &header.name,
+                CODE_MESH_STEP,
+                format!("the step was left out: {reason}"),
+            );
+            out.features.push(row);
+            return;
+        }
         // Assembly features do not change the part's body state. Their outcomes come
         // from the assembly mapper, including refusals, rather than stopping this history.
         // So is a joint the reader typed but could not decode. Its row is marked, so that the
@@ -2042,6 +2128,23 @@ impl<'a> Plan<'a> {
                     .map_err(Clone::clone),
                 None => ops::project(&normalized, id, self, sketches, binder),
             },
+        };
+        let built = match self.unread_inputs.get(id) {
+            Some(why) => {
+                let built = large_inputs::explained(built, why.reason());
+                // The writer has its own words for an operand that is still open, and a step can
+                // stop for another reason that the row would have settled.
+                if !matches!(&built, Err(reason) if reason == why.reason()) {
+                    report.push_coded(
+                        Severity::Info,
+                        &header.name,
+                        "design-history/input-too-large",
+                        why.reason(),
+                    );
+                }
+                built
+            }
+            None => built,
         };
         let built = built
             .and_then(|(definition, mut dependencies)| {

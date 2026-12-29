@@ -11,6 +11,7 @@ mod export;
 mod foreign;
 mod freecad;
 mod history_slice;
+pub(crate) mod large_rows;
 mod linked_copy;
 mod part_list;
 mod poses;
@@ -1122,10 +1123,13 @@ fn local_components_with_threads(
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
-    let components = local_components_in_document(
+    let mut components = local_components_in_document(
         model, external, threads, positions, report, &source, document,
     );
     drop(source);
+    if let Ok(Some((assembly, _))) = &mut components {
+        large_rows::share(assembly);
+    }
     if matches!(components, Ok(Some(_))) {
         // Each component has its own history now; the design's own sketches are still written.
         model.ir.keep_sketch_rows();
@@ -6014,6 +6018,19 @@ fn slice(
             }
         }
     }
+    // Only the states of the whole design say which component a converted mesh's solid is in.
+    if history {
+        for feature in &model.ir.design.features {
+            let id = feature.id.as_str();
+            if !keep.contains_key(id) || !crate::design_history::meshes::converts(feature) {
+                continue;
+            }
+            let row = rows.get(id).map(|entry| entry.row);
+            if let Some(why) = row.and_then(crate::design_history::meshes::refused_in_part) {
+                refused.entry(id.to_owned()).or_insert(why);
+            }
+        }
+    }
     // The steps this part takes over, and the sketches they use, become its own.
     for id in keep.keys() {
         let Some(entry) = rows.get(*id).filter(|entry| entry.arena == "features") else {
@@ -8530,6 +8547,18 @@ mod tests {
         others: usize,
         on_part: bool,
     ) -> (Model, Vec<&'static str>) {
+        with_a_visiting_step_of("test:", theirs, owner, places, others, on_part)
+    }
+
+    /// [`with_a_visiting_step`], with the ids of the steps as the reader `reader` writes them.
+    fn with_a_visiting_step_of(
+        reader: &str,
+        theirs: Vec<(u32, Value)>,
+        owner: &str,
+        places: &[Placement3x4],
+        others: usize,
+        on_part: bool,
+    ) -> (Model, Vec<&'static str>) {
         use crate::design_history::tests as design;
         let numbers: Vec<u32> = theirs.iter().map(|(n, _)| *n).collect();
         let mut features = vec![design::feature(
@@ -8655,7 +8684,13 @@ mod tests {
                 json!({"kind": "evaluation", "value": first_state})
             ),
         ]);
-        *model.ir = crate::test_products::read(&typed);
+        let read_by = |value: &Value| -> Value {
+            let steps = format!("{reader}design:feature#");
+            let text = value.to_string().replace("test:design:feature#", &steps);
+            serde_json::from_str(&text).unwrap()
+        };
+        *model.ir = crate::test_products::read(&read_by(&typed));
+        let document = read_by(&document);
         let slices = slicing::Index::value(&document).unwrap();
         let part = slice(
             &model,
@@ -8737,6 +8772,40 @@ mod tests {
         assert!(near_mm(&plane["origin"]["x"], 0.0), "{plane}");
         assert!(near_mm(&plane["origin"]["y"], 8.0), "{plane}");
         assert!(near_mm(&plane["x_axis"]["y"], -1.0), "{plane}");
+    }
+
+    #[test]
+    fn a_converted_mesh_of_another_component_never_visits_a_part() {
+        let converted = || {
+            json!({"kind": "mesh", "value": {
+                "source": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                    {"target": {"kind": "native", "value": {}},
+                     "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}}}]}},
+                "kind": {"kind": "convert", "value": {"method": {"kind": "faceted"}}},
+                "native_options": {}, "source_settings": {}}})
+        };
+        let id = "f3d:design:feature#2";
+        // The top component's place is the part's, so nothing else keeps the step out.
+        let (part, declined) =
+            with_a_visiting_step_of("f3d:", vec![(2, converted())], TOP, &[IDENTITY], 1, false);
+        assert!(
+            declined
+                .iter()
+                .any(|why| why.contains("conversion of a mesh")),
+            "{declined:?}"
+        );
+        // Neither history of the part holds it other than as a refused step.
+        let taken = |ir: &cadmpeg_ir::CadIr| {
+            ir.design.features.iter().any(|feature| {
+                feature.id.as_str() == id && crate::design_history::meshes::converts(feature)
+            })
+        };
+        assert!(!taken(&part.ir));
+        assert!(part
+            .configuration_geometry
+            .get(crate::WITH_VISITING_STEPS)
+            .is_none_or(|with| !taken(with)));
+        assert!(refusal(&part, id).is_some());
     }
 
     #[test]

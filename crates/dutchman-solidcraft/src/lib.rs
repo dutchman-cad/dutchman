@@ -679,6 +679,19 @@ impl SolidCraftWriter {
                     features: mapping.features,
                 }
             }
+            Ok(_) if only_converted_meshes(&mapping.features) => {
+                report.append(history_report);
+                report.push(
+                    Severity::Info,
+                    HISTORY,
+                    format!("flattened: {ONLY_CONVERTED_MESHES}"),
+                );
+                Outcome {
+                    mode: Mode::Import,
+                    check: Check::Flattened(ONLY_CONVERTED_MESHES.to_owned()),
+                    features: mapping.features,
+                }
+            }
             Ok(_) => {
                 report.append(history_report);
                 Outcome {
@@ -4548,6 +4561,19 @@ fn only_stored_geometry(features: &[FeatureOutcome]) -> bool {
             .all(|f| f.status != FeatureStatus::Mapped || f.kind == "stored_geometry")
 }
 
+/// Why a history whose only solids were converted from meshes counts as not rebuilt.
+const ONLY_CONVERTED_MESHES: &str = "none of its steps is rebuilt: the solid made from a mesh is inserted as the file stores it, and the mesh isn't in the converted design";
+
+/// Whether the mapped timeline holds converted meshes and nothing that is rebuilt.
+fn only_converted_meshes(features: &[FeatureOutcome]) -> bool {
+    features.iter().any(FeatureOutcome::is_converted_mesh)
+        && features.iter().all(|f| {
+            f.status != FeatureStatus::Mapped
+                || f.is_converted_mesh()
+                || f.kind == "stored_geometry"
+        })
+}
+
 /// The check of a design whose history mapped to no feature row, for `reason`. A source that
 /// holds a history only in its design layer (CADIR v11) has features nothing rebuilt: that is
 /// a stop, not a design without history.
@@ -5703,6 +5729,26 @@ impl SolidCraftWriter {
                     };
                     (written, outcome)
                 }
+                // Its imports are the design's own solids, whether or not a replay could say so.
+                (Ok(history), _)
+                    if only_converted_meshes(&mapping.features)
+                        && !matches!(checked, Some(verify::Outcome::Differs(_))) =>
+                {
+                    report.append(history_report);
+                    report.push(
+                        Severity::Info,
+                        HISTORY,
+                        format!("flattened: {ONLY_CONVERTED_MESHES}"),
+                    );
+                    let written = self.history_design(
+                        model,
+                        history,
+                        &step,
+                        final_live(history, model),
+                        self.should_stand_up(),
+                    )?;
+                    (written, flat(ONLY_CONVERTED_MESHES.to_owned()))
+                }
                 (Ok(history), _) => {
                     let written = self.history_design(
                         model,
@@ -5785,7 +5831,9 @@ impl SolidCraftWriter {
                 }
             };
             let (bytes, mut outcome) = written;
-            let flattened = mapping.result.is_err() || matches!(outcome.check, Check::Flattened(_));
+            // A converted mesh is written at its step, though nothing of it is rebuilt.
+            let flattened = mapping.result.is_err()
+                || matches!(&outcome.check, Check::Flattened(why) if why != ONLY_CONVERTED_MESHES);
             if flattened {
                 output_links::retain(
                     &mut outcome.features,
