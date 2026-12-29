@@ -239,11 +239,13 @@ fn moved_from_outside(
             break;
         };
         within = compose(&transform(row)?, &within);
-        inside.extend(
-            native(row)
-                .and_then(|record| record.get("record_index"))
-                .and_then(Value::as_u64),
-        );
+        // A design inserted in here keeps its number with its placement.
+        inside.extend(native(row).and_then(|record| {
+            record
+                .get("record_index")
+                .or_else(|| record.pointer("/placement_source/carrier_record_index"))?
+                .as_u64()
+        }));
         at = up(row);
     }
     let mut owners = Vec::<u64>::new();
@@ -2170,6 +2172,38 @@ mod tests {
         }
         // The stated pose left this part where its own pose has it.
         assert_eq!(place(json!([]), pose(7, json!([5])), -260.0, last), own);
+    }
+
+    #[test]
+    fn a_place_an_outer_design_states_for_a_nested_insertion_is_kept() {
+        for (stated, x) in [(7, 1450.0), (8, 1140.0)] {
+            let mut document = json!({"model": {"occurrences": [
+                occurrence("top", None, "top", 100.0),
+                occurrence("insert", Some("top"), "reference", 1000.0),
+                occurrence("owner", Some("insert"), "owner", 300.0),
+                occurrence("nested", Some("owner"), "nested-reference", 50.0)
+            ]}, "native": {"f3d": {"xref_references": [
+                {"id": "reference", "contained_poses": [{"contained_record_index": stated,
+                    "owner_record_indices": [5], "transform": at(35.0)}]},
+                {"id": "nested-reference", "placement_source": {"carrier_record_index": 7},
+                    "current_pose": {"transform": at(4.0)}}
+            ], "design_component_occurrences": [
+                {"id": "top", "record_index": 5},
+                {"id": "owner", "record_index": 6}
+            ]}}});
+            let last = crate::PartPositions::LastShown;
+            select(&empty_model(), &mut document, last, &mut Report::default()).unwrap();
+            let rows: Vec<_> = document["model"]["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .collect();
+            assert_eq!(
+                world_placements(&rows).unwrap()["nested"],
+                at(x),
+                "{stated}"
+            );
+        }
     }
 
     #[test]
