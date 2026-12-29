@@ -48,15 +48,25 @@ Get-FileHash dutchman-VERSION-x86_64-pc-windows-msvc.msi -Algorithm SHA256
 Get-Content dutchman-VERSION-x86_64-pc-windows-msvc.msi.sha256
 ```
 
-The installer needs no administrator rights. It installs `dutchman-gui.exe`, `dutchman.exe`,
-and `dutchman-mcp.exe` in `%LOCALAPPDATA%\Programs\Dutchman`, adds that folder to your user
+The wizard welcomes you, shows our license, and offers **Add a shortcut to the desktop**,
+which starts unchecked. On the finish page, **Open Dutchman now** starts checked; clear it
+if you want to open the app later. The installer needs no administrator rights. It installs
+`dutchman-gui.exe`, `dutchman.exe`, and `dutchman-mcp.exe` in `%LOCALAPPDATA%\Programs\Dutchman`, adds that folder to your user
 PATH, and adds **Dutchman Convert** to Start. Open a new terminal to use `dutchman --version`.
 Installed apps shows **Dutchman Convert**, its version, publisher **Dutchman CAD**, and icon.
 The programs carry their C runtime, so a fresh Windows needs no Visual C++ redistributable.
-Newer installers upgrade this copy in place; older versions are refused. Uninstall through
-Windows Settings removes the programs, shortcut, and PATH entry, and keeps
+Newer installers upgrade this copy in place and remember your desktop shortcut choice;
+older versions are refused. The install folder is fixed so desktop updates can find it.
+If Dutchman is running, the wizard offers to close it before replacing its files.
+Uninstall through Windows Settings removes the programs, shortcuts, and PATH entry, and keeps
 `%LOCALAPPDATA%\Dutchman` (including diagnostic logs) and the app's versioned settings in
 `%APPDATA%\Dutchman Convert VERSION\data`.
+
+For a silent install, use `msiexec /i "dutchman-VERSION-x86_64-pc-windows-msvc.msi" /qn /norestart`.
+It opens no app and adds no desktop shortcut by default. Add `ADDDESKTOPSHORTCUT=1` to request
+one. Upgrades, including silent desktop updates, keep the saved choice; use
+`ADDDESKTOPSHORTCUT=0` to clear it on an upgrade. The app's own updates, a repair, and
+an uninstall never open the app from the finish page.
 
 The [portable ZIP](#from-a-release-archive) remains available beside the installer. Choose
 one installation method; Scoop installations continue to update through Scoop.
