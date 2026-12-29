@@ -1104,8 +1104,8 @@ esac > "$last"
     }
 }
 
-/// SolidCraft keeps a design it opened. More questions about the same bytes get that copy; every
-/// other script, and one about other bytes, opens the design itself.
+/// SolidCraft keeps a design it opened, by its path and its bytes. More questions about the same
+/// bytes get that copy; every other script, and one about other bytes, opens the design itself.
 #[cfg(unix)]
 #[test]
 fn only_more_questions_about_the_same_design_get_its_opened_copy() {
@@ -1118,14 +1118,16 @@ fn only_more_questions_about_the_same_design_get_its_opened_copy() {
         format!(
             r#"#!/bin/sh
 if [ "$1" = --version ]; then echo "solidcraft-cli 0.75.0"; exit 0; fi
-opened="$SOLIDCRAFT_IMPORT_CACHE_DIR/opened-designs"
-if [ -f "$opened/design.sc" ]; then echo kept >> "{0}"; else echo opened >> "{0}"; fi
-mkdir -p "$opened"
-echo design > "$opened/design.sc"
 while [ $# -gt 0 ]; do
+  if [ "$1" = --in ]; then design=$2; fi
   if [ "$1" = --json-out ]; then echo "[]" > "$2"; fi
   shift
 done
+opened="$SOLIDCRAFT_IMPORT_CACHE_DIR/opened-designs"
+key=$( (echo "$design"; cat "$design") | cksum | tr ' ' - )
+if [ -f "$opened/$key.sc" ]; then echo kept >> "{0}"; else echo opened >> "{0}"; fi
+mkdir -p "$opened"
+echo design > "$opened/$key.sc"
 "#,
             seen.display()
         ),
@@ -1140,11 +1142,12 @@ done
     cli.run(b"one", &[], limit, "bodies").unwrap();
     cli.run_more(b"one", &[], limit, "edges").unwrap();
     cli.run_more(b"one", &[], limit, "circles").unwrap();
+    cli.run_more(b"one", &[], limit, "circles").unwrap();
     cli.run(b"one", &[], limit, "bodies").unwrap();
     cli.run_more(b"two", &[], limit, "edges").unwrap();
     let seen = std::fs::read_to_string(&seen).unwrap();
     let seen: Vec<&str> = seen.lines().collect();
-    assert_eq!(seen, ["opened", "kept", "kept", "opened", "opened"]);
+    assert_eq!(seen, ["opened", "kept", "kept", "kept", "opened", "opened"]);
 }
 
 /// Opens every design without a body and without an error.

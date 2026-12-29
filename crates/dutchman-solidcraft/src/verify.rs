@@ -4453,6 +4453,10 @@ pub(crate) fn run_script_until(
     let path = dir.join(format!("{name}.json"));
     let output = dir.join(format!("{name}-out.json"));
     let log = dir.join(format!("{name}-errors.txt"));
+    // A folder can serve more than one run, and an answer has to be this run's own.
+    if output.exists() {
+        std::fs::remove_file(&output).map_err(|err| format!("an old result stays: {err}"))?;
+    }
     let text =
         serde_json::to_string(script).map_err(|err| format!("cannot write the script: {err}"))?;
     std::fs::write(&path, text).map_err(|err| format!("cannot stage the script: {err}"))?;

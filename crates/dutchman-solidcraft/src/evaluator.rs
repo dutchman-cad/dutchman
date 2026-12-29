@@ -176,17 +176,28 @@ impl CliEvaluator {
         more: bool,
     ) -> Result<Vec<Value>, String> {
         let deadline = dutchman_core::time::Instant::now().checked_add(timeout);
-        let dir = crate::verify::scratch_folder(&self.path)
-            .map_err(|err| format!("no scratch folder: {err}"))?;
-        let extension = crate::verify::evaluator_extension(design);
-        let input = dir.path().join(format!("history.{extension}"));
-        std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
-        let empty = self.empty_store(dir.path())?;
         let shelf = self.shelf()?;
         let kept = self.opened.lock().ok().and_then(|mut last| last.take());
-        if let (true, Some(shelf), Some(kept)) = (more, &shelf, kept) {
-            kept.show(design, shelf);
-        }
+        let staged = match (more, &shelf, kept) {
+            (true, Some(shelf), Some(kept)) => kept.show(design, shelf),
+            _ => None,
+        };
+        let extension = crate::verify::evaluator_extension(design);
+        let name = format!("history.{extension}");
+        let dir = if let Some(dir) = staged {
+            dir
+        } else {
+            let dir = match &shelf {
+                Some(shelf) => shelf.scratch(),
+                None => crate::verify::scratch_folder(&self.path),
+            }
+            .map_err(|err| format!("no scratch folder: {err}"))?;
+            std::fs::write(dir.path().join(&name), design)
+                .map_err(|err| format!("cannot stage the design: {err}"))?;
+            dir
+        };
+        let input = dir.path().join(name);
+        let empty = self.empty_store(dir.path())?;
         let results = crate::verify::run_script_until(
             &self.path,
             deadline,
@@ -201,7 +212,7 @@ impl CliEvaluator {
         )?;
         if let Some(shelf) = shelf {
             if let Ok(mut last) = self.opened.lock() {
-                *last = crate::import_store::Opened::of(design, &shelf);
+                *last = crate::import_store::Opened::of(design, &shelf, dir);
             }
             shelf.answered(&results);
         }

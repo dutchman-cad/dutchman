@@ -147,6 +147,11 @@ impl Shelf {
         self.view.path()
     }
 
+    /// A folder to stage a run in. It goes with the store when the conversion is stopped.
+    pub(crate) fn scratch(&self) -> std::io::Result<tempfile::TempDir> {
+        tempfile::tempdir_in(self.store.join(RUNS))
+    }
+
     /// Keeps the bodies of a run that ended with `answers`. One that ended without any may have
     /// left a body unfinished, so nothing of it is kept. A body that SolidCraft refused is kept
     /// as the build has always found it, but not as taken. Where the answers don't show whether
@@ -190,33 +195,37 @@ impl Shelf {
 #[derive(Debug)]
 pub(crate) struct Opened {
     design: [u8; 32],
-    /// In the conversion's own store, so that it goes with it.
-    folder: tempfile::TempDir,
+    /// The folder the design was staged in ([`Shelf::scratch`]). SolidCraft finds its copy by the
+    /// path of the design as well as by its bytes, so the next run opens the same file.
+    scratch: tempfile::TempDir,
 }
 
 impl Opened {
-    /// Keeps what the run with the view `shelf` opened. `None` where this SolidCraft keeps no
-    /// such copies.
-    pub(crate) fn of(design: &[u8], shelf: &Shelf) -> Option<Self> {
+    /// Keeps what the run with the view `shelf` opened from `scratch`. `None` where this
+    /// SolidCraft keeps no such copies.
+    pub(crate) fn of(design: &[u8], shelf: &Shelf, scratch: tempfile::TempDir) -> Option<Self> {
         let from = shelf.folder().join(OPENED);
         if !from.is_dir() {
             return None;
         }
-        let folder = tempfile::tempdir_in(shelf.store.join(RUNS)).ok()?;
-        std::fs::rename(from, folder.path().join(OPENED)).ok()?;
+        std::fs::rename(from, scratch.path().join(OPENED)).ok()?;
         Some(Self {
             design: Sha256::digest(design).into(),
-            folder,
+            scratch,
         })
     }
 
-    /// Gives the copy to the run with the view `shelf`, when that run is on the same bytes. A
-    /// run that doesn't get it opens the design itself.
-    pub(crate) fn show(self, design: &[u8], shelf: &Shelf) {
+    /// Gives the copy to the run with the view `shelf`, when that run is on the same bytes, and
+    /// returns the folder with the staged design. A run that doesn't get it opens the design
+    /// itself.
+    pub(crate) fn show(self, design: &[u8], shelf: &Shelf) -> Option<tempfile::TempDir> {
         let hash: [u8; 32] = Sha256::digest(design).into();
-        if self.design == hash {
-            let _ = std::fs::rename(self.folder.path().join(OPENED), shelf.folder().join(OPENED));
+        if self.design != hash {
+            return None;
         }
+        let to = shelf.folder().join(OPENED);
+        std::fs::rename(self.scratch.path().join(OPENED), to).ok()?;
+        Some(self.scratch)
     }
 }
 
