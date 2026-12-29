@@ -1100,14 +1100,11 @@ fn linear_run(
     })
 }
 
-/// Whether an angular run is a count over a span of one whole turn, either way round.
-fn full_turn(run: &Value, binder: &Binder<'_>) -> bool {
-    let spacing = run.get("spacing").unwrap_or(&Value::Null);
-    kind(spacing) == Some("span")
-        && payload(spacing)
-            .get("span")
-            .and_then(|span| binder.angle(span).ok())
-            .is_some_and(|span| (span.abs() - TAU).abs() <= 1e-9)
+/// The span of an angular run that is a count over one whole turn, either way round.
+fn full_turn(run: &Value, binder: &Binder<'_>) -> Option<f64> {
+    let spacing = run.get("spacing").filter(|v| kind(v) == Some("span"))?;
+    let span = binder.angle(payload(spacing).get("span")?).ok()?;
+    ((span.abs() - TAU).abs() <= 1e-9).then_some(span)
 }
 
 fn circular(
@@ -1148,9 +1145,15 @@ fn circular(
             count,
             symmetric: false,
             ..
-        } if full_turn(angular, binder) => Placed::Fit(count),
+        } if full_turn(angular, binder).is_some() => Placed::Fit(count),
         placed => placed,
     };
+    if !omitted.is_empty() && full_turn(angular, binder).is_some_and(|span| span < 0.0) {
+        return Err(
+            "it skips instances of a whole turn against its axis, which is not projected yet"
+                .to_owned(),
+        );
+    }
     // Instances that divide a whole turn lie at the same places either way round, but which
     // of them are missing depends on the way they are counted.
     let direction = match placed {
@@ -2041,6 +2044,20 @@ mod tests {
         assert_eq!(row["kind"], "circular");
         assert_eq!(row["omitted_instances"], json!([[2], [5]]));
         assert_eq!(instance_total(row), Some(4));
+        // Counted against the axis, the instance that is missing lies on the other side.
+        let span = json!({"kind": "span", "value": {"count": whole(4.0),
+            "span": lit(-std::f64::consts::TAU)}});
+        let mut against = pattern(
+            of_features(&[1]),
+            json!({"kind": "circular", "value": {"axis": axis, "angular": run(span)}}),
+        );
+        against["value"]["instances"] = json!({"kind": "implicit", "value": [
+            {"index": [1], "change": {"kind": "skipped"}}]});
+        let detail = history(against).1;
+        assert!(
+            detail.as_str().unwrap().contains("against its axis"),
+            "{detail}"
+        );
         assert_eq!(
             project(json!({"kind": "scale", "value": {"center": {"kind": "centroid"}}})).unwrap()
                 ["pattern"]["kind"],

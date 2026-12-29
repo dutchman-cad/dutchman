@@ -197,7 +197,8 @@ pub(crate) fn map(
             ctx.target_version.minor()
         ));
     }
-    if repeated_endpoint(pattern) {
+    // A replay has to show that the right copies are missing.
+    if repeated_endpoint(pattern) || layout.get("skip").is_some() {
         ctx.pattern_replay_required = true;
     }
     let id = ctx.id();
