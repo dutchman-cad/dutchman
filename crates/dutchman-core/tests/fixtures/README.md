@@ -516,6 +516,8 @@ are worked out by hand in `crates/dutchman-solidcraft/tests/all/openscad.rs`.
 | `nested_difference.scad` | A `difference` whose tool is itself a `difference`. |
 | `linear_pattern.scad` | Four cubes made by a `for` loop that translates by 8 mm. |
 | `cones.scad` | Two cones, one pointed at the top and one at the base. |
+| `cylinder.x_t` | A Parasolid text file with one cylinder, 50 mm across and 50 mm high (one body, three faces). | Copied unchanged from cadmpeg `main` at `d5f50c3441cd`, `corpus/ironcad/Cylinder_50x50.x_t`, a CC0-1.0 donation. |
+| `cylinder.x_b` | The same cylinder as a Parasolid binary file. | Written from `cylinder.x_t` by cadmpeg's own Parasolid writer. |
 
 The CLI fixture `crates/dutchman/tests/fixtures/mech-layer-kinds.layers.json` is the
 electronics module's layer report (after 0.3.0, with its 3D body counts) for our CC0 `mech-layer-kinds.PcbDoc`
