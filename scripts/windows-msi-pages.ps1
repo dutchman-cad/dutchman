@@ -27,14 +27,14 @@ $pages = Join-Path (Resolve-Path dist).Path 'installer-pages'
 New-Item -ItemType Directory -Force $pages | Out-Null
 
 function Find-InstallerWindow {
-    # MSI may host its dialogs in a different msiexec process. Match the product title
-    # and native dialog class, rather than assuming the launcher's process owns them.
-    $condition = [System.Windows.Automation.PropertyCondition]::new(
-        [System.Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
+    # MSI may host its dialogs in a different msiexec process, so match the product's title
+    # and Windows Installer's own window classes (MsiDialogCloseClass, MsiDialogNoCloseClass),
+    # rather than assuming the launcher's process owns them.
     $windows = [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
-        [System.Windows.Automation.TreeScope]::Children, $condition)
+        [System.Windows.Automation.TreeScope]::Children, [System.Windows.Automation.Condition]::TrueCondition)
     foreach ($window in $windows) {
-        if ($window.Current.Name -like 'Dutchman Convert*') { return $window }
+        if ($window.Current.Name -like 'Dutchman Convert*' -and
+            ($window.Current.ClassName -like 'MsiDialog*' -or $window.Current.ClassName -eq '#32770')) { return $window }
     }
     return $null
 }
@@ -86,6 +86,18 @@ function Save-InstallerPage([string]$Name) {
         } finally { $graphics.Dispose() }
         $picture.Save((Join-Path $pages "$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
     } finally { $picture.Dispose() }
+}
+function Write-InstallerWindows {
+    # Name what was on the screen, so a failed walk can be read from the log.
+    $all = [System.Windows.Automation.Condition]::TrueCondition
+    foreach ($window in [System.Windows.Automation.AutomationElement]::RootElement.FindAll(
+            [System.Windows.Automation.TreeScope]::Children, $all)) {
+        Write-Host "WINDOW '$($window.Current.Name)' class $($window.Current.ClassName)"
+        if ($window.Current.Name -notlike 'Dutchman*') { continue }
+        foreach ($control in $window.FindAll([System.Windows.Automation.TreeScope]::Descendants, $all)) {
+            Write-Host "  $($control.Current.ControlType.ProgrammaticName) '$($control.Current.Name)' enabled $($control.Current.IsEnabled)"
+        }
+    }
 }
 function Run-InstallerPages([bool]$Launch) {
     $label = if ($Launch) { 'open' } else { 'closed' }
@@ -149,6 +161,7 @@ function Run-InstallerPages([bool]$Launch) {
         Assert-True ((Test-Path $desktopShortcut) -eq $Launch) 'The wizard did not follow the desktop shortcut choice'
     } catch {
         $failure = $_
+        Write-InstallerWindows
         try { Save-InstallerPage "$label-failure" }
         catch { Write-Warning "Could not save the failed installer page: $_" }
         throw $failure
