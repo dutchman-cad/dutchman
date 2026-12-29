@@ -2244,18 +2244,16 @@ fn region_rings(
     sketch: &str,
     entities: &[&Value],
 ) -> Option<(Vec<RegionRings>, f64)> {
-    let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
-    let branched = crate::VersionGate::BranchedRegion.supported(ctx.target_version);
     let mut error = 0.0_f64;
     let mut rings = Vec::with_capacity(regions.len());
     for region in regions {
         let (boundaries, bound) = match region.get("kind")?.as_str()? {
             "trimmed" => {
                 let (uses, rims): (Vec<&[Value]>, Vec<Rim>) =
-                    trimmed_rims(region, pinch)?.into_iter().unzip();
+                    trimmed_rims(region, true)?.into_iter().unzip();
+                // Every release in the supported window reads pinched and branched regions.
                 [(true, false), (true, true), (false, false), (false, true)]
                     .into_iter()
-                    .filter(|(_, settle)| branched || !settle)
                     .find_map(|(refined, settle)| {
                         super::crossing::sampled_trimmed_rings(
                             &uses, entities, refined, &rims, settle,
@@ -2309,8 +2307,7 @@ fn in_every_part(
         return Some(points);
     };
     let source = ctx.row("sketches", sketch)?;
-    let pinch = crate::VersionGate::PinchedRegion.supported(ctx.target_version);
-    let demoted = super::crossing::demoted(source, &entities, ctx.arena("features"), pinch);
+    let demoted = super::crossing::demoted(source, &entities, ctx.arena("features"), true);
     let mut curves: Vec<Drawn> = Vec::new();
     for entity in &entities {
         let kind = entity.pointer("/geometry/kind").and_then(Value::as_str);
