@@ -417,7 +417,8 @@ Automation permission is needed. Any layout failure stops packaging.
 The script keeps the version and electronics smoke commands and checks that enclosed Sync
 resolves the outer converter without starting a watcher. It mounts the finished image read-only
 and checks its three visible entries, view metadata, volume icon, background, enclosed Sync, and
-single copies of the shared programs, then runs `hdiutil verify`.
+single copies of the shared programs, verifies the app's signature there (so a file that was
+not copied is found), then runs `hdiutil verify`.
 
 On macOS, mount the finished image afresh, check the icon positions and background in
 both appearances and on Retina and standard-density displays, open the read-me, then

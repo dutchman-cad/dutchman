@@ -217,8 +217,11 @@ sips -s format tiff -s dpiWidth 144 -s dpiHeight 144 \
   "$root/assets/dmg/background@2x.png" --out "$work/background@2x.tiff"
 tiffutil -cathidpicheck "$work/background.tiff" "$work/background@2x.tiff" \
   -out "$work/background-multi.tiff"
+# Room for the files, a fifth more, and 256 MB. The checks below find a file that is missing.
+size=$(( $(du -sk "$stage" | cut -f1) * 6 / 5 + 262144 ))
+df -h "$work"
 "$work/venv/bin/dmgbuild" -s "$root/scripts/macos-dmg-settings.py" \
-  -D stage="$stage" -D background="$work/background-multi.tiff" \
+  -D stage="$stage" -D size="${size}K" -D background="$work/background-multi.tiff" \
   -D volume_icon="$root/crates/dutchman-gui/assets/Dutchman.icns" \
   "Dutchman Convert $label" "$out"
 
@@ -228,6 +231,8 @@ mkdir -p "$mount"
 hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" "$out"
 device="$mount"
 python3 "$root/scripts/check-macos-dmg.py" "$mount"
+# The seal covers every file of the app, so one that was not copied is found here.
+codesign --verify --deep --strict --verbose=2 "$mount/Dutchman Convert.app"
 detach_volume "$device"
 device=""
 hdiutil verify "$out"

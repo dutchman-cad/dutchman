@@ -15,7 +15,7 @@ SPEC.loader.exec_module(audit)
 class MacosDmgTests(unittest.TestCase):
     def settings(self):
         return runpy.run_path(str(ROOT / "scripts/macos-dmg-settings.py"), init_globals={
-            "defines": {"stage": "/stage", "volume_icon": "/Dutchman.icns", "background": "/background.tiff"}
+            "defines": {"stage": "/stage", "volume_icon": "/Dutchman.icns", "background": "/background.tiff", "size": "100K"}
         })
 
     def test_layout_has_two_aligned_drag_targets_and_readme_below(self):
@@ -45,6 +45,7 @@ class MacosDmgTests(unittest.TestCase):
         self.assertLessEqual(height - 22, 480)
         self.assertEqual(settings["icon_size"], 112)
         self.assertEqual(settings["text_size"], 13)
+        self.assertEqual(settings["size"], "100K")
         self.assertEqual(settings["format"], "UDZO")
         self.assertEqual(settings["filesystem"], "HFS+")
         self.assertEqual(settings["default_view"], "icon-view")
@@ -70,6 +71,8 @@ class MacosDmgTests(unittest.TestCase):
         self.assertIn("-readonly", script)
         self.assertIn('check-macos-dmg.py" "$mount"', script)
         self.assertIn("--verify --deep --strict", script)
+        self.assertIn('--strict --verbose=2 "$mount/Dutchman Convert.app"', script)
+        self.assertIn('-D size="${size}K"', script)
         self.assertIn("--print-converter", script)
         self.assertLess(script.index('"$sync_app"\ncodesign --force'), script.index('"$app"\ncodesign --verify'))
 

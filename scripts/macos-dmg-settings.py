@@ -4,6 +4,9 @@ from pathlib import Path
 stage = Path(defines["stage"])
 format = "UDZO"
 filesystem = "HFS+"
+# macos-dmg.sh measures the files: dmgbuild's own estimate can be too small, and it goes on
+# when a copy then fails. The finished image is shrunk to what it holds.
+size = defines["size"]
 files = [str(stage / "Dutchman Convert.app"), str(stage / "Read me first.txt")]
 symlinks = {"Applications": "/Applications"}
 icon = defines["volume_icon"]
