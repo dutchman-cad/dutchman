@@ -505,6 +505,7 @@ Fusion's own STEP export leaves hidden bodies out, so a STEP you export from Fus
 | A design saved while Fusion was offline, which records no cloud lineage. | Reads it like any other design. |
 | A Base Feature that holds a stored solid (no recipe), typed as a base body. | Writes it as a SolidCraft Import at its place in the timeline; later features keep their history. When cadmpeg keeps the Base Feature's own body (a history body, as it stood when the Base Feature ended, kept when a later feature changes it), that body is imported and the later features rebuild on it; the replay right after it is compared with the bodies the source stores there. When the file stores several bodies for one Base Feature, only a stored state that belongs to its own body is used; a state of another body never stands in for it. If no later active feature changes the body, its final stored geometry is imported at the Base Feature's position. Otherwise cadmpeg gives a base body only as the design ends: later joins and cuts on it re-apply without changing the shape, so they are kept but counted as re-applied, not rebuilt; a Base Feature whose body any other later feature changes (a Move, a blend, a deleted face) is refused, naming that feature. We require a unique stored state of each body for this replay; several matching states of one body are not supported yet, unless the Base Feature's own captured result settles which one it is. For a Base Feature that holds several bodies, see [history](history.md). When it is unavailable, the refusal explains that we need the body from the end of the Base Feature. A Base Feature proven to hold no bodies is not needed. |
 | A Copy/Paste Bodies that pastes copies into another component (`insert_bodies`). | Writes the copies as a SolidCraft Import at the paste's place in the timeline, using their final bodies. Later joins and cuts re-apply without changing the shape and are counted as re-applied; other later changes are refused, naming the feature. |
+| A Cut/Paste Bodies that moves bodies into another component. | When the design shows which body was moved and the move left it in place, the steps that built it go to the part that holds it now, before its later steps, and the move adds no solid. This history is used only when its replay matches the stored bodies. Otherwise the body comes over as a solid and the report says why. See [Bodies moved between components](#bodies-moved-between-components). |
 | A thin extrude with a decoded typed wall definition. | On SolidCraft 0.44 and newer, writes a thin-wall Extrude with its symmetric, one-sided, or two-sided wall thickness. Supported spans and joins come from that typed record; a start away from the profile plane maps as it does for a solid extrude. A wall along a picked sketch region follows every boundary of the region, holes included, on the side the source states. A one-sided or uneven wall around a hole is kept only when the stored bodies prove the result, because the source states one side for all boundaries. Regions that share an edge (the source doesn't say how their walls join), a boundary that uses only part of a curve, an unstated side, unsupported options, and unresolved selections stop the history with a named reason; older targets keep the final geometry. |
 | A thin extrude whose wall thickness is still undecoded (its loss `f3d/feature.extrude-wall-thickness-native` names the extrude). | Stops the history at that extrude with "its wall thickness is not decoded yet, so this thin extrude is not supported yet", keeping the final geometry. |
 | A Canvas: a reference image placed in the design, including a native `Canvas` operation retained by older decoders. | Needs no feature: it builds no geometry, so it is counted as not needed and doesn't stop the history. |
@@ -866,6 +867,25 @@ still need additional decoding in cadmpeg.
 
 Reference sketches are mapped from the sketch, feature, and parameter data alone, built once per
 conversion: on the Voron V1.8 that takes the peak from 11.0 GB to 8.7 GB, with the same output.
+
+## Bodies moved between components
+
+A body can be built in one component and then moved into another with Cut and Paste. The steps
+that built it, with the sketches and planes they use, then go to the part that holds the body.
+The component the body came from no longer has them.
+
+The body stays a solid without its earlier steps when:
+
+- the target component stands elsewhere than the one the body came from, so that the move put the
+  body at another place in the coordinates of its component;
+- the file doesn't show which body was moved, where the move put it, or whether it was moved or
+  copied;
+- the body was moved or copied more than once, or is in several parts;
+- a step before the move also changes a body that was not moved, or a step that stays behind uses
+  the body;
+- the stored states don't show everything the steps before the move change.
+
+A copied body always stays a solid: the steps belong to the original.
 
 ## Planes and sketches of other components
 

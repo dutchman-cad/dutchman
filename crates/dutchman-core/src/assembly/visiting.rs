@@ -251,15 +251,10 @@ fn add<'s>(
     let mut sketches: BTreeSet<&str> = BTreeSet::new();
     let mut features: BTreeSet<&str> = BTreeSet::new();
     for reference in refs {
-        if part
-            .states
-            .holders(reference)
-            .iter()
-            .any(|body| {
-                !part.bodies.contains(&body.as_str())
-                    && !moved.is_some_and(|moved| moved.bodies.contains(body))
-            })
-        {
+        if part.states.holders(reference).iter().any(|body| {
+            !part.bodies.contains(&body.as_str())
+                && !moved.is_some_and(|moved| moved.bodies.contains(body))
+        }) {
             return Ok(Err("it reads geometry of another part"));
         }
         match slices.rows.get(reference).map(|entry| entry.arena) {
@@ -398,9 +393,10 @@ fn add<'s>(
                 ));
             }
             // As it stands there, without how it was made.
-            let Ok(row) = serde_json::to_value(datum).map_err(|err| err.to_string()).and_then(
-                |row| crate::design_history::datum::moved(&row, &IDENTITY),
-            ) else {
+            let Ok(row) = serde_json::to_value(datum)
+                .map_err(|err| err.to_string())
+                .and_then(|row| crate::design_history::datum::moved(&row, &IDENTITY))
+            else {
                 return Ok(Err("a plane, axis, or point it uses has no stated place"));
             };
             if part.datums.get(id).is_some_and(|held| *held != row) {

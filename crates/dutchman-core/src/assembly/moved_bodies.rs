@@ -217,7 +217,8 @@ fn pastes<'a>(ir: &'a CadIr, histories: &[ScopeHistory], shown: &Shown<'_, '_>) 
     out
 }
 
-/// The move `paste` is, with the steps that go with its bodies. `None` for a copy.
+/// The move `paste` is, with the steps that go with its bodies. `None` for a copy, and for
+/// a body whose steps are in the same component.
 fn follow(
     ir: &CadIr,
     histories: &[ScopeHistory],
@@ -246,11 +247,11 @@ fn follow(
         ends.extend(end);
     }
     let part = {
-        let mut parts = ir.model.product_definitions.iter().filter(|part| {
-            part.bodies
-                .iter()
-                .any(|body| ends.contains(body.as_str()))
-        });
+        let mut parts = ir
+            .model
+            .product_definitions
+            .iter()
+            .filter(|part| part.bodies.iter().any(|body| ends.contains(body.as_str())));
         let part = parts.next().ok_or(UNFOLLOWED)?;
         if parts.next().is_some() {
             return Err(SEVERAL_PARTS);
@@ -263,6 +264,33 @@ fn follow(
         }
         part.id.as_str().to_owned()
     };
+    let history = histories.get(paste.history).ok_or(NO_STEPS)?;
+    // A body that its own component takes again is no move: its steps are there already.
+    let here = |step: &str| {
+        let feature = ir
+            .design
+            .features
+            .iter()
+            .find(|row| row.id.as_str() == step);
+        let owner = feature
+            .and_then(|row| row.component.as_ref())
+            .map_or(history.definition.as_str(), |id| id.as_str());
+        part == owner || part.strip_suffix("/stored-frame") == Some(owner)
+    };
+    if history
+        .members
+        .iter()
+        .take(paste.at)
+        .filter(|step| here(step))
+        .any(|step| {
+            shown
+                .changed(step)
+                .iter()
+                .any(|body| paste.all.contains(*body))
+        })
+    {
+        return Ok(None);
+    }
     let transform = paste.link.transform.ok_or(UNPLACED)?;
     let scaled = paste
         .link
@@ -273,7 +301,6 @@ fn follow(
     }
 
     let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
-    let history = histories.get(paste.history).ok_or(NO_STEPS)?;
     let before: Vec<&String> = history.members.iter().take(paste.at).collect();
     let mut bodies = paste.all.clone();
     let mut steps: BTreeSet<&str> = BTreeSet::new();

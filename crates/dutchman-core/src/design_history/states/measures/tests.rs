@@ -1257,3 +1257,56 @@ fn a_body_copied_alone_keeps_the_curves_one_of_its_curves_is_joined_from() {
         .collect();
     assert_eq!(kept, [child.as_str().unwrap()]);
 }
+
+#[test]
+fn a_part_that_builds_a_moved_body_is_compared_with_that_body_before_the_move() {
+    use crate::design_history::moved_body::{hold_nothing, Moved};
+    const SECOND: &str = "synthetic:second:body#0";
+    let paste = json!({"kind": "stored", "value": {"bodies": [CUBE], "tessellations": [],
+        "origin": {"kind": "linked"}, "native_options": {}, "source_settings": {}}});
+    let ir = design_of(
+        [
+            extrude(1, Some(blind(5.0)), new_body()),
+            extrude(2, Some(blind(2.0)), cut()),
+            paste,
+        ],
+        |cube, nothing| {
+            vec![
+                state(3, nothing, &current()),
+                state(2, nothing, &after(3)),
+                state(1, &moved(cube, "synthetic:second:", 100.0), &after(2)),
+            ]
+        },
+    );
+    // The cube is in the other component. The body that is gone belongs to the timeline's.
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    for row in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+        row["bodies"] = if row["id"] == OTHER {
+            json!([CUBE])
+        } else {
+            json!([])
+        };
+    }
+    let whole = model(crate::ir_wire::from_value(wire).unwrap());
+    let states = states(&whole, &[]);
+    let mut part = whole.clone();
+    part.ir.fragment = true;
+    let first = states.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(ids(&first), [CUBE]);
+    let step = part
+        .ir
+        .design
+        .features
+        .iter_mut()
+        .find(|step| step.id.as_str() == feature_id(3))
+        .unwrap();
+    let set = |id: &str| std::collections::BTreeSet::from([id.to_owned()]);
+    let taken = Moved {
+        from: set(SECOND),
+        to: set(CUBE),
+        all: set(SECOND),
+    };
+    hold_nothing(step, &taken).unwrap();
+    let first = states.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(ids(&first), [CUBE, SECOND]);
+}

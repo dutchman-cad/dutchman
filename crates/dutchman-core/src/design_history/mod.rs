@@ -2925,6 +2925,15 @@ impl Rows {
                     .and_then(|value| value.remove("construction_notes"));
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
+                if let Some((from, to)) = moved_body::renamed(operation) {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties.insert("moved_from".into(), json!(from));
+                        properties.insert("moved_to".into(), json!(to));
+                    }
+                }
                 if kind(operation) == Some("datum") && payload(operation).get("link").is_some() {
                     if let Some(properties) = row
                         .get_mut("source_properties")
@@ -3068,7 +3077,7 @@ impl Rows {
                                 Severity::Degraded,
                                 &header.name,
                                 moved_body::CODE_WITHOUT_STEPS,
-                                format!("it is a body that was moved or copied from another component of this design; it comes over as a solid without its earlier steps{why}"),
+                                format!("it is a body that was moved or copied from elsewhere in this same design; it comes over as a solid without its earlier steps{why}"),
                             );
                         }
                     } else if link_severed {

@@ -45,6 +45,28 @@ pub(super) fn holds_none(definition: &Value) -> bool {
             .is_some_and(Vec::is_empty)
 }
 
+/// After a move whose body the steps before it built: later steps name that body by the id it has
+/// in its new component, so that id means the same body.
+pub(super) fn follow_moved(feature: &Value, ctx: &mut Context) {
+    let id = |key: &str| {
+        feature
+            .get("source_properties")?
+            .get(key)
+            .and_then(Value::as_str)
+    };
+    let (Some(from), Some(to)) = (id("moved_from"), id("moved_to")) else {
+        return;
+    };
+    if ctx.named_bodies.iter().any(|(known, _)| known == to) {
+        return;
+    }
+    let named = ctx.named_bodies.iter().find(|(known, _)| known == from);
+    if let Some(name) = named.map(|(_, name)| name.clone()) {
+        ctx.named_bodies.push((to.to_owned(), name));
+        ctx.body_aliases.insert(from.to_owned());
+    }
+}
+
 /// For stored geometry none of whose bodies has a face: the identities a later step would use
 /// it by. There is no solid or surface in it for SolidCraft to import. `None` as well when a
 /// body is a subdivision cage or a mesh, or when the document does not state all of it: those
@@ -2413,6 +2435,33 @@ pub(crate) fn store(
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
     use super::*;
+
+    #[test]
+    fn a_moved_body_keeps_its_name_under_its_new_id() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("before".into(), "Plate".into()));
+        let plain = json!({"id": "base", "source_properties": {}});
+        follow_moved(&plain, &mut ctx);
+        assert_eq!(ctx.named_bodies.len(), 1);
+        let step = json!({"id": "move", "source_properties":
+            {"moved_from": "before", "moved_to": "after"}});
+        for _ in 0..2 {
+            follow_moved(&step, &mut ctx);
+            assert_eq!(
+                ctx.named_bodies,
+                [
+                    ("before".to_owned(), "Plate".to_owned()),
+                    ("after".to_owned(), "Plate".to_owned())
+                ]
+            );
+        }
+        assert!(ctx.body_aliases.contains("before"));
+        // A body the history couldn't name stays without one.
+        let mut ctx = Context::testing(&model);
+        follow_moved(&step, &mut ctx);
+        assert!(ctx.named_bodies.is_empty());
+    }
 
     #[test]
     fn a_text_takes_the_parts_name_only_where_the_step_names_every_body() {

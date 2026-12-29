@@ -5760,12 +5760,29 @@ fn slice(
     }
     // The steps that built a body before it was moved into another component. They go with the
     // body, in the history beside that part's own.
-    let given: BTreeSet<&str> = state_index
+    let mut given: BTreeSet<String> = state_index
         .into_iter()
         .flat_map(|index| &index.moves.found)
         .flat_map(|found| &found.steps)
-        .map(String::as_str)
+        .cloned()
         .collect();
+    // A sketch that such a step owns has no step of its own, so the one that stands for it goes
+    // along.
+    let mut given_sketches: BTreeSet<&str> = BTreeSet::new();
+    for sketch in &model.ir.design.sketches {
+        let owner = sketch.owner.as_str();
+        if given.contains(owner) {
+            given_sketches.insert(sketch.id.as_str());
+        }
+    }
+    for sketch in &model.ir.design.sketches {
+        if given_sketches.contains(sketch.id.as_str()) {
+            given.insert(crate::design_history::synthetic(
+                sketch.owner.as_str(),
+                sketch.id.as_str(),
+            ));
+        }
+    }
     let gives = |row: &Value| {
         row.get("id")
             .and_then(Value::as_str)
@@ -6678,7 +6695,7 @@ fn slice(
                     })
                     .map(|(id, _)| id.as_str()),
             )
-            .filter(|id| !given.contains(id))
+            .filter(|id| !given.contains(*id))
             .collect();
         // Whether the design's root or any component isn't where this part is, so that a plane of
         // unknown origin can be out of place.
@@ -6951,6 +6968,8 @@ fn slice(
             carried_features.insert((*id).to_owned());
         }
     }
+    // What only the steps of a moved body drew goes with them.
+    keep.retain(|id, ()| !given_sketches.contains(id) || carried.contains_key(*id));
     // Bindings point to topology, rather than topology pointing to its bindings.
     // Keep that reverse edge and the appearance asset in each definition's slice.
     let bindings: Vec<_> = keep
@@ -7680,6 +7699,15 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
     steps
         .iter()
         .map(|step| {
+            if let Some(reason) = index.as_ref().and_then(|index| index.moved.get(step)) {
+                return (
+                    step.clone(),
+                    UnclaimedStep {
+                        needed: true,
+                        reason: reason.clone(),
+                    },
+                );
+            }
             if spare.contains(step) {
                 let reason = "its body was removed later, and no other step needs it".to_owned();
                 return (
@@ -7687,15 +7715,6 @@ pub fn unclaimed_steps(ir: &crate::ModelIr, steps: &[String]) -> BTreeMap<String
                     UnclaimedStep {
                         needed: false,
                         reason,
-                    },
-                );
-            }
-            if let Some(reason) = index.as_ref().and_then(|index| index.moved.get(step)) {
-                return (
-                    step.clone(),
-                    UnclaimedStep {
-                        needed: true,
-                        reason: reason.clone(),
                     },
                 );
             }
@@ -18157,6 +18176,7 @@ mod tests {
     }
 
     mod inserted_joints;
+    mod moved_bodies;
 
     #[test]
     fn a_joint_moves_its_first_part_to_where_its_frames_meet() {

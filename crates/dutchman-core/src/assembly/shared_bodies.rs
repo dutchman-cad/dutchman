@@ -223,6 +223,13 @@ mod tests {
                 if read {
                     connected += usize::from(want.iter().any(|id| *id != body));
                     assert_eq!(found.of(&body), want, "{body} in {states:?}");
+                    let together = found.together(&body);
+                    assert!(together.contains(&body));
+                    let last: BTreeSet<String> = together
+                        .into_iter()
+                        .filter(|id| finals.contains(id.as_str()))
+                        .collect();
+                    assert_eq!(last, want, "{body} in {states:?}");
                 } else {
                     assert!(found.of(&body).is_empty());
                 }

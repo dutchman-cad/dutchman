@@ -1361,7 +1361,9 @@ impl<'a> StateIndex<'a> {
         // What it adds must be new, or the same body in another component.
         if !from.is_subset(&before)
             || !to.is_subset(&after)
-            || to.iter().any(|id| before.contains(id) && !from.contains(id))
+            || to
+                .iter()
+                .any(|id| before.contains(id) && !from.contains(id))
         {
             return None;
         }

@@ -7169,6 +7169,64 @@ fn a_part_copy_with_a_stored_body_says_its_link_is_severed() {
 }
 
 #[test]
+fn a_body_of_the_same_design_is_not_called_a_copy_from_another_file() {
+    let ir = design_only(vec![], vec![], None);
+    let body = ir.geometry.bodies.first().unwrap().id.as_str().to_owned();
+    let other = "test:model:definition#other";
+    // The body comes from this document, then from the file another definition stands for.
+    for (storage, code) in [
+        (
+            json!({"kind": "embedded"}),
+            super::moved_body::CODE_WITHOUT_STEPS,
+        ),
+        (
+            json!({"kind": "external", "path": "other.prt"}),
+            super::CODE_LINK_SEVERED,
+        ),
+    ] {
+        let ir = design_only(
+            vec![feature(
+                1,
+                "Brought in",
+                json!({"kind":"stored","value":{
+                    "bodies":[body], "tessellations":[],
+                    "origin":{"kind":"linked","document":{"definition":other}},
+                    "native_options":{}, "source_settings":{}
+                }}),
+            )],
+            vec![],
+            None,
+        );
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": other, "storage": storage}));
+        let mut ir = crate::test_products::read(&wire);
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let said: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| {
+                matches!(
+                    loss.code.as_deref(),
+                    Some(super::CODE_LINK_SEVERED | super::moved_body::CODE_WITHOUT_STEPS)
+                )
+            })
+            .collect();
+        let [only] = said.as_slice() else {
+            panic!("{said:?}");
+        };
+        assert_eq!(only.code.as_deref(), Some(code));
+        assert_eq!(
+            only.detail.contains("another file"),
+            code == super::CODE_LINK_SEVERED
+        );
+    }
+}
+
+#[test]
 fn a_partly_read_primitive_without_a_sweep_angle_is_named() {
     for label in ["cylinder", "cone"] {
         let mut partly_read = turned_primitive(1, label);

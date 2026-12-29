@@ -50,6 +50,19 @@ pub(super) fn in_operation(operation: &Value) -> Option<Moved> {
     serde_json::from_str(setting(operation, SETTING)?).ok()
 }
 
+/// The ids before and after a followed move of one body, when the move gave it a new one. For
+/// several bodies the source doesn't say which became which.
+pub(super) fn renamed(operation: &Value) -> Option<(String, String)> {
+    let moved = in_operation(operation)?;
+    let mut from = moved.from.into_iter();
+    let mut to = moved.to.into_iter();
+    let (Some(from), None, Some(to), None) = (from.next(), from.next(), to.next(), to.next())
+    else {
+        return None;
+    };
+    (from != to).then_some((from, to))
+}
+
 fn setting<'a>(operation: &'a Value, name: &str) -> Option<&'a str> {
     payload(operation)
         .get("source_settings")?
@@ -216,11 +229,14 @@ mod tests {
     fn a_source_in_this_document_is_told_from_one_in_another_file() {
         let mut ir = design::design_only(vec![], vec![], None);
         let mut wire = crate::ir_wire::to_value(&ir).unwrap();
-        wire["model"]["product_definitions"] = json!([
-            {"id": "test:model:definition#here", "bodies": [], "bom_properties": {}},
-            {"id": "test:model:definition#there", "bodies": [], "bom_properties": {},
-                "storage": {"kind": "external", "path": "other.prt"}},
-        ]);
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .extend([
+                json!({"id": "test:model:definition#here"}),
+                json!({"id": "test:model:definition#there",
+                    "storage": {"kind": "external", "path": "other.prt"}}),
+            ]);
         ir = crate::test_products::read(&wire);
         let from = |mut origin: Value, definition: Option<&str>| {
             if let Some(definition) = definition {
@@ -245,12 +261,8 @@ mod tests {
 
     #[test]
     fn a_followed_move_holds_no_body_and_keeps_what_it_moved() {
-        let mut feature: Feature = serde_json::from_value(design::feature(
-            1,
-            "Moved",
-            linked(resolved(&["a"])),
-        ))
-        .unwrap();
+        let mut feature: Feature =
+            serde_json::from_value(design::feature(1, "Moved", linked(resolved(&["a"])))).unwrap();
         assert_eq!(moved(&feature), None);
         let bodies = Moved {
             from: BTreeSet::from(["a".to_owned()]),
