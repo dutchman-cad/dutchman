@@ -1089,6 +1089,13 @@ When SolidCraft refuses a step we wrote, the history check names it and keeps th
 original geometry. SolidCraft still lists cases where Shell, Fillet, Chamfer, Offset
 Face, or Combine can give a wrong shape without a message, so keep the history check on.
 
+For SolidCraft 0.77 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. SolidCraft 0.77 saves its own designs in a newer format and still
+opens ours. A line, circle, or arc that is tangent to a spline, conic, or ellipse now
+really touches it, so a sketch with such a tangent can move when the design opens;
+SolidCraft then names the sketch and the distance. An Extrude cut that misses one of its
+target bodies now says so.
+
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed
 SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. One
