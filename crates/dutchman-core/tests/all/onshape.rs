@@ -2190,25 +2190,20 @@ fn assembly_instances_keep_studio_history_and_saved_transforms() {
     }
 }
 
-/// The public route nests an assembly as cadmpeg places it and reads each Part Studio as that
-/// studio alone; its instances stand where the legacy reader puts them.
+/// The public route tries cadmpeg's codec first and takes the established reader for these
+/// studios' incomplete rollback evidence. The assembly must come out the same either way.
 #[test]
 fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instance() {
-    let public = |bytes: &[u8]| {
-        let mut report = Report::default();
-        let model = read_bytes(
-            Format::OnshapeBundle,
-            Path::new("test.onshape-bundle"),
-            bytes,
-            &mut report,
-        )
-        .unwrap();
-        (model, report)
-    };
-    let (single, _) = public(&fixture("plate-fillet"));
     let bytes = assembly_bundle(false);
     let (direct, _) = read(&bytes).unwrap();
-    let (model, report) = public(&bytes);
+    let mut report = Report::default();
+    let model = read_bytes(
+        Format::OnshapeBundle,
+        Path::new("test.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
     assert!(model.ir.geometry.bodies.is_empty());
     assert!(model.ir.design.features.is_empty());
     assert!(model.ir.design.sketches.is_empty());
@@ -2216,16 +2211,14 @@ fn assembly_read_through_the_public_route_keeps_an_empty_holder_and_every_instan
     let assembly = model.assembly.as_ref().unwrap();
     let expected = direct.assembly.as_ref().unwrap();
     assert_eq!(assembly.placements.len(), 3, "{:?}", report.losses());
-    for (placement, expected) in assembly.placements.iter().zip(&expected.placements) {
-        assert_eq!(placement.transform, expected.transform);
-        assert_eq!(placement.name, expected.name);
-    }
+    assert_eq!(assembly.placements, expected.placements);
+    assert_eq!(assembly.stored_placements, expected.stored_placements);
     assert!(assembly.left_out.is_empty());
-    assert_eq!(assembly.parts.len(), 2);
-    for part in assembly.parts.iter() {
-        assert_eq!(part.ir.geometry, single.ir.geometry);
-        assert_eq!(kinds(part), kinds(&single));
-        assert_eq!(arena(part, "features"), arena(&single, "features"));
+    assert_eq!(assembly.parts.len(), expected.parts.len());
+    for (part, expected) in assembly.parts.iter().zip(&expected.parts) {
+        assert_eq!(part.ir.geometry, expected.ir.geometry);
+        assert_eq!(kinds(part), ["sketch", "extrude", "fillet"]);
+        assert_eq!(arena(part, "features"), arena(expected, "features"));
     }
 }
 
@@ -2473,19 +2466,15 @@ fn blind_start_offsets_follow_the_sketch_normal_in_all_four_directions() {
                     &mut public_report,
                 )
                 .unwrap();
-                // The codec accepts the bundle and reports the step it can't read, so
-                // this route is the incomplete-history one, not a refusal.
+                // The step that can't be read is named, and so is the change of reader.
                 let losses = public_report.losses();
-                assert!(
-                    losses
-                        .iter()
-                        .any(|loss| loss.detail.contains("syntheticUnknown"))
-                        && !losses
-                            .iter()
-                            .any(|loss| loss.detail.contains("Dutchman's own Onshape reader")),
-                    "{losses:?}"
-                );
-                // Both readers must build the extrude from the same start to the same end.
+                for said in ["syntheticUnknown", "Dutchman's own Onshape reader"] {
+                    assert!(
+                        losses.iter().any(|loss| loss.detail.contains(said)),
+                        "{losses:?}"
+                    );
+                }
+                // The public read builds the extrude from the same start to the same end.
                 let public = timeline(&public_model);
                 let own = timeline(&model);
                 for field in ["start", "extent"] {

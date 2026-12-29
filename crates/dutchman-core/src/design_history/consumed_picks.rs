@@ -19,7 +19,7 @@ use super::json::{kind, payload, text, vector};
 /// The row of an input state that holds the shape after the step.
 pub(super) const RESULT: &str = "blend_result";
 
-/// How far apart two stored positions of one point may be, in millimetres.
+/// How far apart two stored positions of one point may be, in millimeters.
 const NEAR: f64 = 1e-6;
 /// The most edges of a shape that are judged for a pick that states no candidate.
 const UNSTATED: usize = 4096;
@@ -597,11 +597,13 @@ impl<'a> Shapes<'a> {
             .into_iter()
             .map(|sample| (sample, Run::of(sample)))
             .collect();
-        let mut new_faces: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        // Keep new faces with no sampled edge too: they cannot support a full-count proof.
+        let mut new_faces: BTreeMap<&str, Vec<usize>> =
+            new.into_iter().map(|face| (face, Vec::new())).collect();
         for (at, (sample, _)) in after.iter().enumerate() {
             for face in faces_of(sample) {
-                if new.contains(face) {
-                    new_faces.entry(face).or_default().push(at);
+                if let Some(edges) = new_faces.get_mut(face) {
+                    edges.push(at);
                 }
             }
         }
@@ -720,10 +722,14 @@ impl<'a> Shapes<'a> {
             both += usize::from(one && other);
             either |= one || other;
         }
+        let complete = self
+            .new_faces
+            .iter()
+            .all(|(face, edges)| !own(face) || !edges.is_empty());
         if run.is_some() {
             return match (both, either) {
                 (1, _) => Fate::Consumed,
-                (_, true) => Fate::Gone,
+                (_, true) if complete => Fate::Gone,
                 _ => Fate::Unknown,
             };
         }
@@ -734,7 +740,7 @@ impl<'a> Shapes<'a> {
                 .iter()
                 .all(|surface| faces.iter().any(|face| on(face, surface)))
         });
-        if both > 0 && !between {
+        if complete && both > 0 && !between {
             Fate::Gone
         } else {
             Fate::Unknown

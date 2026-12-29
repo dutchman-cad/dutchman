@@ -39,11 +39,13 @@ const MAX_QUERY: usize = 100;
 // ---------------------------------------------------------------------------------------------
 // What the work needs from outside
 
+type FindInstalled = dyn Fn(&Path) -> Vec<Seen> + Send + Sync;
+
 /// The network, the clock, the folders, and how installed programs are found. Tests give their
 /// own; [`Env::live`] is the real one.
 pub(crate) struct Env {
     world: Arc<dyn World + Send + Sync>,
-    scan: Arc<dyn Fn(&Path) -> Vec<Seen> + Send + Sync>,
+    scan: Arc<FindInstalled>,
     folder: Option<PathBuf>,
     cache: Option<PathBuf>,
     platform: Option<&'static str>,

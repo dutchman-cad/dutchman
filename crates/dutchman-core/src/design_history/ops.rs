@@ -3102,8 +3102,8 @@ pub(super) fn input_axis_producer(feature: &str, plan: &Plan, states: &[Value]) 
         .iter()
         .filter(|edge| text(edge, "curve_kind") == Some("line"))
         .filter(|edge| {
-            edge.get("start").and_then(&on_axis) == Some(true)
-                && edge.get("end").and_then(&on_axis) == Some(true)
+            edge.get("start").and_then(on_axis) == Some(true)
+                && edge.get("end").and_then(on_axis) == Some(true)
         })
         .collect();
     let [edge] = matches.as_slice() else {
@@ -6726,7 +6726,8 @@ mod sheet_output_tests {
 
     #[test]
     fn a_surface_that_names_every_input_body_keeps_its_target_list_and_is_refused() {
-        let empty = json!({});
+        let empty = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
         let mut plan = super::Plan::new(&empty).unwrap();
         plan.input_topologies
             .push(json!({"input_of":"consumer","bodies":["body-a"]}));

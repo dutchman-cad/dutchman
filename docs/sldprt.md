@@ -536,7 +536,9 @@ counts of unmatched ends (including whether another end is within ten times the
 sketch tolerance), junctions, missing fragment ends, duplicate selections, and
 separate closed loops. These counts contain no entity names or coordinates.
 Duplicate selections that already convert continue to be collapsed. The tolerance
-is unchanged; nearby ends are never snapped together. Ambiguous junctions remain
+is unchanged for whole curves; their nearby ends are never snapped together. Outlines of curve
+pieces can join ends up to 0.000001 mm apart (see [Trimmed and unresolved profile
+regions](fusion.md#trimmed-and-unresolved-profile-regions)). Ambiguous junctions remain
 unsupported because the typed boundary use does not state a traversal direction
 or guarantee that its stored order selects a continuation.
 
