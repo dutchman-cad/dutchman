@@ -1847,6 +1847,11 @@ fn conic(geometry: &Value) -> Result<(P2, P2, P2, f64), String> {
 /// A bounded parabola or hyperbola, or a weighted spline that is one conic, as chords and the
 /// most they leave it: what [`spline_boundary`] gives for other splines.
 pub(super) fn conic_boundary(geometry: &Value) -> Option<(Vec<P2>, f64)> {
+    conic_outline(geometry, SPLINE_CHORD)
+}
+
+/// [`conic_boundary`] with chords within `tolerance` of the curve.
+pub(super) fn conic_outline(geometry: &Value, tolerance: f64) -> Option<(Vec<P2>, f64)> {
     let (start, apex, end, rho) = match geometry.get("kind")?.as_str()? {
         "parabola" | "hyperbola" => conic(geometry).ok()?,
         "nurbs" => rational_conic(geometry.get("curve"))?,
@@ -1858,7 +1863,7 @@ pub(super) fn conic_boundary(geometry: &Value) -> Option<(Vec<P2>, f64)> {
     while let Some(([a, q, b], weight, depth)) = pending.pop() {
         // With a positive weight the arc lies in the triangle of its poles.
         let bound = off_chord(q, a, b);
-        if bound <= SPLINE_CHORD {
+        if bound <= tolerance {
             points.push(b);
             error = error.max(bound);
             if points.len() > 2048 {

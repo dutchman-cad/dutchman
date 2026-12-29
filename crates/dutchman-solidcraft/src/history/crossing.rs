@@ -1904,7 +1904,8 @@ fn straddles(a: &[P2], b: &[P2], clear: f64, left: &mut usize) -> Option<(bool, 
     Some((within, outside))
 }
 
-/// How far the chords of a spline may lie from it (mm) where only the overlap of outlines matters.
+/// How far the chords of a spline or a conic may lie from it (mm) where only the overlap of
+/// outlines matters.
 const OUTLINE_CHORD: f64 = 1e-2;
 
 /// A closed outline as points along it.
@@ -1928,7 +1929,8 @@ pub(super) enum Relation {
     Unclear,
 }
 
-/// The outline of a whole source loop of lines, circles, arcs, ellipses, and splines.
+/// The outline of a whole source loop of lines, circles, arcs, ellipses, other conics, and
+/// splines.
 pub(super) fn outline(members: &[Value], entities: &[&Value]) -> Option<Outline> {
     if members.len() > MAX_CURVES {
         return None;
@@ -1940,7 +1942,10 @@ pub(super) fn outline(members: &[Value], entities: &[&Value]) -> Option<Outline>
         let geometry = entity.get("geometry")?;
         let kind = geometry.get("kind")?.as_str()?;
         let (mut points, bound) = if kind == "nurbs" {
-            super::sketch::spline_outline(geometry.get("curve"), OUTLINE_CHORD)?
+            super::sketch::spline_outline(geometry.get("curve"), OUTLINE_CHORD)
+                .or_else(|| super::sketch::conic_outline(geometry, OUTLINE_CHORD))?
+        } else if matches!(kind, "parabola" | "hyperbola") {
+            super::sketch::conic_outline(geometry, OUTLINE_CHORD)?
         } else {
             let points = samples_at(entity, false)?;
             let sweep = if kind == "arc" {
@@ -4332,6 +4337,14 @@ mod tests {
         };
         assert_eq!(relate(&arch, &block(1.0)), super::Relation::Overlap);
         assert_eq!(relate(&arch, &block(2.5)), super::Relation::Apart);
+        // With a weight of 3 at its middle pole, the same arch reaches 3.
+        let mut weighted = arch.clone();
+        weighted[0]["curve"]["poles"] = json!({"kind":"rational","points":[
+            {"point":pole([0.0, 0.0]),"weight":1.0},
+            {"point":pole([4.0, 4.0]),"weight":3.0},
+            {"point":pole([8.0, 0.0]),"weight":1.0}]});
+        assert_eq!(relate(&weighted, &block(2.5)), super::Relation::Overlap);
+        assert_eq!(relate(&weighted, &block(3.5)), super::Relation::Apart);
     }
 
     #[test]
