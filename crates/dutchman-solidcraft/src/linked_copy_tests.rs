@@ -52,7 +52,8 @@ impl SolidCraftEvaluator for Host {
                 let (mut point, mut normal) = ([5.0; 3], [0.0; 3]);
                 point[axis] = at;
                 normal[axis] = if at == 0.0 { -1.0 } else { 1.0 };
-                json!({"name": "Side", "area": 100.0, "point": point, "plane_normal": normal})
+                json!({"name": "Side", "area": 100.0, "point": point,
+                    "centroid": point, "plane_normal": normal})
             })
             .collect();
         Ok(vec![

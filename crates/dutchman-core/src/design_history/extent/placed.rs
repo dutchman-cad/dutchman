@@ -7,7 +7,7 @@
 
 use serde_json::{json, Value};
 
-use super::{face_surface_input, lies_on_named_face};
+use super::{face_surface_input, lies_on_named_face, Binder};
 use crate::design_history::json::{kind, payload, text, vector, xyz};
 use crate::design_history::ops::stated;
 use crate::design_history::split::{held, input_state, named_datum};
@@ -23,19 +23,30 @@ pub(in crate::design_history) struct Profile<'a> {
     pub sketch: &'a str,
     pub origin: V,
     pub normal: V,
+    /// Whether the extrusion runs against `normal`, where the source states it.
+    pub reversed: Option<bool>,
 }
 
-const PLACES: [(&str, &str); 4] = [
-    (ORIGIN, "plane"),
-    ("/span/start", "to_plane"),
-    ("/span/end", "to_plane"),
-    ("/span/limit", "to_plane"),
+/// Which plane of the extrusion a construction states.
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Origin,
+    Start,
+    End,
+    BothSides,
+}
+
+const PLACES: [(&str, &str, Place); 4] = [
+    ("/origin", "plane", Place::Origin),
+    ("/span/start", "to_plane", Place::Start),
+    ("/span/end", "to_plane", Place::End),
+    ("/span/limit", "to_plane", Place::BothSides),
 ];
-const ORIGIN: &str = "/origin";
 
 /// What the planes of one extrusion are placed from.
 struct Placer<'a> {
     profile: Option<Profile<'a>>,
+    binder: &'a Binder<'a>,
     feature: &'a str,
     plan: &'a Plan<'a>,
 }
@@ -45,23 +56,25 @@ struct Placer<'a> {
 pub(in crate::design_history) fn place_planes(
     operation: &Value,
     profile: Option<Profile<'_>>,
+    binder: &Binder<'_>,
     feature: &str,
     plan: &Plan,
 ) -> Result<Option<Value>, String> {
     let placer = Placer {
         profile,
+        binder,
         feature,
         plan,
     };
     let mut placed: Option<Value> = None;
-    for (path, expected) in PLACES {
+    for (path, expected, place) in PLACES {
         let Some(limit) = operation
             .pointer(path)
             .filter(|limit| kind(limit) == Some(expected))
         else {
             continue;
         };
-        let Some(construction) = placer.construction(payload(limit), path == ORIGIN)? else {
+        let Some(construction) = placer.construction(payload(limit), place)? else {
             continue;
         };
         if let Some(slot) = placed
@@ -87,7 +100,7 @@ fn has_construction(construction: &Value) -> bool {
 
 impl Placer<'_> {
     /// The construction with its plane stored, or `None` to leave it as it is.
-    fn construction(&self, value: &Value, origin: bool) -> Result<Option<Value>, String> {
+    fn construction(&self, value: &Value, place: Place) -> Result<Option<Value>, String> {
         if !has_construction(value)
             || ["mode", "solution", "resolved_in", "native"]
                 .iter()
@@ -98,10 +111,10 @@ impl Placer<'_> {
         let position = value.get("resolved").filter(|plane| !plane.is_null());
         let plane = match position {
             // The stored position is the one after every step. An end reads it itself.
-            Some(plane) if origin => plane.clone(),
+            Some(plane) if place == Place::Origin => plane.clone(),
             Some(_) => return Ok(None),
             None if value.get("after").is_some_and(stated) => return Ok(None),
-            None => match self.plane(value.get("inputs").unwrap_or(&Value::Null))? {
+            None => match self.plane(value.get("inputs").unwrap_or(&Value::Null), place)? {
                 Some(plane) => plane,
                 None => return Ok(None),
             },
@@ -120,17 +133,17 @@ impl Placer<'_> {
             face_surface_input(value, &|_: &Value| Ok(Value::Null)),
             Ok(true)
         );
-        if origin || !tied {
+        if place == Place::Origin || !tied {
             fields.insert("inputs".into(), json!([]));
             fields.insert("after".into(), json!([]));
         }
         Ok(Some(out))
     }
 
-    fn plane(&self, inputs: &Value) -> Result<Option<Value>, String> {
+    fn plane(&self, inputs: &Value, place: Place) -> Result<Option<Value>, String> {
         let inputs = inputs.as_array().map_or(&[][..], Vec::as_slice);
         match inputs {
-            [input] => self.one_input(input),
+            [input] => self.one_input(input, place),
             // A point and the direction of the sketch, in either order.
             [first, second] => {
                 let vertex = if self.along_the_sketch(second) {
@@ -149,7 +162,7 @@ impl Placer<'_> {
         }
     }
 
-    fn one_input(&self, input: &Value) -> Result<Option<Value>, String> {
+    fn one_input(&self, input: &Value, place: Place) -> Result<Option<Value>, String> {
         if let Some(pick) = lone_pick(input, "coincident") {
             if input.get("value").is_some_and(stated) {
                 return Ok(None);
@@ -157,10 +170,61 @@ impl Placer<'_> {
             if let Some((origin, normal)) = self.picked_plane(pick)? {
                 return frame(origin, normal).map(Some);
             }
+            // Onshape's end at a vertex is the plane through it along the sketch.
+            if self.feature.starts_with("onshape:") {
+                return self.through_vertex(pick);
+            }
             return Ok(None);
         }
-        // Which way an offset from the pick is measured is not established.
-        Ok(None)
+        let Some(pick) = lone_pick(input, "offset") else {
+            return Ok(None);
+        };
+        // Which way another program measures this offset is not established here.
+        if !self.feature.starts_with("onshape:") {
+            return Ok(None);
+        }
+        let Some((origin, normal)) = self.picked_plane(pick)? else {
+            return Ok(None);
+        };
+        let value = input.get("value").unwrap_or(&Value::Null);
+        if kind(value) != Some("length") {
+            return Err("the offset of its limiting plane is not a length".into());
+        }
+        let offset = self.binder.number(payload(value))?;
+        let travel = self.travel(place)?;
+        // The offset runs along the travel, whichever way the plane or the face looks.
+        let direction = unit(normal).ok_or("its limiting plane has no normal")?;
+        let along: f64 = direction.iter().zip(travel).map(|(a, b)| a * b).sum();
+        if along.abs() < 1.0 - 1e-9 {
+            return Err(
+                "an offset from a plane that is not parallel to its sketch is not supported yet"
+                    .into(),
+            );
+        }
+        let [x, y, z] = origin;
+        let [a, b, c] = travel;
+        frame([x + offset * a, y + offset * b, z + offset * c], normal).map(Some)
+    }
+
+    /// The unit direction in which this end moves away from the sketch.
+    fn travel(&self, place: Place) -> Result<V, String> {
+        const UNSTATED: &str =
+            "its direction is not stated, so the offset of its limiting plane cannot be placed";
+        let profile = self.profile.as_ref().ok_or(UNSTATED)?;
+        let normal = unit(profile.normal).ok_or(UNSTATED)?;
+        let against = match (place, profile.reversed) {
+            (Place::End, Some(reversed)) => reversed,
+            (Place::Start, Some(reversed)) => !reversed,
+            (Place::End | Place::Start, None) => return Err(UNSTATED.into()),
+            (Place::Origin, _) => {
+                return Err("starting at an offset from a plane is not supported yet".into())
+            }
+            (Place::BothSides, _) => return Err(
+                "an extrude to both sides that ends at an offset from a plane is not supported yet"
+                    .into(),
+            ),
+        };
+        Ok(if against { normal.map(|n| -n) } else { normal })
     }
 
     /// The plane of the datum, origin plane or flat face a pick names, `None` when it names

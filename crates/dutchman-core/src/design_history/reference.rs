@@ -2,7 +2,9 @@
 use base64::Engine;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::Links;
 
 const MISSING: &str = "this Derived insert is not supported yet: the design reader did not supply its referenced Part Studio as a design, so no companion can be written; the final geometry is kept. Export the referenced Part Studio as STEP and convert it separately";
 
@@ -18,11 +20,97 @@ pub(super) fn references(
         .iter()
         .filter_map(|(id, feature)| {
             let op = feature.pointer("/definition/operation")?;
-            (id.starts_with("onshape:")
-                && op.pointer("/value/origin/kind").and_then(Value::as_str) == Some("linked"))
-            .then(|| (id.clone(), within(&mut budget, || payload(ir, id, op))))
+            inserts_design(id, op)
+                .then(|| (id.clone(), within(&mut budget, || payload(ir, id, op))))
         })
         .collect()
+}
+
+/// Whether the operation `op` of the step `id` inserts another Part Studio.
+fn inserts_design(id: &str, op: &Value) -> bool {
+    id.starts_with("onshape:")
+        && op.pointer("/value/origin/kind").and_then(Value::as_str) == Some("linked")
+}
+
+/// The bodies of the designs that Derived steps insert, taken out of the document that holds
+/// them. The reader files them beside the bodies of the Part Studio, but they are no parts of
+/// it: a body that is inserted and stays is stated again as a body of the studio, and one that a
+/// later cut uses up is gone.
+pub(crate) struct LinkedBodies {
+    bodies: Vec<cadmpeg_ir::topology::Body>,
+    /// The bodies each inserted design's definition stated.
+    definitions: BTreeMap<String, Vec<cadmpeg_ir::ids::BodyId>>,
+}
+
+impl LinkedBodies {
+    /// Takes them out of `ir`. `None` when no step inserts a design.
+    pub(crate) fn take(ir: &mut CadIr) -> Option<Self> {
+        let rows = serde_json::to_value(&ir.design.features).ok()?;
+        let mut linked = BTreeSet::new();
+        let mut inserted = BTreeSet::new();
+        for row in rows.as_array()? {
+            let id = row.get("id").and_then(Value::as_str).unwrap_or_default();
+            let Some(value) = row
+                .pointer("/definition/operation")
+                .filter(|op| inserts_design(id, op))
+                .and_then(|op| op.get("value"))
+            else {
+                continue;
+            };
+            linked.extend(
+                value
+                    .pointer("/origin/document/definition")
+                    .and_then(Value::as_str),
+            );
+            let bindings = value.pointer("/source_settings/onshape:body_bindings/value");
+            for binding in bindings.and_then(Value::as_array).into_iter().flatten() {
+                inserted.extend(
+                    binding
+                        .pointer("/value/1/value/picks/value/0/resolved/0/value")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                );
+            }
+        }
+        if linked.is_empty() {
+            return None;
+        }
+        let mut definitions = BTreeMap::new();
+        for definition in &mut ir.model.product_definitions {
+            if linked.contains(definition.id.as_str()) {
+                let bodies = std::mem::take(&mut definition.bodies);
+                inserted.extend(bodies.iter().map(|body| body.as_str().to_owned()));
+                definitions.insert(definition.id.as_str().to_owned(), bodies);
+            }
+        }
+        let (bodies, own): (Vec<_>, Vec<_>) = std::mem::take(&mut ir.geometry.bodies)
+            .into_iter()
+            .partition(|body| inserted.contains(body.id.as_str()));
+        ir.geometry.bodies = own;
+        Some(Self {
+            bodies,
+            definitions,
+        })
+    }
+
+    /// The designs that the steps of `ir` insert, read with these bodies in their place.
+    pub(crate) fn links(&self, ir: &CadIr) -> Links {
+        let mut whole = ir.clone();
+        whole.geometry.bodies.extend(self.bodies.iter().cloned());
+        for definition in &mut whole.model.product_definitions {
+            if let Some(bodies) = self.definitions.get(definition.id.as_str()) {
+                definition.bodies.clone_from(bodies);
+            }
+        }
+        let rows = serde_json::to_value(&whole.design.features).unwrap_or_default();
+        let features = rows
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|row| Some((row.get("id")?.as_str()?.to_owned(), row)))
+            .collect();
+        references(&whole, &features)
+    }
 }
 
 /// Charge a captured design to what is left of the budget; none is read once it is used up.
@@ -168,13 +256,12 @@ fn payload(ir: &CadIr, feature: &str, op: &Value) -> Result<String, String> {
 mod tests {
     use super::*;
 
+    const DERIVED: &[u8] = include_bytes!("../../tests/fixtures/onshape-derived.onshape-bundle");
+
+    /// The document as the reader gives it, the inserted design's bodies beside the studio's.
     fn captured() -> (CadIr, String, Value) {
-        let model = crate::decode::onshape_typed_test_input(include_bytes!(
-            "../../tests/fixtures/onshape-derived.onshape-bundle"
-        ))
-        .unwrap();
-        let feature = model
-            .ir
+        let ir = crate::decode::onshape_codec_document(DERIVED);
+        let feature = ir
             .design
             .features
             .iter()
@@ -188,11 +275,39 @@ mod tests {
             .unwrap();
         let id = feature.id.to_string();
         let value = serde_json::to_value(feature).unwrap();
-        (
-            model.ir.into_inner(),
-            id,
-            value["definition"]["operation"].clone(),
-        )
+        (ir, id, value["definition"]["operation"].clone())
+    }
+
+    #[test]
+    fn a_design_a_step_inserts_is_no_part_of_the_studio() {
+        let (raw, id, op) = captured();
+        let count = raw.geometry.bodies.len();
+        let model = crate::decode::onshape_typed_test_input(DERIVED).unwrap();
+        // The tool is used up by the cut, so the plate alone is left.
+        assert_eq!((count, model.ir.geometry.bodies.len()), (2, 1));
+        assert_eq!(model.ir.geometry.bodies[0].name.as_deref(), Some("Plate"));
+        // Every later reading of the history still finds the design the step inserts.
+        let stated = payload(&raw, &id, &op).unwrap();
+        for _ in 0..2 {
+            let history = model.ir.take_history();
+            assert!(history
+                .rows()
+                .unwrap()
+                .to_string()
+                .contains("dutchman.design-reference/1"));
+        }
+        let mut changed = model.ir.clone();
+        changed.model.tessellations.clear();
+        assert!(changed
+            .history()
+            .rows()
+            .unwrap()
+            .to_string()
+            .contains("dutchman.design-reference/1"));
+        let mut again = raw;
+        let linked = LinkedBodies::take(&mut again).unwrap();
+        assert_eq!(again.geometry.bodies.len(), 1);
+        assert_eq!(linked.links(&again).get(&id), Some(&Ok(stated)));
     }
 
     #[test]

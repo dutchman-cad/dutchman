@@ -24,6 +24,8 @@ pub mod camtools;
 mod companion;
 pub mod contents;
 mod decode;
+mod flexible_parts;
+mod open_bodies;
 mod removed_note;
 #[doc(hidden)]
 pub use decode::check_design;
@@ -56,6 +58,7 @@ pub use input_edges::{resolved_blend_input, BlendStates, FeatureOrder};
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
+pub use ir_retain::drop_constructions;
 pub mod ir_wire;
 mod joints;
 mod locate;
@@ -104,6 +107,9 @@ pub mod repro;
 
 use std::path::Path;
 
+pub use assembly::{
+    flexible_use, forget_flexible_use, is_writer_key, moved_circles, FlexibleUse, MovedCircle,
+};
 pub use assembly::{
     frame_aligned, local_assembly, local_assembly_with_positions, nothing_placed, unclaimed_steps,
     Assembly, Joint, JointNote, LeftOut, LinkedBody, LinkedCopy, MirrorPlane, Motion, Parts,
@@ -425,11 +431,21 @@ pub fn assembly_references(
     let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
     let folder = assembly::input_folder(input);
-    let mut references: std::collections::BTreeSet<_> = value
+    let mut rows: Vec<&serde_json::Value> = value
         .as_array()
         .into_iter()
         .flatten()
         .take(MAX_PLACEMENTS)
+        .collect();
+    // A suppressed component isn't placed inside the assembly, so its file stays a result of
+    // its own.
+    assembly::leave_out_solidworks_suppressed(
+        &mut rows,
+        &mut Report::default(),
+        format == Format::SolidWorksAssembly,
+    );
+    let mut references: std::collections::BTreeSet<_> = rows
+        .iter()
         // SolidWorks keeps external references below local assembly holders. Inventor
         // reads nested placements from each sub-assembly's own file instead.
         .filter(|row| {
@@ -475,7 +491,7 @@ pub fn assembly_references(
             .iter()
             .map(|definition| (definition.id.as_str(), definition))
             .collect();
-        for row in value.as_array().into_iter().flatten().take(MAX_PLACEMENTS) {
+        for row in &rows {
             // The document root is a definition the file itself holds, placed by a
             // synthetic row. Its name is the input's own, so it is not a reference.
             // Its direct children can themselves be saved local sub-assemblies.
@@ -833,6 +849,21 @@ fn missing_linked_component_names(
 pub fn with_bodies(model: &Model, bodies: &[&str], name: String) -> Result<Model, String> {
     let document = crate::ir_wire::model_to_value(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_only(model, &document, bodies, name)
+}
+
+/// Takes the part holding only the bodies it is handed, under the name it is handed; why such a
+/// part cannot stand alone, else.
+pub type TakePart<'a> = dyn Fn(&[&str], String) -> Result<Model, String> + 'a;
+
+/// [`with_bodies`] for several parts of one model: `each` gets a function that takes the bodies
+/// and the name of a part. The document and its history are read once for all of them, which for
+/// a large design takes far longer than a part does.
+pub fn with_body_parts<T>(
+    model: &Model,
+    each: impl FnOnce(&TakePart<'_>) -> T,
+) -> Result<T, String> {
+    let document = crate::ir_wire::model_to_value(&model.ir).map_err(|err| err.to_string())?;
+    assembly::geometry_parts(model, &document, each)
 }
 
 /// Reads a design from its contents alone, without the file system: for a sandboxed
@@ -1928,6 +1959,7 @@ mod missing_links_tests {
     }
 }
 
+mod misplaced_parts;
 mod plurals;
 mod script_differences;
 pub use plurals::counted_text;
@@ -1935,3 +1967,4 @@ pub use plurals::counted_text;
 #[doc(hidden)]
 pub mod spline;
 mod wrong_bodies;
+pub use wrong_bodies::quoted_names;

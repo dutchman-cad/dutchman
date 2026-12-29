@@ -148,7 +148,8 @@ struct Measurements {
 /// What a scripted host answers when it is asked for the faces of a body: one flat face.
 fn one_face(command: &Value) -> Value {
     json!({"body": command["params"]["body"], "faces": [{"name": "top", "area": 100.0,
-        "point": [5.0, 5.0, 10.0], "plane_normal": [0.0, 0.0, 1.0]}]})
+        "point": [5.0, 5.0, 10.0], "centroid": [5.0, 5.0, 10.0],
+        "plane_normal": [0.0, 0.0, 1.0]}]})
 }
 
 impl SolidCraftEvaluator for Measurements {
@@ -379,9 +380,10 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
                 && loss.code.as_deref() == Some(dutchman_core::design_history::CODE_FEATURE)
         })
         .unwrap();
+    // The reader says why the step has no recipe.
     assert!(loss
         .detail
-        .contains("custom Onshape features are not supported yet"));
+        .contains("custom FeatureScript feature Custom shape is not supported yet"));
     assert_eq!(loss.severity, dutchman_core::Severity::Degraded);
     // With no proven input edge the reader keeps the fillet as a native step.
     assert_eq!(outcome.features[3].kind, "native");
@@ -543,7 +545,7 @@ fn custom_plate() -> Vec<u8> {
 }
 
 #[test]
-fn a_custom_feature_is_not_held_as_its_stored_body() {
+fn a_custom_feature_keeps_its_stored_body_and_the_steps_on_it() {
     let _integration_test = crate::parallel_test();
     let mut report = Report::default();
     let model = dutchman_core::read_bytes(
@@ -565,14 +567,45 @@ fn a_custom_feature_is_not_held_as_its_stored_body() {
         .write(&model, &mut output, &mut report)
         .unwrap();
     let outcome = report.outcome().unwrap();
-    assert!(
-        outcome
-            .features
-            .iter()
-            .all(|row| row.status != FeatureStatus::Frozen),
+    let statuses: Vec<_> = outcome.features.iter().map(|row| row.status).collect();
+    assert_eq!(
+        statuses,
+        [
+            FeatureStatus::Frozen,
+            FeatureStatus::Mapped,
+            FeatureStatus::Mapped
+        ],
         "{:?}",
         report.losses()
     );
+    let doc = document(&output);
+    let features = doc["features"].as_array().unwrap();
+    let kinds: Vec<_> = features
+        .iter()
+        .map(|feature| feature["type"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds[..3], ["import", "sketch", "extrude"], "{doc}");
+    assert_eq!(features[0]["name"], "Custom base");
+    // The fixed body is the stored box as a closed solid: it reaches 1 mm, not the plate's 2 mm.
+    let blob = features[0]["step_blob"].as_str().unwrap();
+    let mut archive = zip::ZipArchive::new(Cursor::new(&output)).unwrap();
+    let mut step = String::new();
+    archive
+        .by_name(blob)
+        .unwrap()
+        .read_to_string(&mut step)
+        .unwrap();
+    assert!(step.contains("MANIFOLD_SOLID_BREP"), "{step}");
+    let heights: Vec<f64> = step
+        .split("CARTESIAN_POINT")
+        .skip(1)
+        .filter_map(|point| {
+            let z = point.split('(').nth(2)?.split(')').next()?;
+            z.split(',').nth(2)?.trim().parse().ok()
+        })
+        .collect();
+    let highest = heights.into_iter().fold(f64::NEG_INFINITY, f64::max);
+    assert!((highest - 1.0).abs() < 1e-9, "{highest}");
     // The loss that names the custom feature stays.
     assert!(report.losses().iter().any(|loss| {
         loss.code.as_deref() == Some("onshape/history.not-supported")
@@ -1908,7 +1941,7 @@ fn derived_boolean_requires_captured_results() {
         report.losses().iter().any(|loss| loss.subject == "Cut"
             && loss
                 .detail
-                .contains("a native body reference is not supported yet")),
+                .contains("a named combine body has no unique earlier stored result")),
         "{report:?}"
     );
 }
@@ -1920,19 +1953,19 @@ fn derived_companion_conversion_losses_are_reported_under_the_insert() {
     let _integration_test = crate::parallel_test();
     let (mut source, mut report) = model("derived");
     let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
-    let mut reference: Value = serde_json::from_str(
-        onshape_feature(&mut wire, 2)["source_properties"]["design_reference"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    onshape_feature(&mut reference["ir"], 1)["definition"] = json!({
-        "kind":"operation", "value":{"kind":"native", "value":{
-            "kind":"Synthetic unsupported source operation", "parameters":{}
-        }}
-    });
-    onshape_feature(&mut wire, 2)["source_properties"]["design_reference"] =
-        json!(serde_json::to_string(&reference).unwrap());
+    // Change the captured typed recipe, rather than the retired native history
+    // cache: the companion is rebuilt from its retained design scope.
+    let reference_tool = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| {
+            feature["name"] == "Tool" && feature["definition"]["operation"]["kind"] == "extrude"
+        })
+        .unwrap();
+    reference_tool["definition"]["operation"] = json!({"kind":"native","value":{
+        "kind":"synthetic:unsupported", "native_options":{}, "source_settings":{}
+    }});
     *source.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let mut bytes = Vec::new();
     SolidCraftWriter::new()
@@ -2005,6 +2038,20 @@ fn derived_file_conversion_publishes_companion_and_cli_replays_the_cut() {
     if !VersionGate::LinkedDesign.supported(version) {
         return;
     }
+    // Checked, the design keeps its steps, and the tool the cut uses up is not a missing body.
+    let checked = dir.path().join("checked.sc");
+    let checking = SolidCraftWriter::new()
+        .target_version(Some("0.44.1".parse().unwrap()))
+        .verification(Verification::With(PathBuf::from(&cli)));
+    let report = dutchman_core::convert(&input, &checked, &checking).unwrap();
+    assert_eq!(report.missing_geometry_message(), None);
+    assert_eq!(
+        document(&std::fs::read(&checked).unwrap())["features"]
+            .as_array()
+            .unwrap()
+            .len(),
+        doc["features"].as_array().unwrap().len()
+    );
     let evaluation = std::process::Command::new(&cli)
         .arg("eval")
         .arg(&output)
@@ -2160,22 +2207,11 @@ fn sketch_only_model() -> (Model, Report) {
     (model, Report::default())
 }
 
-/// The Onshape history row of the feature at `ordinal`, in the document's native records.
-#[cfg(feature = "onshape")]
-fn onshape_feature(document: &mut Value, ordinal: u64) -> &mut Value {
-    document["native"]["onshape"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|feature| feature["ordinal"] == ordinal)
-        .unwrap()
-}
-
 /// The `hole` fixture placed `places` times in an assembly, 100 mm apart, with one more extrude
 /// after its last step: the plate 25 mm thick. `at_end` puts the rollback bar behind that step,
-/// else it lies before it, where the stored body was made. `unread` adds a last step nobody reads,
-/// so the studio goes to Dutchman's own reader.
-fn ended_part(places: usize, at_end: bool, unread: bool) -> (Model, Report) {
+/// else it lies before it, where the stored body was made. `own_reader` reads it with
+/// Dutchman's own reader, which takes over when cadmpeg refuses a bundle.
+fn ended_part(places: usize, at_end: bool, own_reader: bool) -> (Model, Report) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures/onshape-hole.onshape-bundle");
     let mut archive = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
@@ -2214,13 +2250,6 @@ fn ended_part(places: usize, at_end: bool, unread: bool) -> (Model, Report) {
             }
             steps.push(later);
             let bar = steps.len() - usize::from(!at_end);
-            if unread {
-                let mut unknown = steps[0].clone();
-                unknown["featureId"] = json!("Unread");
-                unknown["name"] = json!("Unread");
-                unknown["featureType"] = json!("syntheticUnknown");
-                steps.push(unknown);
-            }
             response["rollbackIndex"] = json!(bar);
             bytes = serde_json::to_vec(&response).unwrap();
         }
@@ -2256,8 +2285,12 @@ fn ended_part(places: usize, at_end: bool, unread: bool) -> (Model, Report) {
     let bytes = output.finish().unwrap().into_inner();
     let mut report = Report::default();
     let path = Path::new("synthetic.onshape-bundle");
-    let model =
-        dutchman_core::read_bytes(Format::OnshapeBundle, path, &bytes, &mut report).unwrap();
+    let model = if own_reader {
+        dutchman_core::read_onshape_in_tree(path, &bytes, &mut report)
+    } else {
+        dutchman_core::read_bytes(Format::OnshapeBundle, path, &bytes, &mut report)
+    }
+    .unwrap();
     (model, report)
 }
 
@@ -2273,14 +2306,6 @@ fn an_ended_part_keeps_its_end_when_the_own_reader_reads_it() {
         for verification in [Verification::With(cli.clone()), Verification::Off] {
             let case = format!("{places} placed, {verification:?}");
             let (model, mut report) = ended_part(places, false, true);
-            assert!(
-                report
-                    .losses()
-                    .iter()
-                    .any(|loss| loss.detail.contains("Dutchman's own Onshape reader")),
-                "{case}: {:?}",
-                report.losses()
-            );
             let mut bytes = Vec::new();
             SolidCraftWriter::new()
                 .verification(verification)

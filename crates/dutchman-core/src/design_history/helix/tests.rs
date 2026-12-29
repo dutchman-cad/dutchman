@@ -586,6 +586,20 @@ fn a_helix_path_and_sweep_share_the_existing_coil_projection() {
         );
         assert_eq!(row["value"]["construction"]["require_axis_plane"]["y"], 8.0);
     }
+    // Which steps the sweep refers to is no option of it; any other setting could be one.
+    let recorded = json!({"onshape:dependency_feature_ids":{"kind":"list","value":[]},
+        "onshape:dependency_operation_ids":{"kind":"list","value":[]}});
+    for field in ["native_options", "source_settings"] {
+        operation[field] = recorded.clone();
+        let swept = sweep(&operation, &feature_id(3), &plan, &sketches, &binder).unwrap();
+        assert_eq!(swept.is_ok(), field == "source_settings", "{field}");
+        operation[field] = json!({"onshape:unknown":{"kind":"text","value":"x"}});
+        assert!(sweep(&operation, &feature_id(3), &plan, &sketches, &binder)
+            .unwrap()
+            .unwrap_err()
+            .contains(field));
+        operation[field] = json!({});
+    }
     operation["controls"]["twist"] = json!({"kind":"angle","value":{"kind":"literal","value":1.0}});
     assert!(sweep(&operation, &feature_id(3), &plan, &sketches, &binder)
         .unwrap()

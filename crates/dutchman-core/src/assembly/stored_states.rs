@@ -9,6 +9,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::dimension::Dimension;
 use cadmpeg_ir::design::evaluation::{
     Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
@@ -441,6 +442,20 @@ impl Index {
         let finals: BTreeSet<&str> = ir.geometry.bodies.iter().map(|b| b.id.as_str()).collect();
         let mut stated: BTreeMap<&str, Stated> = BTreeMap::new();
         let mut made = Vec::new();
+        // The one body each primitive added, where its faces fit the frame the step states.
+        let primitives: BTreeMap<&str, &cadmpeg_ir::design::feature::Feature> = ir
+            .design
+            .features
+            .iter()
+            .filter(|feature| {
+                matches!(
+                    feature.definition.operation,
+                    cadmpeg_ir::design::feature::FeatureOperation::Primitive(_)
+                )
+            })
+            .map(|feature| (feature.id.as_str(), feature))
+            .collect();
+        let mut fitting: BTreeMap<&str, String> = BTreeMap::new();
         for (_, read) in reads {
             match read {
                 Read::State(evaluation) => {
@@ -471,6 +486,14 @@ impl Index {
                         }
                     }
                     made.push((feature, stored.proven_made_by(feature)));
+                    let added = primitives
+                        .get(feature)
+                        .and_then(|step| Some((step, stored.sole_new_body(feature)?)));
+                    if let Some((step, (body, records))) = added {
+                        if super::primitive_frame::matches_body(step, &body, &records) {
+                            fitting.insert(feature, body);
+                        }
+                    }
                 }
             }
         }
@@ -752,31 +775,18 @@ impl Index {
             &|scope| stored.omits_in(scope),
         );
         self.consumed = consumed;
-        for feature in &features {
-            let id = feature.id.as_str();
-            if !matches!(
-                feature.definition.operation,
-                cadmpeg_ir::design::feature::FeatureOperation::Primitive(_)
-            ) {
-                continue;
-            }
-            let Some(changed) = self
-                .feature_bodies
-                .get(id)
-                .filter(|changed| changed.len() == 1)
-            else {
-                continue;
-            };
-            let Some((body, records)) = stored.sole_new_body(id) else {
+        for (id, body) in &fitting {
+            let changed = self.feature_bodies.get(*id);
+            let Some(changed) = changed.filter(|changed| changed.len() == 1) else {
                 continue;
             };
             let same = self
                 .ids
-                .get(&body)
+                .get(body)
                 .and_then(|body| descendants.get(body))
                 .is_some_and(|targets| targets == changed);
-            if same && super::primitive_frame::matches_body(feature, &body, &records) {
-                self.framed.insert(id.to_owned());
+            if same {
+                self.framed.insert((*id).to_owned());
             }
         }
         let mut homes: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -1225,6 +1235,47 @@ pub(super) struct Retained {
     pub same: BTreeMap<String, String>,
 }
 
+/// Which root of the source's scope `kept` holds each of its features, when the scope has several.
+/// Each root is a history of its own, such as a `FreeCAD` Body: a state stored in one says nothing
+/// about another, whatever order the file lists them in. Empty for a scope of one root.
+fn roots<'a>(source: &'a CadIr, kept: &DesignScope) -> HashMap<&'a str, usize> {
+    let mut found = HashMap::new();
+    let scopes = &source.design.scopes;
+    let Some(scope) = scopes
+        .iter()
+        .find(|scope| scope.definition == kept.definition && scope.roots.len() > 1)
+    else {
+        return found;
+    };
+    let members: HashMap<&str, &[Member]> = source
+        .design
+        .containers
+        .iter()
+        .filter_map(|container| match container {
+            Container::Ordered { id, members, .. } => Some((id.as_str(), members.as_slice())),
+            Container::Unordered { .. } | Container::Unstated { .. } => None,
+        })
+        .collect();
+    let mut seen = BTreeSet::new();
+    for (at, root) in scope.roots.iter().enumerate() {
+        let mut open = vec![root.as_str()];
+        while let Some(id) = open.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            for member in members.get(id).copied().unwrap_or_default() {
+                match member {
+                    Member::Feature(feature) => {
+                        found.entry(feature.as_str()).or_insert(at);
+                    }
+                    Member::Container(inner) => open.push(inner.as_str()),
+                }
+            }
+        }
+    }
+    found
+}
+
 /// The stored states of `timeline` over the bodies of `slice`, for the features `slice` keeps.
 pub(super) fn retain(
     slice: &Design,
@@ -1275,6 +1326,19 @@ pub(super) fn retain(
     if kept.is_empty() {
         return Ok(Retained::default());
     }
+    let roots = roots(source, timeline.scope);
+    // The root that holds the member a position stands after; the first one at its start.
+    let root = |rank: usize| match rank.checked_sub(1) {
+        Some(at) => roots.get(timeline.members.get(at)?.as_str()).copied(),
+        None => Some(0),
+    };
+    let together = |one: usize, other: usize| roots.is_empty() || root(one) == root(other);
+    // The last kept feature that stands before a position in the history that position is in.
+    let last_kept = |at: usize| {
+        kept.range(..=at)
+            .rev()
+            .find(|(rank, _)| together(**rank, at))
+    };
 
     // The bodies of the slice: those it ends with, those its features name, and those its
     // features change.
@@ -1298,6 +1362,10 @@ pub(super) fn retain(
         };
         let here = rank(position);
         if let Some(here) = here {
+            // A state of a history the slice keeps nothing of is none of the slice's.
+            if !kept.keys().any(|rank| together(*rank, here)) {
+                continue;
+            }
             candidates.push((here, at));
         }
         let base = match &content.base {
@@ -1315,7 +1383,7 @@ pub(super) fn retain(
         let (from, to) = (here.min(base), here.max(base));
         if !kept
             .keys()
-            .any(|rank| (from..to).contains(&rank.saturating_sub(1)))
+            .any(|rank| (from..to).contains(&rank.saturating_sub(1)) && together(*rank, here))
         {
             continue;
         }
@@ -1346,10 +1414,13 @@ pub(super) fn retain(
 
     // One state per position of the slice's timeline. After a kept feature that is the state the
     // source holds there, else the first one it holds before the next kept feature. The members
-    // left out before the first kept feature all stand at the timeline's start.
+    // left out before the first kept feature all stand at the timeline's start. A state never
+    // stands for a feature of another root.
     let mut chosen: BTreeMap<usize, (usize, Position)> = BTreeMap::new();
     for &(at_rank, at) in &candidates {
-        match kept.range(..=at_rank).next_back() {
+        match last_kept(at_rank) {
+            // The slice's timeline has no start of its own for a later root.
+            None if kept.range(..=at_rank).next().is_some() => {}
             None => {
                 chosen.insert(0, (at, Position::Start(timeline.container.clone())));
             }
@@ -1424,7 +1495,7 @@ pub(super) fn retain(
         let Some(&there) = ranks.get(pin.as_str()) else {
             continue;
         };
-        let Some((feature_rank, feature)) = kept.range(..there).next_back() else {
+        let Some((feature_rank, feature)) = last_kept(there) else {
             continue;
         };
         let Some((at, _)) = chosen.get(feature_rank) else {

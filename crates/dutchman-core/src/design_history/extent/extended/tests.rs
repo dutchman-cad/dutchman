@@ -87,6 +87,12 @@ fn an_extended_end_without_proof_keeps_its_reason() {
     let mut moved = state();
     moved["solid_bodies"] = json!([]);
     refused(&moved, pick("base", 4.0), true, unread);
+    // A body whose kind the source leaves open has its surfaces in place as well.
+    moved["general_bodies"] = json!(["disc"]);
+    assert_eq!(
+        end(&moved, pick("base", 4.0), true),
+        end(&state(), pick("base", 4.0), true)
+    );
     let mut other = state();
     other["input_of"] = json!("g");
     refused(&other, pick("base", 4.0), true, "input topology is missing");

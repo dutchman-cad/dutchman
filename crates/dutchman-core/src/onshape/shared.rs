@@ -135,26 +135,14 @@ pub(crate) fn feature_list_unread(bytes: &[u8]) -> Result<bool, Error> {
 pub(crate) fn unsupported_steps(bytes: &[u8]) -> Result<Vec<UnsupportedStep>, Error> {
     let mut steps = Vec::new();
     for (list, response) in feature_lists(bytes)?.0 {
-        let rows: Vec<&Value> = response
+        for feature in response
             .get("features")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter(|feature| super::suppression(feature) != Ok(true))
-            .collect();
-        let derived = rows
-            .iter()
-            .any(|feature| super::derived::is_derived(feature));
-        for &feature in &rows {
-            let boolean =
-                feature.get("featureType").and_then(Value::as_str) == Some("booleanBodies");
-            // A Boolean is converted only beside a Derived part.
-            let reason = if boolean && !derived {
-                Some("this Onshape step is not supported yet")
-            } else {
-                super::features::not_converted(feature)
-            };
-            let Some(reason) = reason else {
+        {
+            let Some(reason) = super::features::not_converted(feature) else {
                 continue;
             };
             let text = |key| {
@@ -219,7 +207,9 @@ mod tests {
         for (name, data) in [
             (
                 "partstudios/a/features.json",
-                r#"{"features":[{"featureType":"loft","featureId":"l","name":"Loft"}]}"#,
+                r#"{"features":[{"featureType":"extrude","featureId":"w","name":"Wall",
+                    "parameters":[{"parameterId":"bodyType","value":"THIN"}]},
+                    {"featureType":"loft","featureId":"l","name":"Loft"}]}"#,
             ),
             ("references/d/v/e/partstudios/b/features.json", "{"),
             (
@@ -235,6 +225,6 @@ mod tests {
         assert!(feature_list_unread(&bytes).unwrap());
         let steps = unsupported_steps(&bytes).unwrap();
         assert_eq!(steps.len(), 1);
-        assert!(steps.iter().all(|step| step.own && step.step == "Loft"));
+        assert!(steps.iter().all(|step| step.own && step.step == "Wall"));
     }
 }

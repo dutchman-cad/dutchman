@@ -14,8 +14,10 @@ use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use crate::assembly::consumed::StepBodies;
+#[cfg(feature = "onshape")]
+use crate::design_history::reference::LinkedBodies;
 use crate::design_history::states::Doubts;
-use crate::design_history::StatedFeature;
+use crate::design_history::{Links, StatedFeature};
 use crate::Report;
 
 /// The arenas of the model-history view that mapping a reference sketch reads.
@@ -36,9 +38,10 @@ pub struct History {
 }
 
 impl History {
-    fn of(ir: &CadIr, doubts: &Doubts) -> Self {
+    fn of(ir: &CadIr, doubts: &Doubts, links: Option<Links>) -> Self {
         let mut notes = Report::default();
-        let (rows, stated) = match crate::design_history::project_doubting(ir, doubts, &mut notes) {
+        let projected = crate::design_history::project_doubting(ir, doubts, links, &mut notes);
+        let (rows, stated) = match projected {
             Some((rows, projected)) => (Some(rows), projected.stated),
             None => (None, BTreeMap::new()),
         };
@@ -124,6 +127,9 @@ pub struct ModelIr {
     /// What the reader reported as assumed in the stored states. A change of the document keeps
     /// it: it names bodies, not rows.
     doubts: Arc<Doubts>,
+    /// The bodies of the designs that Derived steps insert, which the document does not hold.
+    #[cfg(feature = "onshape")]
+    linked: Option<Arc<LinkedBodies>>,
 }
 
 impl ModelIr {
@@ -168,7 +174,7 @@ impl ModelIr {
         if let Rows::Whole(history) = &kept.rows {
             return Arc::clone(history);
         }
-        let history = Arc::new(History::of(&self.document, &self.doubts));
+        let history = Arc::new(History::of(&self.document, &self.doubts, self.links()));
         kept.empty = Some(history.rows().is_none());
         history
     }
@@ -207,6 +213,37 @@ impl ModelIr {
     pub(crate) fn doubt(&mut self, doubts: Arc<Doubts>) {
         self.kept = Mutex::default();
         self.doubts = doubts;
+    }
+
+    /// Takes the bodies of the designs that Derived steps insert out of the document, which then
+    /// holds the bodies of this design only.
+    #[cfg(feature = "onshape")]
+    pub(crate) fn set_aside_linked_bodies(&mut self) {
+        if let Some(linked) = LinkedBodies::take(&mut self.document) {
+            self.kept = Mutex::default();
+            self.linked = Some(Arc::new(linked));
+        }
+    }
+
+    /// Takes what was set aside of `whole`, the document this one is cut out of.
+    #[cfg(feature = "onshape")]
+    pub(crate) fn take_linked_bodies_of(&mut self, whole: &Self) {
+        self.kept = Mutex::default();
+        self.linked.clone_from(&whole.linked);
+    }
+
+    /// The designs that Derived steps insert, `None` when no bodies of them were set aside.
+    fn links(&self) -> Option<Links> {
+        #[cfg(feature = "onshape")]
+        {
+            self.linked
+                .as_ref()
+                .map(|linked| linked.links(&self.document))
+        }
+        #[cfg(not(feature = "onshape"))]
+        {
+            None
+        }
     }
 
     /// What [`ModelIr::doubt`] took.
@@ -336,6 +373,8 @@ impl From<CadIr> for ModelIr {
             unstated_faces: 0,
             construction: BTreeSet::new(),
             doubts: Arc::default(),
+            #[cfg(feature = "onshape")]
+            linked: None,
         }
     }
 }
@@ -364,6 +403,8 @@ impl Clone for ModelIr {
             unstated_faces: self.unstated_faces,
             construction: self.construction.clone(),
             doubts: Arc::clone(&self.doubts),
+            #[cfg(feature = "onshape")]
+            linked: self.linked.clone(),
         }
     }
 }

@@ -1076,23 +1076,24 @@ fn prove_unnamed_bodies_unwritable(ctx: &mut Context) {
         .take(33)
         .map(str::to_owned)
         .collect();
-    if candidates.len() > 32 {
+    if candidates.is_empty() || candidates.len() > 32 {
         return;
     }
-    for body in candidates {
-        let Ok(part) = dutchman_core::with_bodies(source, &[body.as_str()], source.name.clone())
-        else {
-            continue;
+    let omitted = dutchman_core::with_body_parts(source, |take| {
+        let omitted = |body: &String| {
+            let Ok(part) = take(&[body.as_str()], source.name.clone()) else {
+                return false;
+            };
+            match crate::step::restate(&part, &mut dutchman_core::Report::default()) {
+                Ok(step) => shape_count(&step) == 0,
+                Err(dutchman_core::Error::NoGeometry(_)) => true,
+                Err(_) => false,
+            }
         };
-        let omitted = match crate::step::restate(&part, &mut dutchman_core::Report::default()) {
-            Ok(step) => shape_count(&step) == 0,
-            Err(dutchman_core::Error::NoGeometry(_)) => true,
-            Err(_) => false,
-        };
-        if omitted {
-            ctx.unwritten_bodies.insert(body);
-        }
-    }
+        candidates.into_iter().filter(omitted).collect::<Vec<_>>()
+    });
+    // A design whose bodies cannot stand alone proves nothing.
+    ctx.unwritten_bodies.extend(omitted.unwrap_or_default());
 }
 
 /// STEP emits one surface/solid shape per region, in arena order. Only name that
@@ -1164,6 +1165,7 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
                 return Vec::new();
             }
             let mut omitted = std::collections::BTreeSet::new();
+            let mut unproved = Vec::new();
             for body in bodies {
                 // Shell members hold free edges and vertices. Faces name their
                 // shell through Face.shell, so an empty members list alone does
@@ -1196,23 +1198,34 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
                     })
                 {
                     omitted.insert(body.to_owned());
-                    continue;
+                } else {
+                    unproved.push(body);
                 }
-                let Ok(part) = dutchman_core::with_bodies(source, &[body], source.name.clone())
-                else {
+            }
+            if !unproved.is_empty() {
+                // `None` when a body doesn't write as the shapes it is named for.
+                let found = dutchman_core::with_body_parts(source, |take| {
+                    let mut omitted = Vec::new();
+                    for body in unproved {
+                        let part = take(&[body], source.name.clone()).ok()?;
+                        let mut losses = dutchman_core::Report::default();
+                        let count = match crate::step::restate(&part, &mut losses) {
+                            Ok(text) => shape_count(&text),
+                            Err(dutchman_core::Error::NoGeometry(_)) => 0,
+                            Err(_) => return None,
+                        };
+                        if count == 0 {
+                            omitted.push(body.to_owned());
+                        } else if count != named.iter().filter(|(id, _)| id == body).count() {
+                            return None;
+                        }
+                    }
+                    Some(omitted)
+                });
+                let Ok(Some(found)) = found else {
                     return Vec::new();
                 };
-                let count = match crate::step::restate(&part, &mut dutchman_core::Report::default())
-                {
-                    Ok(text) => shape_count(&text),
-                    Err(dutchman_core::Error::NoGeometry(_)) => 0,
-                    Err(_) => return Vec::new(),
-                };
-                if count == 0 {
-                    omitted.insert(body.to_owned());
-                } else if count != named.iter().filter(|(id, _)| id == body).count() {
-                    return Vec::new();
-                }
+                omitted.extend(found);
             }
             named.retain(|(body, _)| !omitted.contains(body));
             if shapes != named.len() {

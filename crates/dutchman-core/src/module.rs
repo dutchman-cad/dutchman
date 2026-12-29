@@ -193,10 +193,38 @@ pub fn missing_message() -> String {
 
 /// The electronics module, when it is installed.
 pub fn find() -> Option<PathBuf> {
-    select(
-        dutchman_launcher::module_candidates(ELECTRONICS),
-        &mut Report::default(),
-    )
+    select(module_candidates(), &mut Report::default())
+}
+
+/// The bundled module beside a program, then in Contents/Helpers for a macOS desktop app.
+/// The latter is also used for update protection and the Settings location label.
+pub fn bundled_program(exe: &Path, program: &str) -> Option<PathBuf> {
+    let dir = exe.parent()?;
+    let beside = dir.join(program);
+    let helpers = dir
+        .file_name()
+        .filter(|n| *n == "MacOS")
+        .and_then(|_| dir.parent())
+        .filter(|p| p.file_name().is_some_and(|n| n == "Contents"))
+        .map(|p| p.join("Helpers").join(program));
+    std::iter::once(beside).chain(helpers).find(|p| p.is_file())
+}
+
+fn module_candidates() -> Vec<PathBuf> {
+    let program = format!("dutchman-electronics{}", std::env::consts::EXE_SUFFIX);
+    let bundled = std::env::current_exe()
+        .and_then(std::fs::canonicalize)
+        .ok()
+        .and_then(|exe| bundled_program(&exe, &program));
+    if let Some(bundled) = bundled {
+        // Preserve version selection and PATH's use only when no installed copy exists.
+        let user = dutchman_launcher::modules_folder()
+            .map(|p| p.join(&program))
+            .filter(|p| p.is_file());
+        std::iter::once(bundled).chain(user).collect()
+    } else {
+        dutchman_launcher::module_candidates(ELECTRONICS)
+    }
 }
 
 /// Prefer usable copies; equal versions keep the bundled copy.
@@ -811,11 +839,9 @@ pub fn read(
     bodies: BoardBodies,
     report: &mut Report,
 ) -> Result<Model, Error> {
-    let program = select(dutchman_launcher::module_candidates(ELECTRONICS), report).ok_or(
-        Error::NotSupportedYet {
-            format: Format::ModuleBoard,
-        },
-    )?;
+    let program = select(module_candidates(), report).ok_or(Error::NotSupportedYet {
+        format: Format::ModuleBoard,
+    })?;
     read_with(&program, input, copper, bodies, &Limits::default(), report)
 }
 
@@ -2325,7 +2351,14 @@ pub fn location_description() -> String {
         } else if std::env::current_exe()
             .and_then(std::fs::canonicalize)
             .ok()
-            .is_some_and(|exe| exe.parent() == path.parent())
+            .is_some_and(|exe| {
+                bundled_program(
+                    &exe,
+                    &format!("dutchman-electronics{}", std::env::consts::EXE_SUFFIX),
+                )
+                .as_ref()
+                    == Some(&path)
+            })
         {
             "bundled"
         } else {
@@ -2337,11 +2370,39 @@ pub fn location_description() -> String {
         || "user modules folder (unavailable)".to_owned(),
         |p| p.display().to_string(),
     );
-    format!("Electronics module: not found. Looked beside the Dutchman program, then in {folder}, then on PATH.")
+    format!("Electronics module: not found. Looked beside the Dutchman program and in its app helpers, then in {folder}, then on PATH.")
 }
 
 #[cfg(test)]
 mod location_tests {
+    #[test]
+    fn macos_module_helpers_are_bundled_and_beside_still_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir
+            .path()
+            .join("Dutchman Convert.app/Contents/MacOS/Dutchman");
+        let helper = dir
+            .path()
+            .join("Dutchman Convert.app/Contents/Helpers/dutchman-electronics");
+        std::fs::create_dir_all(exe.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(helper.parent().unwrap()).unwrap();
+        std::fs::write(&helper, b"module").unwrap();
+        assert_eq!(
+            super::bundled_program(&exe, "dutchman-electronics"),
+            Some(helper)
+        );
+        let beside = exe.parent().unwrap().join("dutchman-electronics");
+        std::fs::write(&beside, b"legacy module").unwrap();
+        assert_eq!(
+            super::bundled_program(&exe, "dutchman-electronics"),
+            Some(beside)
+        );
+        assert!(
+            super::bundled_program(&dir.path().join("MacOS/Dutchman"), "dutchman-electronics")
+                .is_none()
+        );
+    }
+
     #[test]
     fn settings_description_names_the_module() {
         assert!(super::location_description().starts_with("Electronics module: "));

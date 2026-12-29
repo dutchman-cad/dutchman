@@ -3803,28 +3803,31 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
     assert!(text.contains("2\nVIEW_0_Front_CENTER\n70\n0\n62\n7\n6\nCENTER\n"));
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn an_estimate_above_free_memory_does_not_refuse() {
     let _integration_test = crate::parallel_test();
-    let Some(available) = dutchman::choices::available_memory() else {
-        return;
-    };
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("synthetic.step");
     let output = dir.path().join("never-written.sc");
-    // Sparse metadata is enough for the estimator; no design bytes are read or allocated.
-    std::fs::File::create(&input)
-        .unwrap()
-        .set_len(available.saturating_add(2_000_000_000))
-        .unwrap();
-    let out = dutchman(&[
-        "convert",
-        input.to_str().unwrap(),
-        output.to_str().unwrap(),
-        "--preset",
-        "full",
-        "--json",
-    ]);
+    // The estimator takes the file's size and the stated free memory; no design bytes are read.
+    let file = std::fs::File::create(&input).unwrap();
+    file.set_len(dutchman_core::MAX_INPUT_BYTES + 1).unwrap();
+    drop(file);
+    let out = dutchman_with(
+        &[
+            "convert",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--preset",
+            "full",
+            "--json",
+        ],
+        &[
+            ("DUTCHMAN_TEST_MEMORY", "100000000,500000000"),
+            ("DUTCHMAN_SOLIDCRAFT_SEARCH", "none"),
+        ],
+    );
     assert_eq!(
         out.status.code(),
         Some(1),

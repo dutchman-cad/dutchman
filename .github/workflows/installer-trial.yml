@@ -1,0 +1,57 @@
+name: Installer trial
+on:
+  push:
+    branches: ["scratch/installer-trial-window"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  window:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Variants
+        run: |
+          set -x
+          sw_vers; w=$(cd "$(mktemp -d)" && pwd -P); mkdir -p shots "$w/stage/Dutchman Convert.app/Contents"
+          echo hi > "$w/stage/Read me first.txt"; echo x > "$w/stage/Dutchman Convert.app/Contents/x"
+          python3 -m venv "$w/venv"; "$w/venv/bin/python" -m pip install -q --require-hashes -r scripts/macos-dmg-requirements.txt
+          sips -s format tiff -s dpiWidth 72 -s dpiHeight 72 assets/dmg/background.png --out "$w/b1.tiff"
+          sips -s format tiff -s dpiWidth 144 -s dpiHeight 144 "assets/dmg/background@2x.png" --out "$w/b2.tiff"
+          tiffutil -cathidpicheck "$w/b1.tiff" "$w/b2.tiff" -out "$w/multi.tiff"
+          core=$(ls "$w"/venv/lib/python3*/site-packages/dmgbuild/core.py); cp "$core" "$w/core.orig"
+          one() {
+            "$w/venv/bin/dmgbuild" -s "$4" -D stage="$w/stage" -D size=40M -D background="$2" -D volume_icon=crates/dutchman-gui/assets/Dutchman.icns "Trial $1" "$w/$1.dmg" > "$w/$1.log" 2>&1 || tail -20 "$w/$1.log"
+            open "$w/$1.dmg"; sleep "$3"; screencapture -x "shots/$1.png"; ls -la@ "/Volumes/Trial $1"; hdiutil detach "/Volumes/Trial $1"; sleep 2
+          }
+          S=scripts/macos-dmg-settings.py
+          one a-now "$w/multi.tiff" 12 $S
+          one b-long "$w/multi.tiff" 45 $S
+          one c-png assets/dmg/background.png 12 $S
+          one d-tiff1 "$w/b1.tiff" 12 $S
+          sed 's/if background_bmk:/if False:/' "$w/core.orig" > "$core"
+          one e-nobookmark "$w/multi.tiff" 12 $S
+          cp "$w/core.orig" "$core"
+          sed 's/filesystem = "HFS+"/filesystem = "APFS"/' $S > "$w/apfs.py"
+          one f-apfs "$w/multi.tiff" 12 "$w/apfs.py"
+          one g-builtin builtin-arrow 12 $S
+      - name: Compression
+        if: matrix.os == 'macos-26'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 52423495383 -R "$GITHUB_REPOSITORY" -n installer-trial-macos -D t; f=$(find t -name trial.dmg)
+          for k in ULFO ULMO; do time hdiutil convert "$f" -format $k -o "t/$k.dmg" | tail -2; time hdiutil verify "t/$k.dmg" 2>&1 | tail -1; done
+          find t -name '*.dmg' -exec ls -l {} +
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: installer-trial-${{ matrix.os }}
+          path: shots/*.png
+          retention-days: 3
+          if-no-files-found: ignore

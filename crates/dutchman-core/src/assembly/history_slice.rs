@@ -57,7 +57,12 @@ pub(super) fn parameters(slice: &mut Design, source: &Design) -> Result<(), Stri
         .iter()
         .map(|parameter| parameter.id.as_str().to_owned())
         .collect();
-    let mut pending = vec![serde_json::to_value(&*slice).map_err(|err| err.to_string())?];
+    // A stored state holds shapes and names no parameter, and all of them written out would be
+    // by far the largest part of a design.
+    let states = std::mem::take(&mut slice.evaluations);
+    let written = serde_json::to_value(&*slice).map_err(|err| err.to_string());
+    slice.evaluations = states;
+    let mut pending = vec![written?];
     while let Some(value) = pending.pop() {
         match value {
             Value::String(id) => {

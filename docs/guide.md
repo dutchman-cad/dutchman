@@ -256,7 +256,7 @@ Dutchman Convert turns native CAD files into [SolidCraft](https://github.com/tan
 designs (`.sc`). This page takes you from install to an open design in four steps: install, convert, read the report, and open the result; the
 [docs list](../README.md#docs) has everything else.
 
-The current release is v0.6.2. See the [v0.6.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.6.2) and the
+See the [release notes of the current version](https://github.com/dutchman-cad/dutchman/releases/latest) and the
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
@@ -274,9 +274,9 @@ If one part alone is too large, simplify it in the source application and conver
 - **Windows:** the [per-user installer](install.md#windows-the-installer) adds the app to Start
   and the commands to your user PATH without administrator rights, and updates itself. A [portable ZIP](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64-pc-windows-msvc.zip) is also available. Or `scoop bucket add dutchman-cad https://github.com/dutchman-cad/scoop-bucket`,
   then `scoop install dutchman-cad/dutchman`.
-- **Linux:** [x86_64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-x86_64.AppImage) or [ARM64 AppImage](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-0.6.2-aarch64.AppImage), with [install instructions](install.md#linux-the-appimage).
-- **Arch Linux (x86_64):** Download the [v0.6.2 package](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-bin-0.6.2-x86_64.pkg.tar.zst) and install it with `sudo pacman -U dutchman-bin-0.6.2-x86_64.pkg.tar.zst`.
-- **SolidCraft plugin:** Install from the SolidCraft Workshop, which picks a compatible build. For SolidCraft 0.55 or newer, download [dutchman-plugin-0.6.2.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2.zip) (also named `dutchman-plugin.zip`) and use **Install plugin...** in SolidCraft. For SolidCraft 0.52 to 0.54, use [dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip](https://github.com/dutchman-cad/dutchman/releases/download/v0.6.2/dutchman-plugin-0.6.2-solidcraft-0.52-0.54.zip) and update it by hand; see [the plugin guide](solidcraft-plugin.md).
+- **Linux:** [x86_64 AppImage](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-x86_64.AppImage) or [ARM64 AppImage](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-aarch64.AppImage), with [install instructions](install.md#linux-the-appimage).
+- **Arch Linux (x86_64):** Download the `.pkg.tar.zst` file from the [current release](https://github.com/dutchman-cad/dutchman/releases/latest) and install it with `sudo pacman -U` and the file's name.
+- **SolidCraft plugin:** Install from the SolidCraft Workshop, which picks a compatible build. For SolidCraft 0.55 or newer, download [dutchman-plugin.zip](https://github.com/dutchman-cad/dutchman/releases/latest/download/dutchman-plugin.zip) and use **Install plugin...** in SolidCraft. For SolidCraft 0.52 to 0.54, use the file ending in `-solidcraft-0.52-0.54.zip` from the [current release](https://github.com/dutchman-cad/dutchman/releases/latest) and update it by hand; see [the plugin guide](solidcraft-plugin.md).
 - **FreeCAD add-on:** Follow the [Addon Manager custom repository instructions](freecad-addon.md#install) to open other CAD formats in FreeCAD.
 - **Any system:** a [release archive](install.md#from-a-release-archive), [Docker](docker.md),
   or [from source](install.md#from-source).
@@ -334,19 +334,17 @@ Save the input with its original extension and choose an output file such as `cu
 
 ```text
 SolidWorks .sldprt: reads geometry
+Estimate: under 0.1 GB (its history can need much more), conversion under a minute; SolidCraft check duration cannot be estimated
+Target SolidCraft 0.69 (found 0.75.0; checked with that version, not with 0.69)
 converted  solidworks_cube.sldprt -> cube.sc (geometry without history)
-dutchman: Degraded: sldprt/source.dialect-unverified: the document carries no swSolidWorks swVersion declaration, so no declared identity was verified. …
-dutchman: Degraded: sldprt/config.inferred-without-native: 1 configuration state is inferred from geometry partitions without native configuration definitions.
-dutchman: Info: step/design.parametric-records-omitted: 1 parametric/design record was not represented in STEP: configuration=1
-dutchman: Info: history: flattened: the design carries no feature history
-dutchman: (notes are summarized in plain words, repeated ones grouped and long ones shortened; --verbose prints every note in full)
-Want to help Dutchman read SolidWorks better? If you have SolidWorks, you can make a few small test files from short recipes: https://dutchmancad.xyz/fixtures/ or type /volunteer in our Discord (https://discord.gg/yTcseBEdeu).
+dutchman: Info: orientation: Stood up: the format convention says this design is Y-up
+Developer details (26)
 ```
 
-The synthetic SolidWorks cube lacks native version and configuration metadata, so those
-warnings are expected for this sample. The internal records omitted from STEP do not change
-its shape (`--verbose` lists them): the written geometry should be one 10 mm cube (1,000 mm³). The sample has no
-editable feature history. Check the result in SolidCraft as [below](#open-the-result-in-solidcraft).
+The third line depends on the SolidCraft you have installed. **Developer details** counts the
+technical notes this short report leaves out; `--verbose` prints them. The written geometry is
+one 10 mm cube (1,000 mm³). The sample has no editable feature history. Check the result in
+SolidCraft as [below](#open-the-result-in-solidcraft).
 
 The exit code is 0, and the first line, on stdout, says what was written where: here the
 geometry, as this file has no feature history (else `editable history, verified in SolidCraft`
@@ -385,17 +383,15 @@ dutchman convert --json generated_unit_cube.f3d cube.sc
 {"history":{"features":[],"mapped":0,"total":0},
  "input":{"format":"fusion_archive","format_name":"Fusion archive (.f3d)","path":"generated_unit_cube.f3d"},
  "losses":[
-  {"code":"f3d/material.not-transferred","level":"Degraded","message":"Materials and appearances were not carried over.","subject":"f3d/material.not-transferred"},
-  {"code":"step/attribute.source-record-not-written","level":"Info","message":"7 source attribute records were not written to STEP","subject":"step/attribute.source-record-not-written"},
-  {"code":"step/native.source-record-omitted","level":"Info","message":"45 source-native records were not represented in STEP","subject":"step/native.source-record-omitted"},
-  {"code":null,"level":"Info","message":"flattened: the design carries no feature history","subject":"history"}],
+  {"code":"f3d/material.not-transferred","level":"Degraded","message":"Materials and appearances were not carried over.","shown_by_default":true,"stage":"decode","subject":"f3d/material.not-transferred"},
+  {"code":"step/attribute.source-record-not-written","level":"Info","message":"7 source attribute records were not written to STEP","shown_by_default":false,"stage":"write","subject":"step/attribute.source-record-not-written"}],
  "mode":"import","ok":true,
  "output":{"format":"solidcraft/23","path":"cube.sc"},
  "schema":"dutchman.convert/1",
  "verification":{"reason":"the design carries no feature history","status":"not_applicable"}}
 ```
 
-(Printed on one line; wrapped here.)
+(Printed on one line; wrapped here, with some fields and notes left out.)
 
 SolidWorks parts convert in their saved configuration when its body membership is known.
 An Info note counts bodies left out from other configurations and names the saved configuration.
@@ -431,6 +427,15 @@ stores at that point, and in a Fusion design also with those stored right after 
 Many files store only the final shape, so the kept features can't be confirmed. The report then
 says for how many rebuilt features that holds: they replay, but could be in the wrong place or
 have the wrong shape. The imported final shape is not affected.
+
+The final comparison also checks for raised and recessed features that traded places.
+Matching volume, area, bounds, and center of mass alone can miss them. When a source
+face has no matching face in the rebuilt part, Dutchman compares material on both
+sides of it; a face split differently is allowed. Open surface bodies skip this
+inside/outside check. If SolidCraft cannot answer, or the sampling limit or time limit
+is reached, the history stays unconfirmed with a reason; this alone never rejects it.
+This check needs SolidCraft 0.70 or newer. An older version may not answer for every face; the
+result stays as it is without the check, and a note says so.
 
 When an inferred sketch region fails the source body comparison, the refusal includes
 its measured difference (such as area, volume, or face count) when available. If no
@@ -2088,7 +2093,7 @@ The report also counts multi-coedge bounds with unstated edge endpoints. Their d
 order is retained: endpoints are not evaluated from the edge curve. These diagnostics
 do not change the STEP geometry or repair the source topology.
 
-Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. When no SolidCraft is found and you picked no version, the report and the end screen say "This file needs SolidCraft 0.69 or newer" and how to pick an older one. The desktop app says it above the results. For a target older than 0.69 they name the first step 0.69 or newer would keep editable, when that is known. The newest known release is 0.73. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](#with-a-solidcraft-older-than-069). In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.73 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.69 target need SolidCraft 0.69 or newer to open. When no SolidCraft is found and you picked no version, the report and the end screen say "This file needs SolidCraft 0.69 or newer" and how to pick an older one. The desktop app says it above the results. For a target older than 0.69 they name the first step 0.69 or newer would keep editable, when that is known. The newest known release is 0.76. Where Dutchman finds an older installation it writes for that release; for a SolidCraft it can't find, select the target, for example with `--solidcraft 0.60`. [What an older SolidCraft gets](#with-a-solidcraft-older-than-069). In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.69 if none is found)**, **SolidCraft 0.76 (newest)**, **SolidCraft 0.69**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
 In the desktop report, browser HTML report, saved text report, and command-line summary,
@@ -2303,7 +2308,7 @@ Onshape Derived bundles retain their 4,096-member limit. If an archive exceeds t
 limits, choose a smaller archive or export it again; optional metadata is omitted
 when its archive cannot be read within the limits.
 
-Fusion archive diagnostics also cap directories at 10,000 members and 16 MiB.
+Fusion archive diagnostics cap directories at 50,000 members and 16 MiB.
 Tool-library ZIP readers retain their 1,000-member limit and check the directory
 before allocating its member table. A refusal identifies the count or size limit
 and asks you to choose a smaller archive or export it again.
@@ -2315,18 +2320,21 @@ we say so: "5 of 27 faces are missing from "Cover"; it opens as an open surface,
 The result is partial, and the command line exits with code 3. The same holds when a solid
 opens as an open surface, or when SolidCraft can't measure a volume for it.
 
-With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
-we couldn't read. Faces that SolidCraft merges are not missing, even when the file states another
-volume, which can be from before its last edit. A flat-sided cavity less than
+With SolidCraft installed, we check the opened design. Without it, we go by the faces and edges
+we couldn't read and the surface faces the STEP writer left out. Faces that SolidCraft merges
+are not missing, even when the file states another volume, which can be from before its last
+edit. A flat-sided cavity less than
 0.001 mm across, which SolidCraft leaves out, isn't either.
 
 A solid shows that nothing else is gone by closing. A surface body can't, so we compare the
 faces of the surface bodies on their own, and count how many neighboring faces lie on one
 surface and can be merged. When more faces than that are gone, the rest are reported as
-missing. When we can't compare them, a note says so. In an assembly we count the surface faces
-of all placed parts together first, and open the parts with surfaces one by one only when too
+missing. A surface face the STEP writer recorded as left out is always missing, even when other
+faces could merge. We count each omitted face once, including when several losses name it.
+When we can't compare the remaining faces, a note says so. In an assembly we count the surface
+faces of all placed parts together first, and open the parts with surfaces one by one only when too
 few are there. If each of those is whole on its own, we report that the assembly has too few
-surface faces, so you can check it.
+surface faces, so you can check it. An omitted face counts once for every placement of its part.
 
 Many files also keep a preview of the part for the screen. With SolidCraft installed, we compare
 the result with it, since we can miss a whole body without noticing. When the preview is clearly

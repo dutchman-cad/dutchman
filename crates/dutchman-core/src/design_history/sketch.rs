@@ -165,11 +165,10 @@ impl<'a> Sketches<'a> {
             let section = operation
                 .get("section")
                 .filter(|_| {
-                    !super::datum::is_onshape(feature)
-                        && matches!(
-                            feature.pointer("/definition/operation").and_then(kind),
-                            Some("sweep" | "helical_sweep")
-                        )
+                    matches!(
+                        feature.pointer("/definition/operation").and_then(kind),
+                        Some("sweep" | "helical_sweep")
+                    )
                 })
                 .map(|section| (section.get("value").unwrap_or(section), true));
             for (selection, swept) in selections.chain(section) {

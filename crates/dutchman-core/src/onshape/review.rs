@@ -202,7 +202,7 @@ fn a_single_variable_assignment_binds_its_scope_variable() {
 }
 
 #[test]
-fn a_reassigned_variable_is_refused_by_name_with_its_consumers() {
+fn a_later_variable_assignment_gives_later_consumers_its_value() {
     let bytes = edit(&fixture("plate-fillet"), |path, value| {
         if !path.ends_with("features.json") {
             return;
@@ -214,13 +214,12 @@ fn a_reassigned_variable_is_refused_by_name_with_its_consumers() {
     });
     let result = decode(&bytes);
     let wire = wire(&result);
-    assert_eq!(kind(&wire, 3), "native");
-    assert!(result.report().losses().iter().any(|loss| {
-        loss.subject == "replacement"
-            && loss
-                .detail
-                .contains("variable reassignment is not supported yet")
-    }));
+    assert_eq!(kind(&wire, 3), "extrude");
+    assert_eq!(
+        wire["model"]["features"][3]["definition"]["value"]["value"]["extent"]["side"]
+            ["termination"]["length"],
+        2.0
+    );
     validate(result);
 }
 
@@ -641,8 +640,30 @@ fn blind_holes_require_drill_point_and_depth_reference_and_read_thread_facts() {
                 assert_eq!(hole["bottom"]["depth_to_tip"], true);
             }
         } else {
-            assert_eq!(kind(&wire, 5), "native", "{case}");
-            assert!(loss(&result, "onshape/history.not-supported"));
+            let assumed = matches!(
+                case,
+                "missing-angle" | "missing-thread-hand" | "missing-thread-mode"
+            );
+            // A value the reader assumes keeps the hole; the loss names the assumption.
+            let expected = if assumed { "hole" } else { "native" };
+            assert_eq!(kind(&wire, 5), expected, "{case}");
+            if assumed {
+                let design = serde_json::to_value(&result.ir().design).unwrap();
+                let feature = design["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|feature| feature["name"] == "Tapped")
+                    .unwrap();
+                assert_eq!(feature["definition"]["operation"]["kind"], "hole");
+                assert!(
+                    loss(&result, "onshape/history.hole-default-assumed"),
+                    "{case}: {:?}",
+                    result.report().losses()
+                );
+            } else {
+                assert!(loss(&result, "onshape/history.not-supported"));
+            }
         }
         validate(result);
     }

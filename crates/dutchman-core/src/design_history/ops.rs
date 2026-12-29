@@ -2701,15 +2701,12 @@ fn extrude_of(
                 sketch,
                 origin: sketches.origin(sketch)?,
                 normal: sketches.normal(sketch)?,
+                reversed,
             })
         });
     let frame = plane.as_ref().map(|plane| (plane.origin, plane.normal));
     // A plane stated only by what it lies on gets its position first.
-    let placed = if feature.starts_with("onshape:") {
-        None
-    } else {
-        extent::place_planes(operation, plane, feature, plan)?
-    };
+    let placed = extent::place_planes(operation, plane, binder, feature, plan)?;
     let operation = placed.as_ref().unwrap_or(operation);
     let fixed = extent::fix_ends(operation, frame, reversed, binder, |selection| {
         extent::faces(Some(selection), feature, plan)
@@ -2835,14 +2832,6 @@ fn extrude_of(
         } else {
             span
         };
-        // Whether an Onshape end runs past its face's bounds is not read.
-        if feature.starts_with("onshape:") {
-            for limit in ["start", "end"].into_iter().filter_map(|key| span.get(key)) {
-                if payload(limit).get("extend").is_some() {
-                    refuse_stated(payload(limit), &["target", "offset"], &[])?;
-                }
-            }
-        }
         // Such an end is a plane at a stored place; the step says so.
         let stored_plane = std::cell::Cell::new(false);
         let (mut extent, against) = extent::extrude_between(
@@ -3552,14 +3541,12 @@ fn blend(
                 }
                 section.get("size").ok_or("its blend size is missing")?
             } else {
-                // How an Onshape chamfer measures its distances is not read.
-                let read = ["edges", "size", "flip", "reference", "measure"];
-                let read = if feature.starts_with("onshape:") {
-                    &read[..4]
-                } else {
-                    &read[..]
-                };
-                refuse_blend_stated(kind, set, read, &[])?;
+                refuse_blend_stated(
+                    kind,
+                    set,
+                    &["edges", "size", "flip", "reference", "measure"],
+                    &[],
+                )?;
                 // Distances along the faces are SolidCraft's own. Offset faces cut the same
                 // only on square faces, which the writer must prove on the rebuilt body.
                 if let Some(measure) = set.get("measure") {
@@ -4038,7 +4025,7 @@ fn one_edge_start(
         point
             .pointer("/at/value/along")
             .filter(|along| kind(along) == Some("edge"))
-            .and_then(|along| blend_picks(payload(along)).ok())
+            .and_then(|along| blend_picks(along).ok())
             .is_some_and(|along| matches!(along.as_slice(), [other] if other == pick))
     };
     if points.is_empty() || !points.iter().all(along_pick) {
@@ -4273,19 +4260,6 @@ pub(super) fn blend_edges(
     if kind(selection) == Some("historical") {
         return Ok(selection.clone());
     }
-    // A picked Onshape face is refused even where its edges come stated.
-    if feature.starts_with("onshape:")
-        && selection
-            .pointer("/picks/value/terms")
-            .and_then(Value::as_array)
-            .is_some_and(|terms| {
-                terms
-                    .iter()
-                    .any(|term| term.pointer("/rule/kind").and_then(Value::as_str) == Some("of"))
-            })
-    {
-        return Err("a fillet or chamfer on a picked Onshape face is not supported yet".into());
-    }
     if !matches!(
         selection.pointer("/at/kind").and_then(Value::as_str),
         Some("input" | "pinned")
@@ -4298,7 +4272,7 @@ pub(super) fn blend_edges(
     // FreeCAD can ask for every edge of its base shape, or pick a face for all of its edges.
     let freecad = feature.starts_with("fcstd:");
     let every_edge = freecad.then(|| every_edge_of(selection)).flatten();
-    let face_rule = if freecad || feature.starts_with("onshape:") {
+    let face_rule = if freecad {
         None
     } else {
         super::face_edges::face_rule(selection).transpose()?
@@ -5315,18 +5289,6 @@ mod blend_tests {
     }
 
     #[test]
-    fn a_picked_onshape_face_gives_a_blend_no_edges() {
-        for resolved in [Value::Null, json!([{"target": {"kind": "native"}}])] {
-            let selection = json!({"at": {"kind": "input"}, "picks": {"kind": "rule", "value": {
-                "terms": [{"rule": {"kind": "of", "value": {"kind": "edge"}},
-                    "seeds": [{"target": {"kind": "native"}}]}],
-                "resolved": resolved}}});
-            let reason = blend_edges(&selection, "onshape:model:feature#round", &[]).unwrap_err();
-            assert!(reason.contains("picked Onshape face"), "{reason}");
-        }
-    }
-
-    #[test]
     fn inventor_scoped_generated_names_keep_the_released_edge_proof() {
         let pick = json!({"target":{"kind":"native","value":{"within":{"kind":"feature","value":"producer"}}},
             "native":{"codec":"inventor","value":{"kind":"text","value":
@@ -5419,16 +5381,25 @@ mod blend_tests {
     }
 
     #[test]
-    fn an_onshape_chamfer_that_states_its_measure_is_refused() {
-        for measure in ["offset_faces", "along_faces"] {
-            let operation = json!({"sets":[{
-                "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
-                "size":{"kind":"distance","value":{"kind":"literal","value":0.4}},
-                "measure":{"kind":measure}}]});
-            let binder = Binder::new(&Value::Null);
-            let read = |feature: &str| blend("chamfer", &operation, feature, &[], false, &binder);
-            assert!(read("onshape:model:feature#2").is_err());
-            assert!(read("test:design:feature#2").is_ok());
+    fn an_onshape_chamfer_that_offsets_its_faces_keeps_its_angle_and_its_side() {
+        let binder = Binder::new(&Value::Null);
+        for degrees in [30.0, 45.0, 60.0] {
+            for flip in [false, true] {
+                let operation = json!({"sets":[{
+                    "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+                    "size":{"kind":"distance_angle","value":{
+                        "distance":{"kind":"literal","value":0.4},
+                        "angle":{"kind":"literal","value":f64::to_radians(degrees)}}},
+                    "flip":{"kind":"literal","value":flip},
+                    "measure":{"kind":"offset_faces"}}]});
+                let feature = "onshape:model:feature#2";
+                let (row, _) = blend("chamfer", &operation, feature, &[], false, &binder).unwrap();
+                let group = &row["value"]["groups"][0];
+                assert_eq!(group["measure"], "offset_faces");
+                assert_eq!(group["spec"]["distance"], 0.4);
+                assert_eq!(group["spec"]["angle"], f64::to_radians(degrees));
+                assert_eq!(row["value"]["flip_direction"], flip);
+            }
         }
     }
 
@@ -5701,7 +5672,8 @@ mod blend_tests {
             "witness":{"point":xyz(5.),"direction":xyz(-1.),"endpoints":[xyz(10.),xyz(0.)]}});
         let edges = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[
             {"rule":{"kind":"explicit"},"seeds":[pick.clone()],"propagation":{"kind":"off"}}]}}});
-        let along = json!({"kind":"edge","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}}});
+        let along =
+            json!({"kind":"edge","at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
         let station = |fraction: f64, radius: f64| {
             json!({"at":{"kind":"parameter","value":{"along":along.clone(),
                 "fraction":{"kind":"literal","value":fraction}}},

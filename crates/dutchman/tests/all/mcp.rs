@@ -496,20 +496,20 @@ fn dry_run_estimates_without_decoding_or_writing_and_narrows_presets() {
     client.finish();
 }
 
+#[cfg(debug_assertions)]
 #[test]
 fn a_dry_run_reports_the_estimate_and_conversion_does_not_refuse_on_it() {
     let _integration_test = crate::parallel_test();
-    let Some(available) = dutchman::choices::available_memory() else {
-        return;
-    };
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("synthetic.step");
-    std::fs::File::create(&input)
-        .unwrap()
-        .set_len(available.saturating_add(2_000_000_000))
-        .unwrap();
+    // The estimator takes the file's size and the stated free memory; no design bytes are read.
+    let file = std::fs::File::create(&input).unwrap();
+    file.set_len(dutchman_core::MAX_INPUT_BYTES + 1).unwrap();
+    drop(file);
     let output = dir.path().join("never-written.solidcraft");
-    let mut client = Client::start();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman-mcp"));
+    command.env("DUTCHMAN_TEST_MEMORY", "100000000,500000000");
+    let mut client = Client::start_command(command);
     let preview = client.call(
         "convert",
         json!({"input": input, "preset": "full", "dry_run": true}),

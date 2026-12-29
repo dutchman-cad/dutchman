@@ -15,7 +15,9 @@ macro_rules! arenas {
 
         /// Every record of `topology` by its identity.
         fn places(topology: &Topology) -> HashMap<&str, (Arena, usize)> {
-            let mut places = HashMap::new();
+            // Sized first: growing it hashes every identity of a large state several times.
+            let count = [$(topology.$arena.len(),)*].into_iter().fold(0, usize::saturating_add);
+            let mut places = HashMap::with_capacity(count);
             $(for (at, row) in topology.$arena.iter().enumerate() {
                 places.insert(row.identity(), (Arena::$arena, at));
             })*
@@ -63,7 +65,16 @@ pub(super) struct Rows<'a> {
 
 impl<'a> Rows<'a> {
     pub(super) fn new(topology: &'a Topology) -> Self {
-        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        // Every parent is a record of one of these.
+        let parents = [
+            topology.bodies.len(),
+            topology.regions.len(),
+            topology.shells.len(),
+            topology.faces.len(),
+            topology.loops.len(),
+        ];
+        let parents = parents.into_iter().fold(0, usize::saturating_add);
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::with_capacity(parents);
         let mut add = |parent: &'a str, id: &'a str| children.entry(parent).or_default().push(id);
         for row in &topology.regions {
             add(row.body.as_str(), row.id.as_str());
