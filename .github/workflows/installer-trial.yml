@@ -1,0 +1,53 @@
+name: Installer trial
+on:
+  push:
+    branches: ["scratch/installer-trial-macos"]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  macos:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get the built programs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for t in aarch64 x86_64; do
+            gh run download 52128848194 -R "$GITHUB_REPOSITORY" -n "macos-archive-$t-apple-darwin" -D dist
+          done
+          (cd dist && for a in *.tar.gz; do tar xzf "$a"; done; ls)
+      - name: Package
+        run: |
+          # These older programs have no --print-converter yet; the rest of the script is unchanged.
+          python3 - <<'P'
+          p='scripts/macos-dmg.sh'; s=open(p).read()
+          a=s.index('converter=$('); b=s.index('bash "$root/scripts/smoke-electronics.sh"')
+          open(p,'w').write(s[:a]+s[b:])
+          P
+          bash scripts/macos-dmg.sh 0.7.0 0.7.0 dist/dutchman-0.7.0-aarch64-apple-darwin dist/dutchman-0.7.0-x86_64-apple-darwin "$PWD/dist/trial.dmg"
+          ls -l dist/trial.dmg
+      - name: Pictures
+        run: |
+          mkdir -p shots
+          sw_vers
+          for look in light dark; do
+            [[ $look == dark ]] && d=true || d=false
+            osascript -e "tell application \"System Events\" to tell appearance preferences to set dark mode to $d" || true
+            sleep 3
+            open dist/trial.dmg; sleep 12
+            screencapture -x "shots/$look.png" || true
+            hdiutil detach "/Volumes/Dutchman Convert 0.7.0" || true
+            sleep 2
+          done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: installer-trial-macos
+          path: |
+            shots/*.png
+            dist/trial.dmg
+          retention-days: 3
+          if-no-files-found: ignore

@@ -22,7 +22,7 @@ const HALF_TURN: f64 = 1e-9;
 
 pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
     if !crate::VersionGate::Emboss.supported(ctx.target_version) {
-        return Err("an emboss needs SolidCraft 0.68 or newer as the target".to_owned());
+        return Err("an emboss needs SolidCraft 0.69 or newer as the target".to_owned());
     }
     let deboss = match definition.get("mode").and_then(Value::as_str) {
         Some("emboss") => false,
@@ -241,7 +241,7 @@ mod tests {
     fn run(model: &Value, definition: &Value, frame: [[f64; 3]; 4]) -> Result<Value, String> {
         let [origin, x_dir, y_dir, normal] = frame;
         let mut ctx = Context::testing(model);
-        ctx.target_version = crate::SolidCraftVersion::V0_68_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         ctx.named_bodies = vec![("body".to_owned(), "Body 1".to_owned())];
         ctx.sketches.insert(
             "mark".to_owned(),
@@ -317,7 +317,7 @@ mod tests {
         assert!(why.starts_with("which way it shifts"), "{why}");
 
         let mut ctx = Context::testing(&model);
-        ctx.target_version = crate::SolidCraftVersion::V0_68_0;
+        ctx.target_version = crate::SolidCraftVersion::V0_69_0;
         ctx.named_bodies = vec![("body".to_owned(), "Body 1".to_owned())];
         ctx.sketches.insert(
             "mark".to_owned(),
@@ -493,6 +493,6 @@ mod tests {
         let mut ctx = Context::testing(&model);
         ctx.target_version = "0.67.0".parse().unwrap();
         let why = map(&json!({"id": "emboss"}), &definition("emboss"), &mut ctx).unwrap_err();
-        assert!(why.contains("0.68 or newer"), "{why}");
+        assert!(why.contains("0.69 or newer"), "{why}");
     }
 }

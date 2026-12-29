@@ -630,6 +630,52 @@ fn a_body_no_decoder_marked_stays_missing() {
     assert_eq!(features, 2);
 }
 
+/// The names of the live import's bodies, and those the design written from `history` hides.
+fn hidden_in_design(model: &Model, history: &history::History, step: &str) -> (Value, Value) {
+    let design = SolidCraftWriter::new()
+        .target_version(Some(SolidCraftVersion::default()))
+        .history_design(model, history, step, Live::History, false)
+        .unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(design)).unwrap();
+    let doc: Value = serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    // The design ends with the original as a suppressed import.
+    let live = |feature: &&Value| feature["type"] == "import" && feature["suppressed"] == false;
+    let features = doc["features"].as_array().unwrap();
+    let import = features.iter().find(live).unwrap();
+    (
+        import["body_names"].clone(),
+        doc["visibility"]["hidden_bodies"].clone(),
+    )
+}
+
+#[test]
+fn a_hidden_body_imported_beside_a_rebuilt_step_stays_hidden() {
+    for (stated, taken, expected) in [
+        (Some("Skin"), "Block", "Skin"),
+        // A name of another body would hide that one too.
+        (Some("Skin"), "Skin", "Skin (2)"),
+        (Some("Body 1"), "Block", "Construction body"),
+        (None, "Block", "Construction body"),
+    ] {
+        let (mut model, step, mapping) = stopped(&["sketch", "extrude"]);
+        model.ir.geometry.bodies[0].visible = Some(false);
+        model.ir.geometry.bodies[0].name = stated.map(str::to_owned);
+        let id = model.ir.geometry.bodies[0].id.as_str().to_owned();
+        model.ir.set_construction_bodies([id].into_iter().collect());
+        let mut history = mapping.result.unwrap();
+        history.stop = None;
+        history.features[1]["body_names"] = json!([taken]);
+        let (kept, note) = history::base::with_construction(&history, &model).unwrap();
+        assert!(
+            note.losses()[0].detail.contains("hidden imported shape"),
+            "{note:?}"
+        );
+        let (names, hidden) = hidden_in_design(&model, &kept, &step);
+        assert_eq!(names, json!([expected]));
+        assert_eq!(hidden, json!([expected]));
+    }
+}
+
 /// A history of an extrude, an offset surface named Skin and a later extrude, with `stop`.
 fn with_surface(stop: Option<&str>) -> (Model, String, history::Mapping) {
     let (model, step, mut mapping) = stopped(&["extrude", "surface_offset", "extrude"]);
@@ -733,7 +779,9 @@ fn only_the_construction_bodies_that_no_step_builds_are_imported() {
     let (kept, note) = history::base::with_construction(&history, &model).unwrap();
     assert_eq!(kept.features.last().unwrap()["_bodies"], json!([ids[0]]));
     assert!(
-        note.contains("no step builds 1 construction body"),
-        "{note}"
+        note.losses()[0]
+            .detail
+            .contains("no step builds 1 construction body"),
+        "{note:?}"
     );
 }

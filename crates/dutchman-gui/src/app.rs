@@ -23,7 +23,7 @@ use crate::worker::{self, Message, Pick, Run};
 
 pub use dutchman::present::Progress as Status;
 
-/// Finds the installed helper beside the app, in the macOS sibling bundle, or on PATH.
+/// Finds the installed helper beside the app, in the enclosed or sibling macOS bundle, or on PATH.
 pub fn sync_helper_installed(app: &std::path::Path, search: Option<&std::ffi::OsStr>) -> bool {
     sync_helper_program(app, search).is_some()
 }
@@ -37,6 +37,14 @@ pub fn sync_helper_program(app: &Path, search: Option<&std::ffi::OsStr>) -> Opti
     };
     let mut candidates = Vec::new();
     if let Some(dir) = app.parent() {
+        if dir.file_name().is_some_and(|n| n == "MacOS") {
+            if let Some(contents) = dir.parent() {
+                candidates.push(
+                    contents
+                        .join("Library/LoginItems/Dutchman Sync.app/Contents/MacOS/DutchmanSync"),
+                );
+            }
+        }
         candidates.push(dir.join(name));
         candidates.push(dir.join("../../../Dutchman Sync.app/Contents/MacOS/DutchmanSync"));
     }
@@ -816,6 +824,10 @@ impl App {
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        #[cfg(target_os = "macos")]
+        if let Err(reason) = crate::sync_helper::login::migrate_installed() {
+            eprintln!("Dutchman Sync: {reason}");
+        }
         if let Some(path) = dutchman::sync_state::path() {
             if let Some(folder) = path.parent() {
                 dutchman_core::activity::set_default(folder.join("activity.log"));

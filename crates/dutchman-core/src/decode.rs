@@ -271,7 +271,7 @@ fn incomplete_input(format: Format, cause: impl std::fmt::Display) -> Error {
         _ => {}
     }
     Error::Decode(format!(
-        "This file may be incomplete or not a {} file. Re-export it from {} or re-copy it, then try again. Details: {cause}",
+        "{MAY_BE_INCOMPLETE} or not a {} file. Re-export it from {} or re-copy it, then try again. Details: {cause}",
         format.name(),
         format.family()
     ))
@@ -357,9 +357,27 @@ fn explain_cut_short(
                 crate::fusion_archive::cut_short_message(),
             ))
         }
+        // The archive opens to its end, so the advice to copy or export it again leads nowhere.
+        Err(Error::Decode(message))
+            if matches!(format, Format::FusionArchive | Format::FusionMultiDocument)
+                && message.starts_with(MAY_BE_INCOMPLETE)
+                && crate::fusion_archive::opens(original) =>
+        {
+            let details = message
+                .split_once("Details: ")
+                .map_or("", |(_, cause)| cause);
+            Err(Error::Decode(format!(
+                "This Fusion file isn't cut short, but it holds something we can't read yet, so \
+                 exporting it again is unlikely to help. Please report it with the file's \
+                 anonymous report: {FILE_DID_NOT_CONVERT}. Details: {details}"
+            )))
+        }
         other => other,
     }
 }
+
+/// How the general advice for a file that can't be read starts.
+const MAY_BE_INCOMPLETE: &str = "This file may be incomplete";
 
 /// A Fusion archive whose end is missing, rebuilt from the members that are whole.
 fn recover_fusion_archive(
@@ -904,34 +922,25 @@ fn decode_onshape(
         &mut refusal,
     );
     let reason = match routed {
-        Ok(model) => {
-            // Partial rollback boundaries cannot establish historical producer identity.
-            // Keep the established reader until the codec can state that evidence.
-            let incomplete = report.losses().iter().any(|loss| {
-                matches!(
-                    loss.code.as_deref(),
-                    Some("onshape/history.evaluation-boundary-partial")
-                        | Some("onshape/history.not-supported")
-                )
-            });
-            if !incomplete && crate::onshape::is_assembly(bytes) {
-                // Below design depth nothing is built from the model.
-                if depth != DecodeDepth::Design {
-                    return Ok(model);
-                }
-                return onshape_assembly(
-                    format,
-                    codec_id,
-                    path,
-                    bytes,
-                    policy,
-                    planning,
-                    model,
-                    &original_report,
-                    report,
-                    progress,
-                );
+        Ok(model) if crate::onshape::is_assembly(bytes) => {
+            // Below design depth nothing is built from the model.
+            if depth != DecodeDepth::Design {
+                return Ok(model);
             }
+            return onshape_assembly(
+                format,
+                codec_id,
+                path,
+                bytes,
+                policy,
+                planning,
+                model,
+                &original_report,
+                report,
+                progress,
+            );
+        }
+        Ok(model) => {
             // Some options are left out of cadmpeg's history without refusing their step.
             let arena = DecodeArena::new();
             let (ctx, _) =
@@ -941,13 +950,10 @@ fn decode_onshape(
             let dropped = dropped?;
             // The steps of a list that does not read cannot be checked.
             let unread = crate::onshape::shared::feature_list_unread(bytes)?;
-            if !incomplete && dropped.is_none() && !unread {
-                return Ok(model);
-            }
             let why = match dropped {
                 Some(option) => format!("cadmpeg's history leaves out the option {option}"),
                 None if unread => "a feature list cannot be read".to_owned(),
-                None => "cadmpeg's history does not state complete rollback evidence".to_owned(),
+                None => return Ok(model),
             };
             // The file states no rollback position: that holds whichever reader is used. The
             // codec's other history findings are about its own reading, which is not used here.
@@ -982,10 +988,7 @@ fn decode_onshape(
             }
             // Keep typed source history for inspection and diagnosis. The native
             // Onshape namespace remains authoritative for conversion's history view.
-            // An assembly's parts keep the history their own reader gave them.
-            if fallback.assembly.is_none() {
-                fallback.ir.design = model.ir.into_inner().design;
-            }
+            fallback.ir.design = model.ir.into_inner().design;
             return Ok(fallback);
         }
         Err(error) => match refusal {
@@ -1373,6 +1376,23 @@ pub(crate) fn onshape_typed_test_input(bytes: &[u8]) -> Result<Model, Error> {
     )
 }
 
+/// The document as cadmpeg's Onshape codec gives it.
+#[cfg(all(test, feature = "onshape"))]
+#[allow(clippy::unwrap_used)]
+pub(crate) fn onshape_codec_document(bytes: &[u8]) -> cadmpeg_ir::CadIr {
+    let format = Format::OnshapeBundle;
+    let catalog = InputCatalog::with_builtins();
+    let id = format.codec_id().unwrap();
+    let codec = select_codec(&catalog, &policy(), format, id, bytes).unwrap();
+    let options = DecodeOptions {
+        demand: DecodeDemand::at(DecodeDepth::Design),
+        policy: policy(),
+        strictness: cadmpeg_ir::report::strictness::Strictness::default(),
+    };
+    let decoded = codec.decode(&mut Cursor::new(bytes), &options).unwrap();
+    decoded.into_parts().0
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decode_native(
     format: Format,
@@ -1600,6 +1620,7 @@ fn decode_native(
     }
     crate::cam_note::record(&ir, report);
     crate::removed_note::record(&ir, report);
+    crate::flexible_parts::record(&ir, &decode_report.losses, report);
     solid_edge_history_note(format, &ir, report);
     alibre_history_note(format, &ir, report);
     edrawings_note(format, report);
@@ -1631,7 +1652,15 @@ fn decode_native(
     if let Some(planning) = planning {
         planning.check_time()?;
     }
+    let open_bodies = crate::open_bodies::find(&ir, &decode_report.losses);
+    let bodies = if open_bodies.is_empty() {
+        Default::default()
+    } else {
+        let bodies = ir.geometry.bodies.iter();
+        bodies.map(|body| body.id.to_string()).collect()
+    };
     drop_removed_bodies(&mut ir, report);
+    crate::open_bodies::record(open_bodies, &bodies, &ir, report);
     let configuration_geometry = if format == Format::SolidWorksPart {
         retain_configuration_geometry(&ir)
     } else {
@@ -1646,6 +1675,10 @@ fn decode_native(
     ir.doubt(std::sync::Arc::new(
         crate::design_history::states::Doubts::read(report.losses()),
     ));
+    #[cfg(feature = "onshape")]
+    if format == Format::OnshapeBundle {
+        ir.set_aside_linked_bodies();
+    }
     ir.keep_history().tell(report);
 
     let source_step = (format == Format::Step)
@@ -4344,12 +4377,7 @@ fn open_losses(
 /// display name can name several: the steps the codec already keeps native are then the ones
 /// meant, unless `open`, the number of losses like this one, is more than they account for.
 /// Otherwise each of them may be meant.
-fn refused_rows(
-    rows: &[serde_json::Value],
-    subject: &str,
-    code: Option<&str>,
-    open: usize,
-) -> Vec<usize> {
+fn refused_rows(rows: &[serde_json::Value], subject: &str, open: usize) -> Vec<usize> {
     let text = |row: &serde_json::Value, key: &str| {
         row.get(key)
             .and_then(serde_json::Value::as_str)
@@ -4388,13 +4416,8 @@ fn refused_rows(
                 .map(|(index, _)| *index)
                 .collect()
         };
-        let meant = if code == Some("onshape/history.hole-default-assumed") {
-            of("hole")
-        } else {
-            of("native")
-        };
-        let settled = code == Some("onshape/history.hole-default-assumed") || open <= meant.len();
-        if settled && !meant.is_empty() {
+        let meant = of("native");
+        if open <= meant.len() && !meant.is_empty() {
             named = meant;
         }
     }
@@ -4416,7 +4439,7 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
                 continue;
             }
             let refusal = match loss.code.as_deref() {
-                Some("onshape/history.not-supported" | "onshape/history.hole-default-assumed") => Some(loss.detail.clone()),
+                Some("onshape/history.not-supported") => Some(loss.detail.clone()),
                 // The reader kept the first record of the two. A repeat with the same content
                 // leaves no doubt about the step.
                 Some("onshape/record.malformed")
@@ -4435,21 +4458,11 @@ fn preserve_onshape_refusals(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) ->
             };
             let code = loss.code.as_deref();
             let open = open_losses(rows, report, subject, code);
-            for index in refused_rows(rows, subject, loss.code.as_deref(), open) {
+            for index in refused_rows(rows, subject, open) {
                 let Some(row) = rows.get_mut(index) else {
                     continue;
                 };
                 if crate::design_history::restates_note(&loss.detail, row) {
-                    continue;
-                }
-                // A through bore may retain an unresolved thread-depth control.
-                // Its absent bottom angle does not affect the material cut.
-                if loss.code.as_deref() == Some("onshape/history.hole-default-assumed")
-                    && row
-                        .pointer("/definition/operation/value/extent/kind")
-                        .and_then(serde_json::Value::as_str)
-                        == Some("through_all")
-                {
                     continue;
                 }
                 if let Some(settings) = row
@@ -4478,7 +4491,10 @@ fn keep_unread_control(rows: &mut [serde_json::Value], detail: &str) {
         .iter_mut()
         .filter(|row| row.get("name").and_then(serde_json::Value::as_str) == Some(subject))
     {
-        let Some(reason) = crate::design_history::unread_control(detail, row) else {
+        let Some(reason) = crate::design_history::unread_control(detail, row)
+            .map(str::to_owned)
+            .or_else(|| crate::design_history::unstored_control(detail, row))
+        else {
             continue;
         };
         if let Some(settings) = row
@@ -4896,7 +4912,7 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
     }
     if recovery {
         Error::Decode(format!(
-            "This file may be incomplete or not a {} file; download or copy it again, \
+            "{MAY_BE_INCOMPLETE} or not a {} file; download or copy it again, \
              check its extension, or re-export it from {}. If the original opens in {}, report it with the file's \
              anonymous report: {FILE_DID_NOT_CONVERT}. Details: {cause}",
             format.name(),
@@ -5127,20 +5143,14 @@ mod tests {
             row("onshape:design:feature#E", "Rib", "extrude"),
             row("onshape:design:feature#F", "Rib", "extrude"),
         ];
-        let refused = "onshape/history.not-supported";
-        let assumed = "onshape/history.hole-default-assumed";
-        for (subject, code, expected) in [
-            ("Fillet", refused, vec![1]),
-            ("Bore", assumed, vec![3]),
-            ("C", refused, vec![2]),
-            ("Rib", refused, vec![4, 5]),
-            ("Absent", refused, vec![]),
+        for (subject, expected) in [
+            ("Fillet", vec![1]),
+            ("Bore", vec![2, 3]),
+            ("C", vec![2]),
+            ("Rib", vec![4, 5]),
+            ("Absent", vec![]),
         ] {
-            assert_eq!(
-                refused_rows(&rows, subject, Some(code), 1),
-                expected,
-                "{subject}"
-            );
+            assert_eq!(refused_rows(&rows, subject, 1), expected, "{subject}");
         }
     }
 
@@ -5164,7 +5174,7 @@ mod tests {
                 );
             }
             let open = super::open_losses(&rows, &report, "Fillet", Some(code));
-            refused_rows(&rows, "Fillet", Some(code), open)
+            refused_rows(&rows, "Fillet", open)
         };
         let control = "its control is not supported yet; kept STEP geometry";
         let native = "its form is not supported yet; the design states the stored parameters \
@@ -5458,6 +5468,29 @@ mod tests {
             error.to_string(),
             "cannot read this design: not implemented yet: a new container version"
         );
+    }
+
+    #[test]
+    fn a_whole_fusion_archive_is_not_called_incomplete() {
+        let cause = "component 7 has conflicting context ids";
+        let failure = || {
+            Err(decode_failure(
+                Format::FusionArchive,
+                CodecError::Malformed(cause.into()).into(),
+            ))
+        };
+        let whole = crate::zip_limits::declared_directory(0, 0);
+        let said = explain_cut_short(Format::FusionArchive, &whole, failure())
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("isn't cut short"), "{said}");
+        assert!(!said.contains("may be incomplete"), "{said}");
+        assert!(said.ends_with(&format!("Details: {cause}")), "{said}");
+        // Without a readable directory the general advice stays.
+        let said = explain_cut_short(Format::FusionArchive, b"no zip", failure())
+            .unwrap_err()
+            .to_string();
+        assert!(said.contains("may be incomplete"), "{said}");
     }
 
     #[test]

@@ -23,6 +23,7 @@ pub mod drawing;
 mod edge_gaps;
 mod empty_bodies;
 mod evaluator;
+mod flexible;
 mod linked;
 mod linked_copy;
 #[cfg(test)]
@@ -128,6 +129,10 @@ pub const FORMAT: &str = "solidcraft/23";
 
 /// The report subject of the lines that say what became of the history.
 const HISTORY: &str = "history";
+/// The code of a note that a body is shown, though the original hides it.
+pub(crate) const CODE_BODY_SHOWN: &str = "history/body-shown";
+/// The code of a note that a body is hidden, though the original shows it.
+pub(crate) const CODE_BODY_HIDDEN: &str = "history/body-hidden";
 
 /// The report subject of what SolidCraft shows of the written geometry.
 const GEOMETRY: &str = "geometry";
@@ -175,6 +180,8 @@ pub struct SolidCraftWriter {
     memory_budget: Option<u64>,
     memory_skip: std::sync::Arc<OnceLock<(u64, u64)>>,
     last_opening: written_verification::LastOpening,
+    /// The histories of the flexible parts rebuilt for the design being written.
+    rebuilt: flexible::Rebuilt,
     #[cfg(not(target_family = "wasm"))]
     imports: import_store::WriteImports,
 }
@@ -211,6 +218,7 @@ impl Default for SolidCraftWriter {
             memory_budget: None,
             memory_skip: std::sync::Arc::new(OnceLock::new()),
             last_opening: written_verification::LastOpening::default(),
+            rebuilt: flexible::Rebuilt::default(),
             #[cfg(not(target_family = "wasm"))]
             imports: import_store::WriteImports::default(),
         }
@@ -3918,7 +3926,7 @@ impl SolidCraftWriter {
                 if matches!(retried, verify::Outcome::Matches) {
                     *history = kept;
                     report.append(second);
-                    report.push(Severity::Info, HISTORY, note);
+                    report.append(note);
                     return Ok(retried);
                 }
             }
@@ -4347,6 +4355,7 @@ impl SolidCraftWriter {
                 sheets: sheet_bodies(model),
                 single_body_regions: single_body_regions(model),
                 surfaced: 0,
+                uncounted: false,
             },
             progress,
             model,
@@ -4413,6 +4422,7 @@ impl SolidCraftWriter {
                 sheets: sheet_bodies(model),
                 single_body_regions: single_body_regions(model),
                 surfaced: 0,
+                uncounted: false,
             },
             progress,
             &model.name,
@@ -5724,6 +5734,7 @@ pub(crate) fn expected_bodies(model: &Model) -> verify::Expected {
         sheets: sheet_bodies(model),
         single_body_regions: single_body_regions(model),
         surfaced: 0,
+        uncounted: false,
     }
 }
 
@@ -5908,6 +5919,7 @@ impl SolidCraftWriter {
     /// once at most, within the time of the opening check.
     fn check_parts(
         &self,
+        name: &str,
         assembly: &dutchman_core::Assembly,
         opened: Option<&verify::Opened>,
         report: &mut Report,
@@ -5952,7 +5964,8 @@ impl SolidCraftWriter {
                 count.copied().unwrap_or_default()
             })
             .collect();
-        let doubt = missing::parts_in_doubt(&parts, placed_sheets(assembly, 0), opened, report);
+        let totals: Vec<usize> = placed.iter().map(|placed| placed.total).collect();
+        let doubt = missing::parts_in_doubt(&parts, &totals, opened, report);
         let mut settled = if doubt {
             vec![false; parts.len()]
         } else {
@@ -5975,13 +5988,13 @@ impl SolidCraftWriter {
         }
         // Surface bodies don't show by closing that they are whole: their faces are counted
         // over the whole assembly.
-        let totals: Vec<usize> = placed.iter().map(|placed| placed.total).collect();
         let mut surfaces_not_compared = None;
-        let short = missing::surface_shortage(&parts, &totals, opened).unwrap_or_else(|why| {
-            // Parts in doubt are each compared by themselves.
-            surfaces_not_compared = (!doubt).then(|| why.to_owned());
-            None
-        });
+        let short =
+            missing::surface_shortage(&parts, &totals, opened, report).unwrap_or_else(|why| {
+                // Parts in doubt are each compared by themselves.
+                surfaces_not_compared = (!doubt).then(|| why.to_owned());
+                None
+            });
         let surfaces = short
             .as_ref()
             .map_or_else(|| vec![false; parts.len()], |short| short.parts.clone());
@@ -6000,7 +6013,10 @@ impl SolidCraftWriter {
             })
             .collect();
         // What is only compared comes after what still has to be checked for missing geometry.
-        checks.sort_by_key(|check| check.0);
+        // A part whose solid may be the one that opens without a volume comes first: the time can
+        // run out before all are opened.
+        checks
+            .sort_by_cached_key(|check| (check.0, !missing::holds_unproven_solid(check.1, opened)));
         let started = dutchman_core::time::Instant::now();
         let budget = self
             .part_check_timeout
@@ -6112,6 +6128,7 @@ impl SolidCraftWriter {
                 Err(_) => uncompared.add(&part.name, "it could not be written by itself"),
             }
         }
+        missing::solids_only_in_assembly(name, &parts, &totals, opened, report);
         // After every part was judged: a part's record replaces one of the same name and counts.
         for (part, source, mirrored, opened) in &alone {
             if let Some(why) = shape::compare_part(part, opened, source, *mirrored, report) {
@@ -6143,7 +6160,9 @@ impl SolidCraftWriter {
             let reported = report
                 .missing_geometry()
                 .any(|known| known.same_part(&record));
-            if placed.total > 0 && !reported {
+            // The solid of a flexible use is only written once it matched its mesh.
+            let matched = dutchman_core::flexible_use(part).is_some();
+            if placed.total > 0 && !reported && !matched {
                 uncompared.add(&part.name, why.as_str());
             }
         }
@@ -6281,8 +6300,16 @@ impl SolidCraftWriter {
             return Ok(bytes);
         }
         let final_evaluator = self.final_evaluator();
+        // The rebuilt solids belong to this design alone.
+        let mut own = self.clone();
+        own.rebuilt = flexible::Rebuilt::default();
+        let flexed = flexible::rebuild(&own, model, report, progress);
+        let (writer, model) = match &flexed {
+            Some(flexed) => (&own, flexed),
+            None => (self, model),
+        };
         if let Some(assembly) = &model.assembly {
-            let bytes = assembly::write(self, model, assembly, report, progress)?;
+            let bytes = assembly::write(writer, model, assembly, report, progress)?;
             // Decoded Fusion tessellations are already in document coordinates.
             // Keep them at the design root: placing them inside the solid components
             // would apply those transforms a second time.
@@ -6299,6 +6326,7 @@ impl SolidCraftWriter {
             let expected = verify::Expected {
                 sheets: placed_sheets(assembly, 0),
                 surfaced: empty_bodies::surfaced(report),
+                uncounted: true,
                 ..verify::Expected::default()
             };
             let opened = self.check_geometry(
@@ -6318,7 +6346,13 @@ impl SolidCraftWriter {
                 final_evaluator.as_ref(),
                 checking,
             );
-            self.check_parts(assembly, opened.as_ref(), report, final_evaluator.as_ref());
+            self.check_parts(
+                &model.name,
+                assembly,
+                opened.as_ref(),
+                report,
+                final_evaluator.as_ref(),
+            );
             let bytes = self.with_thumbnail(bytes, report);
             if let Some(p) = progress {
                 // Keep the root design outstanding through final checks and output writing.

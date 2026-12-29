@@ -380,11 +380,13 @@ fn a_split_of_a_face_partitions_it_and_keeps_its_body_whole() {
         let (row, dependencies) = run_elsewhere(&operation).unwrap();
         assert_eq!(row, expected(plane.clone()));
         assert_eq!(dependencies, ["test:design:feature#3"]);
-        let why = run_with(&operation, &design(), |plan| {
+        let (row, dependencies) = run_with(&operation, &design(), |plan| {
             plan.input_topologies[0]["faces"] = json!(["top", "round", "wall-face"]);
         })
-        .unwrap_err();
-        assert!(why.contains("not supported yet for Onshape"), "{why}");
+        .unwrap();
+        let plane = json!({"kind": "plane", "value": {"plane": "onshape:model:feature#3"}});
+        assert_eq!(row, expected(plane));
+        assert_eq!(dependencies, ["onshape:model:feature#3"]);
     }
     // A flat tool that is not extended keeps its plane and says that it cuts only where it is.
     let (row, _) = run_elsewhere(&of(wall_tool("off"), "TOP", as_faces.clone())).unwrap();

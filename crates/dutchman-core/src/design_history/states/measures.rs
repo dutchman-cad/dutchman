@@ -47,6 +47,9 @@ const LIMITS: Limits = Limits {
     faces: 200_000,
 };
 
+/// The faces from which on one pass is measured on several threads.
+const LARGE_PASS: usize = 64;
+
 /// How far apart (mm, and in each component of a unit direction) two carriers of one surface may
 /// be stored for the faces on them to count as one.
 const SAME_SURFACE: f64 = 1e-6;
@@ -225,9 +228,8 @@ impl<'a> DesignStates<'a> {
                 return Measured::default();
             }
             // Measuring is third-party code on file-controlled geometry, as decoding is.
-            // The passes are many and short: worker threads would keep the memory each one frees.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                serially(|| measure_all(ir, &self.qualifiers, self.limits))
+                measure_all(ir, &self.qualifiers, self.limits)
             }))
             .unwrap_or_default()
         })
@@ -319,7 +321,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
             at = None;
             continue;
         }
-        let resolved = match &at {
+        let resolved = serially(|| match &at {
             Some(at) => resolver.resolve_with_parent(
                 &at.evaluation.id,
                 &at.state,
@@ -327,7 +329,7 @@ fn measure_all(ir: &CadIr, qualifiers: &Qualifiers, limits: Limits) -> Measured 
                 &chain_limits,
             ),
             None => resolver.resolve(&evaluation.id, &chain_limits),
-        };
+        });
         let Ok(state) = resolved else {
             at = None;
             continue;
@@ -773,7 +775,14 @@ fn step(
         });
         crate::ir_retain::drop_unowned_shells(&mut fresh);
         *faces_left = faces_left.checked_sub(fresh.faces.len())?;
-        for body in measure(ir, fresh) {
+        // The passes are many and most are short: worker threads would keep the memory each one
+        // frees. One over many faces takes seconds, and its faces don't depend on each other.
+        let measured = if fresh.faces.len() < LARGE_PASS {
+            serially(|| measure(ir, fresh))
+        } else {
+            measure(ir, fresh)
+        };
+        for body in measured {
             known.insert(body.id.clone(), body);
         }
     }

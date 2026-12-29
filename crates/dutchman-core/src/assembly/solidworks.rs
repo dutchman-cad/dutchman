@@ -84,6 +84,29 @@ fn report_configuration_fallback(
     );
 }
 
+/// Whether the assembly file itself lists no components: its component tree was read, and
+/// nothing in it was given up. Someone can delete every component and save the file.
+///
+/// The reader calls the file's own definition an assembly only when it has read that tree. A
+/// file that isn't a SolidWorks assembly also gives no components, and stays unread.
+///
+/// `model` may come from the cache, without its losses, so the file is read once more.
+fn lists_no_components(model: &Model, input: &Path, decode: &Decode) -> bool {
+    let products = &model.ir.model;
+    let mut report = Report::default();
+    let [own] = products.product_definitions.as_slice() else {
+        return false;
+    };
+    products.occurrences.is_empty()
+        && own.kind == Some(cadmpeg_ir::products::ProductDefinitionKind::Assembly)
+        && decode(Format::SolidWorksAssembly, input, &mut report).is_ok()
+        && !report.losses().iter().any(|loss| {
+            loss.code
+                .as_deref()
+                .is_some_and(|code| code.starts_with("sldprt/assembly."))
+        })
+}
+
 /// The bodies an assembly file holds itself, as its only part, when it places no component
 /// that can be written; `None` when it holds none.
 fn own_bodies(model: &Model) -> Result<Option<Assembly>, String> {
@@ -154,6 +177,7 @@ pub(super) fn resolve(
     let mut files: BTreeMap<(PathBuf, Option<String>), LoadedPart> = BTreeMap::new();
     let mut unresolved = Vec::new();
     let mut pathless_names: BTreeMap<String, String> = BTreeMap::new();
+    let mut flexible = flexible::Uses::of(model, input);
     for row in rows {
         if scope(row) == Some("local") {
             continue;
@@ -277,7 +301,8 @@ pub(super) fn resolve(
             if let Some(requested) = row.pointer("/prototype/object").and_then(Value::as_str) {
                 report_configuration_fallback(&loaded.1, requested, name.as_deref(), report);
             }
-            Ok(loaded.clone())
+            // Each key of a part read from a file is below the limit on their number.
+            Ok(flexible.part(row, loaded.clone(), MAX_PARTS))
         })();
         let result = result.map_err(|(stage, reason)| {
             let subject = format!("occurrence \"{}\"", name.as_deref().unwrap_or("unnamed"));
@@ -325,9 +350,23 @@ pub(super) fn resolve(
     .map_err(Error::Assembly)?;
     let mut assembly = match components {
         Some((assembly, _)) => assembly,
-        None => own_bodies(model).map_err(Error::Assembly)?.ok_or_else(|| {
-            Error::Assembly("no component placements could be read from the assembly".to_owned())
-        })?,
+        None => match own_bodies(model).map_err(Error::Assembly)? {
+            Some(assembly) => assembly,
+            // A component that is empty in the source, as in a part without bodies.
+            None if lists_no_components(model, input, decode) => {
+                report.push(
+                    Severity::Info,
+                    &model.name,
+                    "the assembly file lists no components, so there is nothing to place from it",
+                );
+                return Ok(None);
+            }
+            None => {
+                return Err(Error::Assembly(
+                    "no component placements could be read from the assembly".to_owned(),
+                ))
+            }
+        },
     };
     // Layout numbers are local to this component-tree build. Distinct assembly files
     // must not make unrelated leaf parts share a writer definition just because both
@@ -352,12 +391,12 @@ pub(super) fn resolve(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use serde_json::json;
     use std::cell::Cell;
 
-    fn cube() -> Model {
+    pub(in crate::assembly) fn cube() -> Model {
         crate::read(
             Format::SolidWorksPart,
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solidworks_cube.sldprt"),
@@ -366,19 +405,87 @@ mod tests {
         .unwrap()
     }
 
-    fn occurrence(key: usize, path: &str, parent: Value) -> Value {
+    pub(in crate::assembly) fn occurrence(key: usize, path: &str, parent: Value) -> Value {
         json!({"id": format!("synthetic:assembly:occurrence#{key}"), "ordinal": key,
             "prototype": {"kind": "external", "document": {"kind": "path", "path": path}, "object": "Default"},
             "parent": parent, "name": format!("Part {key}"),
             "transform": [[1,0,0,30 * key],[0,1,0,0],[0,0,1,0]], "scale": [1,1,1]})
     }
 
-    fn assembly_wire(cube: &Model, rows: Vec<Value>) -> Value {
+    pub(in crate::assembly) fn assembly_wire(cube: &Model, rows: Vec<Value>) -> Value {
         let mut wire = crate::ir_wire::to_value(&cube.ir).unwrap();
         wire["geometry"]["bodies"] = json!([]);
         wire["model"]["product_definitions"] = json!([]);
         wire["model"]["occurrences"] = json!(rows);
         wire
+    }
+
+    /// The assembly of `wire`, whose components are all in the file `part`.
+    pub(in crate::assembly) fn resolved_with(part: &Model, wire: Value) -> Assembly {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Pin.sldprt"), []).unwrap();
+        let source = Model {
+            ir: crate::test_products::read(&wire).into(),
+            ..part.clone()
+        };
+        let decode = |_: Format, _: &Path, _: &mut Report| Ok(part.clone());
+        resolve(
+            &source,
+            &dir.path().join("Top.sldasm"),
+            &mut Report::default(),
+            &decode,
+            &Finder::new(&PartSearch::default()),
+            &mut Vec::new(),
+            &mut SolidWorksReads::new(),
+        )
+        .unwrap()
+        .unwrap()
+    }
+
+    #[test]
+    fn an_assembly_file_that_lists_no_components_is_empty_and_not_unread() {
+        let resolved = |kind: Option<&str>, code: Option<&str>| {
+            let mut wire = assembly_wire(&cube(), Vec::new());
+            let mut own = json!({"id": "synthetic:fixture:definition#top",
+                "storage": {"kind": "file", "document": {}}});
+            if let Some(kind) = kind {
+                own["kind"] = json!(kind);
+            }
+            wire["model"]["product_definitions"] = json!([own]);
+            let model = Model {
+                ir: crate::test_products::read(&wire).into(),
+                ..cube()
+            };
+            let decode = |_: Format, _: &Path, report: &mut Report| {
+                if let Some(code) = code {
+                    report.push_coded(Severity::Degraded, "Top", code, "not read");
+                }
+                Ok(model.clone())
+            };
+            resolve(
+                &model,
+                Path::new("Top.sldasm"),
+                &mut Report::default(),
+                &decode,
+                &Finder::new(&PartSearch::default()),
+                &mut Vec::new(),
+                &mut SolidWorksReads::new(),
+            )
+        };
+        let assembly = Some("assembly");
+        assert!(matches!(resolved(assembly, None), Ok(None)));
+        assert!(matches!(
+            resolved(assembly, Some("sldprt/geometry.other")),
+            Ok(None)
+        ));
+        let given_up = Some("sldprt/assembly.placement-unresolved");
+        for (kind, code) in [(assembly, given_up), (None, None), (Some("part"), None)] {
+            let unread = resolved(kind, code).unwrap_err();
+            assert!(
+                unread.to_string().contains("no component placements"),
+                "{kind:?} {code:?}: {unread}"
+            );
+        }
     }
 
     fn assembly(cube: &Model, rows: Vec<Value>) -> Model {

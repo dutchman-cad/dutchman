@@ -81,7 +81,7 @@ them the newest or the default. Published changelog entries are not checked.
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 73]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 76]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -395,30 +395,35 @@ Linux release and nightly archives include `dutchman-web`; it needs no desktop l
 Windows and macOS archives currently leave it out: native builds of the web server have not
 yet been verified there. Build it from source on those platforms until that check is complete.
 
-`scripts/macos-dmg.sh` builds the universal app and a compressed, read-only HFS+ disk
-image. The installation window opens in icon view with about 640 × 440 points of content,
-96-point app and Applications icons under the ends of a teal arrow, and the read-me below
-them. The toolbar, status bar, and sidebar are hidden.
+`scripts/macos-dmg.sh` builds one universal app and a compressed UDZO, read-only HFS+ disk
+image. Dutchman Sync keeps its bundle identity in
+`Dutchman Convert.app/Contents/Library/LoginItems/Dutchman Sync.app`. The single converter and
+electronics module live in the enclosing app's `Contents/Helpers`; module notices stay in
+`Contents/Resources/THIRD-PARTY`. Sign the helpers, enclosed Sync, and outer app in that order,
+then verify with `codesign --verify --deep --strict`.
 
-The original background and its provenance live in `assets/dmg/`; regenerate both PNG
-sizes from the SVG using the Rust example documented there. Packaging uses macOS `sips`
-and `tiffutil` to combine @1x and @2x images into a hidden multi-resolution TIFF.
-It needs no additional packaging dependencies.
+The installation window is 640 × 500 points, with 112-point app and Applications icons on
+one line, a teal arrow between them, and a small read-me icon below. Labels use 13-point text.
+The toolbar, status bar, sidebar, tab bar, and path bar are hidden. The volume has Dutchman's
+own icon. The original background and its provenance live in `assets/dmg/`; regenerate both
+PNG sizes from the SVG as documented there. Packaging uses macOS `sips` and `tiffutil` to
+combine @1x and @2x images into a hidden multi-resolution TIFF.
 
-macOS does not provide a standard headless writer for Finder's `.DS_Store` layout.
-The script mounts a temporary writable image and asks Finder to save the view, positions
-and background before detaching and compressing it. Finder needs a logged-in session and
-permission for the build to control it (GitHub's macOS runners have both). Finder has a
-30-second request timeout and an outer 45-second process limit. If styling fails, including when Finder is
-unavailable or automation access is denied, the script discards that image and builds
-the plain app, Applications link, and read-me image from the untouched staging folder.
-Image creation, signing, detaching, and final `hdiutil verify` errors still stop packaging.
+Layout uses BSD-licensed dmgbuild, with dependencies pinned in
+`scripts/macos-dmg-requirements.txt` and installed with required hashes into a disposable Python
+virtual environment. Settings live in `scripts/macos-dmg-settings.py`. No Finder session or
+Automation permission is needed. Any layout failure stops packaging.
+
+The script keeps the version and electronics smoke commands and checks that enclosed Sync
+resolves the outer converter without starting a watcher. It mounts the finished image read-only
+and checks its three visible entries, view metadata, volume icon, background, enclosed Sync, and
+single copies of the shared programs, then runs `hdiutil verify`.
 
 On macOS, mount the finished image afresh, check the icon positions and background in
 both appearances and on Retina and standard-density displays, open the read-me, then
 drag the app into Applications and launch it. Eject and remount to check persistence.
-Also build with a failing `osascript` earlier on `PATH` to check that the plain fallback
-still mounts, retains all three items and passes `hdiutil verify`.
+Check **Keep this folder up to date** and an existing older Sync login entry after the move.
+
 
 ## Where release binaries are built
 

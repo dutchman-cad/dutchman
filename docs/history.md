@@ -68,7 +68,7 @@ offset of the faces that exactly one earlier step copies:
   offset.
 - A copy of one cylindrical, spherical, or toroidal face ends at that face with the offset
   distance (SolidCraft's To Object with an offset), so the end follows the face. This needs
-  SolidCraft 0.65 or newer. SolidCraft carries the offset surface on past the edges of the face,
+  SolidCraft 0.69 or newer. SolidCraft carries the offset surface on past the edges of the face,
   and refuses only a profile the surface never crosses.
 
 An end at a surface body that no earlier offset makes, or at an offset copy of several different
@@ -630,7 +630,11 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. A chamfer that states how its distances are measured is refused.
+cutting it elsewhere either way round are refused, saying which. A chamfer whose distances
+offset the faces (Onshape's offset distance) cuts differently from SolidCraft's, which run along
+the faces, unless the faces meet at a right angle. It maps with equal or unequal distances, or a
+distance and an angle, where the right angle is proven as for a 45-degree chamfer above, and is
+refused otherwise. Any other stated measure is refused.
 Inventor and Solid Edge chamfers
 that state a reference face map when both faces of each picked edge are planes the stored input
 topology proves and the reference face is exactly one of them: the first distance goes on the
@@ -1084,7 +1088,7 @@ options). The final geometry is kept when that disagreement prevents editable hi
 
 ### Emboss and engrave
 
-A Fusion Emboss is written as SolidCraft's Emboss on SolidCraft 0.68 and newer: the sketch
+A Fusion Emboss is written as SolidCraft's Emboss on SolidCraft 0.69 and newer: the sketch
 profile, the depth (a positive depth raises it, a negative one sinks it), and a point on the
 one face it is on. The face is a plane, a whole cylinder wall, or a cylinder patch between two
 arcs and two straight edges, and the sketch plane must touch a cylinder it wraps onto. The
@@ -1124,8 +1128,8 @@ measures a flange height from where the outer faces meet, so a height measured f
 faces is written as the equal outer height, without a link to its parameter. A stated K-factor
 must be the base sheet's. A flange that stops a stated distance short of the ends of one edge of
 the base sheet maps too, on SolidCraft 0.69.0 or newer; the reliefs beside those ends are the ones
-SolidCraft cuts by the sheet's rule. Onshape edge flanges
-are not supported yet and stop with a reason. After such a flange, a flange on a side that shares a corner with its side
+SolidCraft cuts by the sheet's rule. An Onshape flange like that is not supported yet: Onshape
+also trims the rest of the edge back to the bend. After such a flange, a flange on a side that shares a corner with its side
 keeps the geometry. Other partial widths and tangent bend placement (except the FreeCAD walls
 below), object-ended heights, adjacent bend placement,
 flanges flipped to the other side of the sheet, and flanges after a cut or another shape change keep the
@@ -1134,7 +1138,13 @@ On a base that is not one plain rectangle, the whole outline must stay on the sh
 the flange's edge, so an edge that ends at an inward corner keeps the geometry. A bend that cuts
 the sheet back (material inside or outside, not one that starts at the edge) also needs a square
 corner with a straight edge at both ends, and a sheet at least that deep behind the whole edge.
-Two flanges on neighboring edges need a square corner between them. Outlines with holes, other
+Two flanges on neighboring edges need a square corner between them. For an Onshape flange step
+on such edges, the sheet's minimal clearance becomes the gap of its SolidCraft rule (times the
+square root of 2, because SolidCraft measures across the corner's diagonal), and a round or
+rectangular corner relief keeps its size. This needs SolidCraft 0.69.0 or newer, right-angle walls
+with one face on the sheet's edges, the automatic miter, and sizes stated without variables. A
+round relief too small to reach the corner of the sheet is left out, as Onshape does. Any other
+corner keeps the flange as geometry and says why. Outlines with holes, other
 curves, or two edges end to end in one straight line aren't supported yet.
 A flange's height, angle, and radius can be read from a file whose edge for it was not. Dutchman
 then builds the flange along each edge of the base sheet's two faces. It tries every bend
@@ -1306,6 +1316,13 @@ the report keeps the order of the source. When a step uses a later step that can
 a pattern of a later extrude, the history stops there and the reason names both steps.
 
 ### Steps before an assumed one
+
+An extrude whose starting face the decoder may have assumed stays only when the finished shape
+or the stored state right after that step confirms its result, with the comparisons above.
+Matching a start to an input face's geometry alone does not confirm the choice. Another step
+picking the face named in the loss does not excuse a start that no longer records its face
+number. A start that explicitly picks a different face keeps its mapping when the loss can be
+attributed to another step.
 
 Some steps rest on an assumption: a whole sketch with several profiles, or a region or starting face
 inferred by measurement. When the finished shape differs from the original and the file stores no
@@ -1506,7 +1523,7 @@ source feature checkpoint or final body before the reduction is kept. Missing ev
 an inconclusive replay keeps the original geometry.
 
 Some sources run an extrude end on past the target face's bounds, to its whole surface
-(NX until extended; an Onshape end that states it stops with the reason). Where the target face is resolved and that surface is a plane parallel to the sketch, Dutchman writes a
+(Onshape Up to face, NX until extended). Where the target face is resolved and that surface is a plane parallel to the sketch, Dutchman writes a
 blind distance from the start to the plane, plus the source's offset along the end's travel. It
 is the distance to the plane wherever the profile lies, so the face's trim does not matter; a
 later edit that moves the face does not move the end. Any other target
@@ -1721,8 +1738,10 @@ We keep the 0.18.2 floor and every writer gate.
 No command we write changed.
 
 A variable-radius fillet set whose source states its chain start becomes a SolidCraft variable
-fillet (0.60 or newer). A set that picks one edge and places its stations along that edge, as an
-Onshape variable fillet does, starts where the edge itself starts. One edge of the chain is
+fillet (0.60 or newer). A set that picks one edge and places its stations along that edge starts
+where the edge itself starts. An Onshape variable fillet stops the history: Onshape rounds each
+cross-section with the radius it has there, and SolidCraft rolls a ball whose radius changes, so
+the shapes differ. One edge of the chain is
 written, with `radius` at the stated start, `radius2` at the other end, `start` at the start
 vertex, and `mid` for the stations between, at positions from 0 to 1 along the whole chain. A
 smooth radius law sets `smooth`; a linear law leaves it out. One end radius may be 0, where the
@@ -1772,6 +1791,44 @@ primitives, and solid tools for Split Body; we keep our existing body selections
 plane splits. It fixes deep inward extrude tapers and patterns or mirrors of cuts on
 moved bodies. These fixes need no change to the commands we write.
 
+For SolidCraft 0.74 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. The release fixes extrudes whose hole crosses the plate's edge,
+holes that end on a slanted far face, chamfers with two distances or an angle beside a
+round face, and copies of a fillet or chamfer in a pattern or mirror. These fixes need
+no change to the commands we write. SolidCraft still lists cases where Delete Face,
+Offset Face, Chamfer, Fillet, or Combine can give a wrong shape without a message, so
+keep the history check on.
+
+For SolidCraft 0.75 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. The release notes name no new design format. Fixes to Shell,
+Chamfer, Fillet, Offset Face, Delete Face, Extrude, Hole, Loft, Combine, and sheet
+metal need no change to our written commands. Stitch now refuses overlapping solids;
+we do not write Stitch. Our revolves use explicit lines or sketch lines, so the fix
+for world X, Y, and Z axes inside placed components does not change their axes.
+Sheet flanges use proven edge points, without a sheet name. The multi-sheet
+selection fix improves how those picks are applied; no new field is needed.
+
+SolidCraft 0.75 still lists silent shape errors in Shell, Fillet at a boss's foot,
+Offset Face, Delete Face, Chamfer of two pins, Combine, and STEP imports whose
+solids share a wall. Keep the history check on. It can detect differences in the
+available source measurements beyond the stated tolerances, but cannot guarantee
+that a local wall is right or detect material lost in both the reference import
+and the rebuilt history. Check a suspect wall in a section view.
+
+For SolidCraft 0.76 targets, we keep design format 23, the 0.18.2 floor, and every
+existing writer gate. SolidCraft 0.76 saves its own designs in a newer format and still
+opens ours. A new Split Body now gives the body's name to its largest piece; designs
+without that record, such as ours, keep the piece they named before. Offset Face,
+Transform Face, and Replace Face now refuse to move a face beside a fillet that rests on
+an edge, and Circular Pattern refuses an angle that puts every copy on the original.
+When SolidCraft refuses a step we wrote, the history check names it and keeps the
+original geometry. SolidCraft still lists cases where Shell, Fillet, Chamfer, Offset
+Face, or Combine can give a wrong shape without a message, so keep the history check on.
+
+Since SolidCraft 0.75, a contour flange runs from the end of its profile that was drawn
+first, whichever curve was picked first, and its sheet lies on a side of that run. We pick
+the profile from that end, so the sheet lies on the same side in older and newer versions.
+
 The default target moved from SolidCraft 0.60 to 0.69 when 0.60 left the 14-day window.
 No existing threshold moved. The found version is capped at the default, so an installed
 SolidCraft 0.61 or newer is now written for its own version, up to 0.69, instead of 0.60. Some
@@ -1807,8 +1864,12 @@ or a taper. An extrusion can run to the next face on one side or on both.
 An extrusion that ends at a plane made from other geometry or placement steps uses the
 plane's stored position. The report then carries the Info code
 `design-history/plane-limit-fixed`: the link to what the plane was made from is not kept.
-A plane whose position depends on the configuration still stops the history, and so does a
-plane with no stored position.
+When the source stores no position but names one earlier plane, or one flat face of the shape
+before the step, Dutchman takes the position from there. An Onshape end can also name a vertex:
+the plane then runs through it, parallel to the sketch. A positive Onshape offset lies farther
+along the extrusion's travel, whichever way the plane or face looks. An extrusion can start at
+such a plane too, without an offset. A plane whose position depends on the configuration still
+stops the history, and so does a plane that nothing places.
 
 The two ends of an extrusion can be planes parallel to the sketch, vertices, or lengths, in
 any pair. When both are on the same side of the sketch, the extrusion becomes the slab between

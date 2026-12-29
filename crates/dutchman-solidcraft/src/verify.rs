@@ -8,6 +8,7 @@ use crate::SolidCraftEvaluator;
 pub(crate) mod checkpoints;
 mod evidence;
 pub(crate) mod finished;
+mod places;
 mod regions;
 pub(crate) mod sizes;
 pub(crate) mod states;
@@ -694,14 +695,14 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 73];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 76];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 69];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
-pub const WINDOW_OLDEST: [u64; 3] = [0, 63, 0];
+pub const WINDOW_OLDEST: [u64; 3] = [0, 65, 0];
 
 /// Writer capabilities whose output depends on the target release.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -744,7 +745,7 @@ pub enum VersionGate {
     /// Editable sketch-profile coils.
     SketchProfileCoil,
     /// A coil's profile sketch square to its path, kept as the source drew it. It starts at the
-    /// oldest supported SolidCraft; older targets get it on a plane through the coil's axis.
+    /// default target; older targets get it on a plane through the coil's axis.
     PathSquareCoil,
     /// Editable ordered mirror-pattern chains.
     MirrorChain,
@@ -785,7 +786,7 @@ pub enum VersionGate {
     CircularFaceExtent,
     /// Resolved analytic curved faces used as extrude ends.
     CurvedTerminalFace,
-    /// To Object with an offset from a curved face.
+    /// To Object with an offset from a curved face, from the default target on.
     OffsetSurfaceEnd,
     /// Offset Surface (`surface_offset`): faces copied at a distance as a surface body.
     OffsetSurfaceBody,
@@ -870,6 +871,10 @@ pub enum VersionGate {
     /// `end_setback`). SolidCraft has had both since 0.60.0; the gate starts at the default
     /// target, which is inside the support window.
     FlangeSetback,
+    /// Walls of one edge flange mitered at a common corner, with the gap and the round or
+    /// rectangular corner relief of the sheet rule. Measured on SolidCraft 0.60 and 0.70; the
+    /// gate starts at the default target, which is inside the support window.
+    MiteredFlangeCorner,
     /// A coil of hollow section, written as an outer coil and a coil cut along it. SolidCraft
     /// 0.18.2 fails that cut. New work, so it starts at the default target, inside the support
     /// window.
@@ -884,8 +889,8 @@ pub enum VersionGate {
     /// (`driven_param`), which point patterns follow. New work, so it starts at the default target, inside the support
     /// window; older targets keep the original geometry.
     MeasuredDimension,
-    /// An emboss or deboss on a picked face. 0.68.0 is the first release whose inspection
-    /// reports the face name an emboss captures, which the written step needs.
+    /// An emboss or deboss on a picked face. The written step needs the face name an emboss
+    /// captures, which inspections report since 0.68.0; the gate starts at the default target.
     Emboss,
 }
 
@@ -896,7 +901,7 @@ impl VersionGate {
             Self::HistoricalProfileRecovery => SolidCraftVersion::V0_52_0,
             Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
             Self::SplitTwoSidedExtrude => SolidCraftVersion::V0_52_0,
-            Self::PathSquareCoil => SolidCraftVersion::V0_64_0,
+            Self::PathSquareCoil => SolidCraftVersion::V0_69_0,
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
@@ -921,7 +926,7 @@ impl VersionGate {
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
             Self::CircularFaceExtent | Self::CurvedTerminalFace => SolidCraftVersion::V0_52_0,
             Self::RemoveBody => SolidCraftVersion::V0_40_0,
-            Self::OffsetSurfaceEnd => SolidCraftVersion::V0_65_0,
+            Self::OffsetSurfaceEnd => SolidCraftVersion::V0_69_0,
             Self::OffsetSurfaceBody => SolidCraftVersion::V0_69_0,
             Self::OffsetSurfaceCorners => SolidCraftVersion::V0_69_0,
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
@@ -948,8 +953,9 @@ impl VersionGate {
             | Self::ApproximateSplineWitness
             | Self::MeasuredDimension
             | Self::FlangeSetback
-            | Self::SketchCircleDistance => SolidCraftVersion::V0_69_0,
-            Self::Emboss => SolidCraftVersion::V0_68_0,
+            | Self::SketchCircleDistance
+            | Self::MiteredFlangeCorner => SolidCraftVersion::V0_69_0,
+            Self::Emboss => SolidCraftVersion::V0_69_0,
         }
     }
 
@@ -1054,8 +1060,6 @@ impl SolidCraftVersion {
     /// Release used to prove cosmetic thread face resizing from class diameters.
     pub const V0_54_1: Self = Self([0, 54, 1]);
 
-    /// First release targeted for a coil sketch kept square to its path.
-    pub const V0_64_0: Self = Self([0, 64, 0]);
     /// The default target when design-layer history was mapped: negative revolve angles, corner
     /// joins and blend edges named by generated faces start here.
     pub const V0_60_0: Self = Self([0, 60, 0]);
@@ -1068,8 +1072,6 @@ impl SolidCraftVersion {
 
     /// Release targeted for fillets with a setback on each face.
     pub const V0_68_0: Self = Self([0, 68, 0]);
-    /// SolidCraft 0.65.0.
-    pub const V0_65_0: Self = Self([0, 65, 0]);
     /// The default target since 0.60 left the release window; history added after that starts
     /// here.
     pub const V0_69_0: Self = Self([0, 69, 0]);
@@ -1821,7 +1823,7 @@ fn compare_measurements(
             let designs = (history, original);
             let allowance = Allowance::new(timeout);
             match surfaces::check(cli, allowance, designs, &expected, &replayed, evidence) {
-                Some(why) => Outcome::Differs(why),
+                Some(why) => Outcome::Differs(format!("\"{part}\": {why}")),
                 None => {
                     sizes::check(cli, allowance, history, &expected, &replayed, evidence);
                     outcome
@@ -1864,6 +1866,7 @@ pub(crate) fn compare_recorded(
         solids,
         sheets: 0,
         single_body_regions: 0,
+        uncounted: false,
     };
     let mut problems = volume_problems(&expected.volumes(), bodies(solids));
     problems.extend(volume_problems(
@@ -3212,6 +3215,9 @@ pub(crate) struct Expected {
     /// Solids written as open surfaces because SolidCraft showed nothing of them as solids;
     /// the report already says so, and they are still counted in `solids`.
     pub surfaced: usize,
+    /// Whether the solids weren't counted, as in an assembly, so the number of bodies can't be
+    /// compared: `sheets` alone is not what the design holds.
+    pub uncounted: bool,
 }
 
 /// A body volume, in cubic millimeters, below which SolidCraft gives the body none.
@@ -3270,6 +3276,9 @@ pub(crate) struct Opened {
     pub open_faces: Option<u64>,
     /// The bodies with faces that SolidCraft measured and calls open.
     pub open_surfaces: u64,
+    /// The names of the bodies without a finite, positive volume, and whether SolidCraft calls
+    /// each open. It says neither of a body it can't measure.
+    pub without_volume: Vec<(String, bool)>,
     /// The valid volumes together, in cubic millimeters.
     pub volume: f64,
     /// The sides of the box around all bodies, in millimeters; `None` when SolidCraft gives no
@@ -3316,17 +3325,24 @@ impl Solid {
     }
 }
 
+/// Whether SolidCraft says in `warning`, which may join several notes, that a body lacks some of
+/// its faces or was left out. Curves that belong to no face are no part of a body.
+fn omits_faces(warning: &str) -> bool {
+    warning.split("; ").any(|note| {
+        ["not imported:", "left out:", "could not be meshed"]
+            .iter()
+            .any(|loss| note.contains(loss))
+            && !note.contains("free curve(s) not imported:")
+    })
+}
+
 impl Opened {
     fn of(eval: &Eval) -> Self {
         let mut opened = Self {
             faces: Some(0),
             kernel_faces: Some(0),
             open_faces: Some(0),
-            omitted: eval.warnings.iter().any(|warning| {
-                ["not imported:", "left out:", "could not be meshed"]
-                    .iter()
-                    .any(|loss| warning.contains(loss))
-            }),
+            omitted: eval.warnings.iter().any(|warning| omits_faces(warning)),
             refused: eval
                 .warnings
                 .iter()
@@ -3334,7 +3350,14 @@ impl Opened {
                 .collect(),
             ..Self::default()
         };
-        for body in &eval.bodies {
+        for (index, body) in eval.bodies.iter().enumerate() {
+            let name = || {
+                let name = eval
+                    .raw
+                    .get("bodies")
+                    .and_then(|bodies| bodies.get(index)?.get("name"));
+                name.and_then(Value::as_str).unwrap_or_default().to_owned()
+            };
             opened.bodies = opened.bodies.saturating_add(1);
             let extent = body
                 .bounds
@@ -3351,7 +3374,10 @@ impl Opened {
                 opened.solids.push(Solid::of(body));
             } else if body.closed == Some(true) {
                 opened.closed_without_volume = opened.closed_without_volume.saturating_add(1);
+                opened.without_volume.push((name(), false));
             } else {
+                let open = body.closed == Some(false) && !body.unmeasured;
+                opened.without_volume.push((name(), open));
                 opened.open_faces = opened
                     .open_faces
                     .zip(body.faces)
@@ -3396,7 +3422,7 @@ fn shown(eval: &Eval, expected: Expected) -> Shown {
     let mut problems: Vec<String> = eval.errors.clone();
     problems.extend(volume_problems(&eval.volumes(), expected));
     let wanted = expected.solids.saturating_add(expected.sheets);
-    if wanted > 0 && eval.bodies.len() != wanted {
+    if !expected.uncounted && wanted > 0 && eval.bodies.len() != wanted {
         problems.push(format!(
             "SolidCraft shows {} bodies, but the decoded source requires {wanted}; \
              check the imported geometry before using it",
@@ -3502,9 +3528,7 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
         }
         // Placement evidence remains useful even when one evaluator omits bounds.
         // Requiring the complete tuple silently accepted translated rebuilt bodies.
-        let (minimum, share) = POSITION_BOX_ALLOWANCE;
-        let size = got.size.zip(want.size).map_or(0.0, |(a, b)| a.max(b));
-        let allowed = (share * size).max(minimum);
+        let allowed = position_allowed(got, want);
         if let (Some(at), Some(to)) = (got.center, want.center) {
             let shift = center_distance(&at, &to);
             if !within(shift, allowed) {
@@ -3514,12 +3538,7 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
             }
         }
         if let (Some((min_a, max_a)), Some((min_b, max_b))) = (got.bounds, want.bounds) {
-            let difference = min_a
-                .iter()
-                .chain(&max_a)
-                .zip(min_b.iter().chain(&max_b))
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0, f64::max);
+            let difference = box_difference(&(min_a, max_a), &(min_b, max_b));
             if !within(difference, allowed) {
                 return Outcome::Differs(format!(
                     "a body's box differs from the original's by {difference:.3} mm"
@@ -3592,8 +3611,10 @@ fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
 ///
 /// An unmeasured body reads as zero volume with no box, which an open sheet's measures would
 /// match, so the measured bodies pair with each other first: each body of the side that has fewer
-/// takes the nearest on the other. An unmeasured body then takes a measured one left over, or
-/// another unmeasured one.
+/// takes the nearest on the other. Bodies can share a center, as a core and the ring around it
+/// do, and then its rounding says nothing: of those as near as a match may be, the one with the
+/// same box, and then with the nearest volume, is taken. An unmeasured body then takes a measured
+/// one left over, or another unmeasured one.
 fn pair_bodies(replayed: &[Measured], expected: &[Measured]) -> Vec<(usize, usize)> {
     let split = |bodies: &[Measured]| -> (Vec<usize>, Vec<usize>) {
         (0..bodies.len()).partition(|&at| bodies.get(at).is_some_and(|body| !body.unmeasured))
@@ -3610,22 +3631,36 @@ fn pair_bodies(replayed: &[Measured], expected: &[Measured]) -> Vec<(usize, usiz
     for at in fewer {
         let rank = |other: usize| {
             few.get(at).zip(many.get(other)).map(|(one, other)| {
-                (
-                    one.is_solid() != other.is_solid(),
-                    one.center
-                        .zip(other.center)
-                        .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b)),
+                let allowed = position_allowed(one, other);
+                let beyond = |by: f64| if within(by, allowed) { 0.0 } else { by };
+                let apart = one
+                    .center
+                    .zip(other.center)
+                    .map_or(f64::INFINITY, |(a, b)| center_distance(&a, &b));
+                let boxes = one
+                    .bounds
+                    .zip(other.bounds)
+                    .map_or(f64::INFINITY, |(a, b)| box_difference(&a, &b));
+                let nearness = [
+                    beyond(apart),
+                    beyond(boxes),
                     (one.volume - other.volume).abs(),
-                )
+                    apart,
+                ];
+                (one.is_solid() != other.is_solid(), nearness)
             })
         };
         let nearest = others.iter().enumerate().min_by(|(_, a), (_, b)| {
             rank(**a)
                 .zip(rank(**b))
                 .map_or(std::cmp::Ordering::Equal, |(a, b)| {
-                    a.0.cmp(&b.0)
-                        .then(a.1.total_cmp(&b.1))
-                        .then(a.2.total_cmp(&b.2))
+                    a.0.cmp(&b.0).then_with(|| {
+                        a.1.iter()
+                            .zip(&b.1)
+                            .map(|(a, b)| a.total_cmp(b))
+                            .find(|order| order.is_ne())
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
                 })
         });
         if let Some((slot, _)) = nearest {
@@ -3653,6 +3688,23 @@ fn center_distance(a: &[f64; 3], b: &[f64; 3]) -> f64 {
         .map(|(a, b)| (a - b).powi(2))
         .sum::<f64>()
         .sqrt()
+}
+
+/// The most a corner of one box lies from that of the other along an axis.
+fn box_difference(a: &([f64; 3], [f64; 3]), b: &([f64; 3], [f64; 3])) -> f64 {
+    let corners = |(min, max): &([f64; 3], [f64; 3])| min.iter().chain(max).copied().collect();
+    let (a, b): (Vec<f64>, Vec<f64>) = (corners(a), corners(b));
+    a.iter()
+        .zip(&b)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0, f64::max)
+}
+
+/// How far (mm) the centers and the boxes of two bodies of one shape may lie apart.
+fn position_allowed(a: &Measured, b: &Measured) -> f64 {
+    let (minimum, share) = POSITION_BOX_ALLOWANCE;
+    let size = a.size.zip(b.size).map_or(0.0, |(a, b)| a.max(b));
+    (share * size).max(minimum)
 }
 
 /// Whether `difference` is no more than `limit`; not when either is not a number.
@@ -4337,6 +4389,43 @@ pub(crate) fn step_warnings(
     )
 }
 
+/// The solids that the CLI rebuilds from the steps of `design`, as a STEP file. `None` when one
+/// of its steps fails: the CLI then writes nothing.
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn step_of_design(
+    cli: &Path,
+    timeout: Duration,
+    dir: &Path,
+    name: &str,
+    design: &[u8],
+    imports: Option<&Path>,
+) -> Option<Vec<u8>> {
+    let input = dir.join(format!("{name}.{}", evaluator_extension(design)));
+    let output = dir.join(format!("{name}-rebuilt.step"));
+    std::fs::write(&input, design).ok()?;
+    let mut child = spawn(cli, "write the rebuilt solid", |command| {
+        command
+            .arg("run")
+            .arg("--in")
+            .arg(&input)
+            .arg("--out")
+            .arg(&output)
+            .arg("--quiet")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if let Some(imports) = imports {
+            command.env(crate::import_store::VARIABLE, imports);
+        }
+    })
+    .ok()?;
+    let status = wait(&mut child, cli, Instant::now().checked_add(timeout)).ok()?;
+    if !status.success() {
+        return None;
+    }
+    std::fs::read(&output).ok()
+}
+
 /// Runs `script` on `design` with the CLI and returns its per-command results.
 #[cfg(all(test, unix))]
 pub(crate) fn run_script(
@@ -4362,6 +4451,7 @@ pub(crate) fn run_script_until(
 ) -> Result<Vec<Value>, String> {
     let path = dir.join(format!("{name}.json"));
     let output = dir.join(format!("{name}-out.json"));
+    let log = dir.join(format!("{name}-errors.txt"));
     let text =
         serde_json::to_string(script).map_err(|err| format!("cannot write the script: {err}"))?;
     std::fs::write(&path, text).map_err(|err| format!("cannot stage the script: {err}"))?;
@@ -4377,7 +4467,7 @@ pub(crate) fn run_script_until(
             .arg(&output)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null());
+            .stderr(std::fs::File::create(&log).map_or_else(|_| Stdio::null(), Stdio::from));
         if let Some(imports) = imports {
             command.env(crate::import_store::VARIABLE, imports);
         }
@@ -4385,9 +4475,9 @@ pub(crate) fn run_script_until(
     .map_err(|err| launch_failure(cli, err))?;
     let status = wait(&mut child, cli, deadline)?;
     if !status.success() {
-        return Err(
-            blocked_failure(cli).unwrap_or_else(|| format!("{CLI_NAME} exited with {status}"))
-        );
+        return Err(blocked_failure(cli).unwrap_or_else(|| {
+            unknown_command(&log).unwrap_or_else(|| format!("{CLI_NAME} exited with {status}"))
+        }));
     }
     let text = std::fs::read_to_string(&output)
         .map_err(|err| format!("{CLI_NAME} wrote no result: {err}"))?;
@@ -4397,6 +4487,27 @@ pub(crate) fn run_script_until(
         Value::Array(results) => Ok(results),
         _ => Err(format!("{CLI_NAME} result is not a list of results")),
     }
+}
+
+/// What an older SolidCraft says of a command that it doesn't have.
+pub(crate) const UNKNOWN_COMMAND: &str = "unknown command";
+
+/// What SolidCraft printed to `log`, when it stopped at a command that it doesn't have. Every
+/// version prints it; 0.18 writes no result then, and later ones each in a form of their own.
+#[cfg(not(target_family = "wasm"))]
+fn unknown_command(log: &Path) -> Option<String> {
+    use std::io::Read;
+    let mut text = Vec::new();
+    std::fs::File::open(log)
+        .ok()?
+        .take(16 << 20)
+        .read_to_end(&mut text)
+        .ok()?;
+    String::from_utf8_lossy(&text)
+        .lines()
+        .rev()
+        .find(|line| line.starts_with("error: ") && line.contains(UNKNOWN_COMMAND))
+        .map(str::to_owned)
 }
 
 /// Runs `script` on `design` and saves the result to `save`, returning the raw
@@ -5782,6 +5893,36 @@ mod tests {
     }
 
     #[test]
+    fn bodies_with_one_center_pair_by_their_box_and_volume() {
+        let ring = boxed([0.0; 3], [20.0, 10.0, 5.0]);
+        let core = boxed([7.0, 3.0, 0.0], [13.0, 7.0, 5.0]);
+        let nudged = |body: &Measured, by: f64| Measured {
+            center: body.center.map(|[x, y, z]| [x + by, y, z]),
+            ..body.clone()
+        };
+        // The rounding of the centers favors the wrong pairs.
+        let replayed = [nudged(&ring, 1e-13), nudged(&core, 2e-13)];
+        let expected = [nudged(&core, 1e-13), nudged(&ring, 2e-13)];
+        assert_eq!(pair_bodies(&replayed, &expected), [(1, 0), (0, 1)]);
+        assert_eq!(match_bodies(&replayed, &expected), Outcome::Matches);
+        // A tube has the box of the rod it was cut from.
+        let tube = Measured {
+            volume: ring.volume / 2.0,
+            ..ring.clone()
+        };
+        assert_eq!(
+            pair_bodies(
+                &[tube.clone(), nudged(&ring, 1e-13)],
+                &[nudged(&ring, 2e-13), tube]
+            ),
+            [(1, 0), (0, 1)]
+        );
+        // Farther apart than a match may be, the nearest center still decides.
+        let far = nudged(&core, 5.0);
+        assert_eq!(pair_bodies(&[far, ring.clone()], &[ring]), [(1, 0)]);
+    }
+
+    #[test]
     fn new_inference_requires_complete_finite_measurements_on_every_body() {
         let complete = boxed([0.0; 3], [10.0; 3]);
         assert_eq!(
@@ -6232,6 +6373,16 @@ mod tests {
         );
         // Zero means the source count is unknown.
         assert_eq!(shown(&eval, Expected::default()), Shown::Whole);
+        // An assembly states its placed surfaces but not its solids: their number is no
+        // measure of what it shows. A part of surfaces alone states all it holds.
+        let surfaces = |uncounted| Expected {
+            sheets: 1,
+            uncounted,
+            ..Expected::default()
+        };
+        assert_eq!(shown(&eval, surfaces(true)), Shown::Whole);
+        assert!(matches!(shown(&eval, surfaces(false)),
+            Shown::Short(why) if why.contains("shows 2 bodies") && why.contains("requires 1")));
     }
 
     #[test]
@@ -6837,7 +6988,7 @@ mod cli_tests {
         let eval = parse(&serde_json::json!({
             "bodies": [
                 {"volume_mm3": 1000.0, "closed": true, "faces": 6},
-                {"volume_mm3": null, "closed": false, "faces": 5},
+                {"name": "Skin", "volume_mm3": null, "closed": false, "faces": 5},
                 {"volume_mm3": null, "closed": true, "faces": 4},
             ],
             "timeline": [{"name": "Import", "error": null,
@@ -6854,6 +7005,7 @@ mod cli_tests {
                 kernel_faces: None,
                 open_faces: Some(5),
                 open_surfaces: 1,
+                without_volume: vec![("Skin".to_owned(), true), (String::new(), false)],
                 volume: 1000.0,
                 size: None,
                 area: None,
@@ -6948,8 +7100,8 @@ mod cli_tests {
 
     #[test]
     fn target_window_bounds_and_default_are_consistent() {
-        assert_eq!(WINDOW_OLDEST, [0, 63, 0]);
-        assert_eq!(NEWEST_SOLIDCRAFT, [0, 73]);
+        assert_eq!(WINDOW_OLDEST, [0, 65, 0]);
+        assert_eq!(NEWEST_SOLIDCRAFT, [0, 76]);
         assert_eq!(OLDEST_SOLIDCRAFT, [0, 18, 2]);
         assert!(OLDEST_SOLIDCRAFT <= WINDOW_OLDEST);
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
@@ -7121,6 +7273,22 @@ mod cli_tests {
     }
 
     #[test]
+    fn curves_left_out_of_an_import_are_no_missing_faces() {
+        let curves = "1 free curve(s) not imported: curves that belong to no face or edge can't \
+                      be imported yet";
+        let healed = "solid #12: 14 seam edges added to faces that wind around their surface";
+        assert!(!omits_faces(&format!("{curves}; {healed} (+4 more)")));
+        for lost in [
+            "solid 'Rib': not imported: the outer shell is not closed",
+            "solid #12: 2 faces left out: they have no area",
+            "face #4 could not be meshed",
+        ] {
+            assert!(omits_faces(lost));
+            assert!(omits_faces(&format!("{curves}; {healed}; {lost}")));
+        }
+    }
+
+    #[test]
     fn sheets_are_not_reported_as_inside_out_or_open() {
         let eval = |volumes: &[f64], warnings: &[&str]| Eval {
             raw: Value::Null,
@@ -7189,6 +7357,29 @@ mod cli_tests {
         );
         // Only the program's name and purpose: never its folder, arguments or files.
         assert!(!text.contains(&*dir.path().to_string_lossy()), "{text}");
+    }
+
+    #[test]
+    fn a_command_that_an_older_solidcraft_lacks_is_told_from_other_failures() {
+        let _turn = crate::testing::scripts();
+        let dir = tempfile::tempdir().unwrap();
+        let design = dir.path().join("design.sc");
+        let run = |body: &str| {
+            let cli = activity_cli(dir.path(), body);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            run_script(&cli, deadline, dir.path(), "check", &design, &[]).unwrap_err()
+        };
+        let lacks = "error: step 1 (inspect.classify_points): unknown command \\`inspect.classify_points\\`";
+        // SolidCraft 0.18 writes no result, and 0.54 to 0.69 one that names the step.
+        for result in [
+            "",
+            r#"printf '{"error": {"error": "unknown command"}}' > "$8"; "#,
+        ] {
+            let said = run(&format!("{result}echo \"{lacks}\" >&2; exit 1"));
+            assert!(said.contains(UNKNOWN_COMMAND), "{said}");
+        }
+        let said = run("echo 'error: step 1 (inspect.classify_points): no body' >&2; exit 1");
+        assert!(!said.contains(UNKNOWN_COMMAND), "{said}");
     }
 
     #[test]
@@ -7261,6 +7452,9 @@ mod version_tests {
         assert!(target_version_notice(target, "0.70.0").is_none());
         assert!(target_version_notice(target, "0.72.1").is_none());
         assert!(target_version_notice(target, "0.73.0").is_none());
+        assert!(target_version_notice(target, "0.74.0").is_none());
+        assert!(target_version_notice(target, "0.75.0").is_none());
+        assert!(target_version_notice(target, "0.76.0").is_none());
         assert!(target_version_notice(target, "0.18.1").is_none());
         assert!(target_version_notice("0.61.0".parse().unwrap(), "0.60")
             .unwrap()
@@ -8105,6 +8299,137 @@ mod version_tests {
     }
 
     #[test]
+    fn target_074_keeps_073_writer_capabilities() {
+        // The 0.74 release notes require no change to our written commands.
+        let target: SolidCraftVersion = "0.74.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.73.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TwoDistanceFillet,
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn target_075_keeps_074_writer_capabilities() {
+        // The 0.75 release notes require no change to our written commands.
+        let target: SolidCraftVersion = "0.75.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.74.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::HistoricalProfileRecovery,
+            VersionGate::MultiSideTaper,
+            VersionGate::SplitTwoSidedExtrude,
+            VersionGate::MoveBody,
+            VersionGate::Draft,
+            VersionGate::PinchedRegion,
+            VersionGate::TransformFace,
+            VersionGate::LinkedDesign,
+            VersionGate::ThinExtrude,
+            VersionGate::TopologicalEdges,
+            VersionGate::EntryRecessTip,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::ConePrimitive,
+            VersionGate::HoleThreadDepth,
+            VersionGate::HoleThreadClass,
+            VersionGate::BlendListedEdges,
+            VersionGate::TwoDistanceFillet,
+            VersionGate::SquareFaceChamfer,
+            VersionGate::SignedRevolve,
+            VersionGate::SlantedFaceExtent,
+            VersionGate::CircularFaceExtent,
+            VersionGate::CurvedTerminalFace,
+            VersionGate::CylindricalTerminalFace,
+            VersionGate::RemoveBody,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::SplitFaceHistory,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::SpatialHoleLocations,
+            VersionGate::HoleSketchPointSide,
+            VersionGate::DirectedThroughHoleSide,
+            VersionGate::UnifiedThread,
+            VersionGate::WorkPlaneExtent,
+            VersionGate::CornerJoin,
+            VersionGate::HollowCoil,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn target_076_keeps_075_writer_capabilities() {
+        // The 0.76 release notes require no change to our written commands.
+        let target: SolidCraftVersion = "0.76.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.75.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::HistoricalProfileRecovery,
+            VersionGate::MultiSideTaper,
+            VersionGate::SplitTwoSidedExtrude,
+            VersionGate::MoveBody,
+            VersionGate::Draft,
+            VersionGate::PinchedRegion,
+            VersionGate::TransformFace,
+            VersionGate::LinkedDesign,
+            VersionGate::ThinExtrude,
+            VersionGate::TopologicalEdges,
+            VersionGate::EntryRecessTip,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::ConePrimitive,
+            VersionGate::HoleThreadDepth,
+            VersionGate::HoleThreadClass,
+            VersionGate::BlendListedEdges,
+            VersionGate::TwoDistanceFillet,
+            VersionGate::SquareFaceChamfer,
+            VersionGate::SignedRevolve,
+            VersionGate::SlantedFaceExtent,
+            VersionGate::CircularFaceExtent,
+            VersionGate::CurvedTerminalFace,
+            VersionGate::CylindricalTerminalFace,
+            VersionGate::RemoveBody,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::SplitFaceHistory,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::SpatialHoleLocations,
+            VersionGate::HoleSketchPointSide,
+            VersionGate::DirectedThroughHoleSide,
+            VersionGate::UnifiedThread,
+            VersionGate::WorkPlaneExtent,
+            VersionGate::CornerJoin,
+            VersionGate::HollowCoil,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         let [major, minor] = NEWEST_SOLIDCRAFT;
         let newer = format!("{major}.{}.0", minor + 1);
@@ -8196,6 +8521,15 @@ mod version_tests {
             ("0.73.0", "current"),
             ("0.73.1", "current"),
             ("0.73.9", "current"),
+            ("0.74.0", "current"),
+            ("0.74.1", "current"),
+            ("0.74.9", "current"),
+            ("0.75.0", "current"),
+            ("0.75.1", "current"),
+            ("0.75.9", "current"),
+            ("0.76.0", "current"),
+            ("0.76.1", "current"),
+            ("0.76.9", "current"),
             (newer.as_str(), "newer"),
             ("0.17.99", "too_old"),
         ] {

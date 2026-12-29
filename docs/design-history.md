@@ -304,7 +304,8 @@ scope that has evaluations but none holding the pick, still report that the hist
 topology is missing. A distance-and-angle or two-distance chamfer works with these picks, and with
 edges named by their two generated faces: a 45-degree one needs faces that meet square, and an
 unequal one needs a straight edge and takes the face for its first distance from the source's final
-body. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
+body. A chamfer whose distances offset the faces needs them to meet square on the rebuilt body,
+on these picks and on every edge a tangent chain carries. Curvature-continuous and two-offset fillets are not supported with either kind of pick yet.
 
 ## Assigned variables
 
@@ -362,8 +363,12 @@ or silently discard the warning when STEP geometry accompanies native history.
 Onshape's reader doesn't replay the stored geometry of a sheet-metal step and says so. That
 diagnostic refuses no step here: the step's controls are read, and its rebuilt body is checked.
 
-An Onshape sheet-metal rule that states a bend relief stops the step. Onshape edge flanges and
-corner breaks are not supported yet and stop with a reason. A width set back from the two ends of one edge of the
+An Onshape sheet-metal rule that states only the shape of its bend relief keeps the sheet; the
+report names the shape as not read. A relief width or depth stops the step. An Onshape edge pick
+that names no input edge is matched by its ends, midpoint, and direction, and must match exactly
+one. A flange whose source states no height datum, or that turns away from the side of its picked
+edge, stays a named unsupported step. An Onshape flange that states no width spans its whole edge:
+its reader states a width for a partial one. A width set back from the two ends of one edge of the
 base sheet is written as `start_setback` and `end_setback` of SolidCraft's edge flange (0.69.0 or
 newer). SolidCraft's start is the end met first walking along the edge with the sheet on the left,
 seen from the side the sheet grows to from its sketch face; the first setback goes to the start or

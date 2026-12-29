@@ -313,12 +313,17 @@ pub struct Report {
     completeness: Option<Completeness>,
     /// Parts whose written geometry lacks something the source has, one entry per part.
     missing_geometry: Vec<MissingGeometry>,
+    /// STEP writer evidence, scoped to its source part. Kept through opening checks and report
+    /// appends; not serialized, and not replaced by a later missing-geometry verdict.
+    step_face_losses: Vec<(MissingGeometry, Vec<LossNote>)>,
     /// Bodies whose edges lie off their faces; see [`Report::record_edge_gaps`].
     pub(crate) edge_gaps: Vec<crate::EdgeGap>,
     /// Steps SolidCraft can't rebuild; see [`Report::record_failed_steps`].
     pub(crate) failed_steps: Vec<crate::FailedStep>,
     /// Bodies that are not the original ones; see [`Report::record_wrong_bodies`].
     pub(crate) wrong_bodies: Vec<String>,
+    /// Parts that do not stand where the file says; see [`Report::record_misplaced_parts`].
+    pub(crate) misplaced_parts: Vec<String>,
     /// See [`Report::record_opens_empty`].
     pub(crate) opens_empty: bool,
     /// What a script says that the design does not have; see
@@ -642,8 +647,11 @@ pub struct MissingGeometry {
     /// The source shows another object here, once or as several copies, and none of it is in
     /// the design.
     pub missing_copies: Option<MissingCopies>,
-    /// With [`Self::missing_copies`]: the component definitions (CADIR product definition ids)
-    /// it belongs to. Empty when it is in none, and for what a linked file lacks.
+    /// The part is flexible: the assembly gives it a shape that its own file does not have, and
+    /// it has the shape of that file.
+    pub flexible_part: bool,
+    /// With [`Self::missing_copies`] or [`Self::flexible_part`]: the component definitions
+    /// (CADIR product definition ids) it belongs to. Empty when it is in none, and for what a linked file lacks.
     pub held_in: Vec<String>,
 }
 
@@ -784,6 +792,7 @@ impl MissingGeometry {
             && self.volumes.is_empty()
             && self.balls.is_none()
             && self.missing_copies.is_none()
+            && !self.flexible_part
             && !self.first_feature_only
     }
 
@@ -794,9 +803,11 @@ impl MissingGeometry {
             (Some(one), Some(another)) => one == another,
             _ => true,
         };
-        // An empty part that opens as it was written says nothing of the copies it lacks.
+        // An empty part that opens as it was written says nothing of the copies it lacks, and
+        // one with the shape of its file says nothing of the shape it has in the assembly.
         same_file
             && self.missing_copies.is_some() == other.missing_copies.is_some()
+            && self.flexible_part == other.flexible_part
             && (self.own_name(), self.faces, self.solids, self.bodies)
                 == (other.own_name(), other.faces, other.solids, other.bodies)
     }
@@ -844,6 +855,18 @@ impl MissingGeometry {
         // The part is named once, in the first clause.
         let mut said: Vec<String> = Vec::new();
         said.extend(self.missing_copies.map(|copies| copies.words(&name)));
+        if self.flexible_part {
+            said.push(if self.name.trim().is_empty() {
+                "a part of the assembly is flexible and has the shape of its own file here, not \
+                 the shape the assembly gives it"
+                    .to_owned()
+            } else {
+                format!(
+                    "{name} is a flexible part and has the shape of its own file here, not the \
+                     shape the assembly gives it"
+                )
+            });
+        }
         if self.bodies_missing > 0 {
             let which = self.named_bodies();
             said.push(if self.bodies == 0 {
@@ -1600,6 +1623,7 @@ impl Report {
     pub(crate) fn forget_part_positions(&mut self) {
         self.part_positions = None;
         self.placement_assumptions.clear();
+        self.misplaced_parts.clear();
         self.losses.retain(|loss| loss.subject != "part positions");
     }
     /// Records a part placed by an assumption, by the names the design gives it.
@@ -1699,6 +1723,9 @@ impl Report {
 
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
+        for (part, losses) in &other.step_face_losses {
+            self.record_step_face_losses(part.clone(), losses.clone());
+        }
         self.missing_parts
             .extend(other.missing_parts.iter().cloned());
         self.missing_geometry
@@ -1706,6 +1733,8 @@ impl Report {
         self.edge_gaps.extend(other.edge_gaps.iter().cloned());
         self.failed_steps.extend(other.failed_steps.iter().cloned());
         self.wrong_bodies.extend(other.wrong_bodies.iter().cloned());
+        self.misplaced_parts
+            .extend(other.misplaced_parts.iter().cloned());
         self.opens_empty |= other.opens_empty;
         self.script_differences
             .extend(other.script_differences.iter().cloned());
@@ -1766,6 +1795,9 @@ impl Report {
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
+        for (part, losses) in &other.step_face_losses {
+            self.record_step_face_losses(part.clone(), losses.clone());
+        }
         self.missing_parts
             .extend(other.missing_parts.iter().cloned());
         self.released_meshes
@@ -1791,6 +1823,8 @@ impl Report {
         // That one member opens empty says nothing of the whole design, so only the geometry it
         // lacks is said, under its name.
         self.wrong_bodies.extend(other.wrong_bodies.iter().cloned());
+        self.misplaced_parts
+            .extend(other.misplaced_parts.iter().cloned());
         self.script_differences
             .extend(other.script_differences.iter().cloned());
         for step in &other.failed_steps {
@@ -1938,6 +1972,7 @@ impl Report {
             .as_ref()
             .and_then(Completeness::parts_without_files_message);
         let bodies = self.wrong_body_message();
+        let places = self.misplaced_part_message();
         let edges = self.edge_gap_message();
         let steps = self.failed_step_message();
         let script = self.script_difference_message();
@@ -1946,6 +1981,7 @@ impl Report {
             && copies.is_none()
             && geometry.is_none()
             && bodies.is_none()
+            && places.is_none()
             && edges.is_none()
             && steps.is_none()
             && script.is_none()
@@ -1961,6 +1997,7 @@ impl Report {
             copies,
             geometry,
             bodies,
+            places,
             edges,
             steps,
             script,
@@ -1969,6 +2006,24 @@ impl Report {
         .flatten()
         .collect();
         Some(said.join(" "))
+    }
+
+    /// Keeps the STEP writer's face-loss evidence for one source part, independently of its
+    /// later missing-geometry verdict. Replanning the same part replaces its earlier evidence.
+    pub fn record_step_face_losses(&mut self, part: MissingGeometry, losses: Vec<LossNote>) {
+        self.step_face_losses
+            .retain(|(known, _)| !known.same_part(&part));
+        self.step_face_losses.push((part, losses));
+    }
+
+    /// The STEP writer's own face losses for this part, before display wording and assembly
+    /// prefixes. `None` means it has not been restated in this report.
+    pub fn step_face_losses(&self, part: &MissingGeometry) -> Option<&[LossNote]> {
+        self.step_face_losses
+            .iter()
+            .rev()
+            .find(|(known, _)| known.same_part(part))
+            .map(|(_, losses)| losses.as_slice())
     }
 
     /// Records what a part's written geometry lacks. A later record of the same part replaces
@@ -1986,20 +2041,43 @@ impl Report {
         self.refresh_check();
     }
 
-    /// Drops the missing copies that `keep` refuses, with the loss that names each: they are in
-    /// a part that is not converted.
+    /// Drops the missing copies and flexible parts that `keep` refuses, with the loss that names
+    /// each: they are in a part that is not converted.
     pub(crate) fn keep_missing_copies(&mut self, keep: impl Fn(&MissingGeometry) -> bool) {
         let mut dropped = std::collections::BTreeSet::new();
         self.missing_geometry.retain(|missing| {
-            let stays = missing.missing_copies.is_none() || keep(missing);
+            let stays =
+                (missing.missing_copies.is_none() && !missing.flexible_part) || keep(missing);
             if !stays {
                 dropped.insert(missing.name.clone());
             }
             stays
         });
-        self.losses.retain(|loss| {
-            loss.code.as_deref() != Some(SHAPE_MISSING) || !dropped.contains(&loss.subject)
+        self.losses.retain(|loss| match loss.code.as_deref() {
+            Some(SHAPE_MISSING) => !dropped.contains(&loss.subject),
+            Some(crate::flexible_parts::NOT_TRANSFERRED) => !dropped
+                .iter()
+                .any(|name| !name.is_empty() && loss.detail.contains(&format!("`{name}`"))),
+            _ => true,
         });
+        self.refresh_check();
+    }
+
+    /// Takes back that the flexible parts placed as `name` have the shape of their own file, once
+    /// each of them has the shape that its assembly gives it. `solved` is how many do: the same
+    /// name can stand in several assembly files, and as long as one is left, all stay named.
+    pub fn withdraw_flexible_parts(&mut self, name: &str, solved: usize) {
+        let quoted = format!("`{name}`");
+        let names = |loss: &Loss| {
+            loss.code.as_deref() == Some(crate::flexible_parts::NOT_TRANSFERRED)
+                && loss.detail.contains(&quoted)
+        };
+        if name.is_empty() || self.losses.iter().filter(|loss| names(loss)).count() != solved {
+            return;
+        }
+        self.losses.retain(|loss| !names(loss));
+        self.missing_geometry
+            .retain(|missing| !missing.flexible_part || missing.name != name);
         self.refresh_check();
     }
 

@@ -341,11 +341,16 @@ fn axes(sketch: &Value) -> Option<[[f64; 3]; 2]> {
 
 /// Whether the definition of `feature` names `sketch`.
 fn uses(feature: &Value, sketch: Option<&Value>) -> bool {
-    let mut refs = Vec::new();
-    strings(feature.get("definition").unwrap_or(&Value::Null), &mut refs);
     sketch
         .and_then(|sketch| sketch.get("id")?.as_str())
-        .is_some_and(|id| refs.contains(&id))
+        .is_some_and(|id| names(feature, id))
+}
+
+/// Whether the definition of `feature` names the sketch `id`.
+pub(super) fn names(feature: &Value, id: &str) -> bool {
+    let mut refs = Vec::new();
+    strings(feature.get("definition").unwrap_or(&Value::Null), &mut refs);
+    refs.contains(&id)
 }
 
 /// Whether a step adds material, which starts at its profile: a part that shows none of it there
