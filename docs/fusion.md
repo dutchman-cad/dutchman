@@ -116,10 +116,11 @@ does a pattern of bodies. A later Combine that takes all the bodies of one extru
 all the copies of one pattern, needs no such answer and maps: a join of all of them, or a cut,
 join, or intersection that uses all of them as tools. For a pattern of bodies, SolidCraft has to
 make as many copies as the source stores, in rows or on a circle, also with places left out, and
-it needs SolidCraft 0.69 or newer; an only copy keeps its own name. When a later step picks one
-of several, SolidCraft's replay up to the step that made them has to show it. Dutchman looks for
-up to eight of the flat faces stored for that body, those whose whole boundary it can read:
-exactly one rebuilt body has to have all of them. One that no rebuilt body has, as where
+it needs SolidCraft 0.69 or newer; an only copy that a later step picks keeps its own name, or is
+called "Body N" where SolidCraft could have given that name to an earlier body. When a later step
+picks one of several, SolidCraft's replay up to the step that made them has to show it. Dutchman
+looks for up to eight of the flat faces stored for that body, those whose whole boundary it can
+read: exactly one rebuilt body has to have all of them. One that no rebuilt body has, as where
 SolidCraft leaves a flat face divided, is passed over when at least three others are found for
 it. The name then goes to that solid, also when the step already named its bodies in another
 order. A body the replay does not show keeps the name its step gives it now, or has none. When

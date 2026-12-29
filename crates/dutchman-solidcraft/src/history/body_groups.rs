@@ -159,6 +159,7 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
             .collect(),
     };
     let any_order = group.needs_no_order(ctx);
+    let pattern = operation_kind(feature) == Some("pattern");
     let mut members: Vec<(String, String)> = Vec::with_capacity(bodies.len());
     for &id in bodies {
         let kept = ctx.row("bodies", id).filter(|_| any_order);
@@ -168,6 +169,7 @@ pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Optio
         let name = kept
             .and_then(|row| row.get("name"))
             .and_then(Value::as_str)
+            .filter(|name| !pattern || made_together::kept_by_pattern(name))
             .filter(|name| !name.trim().is_empty() && free(name))
             .map(str::to_owned)
             .or_else(|| {

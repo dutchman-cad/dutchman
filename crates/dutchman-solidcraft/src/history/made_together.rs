@@ -268,7 +268,8 @@ pub(super) fn numbered(free: impl Fn(&str) -> bool) -> Option<String> {
 /// Whether the bodies the step `feature` makes can be told apart.
 fn told_apart(feature: &Value) -> bool {
     match operation_kind(feature) {
-        Some("extrude" | "revolve" | "loft" | "sweep" | "pattern") => true,
+        Some("extrude" | "revolve" | "loft" | "sweep") => true,
+        Some("pattern") => super::pattern::repeats_bodies(operation(feature)),
         Some("split_body") => super::of_fusion(feature),
         _ => false,
     }
@@ -419,7 +420,8 @@ pub(super) fn tell_apart(
         unbind(step, &mut made, complete, ctx);
     }
     if grouped {
-        own_names(&mut made, ctx);
+        let pattern = operation_kind(feature) == Some("pattern");
+        own_names(&mut made, pattern, ctx);
     }
     let Some(names) = in_order(&mut made, &trial, ctx) else {
         return;
@@ -458,10 +460,7 @@ fn tell_pieces(
     if new.iter().any(|id| known_name(id, ctx).is_some()) || !picked_later(feature, &ids, ctx) {
         return;
     }
-    // The cut body too: SolidCraft can leave its name on a new piece.
-    let named = ctx.named_bodies.iter().map(|(id, _)| id);
-    let made = ctx.generated_bodies.iter().map(|((_, id), _)| id);
-    let wanted: BTreeSet<&str> = named.chain(made).chain(&new).map(String::as_str).collect();
+    let wanted = with_cut_bodies(&ids, history, ctx);
     let Some((state, _)) = stored_after(step, &wanted, ctx) else {
         return;
     };
@@ -552,6 +551,27 @@ fn tell_pieces(
     }
     let unnamed = ctx.unnamed_bodies;
     bind(feature, &made, unnamed, ctx);
+}
+
+/// The `new` bodies of the cut that `history` ends with, and those it cuts: SolidCraft can leave the
+/// name of a cut body on a new piece. A cut that states no targets can reach every body.
+fn with_cut_bodies<'c>(
+    new: &BTreeSet<&'c str>,
+    history: &History,
+    ctx: &'c Context,
+) -> BTreeSet<&'c str> {
+    let targets = history.features.last().and_then(|cut| cut.get("targets"));
+    let targets = targets.and_then(Value::as_array);
+    let cuts = |name: &str| targets.is_none_or(|all| all.iter().any(|target| target == name));
+    let named = ctx.named_bodies.iter().map(|(id, name)| (id, name));
+    let made = ctx
+        .generated_bodies
+        .iter()
+        .map(|((_, id), name)| (id, name));
+    let cut = named.chain(made).filter(|(_, name)| cuts(name));
+    cut.map(|(id, _)| id.as_str())
+        .chain(new.iter().copied())
+        .collect()
 }
 
 /// Where a replay shows a piece of a cut body that is a new body in the source.
@@ -954,6 +974,7 @@ fn made(feature: &Value, given: &[String], ctx: &Context) -> Option<Vec<Made>> {
     if !(2..=MAX_BODIES).contains(&ids.len()) {
         return None;
     }
+    let pattern = operation_kind(feature) == Some("pattern");
     let mut made: Vec<Made> = Vec::with_capacity(ids.len());
     for id in ids {
         let known = ctx
@@ -981,6 +1002,7 @@ fn made(feature: &Value, given: &[String], ctx: &Context) -> Option<Vec<Made>> {
                 ctx.row("bodies", &id)?
                     .get("name")?
                     .as_str()
+                    .filter(|name| !pattern || kept_by_pattern(name))
                     .filter(|name| !name.trim().is_empty() && free(name))
                     .map(str::to_owned)
             })
@@ -1076,12 +1098,13 @@ fn unbind(step: &str, made: &mut [Made], complete: bool, ctx: &mut Context) {
 }
 
 /// Gives the found bodies of a group the names the source has for them, where those are free.
-fn own_names(made: &mut [Made], ctx: &Context) {
+fn own_names(made: &mut [Made], pattern: bool, ctx: &Context) {
     for at in 0..made.len() {
         let wanted = made
             .get(at)
             .filter(|body| body.held)
             .and_then(|body| ctx.row("bodies", &body.id)?.get("name")?.as_str())
+            .filter(|name| !pattern || kept_by_pattern(name))
             .filter(|name| !name.trim().is_empty() && !ctx.body_name_taken(name))
             .filter(|name| !made.iter().any(|body| body.name == *name))
             .map(str::to_owned);
@@ -1135,6 +1158,11 @@ fn in_order(made: &mut [Made], trial: &[String], ctx: &Context) -> Option<Vec<St
         .collect()
 }
 
+/// Whether SolidCraft keeps `name` as it is for a copy a pattern makes: it cuts off outer spaces.
+pub(super) fn kept_by_pattern(name: &str) -> bool {
+    !name.is_empty() && name.trim() == name
+}
+
 /// Names the one body `id` that `feature` made, when a later step picks it. Nothing has to tell
 /// it apart. `unnamed` is whether a body made before it has no name: SolidCraft named that one,
 /// maybe as the source names this one.
@@ -1150,7 +1178,7 @@ pub(super) fn name_sole(
     let own = ctx
         .row("bodies", id)
         .and_then(|row| row.get("name")?.as_str())
-        .filter(|name| !unnamed && !name.trim().is_empty() && !ctx.body_name_taken(name))
+        .filter(|name| !unnamed && kept_by_pattern(name) && !ctx.body_name_taken(name))
         .map(str::to_owned);
     let name =
         own.or_else(|| numbered(|name| !ctx.body_name_taken(name) && !source_name(name, ctx)))?;
@@ -1397,7 +1425,8 @@ pub(super) mod tests {
     fn the_copies_of_a_body_pattern_get_the_names_of_the_solids_they_are() {
         let source = blocks();
         let mut model = rows(&[], &[RIGHT]);
-        model["features"][0]["definition"]["value"]["kind"] = json!("pattern");
+        model["features"][0]["definition"]["value"] = json!({"kind": "pattern", "value": {
+            "seeds": [{"kind": "bodies"}], "pattern": {"kind": "linear"}}});
         let pattern = |count: &str| {
             json!({"id": 1, "type": "pattern", "features": [], "bodies": ["Seed"],
                 "pattern": {"type": "rectangular", "count1": count}})

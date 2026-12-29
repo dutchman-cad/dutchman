@@ -251,6 +251,23 @@ fn known_names(
     super::body_groups::form(feature, &ids, ctx)
 }
 
+/// Whether the source pattern `definition` repeats bodies in rows or on a circle, the patterns
+/// whose copies can be told apart.
+pub(super) fn repeats_bodies(definition: &Value) -> bool {
+    let kind = |value: &Value| value.get("kind").and_then(Value::as_str).map(str::to_owned);
+    let layout = definition.get("pattern").and_then(kind);
+    matches!(layout.as_deref(), Some("linear" | "circular"))
+        && definition
+            .get("seeds")
+            .and_then(Value::as_array)
+            .is_some_and(|seeds| {
+                !seeds.is_empty()
+                    && seeds
+                        .iter()
+                        .all(|seed| kind(seed).as_deref() == Some("bodies"))
+            })
+}
+
 /// How many bodies the written pattern `made` adds, when it repeats bodies on a grid or a circle.
 pub(super) fn copies(made: &Value) -> Option<usize> {
     let places = name_places(made)?;
@@ -1595,6 +1612,8 @@ mod tests {
             assert_eq!((names, open), (json!([name]), unnamed));
             assert_eq!(bound, [(LEFT.to_owned(), name.to_owned())]);
         }
+        // SolidCraft would cut off a space at the end, and no later step would find the name.
+        assert!(!crate::history::made_together::kept_by_pattern("Left "));
         // Nothing picks it.
         let (names, _, open) = run(&two[..1], &["o"], true, false);
         assert_eq!((names, open), (Value::Null, true));
