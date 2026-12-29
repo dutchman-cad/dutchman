@@ -120,9 +120,10 @@ impl<'a> Rows<'a> {
                 return Some(false);
             };
             let inside = self.children.get(id.as_str());
+            let there = other.children.get(id.as_str());
             if arena != kind
                 || !same_row(arena, (self.topology, one), (other.topology, two))
-                || inside != other.children.get(id.as_str())
+                || !same_children(inside, there)
             {
                 return Some(false);
             }
@@ -150,6 +151,23 @@ impl<'a> Rows<'a> {
     }
 }
 
+/// Whether both lists name the same records. Their order is the order of the arenas, which says
+/// nothing of the shape.
+fn same_children(one: Option<&Vec<&str>>, other: Option<&Vec<&str>>) -> bool {
+    if one == other {
+        return true;
+    }
+    let (Some(one), Some(other)) = (one, other) else {
+        return false;
+    };
+    one.len() == other.len() && {
+        let mut sorted = [one.clone(), other.clone()];
+        sorted.iter_mut().for_each(|ids| ids.sort_unstable());
+        let [one, other] = sorted;
+        one == other
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,6 +186,11 @@ mod tests {
         let mut fewer = one.clone();
         fewer.faces.pop();
         assert_eq!(same(&fewer), Some(false));
+
+        let mut reordered = one.clone();
+        reordered.faces.reverse();
+        reordered.coedges.reverse();
+        assert_eq!(same(&reordered), Some(true));
 
         let mut gone = one.clone();
         gone.bodies.clear();
