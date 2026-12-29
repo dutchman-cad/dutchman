@@ -1181,8 +1181,7 @@ impl SolidCraftWriter {
                 // SolidCraft evaluates a whole design when it opens it, rolled back or not, so
                 // the replay gets the history only up to the last step it inspects: a slow later
                 // feature would otherwise cost every proof run its full time.
-                let prefix = through_last(history, after);
-                let history = prefix.as_ref().unwrap_or(history);
+                let history = &asked_history(history, after);
                 let design = match self.history_design(model, history, step, Live::History, false) {
                     Ok(design) => design,
                     Err(err) => {
@@ -5123,6 +5122,21 @@ fn through_last(history: &history::History, after: &[u64]) -> Option<history::Hi
     Some(prefix)
 }
 
+/// `history` up to the last step in `after`, for a question about those steps. The ids of what the
+/// design adds to it follow its own last one, so that the later steps, which can change between
+/// two proofs, don't make another design of the same steps: it would be asked about again.
+fn asked_history(history: &history::History, after: &[u64]) -> history::History {
+    let mut asked = through_last(history, after).unwrap_or_else(|| history.clone());
+    let ids = asked
+        .features
+        .iter()
+        .filter_map(|feature| feature.get("id")?.as_u64());
+    if let Some(last) = ids.max() {
+        asked.next_id = last.saturating_add(1);
+    }
+    asked
+}
+
 /// The most launches of SolidCraft that check one step each, where it can't check many in one.
 const STATE_LAUNCHES: usize = 16;
 
@@ -7231,6 +7245,14 @@ mod proof_prefix_tests {
         // Already the whole history, or no step in it: nothing to trim.
         assert!(through_last(&history, &[4, 1]).is_none());
         assert!(through_last(&history, &[9]).is_none());
+
+        // What follows the asked steps doesn't show in the question.
+        let mut longer = history.clone();
+        longer.next_id = 30;
+        let asked = asked_history(&history, &[1, 2]);
+        assert_eq!((ids(&asked), asked.next_id), (vec![1, 2], 3));
+        assert_eq!(asked_history(&longer, &[1, 2]).next_id, 3);
+        assert_eq!(ids(&asked_history(&longer, &[4])), ids(&history));
     }
 }
 

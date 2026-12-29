@@ -562,7 +562,8 @@ pub(crate) fn compare_report(
     let params = if !has_parameter_checks {
         Ok(Vec::new())
     } else {
-        cli.run(
+        // The comparison opened this design: a slow one isn't worked out again for a list.
+        cli.run_more(
             history,
             &[json!({"command":"parameters.list","params":{}})],
             timeout,
