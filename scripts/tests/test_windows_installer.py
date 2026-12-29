@@ -117,12 +117,12 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(event.tag, f"{{{NS['w']}}}Publish")
         self.assertEqual((event.get("Dialog"), event.get("Control"), event.get("Event")),
                          ("ExitDialog", "Finish", "DoAction"))
-        for guard in ('WixUI_EXITDIALOGOPTIONALCHECKBOX = "1"', "UILevel = 5", "NOT Installed",
+        for guard in ('WIXUI_EXITDIALOGOPTIONALCHECKBOX = "1"', "UILevel = 5", "NOT Installed",
                       "NOT REINSTALL", "NOT REMOVE"):
             self.assertIn(guard, event.get("Condition"))
-        checked = self.wizard.find(".//w:Property[@Id='WixUI_EXITDIALOGOPTIONALCHECKBOX']", NS)
+        checked = self.wizard.find(".//w:Property[@Id='WIXUI_EXITDIALOGOPTIONALCHECKBOX']", NS)
         self.assertEqual(checked.get("Value"), "1")
-        caption = self.wizard.find(".//w:SetProperty[@Id='WixUI_EXITDIALOGOPTIONALCHECKBOXTEXT']", NS)
+        caption = self.wizard.find(".//w:SetProperty[@Id='WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT']", NS)
         self.assertEqual(caption.get("Value"), "Open Dutchman now")
         self.assertIn("NOT Installed", caption.get("Condition"))
         # The updater must never reach the finish page, where the app could be opened.
