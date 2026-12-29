@@ -4582,9 +4582,15 @@ mod tests {
     /// The view leaves the stored states out, so they are asked for themselves.
     #[test]
     fn a_diagonal_that_a_stored_state_names_stays_where_it_is() {
+        let id = |key: usize| format!("sldprt:model:sketch-entity#compact:9:1:{key}");
+        // One of the design's two stored states goes by the name of the first diagonal.
         let stated = super::super::stored_states::tests::design();
-        assert_eq!(stated.ir.design.evaluations.len(), 2);
-        let id = |key: usize| format!("test:design:evaluation#{key}");
+        let named = dutchman_core::ir_wire::to_string(&stated.ir)
+            .unwrap()
+            .replace("test:design:evaluation#1", &id(1));
+        let stated =
+            dutchman_core::ir_wire::from_value(serde_json::from_str(&named).unwrap()).unwrap();
+        assert_eq!(stated.design.evaluations.len(), 2);
         let corners = [[0.0, 0.0], [20.0, 30.0], [0.0, 30.0], [20.0, 0.0]];
         let entities: Vec<Value> = corners
             .iter()
@@ -4605,7 +4611,7 @@ mod tests {
         let ir = cadmpeg_ir::CadIr::empty();
         assert_eq!(restore_rectangles(&mut document.clone(), &ir), ["Base"]);
         let mut kept = document.clone();
-        assert!(restore_rectangles(&mut kept, &stated.ir).is_empty());
+        assert!(restore_rectangles(&mut kept, &stated).is_empty());
         assert_eq!(kept, document);
     }
 
