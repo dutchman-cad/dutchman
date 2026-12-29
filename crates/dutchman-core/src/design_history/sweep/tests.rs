@@ -13,7 +13,7 @@ fn document() -> Value {
     let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
     json!({"design":{
         "scopes":[{"definition":"part","roots":["t"]}],
-        "containers":[{"kind":"ordered","value":{"id":"t","members":[
+        "containers":[{"kind":"ordered","value":{"id":"t","kind":"timeline","members":[
             {"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}],
         "features":[{"id":"sw","name":"Sweep","suppressed":false,
             "definition":{"operation":{"kind":"sweep","value":{
@@ -187,6 +187,7 @@ fn supported_sweep_defaults_are_admitted_and_unknown_options_still_refuse() {
     for arena in ["native_options", "source_settings"] {
         for (key, value) in [
             ("dutchman:path_tangent", json!(false)),
+            ("f3d:is_chain_selection", json!(false)),
             ("dutchman:linearize", json!(false)),
             ("dutchman:extra_sections", json!(false)),
             ("dutchman:transformation", json!("constant")),
@@ -204,19 +205,17 @@ fn supported_sweep_defaults_are_admitted_and_unknown_options_still_refuse() {
                 );
             assert!(!native_options(&operation).unwrap());
         }
-        let mut operation = json!({"native_options":{},"source_settings":{}});
-        operation
-            .get_mut(arena)
-            .unwrap()
-            .as_object_mut()
-            .unwrap()
-            .insert(
-                "synthetic:unknown".to_owned(),
-                json!({"kind":"bool","value":{"kind":"literal","value":false}}),
-            );
-        assert!(native_options(&operation)
-            .unwrap_err()
-            .contains("not supported yet"));
+        for (key, value) in [
+            ("synthetic:unknown", false),
+            // A path of more curves than the picked ones.
+            ("f3d:is_chain_selection", true),
+        ] {
+            let mut operation = json!({"native_options":{},"source_settings":{}});
+            operation[arena][key] = json!({"kind":"bool","value":{"kind":"literal","value":value}});
+            assert!(native_options(&operation)
+                .unwrap_err()
+                .contains("not supported yet"));
+        }
     }
 }
 

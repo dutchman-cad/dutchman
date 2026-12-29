@@ -550,6 +550,15 @@ fn reads_bodies_only(plan: &Plan<'_>, id: &str) -> bool {
     })
 }
 
+/// Whether the operation splits whole bodies by a plane, and says so: a split that doesn't state
+/// what its pieces are may be one of faces.
+fn splits_bodies_by_a_plane(operation: &Value) -> bool {
+    let stated = |path: &str| operation.pointer(path).and_then(Value::as_str);
+    kind(operation) == Some("split")
+        && stated("/value/mode/kept/value/form") == Some("bodies")
+        && stated("/value/mode/tools/kind") == Some("plane")
+}
+
 /// The input state of `id` when it holds no body: that proves that nothing precedes the feature.
 fn empty_input(index: &StateIndex<'_>, id: &str) -> Option<Value> {
     index.input_bodies(id).filter(|state| {
@@ -576,11 +585,17 @@ fn input(plan: &Plan<'_>, index: &StateIndex<'_>, id: &str) -> Option<Value> {
         .input_topology(id)
         .or_else(|| {
             operation(plan, id)
+                .filter(|operation| {
+                    matches!(
+                        kind(operation),
+                        Some("pattern" | "transform_bodies" | "delete_bodies")
+                    ) || splits_bodies_by_a_plane(operation)
+                })
                 .and_then(kind)
-                .filter(|kind| matches!(*kind, "pattern" | "transform_bodies" | "delete_bodies"))
                 .and_then(|kind| {
-                    // A move of whole bodies needs none of their faces or edges.
-                    if kind == "transform_bodies" {
+                    // A move of whole bodies, or a split of them by a plane, needs none of
+                    // their faces or edges.
+                    if matches!(kind, "transform_bodies" | "split") {
                         index.moved_input(id)
                     } else {
                         index.input_bodies(id)
@@ -778,4 +793,27 @@ fn result_row(id: &str, bodies: &[String], sample: Option<Value>) -> Option<Valu
     }
     (!members.is_empty())
         .then(|| json!({"id":format!("design-result:{id}"),"output_of":id,"members":members}))
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::splits_bodies_by_a_plane;
+    use serde_json::json;
+
+    #[test]
+    fn only_a_split_into_bodies_by_a_plane_needs_no_faces() {
+        let split = |form, tool: &str| {
+            json!({"kind":"split","value":{"mode":{"kind":"by_tools",
+                "tools":{"kind":tool},"kept":{"kind":"all","value":form}}}})
+        };
+        let bodies = json!({"form":"bodies"});
+        assert!(splits_bodies_by_a_plane(&split(bodies.clone(), "plane")));
+        assert!(!splits_bodies_by_a_plane(&split(bodies, "geometry")));
+        // Pieces that are faces, or that the source doesn't state.
+        assert!(!splits_bodies_by_a_plane(&split(
+            json!({"form":"faces"}),
+            "plane"
+        )));
+        assert!(!splits_bodies_by_a_plane(&split(json!({}), "plane")));
+    }
 }
