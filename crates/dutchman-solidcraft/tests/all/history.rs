@@ -45302,7 +45302,7 @@ fn solidcraft_cuts_the_picked_regions_of_two_sketches() {
         "{report:?}"
     );
     assert!(
-        format!("{report:?}").contains("regions of several sketches"),
+        format!("{report:?}").contains("its profile lies in several sketches"),
         "{report:?}"
     );
     let got = volumes(&cli, &bytes);

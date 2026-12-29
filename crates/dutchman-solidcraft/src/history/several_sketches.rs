@@ -11,8 +11,7 @@ use super::{
 const MAX_SWEEPS: usize = 256;
 const ONE_SIDE: &str = "it states one material side for all its sketches; Dutchman used that side for each open sketch, and the areas of all sketches are taken together";
 const EACH_CHAIN: &str = "its profile holds separate open lines or chains: Dutchman cuts each one along its own extension on the stated side, and the cuts are taken together";
-const REGIONS_ADDED: &str = "its profile is regions of several sketches: Dutchman sweeps the regions of each sketch and adds their areas together, also where they overlap";
-const AREAS_ADDED: &str = "its profile is several whole sketches: Dutchman sweeps each one and adds their areas together, also where one sketch lies inside another";
+const AREAS_ADDED: &str = "its profile lies in several sketches: Dutchman sweeps the part in each sketch and adds the areas together, also where one lies inside another";
 
 /// `feature` with one sweep for each open chain, when it is a cut whose one sketch holds
 /// several. Each chain cuts along its own extensions, so the chains share no region.
@@ -226,17 +225,13 @@ fn sweeps(
             let sided = recipes
                 .iter()
                 .any(|recipe| recipe.pointer("/value/open_side").is_some());
-            let whole = recipes
-                .iter()
-                .all(|recipe| sketch_entities(recipe, ctx).is_some());
             report.push(
                 Severity::Info,
                 describe(feature),
                 match (chained, sided) {
                     (true, _) => EACH_CHAIN,
                     (false, true) => ONE_SIDE,
-                    (false, false) if whole => AREAS_ADDED,
-                    (false, false) => REGIONS_ADDED,
+                    (false, false) => AREAS_ADDED,
                 },
             );
             return Ok(sweep);

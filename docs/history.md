@@ -1779,9 +1779,9 @@ The history also stops there, with the reason, for:
 
 - an intersection, a thin or sheet result, a taper, a join to the next face, or an end at an
   object;
-- sketches or regions picked together with curves or with a pick that was not read, and a whole
-  sketch picked together with a region of the same sketch;
-- regions that end at the next face, or that come with a material side for open curves;
+- whole sketches, regions, curves, or picks that were not read, when one profile mixes them;
+- regions that make a new body, that end at the next face, or that come with a material side for
+  open curves;
 - a cut of everything outside a profile, because one cut for each sketch would also remove the
   inside of the others;
 - a new body beside earlier bodies when the source does not name it, and any such revolve;
