@@ -16,7 +16,7 @@ use crate::state_parts::Parts;
 use super::json::{kind, payload, state_input_after, text};
 use super::states::{StateIndex, Touched};
 use super::{
-    body, construction, consumed_picks, extent, hole, imported, loft, ops, pattern,
+    apart, body, construction, consumed_picks, extent, hole, imported, loft, ops, pattern,
     pinned_selections, Plan, EXTRUDE_FACE_SELECTIONS,
 };
 
@@ -199,6 +199,11 @@ pub(super) fn read(
     let mut steps = BTreeMap::new();
     let mut stored_inputs = BTreeSet::new();
     let mut proven_joins = BTreeMap::new();
+    let mut apart_joins = BTreeSet::new();
+    let repeated: BTreeSet<String> = apart::repeated(plan)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     let mut removed_bodies = BTreeMap::new();
     let mut touched_bodies = BTreeMap::new();
     let mut hole_targets = BTreeMap::new();
@@ -367,6 +372,11 @@ pub(super) fn read(
                         proven_joins.insert(id.clone(), body);
                     }
                 }
+                if !repeated.contains(id.as_str())
+                    && apart::pieces(plan, id).is_some_and(|pieces| index.joins_apart(id, pieces))
+                {
+                    apart_joins.insert(id.clone());
+                }
                 if operation(plan, id).is_some_and(super::body::removes_an_unread_body) {
                     if let Some(bodies) = index.removed_bodies(id) {
                         removed_bodies.insert(id.clone(), bodies);
@@ -469,6 +479,7 @@ pub(super) fn read(
     }
     plan.stored_inputs = stored_inputs;
     plan.proven_joins = proven_joins;
+    plan.apart_joins = apart_joins;
     plan.removed_bodies = removed_bodies;
     plan.touched_bodies = touched_bodies;
     plan.hole_targets = hole_targets;

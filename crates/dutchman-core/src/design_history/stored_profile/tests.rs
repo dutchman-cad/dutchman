@@ -306,3 +306,82 @@ fn a_body_the_reader_only_assumed_picks_no_region() {
     let said = regions_with(&ir, report).unwrap_err();
     assert!(said.contains(TODAY), "{said}");
 }
+
+#[test]
+fn a_join_that_touches_no_body_makes_new_ones() {
+    let part = block("part", [0.; 3], [10., 10., 5.]);
+    let taller = block("part", [0.; 3], [10., 10., 8.]);
+    let pegs = [
+        block("one", [20., 0., 0.], [22., 2., 5.]),
+        block("two", [30., 0., 0.], [32., 2., 5.]),
+    ];
+    let join =
+        |targets: Value| json!({"kind": "apply", "op": {"kind": "join"}, "targets": targets});
+    let named = join(json!({"kind": "selected",
+        "at": {"kind": "input"}, "picks": {"kind": "named", "value": [{
+            "target": {"kind": "native", "value": {}},
+            "native": {"codec": "f3d", "value": {"kind": "integers", "value": [1]}},
+            "resolved": [{"kind": "body", "value": "synthetic:part:body#0"}]}]}}));
+    let every = json!({"kind": "apply", "op": {"kind": "join"}});
+    // The step adds the two rectangles of its sketch, each picked as a region.
+    let op = |boolean: &Value, after: &[&Value], reader: &str, change: &dyn Fn(&mut Value)| {
+        let mut step = extrude(1, Some(blind(5.)), boolean.clone());
+        let region = |k: usize| {
+            let side = |side: usize| json!({"entity": format!("test:design:sketch-entity#{}", 100 + 10 * k + side)});
+            json!({"target": {"kind": "sketch_region", "value": {"sketch": sketch_id(1),
+                "region": {"outer": [side(0), side(1), side(2), side(3)], "holes": []}}}})
+        };
+        step["value"]["profile"]["picks"] =
+            json!({"kind": "named", "value": [region(0), region(1)]});
+        let mut features = vec![
+            feature(1, "Base", extrude(2, Some(blind(5.)), new_body())),
+            feature(2, "Join", step),
+        ];
+        change(&mut features[1]["definition"]["operation"]["value"]);
+        let ir = design_only(
+            features,
+            vec![
+                square_sketch(2, 1),
+                rectangles(2, &[[20., 0., 22., 2.], [30., 0., 32., 2.]]),
+            ],
+            None,
+        );
+        let before = [part.clone()];
+        let after: Vec<Value> = after.iter().map(|body| (*body).clone()).collect();
+        let ir = stored(&ir, [state(1, 1, &before), state(2, 2, &after)].into_iter());
+        let wire = crate::ir_wire::to_value(&ir).unwrap().to_string();
+        let wire = wire.replace("test:design:feature#", &format!("{reader}:design:feature#"));
+        let ir = crate::ir_wire::from_str(&wire).unwrap();
+        let (model, _) = project(&ir, &mut Report::default()).unwrap();
+        let rows = model["features"].as_array().unwrap();
+        let row = rows.iter().find(|row| row["name"] == "Join").unwrap();
+        let row = row["definition"]["value"]["value"].clone();
+        if row["op"] == "new_body" {
+            assert_eq!(row.get("targets"), None);
+            assert_eq!(row.get("every_input_body"), None);
+        }
+        row["op"].as_str().unwrap_or("refused").to_owned()
+    };
+    let same = |_: &mut Value| {};
+    let apart = [&part, &pegs[0], &pegs[1]];
+    for boolean in [&named, &every] {
+        assert_eq!(op(boolean, &apart, "f3d", &same), "new_body");
+        // The body changes as well, or nothing is added, or a piece is not to be seen.
+        for after in [
+            &[&taller, &pegs[0], &pegs[1]][..],
+            &[&taller],
+            &[&part],
+            &[&part, &pegs[0]],
+        ] {
+            assert_eq!(op(boolean, after, "f3d", &same), "join");
+        }
+    }
+    assert_eq!(op(&cut(), &apart, "f3d", &same), "cut");
+    assert_eq!(op(&every, &apart, "test", &same), "join");
+    // A profile that doesn't state its pieces.
+    let whole = |step: &mut Value| {
+        step["profile"]["picks"] = json!({"kind": "named", "value": [
+            {"target": {"kind": "sketch", "value": sketch_id(1)}}]});
+    };
+    assert_ne!(op(&every, &apart, "f3d", &whole), "new_body");
+}

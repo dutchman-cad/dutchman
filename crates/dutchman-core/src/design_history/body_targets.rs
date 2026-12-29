@@ -412,6 +412,13 @@ impl BodyTargets {
         built: super::ops::Projection,
         results: &[Value],
     ) -> super::ops::Projection {
+        // A new body has no targets, also when it is stated as a join that touches nothing.
+        let made = |(row, _): &(Value, Vec<String>)| {
+            row.pointer("/value/op").and_then(Value::as_str) == Some("new_body")
+        };
+        if built.as_ref().is_ok_and(made) {
+            return built;
+        }
         let Some(makers) = self.some.get(id) else {
             // A list of every body is written as all bodies. The writer must not read the
             // names from the design record again.
