@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use crate::assembly::strings;
@@ -189,6 +190,50 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
     )))
 }
 
+/// Takes the bodies `left_out` out of `ir`, with the geometry, the meshes, and the colors that
+/// only they have. No definition and no position of the history lists them any more.
+pub(crate) fn leave_out(ir: &mut CadIr, left_out: &BTreeSet<String>) -> Result<(), String> {
+    use cadmpeg_ir::appearance::AppearanceTarget;
+    let unreached = {
+        let document = crate::ir_wire::model_to_value(ir).map_err(|err| err.to_string())?;
+        unreached(&document, left_out)?
+    };
+    ir.geometry
+        .bodies
+        .retain(|body| !left_out.contains(body.id.as_str()));
+    crate::ir_retain::retain_geometry(&mut ir.geometry, &|id: &str| !unreached.contains(id));
+    // A mesh names its body, and no body names its mesh.
+    ir.model.tessellations.retain(|mesh| {
+        mesh.of
+            .body()
+            .is_none_or(|body| !left_out.contains(body.as_str()))
+    });
+    for definition in &mut ir.model.product_definitions {
+        definition
+            .bodies
+            .retain(|body| !left_out.contains(body.as_str()));
+    }
+    for scope in &mut ir.design.scopes {
+        scope
+            .unproduced
+            .retain(|body| !left_out.contains(body.as_str()));
+        for position in &mut scope.current {
+            position
+                .bodies
+                .retain(|body| !left_out.contains(body.as_str()));
+        }
+    }
+    ir.model
+        .appearance_bindings
+        .retain(|binding| match &binding.target.entity {
+            _ if binding.target.path.is_some() || binding.target.state.is_some() => true,
+            AppearanceTarget::Body(id) => !left_out.contains(id.as_str()),
+            AppearanceTarget::Face(id) => !unreached.contains(id.as_str()),
+            _ => true,
+        });
+    Ok(())
+}
+
 /// What `filtered` changes: the occurrences to hide, the hidden bodies, the input edges to
 /// store and the geometry only the hidden bodies reach.
 struct Plan {
@@ -235,6 +280,16 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     if (hidden == 0 && !visibility_changed) || (!fusion && hidden == bodies.len()) {
         return Ok(None);
     }
+    let unreached = unreached(&document, &hidden_ids)?;
+    Ok(Some(Plan {
+        concealed,
+        hidden_ids,
+        unreached,
+    }))
+}
+
+/// The geometry of `document` that only the bodies `left_out` reach.
+fn unreached(document: &Value, left_out: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
     let wire = document
         .get("geometry")
         .and_then(Value::as_object)
@@ -243,7 +298,7 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
     let shown_rows: Vec<&Value> = listed(wire.get("bodies"))
         .iter()
         .filter(|body| {
-            !hidden_ids.contains(body.get("id").and_then(Value::as_str).unwrap_or_default())
+            !left_out.contains(body.get("id").and_then(Value::as_str).unwrap_or_default())
         })
         .collect();
     let geometry: BTreeSet<&str> = wire
@@ -309,16 +364,11 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
             }
         }
     }
-    let unreached: BTreeSet<String> = geometry
+    Ok(geometry
         .iter()
         .filter(|id| !reached.contains(**id))
         .map(|id| (*id).to_owned())
-        .collect();
-    Ok(Some(Plan {
-        concealed,
-        hidden_ids,
-        unreached,
-    }))
+        .collect())
 }
 
 /// A definition used in any shown occurrence remains available. A hidden occurrence hides
@@ -555,7 +605,7 @@ fn listed(value: Option<&Value>) -> &[Value] {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
 
@@ -607,7 +657,7 @@ mod tests {
 
     /// cadmpeg's example 10 mm cube twice over: the second a copy of every geometry row under
     /// new ids, its body `visible` as given.
-    fn two_cubes(second_visible: Option<bool>) -> Model {
+    pub(crate) fn two_cubes(second_visible: Option<bool>) -> Model {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic_cube.ipt");
         let part = crate::read(Format::InventorPart, &fixture, &mut Report::default()).unwrap();

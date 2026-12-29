@@ -52,6 +52,7 @@ mod freecad_losses;
 mod fusion_archive;
 mod hidden;
 mod input_edges;
+mod reference_bodies;
 
 #[doc(hidden)]
 pub use input_edges::{resolved_blend_input, BlendStates, FeatureOrder};

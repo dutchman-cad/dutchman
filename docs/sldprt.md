@@ -277,6 +277,12 @@ file. The report then names the component under `missing_geometry` with `flexibl
 note says why, and the conversion returns exit code 3. A flexible sub-assembly is something else:
 its parts keep their shape, and only their placements are solved.
 
+A part with a Smart Feature also stores a reference body, in a file section of its own. An
+assembly places the part without that body, and a note says so. The part opened alone keeps it.
+If the file does not say where one of several bodies comes from, all of them are placed, the
+report names the part under `missing_geometry` with `own_bodies_unknown: true`, and the conversion
+returns exit code 3.
+
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
 The file's root component stays around its placed parts, including when CADIR stores

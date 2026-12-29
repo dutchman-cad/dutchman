@@ -617,6 +617,10 @@ fn read_cached(
                     // are not all held at once.
                     if !open.is_empty() {
                         source.ir.release_history();
+                        // Before the meshes go: the part's size and shape are its own bodies'.
+                        if format == Format::SolidWorksPart {
+                            crate::reference_bodies::leave_out(&mut source, report);
+                        }
                     }
                     if cacheable {
                         release_solidworks_display(&mut source, report);
