@@ -195,7 +195,8 @@ fn filtered(model: &Model, fusion: bool) -> Result<Option<(Model, usize)>, Strin
 pub(crate) fn leave_out(ir: &mut CadIr, left_out: &BTreeSet<String>) -> Result<(), String> {
     use cadmpeg_ir::appearance::AppearanceTarget;
     let unreached = {
-        let document = crate::ir_wire::model_to_value(ir).map_err(|err| err.to_string())?;
+        let geometry = serde_json::to_value(&ir.geometry).map_err(|err| err.to_string())?;
+        let document = serde_json::json!({ "geometry": geometry });
         unreached(&document, left_out)?
     };
     ir.geometry
