@@ -854,7 +854,8 @@ over a corner of the other) cover their union. Every region the lines divide the
 selected once, and SolidCraft makes the regions that share edges one body. When those regions
 cannot be told apart, as for loops that also run along one line, the step is refused: its
 selected profile loops overlap each other, and the area they cover together cannot be picked
-yet. Loops with arcs or circles are not tested for this.
+yet. Overlapping loops with a hole or a curved side are covered in
+[Overlapping regions](#overlapping-regions).
 
 A feature that takes a whole sketch, or a list of its profile loops, treats loops inside loops
 as holes (even-odd nesting), as Fusion does: two concentric circles are a ring, not a disc. The
@@ -1801,8 +1802,9 @@ SolidCraft splits both outlines there, and neither is a profile of the sketch an
 region has a hole or a curved side, Dutchman writes one sweep for each region, takes them
 together, and says so in the report. Each sweep has its own copy of the sketch, in which the
 other curves are construction. The first sweep of a new body makes it, and the others join it.
-The same limits hold as for several sketches, and the end must be blind, symmetric, or through
-all. Regions of a new body that lie apart keep the original geometry.
+The same limits hold as for several sketches. The end must be blind, symmetric, or through all,
+and the start must not be a face. Thin walls and tapers are not split this way, and neither are
+regions of a new body that lie apart.
 
 ### Holes and open profiles
 

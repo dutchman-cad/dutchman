@@ -2103,6 +2103,12 @@ pub(super) fn spline_boundary(curve: Option<&Value>) -> Option<(Vec<P2>, f64)> {
     Some((points, error + 2.0 * COINCIDENT))
 }
 
+/// Points along a spline whose chords lie within `tolerance` of it, and how far they do.
+pub(super) fn spline_outline(curve: Option<&Value>, tolerance: f64) -> Option<(Vec<P2>, f64)> {
+    let (points, _, error) = spline_chords(curve, tolerance)?;
+    Some((points, error))
+}
+
 /// How far the chords of [`spline_boundary`] may lie from the spline.
 pub(super) const SPLINE_CHORD: f64 = 1e-4;
 

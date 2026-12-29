@@ -28,6 +28,8 @@ pub(super) fn one_sweep_per_part(feature: &Value, ctx: &Context) -> Option<Value
         return None;
     }
     let mut parts = by_region(source, ctx)
+        // The walls of a thin result follow all picked outlines at once.
+        .filter(|_| !super::thin::stated(feature, ctx))
         .unwrap_or_else(|| by_chain(source, ctx))
         .into_iter();
     let mut first = parts.next()?;
@@ -89,10 +91,14 @@ fn by_region(recipe: &Value, ctx: &Context) -> Option<Vec<Value>> {
         _ => return None,
     };
     let extent = definition.get("extent")?;
-    // A taper or an end at a face can differ between one sweep and several.
+    // A taper, or a start or an end at a face, can differ between one sweep and several.
     let plain = definition.get("solid").and_then(Value::as_bool) != Some(false)
         && definition.get("open_side").is_none()
         && !extrude::cuts_outside(definition)
+        && !matches!(
+            definition.pointer("/start/kind").and_then(Value::as_str),
+            Some("from_face" | "unresolved")
+        )
         && matches!(
             extent.get("kind").and_then(Value::as_str),
             Some("one_sided" | "symmetric")
@@ -115,10 +121,10 @@ fn by_region(recipe: &Value, ctx: &Context) -> Option<Vec<Value>> {
         return None;
     }
     order
-        .regions
+        .picks
         .into_iter()
         .enumerate()
-        .map(|(index, region)| {
+        .map(|(index, pick)| {
             let mut recipe = recipe.clone();
             let definition = recipe.get_mut("value")?;
             let profile = definition.get_mut("profile")?;
@@ -127,7 +133,7 @@ fn by_region(recipe: &Value, ctx: &Context) -> Option<Vec<Value>> {
             } else {
                 profile
             };
-            *planar.pointer_mut("/value/regions")? = json!([region]);
+            *planar.get_mut("value")?.get_mut(order.list)? = json!([pick]);
             if new_body && index > 0 {
                 *definition.get_mut("op")? = json!("join");
             }
@@ -289,7 +295,7 @@ fn sweeps(
             let names = names
                 .clone()
                 .filter(|_| family == "extrude")
-                .ok_or("a new body from several sketches beside earlier bodies is not supported yet: its later sweeps cannot name the body they join")?;
+                .ok_or("a new body from several sketches or from overlapping regions beside earlier bodies is not supported yet: its later sweeps cannot name the body they join")?;
             if let Some(fields) = sweep.as_object_mut() {
                 fields.insert("targets".to_owned(), names);
             }
@@ -412,7 +418,7 @@ pub(super) fn refuse_dependent(feature: &Value, ctx: &Context) -> Result<(), Str
         return Ok(());
     }
     if names_one(operation(feature), ctx) {
-        return Err("a step that uses a feature made from several sketches is not supported yet; only patterns and mirrors of the whole feature are".into());
+        return Err("a step that uses a feature made from several sketches or from overlapping regions is not supported yet; only patterns and mirrors of the whole feature are".into());
     }
     Ok(())
 }
@@ -555,6 +561,65 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// `step` with the sketch of `model` holding only these closed curves, each a loop.
+    fn with_curves(model: &mut Value, step: &mut Value, curves: &[Value], picks: &[usize]) {
+        model["sketch_entities"] = curves
+            .iter()
+            .enumerate()
+            .map(|(n, geometry)| {
+                json!({"id":format!("c{n}"),"sketch":"a","construction":false,
+                    "geometry":geometry})
+            })
+            .collect();
+        model["sketches"][0]["profiles"] = (0..curves.len())
+            .map(|n| json!([{"entity":format!("c{n}"),"reversed":false}]))
+            .collect();
+        step["definition"]["value"]["value"]["profile"]["value"] =
+            json!({"kind":"sketch_profiles","value":{"sketch":"a","profiles":picks}});
+    }
+
+    fn circle(u: f64, radius: f64) -> Value {
+        json!({"kind":"circle","center":{"u":u,"v":0.0},"radius":radius})
+    }
+
+    #[test]
+    fn overlapping_curved_loops_get_a_sweep_each() {
+        let (mut model, mut step) = overlapping("cut", json!([]));
+        let curves = [circle(0.0, 5.0), circle(6.0, 5.0), circle(0.0, 1.0)];
+        with_curves(&mut model, &mut step, &curves, &[0, 1]);
+        let split = one_sweep_per_part(&step, &Context::testing(&model)).unwrap();
+        let first = &split["definition"]["value"]["value"];
+        assert_eq!(first["profile"]["value"]["value"]["profiles"], json!([0]));
+        assert_eq!(
+            first["additional_sweeps"][0]["value"]["profile"]["value"]["value"]["profiles"],
+            json!([1])
+        );
+        // A listed loop inside another is a hole, which one sweep for each would fill.
+        with_curves(&mut model, &mut step, &curves, &[0, 1, 2]);
+        assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_none());
+        // Circles that only touch.
+        let curves = [circle(0.0, 5.0), circle(10.0, 5.0)];
+        with_curves(&mut model, &mut step, &curves, &[0, 1]);
+        assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_none());
+    }
+
+    #[test]
+    fn a_thin_wall_or_a_start_at_a_face_stays_one_sweep() {
+        let (model, mut step) = overlapping("cut", json!([region(0, &[3]), region(1, &[])]));
+        let design = |body: &str| {
+            json!({"features":[{"id":"source","definition":{"operation":{"kind":"extrude",
+                "value":{"output":{"body":{"kind":body}}}}}}]})
+        };
+        for (body, splits) in [("solid", true), ("thin", false)] {
+            let design = design(body);
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            assert_eq!(one_sweep_per_part(&step, &ctx).is_some(), splits, "{body}");
+        }
+        step["definition"]["value"]["value"]["start"] = json!({"kind":"from_face"});
+        assert!(one_sweep_per_part(&step, &Context::testing(&model)).is_none());
     }
 
     #[test]

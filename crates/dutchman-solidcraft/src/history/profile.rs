@@ -2028,12 +2028,18 @@ pub(super) fn source(reference: &Value) -> Option<&str> {
     }
 }
 
-/// Picked regions of one sketch, each after one that it overlaps where there is one.
+/// Overlapping regions that a profile reference picks in one sketch.
 pub(super) struct Overlapping {
-    pub regions: Vec<Value>,
-    /// Whether each region but the first overlaps an earlier one, so together they are one area.
+    /// The list of picks inside the reference: `regions`, or `profiles` for loops alone.
+    pub list: &'static str,
+    /// The picks, each after one that it overlaps where there is one.
+    pub picks: Vec<Value>,
+    /// Whether each pick but the first overlaps an earlier one, so together they are one area.
     pub connected: bool,
 }
+
+/// The most points along the outlines of all picks of one step that are compared.
+const OUTLINE_POINTS: usize = 4096;
 
 /// The whole-loop regions that a profile reference picks, when the outer loops of two of them
 /// share some area and neither holds the other. `None` when none do, when a loop cannot be
@@ -2043,61 +2049,83 @@ pub(super) fn overlapping_regions(
     ctx: &Context,
     most: usize,
 ) -> Option<Overlapping> {
+    use super::crossing::{outline, relation, Relation};
     let reference = planar(reference);
-    if reference.get("kind").and_then(Value::as_str) != Some("sketch_regions") {
-        return None;
-    }
-    let sketch = reference.pointer("/value/sketch")?.as_str()?;
-    let regions = reference
-        .pointer("/value/regions")?
+    let value = reference.get("value")?;
+    let list = match reference.get("kind")?.as_str()? {
+        "sketch_regions" => "regions",
+        "sketch_profiles" => "profiles",
+        _ => return None,
+    };
+    let picks = value
+        .get(list)?
         .as_array()
-        .filter(|regions| (2..=most).contains(&regions.len()))?;
+        .filter(|picks| (2..=most).contains(&picks.len()))?;
+    let sketch = value.get("sketch")?.as_str()?;
     let entities = sketch_entities(ctx, sketch);
-    let mut holes = false;
-    let mut curved = false;
-    let mut rings = Vec::with_capacity(regions.len());
-    for region in regions {
-        if region.get("kind").and_then(Value::as_str) != Some("loops") {
-            return None;
-        }
-        holes |= region
-            .get("holes")
-            .and_then(Value::as_array)
-            .is_some_and(|holes| !holes.is_empty());
-        let members = source_members(ctx, sketch, region.get("outer")?).ok()?;
-        curved |= members.iter().any(|member| {
+    // Each pick's outline, and whether it has a hole or a side that is not straight.
+    let mut outlines = Vec::with_capacity(picks.len());
+    let mut points = 0_usize;
+    for pick in picks {
+        let (outer, holed) = if list == "regions" {
+            if pick.get("kind").and_then(Value::as_str) != Some("loops") {
+                return None;
+            }
+            let holed = pick
+                .get("holes")
+                .and_then(Value::as_array)
+                .is_some_and(|holes| !holes.is_empty());
+            (pick.get("outer")?, holed)
+        } else {
+            (pick, false)
+        };
+        let members = source_members(ctx, sketch, outer).ok()?;
+        let curved = members.iter().any(|member| {
             entities.iter().any(|entity| {
                 entity.get("id") == member.get("entity")
                     && entity.pointer("/geometry/kind").and_then(Value::as_str) != Some("line")
             })
         });
-        rings.push(super::crossing::loop_ring(members, &entities)?);
+        let ring = outline(members, &entities)?;
+        points = points.saturating_add(ring.points.len());
+        if points > OUTLINE_POINTS {
+            return None;
+        }
+        outlines.push((ring, holed || curved));
     }
-    if !holes && !curved {
+    let mut met = BTreeSet::new();
+    let mut needed = false;
+    for (i, (a, special)) in outlines.iter().enumerate() {
+        for (j, (b, other)) in outlines.iter().enumerate().skip(i + 1) {
+            match relation(a, b) {
+                Relation::Overlap => {
+                    needed |= *special || *other;
+                    met.extend([(i, j), (j, i)]);
+                }
+                // In a list of loops, one inside another is a hole.
+                Relation::Holds if list == "profiles" => return None,
+                Relation::Holds | Relation::Apart => {}
+            }
+        }
+    }
+    if !needed {
         return None;
     }
-    let meets = |a: usize, b: usize| {
-        rings
-            .get(a)
-            .zip(rings.get(b))
-            .is_some_and(|(a, b)| super::crossing::areas_overlap(a, b))
-    };
-    let mut left: Vec<usize> = (0..regions.len()).collect();
+    let mut left: Vec<usize> = (0..picks.len()).collect();
     let mut order: Vec<usize> = Vec::with_capacity(left.len());
-    let mut overlap = false;
     let mut connected = true;
     while !left.is_empty() {
         let next = left
             .iter()
-            .position(|&at| order.iter().any(|&earlier| meets(earlier, at)));
-        overlap |= next.is_some();
+            .position(|&at| order.iter().any(|&earlier| met.contains(&(earlier, at))));
         connected &= next.is_some() || order.is_empty();
         order.push(left.remove(next.unwrap_or(0)));
     }
-    overlap.then(|| Overlapping {
-        regions: order
+    Some(Overlapping {
+        list,
+        picks: order
             .into_iter()
-            .filter_map(|at| regions.get(at).cloned())
+            .filter_map(|at| picks.get(at).cloned())
             .collect(),
         connected,
     })
