@@ -208,44 +208,73 @@ pub(super) fn current_pose(record: &Value) -> Option<&Value> {
     })
 }
 
-/// Whether a design around this occurrence moved it after the design that holds it stated `pose`.
+/// Whether the design that inserts this occurrence's design moved it after `pose` was stated.
 ///
-/// The reader starts from the occurrence's own current pose. Then it applies the poses that each
-/// outer design states for the parts inside a design it inserts (`contained_poses`), and these
-/// move the holders and the parts below them too. So, inside an insertion with such poses, a
-/// placement that differs from the occurrence's own pose is the outer design's word.
+/// The reader starts from the occurrence's own current pose. Then it applies the poses that the
+/// inserting design states for parts inside the insertion (`contained_poses`). Such a pose names
+/// the record of the part it moves and the owners of the insertion, innermost first; it takes
+/// everything below that part along. So a placement that differs from the occurrence's own pose
+/// is the inserting design's word only where such a pose names the occurrence or one of its
+/// holders inside the insertion. Designs further out move the insertion as a whole.
 fn moved_from_outside(
     id: &str,
     member: Option<&str>,
     pose: &Placement3x4,
     by_id: &BTreeMap<&str, &Value>,
-    references: &BTreeMap<&str, &Value>,
+    records: &BTreeMap<&str, &Value>,
 ) -> Result<bool, String> {
-    let Some(member) = member else {
+    let native = |row: &Value| records.get(row.get("native_ref")?.as_str()?).copied();
+    let up = |row: &Value| {
+        let holder = row.pointer("/parent/occurrence")?.as_str()?;
+        by_id.get(holder).copied()
+    };
+    let Some(insertion) = member.and_then(|member| by_id.get(member)).copied() else {
         return Ok(false);
     };
     let mut within = IDENTITY;
-    let mut inside = false;
-    let mut stated = false;
-    let mut at = Some(id);
-    for _ in 0..=MAX_DEPTH {
-        let Some((here, row)) = at.and_then(|id| Some((id, by_id.get(id)?))) else {
+    let mut inside = BTreeSet::<u64>::new();
+    let mut at = by_id.get(id).copied();
+    for _ in 0..MAX_DEPTH {
+        let Some(row) = at.filter(|row| row.get("id") != insertion.get("id")) else {
             break;
         };
-        inside |= here == member;
-        if inside {
-            stated |= row
-                .get("native_ref")
-                .and_then(Value::as_str)
-                .and_then(|native| references.get(native))
-                .and_then(|reference| reference.get("contained_poses")?.as_array())
-                .is_some_and(|poses| !poses.is_empty());
-        } else {
-            within = compose(&transform(row)?, &within);
-        }
-        at = row.pointer("/parent/occurrence").and_then(Value::as_str);
+        within = compose(&transform(row)?, &within);
+        inside.extend(
+            native(row)
+                .and_then(|record| record.get("record_index"))
+                .and_then(Value::as_u64),
+        );
+        at = up(row);
     }
-    Ok(stated && !close(&within, pose))
+    let mut owners = Vec::<u64>::new();
+    let mut at = up(insertion);
+    while let Some((row, index)) = at.filter(|_| owners.len() < MAX_DEPTH).and_then(|row| {
+        // The inserting design ends at the next insertion, whose record has no such index.
+        Some((row, native(row)?.get("record_index")?.as_u64()?))
+    }) {
+        owners.push(index);
+        at = up(row);
+    }
+    let named = native(insertion)
+        .and_then(|reference| reference.get("contained_poses")?.as_array())
+        .into_iter()
+        .flatten()
+        .any(|stated| {
+            let path = stated
+                .get("owner_record_indices")
+                .and_then(Value::as_array)
+                .map_or(&[][..], Vec::as_slice);
+            stated
+                .get("contained_record_index")
+                .and_then(Value::as_u64)
+                .is_some_and(|record| inside.contains(&record))
+                && path.len() <= owners.len()
+                && path
+                    .iter()
+                    .zip(&owners)
+                    .all(|(named, own)| named.as_u64() == Some(*own))
+        });
+    Ok(named && !close(&within, pose))
 }
 
 /// The occurrences whose place [`select`] settled.
@@ -393,7 +422,7 @@ pub(super) fn select(
             continue;
         }
         match native_transform(pose.get("transform")) {
-            Ok(pose) if moved_from_outside(id, member.as_deref(), &pose, &by_id, &references)? => {
+            Ok(pose) if moved_from_outside(id, member.as_deref(), &pose, &by_id, &records)? => {
                 outer.insert((*id).to_owned());
             }
             Ok(pose) => {
@@ -2090,17 +2119,21 @@ mod tests {
     #[test]
     fn a_place_an_outer_design_states_is_kept_over_the_parts_own_older_pose() {
         // The part's own design states 40 mm. The reader wrote `placed`, below an owner at 300 mm.
-        let place = |outer: Value, nested: Value, placed: f64, mode: crate::PartPositions| {
+        // `outer` holds `top`, which holds the insertion.
+        let place = |further_out: Value, stated: Value, placed: f64, mode: crate::PartPositions| {
             let mut document = json!({"model": {"occurrences": [
                 occurrence("outer", None, "outer-reference", 100.0),
-                occurrence("insert", Some("outer"), "reference", 1000.0),
+                occurrence("top", Some("outer"), "top", 0.0),
+                occurrence("insert", Some("top"), "reference", 1000.0),
                 occurrence("owner", Some("insert"), "owner", 300.0),
                 occurrence("child", Some("owner"), "record", placed)
             ]}, "native": {"f3d": {"xref_references": [
-                {"id": "outer-reference", "contained_poses": outer},
-                {"id": "reference", "contained_poses": nested}
+                {"id": "outer-reference", "contained_poses": further_out},
+                {"id": "reference", "contained_poses": stated}
             ], "design_component_occurrences": [
-                {"id": "record", "current_pose": {"transform": at(4.0)}}
+                {"id": "top", "record_index": 5},
+                {"id": "owner", "record_index": 6},
+                {"id": "record", "record_index": 7, "current_pose": {"transform": at(4.0)}}
             ]}}});
             select(&empty_model(), &mut document, mode, &mut Report::default()).unwrap();
             let rows: Vec<_> = document["model"]["occurrences"]
@@ -2110,18 +2143,33 @@ mod tests {
                 .collect();
             world_placements(&rows).unwrap()["child"]
         };
-        let stated = json!([{"contained_record_index": 7, "transform": at(35.0)}]);
+        let pose = |record: u64, owners: Value| {
+            json!([{"contained_record_index": record, "owner_record_indices": owners,
+                "transform": at(35.0)}])
+        };
+        let (kept, own) = (at(1450.0), at(1140.0));
         for mode in [crate::PartPositions::LastShown, crate::PartPositions::Smart] {
-            // The design that inserts the part's design states its place, or one further out does.
-            for (outer, nested) in [(json!([]), stated.clone()), (stated.clone(), json!([]))] {
-                assert_eq!(place(outer, nested, 50.0, mode), at(1450.0), "{mode:?}");
+            // The inserting design names the part itself, or what holds it.
+            for stated in [pose(7, json!([5])), pose(7, json!([])), pose(6, json!([5]))] {
+                assert_eq!(place(json!([]), stated, 50.0, mode), kept, "{mode:?}");
             }
         }
         let last = crate::PartPositions::LastShown;
-        // No outer design states a place, so the part's own pose holds.
-        assert_eq!(place(json!([]), json!([]), 50.0, last), at(1140.0));
-        // The outer design's poses left this part where its own pose has it.
-        assert_eq!(place(json!([]), stated, -260.0, last), at(1140.0));
+        for (further_out, stated) in [
+            // No design around it states a place.
+            (json!([]), json!([])),
+            // The pose is for another part, or for the part in another place of the insertion.
+            (json!([]), pose(8, json!([5]))),
+            (json!([]), pose(7, json!([9]))),
+            (json!([]), pose(7, json!([5, 9]))),
+            // Record 7 of the design around the inserting one is another part.
+            (pose(7, json!([])), json!([])),
+        ] {
+            let label = format!("{further_out} {stated}");
+            assert_eq!(place(further_out, stated, 50.0, last), own, "{label}");
+        }
+        // The stated pose left this part where its own pose has it.
+        assert_eq!(place(json!([]), pose(7, json!([5])), -260.0, last), own);
     }
 
     #[test]

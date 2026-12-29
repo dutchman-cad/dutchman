@@ -8739,8 +8739,6 @@ mod tests {
             .starts_with("3 parts couldn't be placed"));
     }
 
-    /// Both components have a decoded identity placement. A later record the reader
-    /// can't decode says where one of them sits now, so only that one is unplaced.
     /// Two blocks at the origin. The first one, "Moved block", has a later position record the
     /// reader couldn't decode, and stands at `displayed` (mm) in the saved scene.
     fn moved_block_with_an_unread_record(displayed: Option<f64>) -> Model {
@@ -8767,6 +8765,8 @@ mod tests {
         }
     }
 
+    /// Both components have a decoded identity placement. A later record the reader
+    /// can't decode says where one of them sits now, so only that one is unplaced.
     #[test]
     fn a_local_component_with_an_unread_later_position_is_named() {
         use crate::PartPositions::{FirstPlaced, LastShown, Smart};
