@@ -498,6 +498,31 @@ pub(super) fn assumed_turn(feature: &Value, definition: &Value) -> Option<&'stat
     )
 }
 
+/// Why a sweep whose sense of turning is assumed can't stay unless the finished shape rules out
+/// its mirror image.
+pub(super) const ASSUMED_SENSE: &str =
+    "the file does not state for certain which way its profile turns along the path, and the \
+     finished shape doesn't tell the two ways apart";
+
+/// [`ASSUMED_SENSE`] for a sweep of a SolidWorks part that turns its section. The reader takes
+/// the sense from the one form of the settings it knows. Other formats state it.
+pub(super) fn assumed_sense(feature: &Value, definition: &Value) -> Option<&'static str> {
+    let solidworks = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("sldprt:"));
+    let turns = number(definition.get("twist")).is_some_and(|twist| twist != 0.0);
+    (solidworks && turns).then_some(ASSUMED_SENSE)
+}
+
+/// The written twist `angle` the other way round.
+pub(super) fn opposite(angle: &str) -> String {
+    match angle.strip_prefix('-') {
+        Some(angle) => angle.to_owned(),
+        None => format!("-{angle}"),
+    }
+}
+
 /// Whether a path is curves of one plane sketch.
 fn planar_path(path: Option<&Value>) -> bool {
     matches!(
@@ -949,6 +974,22 @@ mod construction_tests {
         assert!(assumed_turn(&fusion, &sweep("follow_path", "sketch_curves")).is_none());
         assert!(assumed_turn(&fusion, &sweep("fixed", "spatial_sketch_curves")).is_none());
         assert!(assumed_turn(&json!({"id": "onshape:feature#1"}), &along).is_none());
+    }
+
+    #[test]
+    fn the_sense_of_a_twist_is_assumed_only_for_solidworks() {
+        let twisted = json!({"twist": 2.5});
+        let part = json!({"id": "sldprt:model:feature#1"});
+        assert_eq!(assumed_sense(&part, &twisted), Some(ASSUMED_SENSE));
+        for (feature, sweep) in [
+            (json!({"id": "f3d:design:feature#1"}), &twisted),
+            (part.clone(), &json!({"twist": 0.0})),
+            (part, &json!({})),
+        ] {
+            assert_eq!(assumed_sense(&feature, sweep), None);
+        }
+        assert_eq!(opposite("900 deg"), "-900 deg");
+        assert_eq!(opposite("-900 deg"), "900 deg");
     }
 
     #[test]

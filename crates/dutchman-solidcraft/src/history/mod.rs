@@ -810,7 +810,11 @@ fn only_body(feature: &Value) -> Option<&'static str> {
 /// confirms it.
 fn assumed_turn(feature: &Value) -> Option<&'static str> {
     (operation_kind(feature) == Some("sweep"))
-        .then(|| sweep::assumed_turn(feature, operation(feature)))
+        .then(|| {
+            let definition = operation(feature);
+            sweep::assumed_turn(feature, definition)
+                .or_else(|| sweep::assumed_sense(feature, definition))
+        })
         .flatten()
 }
 
@@ -1210,6 +1214,34 @@ impl History {
             let name = feature.get("name").and_then(Value::as_str).unwrap_or("?");
             (!confirmed.contains(&source)).then(|| (source, format!("feature \"{name}\": {why}")))
         })
+    }
+
+    /// Marks the sense of the twist of the feature `id` as assumed.
+    #[cfg(test)]
+    pub(crate) fn assume_sense(&mut self, id: u64) {
+        self.unconfirmed.insert(id);
+        self.assumed.insert(id, sweep::ASSUMED_SENSE);
+    }
+
+    /// This history with every twist whose sense is assumed turned the other way, or `None`
+    /// when it has none.
+    pub(crate) fn opposite_twists(&self) -> Option<Self> {
+        let mut other = self.clone();
+        let mut turned = false;
+        for feature in &mut other.features {
+            let assumed = feature
+                .get("id")
+                .and_then(Value::as_u64)
+                .and_then(|id| self.assumed.get(&id));
+            if assumed != Some(&sweep::ASSUMED_SENSE) {
+                continue;
+            }
+            if let Some(Value::String(twist)) = feature.get_mut("twist") {
+                *twist = sweep::opposite(twist);
+                turned = true;
+            }
+        }
+        turned.then_some(other)
     }
 
     /// The source row of the first kept flat sheet whose side the replayed bodies do not

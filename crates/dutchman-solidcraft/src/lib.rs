@@ -4350,18 +4350,19 @@ impl SolidCraftWriter {
         if let Some(why) = self.memory_refusal() {
             return Ok(unavailable(why, report));
         }
+        let expected = verify::Expected {
+            solids: solid_bodies(model),
+            sheets: sheet_bodies(model),
+            single_body_regions: single_body_regions(model),
+            surfaced: 0,
+            uncounted: false,
+        };
         let result = verify::compare_report(
             cli.as_ref(),
             self.timeout,
             written,
             &original,
-            verify::Expected {
-                solids: solid_bodies(model),
-                sheets: sheet_bodies(model),
-                single_body_regions: single_body_regions(model),
-                surfaced: 0,
-                uncounted: false,
-            },
+            expected,
             progress,
             model,
             work::TRANSPORT_STOP,
@@ -4380,6 +4381,31 @@ impl SolidCraftWriter {
                 }
             }
             result => result,
+        };
+        // A section that turns the other way can make a body with the same measures. Then they
+        // say nothing about an assumed sense.
+        let result = match history.opposite_twists() {
+            Some(opposite) if result == verify::Outcome::Matches => {
+                let written = self.history_design(model, &opposite, step, Live::History, false)?;
+                let other = verify::compare_with_progress(
+                    cli.as_ref(),
+                    self.timeout,
+                    &written,
+                    &original,
+                    expected,
+                    progress,
+                    &model.name,
+                    work::TRANSPORT_STOP,
+                );
+                if matches!(other, verify::Outcome::Differs(_)) {
+                    result
+                } else {
+                    verify::Outcome::Unverified(
+                        "the check can't tell which way a profile turns along its path".to_owned(),
+                    )
+                }
+            }
+            _ => result,
         };
         Ok(match result {
             verify::Outcome::Unverified(why) if history.pattern_replay_required => {
