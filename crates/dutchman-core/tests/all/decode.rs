@@ -571,6 +571,90 @@ fn a_parasolid_binary_file_reads_as_one_closed_body_of_the_right_size() {
     assert_parasolid_cylinder("cylinder.x_b");
 }
 
+/// Where each part with its own body stands in `model`, in millimeters, through every level of
+/// its assembly. Only for assemblies that turn nothing.
+#[cfg(feature = "parasolid")]
+#[allow(clippy::indexing_slicing)]
+fn standing_parts(model: &dutchman_core::Model, at: [f64; 3], found: &mut Vec<[f64; 3]>) {
+    let Some(assembly) = &model.assembly else {
+        assert_eq!(model.ir.geometry.bodies.len(), 1);
+        found.push(at);
+        return;
+    };
+    assert!(assembly.left_out.is_empty());
+    for placement in &assembly.placements {
+        assert!(!placement.unproven);
+        let [x, y, z] = placement.transform;
+        let part = assembly.parts.get(placement.part).unwrap();
+        standing_parts(part, [at[0] + x[3], at[1] + y[3], at[2] + z[3]], found);
+    }
+}
+
+/// A Parasolid file can hold an assembly: one body, placed twice.
+#[cfg(feature = "parasolid")]
+#[test]
+fn a_parasolid_assembly_keeps_each_part_where_it_stands() {
+    use cadmpeg_ir::codec::write::{target::TargetRequest, EncodeInput};
+    use cadmpeg_ir::ids::{OccurrenceId, ProductDefinitionId};
+    use cadmpeg_ir::products::{
+        ExternalDocument, Occurrence, ProductDefinition, ProductDefinitionKind, Storage,
+    };
+    use cadmpeg_ir::transform::Transform;
+    use cadmpeg_registry::{build_encoder, Format as CodecFormat};
+
+    let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    let definition = |id: &str, kind| {
+        let id = ProductDefinitionId::mint(id).unwrap();
+        let mut definition = ProductDefinition::new(id, Storage::Embedded);
+        definition.kind = Some(kind);
+        definition
+    };
+    let mut cube = definition("test:model:product#cube", ProductDefinitionKind::Part);
+    cube.bodies = vec![ir.geometry.bodies[0].id.clone()];
+    let mut pair = definition("test:model:product#pair", ProductDefinitionKind::Assembly);
+    let mut root = ProductDefinition::root(
+        ProductDefinitionId::mint("test:model:product#file").unwrap(),
+        ExternalDocument::default(),
+    );
+    let expected = [[10.0, 0.0, 0.0], [100.0, -20.0, 5.0]];
+    for (index, [x, y, z]) in expected.into_iter().enumerate() {
+        let id = OccurrenceId::mint(format!("test:model:occurrence#{index}")).unwrap();
+        let transform = Transform::affine([
+            [1.0, 0.0, 0.0, x],
+            [0.0, 1.0, 0.0, y],
+            [0.0, 0.0, 1.0, z],
+        ])
+        .unwrap();
+        pair.occurrences.push(id.clone());
+        let placed = Occurrence::new(id, cube.id.clone(), Some(transform));
+        ir.model.occurrences.push(placed);
+    }
+    let top = OccurrenceId::mint("test:model:occurrence#top").unwrap();
+    root.occurrences.push(top.clone());
+    let placed = Occurrence::new(top, pair.id.clone(), Some(Transform::identity()));
+    ir.model.occurrences.push(placed);
+    ir.model.product_definitions.extend([root, pair, cube]);
+
+    let encoder = build_encoder(CodecFormat::Xt);
+    let (_, target) = encoder.targets().default().unwrap();
+    let plan = encoder
+        .plan(EncodeInput::new(&ir, None).with_target(TargetRequest::Explicit(target.id.as_str())))
+        .unwrap();
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+
+    let path = Path::new("pair.x_b");
+    let model = read_bytes(Format::Parasolid, path, &bytes, &mut Report::default()).unwrap();
+    assert!(model.assembly.is_some());
+    let mut found = Vec::new();
+    standing_parts(&model, [0.0; 3], &mut found);
+    found.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(found.len(), expected.len(), "{found:?}");
+    for (found, expected) in found.iter().flatten().zip(expected.iter().flatten()) {
+        assert!((found - expected).abs() < 1e-6, "{found} != {expected}");
+    }
+}
+
 fn parasolid_refusal(name: &str, bytes: &[u8]) -> String {
     let error = read_bytes(
         Format::Parasolid,
