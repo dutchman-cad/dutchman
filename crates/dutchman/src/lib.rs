@@ -1613,3 +1613,25 @@ mod exit_codes;
 pub mod mcp_entry;
 
 mod share_scratch;
+
+#[cfg(all(test, target_os = "linux", target_env = "gnu", target_arch = "x86_64"))]
+mod allocator_tests {
+    fn resident_mb() -> u64 {
+        let status = std::fs::read_to_string("/proc/self/statm").unwrap();
+        let pages: u64 = status.split(' ').nth(1).unwrap().parse().unwrap();
+        pages * 4096 / 1_000_000
+    }
+
+    /// `.cargo/config.toml` sets this when the allocator is built.
+    #[test]
+    fn freed_memory_is_given_back_at_once() {
+        let before = resident_mb();
+        let blocks: Vec<Vec<u8>> = (0..4096).map(|_| vec![1; 65_536]).collect();
+        let held = resident_mb();
+        assert!(held > before + 200, "{before} MB, then {held} MB");
+        drop(blocks);
+        let after = resident_mb();
+        // Half of it, because other tests of this program run at the same time.
+        assert!(after + 134 < held, "{held} MB, then {after} MB");
+    }
+}
