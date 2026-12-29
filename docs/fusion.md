@@ -1820,7 +1820,10 @@ does not copy source constraints or external links. Slanted drafted starts and
 non-blind displaced draft are not supported yet. Reversed blind face starts also
 use the translated plane. These constructions require one stored source result
 checkpoint, and every stored edge sample must lie on the rebuilt result within
-the existing position tolerance. Missing or differing checks keep the original
+the existing position tolerance. SolidCraft reports the point halfway along an edge,
+which on an ellipse or a spline is another one than the stored sample. Such an edge is
+compared by its stored curve: a rebuilt edge must have the same ends and length, and its
+point halfway must lie on the curve. Missing or differing checks keep the original
 geometry; no alternative taper reference or sign is tried. The check compares the
 whole body, so a difference left by an earlier step stops the history here too.
 

@@ -3042,6 +3042,45 @@ pub(super) fn result_sample_matches(point: V3, bodies: &ReplayedBodies) -> bool 
     })
 }
 
+/// The stored edge that a sample halfway along an ellipse or a spline is of.
+pub(super) const RESULT_EDGE: &str = "_edge";
+
+/// The most stored curves that are evaluated for the result samples of one history.
+pub(super) const RESULT_CURVES: usize = 512;
+
+/// Whether a rebuilt edge is the ellipse or spline that `sample`, at `point`, is stored with: it
+/// has the same ends, and SolidCraft's point halfway along it lies on the stored curve. Takes one
+/// from `left` for a curve it evaluates, and is `false` when none is left.
+pub(super) fn result_curve_matches(
+    sample: &Value,
+    point: V3,
+    bodies: &ReplayedBodies,
+    left: &mut usize,
+) -> bool {
+    let Some(edge) = sample.get(RESULT_EDGE) else {
+        return false;
+    };
+    let (Some(start), Some(end)) = (v3(edge.get("start")), v3(edge.get("end"))) else {
+        return false;
+    };
+    let mut rebuilt = bodies
+        .iter()
+        .flat_map(|(_, edges)| edges)
+        .filter(|edge| {
+            edge.circle.is_none() && !straight(edge) && same((start, end), (edge.start, edge.end))
+        })
+        .peekable();
+    if rebuilt.peek().is_none() {
+        return false;
+    }
+    let Some(rest) = left.checked_sub(1) else {
+        return false;
+    };
+    *left = rest;
+    curve::read(edge, point, (start, end))
+        .is_some_and(|curve| rebuilt.any(|edge| curve.is_rebuilt_as(edge)))
+}
+
 /// Test a pick against the measured circular span, including arcs with different samples.
 fn measured_open_arc_point(point: V3, edge: &ReplayedEdge) -> bool {
     let Some(carrier) = edge.circle.as_ref() else {

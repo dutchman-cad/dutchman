@@ -2386,7 +2386,24 @@ fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, St
                 .get(key)
                 .filter(|sample| v3(Some(sample)).is_some())
                 .ok_or("the extrusion's stored result edge samples are incomplete")?;
-            samples.push(sample.clone());
+            let mut sample = sample.clone();
+            // SolidCraft reports the point halfway along an edge, which is not this one on an
+            // ellipse or a spline: those are compared by their stored curve.
+            let curved = matches!(
+                edge.pointer("/carrier/curve/kind").and_then(Value::as_str),
+                Some("ellipse" | "nurbs")
+            );
+            if let Some(fields) = sample
+                .as_object_mut()
+                .filter(|_| curved && key == "interior")
+            {
+                fields.insert(
+                    super::blend::RESULT_EDGE.to_owned(),
+                    json!({"start": edge.get("start"), "end": edge.get("end"),
+                        "carrier": edge.get("carrier")}),
+                );
+            }
+            samples.push(sample);
         }
     }
     Ok(samples)

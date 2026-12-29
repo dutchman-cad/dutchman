@@ -4959,6 +4959,7 @@ fn prove_inputs(
         return;
     }
     let rebuilt = replay(history, &ids, false);
+    let mut curves = blend::RESULT_CURVES;
     let failed = checks.iter().enumerate().find_map(|(at, (id, samples))| {
         let matches = rebuilt
             .as_ref()
@@ -4973,6 +4974,12 @@ fn prove_inputs(
                         rows.iter().all(|sample| {
                             sketch::v3(Some(sample)).is_some_and(|point| {
                                 blend::result_sample_matches(point, &step.bodies)
+                                    || blend::result_curve_matches(
+                                        sample,
+                                        point,
+                                        &step.bodies,
+                                        &mut curves,
+                                    )
                             })
                         })
                     })
