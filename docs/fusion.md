@@ -701,6 +701,16 @@ reason, and the original geometry is kept. A pattern or mirror that repeats a dr
 the history there for now. Drafts need SolidCraft 0.46.1 or newer; older
 targets keep the original geometry with a named version reason.
 
+### Patterns of faces
+
+SolidCraft repeats whole features, not faces. A Fusion pattern of faces keeps editable history
+when the shapes stored in the design show that the picked faces are every face that earlier
+cuts or holes made, that the faces still lie where those cuts put them, and that the pattern
+added one face for each picked face and copy, each on the surface that copy's place gives. The
+converted pattern then repeats those cuts. This reads planes, cylinders, cones, and spheres of
+a linear, full-turn circular, or mirror pattern. Any other pattern of faces, such as faces of
+an imported body, stops the history there and the original geometry is kept.
+
 ### Split Body history
 
 Fusion Split Body keeps editable history when its tool is one whole construction or origin
