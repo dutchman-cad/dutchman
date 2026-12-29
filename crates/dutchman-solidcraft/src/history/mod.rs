@@ -46,6 +46,7 @@ pub(crate) mod stored_states;
 mod sweep;
 mod thin;
 mod thread;
+mod touch;
 mod wire;
 
 pub(crate) use extrude::{rebuild_outside, OUTSIDE_BOUNDS, OUTSIDE_TARGETS};
