@@ -11,6 +11,7 @@ Dutchman worked out which faces a flange's height is measured from, because the 
 Dutchman read on which side of its sketch a flat sheet lies from the faces of the saved body, because the file doesn't state it; check it if the shape looks wrong.
 Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.
 A feature uses a plane of another component, and the file doesn't show for certain where that plane was; check that the feature starts, ends, or mirrors at the right place.
+A feature uses a sketch of another component, and Dutchman couldn't confirm where the file says that sketch was; check that the feature is in the right place.
 A modeled thread was kept in the shape but is not an editable thread feature yet.
 Dutchman confirmed which bodies a feature acts on; there is nothing to do.
 The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.

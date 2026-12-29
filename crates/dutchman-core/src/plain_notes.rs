@@ -130,6 +130,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/profile-position-unusable",
+        "A feature uses a sketch of another component, and Dutchman couldn't confirm where the file says that sketch was; check that the feature is in the right place.",
+        Shown::Yes,
+    ),
+    coded(
         "history/modeled-thread-retained",
         "A modeled thread was kept in the shape but is not an editable thread feature yet.",
         Shown::Yes,

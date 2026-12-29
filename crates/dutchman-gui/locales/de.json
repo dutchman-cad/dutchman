@@ -467,6 +467,10 @@
     "source": "A feature uses a plane of another component, and the file doesn't show for certain where that plane was; check that the feature starts, ends, or mirrors at the right place.",
     "text": "Ein Feature verwendet eine Ebene einer anderen Komponente, und die Datei zeigt nicht sicher, wo diese Ebene lag; prüfe, ob das Feature an der richtigen Stelle beginnt, endet oder spiegelt."
   },
+  "result.note_38": {
+    "source": "A feature uses a sketch of another component, and Dutchman couldn't confirm where the file says that sketch was; check that the feature is in the right place.",
+    "text": "Ein Feature verwendet eine Skizze einer anderen Komponente, und Dutchman konnte nicht bestätigen, wo diese Skizze laut Datei lag; prüfe, ob das Feature an der richtigen Stelle liegt."
+  },
   "result.reportfile": {
     "source": "Report this file…",
     "text": "Diese Datei melden…"
