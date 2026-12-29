@@ -425,9 +425,10 @@ pub(super) fn converted_mesh(
     let mapped = match (stood.as_deref(), ids.as_slice()) {
         _ if as_it_ends => import(feature, &ids, ctx, &mut losses)?,
         (None, _) => place(feature, &ids, ctx, &mut losses)?,
-        // It takes the name and the look of the finished body it becomes.
+        // It takes the name and the look of the finished body it becomes. Whether it is whole is
+        // asked below, for every way to import it.
         (Some([nest]), [body]) if nest.state_of.is_some() => {
-            import_history_body(feature, body, nest, true, ctx, &mut losses)?
+            import_history_body(feature, body, nest, false, ctx, &mut losses)?
         }
         // This one refuses what it doesn't write whole.
         (Some(stood), _) => import_history_bodies(feature, stood, ctx)?,
