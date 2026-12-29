@@ -208,6 +208,46 @@ pub(super) fn current_pose(record: &Value) -> Option<&Value> {
     })
 }
 
+/// Whether a design around this occurrence moved it after the design that holds it stated `pose`.
+///
+/// The reader starts from the occurrence's own current pose. Then it applies the poses that each
+/// outer design states for the parts inside a design it inserts (`contained_poses`), and these
+/// move the holders and the parts below them too. So, inside an insertion with such poses, a
+/// placement that differs from the occurrence's own pose is the outer design's word.
+fn moved_from_outside(
+    id: &str,
+    member: Option<&str>,
+    pose: &Placement3x4,
+    by_id: &BTreeMap<&str, &Value>,
+    references: &BTreeMap<&str, &Value>,
+) -> Result<bool, String> {
+    let Some(member) = member else {
+        return Ok(false);
+    };
+    let mut within = IDENTITY;
+    let mut inside = false;
+    let mut stated = false;
+    let mut at = Some(id);
+    for _ in 0..=MAX_DEPTH {
+        let Some((here, row)) = at.and_then(|id| Some((id, by_id.get(id)?))) else {
+            break;
+        };
+        inside |= here == member;
+        if inside {
+            stated |= row
+                .get("native_ref")
+                .and_then(Value::as_str)
+                .and_then(|native| references.get(native))
+                .and_then(|reference| reference.get("contained_poses")?.as_array())
+                .is_some_and(|poses| !poses.is_empty());
+        } else {
+            within = compose(&transform(row)?, &within);
+        }
+        at = row.pointer("/parent/occurrence").and_then(Value::as_str);
+    }
+    Ok(stated && !close(&within, pose))
+}
+
 /// The occurrences whose place [`select`] settled.
 #[derive(Debug, Default)]
 pub(super) struct Settled {
@@ -279,6 +319,8 @@ pub(super) fn select(
     let pasted = last_pastes(model);
     let mut unsure = Vec::<&str>::new();
     let mut contradicted = Vec::<(&str, Pose)>::new();
+    // Occurrences that an outer design moved: their placement is newer than their own pose.
+    let mut outer = BTreeSet::<String>::new();
     let mut derived = BTreeSet::<&str>::new();
     // Holders whose displayed children disagree keep their first placement.
     let mut conflicted = BTreeSet::<&str>::new();
@@ -351,6 +393,9 @@ pub(super) fn select(
             continue;
         }
         match native_transform(pose.get("transform")) {
+            Ok(pose) if moved_from_outside(id, member.as_deref(), &pose, &by_id, &references)? => {
+                outer.insert((*id).to_owned());
+            }
             Ok(pose) => {
                 current.insert(*id, Pose::Document(member, pose));
             }
@@ -368,7 +413,7 @@ pub(super) fn select(
     if mode == PartPositions::FirstPlaced || current.is_empty() {
         counts.first_placed = by_id.len() as u64;
         report.record_part_positions(mode, counts);
-        note_assumptions(document, mode, &BTreeSet::new(), &BTreeSet::new(), report);
+        note_assumptions(document, mode, &outer, &BTreeSet::new(), report);
         if mode != PartPositions::FirstPlaced {
             note_misplaced(document, &BTreeSet::new(), &pasted, report)?;
         }
@@ -472,7 +517,8 @@ pub(super) fn select(
         }
     }
     report.record_part_positions(mode, counts);
-    note_assumptions(document, mode, &accepted, &display, report);
+    outer.extend(accepted);
+    note_assumptions(document, mode, &outer, &display, report);
     note_misplaced(document, &display, &pasted, report)?;
     // Pinned holders are placed where they were first placed, so joints check them too.
     display.extend(pinned.iter().cloned());
@@ -2039,6 +2085,43 @@ mod tests {
                 [0.0, 0.0, 1.0, 0.0]
             ]
         );
+    }
+
+    #[test]
+    fn a_place_an_outer_design_states_is_kept_over_the_parts_own_older_pose() {
+        // The part's own design states 40 mm. The reader wrote `placed`, below an owner at 300 mm.
+        let place = |outer: Value, nested: Value, placed: f64, mode: crate::PartPositions| {
+            let mut document = json!({"model": {"occurrences": [
+                occurrence("outer", None, "outer-reference", 100.0),
+                occurrence("insert", Some("outer"), "reference", 1000.0),
+                occurrence("owner", Some("insert"), "owner", 300.0),
+                occurrence("child", Some("owner"), "record", placed)
+            ]}, "native": {"f3d": {"xref_references": [
+                {"id": "outer-reference", "contained_poses": outer},
+                {"id": "reference", "contained_poses": nested}
+            ], "design_component_occurrences": [
+                {"id": "record", "current_pose": {"transform": at(4.0)}}
+            ]}}});
+            select(&empty_model(), &mut document, mode, &mut Report::default()).unwrap();
+            let rows: Vec<_> = document["model"]["occurrences"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .collect();
+            world_placements(&rows).unwrap()["child"]
+        };
+        let stated = json!([{"contained_record_index": 7, "transform": at(35.0)}]);
+        for mode in [crate::PartPositions::LastShown, crate::PartPositions::Smart] {
+            // The design that inserts the part's design states its place, or one further out does.
+            for (outer, nested) in [(json!([]), stated.clone()), (stated.clone(), json!([]))] {
+                assert_eq!(place(outer, nested, 50.0, mode), at(1450.0), "{mode:?}");
+            }
+        }
+        let last = crate::PartPositions::LastShown;
+        // No outer design states a place, so the part's own pose holds.
+        assert_eq!(place(json!([]), json!([]), 50.0, last), at(1140.0));
+        // The outer design's poses left this part where its own pose has it.
+        assert_eq!(place(json!([]), stated, -260.0, last), at(1140.0));
     }
 
     #[test]

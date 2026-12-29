@@ -1172,7 +1172,8 @@ where available without Smart's checks, and first placements otherwise. Until di
 poses are bound by the decoder, this option relies on current poses, which can be stale.
 **As first placed** ignores later poses throughout. Native current-pose matrices use centimeters and are
 converted to millimeters. A pose in an inserted design is composed with that document's
-insertion. Definition-local operation poses are not used as world poses. First placements retain
+insertion. Where the design around it states later poses for the parts inside that insertion and
+these moved the part, the part keeps that place: its own pose is the older one. Definition-local operation poses are not used as world poses. First placements retain
 the decoder's existing path and component-operation placements; native current-pose records
 remain a separate selectable source.
 
