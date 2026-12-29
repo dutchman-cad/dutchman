@@ -2,7 +2,8 @@
 from pathlib import Path
 
 stage = Path(defines["stage"])
-format = "UDZO"
+# LZMA: the smallest download. Every macOS that runs Dutchman (11 and newer) opens it.
+format = "ULMO"
 filesystem = "HFS+"
 # macos-dmg.sh measures the files: dmgbuild's own estimate can be too small, and it goes on
 # when a copy then fails. The finished image is shrunk to what it holds.
@@ -27,5 +28,5 @@ text_size = 13
 icon_locations = {
     "Dutchman Convert.app": (180, 190),
     "Applications": (460, 190),
-    "Read me first.txt": (320, 332),
+    "Read me first.txt": (320, 322),
 }

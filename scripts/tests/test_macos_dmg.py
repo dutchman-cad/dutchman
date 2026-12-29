@@ -46,7 +46,7 @@ class MacosDmgTests(unittest.TestCase):
         self.assertEqual(settings["icon_size"], 112)
         self.assertEqual(settings["text_size"], 13)
         self.assertEqual(settings["size"], "100K")
-        self.assertEqual(settings["format"], "UDZO")
+        self.assertEqual(settings["format"], "ULMO")
         self.assertEqual(settings["filesystem"], "HFS+")
         self.assertEqual(settings["default_view"], "icon-view")
         for key in ("show_toolbar", "show_sidebar", "show_status_bar", "show_tab_view", "show_pathbar"):
@@ -87,7 +87,7 @@ class MacosDmgTests(unittest.TestCase):
             with path.open("wb") as stream:
                 stream.truncate(1_000_001)
         for name in ("Read me first.txt", ".DS_Store", ".VolumeIcon.icns", ".background.tiff"):
-            (folder / name).write_bytes(b"synthetic metadata")
+            (folder / name).write_bytes(b"synthetic metadata backgroundImageAlias")
         (folder / "Applications").symlink_to("/Applications")
         return app
 
@@ -103,6 +103,12 @@ class MacosDmgTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     audit.check(mount)
                 path.write_bytes(data)
+            layout = mount / ".DS_Store"
+            for bad in (b"synthetic", b"backgroundImageAlias pBBk"):
+                layout.write_bytes(bad)
+                with self.assertRaises(ValueError):
+                    audit.check(mount)
+            layout.write_bytes(b"backgroundImageAlias")
             for path in (mount / "Dutchman Sync.app", app / "Contents/MacOS/dutchman", app / "Contents/MacOS/dutchman-electronics"):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"extra")

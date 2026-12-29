@@ -16,6 +16,11 @@ def check(mount):
     backgrounds += [p for p in (mount / ".background").glob("*") if p.is_file()]
     if not any(p.stat().st_size > 0 for p in backgrounds):
         raise ValueError("Disk image is missing its background")
+    layout = (mount / ".DS_Store").read_bytes()
+    if b"backgroundImageAlias" not in layout:
+        raise ValueError("The window layout does not name the background")
+    if b"pBBk" in layout:
+        raise ValueError("The window layout has a bookmark that hides the background in Finder")
     app = mount / "Dutchman Convert.app"
     sync = app / "Contents/Library/LoginItems/Dutchman Sync.app/Contents/MacOS/DutchmanSync"
     if not sync.is_file():

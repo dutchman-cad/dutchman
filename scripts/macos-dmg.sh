@@ -220,7 +220,7 @@ tiffutil -cathidpicheck "$work/background.tiff" "$work/background@2x.tiff" \
 # Room for the files, a fifth more, and 256 MB. The checks below find a file that is missing.
 size=$(( $(du -sk "$stage" | cut -f1) * 6 / 5 + 262144 ))
 df -h "$work"
-"$work/venv/bin/dmgbuild" -s "$root/scripts/macos-dmg-settings.py" \
+"$work/venv/bin/python" "$root/scripts/build-macos-dmg.py" -s "$root/scripts/macos-dmg-settings.py" \
   -D stage="$stage" -D size="${size}K" -D background="$work/background-multi.tiff" \
   -D volume_icon="$root/crates/dutchman-gui/assets/Dutchman.icns" \
   "Dutchman Convert $label" "$out"

@@ -22,7 +22,7 @@ display's scale. The ground behind the labels stays light because Finder draws b
 a picture background in both appearances.
 
 The 640 × 500-point window has 112-point icons at (180, 190) and (460, 190), with the arrow
-between them, and the read-me below at (320, 332). The read-me has a small paper glyph within a
+between them, and the read-me below at (320, 322). The read-me has a small paper glyph within a
 transparent icon canvas, drawn by `scripts/macos-readme-icon.py`. The background includes
 outlined drag and first-open instructions. Keep the SVG geometry and positions in
 `scripts/macos-dmg-settings.py` together when changing the layout.

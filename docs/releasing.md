@@ -395,7 +395,7 @@ Linux release and nightly archives include `dutchman-web`; it needs no desktop l
 Windows and macOS archives currently leave it out: native builds of the web server have not
 yet been verified there. Build it from source on those platforms until that check is complete.
 
-`scripts/macos-dmg.sh` builds one universal app and a compressed UDZO, read-only HFS+ disk
+`scripts/macos-dmg.sh` builds one universal app and a LZMA-compressed (ULMO), read-only HFS+ disk
 image. Dutchman Sync keeps its bundle identity in
 `Dutchman Convert.app/Contents/Library/LoginItems/Dutchman Sync.app`. The single converter and
 electronics module live in the enclosing app's `Contents/Helpers`; module notices stay in
@@ -413,6 +413,8 @@ Layout uses BSD-licensed dmgbuild, with dependencies pinned in
 `scripts/macos-dmg-requirements.txt` and installed with required hashes into a disposable Python
 virtual environment. Settings live in `scripts/macos-dmg-settings.py`. No Finder session or
 Automation permission is needed. Any layout failure stops packaging.
+`scripts/build-macos-dmg.py` runs dmgbuild without its Finder bookmark to the background:
+Finder shows a plain window when it can't resolve that bookmark.
 
 The script keeps the version and electronics smoke commands and checks that enclosed Sync
 resolves the outer converter without starting a watcher. It mounts the finished image read-only
