@@ -268,7 +268,7 @@ pub(super) fn numbered(free: impl Fn(&str) -> bool) -> Option<String> {
 /// Whether the bodies the step `feature` makes can be told apart.
 fn told_apart(feature: &Value) -> bool {
     match operation_kind(feature) {
-        Some("extrude" | "revolve" | "loft" | "sweep") => true,
+        Some("extrude" | "revolve" | "loft" | "sweep" | "pattern") => true,
         Some("split_body") => super::of_fusion(feature),
         _ => false,
     }
@@ -314,8 +314,12 @@ pub(super) fn tell_apart(
     let (Some(maker), None) = (written.next(), written.next()) else {
         return;
     };
+    // A pattern of bodies adds its copies as new bodies. SolidCraft has to make as many as the
+    // source, or a solid without a name stays unnoticed.
+    let copies = super::pattern::copies(maker);
     match maker.get("operation").and_then(Value::as_str) {
         Some("new_body") => {}
+        None if copies.is_some() => {}
         Some("cut") if super::of_fusion(feature) => {
             return tell_pieces(feature, ctx, history, params, check)
         }
@@ -327,6 +331,8 @@ pub(super) fn tell_apart(
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
+        // The entry of a place a pattern skips.
+        .filter(|name| !name.is_empty())
         .map(str::to_owned)
         .collect();
     let step = feature
@@ -341,6 +347,9 @@ pub(super) fn tell_apart(
     let Some(mut made) = made(feature, &given, ctx) else {
         return;
     };
+    if copies.is_some_and(|copies| copies != made.len()) {
+        return;
+    }
     let open: BTreeSet<&str> = made
         .iter()
         .filter(|body| !body.bound)
@@ -415,7 +424,11 @@ pub(super) fn tell_apart(
     let Some(names) = in_order(&mut made, &trial, ctx) else {
         return;
     };
-    let Some(fields) = history.features.last_mut().and_then(Value::as_object_mut) else {
+    let Some(maker) = history.features.last_mut() else {
+        return;
+    };
+    let names = super::pattern::placed_names(maker, &names);
+    let Some(fields) = maker.as_object_mut() else {
         return;
     };
     fields.insert("body_names".to_owned(), json!(names));
@@ -1008,9 +1021,10 @@ fn find(
     check: &mut infer::Check<'_>,
 ) -> Result<bool, String> {
     let mut prefix = infer::prefix(history, ctx, params);
-    let fields = prefix.features.last_mut().and_then(Value::as_object_mut);
-    let fields = fields.ok_or(NOT_YET)?;
-    fields.insert("body_names".to_owned(), json!(trial));
+    let maker = prefix.features.last_mut().ok_or(NOT_YET)?;
+    let names = super::pattern::placed_names(maker, trial);
+    let fields = maker.as_object_mut().ok_or(NOT_YET)?;
+    fields.insert("body_names".to_owned(), json!(names));
     let id = fields.get("id").and_then(Value::as_u64).ok_or(NOT_YET)?;
     let replay = check.rebuilt(&prefix, id, allowed)?;
     let solids: Vec<Option<usize>> = made
@@ -1115,6 +1129,36 @@ fn in_order(made: &mut [Made], trial: &[String], ctx: &Context) -> Option<Vec<St
         .into_iter()
         .map(|name| name.or_else(|| moved.next()))
         .collect()
+}
+
+/// Names the one body `id` that `feature` made, when a later step picks it. Nothing has to tell
+/// it apart. `unnamed` is whether a body made before it has no name: SolidCraft named that one,
+/// maybe as the source names this one.
+pub(super) fn name_sole(
+    feature: &Value,
+    id: &str,
+    unnamed: bool,
+    ctx: &mut Context,
+) -> Option<String> {
+    if !picked_later(feature, &BTreeSet::from([id]), ctx) {
+        return None;
+    }
+    let own = ctx
+        .row("bodies", id)
+        .and_then(|row| row.get("name")?.as_str())
+        .filter(|name| !unnamed && !name.trim().is_empty() && !ctx.body_name_taken(name))
+        .map(str::to_owned);
+    let name =
+        own.or_else(|| numbered(|name| !ctx.body_name_taken(name) && !source_name(name, ctx)))?;
+    let sole = Made {
+        id: id.to_owned(),
+        name: name.clone(),
+        bound: false,
+        held: false,
+        solid: Some(0),
+    };
+    bind(feature, &[sole], unnamed, ctx);
+    Some(name)
 }
 
 /// Lets later steps use the names of the bodies that were found. `unnamed` is whether a body that
@@ -1270,14 +1314,16 @@ pub(super) mod tests {
                 .iter()
                 .map(|x| [("", [*x, 0.0, 0.0], [x + 10.0, 10.0, 10.0])])
                 .collect();
-            let bodies: Vec<(&str, &[Block<'_>])> = blocks
-                .iter()
-                .enumerate()
-                .map(|(at, block)| {
-                    // SolidCraft names a solid the step has no name for.
-                    let name = last["body_names"][at].as_str().unwrap_or("Extra");
-                    (name, block.as_slice())
-                })
+            // A blank name is that of a place a pattern skips. SolidCraft names a solid the step
+            // has no name for.
+            let names = last["body_names"].as_array().unwrap().iter();
+            let names = names
+                .filter_map(Value::as_str)
+                .filter(|name| !name.is_empty())
+                .chain(std::iter::repeat("Extra"));
+            let bodies: Vec<(&str, &[Block<'_>])> = names
+                .zip(&blocks)
+                .map(|(name, block)| (name, block.as_slice()))
                 .collect();
             Ok(replay(&bodies))
         }
@@ -1340,6 +1386,68 @@ pub(super) mod tests {
             assert_eq!(name(&ctx, LEFT).unwrap(), "Body 1");
             assert_eq!(name(&ctx, RIGHT).unwrap(), "Body 2");
             assert!(!ctx.unnamed_bodies);
+        }
+    }
+
+    #[test]
+    fn the_copies_of_a_body_pattern_get_the_names_of_the_solids_they_are() {
+        let source = blocks();
+        let mut model = rows(&[], &[RIGHT]);
+        model["features"][0]["definition"]["value"]["kind"] = json!("pattern");
+        let pattern = |count: &str| {
+            json!({"id": 1, "type": "pattern", "features": [], "bodies": ["Seed"],
+                "pattern": {"type": "rectangular", "count1": count}})
+        };
+        let run = |solids: [f64; 2], made: Value| {
+            let mut ctx = context(&source, &model);
+            ctx.unnamed_bodies = true;
+            let mut check = Solids(solids.to_vec(), 0);
+            let mut history = History::default();
+            history.features.push(made);
+            let feature = &model["features"][0];
+            tell_apart(feature, 0, false, &mut ctx, &mut history, &[], &mut check);
+            let found = (name(&ctx, LEFT), name(&ctx, RIGHT));
+            (
+                history.features[0]["body_names"].clone(),
+                found,
+                ctx.unnamed_bodies,
+                check.1,
+            )
+        };
+        let found = (Some("Body 1".to_owned()), Some("Body 2".to_owned()));
+        for (solids, names) in [
+            ([-50.0, 50.0], ["Body 1", "Body 2"]),
+            ([50.0, -50.0], ["Body 2", "Body 1"]),
+        ] {
+            let told = run(solids, pattern("3"));
+            assert_eq!(told, (json!(names), found.clone(), false, 1));
+        }
+        // A skipped place of a circle keeps its entry among the names.
+        let mut circle = pattern("4");
+        circle["pattern"] = json!({"type": "circular", "count": "4", "skip": [[[0, 2, 0]]]});
+        for (solids, names) in [
+            ([-50.0, 50.0], ["Body 1", "", "Body 2"]),
+            ([50.0, -50.0], ["Body 2", "", "Body 1"]),
+        ] {
+            let told = run(solids, circle.clone());
+            assert_eq!(told, (json!(names), found.clone(), false, 1));
+        }
+        // So does one of a grid, whose copies go along the second direction first.
+        let mut grid = pattern("2");
+        grid["pattern"] = json!({"type": "rectangular", "count1": "2", "dir2": [0, 1, 0],
+            "count2": "2", "skip": [[[0, 1, 0]]]});
+        let told = run([50.0, -50.0], grid);
+        assert_eq!(
+            told,
+            (json!(["Body 2", "", "Body 1"]), found.clone(), false, 1)
+        );
+        // SolidCraft would make another number of copies than the source, or repeats a step.
+        let mut step = pattern("3");
+        step["features"] = json!(["Step"]);
+        step["bodies"] = json!([]);
+        for made in [pattern("4"), pattern("2"), step] {
+            let told = run([-50.0, 50.0], made);
+            assert_eq!(told, (Value::Null, (None, None), true, 0));
         }
     }
 

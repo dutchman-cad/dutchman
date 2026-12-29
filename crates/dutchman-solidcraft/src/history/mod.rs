@@ -1593,7 +1593,8 @@ impl History {
         let mut renamed = BTreeMap::new();
         for name in names
             .iter()
-            .filter(|name| !self.default_bodies.contains_key(*name))
+            // A blank entry, for a place a pattern skips, names no body.
+            .filter(|name| !name.is_empty() && !self.default_bodies.contains_key(*name))
         {
             let mut new = name.clone();
             let mut n = 2;
@@ -8656,7 +8657,8 @@ mod tests {
     fn body_renaming_updates_modify_operands() {
         let mut history = History {
             features: vec![
-                json!({"body_names": ["Part"]}),
+                // The blank entry is that of a place a pattern skips.
+                json!({"body_names": ["Part", ""]}),
                 json!({"target": "Part", "tools": ["Part"]}),
                 json!({"bodies": ["Part"]}),
                 json!({"body": "Part"}),
@@ -8665,9 +8667,12 @@ mod tests {
             ],
             ..History::default()
         };
-        let mut taken = ["Part".to_owned()].into_iter().collect();
+        let mut taken = ["Part".to_owned(), String::new()].into_iter().collect();
         history.rename_bodies("Second", &mut taken);
-        assert_eq!(history.features[0]["body_names"], json!(["Part (Second)"]));
+        assert_eq!(
+            history.features[0]["body_names"],
+            json!(["Part (Second)", ""])
+        );
         assert_eq!(history.features[1]["target"], "Part (Second)");
         assert_eq!(history.features[1]["tools"], json!(["Part (Second)"]));
         assert_eq!(history.features[2]["bodies"], json!(["Part (Second)"]));

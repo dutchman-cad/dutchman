@@ -1,10 +1,11 @@
 //! Bodies one step made together, which the source does not tell apart.
 //!
-//! An extrude or revolve can make several new bodies at once. The source states their ids, and
-//! nothing states which of the solids has which id. A later Combine that takes all of them does
-//! not have to know: it gives the same result for every order of their names. Where another step
-//! picks one of them, or they stay in the design as kept tools, [`super::made_together`] asks a
-//! SolidCraft replay, and a group whose bodies it tells apart is dissolved.
+//! An extrude, revolve, or body pattern can make several new bodies at once. The source states
+//! their ids, and nothing states which of the solids has which id. A later Combine that takes all
+//! of them does not have to know: it gives the same result for every order of their names. Where
+//! another step picks one of them, or they stay in the design as kept tools,
+//! [`super::made_together`] asks a SolidCraft replay, and a group whose bodies it tells apart is
+//! dissolved.
 
 use serde_json::Value;
 
@@ -128,14 +129,17 @@ fn taken_later(feature: &Value, bodies: &[&str], ctx: &Context) -> bool {
     })
 }
 
-/// Names for the several new bodies of an extrude or revolve, held back from every selection
-/// until a Combine takes them all. `None`, which leaves them unnamed, when no later step does.
+/// Names for the several new bodies of an extrude, revolve, or body pattern, held back from every
+/// selection until a Combine takes them all. `None`, which leaves them unnamed, when no later step
+/// does.
 /// Where it matters which body is which, no solid gets the source's name or color of a body
 /// here: it could be another one.
 pub(super) fn form(feature: &Value, bodies: &[&str], ctx: &mut Context) -> Option<Vec<String>> {
     let step = feature.get("id").and_then(Value::as_str)?;
-    if !matches!(operation_kind(feature), Some("extrude" | "revolve"))
-        || !(2..=MAX_GROUP).contains(&bodies.len())
+    if !matches!(
+        operation_kind(feature),
+        Some("extrude" | "revolve" | "pattern")
+    ) || !(2..=MAX_GROUP).contains(&bodies.len())
         || !taken_later(feature, bodies, ctx)
     {
         return None;

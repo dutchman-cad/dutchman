@@ -136,6 +136,7 @@ pub(crate) fn map(
                     .and_then(Value::as_str)
                     .is_some_and(|name| features.iter().any(|seed| seed == name))
         });
+    let unnamed_before = ctx.unnamed_bodies;
     if copies_bodies {
         ctx.unnamed_bodies = true;
     }
@@ -215,8 +216,113 @@ pub(crate) fn map(
         if let Some(fields) = out.as_object_mut() {
             fields.insert("bodies".to_owned(), json!(bodies));
         }
+        if let Some(names) = known_names(feature, &out, unnamed_before, ctx) {
+            let names = placed_names(&out, &names);
+            if let Some(fields) = out.as_object_mut() {
+                fields.insert("body_names".to_owned(), json!(names));
+            }
+            ctx.unnamed_bodies = unnamed_before;
+        }
     }
     Ok(out)
+}
+
+/// Names for the copies the body pattern `made` makes, when a later step picks its only copy, or a
+/// later Combine takes all of them together and so needs no order. `None` leaves the copies
+/// unnamed. `unnamed` is whether a body made before them has no name.
+fn known_names(
+    feature: &Value,
+    made: &Value,
+    unnamed: bool,
+    ctx: &mut Context,
+) -> Option<Vec<String>> {
+    if ctx.target_version < crate::SolidCraftVersion::V0_69_0 {
+        return None;
+    }
+    let step = feature.get("id").and_then(Value::as_str)?;
+    let ids = ctx.states()?.proven_new_bodies(step)?;
+    if copies(made) != Some(ids.len()) {
+        return None;
+    }
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    if let [only] = ids.as_slice() {
+        return super::made_together::name_sole(feature, only, unnamed, ctx).map(|name| vec![name]);
+    }
+    super::body_groups::form(feature, &ids, ctx)
+}
+
+/// How many bodies the written pattern `made` adds, when it repeats bodies on a grid or a circle.
+pub(super) fn copies(made: &Value) -> Option<usize> {
+    let places = name_places(made)?;
+    Some(places.iter().filter(|copied| **copied).count())
+}
+
+/// The names of the bodies the written feature `made` adds, in the order it makes them, as its
+/// `body_names` state them: SolidCraft gives a place that a pattern of bodies skips an entry too,
+/// which stays blank. A name past it would otherwise go to the copy before.
+pub(super) fn placed_names(made: &Value, names: &[String]) -> Vec<String> {
+    let Some(places) = name_places(made).filter(|_| copies(made) == Some(names.len())) else {
+        return names.to_vec();
+    };
+    let mut names = names.iter().cloned();
+    let mut next = |copied: bool| if copied { names.next() } else { None };
+    places
+        .into_iter()
+        .map(|copied| next(copied).unwrap_or_default())
+        .collect()
+}
+
+/// For each entry SolidCraft reads in the `body_names` of the pattern of bodies `made`, whether
+/// there is a copy: source by source, the places after the original in their order.
+fn name_places(made: &Value) -> Option<Vec<bool>> {
+    let length = |key: &str| made.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+    let bodies = length("bodies");
+    if made.get("type").and_then(Value::as_str) != Some("pattern")
+        || bodies == 0
+        || length("features") != 0
+    {
+        return None;
+    }
+    let layout = made.get("pattern")?;
+    let count = |key: &str| layout.get(key)?.as_str()?.parse::<usize>().ok();
+    let kind = layout.get("type").and_then(Value::as_str)?;
+    // The places in the first direction, or round the circle, and in the second one.
+    let (along, across) = match kind {
+        "rectangular" if layout.get("dir2").is_some() => (count("count1")?, count("count2")?),
+        "rectangular" => (count("count1")?, 1),
+        "circular" => (count("count")?, 1),
+        _ => return None,
+    };
+    let copies = along.checked_mul(across)?.checked_sub(1)?;
+    if copies.checked_mul(bodies)? > MAX_SEEDS {
+        return None;
+    }
+    let mut copied = vec![true; copies];
+    for place in layout
+        .get("skip")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        // A skipped place, as `layout` writes it: its number of steps from the original in each
+        // direction. SolidCraft goes through the second direction first.
+        let [Value::Array(steps)] = place.as_array()?.as_slice() else {
+            return None;
+        };
+        let steps: Option<Vec<usize>> = steps
+            .iter()
+            .map(|step| usize::try_from(step.as_u64()?).ok())
+            .collect();
+        let [0, first, second] = *steps?.as_slice() else {
+            return None;
+        };
+        if first >= along || second >= across {
+            return None;
+        }
+        let at = first.checked_mul(across)?.checked_add(second)?;
+        *copied.get_mut(at.checked_sub(1)?)? = false;
+    }
+    Some(copied.repeat(bodies))
 }
 
 /// Whether `group` holds the sweeps of one source feature whose first makes a new body: the two
@@ -1355,6 +1461,143 @@ mod tests {
                 assert!(why.contains("a new body from several sketches"), "{why}");
             }
         }
+    }
+
+    #[test]
+    fn a_whole_grid_or_circle_of_bodies_has_a_known_number_of_copies() {
+        let made = |bodies: &[&str], layout: Value| {
+            copies(&json!({"type": "pattern", "features": [], "bodies": bodies, "pattern": layout}))
+        };
+        let row = json!({"type": "rectangular", "dir1": [1, 0, 0], "count1": "6"});
+        let grid = json!({"type": "rectangular", "count1": "3", "dir2": [0, 1, 0], "count2": "2"});
+        let mut circle = json!({"type": "circular", "count": "4", "angle": "360 deg"});
+        assert_eq!(made(&["A"], row.clone()), Some(5));
+        assert_eq!(made(&["A", "B"], grid.clone()), Some(10));
+        assert_eq!(made(&["A"], circle.clone()), Some(3));
+        circle["skip"] = json!([[[0, 2, 0]]]);
+        assert_eq!(made(&["A"], circle.clone()), Some(2));
+        assert_eq!(made(&["A", "B"], circle.clone()), Some(4));
+        // Each skipped place keeps its entry among the names, for each of the bodies.
+        let pattern = json!({"type": "pattern", "features": [], "bodies": ["A", "B"],
+            "pattern": circle});
+        let names = ["P", "Q", "R", "S"].map(str::to_owned);
+        assert_eq!(placed_names(&pattern, &names), ["P", "", "Q", "R", "", "S"]);
+        assert_eq!(placed_names(&pattern, &names[..3]), names[..3]);
+        for skip in [
+            json!([[[0, 4, 0]]]),
+            json!([[[0, 0, 0]]]),
+            json!([[[1, 2, 0]]]),
+        ] {
+            circle["skip"] = skip;
+            assert_eq!(made(&["A"], circle.clone()), None);
+        }
+        // A grid goes through its second direction first: here (0,1), (1,0), (1,1), (2,0), (2,1).
+        let mut holed = grid;
+        holed["skip"] = json!([[[0, 1, 0]], [[0, 2, 1]]]);
+        assert_eq!(made(&["A"], holed.clone()), Some(3));
+        let pattern =
+            json!({"type": "pattern", "features": [], "bodies": ["A"], "pattern": holed.clone()});
+        assert_eq!(placed_names(&pattern, &names[..3]), ["P", "", "Q", "R", ""]);
+        holed["skip"] = json!([[[0, 0, 2]]]);
+        assert_eq!(made(&["A"], holed), None);
+        assert_eq!(made(&["A"], json!({"type": "path", "count": "4"})), None);
+        assert_eq!(made(&[], row.clone()), None);
+        let steps = json!({"type": "pattern", "features": ["Step"], "pattern": row});
+        assert_eq!(copies(&steps), None);
+    }
+
+    #[test]
+    fn copies_a_later_combine_takes_together_get_names_without_a_replay() {
+        use crate::history::made_together::tests::{step, stored, LEFT, RIGHT};
+        let source = stored(&[(1, &[("left", -50.0), ("right", 50.0)])]);
+        let model = |tools: &[&str]| {
+            let row = |n: usize, kind: &str, value: Value| {
+                json!({"id": step(n), "ordinal": n, "outputs": [], "definition": {
+                    "kind": "operation", "value": {"kind": kind, "value": value}}})
+            };
+            let held = |bodies: Value| json!({"kind": "bodies", "value": {"bodies": bodies}});
+            json!({"bodies": [], "features": [row(1, "pattern", json!({})),
+                row(2, "combine", json!({"op": "join", "keep_tools": false, "operands": {
+                    "target": held(json!(["o"])), "tools": held(json!(tools))}}))]})
+        };
+        let made = |count: &str| {
+            json!({"type": "pattern", "features": [], "bodies": ["Seed"],
+                "pattern": {"type": "rectangular", "count1": count}})
+        };
+        let names = |tools: &[&str], count: &str, version| {
+            let model = model(tools);
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            ctx.target_version = version;
+            let names = known_names(&model["features"][0], &made(count), false, &mut ctx);
+            assert_eq!(ctx.body_groups.len(), usize::from(names.is_some()));
+            names
+        };
+        let new = crate::SolidCraftVersion::V0_69_0;
+        assert_eq!(
+            names(&[LEFT, RIGHT], "3", new).unwrap(),
+            ["Body 1", "Body 2"]
+        );
+        // One of them alone, another number of copies, or a target without the names.
+        assert_eq!(names(&[LEFT], "3", new), None);
+        assert_eq!(names(&[LEFT, RIGHT], "4", new), None);
+        let old = crate::SolidCraftVersion::V0_68_0;
+        assert_eq!(names(&[LEFT, RIGHT], "3", old), None);
+    }
+
+    #[test]
+    fn a_mapped_body_pattern_names_only_the_copies_it_knows() {
+        use crate::history::made_together::tests::{step, stored, LEFT, RIGHT};
+        let run = |made: &[(&str, f64)], tools: &[&str], keep: bool, unnamed: bool| {
+            let source = stored(&[(1, made)]);
+            let row = |n: usize, kind: &str, value: Value| {
+                json!({"id": step(n), "ordinal": n, "outputs": [], "definition": {
+                    "kind": "operation", "value": {"kind": kind, "value": value}}})
+            };
+            let held = |bodies: Value| json!({"kind": "bodies", "value": {"bodies": bodies}});
+            let definition = json!({"seeds": [{"kind": "bodies",
+                    "value": {"kind": "bodies", "value": ["seed"]}}],
+                "pattern": {"kind": "linear", "direction": {"x": 1.0, "y": 0.0, "z": 0.0},
+                    "spacing": 20.0, "count": made.len() + 1, "omitted_instances": [],
+                    "symmetric": false}});
+            let model = json!({
+                "bodies": [{"id": LEFT, "name": "Left"}, {"id": RIGHT, "name": "Body 1"}],
+                "features": [row(1, "pattern", definition.clone()),
+                    row(2, "combine", json!({"op": "cut", "keep_tools": keep, "operands": {
+                        "target": held(json!(["o"])), "tools": held(json!(tools))}}))]});
+            let mut ctx = Context::testing(&model);
+            ctx.set_source(&source);
+            ctx.target_version = crate::SolidCraftVersion::V0_69_0;
+            ctx.named_bodies
+                .push(("seed".to_owned(), "Seed".to_owned()));
+            ctx.unnamed_bodies = unnamed;
+            let out = map(
+                &model["features"][0],
+                &definition,
+                &mut ctx,
+                &mut Vec::new(),
+            )
+            .unwrap();
+            let bound = ctx.named_bodies.iter().skip(1).cloned().collect::<Vec<_>>();
+            (out["body_names"].clone(), bound, ctx.unnamed_bodies)
+        };
+        let two = [("left", -50.0), ("right", 50.0)];
+        // The source's names could go to the wrong copy, so neither is used, nor taken by another.
+        let (names, bound, open) = run(&two, &[LEFT, RIGHT], true, false);
+        assert_eq!((names, open), (json!(["Body 2", "Body 3"]), false));
+        assert!(bound.is_empty());
+        // One of two copies, which only a replay could show.
+        let (names, _, open) = run(&two, &[LEFT], true, false);
+        assert_eq!((names, open), (Value::Null, true));
+        // The only copy is certain, and so is its name, unless SolidCraft named a body before it.
+        for (unnamed, name) in [(false, "Left"), (true, "Body 2")] {
+            let (names, bound, open) = run(&two[..1], &[LEFT], true, unnamed);
+            assert_eq!((names, open), (json!([name]), unnamed));
+            assert_eq!(bound, [(LEFT.to_owned(), name.to_owned())]);
+        }
+        // Nothing picks it.
+        let (names, _, open) = run(&two[..1], &["o"], true, false);
+        assert_eq!((names, open), (Value::Null, true));
     }
 
     #[test]
