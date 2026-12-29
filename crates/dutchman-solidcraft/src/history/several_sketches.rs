@@ -1,4 +1,4 @@
-//! One source sweep over several whole sketches, or a cut from several open chains of one
+//! One source sweep over several sketches or regions of them, or a cut from several open chains of one
 //! sketch, written as one sweep for each sketch or chain.
 use dutchman_core::{Report, Severity};
 use serde_json::{json, Value};
@@ -11,7 +11,7 @@ use super::{
 const MAX_SWEEPS: usize = 256;
 const ONE_SIDE: &str = "it states one material side for all its sketches; Dutchman used that side for each open sketch, and the areas of all sketches are taken together";
 const EACH_CHAIN: &str = "its profile holds separate open lines or chains: Dutchman cuts each one along its own extension on the stated side, and the cuts are taken together";
-const AREAS_ADDED: &str = "its profile is several whole sketches: Dutchman sweeps each one and adds their areas together, also where one sketch lies inside another";
+const AREAS_ADDED: &str = "its profile lies in several sketches: Dutchman sweeps the part in each sketch and adds the areas together, also where one lies inside another";
 
 /// `feature` with one sweep for each open chain, when it is a cut whose one sketch holds
 /// several. Each chain cuts along its own extensions, so the chains share no region.
@@ -97,7 +97,7 @@ fn recipes(feature: &Value, ctx: &Context) -> Result<Vec<Value>, String> {
         return Err(malformed.into());
     };
     if more.is_empty() || more.len() >= MAX_SWEEPS {
-        return Err("its number of whole-sketch profiles is not supported yet".into());
+        return Err("its number of profiles in several sketches is not supported yet".into());
     }
     let mut recipes = vec![first];
     recipes.extend(more);
@@ -106,7 +106,7 @@ fn recipes(feature: &Value, ctx: &Context) -> Result<Vec<Value>, String> {
         .flat_map(|recipe| by_chain(recipe, ctx))
         .collect();
     if recipes.len() > MAX_SWEEPS {
-        return Err("its number of whole-sketch profiles is not supported yet".into());
+        return Err("its number of profiles in several sketches is not supported yet".into());
     }
     for recipe in &recipes {
         if recipe.get("kind").and_then(Value::as_str) != Some(family) {

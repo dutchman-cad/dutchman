@@ -1,19 +1,22 @@
-//! Extrudes and revolves whose profile is several whole sketches in one plane.
+//! Extrudes and revolves whose profile lies in several sketches of one plane: whole sketches,
+//! or regions of them.
 //!
 //! The source has one feature. It becomes one row: the sweep of the first sketch, with the
 //! sweeps of the other sketches in `additional_sweeps`. One row keeps the count of source
 //! features, the suppression and the owner of the parameters.
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 
-use super::json::{kind, payload};
+use super::json::{kind, payload, text};
 use super::parameters::Binder;
 use super::sketch::Sketches;
 use super::Plan;
 
 const MAX_SKETCHES: usize = 256;
 
-/// The row of `operation` when its profile names two or more different whole sketches;
-/// `None` for every other operation.
+/// The row of `operation` when its profile lies in two or more different sketches; `None` for
+/// every other operation.
 pub(super) fn project(
     operation: &Value,
     feature: &str,
@@ -27,42 +30,74 @@ pub(super) fn project(
     let picks = operation
         .pointer("/value/profile/picks/value")?
         .as_array()?;
-    let mut named: Vec<&Value> = Vec::new();
+    // The picks of each sketch, in the order in which the source first names the sketches.
+    let mut named: Vec<(&str, Vec<&Value>)> = Vec::new();
     for pick in picks {
-        if pick.pointer("/target/kind").and_then(Value::as_str) != Some("sketch") {
+        let Some(id) = picked_sketch(pick) else {
             continue;
-        }
-        // A sketch picked twice is swept once.
-        if named
-            .iter()
-            .all(|known| known.get("target") != pick.get("target"))
-        {
-            named.push(pick);
+        };
+        let sketch = sketches.resolve(id).unwrap_or(id);
+        match named.iter_mut().find(|(known, _)| *known == sketch) {
+            Some((_, group)) => group.push(pick),
+            None => named.push((sketch, vec![pick])),
         }
         if named.len() > MAX_SKETCHES {
             return Some(Err(
-                "its profile names too many whole sketches; not supported yet".into(),
+                "its profile names too many sketches; not supported yet".into(),
             ));
         }
     }
     if named.len() < 2 {
         return None;
     }
-    let plain = picks.iter().all(|pick| {
-        pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch")
-            && pick.as_object().is_some_and(|fields| fields.len() == 1)
-    });
+    let regions = picks.iter().all(is_region);
+    let plain = regions
+        || picks.iter().all(|pick| {
+            pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch")
+                && pick.as_object().is_some_and(|fields| fields.len() == 1)
+        });
     if !plain {
         return Some(Err(
-            "a profile of whole sketches together with other picks is not supported yet".into(),
+            "a profile in several sketches that mixes whole sketches, regions, or other picks is not supported yet"
+                .into(),
         ));
     }
-    Some(sweeps(operation, &named, feature, plan, sketches, binder))
+    // A sketch or a region picked twice is swept once.
+    let mut seen = BTreeSet::new();
+    let groups: Vec<Vec<&Value>> = named
+        .into_iter()
+        .map(|(_, mut group)| {
+            group.retain(|pick| seen.insert(pick.get("target").map(Value::to_string)));
+            group
+        })
+        .filter(|group| !group.is_empty())
+        .collect();
+    Some(sweeps(
+        operation, &groups, regions, feature, plan, sketches, binder,
+    ))
+}
+
+/// The sketch that a pick takes, whole or one region of it.
+fn picked_sketch(pick: &Value) -> Option<&str> {
+    let target = pick.get("target")?;
+    match kind(target)? {
+        "sketch" => payload(target).as_str(),
+        "sketch_region" | "sketch_loop_region" => text(payload(target), "sketch"),
+        _ => None,
+    }
+}
+
+fn is_region(pick: &Value) -> bool {
+    matches!(
+        pick.pointer("/target/kind").and_then(Value::as_str),
+        Some("sketch_region" | "sketch_loop_region")
+    )
 }
 
 fn sweeps(
     operation: &Value,
-    named: &[&Value],
+    groups: &[Vec<&Value>],
+    regions: bool,
     feature: &str,
     plan: &Plan,
     sketches: &Sketches<'_>,
@@ -72,11 +107,11 @@ fn sweeps(
     let mut rows = Vec::new();
     let mut dependencies = Vec::new();
     let mut plane = None;
-    for pick in named {
+    for picks in groups {
         let mut single = operation.clone();
         *single
             .pointer_mut("/value/profile/picks/value")
-            .ok_or("its profile picks are missing")? = json!([pick]);
+            .ok_or("its profile picks are missing")? = json!(picks);
         let operands = payload(&single);
         let (id, _) = super::ops::profile(operands.get("profile"), feature, plan, sketches)?;
         let frame = sketches
@@ -86,7 +121,7 @@ fn sweeps(
         let first = *plane.get_or_insert(frame);
         if !same_plane(first, frame) {
             return Err(
-                "its whole-sketch profiles are not in one plane with the same normal; not supported yet"
+                "its profiles in several sketches are not in one plane with the same normal; not supported yet"
                     .into(),
             );
         }
@@ -106,6 +141,10 @@ fn sweeps(
             super::ops::revolve(operands, feature, plan, sketches, binder)?
         };
         let value = row.get_mut("value").ok_or("its sweep recipe is missing")?;
+        // The stated side belongs to open curves, and a region has none.
+        if regions && value.get("open_side").is_some() {
+            return Err("regions of several sketches with a stated side for open curves are not supported yet".into());
+        }
         let op = value.get("op").and_then(Value::as_str);
         // The intersection with each sweep in turn is not the intersection with all of them.
         if !matches!(op, Some("join" | "cut" | "new_body")) {
@@ -115,7 +154,20 @@ fn sweeps(
             );
         }
         let new_body = op == Some("new_body");
+        // Regions that lie apart can each make a body, and nothing here says how many there are.
+        if regions && new_body {
+            return Err(
+                "a new body from regions of several sketches is not supported yet; a join or a cut is"
+                    .into(),
+            );
+        }
         let extent = value.get("extent").filter(|_| extrude);
+        if regions && extent.is_some_and(ends_next) {
+            return Err(
+                "regions of several sketches that end at the next face are not supported yet"
+                    .into(),
+            );
+        }
         if extent.is_some_and(ends_next) {
             if op != Some("cut") {
                 return Err("a join or a new body from several sketches that ends at the next face is not supported yet; only a cut is".into());
@@ -308,12 +360,85 @@ mod tests {
         assert_eq!(more["value"]["op"], "join");
     }
 
+    /// A pick of the whole outline of the square in sketch `n`, as a region.
+    fn region(n: u32) -> Value {
+        let outer: Vec<Value> = (0..4)
+            .map(|k| json!({"entity":format!("test:design:sketch-entity#{n}{k}")}))
+            .collect();
+        json!({"target":{"kind":"sketch_region","value":{
+            "sketch":sketch_id(n),"region":{"outer":outer,"holes":[]}}}})
+    }
+
+    #[test]
+    fn regions_of_two_sketches_share_the_extent_and_the_operation() {
+        let through = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"through_all"}});
+        for (picks, op) in [
+            // The region picked twice adds nothing.
+            (vec![region(1), region(2), region(1)], "cut"),
+            (vec![region(1), region(2)], "join"),
+        ] {
+            let operation = extrude(1, Some(through.clone()), apply(op));
+            let (row, dependencies) = run(operation, &picks, 0.0).unwrap();
+            assert_eq!(dependencies, [feature_id(1), feature_id(2)]);
+            let more = row["value"]["additional_sweeps"].as_array().unwrap();
+            assert_eq!(more.len(), 1);
+            assert_eq!(more[0]["value"]["extent"], row["value"]["extent"]);
+            assert_eq!(more[0]["value"]["direction"], row["value"]["direction"]);
+            assert_eq!([&row["value"]["op"], &more[0]["value"]["op"]], [op, op]);
+            let held = [&row, &more[0]].map(|row| row["value"]["profile"].to_string());
+            for (n, held) in [1, 2].into_iter().zip(&held) {
+                assert!(held.contains(&sketch_id(n)), "{held}");
+                assert!(!held.contains(&sketch_id(3 - n)), "{held}");
+            }
+        }
+    }
+
+    #[test]
+    fn regions_beside_unread_picks_or_unproven_ends_are_refused() {
+        let refused = |operation: Value, picks: &[Value], reason: &str| {
+            let why = run(operation, picks, 0.0).unwrap_err();
+            assert!(why.contains(reason), "{why}");
+        };
+        let both = [region(1), region(2)];
+        let native = json!({"target":{"kind":"native","value":{}},"native":"a stored record"});
+        let cut = || extrude(1, Some(blind(3.0)), apply("cut"));
+        // A part of the profile that was not read must not be left out of the cut.
+        refused(cut(), &[region(1), region(2), native], "other picks");
+        // A whole sketch can have several profiles, and then needs a check of its own.
+        for mixed in [[region(1), pick(2)], [pick(1), region(2)]] {
+            refused(cut(), &mixed, "mixes whole sketches");
+        }
+        refused(
+            extrude(1, Some(blind(3.0)), new_body()),
+            &both,
+            "a new body",
+        );
+        refused(
+            revolve(1, blind(std::f64::consts::TAU)),
+            &both,
+            "a new body",
+        );
+        let next = json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"next"}});
+        refused(extrude(1, Some(next), apply("cut")), &both, "next face");
+        let mut sided = cut();
+        sided["value"]["native_options"]["solidedge:open-profile-side"] =
+            json!({"kind":"text","value":{"kind":"literal","value":"right"}});
+        refused(sided, &both, "open curves");
+    }
+
     #[test]
     fn one_sketch_keeps_its_ordinary_row() {
         let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
         let native = json!({"target":{"kind":"native"},"native":"a stored record"});
-        for picks in [vec![pick(1)], vec![pick(1), pick(1)], vec![pick(1), native]] {
+        for picks in [
+            vec![pick(1)],
+            vec![pick(1), pick(1)],
+            vec![pick(1), native.clone()],
+            vec![region(1), region(1)],
+            vec![region(1), native],
+        ] {
             let mut operation = extrude(1, Some(blind(3.0)), new_body());
             operation["value"]["profile"]["picks"]["value"] = json!(picks);
             assert!(project(

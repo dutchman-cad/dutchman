@@ -45226,6 +45226,90 @@ fn solidcraft_cuts_the_union_of_two_sketches_with_open_profiles() {
     }
 }
 
+/// The model of [`two_sketch_cut`] with one picked region for each sketch: the first four lines
+/// of each. The line after them, which only joins the squares of a sketch, is dropped.
+fn two_region_cut(sketches: [&[[f64; 2]]; 2], ring: &[[f64; 2]]) -> Model {
+    let model = two_sketch_cut("left", sketches, ring);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut picks = Vec::new();
+    for n in 0..2 {
+        let mut lines = Vec::new();
+        let mut sketch = String::new();
+        wire["design"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|entity| {
+                let owner = entity["sketch"].as_str().unwrap();
+                if !owner.contains(&format!("profile{n}")) {
+                    return true;
+                }
+                sketch = owner.to_owned();
+                lines.push(json!({"entity": entity["id"]}));
+                lines.len() != 5
+            });
+        picks.push(json!({"target":{"kind":"sketch_region","value":{
+            "sketch":sketch,"region":{"outer":lines[..4],"holes":[]}}}}));
+    }
+    let cut = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "Two cuts")
+        .unwrap();
+    let operation = &mut cut["definition"]["operation"]["value"];
+    operation["native_options"]
+        .as_object_mut()
+        .unwrap()
+        .remove("solidedge:open-profile-side");
+    operation["profile"]["picks"]["value"] = json!(picks);
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap().into(),
+        ..model
+    }
+}
+
+#[test]
+fn solidcraft_cuts_the_picked_regions_of_two_sketches() {
+    let Some(cli) = solidcraft() else { return };
+    // The first sketch also holds a square in the middle of the cube, which is not picked.
+    let first: &[[f64; 2]] = &[
+        [0.0, 0.0],
+        [2.0, 0.0],
+        [2.0, 2.0],
+        [0.0, 2.0],
+        [0.0, 0.0],
+        [4.0, 4.0],
+        [6.0, 4.0],
+        [6.0, 6.0],
+        [4.0, 6.0],
+        [4.0, 4.0],
+    ];
+    let second: &[[f64; 2]] = &[[8.0, 0.0], [10.0, 0.0], [10.0, 2.0], [8.0, 2.0], [8.0, 0.0]];
+    let left = [
+        [2.0, 0.0],
+        [8.0, 0.0],
+        [8.0, 2.0],
+        [10.0, 2.0],
+        [10.0, 10.0],
+        [0.0, 10.0],
+        [0.0, 2.0],
+        [2.0, 2.0],
+    ];
+    let model = two_region_cut([first, second], &left);
+    let (bytes, report) = written_with(&model, &outside_replay_writer(&cli));
+    assert!(
+        history_line(&report).starts_with("5 of 5 features rebuilt"),
+        "{report:?}"
+    );
+    assert!(
+        format!("{report:?}").contains("its profile lies in several sketches"),
+        "{report:?}"
+    );
+    let got = volumes(&cli, &bytes);
+    assert_eq!(got.len(), 1);
+    assert!((got[0] - 920.0).abs() < 1e-3, "{got:?}");
+}
+
 #[test]
 fn solidcraft_refuses_two_open_cuts_that_differ_from_the_stored_result() {
     let Some(cli) = solidcraft() else { return };
