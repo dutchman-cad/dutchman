@@ -10,12 +10,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::design::dimension::Dimension;
-use cadmpeg_ir::design::feature::{FeatureOperation, Link, StoredOrigin};
+use cadmpeg_ir::design::feature::{Feature, FeatureOperation, Link, StoredOrigin};
 use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
 use super::shared_bodies::Finals;
-use super::{poses, strings};
+use super::{consumed, poses, strings};
 use crate::design_history::moved_body::{picked_body, source_picks, within_design, Moved};
 use crate::design_history::states::StateIndex;
 use crate::design_history::ScopeHistory;
@@ -30,8 +30,11 @@ const SEVERAL_PARTS: &str = "the moved body is in several parts";
 const UNPLACED: &str = "the file doesn't state where the move put the body";
 const ELSEWHERE: &str = "the body was moved into a component that stands elsewhere";
 const LEFT_BEHIND: &str = "a step before the move also changes a body that was not moved";
-const USED: &str = "a step that stays behind uses the body";
-const OTHER_TIMELINE: &str = "steps of another timeline changed the body before the move";
+const USED: &str = "a step that stays behind uses the body or a step that built it";
+const WITH_OTHERS: &str =
+    "a step after the move changes the body together with a body of another part";
+const UNSHOWN_STEP: &str = "the stored states don't show what a step that uses the body does to it";
+const OTHER_TIMELINE: &str = "steps of another timeline change the body too";
 const UNPROVEN: &str =
     "the stored states don't show everything that a step before the move changes";
 const NO_STEPS: &str = "the file doesn't show which steps built the body";
@@ -46,6 +49,8 @@ pub(super) struct Move {
     pub paste: String,
     /// The definition that holds them now.
     pub part: String,
+    /// The component of the step that made the bodies: the one the move took them from.
+    pub home: String,
     pub moved: Moved,
     /// Every identity of the moved bodies, and of the bodies used up in building them.
     pub bodies: BTreeSet<String>,
@@ -246,7 +251,7 @@ fn follow(
         }
         ends.extend(end);
     }
-    let part = {
+    let (part, part_bodies) = {
         let mut parts = ir
             .model
             .product_definitions
@@ -262,33 +267,41 @@ fn follow(
         {
             return Err(UNFOLLOWED);
         }
-        part.id.as_str().to_owned()
+        let bodies: BTreeSet<&str> = part.bodies.iter().map(|body| body.as_str()).collect();
+        (part.id.as_str().to_owned(), bodies)
     };
     let history = histories.get(paste.history).ok_or(NO_STEPS)?;
-    // A body that its own component takes again is no move: its steps are there already.
-    let here = |step: &str| {
-        let feature = ir
-            .design
-            .features
-            .iter()
-            .find(|row| row.id.as_str() == step);
-        let owner = feature
-            .and_then(|row| row.component.as_ref())
-            .map_or(history.definition.as_str(), |id| id.as_str());
+    let features: BTreeMap<&str, &Feature> = ir
+        .design
+        .features
+        .iter()
+        .map(|feature| (feature.id.as_str(), feature))
+        .collect();
+    let owner = |step: &str| {
+        features
+            .get(step)
+            .and_then(|feature| feature.component.as_ref())
+            .map_or(history.definition.as_str(), |id| id.as_str())
+    };
+    let in_part = |step: &str| {
+        let owner = owner(step);
         part == owner || part.strip_suffix("/stored-frame") == Some(owner)
     };
-    if history
+    // The steps that worked on the body itself before the move.
+    let built: Vec<&str> = history
         .members
         .iter()
         .take(paste.at)
-        .filter(|step| here(step))
-        .any(|step| {
+        .map(String::as_str)
+        .filter(|step| {
             shown
                 .changed(step)
                 .iter()
                 .any(|body| paste.all.contains(*body))
         })
-    {
+        .collect();
+    // A body that its own component takes again is no move: its steps are there already.
+    if !built.is_empty() && built.iter().all(|step| in_part(step)) {
         return Ok(None);
     }
     let transform = paste.link.transform.ok_or(UNPLACED)?;
@@ -324,9 +337,7 @@ fn follow(
     {
         return Err(LEFT_BEHIND);
     }
-    if steps.is_empty() {
-        return Err(NO_STEPS);
-    }
+    let home = built.first().map(|step| owner(step)).ok_or(NO_STEPS)?;
     if steps
         .iter()
         .any(|step| !shown.settled.contains(*step) && !shown.opened.contains_key(*step))
@@ -340,42 +351,66 @@ fn follow(
         .skip(paste.at)
         .map(String::as_str)
         .collect();
+    let rolled_back = |id: &str| {
+        histories
+            .iter()
+            .any(|history| history.rolled_back.contains(id))
+    };
+    // The sketches that such a step draws itself go with it.
+    let sketches: BTreeSet<&str> = ir
+        .design
+        .sketches
+        .iter()
+        .filter(|sketch| steps.contains(sketch.owner.as_str()))
+        .map(|sketch| sketch.id.as_str())
+        .collect();
     for feature in &ir.design.features {
         let id = feature.id.as_str();
-        if id == paste.id || steps.contains(id) {
+        if id == paste.id
+            || steps.contains(id)
+            || feature.suppressed == Some(Dimension::Literal(true))
+            || rolled_back(id)
+        {
             continue;
         }
+        let after = later.contains(id);
         let changed = shown.changed(id);
         if changed.is_empty() {
-            continue;
-        }
-        // What works on the moved body alone, after the move, is the new component's.
-        let works_on_moved = changed.iter().all(|body| ends.contains(*body));
-        if works_on_moved && later.contains(id) {
-            continue;
-        }
-        if changed.iter().any(|body| bodies.contains(*body)) {
-            return Err(if later.contains(id) {
-                LEFT_BEHIND
-            } else {
-                OTHER_TIMELINE
-            });
+            // After the move, a step of the new component is in the part with the body.
+            if consumed::changes_none(feature) || (after && in_part(id)) {
+                continue;
+            }
+        } else {
+            // What works only on bodies of the part, after the move, is for the part to rebuild.
+            let on_part = |body: &&str| part_bodies.contains(*body) || bodies.contains(*body);
+            if after && changed.iter().all(on_part) {
+                continue;
+            }
+            if changed.iter().any(|body| bodies.contains(*body)) {
+                return Err(if after { WITH_OTHERS } else { OTHER_TIMELINE });
+            }
         }
         let row = serde_json::to_value(&feature.definition).map_err(|_| USED)?;
         let mut named = Vec::new();
         strings(&row, &mut named);
         let uses = named.iter().any(|name| {
             steps.contains(*name)
+                || sketches.contains(*name)
                 || (shown.holders)(name)
                     .iter()
                     .any(|body| bodies.contains(body))
         });
         if uses {
-            return Err(USED);
+            return Err(if changed.is_empty() {
+                UNSHOWN_STEP
+            } else {
+                USED
+            });
         }
     }
     Ok(Some(Move {
         paste: paste.id.to_owned(),
+        home: home.to_owned(),
         part,
         moved: Moved {
             from,

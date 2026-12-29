@@ -1310,3 +1310,26 @@ fn a_part_that_builds_a_moved_body_is_compared_with_that_body_before_the_move() 
     let first = states.after(&part, &feature_id(1)).unwrap();
     assert_eq!(ids(&first), [CUBE, SECOND]);
 }
+
+#[test]
+fn a_component_is_not_asked_for_a_body_whose_steps_went_to_another_part() {
+    const SECOND: &str = "synthetic:second:body#0";
+    let whole = model(chain());
+    let states = states(&whole, &[]);
+    let mut part = whole.clone();
+    part.ir.fragment = true;
+    let first = states.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(ids(&first), [CUBE, SECOND]);
+    let given = |part: &str| {
+        let mut found = crate::assembly::consumed::StepBodies::default();
+        found.given.insert(SECOND.to_owned(), part.to_owned());
+        found
+    };
+    whole.ir.keep_step_bodies(given(OTHER));
+    let first = states.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(ids(&first), [CUBE]);
+    // The part that took them holds the body.
+    whole.ir.keep_step_bodies(given(SCOPE));
+    let first = states.after(&part, &feature_id(1)).unwrap();
+    assert_eq!(ids(&first), [CUBE, SECOND]);
+}

@@ -274,6 +274,17 @@ impl<'a> DesignStates<'a> {
             .filter_map(crate::design_history::moved_body::moved)
             .flat_map(|moved| moved.all)
             .collect();
+        // A body whose steps went to another part with it. This component builds it no more.
+        let kept = self.design.ir.step_bodies();
+        let given_away = |held: &Held| {
+            wanted.is_some_and(|wanted| {
+                held.owner == wanted
+                    && kept
+                        .as_ref()
+                        .and_then(|kept| kept.given.get(&held.body.id))
+                        .is_some_and(|part| part != wanted)
+            })
+        };
         // A state gives each body its owner now. One that came into the component later was not
         // built by the component's own features, so its history can't be expected to hold it.
         let built = |held: &Held| {
@@ -286,7 +297,7 @@ impl<'a> DesignStates<'a> {
         // one that nothing says the part built, or another's that the part may have built.
         let doubtful = |held: &Held| {
             wanted.is_some_and(|wanted| {
-                if moved.contains(&held.body.id) {
+                if moved.contains(&held.body.id) || given_away(held) {
                     false
                 } else if held.owner == wanted {
                     !built(held)
@@ -303,7 +314,9 @@ impl<'a> DesignStates<'a> {
                 .filter(|held| {
                     wanted.is_none_or(|wanted| {
                         moved.contains(&held.body.id)
-                            || held.owner == wanted && (!step.owners_unsure || built(held))
+                            || held.owner == wanted
+                                && !given_away(held)
+                                && (!step.owners_unsure || built(held))
                     })
                 })
                 .map(|held| held.body(&self.design.ir))

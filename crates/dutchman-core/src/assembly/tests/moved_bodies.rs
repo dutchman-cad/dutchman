@@ -114,12 +114,29 @@ fn design_with(case: Case) -> Model {
     model
 }
 
-/// The slice of the component `definition`, which holds `body`.
+/// The slice of the component `definition`, which holds `body`. Every step can be placed.
 fn part(model: &Model, definition: &str, body: &str) -> Model {
+    let (part, declined) = sliced(model, definition, body);
+    assert!(declined.is_empty(), "{declined:?}");
+    part
+}
+
+/// The slice of the component `definition`, which holds `body`, and the steps left out of it.
+fn sliced(model: &Model, definition: &str, body: &str) -> (Model, Vec<String>) {
     let mut document = placed_document(model);
     for row in document["model"]["features"].as_array_mut().unwrap() {
-        let brought = row["id"] == design::feature_id(3);
-        row["product_definition"] = json!(if brought { BLOCK } else { OTHER });
+        // A sketch that a step owns has a row of its own, with an id made from the step's.
+        let id = row["id"].as_str().unwrap();
+        let step = id.split("/sketch/").next().unwrap();
+        let owner = model
+            .ir
+            .design
+            .features
+            .iter()
+            .find(|feature| feature.id.as_str() == step)
+            .and_then(|feature| feature.component.as_ref())
+            .map(|component| component.as_str().to_owned());
+        row["product_definition"] = json!(owner.unwrap());
     }
     let slices = slicing::Index::value(&document).unwrap();
     let part = slice(
@@ -132,9 +149,70 @@ fn part(model: &Model, definition: &str, body: &str) -> Model {
     )
     .unwrap();
     let declined = slices.declined.lock().unwrap();
-    assert!(declined.is_empty(), "{declined:?}");
+    let steps = declined.iter().map(|(_, step, _)| step.clone()).collect();
     drop(declined);
-    part
+    (part, steps)
+}
+
+/// `model` with a step 4 of `component` after the move, drawn with the sketch of step 1. The
+/// state stored after it states `changed` anew; without any, no state shows what it changes.
+fn with_a_later_step(model: &Model, component: &str, changed: &[&str]) -> Model {
+    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+    let mut step = design::feature(
+        4,
+        "Later",
+        design::extrude(1, Some(design::blind(1.0)), design::cut()),
+    );
+    step["component"] = json!(component);
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(step);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind": "feature", "value": design::feature_id(4)}));
+    if !changed.is_empty() {
+        let template = wire["geometry"]["bodies"][0].clone();
+        let bodies: Vec<Value> = changed
+            .iter()
+            .map(|id| {
+                let mut body = template.clone();
+                body["id"] = json!(id);
+                body["name"] = json!("Changed later");
+                body
+            })
+            .collect();
+        let states = wire["design"]["evaluations"].as_array_mut().unwrap();
+        let mut state = states[2].clone();
+        state["content"]["base"] = json!({"kind": "evaluation", "value": state["id"]});
+        state["id"] = json!("test:design:evaluation#4");
+        state["of"]["value"]["value"]["value"] = json!(design::feature_id(4));
+        state["content"]["delta"]["records"]["bodies"] = json!(bodies);
+        state["content"]["delta"]["removed"] = json!([]);
+        states.push(state);
+    }
+    let mut later = model.clone();
+    *later.ir = crate::test_products::read(&wire);
+    later
+}
+
+/// `model` with step 2, the pocket, in `component`.
+fn pocket_of(model: &Model, component: &str) -> Model {
+    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+    for row in wire["design"]["features"].as_array_mut().unwrap() {
+        if row["id"] == design::feature_id(2) {
+            row["component"] = json!(component);
+        }
+    }
+    let definitions = wire["model"]["product_definitions"].as_array_mut().unwrap();
+    if !definitions.iter().any(|row| row["id"] == component) {
+        definitions
+            .push(json!({"id": component, "kind": "part", "bodies": [], "bom_properties": {}}));
+    }
+    let mut other = model.clone();
+    *other.ir = crate::test_products::read(&wire);
+    other
 }
 
 fn moves(model: &Model) -> crate::assembly::moved_bodies::Moves {
@@ -362,4 +440,82 @@ fn a_step_that_no_part_holds_says_its_body_was_moved() {
             assert!(step.reason.contains(why), "{}", step.reason);
         }
     }
+}
+
+#[test]
+fn a_step_of_the_new_component_before_the_move_goes_along() {
+    let model = pocket_of(&design_with(MOVED), BLOCK);
+    let block = part(&model, BLOCK, PASTED);
+    let with = &block.configuration_geometry[crate::WITH_VISITING_STEPS];
+    let ids = design_feature_ids(with);
+    let at = |n: u32| {
+        let id = design::feature_id(n);
+        ids.iter().position(|other| *other == id).unwrap()
+    };
+    assert!(at(1) < at(2) && at(2) < at(3), "{ids:?}");
+    assert_eq!(bodies_of(with, 3), json!([]));
+}
+
+#[test]
+fn a_step_of_a_further_component_without_a_known_place_keeps_the_solid() {
+    let model = pocket_of(&design_with(MOVED), "f3d:model:component#third");
+    let (block, declined) = sliced(&model, BLOCK, PASTED);
+    assert_eq!(declined, [design::feature_id(2)]);
+    // All of the steps join the part, or none.
+    assert!(block.configuration_geometry.is_empty());
+    assert_eq!(bodies_of(&block.ir, 3), json!([PASTED]));
+}
+
+#[test]
+fn a_later_step_keeps_the_solid_only_when_it_works_outside_the_part() {
+    let paste = design::feature_id(3);
+    let model = design_with(MOVED);
+    let refused = |component: &str, changed: &[&str]| {
+        moves(&with_a_later_step(&model, component, changed))
+            .refused
+            .get(&paste)
+            .copied()
+    };
+    // The part's own later steps are its own, whether or not a state shows what they change.
+    assert_eq!(refused(BLOCK, &[PASTED]), None);
+    assert_eq!(refused(BLOCK, &[]), None);
+    assert_eq!(
+        refused(BLOCK, &[PASTED, STAYS]),
+        Some("a step after the move changes the body together with a body of another part")
+    );
+    // Step 4 is drawn with the sketch of step 1, which would go with the body.
+    assert_eq!(
+        refused(OTHER, &[STAYS]),
+        Some("a step that stays behind uses the body or a step that built it")
+    );
+    assert_eq!(
+        refused(OTHER, &[]),
+        Some("the stored states don't show what a step that uses the body does to it")
+    );
+}
+
+#[test]
+fn a_later_step_on_the_body_and_another_of_the_same_part_is_no_obstacle() {
+    const BESIDE: &str = "synthetic:beside:body#0";
+    let mut model = design_with(MOVED);
+    let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+    let mut beside = wire["geometry"]["bodies"][0].clone();
+    beside["id"] = json!(BESIDE);
+    wire["geometry"]["bodies"]
+        .as_array_mut()
+        .unwrap()
+        .push(beside);
+    for row in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+        if row["id"] == BLOCK {
+            row["bodies"] = json!([PASTED, BESIDE]);
+        }
+    }
+    *model.ir = crate::test_products::read(&wire);
+    let found = moves(&with_a_later_step(&model, BLOCK, &[PASTED, BESIDE]));
+    assert!(found.refused.is_empty(), "{:?}", found.refused);
+    let [only] = found.found.as_slice() else {
+        panic!("{:?}", found.found);
+    };
+    assert_eq!(only.steps, [design::feature_id(1), design::feature_id(2)]);
+    assert_eq!((only.part.as_str(), only.home.as_str()), (BLOCK, OTHER));
 }

@@ -248,6 +248,17 @@ impl Index {
             settled: self.settled.clone(),
             consumed: self.consumed.clone(),
             moved: self.moves.steps.clone(),
+            given: self
+                .moves
+                .found
+                .iter()
+                .flat_map(|found| {
+                    found
+                        .bodies
+                        .iter()
+                        .map(|body| (body.clone(), found.part.clone()))
+                })
+                .collect(),
         }
     }
 

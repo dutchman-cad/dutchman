@@ -268,6 +268,25 @@ fn add<'s>(
         }
     }
     let source_owner = moved.map(|_| (part.stated_owner)(row));
+    if let (Some(moved), Some(owner)) = (moved, &source_owner) {
+        // The move states where the component the body came from stands. A step of a further
+        // component drew in that one's coordinates.
+        let known = owner
+            .as_deref()
+            .is_some_and(|owner| owner == moved.home || owner == part.frame);
+        let there = owner
+            .as_deref()
+            .map_or(Some(IDENTITY), |owner| (part.world)(owner));
+        let together = part
+            .here
+            .zip(there)
+            .is_some_and(|(here, there)| super::poses::close(&here, &there));
+        if !known && !together {
+            return Ok(Err(
+                "it belongs to neither the component the body was moved from nor the one it was moved to, and that component sits differently from the part or has no one place",
+            ));
+        }
+    }
     let owner = (part.feature_owner)(row);
     let there = owner
         .as_deref()

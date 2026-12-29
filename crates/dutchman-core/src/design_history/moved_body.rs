@@ -145,6 +145,11 @@ pub(crate) fn within_design(ir: &CadIr, id: &str, operation: &Value) -> bool {
     {
         return false;
     }
+    // Written only where the whole design showed it. A part cut out of the design no longer holds
+    // the other component.
+    if setting(operation, KEPT).is_some() || setting(operation, SETTING).is_some() {
+        return true;
+    }
     let picks = source_picks(operation).map_or(&[][..], Vec::as_slice);
     let mut named: Vec<&str> = payload(operation)
         .pointer("/origin/document/definition")
@@ -201,7 +206,7 @@ mod tests {
     use super::*;
 
     fn linked(source: Value) -> Value {
-        json!({"kind": "stored", "value": {"bodies": ["b"], "tessellations": [],
+        json!({"kind": "stored", "value": {"bodies": ["test:model:body#b"], "tessellations": [],
             "origin": source, "native_options": {}, "source_settings": {}}})
     }
 
@@ -211,7 +216,9 @@ mod tests {
             .map(|id| json!({"kind": "body", "value": id}))
             .collect();
         json!({"kind": "linked", "source": {"at": {"kind": "input"}, "picks": {"kind": "named",
-            "value": [{"target": {"kind": "native", "value": {}}, "resolved": bodies}]}}})
+            "value": [{"target": {"kind": "native", "value": {}},
+                "native": {"codec": "f3d", "value": {"kind": "integers", "value": [7]}},
+                "resolved": bodies}]}}})
     }
 
     #[test]
@@ -260,9 +267,32 @@ mod tests {
     }
 
     #[test]
-    fn a_followed_move_holds_no_body_and_keeps_what_it_moved() {
+    fn a_part_without_the_other_component_still_says_the_body_is_of_this_design() {
+        let ir = design::design_only(vec![], vec![], None);
+        let id = design::feature_id(1);
+        let origin =
+            json!({"kind": "linked", "document": {"definition": "test:model:definition#gone"}});
         let mut feature: Feature =
-            serde_json::from_value(design::feature(1, "Moved", linked(resolved(&["a"])))).unwrap();
+            serde_json::from_value(design::feature(1, "Moved", linked(origin))).unwrap();
+        let within = |feature: &Feature| {
+            let row = serde_json::to_value(&feature.definition).unwrap();
+            within_design(&ir, &id, &row["operation"])
+        };
+        assert!(!within(&feature));
+        keep_solid(&mut feature, "the reason").unwrap();
+        assert!(within(&feature));
+        let row = serde_json::to_value(&feature.definition).unwrap();
+        assert_eq!(kept_solid(&row["operation"]), Some("the reason"));
+    }
+
+    #[test]
+    fn a_followed_move_holds_no_body_and_keeps_what_it_moved() {
+        let mut feature: Feature = serde_json::from_value(design::feature(
+            1,
+            "Moved",
+            linked(resolved(&["test:model:body#a"])),
+        ))
+        .unwrap();
         assert_eq!(moved(&feature), None);
         let bodies = Moved {
             from: BTreeSet::from(["a".to_owned()]),

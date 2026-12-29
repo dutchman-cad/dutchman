@@ -872,7 +872,7 @@ conversion: on the Voron V1.8 that takes the peak from 11.0 GB to 8.7 GB, with t
 
 A body can be built in one component and then moved into another with Cut and Paste. The steps
 that built it, with the sketches and planes they use, then go to the part that holds the body.
-The component the body came from no longer has them.
+The component the body came from no longer has those steps.
 
 The body stays a solid without its earlier steps when:
 
@@ -881,9 +881,13 @@ The body stays a solid without its earlier steps when:
 - the file doesn't show which body was moved, where the move put it, or whether it was moved or
   copied;
 - the body was moved or copied more than once, or is in several parts;
-- a step before the move also changes a body that was not moved, or a step that stays behind uses
-  the body;
-- the stored states don't show everything the steps before the move change.
+- a step before the move also changes a body that was not moved, or a later step changes the body
+  together with a body of another part;
+- a step that stays behind uses the body, or one of the steps or sketches that built it;
+- a step of a third component changed the body before the move, and that component doesn't stand at
+  the same place;
+- the stored states don't show everything the steps before the move change, or what another step
+  that uses the body does to it.
 
 A copied body always stays a solid: the steps belong to the original.
 
