@@ -1369,6 +1369,72 @@ fn a_multi_document_archive_converts_like_a_fusion_archive() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("cannot read this design"));
 }
 
+fn convert_parasolid(source: &str, name: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join(name);
+    let output = dir.path().join("design.sc");
+    std::fs::copy(fixture(source), &input).unwrap();
+    let out = dutchman(&[
+        "convert",
+        "--json",
+        "--no-verify",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+    ]);
+    let report = json_of(&out);
+    assert_eq!(out.status.code(), Some(0), "{name}: {report}");
+    assert_eq!(report["ok"], true, "{name}");
+    assert_eq!(report["input"]["format"], "parasolid", "{name}");
+    assert_eq!(report["input"]["words"], "reads geometry", "{name}");
+    assert!(output.is_file(), "{name}");
+}
+
+#[test]
+fn parasolid_binary_files_convert_with_either_extension_in_any_letter_case() {
+    let _integration_test = crate::parallel_test();
+    for name in ["part.x_b", "PART.X_B", "part.xmt_bin", "PART.XMT_BIN"] {
+        convert_parasolid("cylinder.x_b", name);
+    }
+}
+
+// Needs a cadmpeg that reads files from Parasolid 34 (cadmpeg #5996).
+#[test]
+fn parasolid_text_files_convert_with_either_extension_in_any_letter_case() {
+    let _integration_test = crate::parallel_test();
+    for name in ["part.x_t", "PART.X_T", "part.xmt_txt", "PART.XMT_TXT"] {
+        convert_parasolid("cylinder.x_t", name);
+    }
+}
+
+#[test]
+fn a_parasolid_file_that_cannot_be_read_whole_writes_no_design() {
+    let _integration_test = crate::parallel_test();
+    let dir = tempfile::tempdir().unwrap();
+    let text = std::fs::read_to_string(fixture("cylinder.x_t")).unwrap();
+    let unknown = text.replacen("SCH_3400000_34001", "SCH_9900000_99001", 1);
+    assert_ne!(unknown, text);
+    for (name, contents) in [
+        ("cut.x_t", &text[..text.len() / 2]),
+        ("unknown.x_t", unknown.as_str()),
+    ] {
+        let input = dir.path().join(name);
+        let output = input.with_extension("sc");
+        std::fs::write(&input, contents).unwrap();
+        let out = dutchman(&[
+            "convert",
+            "--json",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+        ]);
+        let report = json_of(&out);
+        assert_eq!(out.status.code(), Some(1), "{name}: {report}");
+        assert_eq!(report["ok"], false, "{name}");
+        let message = report["error"]["message"].as_str().unwrap();
+        assert!(message.contains("STEP"), "{name}: {message}");
+        assert!(!output.exists(), "{name}");
+    }
+}
+
 #[test]
 fn folder_outputs_mirror_nested_duplicate_names_and_rerun_in_place() {
     let _integration_test = crate::parallel_test();

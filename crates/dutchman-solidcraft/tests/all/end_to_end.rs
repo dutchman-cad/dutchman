@@ -309,7 +309,11 @@ fn interchange_codecs_convert_generated_geometry_through_step() {
     for face in &mut ir.geometry.faces {
         face.name = None;
     }
-    for (format, extension) in [(Format::Step, "stp"), (Format::Rhino, "3dm")] {
+    for (format, extension) in [
+        (Format::Step, "stp"),
+        (Format::Rhino, "3dm"),
+        (Format::Xt, "x_b"),
+    ] {
         let encoder = build_encoder(format);
         let (_, target) = encoder.targets().default().unwrap();
         let plan = encoder
@@ -335,6 +339,46 @@ fn interchange_codecs_convert_generated_geometry_through_step() {
             .iter()
             .any(|loss| loss.detail.contains("no solids or surfaces")));
     }
+}
+
+/// The STEP text of the exact shape stored in the design made from the fixture `file`.
+fn parasolid_design_step(file: &str) -> String {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("cylinder.sc");
+    convert(
+        &fixture(file),
+        &output,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    )
+    .unwrap();
+    let mut archive = ZipArchive::new(Cursor::new(std::fs::read(&output).unwrap())).unwrap();
+    let (document, _) = entry(&mut archive, "document.json");
+    let document: Value = serde_json::from_slice(&document).unwrap();
+    let features = document["features"].as_array().unwrap();
+    assert_eq!(features.len(), 1, "{file}: {features:?}");
+    assert_eq!(features[0]["type"], "import", "{file}");
+    let (step, _) = entry(&mut archive, features[0]["step_blob"].as_str().unwrap());
+    String::from_utf8(step).unwrap()
+}
+
+fn assert_exact_cylinder(file: &str) {
+    let step = parasolid_design_step(file);
+    assert_eq!(step.matches("MANIFOLD_SOLID_BREP(").count(), 1, "{file}");
+    assert_eq!(step.matches("ADVANCED_FACE(").count(), 3, "{file}");
+    assert!(step.contains("CYLINDRICAL_SURFACE("), "{file}");
+}
+
+// Needs a cadmpeg that reads files from Parasolid 34 (cadmpeg #5996).
+#[test]
+fn a_parasolid_text_file_becomes_an_exact_import() {
+    let _integration_test = crate::parallel_test();
+    assert_exact_cylinder("cylinder.x_t");
+}
+
+#[test]
+fn a_parasolid_binary_file_becomes_an_exact_import() {
+    let _integration_test = crate::parallel_test();
+    assert_exact_cylinder("cylinder.x_b");
 }
 
 #[test]

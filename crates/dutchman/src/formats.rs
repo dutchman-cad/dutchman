@@ -45,6 +45,7 @@ pub fn converts(format: Format) -> &'static str {
         Format::SolidWorksPart => {
             "geometry; feature history editable up to the first feature that doesn't map yet"
         }
+        Format::Parasolid => "exact solids and surfaces; Parasolid files hold no feature history",
         Format::CreoPart => "geometry; solids and surfaces SolidCraft can import",
         Format::SolidEdgePart | Format::SolidEdgeSheetMetal => {
             "geometry; the feature history isn't read yet, so no history is written"

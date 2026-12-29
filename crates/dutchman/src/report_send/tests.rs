@@ -240,6 +240,9 @@ fn metadata_identifies_native_apps_without_guessing_exchange_file_authors() {
         ("stp", "unknown"),
         ("iges", "unknown"),
         ("sat", "unknown"),
+        ("parasolid", "unknown"),
+        ("x_t", "unknown"),
+        ("xmt_bin", "unknown"),
         ("future", "unknown"),
     ] {
         let dir = tempfile::tempdir().unwrap();

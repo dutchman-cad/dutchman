@@ -269,6 +269,7 @@ cadmpeg-codec-rhino = { path = "../cadmpeg/crates/cadmpeg-codec-rhino" }
 cadmpeg-codec-sat = { path = "../cadmpeg/crates/cadmpeg-codec-sat" }
 cadmpeg-codec-sldprt = { path = "../cadmpeg/crates/cadmpeg-codec-sldprt" }
 cadmpeg-codec-step = { path = "../cadmpeg/crates/cadmpeg-codec-step" }
+cadmpeg-codec-xt = { path = "../cadmpeg/crates/cadmpeg-codec-xt" }
 cadmpeg-container = { path = "../cadmpeg/crates/cadmpeg-container" }
 cadmpeg-core = { path = "../cadmpeg/crates/cadmpeg-core" }
 cadmpeg-ir = { path = "../cadmpeg/crates/cadmpeg-ir" }

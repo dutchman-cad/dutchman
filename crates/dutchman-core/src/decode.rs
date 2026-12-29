@@ -184,7 +184,11 @@ fn incomplete_input(format: Format, cause: impl std::fmt::Display) -> Error {
         Format::FreeCadDocument => return freecad_container_error(&cause),
         Format::InventorPart => return incomplete_inventor_error(cause),
         Format::SolidEdgePart => return incomplete_solid_edge_part(&cause),
-        Format::AlibrePart | Format::SolidWorksPart | Format::Rhino | Format::Step => {
+        Format::AlibrePart
+        | Format::SolidWorksPart
+        | Format::Rhino
+        | Format::Step
+        | Format::Parasolid => {
             return decode_failure(format, CodecError::Malformed(cause).into());
         }
         _ => {}
@@ -619,6 +623,11 @@ pub(crate) fn no_geometry_message(format: Format) -> String {
     if format == Format::AlibreAssembly {
         message.push_str(
             "; neither the assembly nor its component files held a usable ACIS body. Keep the part files (.AD_PRT) in the assembly's folder, or export a STEP file from Alibre Design and convert that instead",
+        );
+    }
+    if format == Format::Parasolid {
+        message.push_str(
+            "; it holds no solids or surfaces, or its Parasolid version can't be read yet. Export it as an older Parasolid version, or as STEP, and convert that instead",
         );
     }
     if format == Format::CreoPart {
@@ -1067,6 +1076,12 @@ fn decode_native(
         ));
     }
 
+    if format == Format::Parasolid {
+        if let Some(error) = partial_parasolid_error(&decode_report.losses) {
+            return Err(error);
+        }
+    }
+
     if format == Format::FreeCadDocument {
         crate::freecad_losses::record(&ir, report);
     }
@@ -1419,6 +1434,45 @@ fn undecoded_mesh_only_error(
                     .to_owned(),
             )
         })
+}
+
+/// Refuse a Parasolid file that cadmpeg read only in part: one of a version whose layouts it does
+/// not know, or one that stops before its end. The bodies after that point are missing, so a
+/// design written from the rest would look complete and not be.
+fn partial_parasolid_error(losses: &[cadmpeg_ir::report::loss::LossNote]) -> Option<Error> {
+    let coded = |code: &str| {
+        losses
+            .iter()
+            .find(|note| note.code.namespace() == "xt" && note.code.local_code() == code)
+    };
+    let unknown_version = coded("kernel.schema-base-unestablished");
+    let stopped = coded("source.text-stream-stopped");
+    // A cut-off text file of a version read by assumption carries both losses too: only the
+    // text loss says which of the two stopped the reader.
+    if let Some(note) = unknown_version
+        .filter(|_| stopped.is_none_or(|stop| stop.message.contains("no established field lists")))
+    {
+        return Some(Error::Decode(format!(
+            "this file's Parasolid version can't be read yet. Export it as an older Parasolid version, or as STEP, and convert that instead. Reader detail: {}",
+            note.message
+        )));
+    }
+    stopped
+        .or_else(|| coded("source.bare-stream-unframed"))
+        // Neutral binary files have no code of their own for a stop, only this wording.
+        .or_else(|| {
+            losses
+                .iter()
+                .find(|note| note.message.contains("node framing stops at stream byte"))
+        })
+        .map(|note| incomplete_parasolid(&note.message))
+}
+
+/// Recovery advice for a Parasolid file whose end, or whose structure, could not be read.
+fn incomplete_parasolid(cause: &str) -> Error {
+    Error::Decode(format!(
+        "This Parasolid file looks incomplete, or holds data that can't be read yet. Export it again from the program that made it, or export a STEP file, and convert the new file. Reader detail: {cause}"
+    ))
 }
 
 /// cadmpeg's loss for a record it could not decode.
@@ -3118,6 +3172,15 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
         return Error::Decode(format!(
             "{cause}. The assembly could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
         ));
+    }
+    if format == Format::Parasolid
+        && (recovery
+            || matches!(
+                &err,
+                DecodeFailure::Codec(CodecError::UnsupportedDialect { .. })
+            ))
+    {
+        return incomplete_parasolid(&cause);
     }
     if recovery && format == Format::Step {
         return Error::Decode(format!(

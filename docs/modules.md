@@ -280,8 +280,8 @@ Embedded model entries may include `format`: `step` (also the default), `sldprt`
 `sat`. Dutchman passes `--accept-model sldprt`
 only for values advertised in `info --json` under
 `read_options.accept_model.values`. Modules without that option receive no extra
-arguments. IGES and standalone Parasolid text have no usable Dutchman reader and
-are not requested. SAT remains supported by the package reader but is not offered:
+arguments. IGES has no usable Dutchman reader and is not requested. Parasolid text is not
+requested either: Dutchman converts standalone Parasolid files, but not yet as board models. SAT remains supported by the package reader but is not offered:
 the electronics module does not send it yet. Models use the same guarded decode, byte limits, and placements
 as STEP; an unknown format or unreadable model produces named losses for its parts
 while the rest of the board remains readable.

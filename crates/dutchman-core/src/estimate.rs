@@ -652,6 +652,24 @@ const COEFFICIENTS: &[Coefficients] = &[
         memory_band: 1.0,
         time_band: None,
     },
+    // Parasolid files: provisional, from ACIS's row. The file stores no feature history, so the
+    // history factors are 1.0.
+    Coefficients {
+        format: Format::Parasolid,
+        model: CostModel::Legacy(LegacyCost {
+            base_bytes: 100_000_000,
+            bytes_per_byte: 30.0,
+            base_seconds: 1.0,
+            seconds_per_mib: 2.0,
+            history_factor: 1.0,
+            history_seconds_factor: 1.0,
+            startup: None,
+            check_share: 1.1,
+        }),
+        band: 1.0,
+        memory_band: 1.0,
+        time_band: None,
+    },
     Coefficients {
         format: Format::Step,
         model: CostModel::Legacy(LegacyCost {
